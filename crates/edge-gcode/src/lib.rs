@@ -6185,7 +6185,12 @@ impl Writer<'_> {
                         // of the overhang speeds. A bridge is meant to
                         // have nothing under it, and always goes at its
                         // own (`overhang_fully_unsupported_speed`).
-                        if s.slowdown_for_curled_perimeters && role != Role::BridgeInfill {
+                        // A filament's own speed for it goes before both.
+                        if role == Role::BridgeInfill {
+                            Some(s.bridge_speed)
+                        } else if s.unsupported_speed.is_some() {
+                            s.unsupported_speed
+                        } else if s.slowdown_for_curled_perimeters {
                             step(s.overhang_speeds[3])
                         } else {
                             Some(s.bridge_speed)

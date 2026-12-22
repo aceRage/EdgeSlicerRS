@@ -95,6 +95,9 @@ pub struct PrintSettings {
     /// the line hangs over; zero for the wall's own speed.
     pub enable_overhang_speed: bool,
     pub overhang_speeds: [FloatOrPercent; 4],
+    /// The speed of a wall with nothing under it at all, where the
+    /// filament gives one of its own (`filament_overhang_totally_speed`).
+    pub unsupported_speed: Option<f64>,
     /// Outer walls kept out of the printer's resonance band
     /// (`resonance_avoidance`): a wall speed from `min_resonance_avoidance_speed`
     /// up to below `max_resonance_avoidance_speed` is moved to the nearer
@@ -590,6 +593,7 @@ impl Default for PrintSettings {
             unsupported_wall_last: false,
             enable_overhang_speed: true,
             overhang_speeds: [FloatOrPercent::Value(0.0); 4],
+            unsupported_speed: None,
             resonance_avoidance: None,
             slowdown_for_curled_perimeters: false,
             overhang_shadow: None,
@@ -778,6 +782,15 @@ impl Default for PrintSettings {
             unsupported: Vec::new(),
         }
     }
+}
+
+/// A filament's own overhang and bridge speeds, in mm/s; 0 leaves the
+/// wall, or the bridge, at its own.
+struct OwnOverhangs {
+    enabled: bool,
+    speeds: [f64; 4],
+    unsupported: f64,
+    bridge: f64,
 }
 
 impl PrintSettings {
@@ -1117,6 +1130,39 @@ impl PrintSettings {
             None => None,
         };
         // PressureEqualizer.cpp, its constructor.
+        // A filament's own overhang speeds in place of the process's, all
+        // of them at once (PrintConfig.cpp `filament_overhang_override`).
+        // `nil` leaves a setting at its default.
+        let given = |key: &str| {
+            first_text(key)
+                .filter(|text| text.trim() != "nil")
+                .is_some()
+        };
+        let own_flag = |key: &str, default: bool| {
+            if given(key) {
+                flag(key, default)
+            } else {
+                Ok(default)
+            }
+        };
+        let overhangs = if own_flag("override_process_overhang_speed", false)? {
+            let speed = |key: &str, default: f64| -> Result<f64, ConfigError> {
+                Ok(first(key)?.unwrap_or(default).clamp(0.0, f64::MAX))
+            };
+            Some(OwnOverhangs {
+                enabled: own_flag("filament_enable_overhang_speed", true)?,
+                speeds: [
+                    speed("filament_overhang_1_4_speed", 0.0)?,
+                    speed("filament_overhang_2_4_speed", 0.0)?,
+                    speed("filament_overhang_3_4_speed", 0.0)?,
+                    speed("filament_overhang_4_4_speed", 0.0)?,
+                ],
+                unsupported: speed("filament_overhang_totally_speed", 10.0)?,
+                bridge: speed("filament_bridge_speed", 25.0)?,
+            })
+        } else {
+            None
+        };
         let height_slowdown = if flag("enable_height_slowdown", false)? {
             Some(crate::HeightSlowdown {
                 start: number("slowdown_start_height", 0.0)?,
@@ -1167,11 +1213,20 @@ impl PrintSettings {
             ironing_fan_speed: first("ironing_fan_speed")?.filter(|speed| *speed >= 0.0),
             support_interface_fan_speed: first("support_material_interface_fan_speed")?
                 .filter(|speed| *speed >= 0.0),
-            bridge_speed: number("bridge_speed", defaults.bridge_speed)?,
+            bridge_speed: match overhangs.as_ref().map(|own| own.bridge) {
+                Some(own) if own >= 0.5 => own,
+                _ => number("bridge_speed", defaults.bridge_speed)?,
+            },
             gap_infill_speed: number("gap_infill_speed", defaults.gap_infill_speed)?,
             detect_overhang_wall: flag("detect_overhang_wall", defaults.detect_overhang_wall)?,
             unsupported_wall_last: flag("unsupported_wall_last", defaults.unsupported_wall_last)?,
-            enable_overhang_speed: flag("enable_overhang_speed", defaults.enable_overhang_speed)?,
+            enable_overhang_speed: match &overhangs {
+                Some(own) => own.enabled,
+                None => flag("enable_overhang_speed", defaults.enable_overhang_speed)?,
+            },
+            unsupported_speed: (overhangs.as_ref())
+                .map(|own| own.unsupported)
+                .filter(|speed| *speed >= 0.5),
             resonance_avoidance: if flag("resonance_avoidance", false)? {
                 Some((
                     number("min_resonance_avoidance_speed", 70.0)?,
@@ -1180,12 +1235,15 @@ impl PrintSettings {
             } else {
                 None
             },
-            overhang_speeds: [
-                listed_share("overhang_1_4_speed", defaults.overhang_speeds[0])?,
-                listed_share("overhang_2_4_speed", defaults.overhang_speeds[1])?,
-                listed_share("overhang_3_4_speed", defaults.overhang_speeds[2])?,
-                listed_share("overhang_4_4_speed", defaults.overhang_speeds[3])?,
-            ],
+            overhang_speeds: match &overhangs {
+                Some(own) => own.speeds.map(FloatOrPercent::Value),
+                None => [
+                    listed_share("overhang_1_4_speed", defaults.overhang_speeds[0])?,
+                    listed_share("overhang_2_4_speed", defaults.overhang_speeds[1])?,
+                    listed_share("overhang_3_4_speed", defaults.overhang_speeds[2])?,
+                    listed_share("overhang_4_4_speed", defaults.overhang_speeds[3])?,
+                ],
+            },
             slowdown_for_curled_perimeters: flag("slowdown_for_curled_perimeters", false)?,
             over_support_surfaces: flag("over_support_surfaces", false)?,
             over_support_flow: number("over_support_flow", 1.0)?,
@@ -3104,6 +3162,42 @@ mod tests {
         );
         assert_eq!(own.z_speed, 8.0);
         assert_eq!(read(r#"{"travel_speed": "200"}"#).z_speed, 200.0);
+    }
+
+    #[test]
+    fn a_filaments_own_overhang_speeds_replace_the_process_s() {
+        let read = |own: &str| {
+            let json = format!(
+                r#"{{"enable_overhang_speed": "1", "bridge_speed": "50",
+                    "overhang_1_4_speed": "80%", "overhang_4_4_speed": "10"{own}}}"#
+            );
+            PrintSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap()
+        };
+        let plain = read(r#", "filament_bridge_speed": ["33"]"#);
+        assert_eq!(plain.bridge_speed, 50.0);
+        assert_eq!(plain.overhang_speeds[0], FloatOrPercent::Percent(80.0));
+        assert_eq!(plain.unsupported_speed, None);
+        // All of them at once, the ones left out at their defaults.
+        let own = read(
+            r#", "override_process_overhang_speed": ["1"], "filament_overhang_1_4_speed": ["60"],
+                "filament_overhang_2_4_speed": ["nil"], "filament_bridge_speed": ["33"]"#,
+        );
+        assert!(own.enable_overhang_speed);
+        assert_eq!(
+            (own.bridge_speed, own.unsupported_speed),
+            (33.0, Some(10.0))
+        );
+        assert_eq!(
+            own.overhang_speeds,
+            [60.0, 0.0, 0.0, 0.0].map(FloatOrPercent::Value)
+        );
+        // Below half a millimetre a second the process's bridge speed.
+        let off = read(
+            r#", "override_process_overhang_speed": ["1"], "filament_bridge_speed": ["0"],
+                "filament_enable_overhang_speed": ["0"], "filament_overhang_totally_speed": ["0"]"#,
+        );
+        assert!(!off.enable_overhang_speed);
+        assert_eq!((off.bridge_speed, off.unsupported_speed), (50.0, None));
     }
 
     #[test]

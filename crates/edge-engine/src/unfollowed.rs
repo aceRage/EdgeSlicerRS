@@ -120,21 +120,6 @@ const SILENT: &[Silent] = &[
             "consistent_layer_time_wait_retract",
         ],
     ),
-    // GCode.cpp l.13306 `filament_overhang_override`: the filament's
-    // overhang and bridge speeds in place of the process's.
-    gate(
-        "override_process_overhang_speed",
-        Is("0"),
-        &[
-            "filament_bridge_speed",
-            "filament_enable_overhang_speed",
-            "filament_overhang_1_4_speed",
-            "filament_overhang_2_4_speed",
-            "filament_overhang_3_4_speed",
-            "filament_overhang_4_4_speed",
-            "filament_overhang_totally_speed",
-        ],
-    ),
     // PrintConfig.cpp l.14244: the volumetric limit fitted to a line's
     // width and height.
     gate(
@@ -1060,19 +1045,11 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 27] = [
+    const PARTLY: [&str; 21] = [
         // Bambu's templates read them; the fan commands written here do not.
         "additional_fan_full_speed_layer",
         "close_additional_fan_first_x_layers",
         "first_x_layer_fan_speed",
-        // The writer reads the process's settings of these names, without
-        // "filament_"; not these.
-        "filament_bridge_speed",
-        "filament_enable_overhang_speed",
-        "filament_overhang_1_4_speed",
-        "filament_overhang_2_4_speed",
-        "filament_overhang_3_4_speed",
-        "filament_overhang_4_4_speed",
         // Read for Bambu printers of two nozzles alone.
         "enable_pre_heating",
         "stabilizer_supports",

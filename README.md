@@ -1427,6 +1427,11 @@ Known gap: typed settings (values are text until a stage needs them).
     Layers are made ready to route on in parallel, a stretch of them at
     a time, ahead of being written, and a routed travel that would
     leave the bed is not made.
+  - A filament's own overhang speeds (`override_process_overhang_speed`)
+    replace the process's all at once: whether walls are slowed over air,
+    the four steps in mm/s, a wall with nothing under it
+    (`filament_overhang_totally_speed`) and bridges
+    (`filament_bridge_speed`).
   - Height slowdown (`enable_height_slowdown`): from
     `slowdown_start_height` up the speed, acceleration and jerk of the
     part's lines and of the travel to them are held to a limit that runs
