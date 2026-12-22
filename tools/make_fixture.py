@@ -76,6 +76,11 @@ slopeshelf is for support feet that land on a slope: a block 20 mm square
 whose top rises 15 degrees along x, from 1 mm to 6.4, under a cap 30 x 20
 mm and 3 mm thick from 16 mm up, held by a post at the block's left; the
 supports under the cap stand on the slope.
+
+studs is for walls of changing width (wall_generator=arachne) on outlines
+that hold a line or two: a plate 1 mm thick with rows of posts 2 mm tall on
+it, 0.4 to 1.3 mm across: square, a square 0.02 mm longer than wide, round,
+and a hexagon with one corner 0.01 mm too far out.
 """
 import json, math, sys, zipfile
 
@@ -153,6 +158,20 @@ def curve_outline():
     points += circle(x0 + r, y0 + h - r, r, 12, math.pi / 2, math.pi / 2, closed=False)[1:] # far left corner
     return points
 
+def studs():
+    """Posts a line or two across, in four rows of ten on a plate."""
+    solids = [box(115.5, 126, 0, 40, 20, 1)]
+    for i in range(10):
+        x, size = 119.5 + 3.5 * i, 0.4 + 0.1 * i
+        solids.append(box(x - size / 2, 129 - size / 2, 1, size, size, 2))
+        solids.append(box(x - size / 2, 134 - size / 2, 1, size, size + 0.02, 2))
+        solids.append(prism(circle(x, 138, size / 2, 32), 1, 2))
+        hexagon = circle(x, 142, size / 2, 6)
+        hexagon[0] = (hexagon[0][0] + 0.01, hexagon[0][1])
+        solids.append(prism(hexagon, 1, 2))
+    return solids
+
+
 # Shapes that are not boxes: each a list of (vertices, triangles).
 MESHES = {
     # a round post 20 mm across, in 128 sides
@@ -161,6 +180,7 @@ MESHES = {
     "tube": [prism(circle(135.5, 136, 12, 128), 0, 8, circle(135.5, 136, 6, 128))],
     "curve": [prism(curve_outline(), 0, 6)],
     "funnel": funnel(),
+    "studs": studs(),
 }
 
 SHAPES = {
