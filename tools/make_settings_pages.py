@@ -70,6 +70,30 @@ def literal(source, at):
     return "".join(text), at + 1
 
 
+def without_plugins(source):
+    """The source as built with EDGE_PYTHON_PLUGINS off, as the reference
+    is released (CMakeLists.txt): the pages' plugin pickers are not in it,
+    nor are the settings they show defined."""
+    kept, lines = [], iter(source.split("\n"))
+    for line in lines:
+        if line.strip() != "#ifdef EDGE_PYTHON_PLUGINS":
+            kept.append(line)
+            continue
+        leaving = True
+        for line in lines:
+            directive = line.strip().split(" ")[0]
+            if directive == "#endif":
+                break
+            if directive == "#else":
+                leaving = False
+            elif directive.startswith("#if") or directive.startswith("#elif"):
+                sys.exit("a condition inside EDGE_PYTHON_PLUGINS in Tab.cpp: " + line.strip())
+            elif not leaving:
+                kept.append(line)
+        else:
+            sys.exit("EDGE_PYTHON_PLUGINS is not closed in Tab.cpp")
+    return "\n".join(kept)
+
 def without_comments(source):
     """`source` with its comments blanked, strings left as they are."""
     result, at, count = [], 0, len(source)
@@ -134,6 +158,54 @@ def statements(source):
             start = at + 1
         at += 1
     return [s for s in found if s]
+
+
+def arguments(source, at):
+    """What stands between the commas of the call whose `(` is at `at`,
+    and where it ends."""
+    found, start, depth = [], at + 1, 0
+    while True:
+        c = source[at]
+        if c == '"':
+            _, at = literal(source, at)
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        if (c == "," and depth == 1) or depth == 0:
+            found.append(source[start:at].strip())
+            start = at + 1
+        at += 1
+        if depth == 0:
+            return found, at
+
+
+def helpers_written_out(source, named):
+    """`source` with each lambda whose name `named` matches (`auto name =
+    [page](const wxString &title, ...) { ... };`) written out where it is
+    called, its parameters replaced by what the call gives."""
+    while True:
+        made = re.search(rf"auto\s+({named})\s*=\s*\[[^\]]*\]\s*(?=\()", source)
+        if not made:
+            return source
+        name = made.group(1)
+        given, end = arguments(source, made.end())
+        parameters = [re.search(r"(\w+)$", parameter).group(1) for parameter in given]
+        body = function_body(source[end:], "")
+        end = source.index(";", source.index(body, end) + len(body)) + 1
+        source = source[:made.start()] + source[end:]
+        count = 0
+        while call := re.search(rf"(?:\w+\s*=\s*)?\b{name}(?=\()", source):
+            values, end = arguments(source, call.end())
+            if len(values) != len(parameters):
+                sys.exit(f"{name}: {len(values)} values for {len(parameters)} parameters")
+            of = dict(zip(parameters, values))
+            text = re.sub(rf"(?<!->)(?<!\.)\b({'|'.join(parameters)})\b", lambda found: of[found.group(1)], body)
+            source = source[:call.start()] + "{" + text + "}" + source[end:]
+            count += 1
+        if not count:
+            sys.exit(f"{name}: never called")
 
 
 def strings(expression):
@@ -262,7 +334,7 @@ def options(source):
     """Every option `PrintConfigDef` defines, by key. The machine limits
     are made in a loop over the axes (`"machine_max_speed_" + axis.name`),
     an option for each axis, `%1%` in their texts being the axis."""
-    source = counted_lists(without_comments(source))
+    source = helpers_written_out(counted_lists(without_comments(source)), r"dev_\w+")
     found = {}
     by_variable = {}
     # The axes' names, from the list the loop goes through.
@@ -339,7 +411,8 @@ class Reader:
     `Line` of several options with its own label and tooltip; a line with a
     widget of the reference's own in place of a field
     (`create_line_with_widget`, whose editor is a dialog); a `for` over a
-    list of keys handed to a helper (the filament's override pages); the
+    list of keys handed to a helper (the filament's override pages), or each
+    given a plain line; the
     printer's `append_option_line` (an option with a value for the normal
     and the silent mode), in a loop over a list of axes or not; an option
     the tab defines for itself (`ConfigOptionDef def; ... Option option(def,
@@ -429,6 +502,12 @@ class Reader:
             for key in strings(over.group(2)):
                 self.add([key], override=fallback)
             return
+        # for (const char *opt_key : { "a", "b" }) optgroup->append_single_option_line(opt_key);
+        plain = re.match(r"for\s*\(\s*const\s+char\s*\*\s*(\w+)\s*:\s*\{(.*)\}\s*\)\s*\w+->append_single_option_line\(\s*\1\s*\)$", statement, re.S)
+        if plain:
+            for key in strings(plain.group(2)):
+                self.add([key])
+            return
         # append_option_line(optgroup, "machine_max_acceleration_" + axis)
         limits = re.match(r"append_option_line\(\s*optgroup\s*,\s*(.*)\)$", statement, re.S)
         if limits:
@@ -493,7 +572,9 @@ class Reader:
         # A line of several options under one label.
         started = re.match(r"(?:Line\s+|auto\s+)?(\w*line)\s*=\s*(?:Line\s*)?\{(.*)$", statement, re.S)
         if started:
-            texts = strings(started.group(2))
+            given, _ = arguments(statement, statement.index("{"))
+            # Of two (`u1 ? L("a") : L("b")`), the first.
+            texts = [strings(value)[0] if "?" in re.sub(r'"[^"]*"', "", value) else text_of(value) for value in given]
             line = {"label": texts[0] if texts else None, "tooltip": texts[1] if len(texts) > 1 else None, "keys": [], "labels": {}}
             # Line{ L("Fan speed-up time"), optgroup->get_option("fan_speedup_time").opt.tooltip }
             borrowed = re.search(r"get_option\(\s*\"([^\"]+)\"\s*\)\.opt\.tooltip", started.group(2))
@@ -696,11 +777,15 @@ def book(layout, described, table, made, kind):
 
 def config_class_keys(header, name):
     """The options of one `PRINT_CONFIG_CLASS_DEFINE` of PrintConfig.hpp, in
-    order: what `PrintObjectConfig().keys()` and the like give."""
-    start = re.search(r"PRINT_CONFIG_CLASS_DEFINE\(\s*" + name + r"\s*,", header).end()
+    order, after those of the classes a `PRINT_CONFIG_CLASS_DERIVED_DEFINE`
+    names as its parents: what `PrintObjectConfig().keys()` and the like give."""
+    found = re.search(r"PRINT_CONFIG_CLASS_(?:DERIVED_)?DEFINE\(\s*" + name + r"\s*,(?:\s*\(([\w\s,]+)\)\s*,)?", header)
+    inherited = [key for parent in (found.group(1) or "").split(",") if parent.strip()
+                 for key in config_class_keys(header, parent.strip())]
+    start = found.end()
     end = header.find("PRINT_CONFIG_CLASS_", start)
     body = without_comments(header[start:end if end >= 0 else len(header)])
-    return re.findall(r"\(\(\s*ConfigOption[\w<>:]*\s*,\s*(\w+)\s*\)\)", body)
+    return inherited + re.findall(r"\(\(\s*ConfigOption[\w<>:]*\s*,\s*(\w+)\s*\)\)", body)
 
 
 def item_keys(pages, tab, factories, preset, header):
@@ -734,7 +819,8 @@ def item_keys(pages, tab, factories, preset, header):
 def main():
     config = read("src", "libslic3r", "PrintConfig.cpp")
     described = options(config)
-    tab = read("src", "slic3r", "GUI", "Tab.cpp")
+    tab = helpers_written_out(
+        without_comments(without_plugins(read("src", "slic3r", "GUI", "Tab.cpp"))), r"build_\w+_group")
     table = defaults()
     filament, filament_made = filament_pages(tab)
     printer, printer_made = printer_pages(tab, config)

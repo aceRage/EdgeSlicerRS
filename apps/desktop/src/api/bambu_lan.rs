@@ -989,9 +989,9 @@ impl Session {
                 .unwrap_or_default();
             if let Some(entry) = mapping::blacklisted(&blacklist, brand, &m.kind.to_uppercase()) {
                 if entry.action == "warning" {
-                    lines.push(tr(entry.said));
+                    lines.push(tr(&entry.said));
                 } else if entry.action == "prohibition" {
-                    prohibited = Some(tr(entry.said));
+                    prohibited = Some(tr(&entry.said));
                 }
             }
             // A tray that does not say what it holds (`TrayType::THIRD`, `EMPTY`).

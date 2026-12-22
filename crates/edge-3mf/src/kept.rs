@@ -16,6 +16,7 @@ use std::{
 
 use quick_xml::{Reader, events::Event};
 
+use crate::model_settings::ByComponent;
 use crate::{
     Error,
     xml::{attributes, malformed},
@@ -1057,7 +1058,7 @@ impl Kept {
 /// The parts of `model_settings.config` read whole.
 #[derive(Default)]
 pub(crate) struct KeptSettings {
-    pub objects: HashMap<u32, (Vec<Entry>, HashMap<u32, PartKept>)>,
+    pub objects: HashMap<u32, (Vec<Entry>, ByComponent<PartKept>)>,
     /// Each `<plate>`, in order.
     pub plates: Vec<PlateKept>,
     /// `<assemble_item>`s: object id, copy, transform, offset.
@@ -1209,7 +1210,7 @@ pub(crate) fn read_settings(text: &str, part: &str) -> Result<KeptSettings, Erro
                     Ok(())
                 })?;
                 let (_, parts) = kept.objects.entry(object.unwrap_or(0)).or_default();
-                parts.insert(
+                parts.push(
                     id.unwrap_or(0),
                     PartKept {
                         subtype,
@@ -1301,11 +1302,7 @@ pub(crate) fn read_settings(text: &str, part: &str) -> Result<KeptSettings, Erro
             (3, _) if object.is_some() && part_of.is_some() => {
                 let entry = entry(text, &mut reader, &element, start, empty, part)?;
                 let (_, parts) = kept.objects.entry(object.unwrap_or(0)).or_default();
-                parts
-                    .entry(part_of.unwrap_or(0))
-                    .or_default()
-                    .entries
-                    .push(entry);
+                parts.current(part_of.unwrap_or(0)).entries.push(entry);
             }
             _ => {
                 let name = element.name().as_ref().to_owned();

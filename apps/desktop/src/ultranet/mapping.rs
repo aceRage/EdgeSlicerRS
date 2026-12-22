@@ -17,8 +17,8 @@
 //! - On a tie the filament's preset id is compared with that column's
 //!   tray (the pin indexed its map by tray index with the column, l.1156).
 //! - Vendors are compared without case or spaces, so the presets' "Bambu
-//!   Lab" is the list's "Bambulab": Bambu PET-CF and PA6-CF are prohibited
-//!   in the AMS. A "Third Party" entry applies to every filament, Bambu
+//!   Lab" is the list's "Bambulab": Bambu PET-CF and PA6-CF are warned of
+//!   in the AMS (prohibited until the list changed). A "Third Party" entry applies to every filament, Bambu
 //!   Lab's too: kept on purpose in #1039, as Bambu Studio now applies
 //!   those warnings and the TPU prohibition to every vendor.
 
@@ -425,8 +425,9 @@ pub struct Blacklisted {
     pub kind: String,
     /// "prohibition" or "warning".
     pub action: String,
-    /// The reference's sentence for it (its message id).
-    pub said: &'static str,
+    /// The reference's sentence for it (its message id), or the list's own
+    /// description where the reference has none.
+    pub said: String,
 }
 
 /// The entries of the blacklist file, each with the reference's sentence
@@ -442,6 +443,9 @@ pub fn read_blacklist(text: &str) -> Vec<Blacklisted> {
         .flatten()
         .filter_map(|entry| {
             let said = match entry["description"].as_str()? {
+                // What the list says of Bambu's PET-CF and PA6-CF since
+                // 254f1e194a has no sentence in the reference, whose
+                // warning is then empty.
                 "TPU: not supported" => "TPU is not supported by AMS.",
                 "Bambu PET-CF/PA6-CF: not supported" => "Bambu PET-CF/PA6-CF is not supported by AMS.",
                 "PVA: flexible" => {
@@ -450,13 +454,13 @@ pub fn read_blacklist(text: &str) -> Vec<Blacklisted> {
                 "CF/GF: hard and brittle" => {
                     "CF/GF filaments are hard and brittle, it's easy to break or get stuck in AMS, please use with caution."
                 }
-                _ => return None,
+                own => own,
             };
             Some(Blacklisted {
                 vendor: entry["vendor"].as_str()?.to_owned(),
                 kind: entry["type"].as_str()?.to_owned(),
                 action: entry["action"].as_str()?.to_owned(),
-                said,
+                said: said.to_owned(),
             })
         })
         .collect()
