@@ -197,6 +197,11 @@ pub struct PrintSettings {
     pub retraction_speed: f64,
     /// Zero means "same as retraction".
     pub deretraction_speed: f64,
+    /// Filament pushed back over and above what was pulled back, in mm,
+    /// after a travel (`retract_restart_extra`) and after a change of
+    /// filament (`retract_restart_extra_toolchange`); less where negative.
+    pub retract_restart_extra: f64,
+    pub retract_restart_extra_toolchange: f64,
     /// Travels shorter than this are made without retracting.
     pub retraction_minimum_travel: f64,
     pub z_hop: f64,
@@ -358,12 +363,20 @@ pub struct PrintSettings {
     /// The least the part fan is run at where it runs at all, as `M106 S`
     /// takes it (`part_cooling_fan_min_pwm`, in percent; 0 for none).
     pub part_fan_floor: u8,
+    /// The tools' part fans by Klipper's name for each, in the order they
+    /// are told, and whether it is this tool's (`tool_part_fan_name`):
+    /// empty where the tools have one fan between them, or the firmware
+    /// sees to it.
+    pub tool_part_fans: Vec<(String, bool)>,
     /// Whether this filament has the chamber heated to its
     /// `chamber_temperature`, in °C, before the start G-code and the heater
     /// put off at the end (GCode.cpp `_do_export`; the print takes the
     /// hottest of its filaments' once any of them asks).
     pub activate_chamber_temp_control: bool,
     pub chamber_temperature: f64,
+    /// Whether the printer can heat its chamber at all
+    /// (`support_chamber_temp_control`).
+    pub chamber_controlled: bool,
     /// The part fan told early and kick-started (`fan_speedup_time`,
     /// `fan_speedup_overhangs`, `fan_kickstart`), where asked.
     pub fan_timing: Option<FanTiming>,
@@ -735,6 +748,8 @@ impl Default for PrintSettings {
             retraction_length: 0.8,
             retraction_speed: 30.0,
             deretraction_speed: 0.0,
+            retract_restart_extra: 0.0,
+            retract_restart_extra_toolchange: 0.0,
             retraction_minimum_travel: 2.0,
             z_hop: 0.4,
             z_offset: 0.0,
@@ -805,8 +820,10 @@ impl Default for PrintSettings {
             pre_start_fan_time: 0.0,
             manual_filament_change: false,
             part_fan_floor: 0,
+            tool_part_fans: Vec::new(),
             activate_chamber_temp_control: false,
             chamber_temperature: 0.0,
+            chamber_controlled: true,
             fan_timing: None,
             rate_smoothing: None,
             layer_times: None,
@@ -965,7 +982,15 @@ impl PrintSettings {
     /// The settings for printing with one filament, counting from 0.
     /// Lists are per filament or per tool, and that filament's entry is
     /// used, or the last entry of a list too short to have one.
+    ///
+    /// A process setting listed per flow mode or per extruder and nozzle
+    /// variant is not one of those: `edge_config::variants::process_entry`
+    /// says which of its entries the filament reads.
     pub fn for_filament(settings: &Settings, index: usize) -> Result<Self, ConfigError> {
+        // The file lists the settings whole.
+        let whole = settings;
+        let own = edge_config::variants::process_for(settings, index);
+        let settings = &*own;
         let defaults = Self::default();
         let first = |key: &str| -> Result<Option<f64>, ConfigError> {
             Ok(settings
@@ -1251,6 +1276,16 @@ impl PrintSettings {
             && !settings
                 .flag("single_extruder_multi_material")?
                 .unwrap_or(defaults.single_nozzle);
+        // GCode.cpp `_do_export`, `SlicingChamberNoControl`.
+        if flag("activate_chamber_temp_control", false)?
+            && first("chamber_temperature")?.is_some_and(|heat| heat > 0.0)
+            && !flag("support_chamber_temp_control", true)?
+        {
+            unsupported.push(
+                "activate_chamber_temp_control: this printer cannot control its chamber's temperature, so no command for it is written"
+                    .into(),
+            );
+        }
         // LayerTimeSpeedSmoothingFilter.cpp, its constructor.
         let layer_times = match settings.text("layer_time_speed_smoothing") {
             _ if flag("spiral_mode", false)? => None,
@@ -1542,6 +1577,8 @@ impl PrintSettings {
             retraction_length: overridable("retraction_length", defaults.retraction_length)?,
             retraction_speed: overridable("retraction_speed", defaults.retraction_speed)?,
             deretraction_speed: overridable("deretraction_speed", defaults.deretraction_speed)?,
+            retract_restart_extra: overridable("retract_restart_extra", 0.0)?,
+            retract_restart_extra_toolchange: overridable("retract_restart_extra_toolchange", 0.0)?,
             retraction_minimum_travel: overridable(
                 "retraction_minimum_travel",
                 defaults.retraction_minimum_travel,
@@ -1728,8 +1765,10 @@ impl PrintSettings {
             },
             manual_filament_change: flag("manual_filament_change", false)?,
             part_fan_floor,
+            tool_part_fans: tool_part_fans(settings, index),
             activate_chamber_temp_control: flag("activate_chamber_temp_control", false)?,
             chamber_temperature: number("chamber_temperature", 0.0)?,
+            chamber_controlled: flag("support_chamber_temp_control", true)?,
             fan_timing: FanTiming::of(
                 number("fan_speedup_time", 0.0)?,
                 flag("fan_speedup_overhangs", true)?,
@@ -2012,7 +2051,7 @@ impl PrintSettings {
                 // leaves out the print host's address and keys, which a
                 // project carries but a file sent to a printer must not,
                 // and what only names the preset a setting came from.
-                let mut config: Vec<(String, String)> = settings
+                let mut config: Vec<(String, String)> = whole
                     .iter()
                     .filter(|(key, _)| {
                         edge_config::reference_knows(key)
@@ -3131,6 +3170,30 @@ fn filament_retraction_overrides(settings: &Settings, variables: &mut Variables)
         })
         .collect();
     variables.set_list("long_retractions_when_cut", effective);
+}
+
+/// CoolingBuffer.cpp, its constructor: on Klipper, where the tools name at
+/// least two fans between them, each fan once from the highest tool down.
+/// Nothing for a tool that names none.
+fn tool_part_fans(settings: &Settings, tool: usize) -> Vec<(String, bool)> {
+    if settings.text("gcode_flavor") != Some("klipper") {
+        return Vec::new();
+    }
+    let names: Vec<&str> = (settings.texts("tool_part_fan_name").unwrap_or_default())
+        .iter()
+        .map(|name| name.trim())
+        .collect();
+    let own = names.get(tool).copied().unwrap_or_default();
+    let mut fans: Vec<(String, bool)> = Vec::new();
+    for name in names.iter().rev().filter(|name| !name.is_empty()) {
+        if !fans.iter().any(|(fan, _)| fan == name) {
+            fans.push(((*name).to_owned(), *name == own));
+        }
+    }
+    if own.is_empty() || fans.len() < 2 {
+        fans.clear();
+    }
+    fans
 }
 
 #[cfg(test)]

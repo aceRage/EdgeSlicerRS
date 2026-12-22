@@ -5020,6 +5020,22 @@ impl Sliced {
             .filter(|filament| !self.print.single_nozzle && *filament > self.print.tools)
     }
 
+    /// The settings with the nozzle the grouping put each filament on, where
+    /// the process's values go by it (`process_extruder_values`): on an
+    /// automatic map the project's own says nothing of this plate.
+    fn with_settled_map<'a>(&self, settings: &'a Settings) -> Cow<'a, Settings> {
+        let split = settings.flag("process_extruder_values").ok().flatten() == Some(true);
+        match &self.plate_facts.nozzles {
+            Some(map) if split => {
+                let mut own = settings.clone();
+                let extruders = map.extruders.iter().map(u32::to_string).collect();
+                own.insert("filament_map", Value::Many(extruders));
+                Cow::Owned(own)
+            }
+            _ => Cow::Borrowed(settings),
+        }
+    }
+
     /// The print as G-code, with `produced_at` as the time in its first
     /// line. Nothing is returned for a print that would leave the bed.
     pub fn gcode(&self, produced_at: &str) -> Result<Gcode, Failure> {
@@ -5048,8 +5064,11 @@ impl Sliced {
             )
             .into());
         }
+        let print_of = |settings: &Settings, filament: usize| {
+            PrintSettings::for_filament(&self.with_settled_map(settings), filament)
+        };
         let mut prints: Vec<PrintSettings> = (0..highest)
-            .map(|filament| PrintSettings::for_filament(&self.settings, filament))
+            .map(|filament| print_of(&self.settings, filament))
             .collect::<Result<_, _>>()?;
         // The last filament unloaded over the tower once the print is done.
         let final_purge = (self.tower.layers.iter().enumerate()).find_map(|(index, layer)| {
@@ -5117,7 +5136,7 @@ impl Sliced {
         for (key, filament) in self.keys.iter().zip(&self.slots) {
             region_of.push(match self.regions.own(*key) {
                 Some(region) => {
-                    let mut print = PrintSettings::for_filament(&region.settings, filament - 1)?;
+                    let mut print = print_of(&region.settings, filament - 1)?;
                     print.produced_at = Some(produced_at.to_owned());
                     print.own_heights = self.below.is_some();
                     print.own_layers.clone_from(&self.own_layers);
@@ -5162,7 +5181,7 @@ impl Sliced {
                     Some(settings) => Some(match prints_of.get(&(*group, filament)) {
                         Some(at) => *at,
                         None => {
-                            let mut print = PrintSettings::for_filament(settings, filament - 1)?;
+                            let mut print = print_of(settings, filament - 1)?;
                             print.produced_at = Some(produced_at.to_owned());
                             print.own_heights = self.below.is_some();
                             print.own_layers.clone_from(&self.own_layers);
