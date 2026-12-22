@@ -129,6 +129,9 @@ pub(crate) struct Entry {
     pub(crate) layer: usize,
     /// Which of the filaments in use, counting from 0.
     pub(crate) filament: usize,
+    /// Whether it lays only the supports the change to it is flushed into,
+    /// and a turn in the same filament the rest of the layer after it.
+    pub(crate) flushes: bool,
     /// What it lays on the prime tower.
     pub(crate) lines: Vec<ExtrusionPath>,
     /// What the tool before it lays there first of all.
@@ -383,7 +386,7 @@ fn laid_round(objects: &[(Point2, Point2, Point2)], line: &ExtrusionLoop) -> usi
 /// Which of `objects` (bounds and middle) an island starting at `point`
 /// belongs to: of those whose bounds hold it, the one with the smallest
 /// bounds, as [`frame_of`] picks; else the one whose bounds are nearest.
-fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> usize {
+pub(crate) fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> usize {
     let area = |(low, high, _): &(Point2, Point2, Point2)| {
         i128::from(high.x - low.x) * i128::from(high.y - low.y)
     };
@@ -3717,6 +3720,49 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
     }
+    // What of the changes goes into supports instead, those that name no
+    // filament laid in the one flushed into them.
+    let group_settings: Vec<Arc<Settings>> = (layering.groups.iter())
+        .map(|group| Arc::clone(&group.settings))
+        .collect();
+    let mut support_tools = crate::support_filaments::Tools::new(
+        &supports,
+        support_group.clone(),
+        support_filament.clone(),
+        &settings,
+        &group_settings,
+    )?;
+    let flushes = crate::flush_into_support::plan(
+        &settings,
+        &tower_settings,
+        nozzles.as_ref(),
+        &passes,
+        &heights,
+        &rafts,
+        &own,
+        &crate::flush_into_support::print_objects(&objects, &instance_labels),
+        &middles,
+        &supports,
+        &support_group,
+        &support_filament,
+        &layering.group_of,
+        &mut rams,
+        orders
+            .iter()
+            .flatten()
+            .next()
+            .map(|tool| tools[*tool] - 1)
+            .filter(|_| sequence.is_none()),
+    )?;
+    support_tools.settle(
+        &supports,
+        &|layer| {
+            (orders[passes.anchor(layer)].iter())
+                .map(|tool| tools[*tool])
+                .collect()
+        },
+        &|layer, line| flushes.taken(passes.anchor(layer), layer, line),
+    );
     // Bambu's tower (WipeTower.cpp) is planned and laid by edge-tower's
     // `type1` and written as its visits; the other by `plan_changes`.
     let mut bambu_visits: Vec<Vec<edge_gcode::TowerVisit>> = Vec::new();
@@ -3814,6 +3860,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             nozzles.as_ref(),
         )?;
         bambu_visits = laid.visits;
+        for (visits, left) in bambu_visits.iter_mut().zip(&flushes.left) {
+            let changing = visits.iter_mut().filter(|visit| visit.tool_change);
+            for (visit, left) in changing.zip(left) {
+                visit.flush = *left;
+            }
+        }
         laid.tower
     } else {
         if (stands[..up_to].iter()).all(|stand| *stand == edge_tower::Stand::Own)
@@ -3883,8 +3935,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .filter(|filament| index < layers.len() && on_layer(*filament, index))
                         .collect();
                     // One that lays only supports there has its turn too.
-                    let lays_supports = (support_filament.get(index))
-                        .is_some_and(|lines| lines.contains(&tools[*tool]));
+                    let lays_supports = support_tools.lays(index, tools[*tool], false);
                     if printing.is_empty() && !alone && !lays_supports {
                         Vec::new()
                     } else if printing.is_empty() {
@@ -4206,20 +4257,34 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     for index in 0..orders.len() {
         // Each tool's turn on the layer; in a pass, on each layer of the pass
         // in turn, the lowest first.
-        let turns: Vec<(usize, usize)> = match passes.members(index) {
-            members if members.len() == 1 => {
-                (orders[index].iter().map(|filament| (index, *filament))).collect()
+        // The supports a change is flushed into go before the rest of its
+        // tool's, of every layer of the pass (GCode.cpp `process_layer`,
+        // `print_wipe_extrusions`).
+        let mut turns: Vec<(usize, usize, bool)> = Vec::new();
+        for tool in &tool_orders[passes.anchor(index)] {
+            let Some(slot) = tool_of.iter().position(|own| own == tool) else {
+                continue;
+            };
+            let flushed = |layer: usize| support_tools.lays(layer, tools[*tool], true);
+            turns.extend(
+                (passes.members(index))
+                    .filter(|layer| flushed(*layer))
+                    .map(|layer| (layer, slot, true)),
+            );
+            for layer in passes.members(index) {
+                turns.extend(
+                    (orders[layer].iter())
+                        .filter(|filament| tool_of[**filament] == *tool)
+                        // Not a turn that has only those to lay.
+                        .filter(|filament| {
+                            !flushed(layer)
+                                || on_layer(**filament, layer)
+                                || support_tools.lays(layer, tools[*tool], false)
+                        })
+                        .map(|filament| (layer, *filament, false)),
+                );
             }
-            members => (tool_orders[index].iter())
-                .flat_map(|tool| {
-                    members.clone().flat_map(|layer| {
-                        (orders[layer].iter())
-                            .filter(|filament| tool_of[**filament] == *tool)
-                            .map(move |filament| (layer, *filament))
-                    })
-                })
-                .collect(),
-        };
+        }
         if turns.is_empty() {
             continue;
         }
@@ -4233,7 +4298,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // wall, a layer with no change) go to the layer's first turn, each
         // change's to the turn it starts.
         let mut visits = bambu_visits.get(index).into_iter().flatten().peekable();
-        for (turn, (layer, filament)) in turns.iter().enumerate() {
+        for (turn, (layer, filament, flushes)) in turns.iter().enumerate() {
             let mut lines = Vec::new();
             let (mut ram, mut enter, mut wipe, mut laid) = (None, Vec::new(), None, 0);
             let mut mine: Vec<edge_gcode::TowerVisit> = Vec::new();
@@ -4292,6 +4357,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             entries.push(Entry {
                 layer: *layer,
                 filament: *filament,
+                flushes: *flushes,
                 lines,
                 before,
                 first_speed: (laid_tower.first_speed > 0, made < laid_tower.first_speed),
@@ -4305,20 +4371,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
 
     // The turn each support line is laid in.
-    let group_settings: Vec<Arc<Settings>> = (layering.groups.iter())
-        .map(|group| Arc::clone(&group.settings))
-        .collect();
-    let support_tools = crate::support_filaments::Tools::new(
-        &supports,
-        support_group.clone(),
-        support_filament,
-        &settings,
-        &group_settings,
-    )?;
     let support_turn = support_tools.turns(
         &supports,
         &(entries.iter())
-            .map(|entry| (entry.layer, used[entry.filament]))
+            .map(|entry| (entry.layer, used[entry.filament], entry.flushes))
             .collect::<Vec<_>>(),
     );
 
@@ -4459,7 +4515,7 @@ pub(crate) struct OverRaft {
     /// The regions of its objects.
     keys: Vec<usize>,
     /// The tops of its objects' own layers, in mm over the bed.
-    tops: Arc<[f64]>,
+    pub(crate) tops: Arc<[f64]>,
     /// How many layers the raft has, those in the gap over it left out.
     layers: usize,
 }
@@ -5320,9 +5376,12 @@ impl Sliced {
                         None => &[],
                     },
                     support_own: &support_own[entry],
-                    loops: &own.loops,
-                    islands: &own.islands,
-                    paths: &self.fills_by[*filament][index],
+                    loops: if turn.flushes { &[] } else { &own.loops },
+                    islands: if turn.flushes { &[] } else { &own.islands },
+                    paths: match turn.flushes {
+                        true => &[],
+                        false => &self.fills_by[*filament][index],
+                    },
                     shelter: &self.shelter[index],
                     below: match &self.below {
                         Some(below) => &below[index],
@@ -5341,6 +5400,7 @@ impl Sliced {
             .filter(|_| !self.contours.is_empty())
             .map(|turn| {
                 (self.contours.get(turn.filament))
+                    .filter(|_| !turn.flushes)
                     .and_then(|layers| layers.get(turn.layer))
                     .unwrap_or(&none)
             })

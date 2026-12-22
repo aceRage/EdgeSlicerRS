@@ -801,7 +801,6 @@ mod tests {
             "support_fast_purge_mode",
             "support_filament_matching",
             "support_group",
-            "support_interface_not_for_body",
             "support_ironing_direction",
             "support_ironing_flow",
             "support_ironing_inset",

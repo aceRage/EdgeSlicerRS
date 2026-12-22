@@ -507,7 +507,8 @@ impl TowerSettings {
                 // Said below, with the rest of what that tower leaves out.
             }
             // Where the reference would flush into the print instead
-            // (ToolOrdering.cpp `mark_wiping_extrusions`).
+            // (ToolOrdering.cpp `mark_wiping_extrusions`). Into supports,
+            // so does the engine.
             if purge_in_tower || bambu_tower {
                 let into = if bambu_tower {
                     "the printer's own purge"
@@ -517,9 +518,8 @@ impl TowerSettings {
                 for (key, what) in [
                     ("flush_into_infill", "infill"),
                     ("flush_into_objects", "objects"),
-                    ("flush_into_support", "support"),
                 ] {
-                    if settings.flag(key)?.unwrap_or(key == "flush_into_support") {
+                    if settings.flag(key)?.unwrap_or(false) {
                         unsupported.push(format!(
                             "{key} \"1\": nothing is flushed into {what}; the whole flushing \
                              volume goes into {into}"
@@ -737,15 +737,38 @@ impl TowerSettings {
     pub fn wipe_volume_on(&self, old: usize, new: usize, nozzle: usize) -> f64 {
         match (self.flush_in(old, new, nozzle, self.filaments)).filter(|_| self.purge_in_tower) {
             Some(volume) => {
-                let least = (self.minimal_purge.get(new))
-                    .or(self.minimal_purge.last())
-                    .copied()
-                    .unwrap_or(15.0) as f32;
+                let least = self.least_purge(new);
                 let flushed = volume as f32 * self.flush_multiplier as f32 - least;
                 f64::from(flushed.max(0.0) + least)
             }
             None => self.prime_volume,
         }
+    }
+
+    /// What a change flushes that may go into the print instead, in mm³ and
+    /// single precision (Print.cpp `_make_wipe_tower`): on Bambu's tower the
+    /// flushing volume times the multiplier, on the other, where the project
+    /// purges in it, what of that is over [`Self::least_purge`]. None where
+    /// nothing is flushed so.
+    pub fn flushed_on(&self, old: usize, new: usize, nozzle: usize) -> Option<f32> {
+        if !self.enabled || !(self.bambu_tower || self.purge_in_tower) {
+            return None;
+        }
+        let volume = self.flush_in(old, new, nozzle, self.filaments)?;
+        let flushed = (f64::from(volume as f32) * self.flush_multiplier) as f32;
+        Some(match self.bambu_tower {
+            true => flushed,
+            false => flushed - self.least_purge(new),
+        })
+    }
+
+    /// The least a change onto filament `new` lays on the tower, in mm³
+    /// (`filament_minimal_purge_on_wipe_tower`).
+    pub fn least_purge(&self, new: usize) -> f32 {
+        (self.minimal_purge.get(new))
+            .or(self.minimal_purge.last())
+            .copied()
+            .unwrap_or(15.0) as f32
     }
 
     /// What going from filament `old` to filament `new` (counting from 0)
@@ -4877,7 +4900,7 @@ mod tests {
             .iter()
             .map(|note| note.split(' ').next().unwrap())
             .collect();
-        assert_eq!(said, ["flush_into_infill", "flush_into_support"]);
+        assert_eq!(said, ["flush_into_infill"]);
         // With nothing rammed, pressure advance is left alone as it is there.
         let pressure = read(
             r#"{"enable_prime_tower": "1", "enable_change_pressure_when_wiping": "1",

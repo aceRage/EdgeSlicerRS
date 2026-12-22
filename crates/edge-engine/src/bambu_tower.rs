@@ -309,6 +309,7 @@ pub(crate) fn plan(
                 wipe_path: visit.wipe_path.iter().map(|p| bed(*p)).collect(),
                 finish_first: visit.is_finish_first,
                 tool_change: visit.is_tool_change,
+                flush: None,
                 reheats_after_cooling: visit.reheats_after_cooling,
                 is_contact: visit.is_contact,
                 wipe_avoid_x,

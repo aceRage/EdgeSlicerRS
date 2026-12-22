@@ -1,7 +1,8 @@
 //! Which turn of its layer each support line is laid in: that of the
 //! filament chosen for it (`support_filament`,
 //! `support_interface_filament`, of the plate, an object or a part), or
-//! of one already in use where any will do (GCode.cpp `process_layer`).
+//! of one already in use where any will do, a change flushed into it first
+//! of all (`crate::flush_into_support`; GCode.cpp `process_layer`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,6 +11,8 @@ use std::{
 
 use edge_config::{ConfigError, Settings};
 use edge_extrusion::{ExtrusionPath, Role};
+
+use crate::flush_into_support::Taken;
 
 /// Takes the filament each line is asked to be laid in off the lines
 /// (`edge_support::generate_with`), those above `count` the first, as the
@@ -39,6 +42,10 @@ pub(crate) struct Tools {
     /// only some part's dense layers are laid in.
     dense: Vec<usize>,
     a_parts: BTreeMap<usize, BTreeSet<usize>>,
+    /// The filament each line is laid in ([`Self::settle`]), from 1, and
+    /// whether it is among those a change is flushed into, which are laid
+    /// before anything else in that filament.
+    laid: Vec<Vec<(usize, bool)>>,
 }
 
 impl Tools {
@@ -70,6 +77,7 @@ impl Tools {
                 .unwrap_or_default(),
             dense,
             a_parts: BTreeMap::new(),
+            laid: Vec::new(),
         };
         for (layer, lines) in supports.iter().enumerate() {
             for (at, line) in lines.iter().enumerate() {
@@ -112,18 +120,68 @@ impl Tools {
         Some(!soluble && !a_parts && !dense)
     }
 
-    /// The turn, an index into `entries` (each one's layer and filament),
-    /// of every support line: the first in a filament that suits it, else
-    /// the first of its layer. Empty where all of each layer's go with the
+    /// The filament every line is laid in, of those of `order`, its layer's
+    /// from 1 in the order they print there, on a shared pass the whole
+    /// pass's: the one asked for, else the one flushed into it (`taken`, by
+    /// layer and line), else the first that suits it, else the first.
+    pub(crate) fn settle(
+        &mut self,
+        supports: &[Vec<ExtrusionPath>],
+        order: &dyn Fn(usize) -> Vec<usize>,
+        taken: &dyn Fn(usize, usize) -> Taken,
+    ) {
+        self.laid = (supports.iter().enumerate())
+            .map(|(layer, lines)| {
+                let order = match lines.is_empty() {
+                    true => Vec::new(),
+                    false => order(layer),
+                };
+                (lines.iter().enumerate())
+                    .map(|(at, line)| {
+                        let taken = taken(layer, at);
+                        let [body, dense] = [taken.body, taken.dense]
+                            .map(|filament| filament.map(|filament| filament + 1));
+                        let is_body = line.role == Role::Support;
+                        let into = if is_body { body } else { dense };
+                        let filament = match self.asked[layer][at] {
+                            0 => into.unwrap_or_else(|| {
+                                (order.iter().copied())
+                                    .find(|filament| {
+                                        !(is_body && dense == Some(*filament))
+                                            && self.suits(layer, at, line.role, *filament)
+                                                == Some(true)
+                                    })
+                                    .or(order.first().copied())
+                                    .unwrap_or(0)
+                            }),
+                            asked => asked,
+                        };
+                        let flushed = filament != 0 && [body, dense].contains(&Some(filament));
+                        (filament, flushed)
+                    })
+                    .collect()
+            })
+            .collect();
+    }
+
+    /// Whether some of the layer's lines are laid in `filament`, those a
+    /// change is flushed into or the others.
+    pub(crate) fn lays(&self, layer: usize, filament: usize, flushed: bool) -> bool {
+        (self.laid.get(layer)).is_some_and(|lines| lines.contains(&(filament, flushed)))
+    }
+
+    /// The turn, an index into `entries` (each one's layer and filament, and
+    /// whether it lays what a change is flushed into), of every support
+    /// line: the first in its filament, else the first of its layer. Empty where all of each layer's go with the
     /// turn that starts it. A layer's turns need not follow one another:
     /// between those of a shared pass lie the other layers' of the pass.
     pub(crate) fn turns(
         &self,
         supports: &[Vec<ExtrusionPath>],
-        entries: &[(usize, usize)],
+        entries: &[(usize, usize, bool)],
     ) -> Vec<Vec<usize>> {
         let mut on: Vec<Vec<usize>> = vec![Vec::new(); supports.len()];
-        for (entry, (layer, _)) in entries.iter().enumerate() {
+        for (entry, (layer, ..)) in entries.iter().enumerate() {
             if let Some(turns) = on.get_mut(*layer) {
                 turns.push(entry);
             }
@@ -132,14 +190,11 @@ impl Tools {
         let mut apart = false;
         for (layer, (lines, here)) in supports.iter().zip(&on).enumerate() {
             let first = here.first().copied().unwrap_or(entries.len());
-            let on_layer: Vec<usize> = (lines.iter().enumerate())
-                .map(|(at, line)| {
+            let on_layer: Vec<usize> = (0..lines.len())
+                .map(|at| {
+                    let (filament, flushed) = self.laid[layer][at];
                     (here.iter().copied())
-                        .find(|turn| {
-                            let filament = entries[*turn].1;
-                            (self.suits(layer, at, line.role, filament))
-                                .unwrap_or_else(|| self.asked[layer][at] == filament)
-                        })
+                        .find(|turn| entries[*turn] == (layer, filament, flushed))
                         .unwrap_or(first)
                 })
                 .collect();
@@ -182,15 +237,32 @@ mod tests {
 
     /// The turns of a body line and a dense line on one layer.
     fn turns_of(plate: &Settings, asked: [usize; 2], entries: &[(usize, usize)]) -> Vec<usize> {
+        turns_with(plate, asked, entries, Taken::default())
+    }
+
+    /// The same where changes are flushed into them.
+    fn turns_with(
+        plate: &Settings,
+        asked: [usize; 2],
+        entries: &[(usize, usize)],
+        taken: Taken,
+    ) -> Vec<usize> {
         let supports = [vec![
             line(Role::Support, 0),
             line(Role::SupportInterface, 0),
         ]];
-        Tools::new(&supports, Vec::new(), vec![asked.to_vec()], plate, &[])
-            .unwrap()
-            .turns(&supports, entries)
-            .pop()
-            .unwrap_or_default()
+        let mut tools =
+            Tools::new(&supports, Vec::new(), vec![asked.to_vec()], plate, &[]).unwrap();
+        let order: Vec<usize> = entries.iter().map(|entry| entry.1).collect();
+        tools.settle(&supports, &|_| order.clone(), &|_, _| taken);
+        let entries: Vec<_> = (entries.iter())
+            .flat_map(|(layer, filament)| {
+                let flushes = tools.lays(*layer, *filament, true);
+                let own = (*layer, *filament, false);
+                (flushes.then_some((*layer, *filament, true)).into_iter()).chain([own])
+            })
+            .collect();
+        tools.turns(&supports, &entries).pop().unwrap_or_default()
     }
 
     #[test]
@@ -207,10 +279,39 @@ mod tests {
         let supports = [Vec::new(), lines(), lines()];
         let asked = vec![Vec::new(), vec![0, 2], vec![0, 2]];
         let entries = [(0, 1), (1, 1), (2, 1), (1, 2), (2, 2)];
-        let turns = Tools::new(&supports, Vec::new(), asked, &plate, &[])
-            .unwrap()
-            .turns(&supports, &entries);
+        let mut tools = Tools::new(&supports, Vec::new(), asked, &plate, &[]).unwrap();
+        tools.settle(&supports, &|_| vec![1, 2], &|_, _| Taken::default());
+        let turns = tools.turns(&supports, &entries.map(|(layer, own)| (layer, own, false)));
         assert_eq!(turns, [vec![], vec![1, 3], vec![2, 4]]);
+    }
+
+    #[test]
+    fn what_a_change_is_flushed_into_has_a_turn_of_its_own() {
+        let into = |body: Option<usize>, dense: Option<usize>| Taken { body, dense };
+        let entries = [(0, 1), (0, 2)];
+        let any = plate("0", "0", ["0"; 3]);
+        // Turns: filament 1, 2 flushing, 2.
+        assert_eq!(
+            turns_with(&any, [0, 0], &entries, into(Some(1), Some(1))),
+            [1, 1]
+        );
+        // The dense layers left over go with the layer's first filament.
+        assert_eq!(
+            turns_with(&any, [0, 0], &entries, into(Some(1), None)),
+            [1, 0]
+        );
+        // The body keeps off what the dense layers took: turns 1 flushing,
+        // 1, 2.
+        assert_eq!(
+            turns_with(&any, [0, 0], &entries, into(None, Some(0))),
+            [2, 0]
+        );
+        // A named filament stays.
+        let named = plate("0", "1", ["0"; 3]);
+        assert_eq!(
+            turns_with(&named, [0, 1], &entries, into(Some(1), None)),
+            [1, 0]
+        );
     }
 
     #[test]

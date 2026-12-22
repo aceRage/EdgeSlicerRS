@@ -1791,8 +1791,19 @@ Known gap: typed settings (values are text until a stage needs them).
     project export would. The reference's window instead gives such a
     project the 280 mm³ default when it opens it, and works volumes
     out only when a colour changes, a filament is added or "Re-calculate"
-    is pressed; that under-purge is not followed. Not done, and said in a note:
-    flushing into infill, objects or support.
+    is pressed; that under-purge is not followed.
+  - What a change flushes goes into the supports of its layer first
+    (`flush_into_support`, on by default, of the plate or an object;
+    ToolOrdering.cpp `mark_wiping_extrusions`): supports and dense layers
+    that name no filament are laid in the one the change brings, before
+    anything else in it, over all the layers of a shared pass, and the
+    printer's own purge, or the tower's block where the project purges in
+    the tower, takes what is left. Neither soluble nor support filaments
+    are flushed so, nor anything into a raft or with no prime tower. Thirteen
+    plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
+    filament and the same changes as the reference, each flush within
+    0.03 mm of filament. Tree supports differ by their own few mm. Not
+    done, and said in a note: flushing into infill or objects.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to

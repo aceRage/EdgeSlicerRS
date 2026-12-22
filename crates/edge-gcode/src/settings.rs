@@ -2750,6 +2750,15 @@ impl NozzleMap {
             .get(filament)
             .map_or(0, |extruder| extruder.saturating_sub(1) as usize)
     }
+
+    /// The nozzle a filament prints from, by its number among the
+    /// printer's, or its extruder's where the map names none.
+    pub fn nozzle(&self, filament: usize) -> usize {
+        match self.nozzles.get(filament) {
+            Some(nozzle) if *nozzle >= 0 => *nozzle as usize,
+            _ => self.extruder(filament),
+        }
+    }
 }
 
 /// One copy printed whole before the next starts (GCode.cpp `_do_export`,

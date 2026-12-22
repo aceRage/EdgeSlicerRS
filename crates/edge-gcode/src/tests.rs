@@ -5248,6 +5248,16 @@ fn a_printer_of_one_nozzle_is_told_how_much_to_flush() {
         tool.flush_volumes = vec![0.0, 150.0, 100.0, 0.0];
     }
     let (text, _) = in_filaments(&[&[0, 1], &[1, 0]], &settings);
+    // As much where the one nozzle's diameter is given for each filament.
+    for tool in &mut settings {
+        (tool.tools, tool.single_nozzle) = (2, true);
+    }
+    let (again, _) = in_filaments(&[&[0, 1], &[1, 0]], &settings);
+    let flushes = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with("; flush "));
+        lines.map(str::to_owned).collect()
+    };
+    assert_eq!(flushes(&again), flushes(&text));
     let flushes: Vec<&str> = text
         .lines()
         .filter(|line| line.starts_with("; flush "))
@@ -5647,6 +5657,7 @@ fn bambus_tower_visit_is_written_where_the_tower_stands_with_the_change_in_its_p
         wipe_path: vec![at(109.0, 52.0), at(100.0, 52.0)],
         finish_first: true,
         tool_change: true,
+        flush: None,
         reheats_after_cooling: true,
         ..TowerVisit::default()
     };
@@ -5697,6 +5708,7 @@ fn bambus_tower_flushes_at_least_100_cubic_millimetres() {
     let visit = TowerVisit {
         gcode: "[change_filament_gcode]\nG1 X5.000 Y1.000 E0.2000 F3000\n".into(),
         tool_change: true,
+        flush: None,
         reheats_after_cooling: true,
         ..TowerVisit::default()
     };
@@ -5760,6 +5772,27 @@ fn bambus_tower_flushes_at_least_100_cubic_millimetres() {
     assert_eq!(tower.len(), 3, "{tower:?}");
     assert_eq!(tower[1], format!("; flush {floored} {floored} 0"));
     assert_eq!(tower[2], "; flush 0 0 0");
+    // Of 200 mm³ 60 went into supports: 140 are left to flush, and of one
+    // all used up nothing.
+    let left = |left: f64| -> String {
+        let visits = [TowerVisit {
+            flush: Some(left),
+            ..visits[0].clone()
+        }];
+        let layers = [0, 1].map(|filament| Layer {
+            filament,
+            visits: &visits,
+            ..first
+        });
+        let mut out = Vec::new();
+        let tools = [tool(true, 200.0, 0.0), tool(true, 200.0, 0.0)];
+        write_tools(&mut out, &layers, &tools).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let mut flushes = text.lines().filter(|line| line.starts_with("; flush "));
+        flushes.next_back().unwrap().to_owned()
+    };
+    assert!(left(140.0).starts_with(&format!("; flush {}", &length(140.0)[..6])));
+    assert_eq!(left(0.0), "; flush 0 0 0");
     // With no tower the change gives the volume as it is (`set_extruder`).
     let bare = flushes([0, 1, 0], false);
     assert!(
@@ -7221,6 +7254,7 @@ fn two_nozzles_on_bambus_tower_ram_before_a_change_onto_the_other() {
         change_start: at(108.0, 52.0),
         end: at(109.0, 52.0),
         tool_change: true,
+        flush: None,
         is_contact: true,
         wipe_avoid_x: 163.5,
         nozzle_change: nozzle_change.then(|| ramming.clone()),
