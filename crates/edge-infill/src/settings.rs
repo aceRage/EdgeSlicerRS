@@ -130,6 +130,14 @@ pub struct InfillSettings {
     /// `undertop_surface_pattern` sets it apart: whether its lines are
     /// joined and swept in order ([`crate::FillParams::under_top`]).
     pub under_top: Option<(bool, bool)>,
+    /// Sparse fill made denser right below top shells
+    /// (`under_top_infill_*`), and whether this region's can be: not a
+    /// pattern that sets its own density.
+    pub reinforcement: Option<crate::Reinforcement>,
+    pub can_reinforce: bool,
+    /// Whether sparse lines turn back where they would cross
+    /// ([`crate::FillParams::non_crossing`]).
+    pub non_crossing: bool,
     /// The layers whose sparse fill is made solid (`extra_solid_infills`,
     /// read by [`extra_solid_layer`]); empty for none.
     pub extra_solid_infills: String,
@@ -177,6 +185,15 @@ pub struct InfillSettings {
     /// How many walls there are, which sets how far a surface reaches
     /// into solid fill to anchor.
     pub wall_loops: usize,
+    /// Whether a top surface below the last layer keeps only its outer
+    /// wall, and a bottom one above the first (`only_one_wall_top`,
+    /// `only_one_wall_bottom`).
+    pub one_wall: [bool; 2],
+    /// How far top surfaces are grown and how far from the walls, in mm,
+    /// and which way (`top_surface_expansion`, `.._margin`,
+    /// `.._direction`); then the same for bottom ones. No distance leaves
+    /// them.
+    pub surface_growth: [(f64, f64, crate::GrowthDirection); 2],
     pub widths: LineWidths,
     /// Fill over air: its plastic as a share of a normal line's, whether
     /// it is a round thread instead of a flattened line, and how closely
@@ -366,6 +383,9 @@ impl Default for InfillSettings {
             top_surface_density: 1.0,
             bottom_surface_density: 1.0,
             under_top: None,
+            reinforcement: None,
+            can_reinforce: true,
+            non_crossing: false,
             extra_solid_infills: String::new(),
             smooth_factor: 0.0,
             resolution: 0.01,
@@ -384,6 +404,8 @@ impl Default for InfillSettings {
             outer_wall_line_width: unset,
             inner_wall_line_width: unset,
             wall_loops: 2,
+            one_wall: [false; 2],
+            surface_growth: [(0.0, 0.0, crate::GrowthDirection::Both); 2],
             widths: LineWidths {
                 line_width: unset,
                 initial_layer_line_width: unset,
@@ -419,6 +441,32 @@ impl Default for InfillSettings {
             unsupported: Vec::new(),
         }
     }
+}
+
+/// `key`, how far a kind of surface is grown, with its margin and its
+/// direction.
+fn surface_growth(
+    settings: &Settings,
+    [distance, margin, way]: [&str; 3],
+) -> Result<(f64, f64, crate::GrowthDirection), ConfigError> {
+    use crate::GrowthDirection::{Both, Inward, Outward};
+    let direction = match settings.text(way) {
+        None | Some("inward_and_outward") => Both,
+        Some("inward") => Inward,
+        Some("outward") => Outward,
+        Some(other) => {
+            return Err(ConfigError::BadValue {
+                key: way.into(),
+                found: other.into(),
+                expected: "inward_and_outward, inward or outward",
+            });
+        }
+    };
+    Ok((
+        settings.float(distance)?.unwrap_or(0.0),
+        settings.float(margin)?.unwrap_or(0.0),
+        direction,
+    ))
 }
 
 impl InfillSettings {
@@ -662,6 +710,57 @@ impl InfillSettings {
         // short of full (Fill.cpp `group_fills`); otherwise the setting
         // changes nothing.
         let top_shell_layers = count("top_shell_layers", defaults.top_shell_layers)?;
+        // `crossing` lays these patterns as `default` does: the two differ
+        // for the octree ones alone, laid several lines wide (Fill.cpp
+        // `group_fills`), which are not made here. Nor is an octree pattern
+        // whose lines turn back: grid is laid for it, crossing.
+        let non_crossing = match settings.text("sparse_infill_strategy") {
+            None | Some("default" | "crossing") => false,
+            Some("non_crossing") => unsupported_pattern.is_none(),
+            Some(other) => {
+                return Err(ConfigError::BadValue {
+                    key: "sparse_infill_strategy".into(),
+                    found: other.into(),
+                    expected: "default, crossing or non_crossing",
+                });
+            }
+        };
+        // PrintConfig.hpp `supports_under_top_infill`.
+        let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD)
+            || unsupported_pattern.as_deref() == Some("tpmsfk");
+        let can_reinforce = !matches!(
+            unsupported_pattern.as_deref(),
+            Some("adaptivecubic" | "supportcubic" | "lightning" | "lockedzag")
+        ) && !(graded
+            && (settings.text("adaptive_infill_mode")).is_some_and(|mode| mode != "disabled"));
+        let reinforcement = {
+            let layers = settings.integer("under_top_infill_layers")?.unwrap_or(0);
+            let percent = match settings.float_or_percent("under_top_infill_density")? {
+                Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => percent,
+                None => 40.0,
+            };
+            let topmost = match settings.text("under_top_infill_scope") {
+                None | Some("all_exposed") => false,
+                Some("topmost") => true,
+                Some(other) => {
+                    return Err(ConfigError::BadValue {
+                        key: "under_top_infill_scope".into(),
+                        found: other.into(),
+                        expected: "all_exposed or topmost",
+                    });
+                }
+            };
+            let min_width = settings.float("under_top_infill_min_width")?.unwrap_or(0.0);
+            usize::try_from(layers)
+                .ok()
+                .filter(|layers| *layers > 0 && (1.0..=99.0).contains(&percent))
+                .map(|layers| crate::Reinforcement {
+                    layers,
+                    density: percent / 100.0,
+                    topmost,
+                    min_width,
+                })
+        };
         let under_top = match settings.text("undertop_surface_pattern") {
             Some(pattern)
                 if pattern != "default" && top_shell_layers > 2 && top_surface_density < 1.0 =>
@@ -803,6 +902,9 @@ impl InfillSettings {
             top_surface_density,
             bottom_surface_density,
             under_top,
+            reinforcement,
+            can_reinforce,
+            non_crossing,
             extra_solid_infills: settings
                 .text("extra_solid_infills")
                 .unwrap_or_default()
@@ -838,6 +940,28 @@ impl InfillSettings {
             outer_wall_line_width: width("outer_wall_line_width")?,
             inner_wall_line_width: width("inner_wall_line_width")?,
             wall_loops: count("wall_loops", defaults.wall_loops)?,
+            one_wall: [
+                flag("only_one_wall_top", false)?,
+                flag("only_one_wall_bottom", false)?,
+            ],
+            surface_growth: [
+                surface_growth(
+                    settings,
+                    [
+                        "top_surface_expansion",
+                        "top_surface_expansion_margin",
+                        "top_surface_expansion_direction",
+                    ],
+                )?,
+                surface_growth(
+                    settings,
+                    [
+                        "bottom_surface_expansion",
+                        "bottom_surface_expansion_margin",
+                        "bottom_surface_expansion_direction",
+                    ],
+                )?,
+            ],
             widths: LineWidths {
                 line_width: width("line_width")?,
                 initial_layer_line_width: width("initial_layer_line_width")?,
@@ -991,7 +1115,81 @@ impl InfillSettings {
             // Set by the caller where shares are shells of their own.
             interface: false,
             held_up: false,
+            top_growth: self.growth(layer_height, layer_height, true)?[0],
+            bottom_growth: self.growth(layer_height, layer_height, true)?[1],
         })
+    }
+
+    /// How top surfaces are grown and how bottom ones, if they are, given
+    /// the heights of the first layer and of the others, and whether the
+    /// first is laid on the bed and not on a raft. A top surface with
+    /// no fill has nothing to grow, and one without shell layers is none
+    /// (PrintObject.cpp `detect_surfaces_type`).
+    pub fn growth(
+        &self,
+        first_layer_height: f64,
+        layer_height: f64,
+        on_bed: bool,
+    ) -> Result<[Option<crate::Growth>; 2], FlowError> {
+        let nozzle = self.widths.nozzle_diameter;
+        let grown = [
+            self.top_shell_layers > 0 && self.top_surface_density > 0.0,
+            self.bottom_shell_layers > 0,
+        ];
+        let mut found = [None; 2];
+        for (at, grows) in grown.into_iter().enumerate() {
+            let (distance, margin, direction) = self.surface_growth[at];
+            if !grows || distance <= 0.0 {
+                continue;
+            }
+            let loops = if self.one_wall[at] {
+                self.wall_loops.min(1)
+            } else {
+                self.wall_loops
+            };
+            // On the first layer, then on the others.
+            let sizes = |first: bool| -> Result<(Coord, Coord), FlowError> {
+                let height = if first {
+                    first_layer_height
+                } else {
+                    layer_height
+                };
+                let first = first && on_bed;
+                let mut widths = self.widths;
+                let wall = |width| {
+                    Flow::from_widths(&self.widths, width, Flow::auto_width(nozzle), height, first)
+                };
+                let walls = if loops == 0 {
+                    0
+                } else {
+                    wall(self.outer_wall_line_width)?.scaled_width()
+                        + wall(self.inner_wall_line_width)?.scaled_spacing() * (loops - 1) as Coord
+                };
+                if self.initial_layer_infill_line_width > 0.0 {
+                    widths.initial_layer_line_width =
+                        FloatOrPercent::Value(self.initial_layer_infill_line_width);
+                }
+                let (width, auto) = if at == 0 {
+                    (self.top_surface_line_width, nozzle)
+                } else {
+                    (
+                        self.internal_solid_infill_line_width,
+                        Flow::auto_width(nozzle),
+                    )
+                };
+                let line = Flow::from_widths(&widths, width, auto, height, first)?;
+                Ok((walls, line.scaled_width()))
+            };
+            let (first, others) = (sizes(true)?, sizes(false)?);
+            found[at] = Some(crate::Growth {
+                distance: scaled(distance),
+                direction,
+                margin: scaled(margin),
+                walls: [first.0, others.0],
+                least: [first.1, others.1],
+            });
+        }
+        Ok(found)
     }
 
     /// What the walls take of a face's size on both its sides together, as
@@ -1223,6 +1421,7 @@ impl InfillSettings {
         let bridge = solid.bridging_sized(self.bridge_flow, self.thick_bridges, width)?;
         let internal_bridge =
             solid.bridging_sized(self.bridge_flow, self.thick_internal_bridges, width)?;
+        let non_crossing = self.non_crossing && crate::turning::turns_back(self.pattern);
         Ok(FillParams {
             solid,
             bridge,
@@ -1242,17 +1441,22 @@ impl InfillSettings {
             top_density: self.top_surface_density,
             bottom_density: self.bottom_surface_density,
             under_top: self.under_top,
+            non_crossing,
+            reinforced: self.reinforcement.map(|how| how.density).filter(|density| {
+                self.can_reinforce && self.sparse_infill_density_percent / 100.0 < *density
+            }),
             // Only where it rounds anything, so that two regions that
             // differ in it alone are still filled as one (Fill.cpp).
             smooth: (crate::smooth::sanitize(self.smooth_factor) > 0.0
-                && matches!(
-                    self.pattern,
-                    Pattern::Hilbert
-                        | Pattern::Octagram
-                        | Pattern::Honeycomb
-                        | Pattern::Honeycomb3D
-                        | Pattern::CrossHatch
-                ))
+                && (non_crossing
+                    || matches!(
+                        self.pattern,
+                        Pattern::Hilbert
+                            | Pattern::Octagram
+                            | Pattern::Honeycomb
+                            | Pattern::Honeycomb3D
+                            | Pattern::CrossHatch
+                    )))
             .then_some((
                 self.smooth_factor,
                 crate::smooth::tolerance(self.resolution),
@@ -2062,6 +2266,118 @@ mod tests {
 
     /// PrintRegion.cpp `PrintRegion::flow`: the first layer's fill at a
     /// width of its own, unless each nozzle's process has one.
+    /// PrintObject.cpp `prepare_under_top_infill`, PrintConfig.hpp
+    /// `supports_under_top_infill`.
+    #[test]
+    fn denser_fill_below_tops_is_read_where_the_pattern_can_have_it() {
+        let read = |more: &str| {
+            let settings = format!(
+                r#"{{"under_top_infill_layers": "3", "sparse_infill_density": "15%"{more}}}"#
+            );
+            InfillSettings::from_settings(&Settings::from_json(&settings).unwrap()).unwrap()
+        };
+        let density = |more: &str| read(more).params(0.2, false).unwrap().reinforced;
+        assert_eq!(
+            read("").reinforcement,
+            Some(crate::Reinforcement {
+                layers: 3,
+                density: 0.4,
+                topmost: false,
+                min_width: 0.0
+            })
+        );
+        assert_eq!(density(""), Some(0.4));
+        let own = r#", "under_top_infill_density": "70%", "under_top_infill_scope": "topmost",
+            "under_top_infill_min_width": "2.5""#;
+        assert_eq!(
+            read(own).reinforcement,
+            Some(crate::Reinforcement {
+                layers: 3,
+                density: 0.7,
+                topmost: true,
+                min_width: 2.5
+            })
+        );
+        // Never less than there is, nor for a pattern that sets its own.
+        assert_eq!(density(r#", "under_top_infill_density": "15%""#), None);
+        assert_eq!(density(r#", "sparse_infill_pattern": "lightning""#), None);
+        assert_eq!(density(r#", "sparse_infill_pattern": "gyroid""#), Some(0.4));
+        let graded = r#", "sparse_infill_pattern": "gyroid", "adaptive_infill_mode": "lobes""#;
+        assert_eq!(density(graded), None);
+        let off = InfillSettings::from_settings(&Settings::from_json("{}").unwrap()).unwrap();
+        assert_eq!(off.reinforcement, None);
+    }
+
+    /// Fill.cpp `group_fills`, PrintConfig.hpp `has_infill_strategy`.
+    #[test]
+    fn lines_turn_back_only_in_patterns_that_would_cross() {
+        let read = |strategy: &str, pattern: &str| {
+            let settings = format!(
+                r#"{{"sparse_infill_strategy": "{strategy}", "sparse_infill_pattern": "{pattern}",
+                    "sparse_infill_smooth_factor": "50%"}}"#
+            );
+            InfillSettings::from_settings(&Settings::from_json(&settings).unwrap())
+                .map(|settings| settings.params(0.2, false).unwrap())
+        };
+        for pattern in ["grid", "triangles", "tri-hexagon", "cubic", "quartercubic"] {
+            let params = read("non_crossing", pattern).unwrap();
+            // Only then are there corners to round.
+            assert!(params.non_crossing && params.smooth.is_some(), "{pattern}");
+            for strategy in ["default", "crossing"] {
+                let params = read(strategy, pattern).unwrap();
+                assert!(!params.non_crossing && params.smooth.is_none(), "{pattern}");
+            }
+        }
+        for pattern in ["gyroid", "adaptivecubic"] {
+            assert!(!read("non_crossing", pattern).unwrap().non_crossing);
+        }
+        assert!(read("sideways", "grid").is_err());
+    }
+
+    /// PrintObject.cpp `detect_surfaces_type`: what surfaces are grown by.
+    #[test]
+    fn surfaces_are_grown_inside_the_walls_they_keep() {
+        let growth = |json: &str| {
+            InfillSettings::from_settings(&Settings::from_json(json).unwrap())
+                .unwrap()
+                .growth(0.2, 0.2, true)
+                .unwrap()
+        };
+        assert_eq!(growth("{}"), [None, None]);
+        let base = r#""wall_loops": "3", "outer_wall_line_width": "0.42",
+            "inner_wall_line_width": "0.45", "top_surface_expansion": "1.5",
+            "top_surface_expansion_margin": "0.3",
+            "top_surface_expansion_direction": "inward",
+            "bottom_surface_expansion": "2""#;
+        let [top, bottom] = growth(&format!("{{{base}}}"));
+        let (top, bottom) = (top.unwrap(), bottom.unwrap());
+        assert_eq!((top.distance, top.margin), (scaled(1.5), scaled(0.3)));
+        assert_eq!(top.direction, crate::GrowthDirection::Inward);
+        assert_eq!((bottom.distance, bottom.margin), (scaled(2.0), 0));
+        assert_eq!(bottom.direction, crate::GrowthDirection::Both);
+        // An outer wall and two spacings of 0.45 - 0.2 * (1 - pi / 4).
+        let near = |found: Coord, mm: f64| (found - scaled(mm)).abs() < 20;
+        assert!(near(top.walls[1], 0.42 + 2.0 * 0.407_08), "{:?}", top.walls);
+        assert_eq!(top.walls, bottom.walls);
+        // One wall where the surface keeps only one.
+        let [top, bottom] = growth(&format!(
+            r#"{{{base}, "only_one_wall_top": "1", "only_one_wall_bottom": "1"}}"#
+        ));
+        assert!(near(top.unwrap().walls[1], 0.42));
+        assert!(near(bottom.unwrap().walls[1], 0.42));
+        // No fill, or no shell, and there is nothing to grow.
+        let none = growth(&format!(
+            r#"{{{base}, "top_surface_density": "0%", "bottom_shell_layers": "0"}}"#
+        ));
+        assert_eq!(none, [None, None]);
+        assert!(
+            InfillSettings::from_settings(
+                &Settings::from_json(r#"{"top_surface_expansion_direction": "up"}"#).unwrap()
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn the_first_layers_fill_has_a_width_of_its_own() {
         let widths = |more: &str, first: bool| {

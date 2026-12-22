@@ -23,7 +23,7 @@
 mod branch;
 mod config;
 mod element;
-mod geometry;
+pub(crate) mod geometry;
 mod nodes;
 mod overhangs;
 mod pathing;
@@ -109,14 +109,15 @@ pub(crate) fn build(
     clock.lap("draw");
     let mut layers = finish(job, &config, claims, drawn, tips.roofs)?;
     // What of them is in the raft is drawn with it.
-    let reaching = match job.raft {
+    let mut reaching = match job.raft {
         Some(raft) => in_raft(raft, &mut layers),
         None => Reaching::default(),
     };
     clock.lap("interfaces");
-    let mut out = toolpaths(job, claims, &layers)?;
+    let (mut out, islands) = toolpaths(job, claims, &layers)?;
     clock.lap("toolpaths");
     out.resize(count, Vec::new());
+    reaching.islands = islands;
     Ok((out, reaching))
 }
 
@@ -179,6 +180,7 @@ fn in_raft(raft: &Raft, layers: &mut Layers) -> Reaching {
         beside: dense.swap_remove(count - 1),
         bodies: taken(&mut layers.base),
         trees: true,
+        islands: Vec::new(),
     }
 }
 
@@ -378,12 +380,12 @@ fn toolpaths(
     job: &Job<'_>,
     claims: &Claims,
     layers: &Layers,
-) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
+) -> Result<(Vec<Vec<ExtrusionPath>>, Vec<Polys>), SupportError> {
     let settings = job.settings;
     let count = layers.base.len();
     (0..count)
         .into_par_iter()
-        .map(|layer| -> Result<Vec<ExtrusionPath>, SupportError> {
+        .map(|layer| -> Result<_, SupportError> {
             // Over a raft no layer of theirs is on the bed.
             let first = layer == 0 && job.raft.is_none();
             let flow = settings.flow(job.height_of(layer), first)?;
@@ -455,7 +457,18 @@ fn toolpaths(
                 )?;
                 own.asks_for(&mut paths[from..]);
             }
-            Ok(paths)
+            // The bodies and every part's dense layers.
+            let mut covered = base;
+            for own in &layers.dense {
+                covered.extend(own.contacts[layer].iter().cloned());
+                covered.extend(own.interfaces[layer].iter().cloned());
+                covered.extend(own.bottom_interfaces[layer].iter().cloned());
+            }
+            if let Some(bed) = &job.bed {
+                covered = intersection(&covered, std::slice::from_ref(bed))?;
+            }
+            Ok((paths, union(&covered)?))
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map(|laid| laid.into_iter().unzip())
 }

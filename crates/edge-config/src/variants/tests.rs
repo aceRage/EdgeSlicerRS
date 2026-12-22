@@ -294,3 +294,41 @@ fn a_filament_reads_its_own_extruders_process_values() {
     );
     assert_eq!(entries(&h2d), [4, 2]);
 }
+
+/// The H2C's hotend rates are laid out per (extruder, nozzle variant), three
+/// for the left and two for the right, whose rack hotends cool twice as fast.
+#[test]
+fn an_extruder_reads_its_own_variants_entry() {
+    let list = |values: &[&str]| -> Vec<String> { values.iter().map(|v| v.to_string()).collect() };
+    let ids = list(&["1", "1", "1", "2", "2"]);
+    let variants = list(&[
+        "Direct Drive Standard",
+        "Direct Drive High Flow",
+        "Direct Drive TPU High Flow",
+        "Direct Drive Standard",
+        "Direct Drive High Flow",
+    ]);
+    let drive = list(&["Direct Drive", "Direct Drive"]);
+    let entry = |volumes: &[&str], count: usize, extruder: usize| {
+        let volumes = list(volumes);
+        extruder_entry(
+            |key| match key {
+                "printer_extruder_id" => ids.as_slice(),
+                "printer_extruder_variant" => variants.as_slice(),
+                "extruder_type" => drive.as_slice(),
+                "nozzle_volume_type" => volumes.as_slice(),
+                _ => &[],
+            },
+            count,
+            extruder,
+        )
+    };
+    assert_eq!(entry(&["Standard", "Standard"], 5, 0), 0);
+    assert_eq!(entry(&["Standard", "Standard"], 5, 1), 3);
+    assert_eq!(entry(&["High Flow", "High Flow"], 5, 1), 4);
+    // A kind the extruder has no value for: its first.
+    assert_eq!(entry(&["Standard", "TPU High Flow"], 5, 1), 3);
+    // A list per extruder is read as one.
+    assert_eq!(entry(&["Standard", "Standard"], 2, 1), 1);
+    assert_eq!(entry(&["Standard", "Standard"], 1, 1), 0);
+}

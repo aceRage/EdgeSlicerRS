@@ -44,8 +44,12 @@
 //! line widths per nozzle set by hand (`process_nozzle_line_widths`),
 //! a nozzle no process is made for, and without the vendor profiles
 //! to pick from. A size set in the project (`nozzle_diameter_override`) is
-//! the printer's by the time this looks (`crate::nozzle_set`). [`check_merging`] refuses a plate where the reference would
-//! print the larger nozzle's layers merged into slabs (AdaptiveLayerMerge.cpp).
+//! the printer's by the time this looks (`crate::nozzle_set`).
+//! [`check_merging`] refuses a plate where the reference would print the
+//! larger nozzle's layers merged into slabs (AdaptiveLayerMerge.cpp).
+//!
+//! The first layer of a plate where only the larger nozzle prints on the
+//! bed is sized for that nozzle ([`first_layer`]).
 //!
 //! The prime tower (edge-tower `type1`): each filament purges and rams at
 //! its own nozzle's width over a structure of the finest (WipeTower.cpp
@@ -247,12 +251,10 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
-    /// The size a filament (from 1) prints with.
+    /// The size `filament` (from 1) prints with; the first extruder's for a
+    /// number that is no filament.
     fn size_of(&self, filament: usize) -> f64 {
-        (self.sizes)
-            .get(filament.wrapping_sub(1))
-            .copied()
-            .unwrap_or(self.extruder_sizes[0])
+        (self.sizes.get(filament.wrapping_sub(1)).copied()).unwrap_or(self.extruder_sizes[0])
     }
 
     /// "T2" or "T2:0.6" (`nozzle_tool_id`, `nozzle_size_group_id`).
@@ -1501,6 +1503,237 @@ pub(crate) fn nozzles_of(
         .collect())
 }
 
+/// The layer heights a nozzle of `diameter` lays well
+/// (AdaptiveLayerMerge.cpp `adaptive_layer_height_range`).
+fn nozzle_range(diameter: f64) -> (f64, f64) {
+    (0.2 * diameter, 0.7 * diameter)
+}
+
+/// The layer heights `filament` (from 1) may be laid at from its nozzle:
+/// its extruder's own limits within the nozzle's, unless they leave no
+/// window. They are its extruder's own nozzle's, so a rack nozzle of
+/// another size has none (AdaptiveLayerMerge.cpp
+/// `adaptive_layer_height_range_for_nozzle`, `extruder_limits_apply`:
+/// measured on h2c3_ms8_2111_pn, a 0.8 rack nozzle on the 0.4 printer laid
+/// as slabs of 0.4 mm).
+fn height_range(settings: &Settings, tools: &Tools, filament: usize) -> (f64, f64) {
+    let extruder = (filament.checked_sub(1))
+        .and_then(|index| tools.extruders.get(index))
+        .copied()
+        .unwrap_or(0);
+    let diameter = tools.size_of(filament);
+    let window = nozzle_range(diameter);
+    let (mut min, mut max) = window;
+    let limits_apply = tools
+        .extruder_sizes
+        .get(extruder)
+        .is_some_and(|own| (own - diameter).abs() < EPSILON);
+    let limit = |key: &str| -> Option<f64> {
+        (settings.floats(key).ok().flatten()?.get(extruder).copied())
+            .flatten()
+            .filter(|own| limits_apply && *own > EPSILON)
+    };
+    if let Some(own) = limit("min_layer_height") {
+        min = min.max(own);
+    }
+    if let Some(own) = limit("max_layer_height") {
+        max = max.min(own);
+    }
+    if min > max + EPSILON {
+        window
+    } else {
+        (min, max)
+    }
+}
+
+/// The lowest whole number of `base` layers within `range`, as a height
+/// (AdaptiveLayerMerge.cpp `adaptive_first_reachable_slab`).
+fn reachable_slab(range: (f64, f64), base: f64) -> Option<f64> {
+    (1..)
+        .map(|count| f64::from(count) * base)
+        .take_while(|height| *height <= range.1 + EPSILON)
+        .find(|height| *height >= range.0 - EPSILON)
+}
+
+/// Where a plate's layer height does not suit its nozzles of two sizes, what
+/// the person is told (AdaptiveLayerMerge.cpp
+/// `mixed_plate_layer_height_issues`, Print.cpp `validate`): the finest
+/// nozzle prints the layer height as it is, a larger one whole multiples of
+/// it, and either may fall outside what its nozzle lays well. `used` are the
+/// filaments, from 1, that print.
+pub(crate) fn layer_height_notes(
+    settings: &Settings,
+    used: &[usize],
+    layer_height: f64,
+) -> Result<Vec<String>, Failure> {
+    let Some(tools) = mixed(settings)? else {
+        return Ok(Vec::new());
+    };
+    let mut sizes: Vec<(f64, usize)> = Vec::new();
+    let mut used = used.to_vec();
+    used.sort_unstable();
+    for filament in used {
+        let size = tools.size_of(filament);
+        if sizes.iter().all(|(of, _)| (of - size).abs() >= EPSILON) {
+            sizes.push((size, filament));
+        }
+    }
+    if sizes.len() < 2 || layer_height <= EPSILON {
+        return Ok(Vec::new());
+    }
+    sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut notes = Vec::new();
+    for (place, (size, filament)) in sizes.iter().enumerate() {
+        let (min, max) = height_range(settings, &tools, *filament);
+        let (nozzle, height) = (size_text(*size), size_text(layer_height));
+        let range = format!("{} to {} mm", size_text(min), size_text(max));
+        if place == 0 {
+            if layer_height < min - EPSILON || layer_height > max + EPSILON {
+                notes.push(format!(
+                    "layer_height \"{height}\": outside the {range} of the finest nozzle on the \
+                     plate (filament {filament}, {nozzle} mm); with nozzles of two sizes the \
+                     layer height is the finest nozzle's"
+                ));
+            }
+        } else if reachable_slab((min, max), layer_height).is_none() {
+            notes.push(format!(
+                "layer_height \"{height}\": filament {filament} prints from a {nozzle} mm nozzle, \
+                 which lays {range}, and no whole number of layers fits in that"
+            ));
+        }
+    }
+    Ok(notes)
+}
+
+/// Something that prints: its filaments, from 1, and how far above the
+/// bottom of its object it starts, in mm.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Printing {
+    pub filaments: Vec<usize>,
+    pub from: f64,
+}
+
+/// What nozzles of two sizes make of the first layer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FirstLayer {
+    /// The height it prints at instead of the one set.
+    pub raised: Option<f64>,
+    /// What the person is told.
+    pub note: Option<String>,
+}
+
+/// The first layer of a plate printed from nozzles of two sizes
+/// (AdaptiveLayerMerge.cpp `mixed_plate_bed_first_layer`, which
+/// `Print::apply` sizes the plate's `initial_layer_print_height` by): where
+/// only the larger nozzle prints on the bed, the layer is half its
+/// diameter, or the highest from there down to a quarter that the finer
+/// nozzle's parts clear, when that is higher than the one set. `first` is
+/// the height set and `raft` whether the plate prints one, whose filament
+/// is whichever is in hand.
+///
+/// Where the finer nozzle prints on the bed too and the layer is too thin
+/// for the larger, the reference lays the larger one's first layers as one
+/// slab where a whole number of layers makes one. That is not done here:
+/// the layer is printed as it is, as the reference prints it where none
+/// does, and the person is told.
+pub(crate) fn first_layer(
+    settings: &Settings,
+    printing: &[Printing],
+    first: f64,
+    raft: bool,
+) -> Result<FirstLayer, Failure> {
+    let as_set = FirstLayer::default();
+    let Some(tools) = mixed(settings)? else {
+        return Ok(as_set);
+    };
+    let filaments = || printing.iter().flat_map(|one| &one.filaments).copied();
+    // On an automatic map a filament is on a known nozzle only where one
+    // was chosen for it.
+    let mode = settings
+        .text("filament_map_mode")
+        .unwrap_or("Auto For Flush");
+    let chosen = settings
+        .texts("filament_nozzle_assignment")
+        .unwrap_or_default();
+    let placed = |filament: usize| {
+        (chosen.get(filament.wrapping_sub(1)))
+            .and_then(|nozzle| nozzle.trim().parse::<usize>().ok())
+            .is_some_and(|nozzle| (1..=2).contains(&nozzle))
+    };
+    // Only a printer that shares its filaments out has such a map; on a
+    // toolchanger each filament's tool is known (`map_unknown`).
+    let known = crate::rack::hand_set(mode) || !crate::pipeline::groups_onto_nozzles(settings);
+    if raft || (!known && !filaments().all(placed)) {
+        return Ok(as_set);
+    }
+    let size_of = |filament: usize| tools.size_of(filament);
+    let (finest, widest) = filaments()
+        .map(size_of)
+        .fold((f64::INFINITY, 0.0_f64), |(low, high), size| {
+            (low.min(size), high.max(size))
+        });
+    if first <= 0.0 || finest <= EPSILON || widest <= finest + EPSILON {
+        return Ok(as_set);
+    }
+    // What prints below a height, and the finest nozzle among it.
+    let below = |height: f64| {
+        (printing.iter())
+            .filter(move |one| one.from < height - EPSILON)
+            .flat_map(|one| &one.filaments)
+            .copied()
+    };
+    let on_bed = |height: f64| below(height).map(size_of).fold(f64::INFINITY, f64::min);
+    let bed = on_bed(first);
+    if !bed.is_finite() {
+        return Ok(as_set);
+    }
+    if bed > finest + EPSILON {
+        let hundredths = |of: f64| (bed * of).round() as i32;
+        let raised = (hundredths(25.0)..=hundredths(50.0))
+            .rev()
+            .map(|step| f64::from(step) * 0.01)
+            .take_while(|height| *height > first + EPSILON)
+            .find(|height| (on_bed(*height) - bed).abs() <= EPSILON);
+        if let Some(height) = raised {
+            return Ok(FirstLayer {
+                raised: Some(height),
+                note: Some(format!(
+                    "The first layer prints at {} mm instead of {} mm: only the {} mm nozzle prints \
+                     on the bed, and a layer that thin does not stick well from it. The {} mm \
+                     nozzle starts above the first layer.",
+                    size_text(height),
+                    size_text(first),
+                    size_text(bed),
+                    size_text(finest)
+                )),
+            });
+        }
+    }
+    // The widest nozzle on the bed the layer is too thin for.
+    let thin = below(first)
+        .filter(|filament| first < nozzle_range(size_of(*filament)).0 - EPSILON)
+        .reduce(|widest, filament| {
+            if size_of(filament) > size_of(widest) + EPSILON {
+                filament
+            } else {
+                widest
+            }
+        });
+    Ok(FirstLayer {
+        raised: None,
+        note: thin.map(|filament| {
+            format!(
+                "Filament {filament} prints the {} mm first layer from a {} mm nozzle, which is too \
+                 thin for that nozzle to stick well (EdgeSlicer lays that filament's first layers \
+                 as one thicker slab where they make one; that is not done here). Print the \
+                 bottom of the model from one nozzle size, or set a thicker first layer.",
+                size_text(first),
+                size_text(size_of(filament))
+            )
+        }),
+    })
+}
+
 /// Refuses a plate whose filaments print from nozzles of two sizes where
 /// the reference would lay the larger nozzle's walls as slabs of several
 /// layers (PrintObject.cpp `compute_adaptive_merge_groups`), which is not
@@ -1515,7 +1748,6 @@ pub(crate) fn check_merging(
     let Some(tools) = mixed(settings)? else {
         return Ok(());
     };
-    let extruders = &tools.extruders;
     let size_of = |filament: usize| tools.size_of(filament);
     if !two_sizes(settings, used)? {
         return Ok(());
@@ -1527,45 +1759,9 @@ pub(crate) fn check_merging(
     if !finest.is_finite() {
         return Ok(());
     }
-    let limits = |key: &str| -> Vec<f64> {
-        (settings.floats(key).ok().flatten().unwrap_or_default())
-            .into_iter()
-            .map(|value| value.unwrap_or(0.0))
-            .collect()
-    };
-    let (mins, maxs) = (limits("min_layer_height"), limits("max_layer_height"));
     for filament in walls {
-        let extruder = (filament.checked_sub(1))
-            .and_then(|index| extruders.get(index))
-            .copied()
-            .unwrap_or(0);
         let diameter = size_of(*filament);
-        let (mut min, mut max) = (0.2 * diameter, 0.7 * diameter);
-        // The extruder's own limits, unless they leave no window; they
-        // are its own nozzle's, so a rack nozzle of another size has none
-        // (AdaptiveLayerMerge.cpp `adaptive_layer_height_range_for_nozzle`,
-        // `extruder_limits_apply`: measured on h2c3_ms8_2111_pn, a 0.8 rack
-        // nozzle on the 0.4 printer laid as slabs of 0.4 mm).
-        let (window_min, window_max) = (min, max);
-        let limits_apply = tools
-            .extruder_sizes
-            .get(extruder)
-            .is_some_and(|own| (own - diameter).abs() < EPSILON);
-        if let Some(own) = mins
-            .get(extruder)
-            .filter(|own| limits_apply && **own > EPSILON)
-        {
-            min = min.max(*own);
-        }
-        if let Some(own) = maxs
-            .get(extruder)
-            .filter(|own| limits_apply && **own > EPSILON)
-        {
-            max = max.min(*own);
-        }
-        if min > max + EPSILON {
-            (min, max) = (window_min, window_max);
-        }
+        let (min, max) = height_range(settings, &tools, *filament);
         let band = band_size(diameter, finest, layer_height, min, max);
         if band >= 2 {
             return Err(format!(
@@ -1969,6 +2165,73 @@ mod tests {
         let mut plain = settings.clone();
         plain.insert("filament_rack_nozzle_diameter", many(&["0"]));
         assert!(mixed(&plain).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_first_layer_is_sized_for_the_nozzle_on_the_bed() {
+        // Filament 1 on the 0.6 nozzle, filament 2 on the 0.4.
+        let settings = h2d("0.6", ["2", "1"]);
+        let part = |filament: usize, from: f64| Printing {
+            filaments: vec![filament],
+            from,
+        };
+        let layer =
+            |parts: &[Printing], first: f64| first_layer(&settings, parts, first, false).unwrap();
+        // Only the 0.6 nozzle on the bed: half its diameter.
+        let raised = layer(&[part(1, 0.0), part(2, 3.0)], 0.2);
+        assert_eq!(raised.raised, Some(0.3));
+        assert!(raised.note.unwrap().contains("0.3 mm instead of 0.2 mm"));
+        // The finer one's part starts below that: the highest it clears.
+        let raised = layer(&[part(1, 0.0), part(2, 0.25)], 0.2);
+        assert_eq!(raised.raised, Some(0.25));
+        // Already as high, or the finer nozzle on the bed too.
+        assert_eq!(layer(&[part(1, 0.0), part(2, 3.0)], 0.3).raised, None);
+        assert_eq!(
+            layer(&[part(1, 0.0), part(2, 0.0)], 0.2),
+            FirstLayer::default()
+        );
+        // Too thin for the 0.6 (from 0.12 mm up), and nothing to be done.
+        let thin = layer(&[part(1, 0.0), part(2, 0.0)], 0.1);
+        assert_eq!(thin.raised, None);
+        assert!(thin.note.unwrap().starts_with("Filament 1 prints the 0.1"));
+        // The finer nozzle alone on the bed; a raft; one size only.
+        assert_eq!(
+            layer(&[part(2, 0.0), part(1, 3.0)], 0.2),
+            FirstLayer::default()
+        );
+        let both = [part(1, 0.0), part(2, 3.0)];
+        assert_eq!(
+            first_layer(&settings, &both, 0.2, true).unwrap(),
+            FirstLayer::default()
+        );
+        assert_eq!(layer(&both[..1], 0.2), FirstLayer::default());
+        // An automatic map: only where every filament's nozzle was chosen.
+        let mut auto = settings.clone();
+        auto.insert("filament_map_mode", Value::One("Auto For Flush".into()));
+        assert_eq!(first_layer(&auto, &both, 0.2, false).unwrap().raised, None);
+        auto.insert(
+            "filament_nozzle_assignment",
+            Value::Many(vec!["2".into(), "1".into()]),
+        );
+        assert_eq!(
+            first_layer(&auto, &both, 0.2, false).unwrap().raised,
+            Some(0.3)
+        );
+    }
+
+    #[test]
+    fn a_layer_height_a_nozzle_cannot_lay_is_said() {
+        let settings = h2d("0.6", ["1", "2"]);
+        let notes = |height: f64| layer_height_notes(&settings, &[1, 2], height).unwrap();
+        assert!(notes(0.2).is_empty(), "{:?}", notes(0.2));
+        let said = notes(0.3);
+        assert!(said[0].contains("finest nozzle"), "{said:?}");
+        assert!(
+            layer_height_notes(&settings, &[1], 0.3).unwrap().is_empty(),
+            "one size only"
+        );
+        assert_eq!(reachable_slab((0.16, 0.56), 0.1), Some(0.2));
+        assert_eq!(reachable_slab((0.16, 0.28), 0.15), None);
     }
 
     #[test]

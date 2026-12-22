@@ -338,40 +338,6 @@ const SILENT: &[Silent] = &[
     // Fill.cpp l.1526: one pattern over a layer's whole surface.
     silent("top_surface_global_fill", Is("0")),
     silent("bottom_surface_global_fill", Is("0")),
-    // Fill.cpp l.1541: sparse fill that doesn't cross itself.
-    silent("sparse_infill_strategy", Is("default")),
-    // PrintObject.cpp l.3293.
-    gate(
-        "bottom_surface_expansion",
-        Is("0"),
-        &[
-            "bottom_surface_expansion_direction",
-            "bottom_surface_expansion_margin",
-        ],
-    ),
-    // PrintObject.cpp: sparse fill made denser right below top shells.
-    gate(
-        "under_top_infill_layers",
-        Is("0"),
-        &[
-            "under_top_infill_density",
-            "under_top_infill_min_width",
-            "under_top_infill_scope",
-        ],
-    ),
-    // PrintObject.cpp l.2289: with top surface expansion on.
-    with(
-        "top_surface_expansion_margin",
-        Is("0"),
-        "top_surface_expansion",
-        Is("0"),
-    ),
-    with(
-        "top_surface_expansion_direction",
-        Is("inward_and_outward"),
-        "top_surface_expansion",
-        Is("0"),
-    ),
     // PrintObject.cpp l.554.
     silent("separated_infills", Is("0")),
     // CurvedTops.cpp: top surfaces bent to follow the model's slope.
@@ -415,8 +381,6 @@ const SILENT: &[Silent] = &[
     // number of moves a second.
     with("zaa_max_segment_rate", Is("0"), "zaa_enabled", Is("0")),
     // Walls.
-    // PerimeterGenerator.cpp l.857, l.2022.
-    silent("only_one_wall_bottom", Is("0")),
     // PrintObject.cpp: walls alone on the layers above a real top surface.
     gate("resin_rim_layers", Is("0"), &["resin_rim_wall_loops"]),
     // FineDetail.cpp, WallToolPaths.cpp l.69: narrower Arachne lines.

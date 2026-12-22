@@ -48,11 +48,13 @@ pub fn combination_plan(heights: &[f64], most: f64, on_bed: bool) -> Vec<usize> 
 /// left empty. What is shared is kept a `clearance` off the rest of each
 /// layer's sparse fill, so the thin and the thick lines do not cross;
 /// a shared piece of no more than `least_area` (units squared) is not
-/// worth it and stays as it was.
+/// worth it and stays as it was. Fill made denser below a top
+/// (`reinforced`, by layer; [`crate::reinforced`]) stays on its own layer.
 pub fn combine_infill(
     layers: &mut [Vec<Surface>],
     heights: &[f64],
     plan: &[usize],
+    reinforced: &[Vec<ExPolygon>],
     clearance: Coord,
     least_area: f64,
 ) -> Result<Vec<Option<Combined>>, ClipError> {
@@ -75,6 +77,16 @@ pub fn combine_infill(
                 break;
             }
             shared = edge_clip::intersection(&sparse(&layers[index]), &shared)?;
+        }
+        let mut own = Vec::new();
+        for mask in group.clone().filter_map(|index| reinforced.get(index)) {
+            if !mask.is_empty() && !shared.is_empty() {
+                own.extend(edge_clip::intersection(&shared, mask)?);
+            }
+        }
+        if !own.is_empty() {
+            let own = edge_clip::offset(&edge_clip::union_ex(&own)?, clearance, Join::MITER)?;
+            shared = edge_clip::difference(&shared, &own)?;
         }
         if least_area > 0.0 {
             let units_per_mm2 = edge_geom::UNITS_PER_MM * edge_geom::UNITS_PER_MM;
@@ -141,7 +153,8 @@ mod tests {
         let mut layers = vec![layer(0.0), layer(0.0), layer(2.0)];
         let heights = [0.2, 0.2, 0.2];
         let clearance = edge_geom::scaled(0.5);
-        let combined = combine_infill(&mut layers, &heights, &[0, 0, 2], clearance, 0.0).unwrap();
+        let combined =
+            combine_infill(&mut layers, &heights, &[0, 0, 2], &[], clearance, 0.0).unwrap();
         let top = combined[2].as_ref().unwrap();
         assert_eq!((top.layers, (top.thickness * 10.0).round()), (2, 4.0));
         // Shared: from 2 to 10 mm across.
@@ -161,9 +174,19 @@ mod tests {
             left(&layers[2])
         );
         assert_eq!(left(&layers[0]), 100.0);
+        // Fill made denser on one of them, 1 mm of it, stays there, and what
+        // is left is kept a clearance off it.
+        let mut again = vec![layer(0.0), layer(0.0), layer(2.0)];
+        let masks = [Vec::new(), vec![square(9.0, 10.0)], Vec::new()];
+        let some =
+            combine_infill(&mut again, &heights, &[0, 0, 2], &masks, clearance, 0.0).unwrap();
+        let area: f64 = (some[2].as_ref().unwrap().areas.iter())
+            .map(ExPolygon::area_mm2)
+            .sum();
+        assert!((area - 65.0).abs() < 1e-3, "{area}");
         // Too small a share is left alone.
         let mut again = vec![layer(0.0), layer(0.0), layer(2.0)];
-        let none = combine_infill(&mut again, &heights, &[0, 0, 2], clearance, 1e15).unwrap();
+        let none = combine_infill(&mut again, &heights, &[0, 0, 2], &[], clearance, 1e15).unwrap();
         assert!(none.iter().all(Option::is_none));
         assert_eq!(left(&again[1]), 100.0);
     }
