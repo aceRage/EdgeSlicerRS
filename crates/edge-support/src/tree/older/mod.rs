@@ -109,7 +109,17 @@ pub(crate) fn build(
     for (layer, paths) in lines[ground..].iter_mut().zip(paths) {
         *layer = paths;
     }
-    let mut reaching = Reaching::default();
+    // A move to a line of a body that stays within that one body needs no
+    // retraction: the dense layers are no part of it, and there is none on
+    // a raft (GCode.cpp `needs_retraction` asks a tree's `base_areas`).
+    let mut reaching = Reaching {
+        islands: vec![Vec::new(); ground],
+        ..Reaching::default()
+    };
+    (reaching.islands).extend((drawn.iter()).map(|drawn| {
+        let bodies = drawn.base.iter();
+        bodies.map(|body| body.area.clone()).collect::<Vec<_>>()
+    }));
     if job.raft.is_some() {
         // The raft reaches as far as what stands on it.
         let first = &drawn[0];

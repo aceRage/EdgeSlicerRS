@@ -23,7 +23,7 @@
 mod branch;
 mod config;
 mod element;
-mod geometry;
+pub(crate) mod geometry;
 mod nodes;
 pub(crate) mod older;
 mod overhangs;
@@ -180,6 +180,7 @@ fn in_raft(raft: &Raft, layers: &mut Layers) -> Reaching {
         beside: dense.swap_remove(count - 1),
         bodies: taken(&mut layers.base),
         trees: true,
+        islands: Vec::new(),
     }
 }
 

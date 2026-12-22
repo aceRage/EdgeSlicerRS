@@ -864,6 +864,7 @@ fn normal(
             beside: Vec::new(),
             bodies: columns[..in_raft].to_vec(),
             trees: false,
+            islands: Vec::new(),
         },
     };
 

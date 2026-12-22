@@ -1767,3 +1767,53 @@ fn older_trees_go_by_each_parts_dense_layers() {
     assert!(dense(top - 3, true) > 0);
     assert_eq!(dense(top - 4, true), 0);
 }
+
+/// The bodies of the older trees shelter the moves between their lines,
+/// each its own; the dense layers and a raft's layers shelter none.
+#[test]
+fn an_older_trees_islands_are_its_bodies() {
+    let layers = post_and_cap();
+    for style in [OlderTree::Slim, OlderTree::Strong, OlderTree::Hybrid] {
+        let name = format!("tree_{}", format!("{style:?}").to_lowercase());
+        for raft_layers in [0, 3] {
+            let settings = SupportSettings {
+                raft_layers,
+                ..older(&name)
+            };
+            let raft = (raft_layers > 0).then(|| plan(&settings));
+            let ground = raft.as_ref().map_or(0, Raft::count);
+            let mut slices: Vec<&[ExPolygon]> = vec![&[]; ground];
+            slices.extend(layers.iter().map(Vec::as_slice));
+            let job = Job {
+                slices: &slices,
+                first_layer_height: 0.25,
+                layer_height: 0.2,
+                settings: &settings,
+                gap_above: 1,
+                gap_below: 1,
+                bed: None,
+                annotations: &Annotations::default(),
+                raft: raft.as_ref(),
+            };
+            let claims = Claims::whole(&settings);
+            let (lines, reaching) = tree::older::build(&job, &claims, style).unwrap();
+            assert_eq!(reaching.islands.len(), slices.len());
+            for (layer, (lines, islands)) in lines.iter().zip(&reaching.islands).enumerate() {
+                let body = lines.iter().filter(|line| line.role == Role::Support);
+                assert_eq!(
+                    body.clone().count() == 0,
+                    islands.is_empty(),
+                    "layer {layer}"
+                );
+                assert!(layer >= ground || islands.is_empty());
+                let near = edge_clip::offset(islands, scaled(0.01), Join::MITER).unwrap();
+                for point in body.flat_map(|line| &line.points) {
+                    assert!(
+                        tree::geometry::contains(&near, *point),
+                        "{point:?} on layer {layer} of {name}"
+                    );
+                }
+            }
+        }
+    }
+}

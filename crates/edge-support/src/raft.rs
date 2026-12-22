@@ -158,6 +158,9 @@ pub(crate) struct Reaching {
     /// Whether those are a tree's branches, drawn as walls down to the
     /// bed, and not the columns of normal supports.
     pub trees: bool,
+    /// What the supports cover on every layer, those over the raft too.
+    /// Only the older tree styles say it so far, and nothing reads it yet.
+    pub islands: Vec<Vec<ExPolygon>>,
 }
 
 /// The lines of the raft under a part whose first layer is `stands` and
