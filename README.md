@@ -61,10 +61,8 @@ cargo run --release -p edge-cli -- preset Snapmaker process "0.20mm Standard @Sn
 # slice arranges a model that is not a project of the reference's kind (an STL or OBJ, a 3MF
 # another program wrote or one without printer settings) before slicing it, as the reference's
 # command line does; --arrange 0 leaves it where the file has it (--arrange takes the reference's
-# 0 off, 1 on, else as it decides). One difference on purpose: the pile goes where the printer
-# would rather have it (best_object_pos, the H2D's 0.3x0.5, the A1 mini's 0.7x0.5), as the
-# reference's application arranges; the pinned command line centres it on the bed because it never
-# sets align_center, an oversight that is not followed.
+# 0 off, 1 on, else as it decides). The pile goes where the printer would rather have it
+# (best_object_pos, the H2D's 0.3x0.5, the A1 mini's 0.7x0.5).
 # A project arranged as the reference's Arrange does (every plate, or --plate N), saved, and where
 # everything stands written as JSON, to compare with the reference's --arrange 1 --export-3mf
 cargo run --release -p edge-cli -- arrange reference/EdgeSlicer/tests/mcbrim_test.3mf --out arranged.3mf --layout arranged.json
@@ -283,7 +281,8 @@ Working:
 - Spiral vase mode (`spiral_mode`): the settings it forces (one wall, no
   top layers, no sparse fill, no retraction at a layer change), what it
   refuses in the reference's words, each part sliced above its bottom to
-  its largest outline, solid only in the bottom layers, and every layer
+  its largest outline, solid only in the bottom layers (its object's own
+  `bottom_shell_layers`, and more up to `bottom_shell_thickness`), and every layer
   of one loop and nothing else laid as a ramp by a port of the
   reference's post-processor (SpiralVase.cpp, `edge-gcode`'s
   `spiral_vase.rs`), read with its G-code reader in single precision:
@@ -430,7 +429,8 @@ Working:
 - Walls: the classic constant-width generator ported from the reference,
   with widths and counts from the same settings (`wall_loops`,
   `outer_wall_line_width`, `inner_wall_line_width`, `line_width`,
-  `initial_layer_line_width`, `infill_wall_overlap`, `resolution`), and the
+  `initial_layer_line_width`, `initial_layer_infill_line_width` for the
+  first layer's fill, `infill_wall_overlap`, `resolution`), and the
   infill area left inside them. `slice --svg` draws each wall at its real width.
 - Walls of changing width (`wall_generator` at `arachne`, the reference's
   default; the U1 and Elegoo presets set `classic`): as many lines as fit
@@ -907,7 +907,8 @@ feature filaments (`wall_filament`, `sparse_infill_filament`,
   `infill_anchor_max`, and an end joined to nothing runs `infill_anchor`
   along the wall to hold on to it, stopping half a line short of the
   next end; nothing is joined or anchored along a wall a line already
-  runs beside (FillBase.cpp `connect_infill`). Lines in one direction
+  runs beside (FillBase.cpp `connect_infill`). Stretches of wall about as
+  long are taken in the order that joins the most lines. Lines in one direction
   (`rectilinear`, `zig-zag`, `line`) are one zigzag that turns half a
   spacing inside the wall. The first solid layer over sparse
   fill is laid as an internal bridge: round threads across the lines
