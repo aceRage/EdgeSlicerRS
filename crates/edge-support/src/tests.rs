@@ -1627,6 +1627,38 @@ fn an_older_trees_raft_shelters_no_move() {
     }
 }
 
+/// The gap over an older tree's supports takes as many whole layers as
+/// `support_top_z_distance` asks, not one of any height (TreeSupport.cpp
+/// `plan_layer_heights`). In the reference a 30 mm cap at 10 mm has its
+/// supports end 0.2, 0.32, 0.24, 0.24 and 0.28 mm under it at these heights.
+#[test]
+fn the_gap_over_an_older_tree_is_as_high_as_asked() {
+    let square = |size: f64| {
+        let points = [(-size, -size), (size, -size), (size, size), (-size, size)]
+            .map(|(x, y)| Point2::from_mm(x, y))
+            .to_vec();
+        ExPolygon {
+            contour: Polygon { points },
+            holes: Vec::new(),
+        }
+    };
+    let (post, cap) = (vec![square(5.0)], vec![square(15.0)]);
+    let none = Annotations::default();
+    let centre = Point2 { x: 0, y: 0 };
+    for (height, gap) in [(0.2, 1), (0.16, 2), (0.12, 2), (0.08, 3), (0.28, 1)] {
+        let under = (10.0 / height) as usize;
+        let slices: Vec<&[ExPolygon]> = std::iter::repeat_n(&post[..], under)
+            .chain(std::iter::repeat_n(&cap[..], 5))
+            .collect();
+        for style in ["tree_slim", "tree_strong", "tree_hybrid"] {
+            let made =
+                generate_with(&slices, centre, height, height, &older(style), &none, None).unwrap();
+            let top = made.lines.iter().rposition(|lines| !lines.is_empty());
+            assert_eq!(top, Some(under - 1 - gap), "{style} at {height}");
+        }
+    }
+}
+
 /// The project the reference's lengths below were measured on: a 10 mm post
 /// 10 mm high under a 30 mm cap, all in the middle of the bed.
 fn older(style: &str) -> SupportSettings {

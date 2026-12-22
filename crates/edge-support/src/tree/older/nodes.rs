@@ -75,6 +75,27 @@ pub(super) struct Rules {
 }
 
 impl Rules {
+    /// How many layers the gap `gap` mm under an overhang takes, `layer` the
+    /// topmost of them, and the height of a node in it: as many whole layers
+    /// as it is not less than (TreeSupport.cpp `plan_layer_heights`: "one gap
+    /// layer is not enough, we need to split it into multiple layers").
+    pub fn gap(&self, layer: usize, gap: f64) -> (usize, f64) {
+        const EPSILON: f64 = 1e-4;
+        let height = self.heights[layer];
+        if gap < EPSILON || (gap - height).abs() < EPSILON {
+            return (usize::from(gap > 0.0), gap);
+        }
+        let mut deep = 0.0;
+        let layers = (self.heights[..=layer].iter().rev())
+            .take_while(|height| {
+                let more = deep <= gap - EPSILON;
+                deep += **height;
+                more
+            })
+            .count();
+        (layers, height)
+    }
+
     /// `calc_radius`: the tip widens at 45 degrees.
     pub fn radius(&self, drop: f64) -> f64 {
         let radius = if drop > self.base_radius {

@@ -77,7 +77,7 @@ pub(crate) fn build(
         settings.xy_distance,
     )?;
     // Nothing for a part no thicker than the gap.
-    if count <= job.gap_above + 2 {
+    if count <= gap_layers(job) + 2 {
         return Ok((lines, Reaching::default()));
     }
     let layout = contacts::Layout {
@@ -129,6 +129,13 @@ pub(crate) fn build(
     Ok((lines, reaching))
 }
 
+/// How many layers the gap over a roof takes ([`Rules::gap`]).
+fn gap_layers(job: &Job<'_>) -> usize {
+    (job.settings.top_z_distance / job.layer_height - 1e-4)
+        .ceil()
+        .max(0.0) as usize
+}
+
 /// Which islands of a support's body have lines within their walls.
 #[derive(Clone, Copy, PartialEq)]
 enum Filled {
@@ -174,7 +181,7 @@ fn toolpaths(
     }
     let count = job.slices.len();
     // The part's layer a roof is under, and the one a floor is on.
-    let over = (whole + 1 + job.gap_above).min(count - 1);
+    let over = (whole + 1 + gap_layers(job)).min(count - 1);
     let under = whole.saturating_sub(1 + job.gap_below);
     let angle = settings.angle + 90.0;
     for (group, own) in claims.settings.iter().enumerate() {

@@ -139,6 +139,7 @@ fn under(
     grid: &[Point2],
 ) -> Result<Vec<Node>, SupportError> {
     let radius = scaled(rules.base_radius);
+    let (gap_layers, height) = rules.gap(layer - 1, layout.gap);
     let mut nodes = Vec::new();
     // One a square as wide as a branch's radius.
     let mut taken: HashSet<(Coord, Coord)> = HashSet::new();
@@ -150,7 +151,7 @@ fn under(
         }
         nodes.push(Node {
             position,
-            over: if layout.gap == 0.0 { 0 } else { -1 },
+            over: -(gap_layers as i32),
             drop: 0.0,
             roofs: match kind {
                 Kind::Roofed | Kind::Area => roofs as i32,
@@ -162,7 +163,7 @@ fn under(
             child: None,
             merged: Default::default(),
             movement: Point2 { x: 0, y: 0 },
-            height: layout.gap,
+            height,
             radius: radius_mm,
             reach: 0.0,
             area: kind == Kind::Area,
