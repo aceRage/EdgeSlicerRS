@@ -276,6 +276,21 @@ pub(super) fn keep(state: &mut State, change: impl FnOnce(&mut super::store::Dat
     }
 }
 
+/// The printer a project is on: the preset chosen, or for one sliced with
+/// its own settings the one it was saved with.
+pub(super) fn machine_of(project: &super::Project) -> Option<String> {
+    if project.choices.from_presets {
+        return project.choices.machine.clone();
+    }
+    project
+        .file
+        .as_ref()
+        .and_then(|file| file.settings.as_ref())
+        .and_then(|settings| settings.text("printer_settings_id"))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
 /// After `project_set`: what was chosen for the printer the project is
 /// on is what was last used with it (PresetBundle.cpp
 /// `export_selections`). A project sliced with its own settings has the
@@ -289,17 +304,7 @@ pub(super) fn remember(state: &mut State, at: usize, args: &Value) {
     }
     let project = &state.projects[at];
     let choices = project.choices.clone();
-    let machine = if choices.from_presets {
-        choices.machine.clone()
-    } else {
-        project
-            .file
-            .as_ref()
-            .and_then(|file| file.settings.as_ref())
-            .and_then(|settings| settings.text("printer_settings_id"))
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-    };
+    let machine = machine_of(project);
     let Some(machine) = machine else {
         return;
     };
@@ -403,7 +408,10 @@ impl Lists {
             colours: split(&kept.filament_colors),
             multi: split(&kept.filament_multi_colors),
             modes: split(&kept.filament_colour_mode),
-            matrix: numbers(&kept.flush_volumes_matrix),
+            // Damaged ones are not taken: the project keeps its own.
+            matrix: Some(numbers(&kept.flush_volumes_matrix))
+                .filter(|matrix| !super::flushing::is_damaged(matrix))
+                .unwrap_or_default(),
             vector: numbers(&kept.flush_volumes_vector),
         };
         (!lists.colours.is_empty() || !lists.matrix.is_empty()).then_some(lists)
@@ -660,9 +668,17 @@ impl Session {
         let at = state
             .index_of(id)
             .ok_or_else(|| format!("there is no project {id}"))?;
+        // Another printer brings its flushing multiplier; the one the
+        // project is on already leaves it (Tab.cpp l.10636).
+        let flushing = if machine_of(&state.projects[at]).as_deref() == Some(machine) {
+            state.projects[at].choices.flushing
+        } else {
+            super::flushing::Multiplier::of_printer(&state, machine)
+        };
         let project = &mut state.projects[at];
         let choices = Choices {
             from_presets: true,
+            flushing,
             vendor: Some(vendor.to_owned()),
             machine: Some(machine.to_owned()),
             process,
@@ -697,6 +713,10 @@ impl Session {
                 process: choices.process,
                 filaments: choices.filaments,
                 bed_type: choices.bed_type,
+                flush_multiplier: data
+                    .printers
+                    .get(&machine)
+                    .and_then(|old| old.flush_multiplier.clone()),
                 ..Default::default()
             };
             match &lists {

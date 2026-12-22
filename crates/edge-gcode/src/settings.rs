@@ -2735,6 +2735,10 @@ pub struct NozzleMap {
     /// plate uses landed on; the project's own value for the others
     /// (`filament_volume_map`).
     pub volumes: Vec<i32>,
+    /// On a printer with a nozzle rack, every nozzle's diameter and kind as
+    /// the templates read them ("0.6", "TPU High Flow"), by its number;
+    /// empty where each extruder has one nozzle.
+    pub rack: Vec<(String, String)>,
 }
 
 impl NozzleMap {

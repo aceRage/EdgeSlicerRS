@@ -4,9 +4,7 @@
 //! `cargo run --release -p edge-engine --example grouping -- PROJECT.3mf
 //! [REFERENCE.gcode] [--plate N] [--layers]` slices the project as `edge
 //! slice` does as far as the tool order, and prints which nozzle each
-//! filament prints from (`filament_map`, extruders from 1), the same
-//! worked out with the flush matrix read the reference's way (see
-//! `edge_group::prepare_flush_matrices`), and each layer's filament order
+//! filament prints from (`filament_map`, extruders from 1), and each layer's filament order
 //! with each filament's nozzle. Given the reference's G-code it compares:
 //! `filament_map` with the file's config block (the map the reference's
 //! grouping wrote back), and each layer's order with the filaments the
@@ -143,24 +141,6 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         joined(&grouping.result.used)
     );
     println!("filament_map (ours)                   {}", joined(&ours));
-    // The reference's own reading of the flush matrix.
-    let mut as_reference = grouped.input.clone();
-    as_reference.flush = edge_group::prepare_flush_matrices(
-        &grouped.flush_values,
-        grouped.machine.extruders,
-        grouped.input.filament_count,
-        grouped.flush_multiplier,
-        grouped.flush_fast.as_deref(),
-        true,
-    )?;
-    let theirs_way = edge_group::group_filaments(&grouped.machine, &as_reference)?
-        .map(|grouping| grouping.filament_map)
-        .unwrap_or_default();
-    println!(
-        "filament_map (matrix read as the reference reads it) {}",
-        joined(&theirs_way)
-    );
-
     let nozzle_of = |filament: u32| {
         grouping
             .result
@@ -203,14 +183,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
     println!(
-        "RESULT map {} as-reference-map {} layers {}/{} (ours {}, reference {})",
+        "RESULT map {} layers {}/{} (ours {}, reference {})",
         match &reference_map {
             Some(map) if *map == ours => "same",
-            Some(_) => "DIFFERENT",
-            None => "-",
-        },
-        match &reference_map {
-            Some(map) if *map == theirs_way => "same",
             Some(_) => "DIFFERENT",
             None => "-",
         },

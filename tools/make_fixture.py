@@ -33,7 +33,9 @@ bands of filament 2 round it, 3 to 4 mm and 9 to 10 mm up, for tool changes
 with long stretches of one filament between them, and splitbands the same with
 the bands on one half only, for tool changes in the middle of a layer; span is two
 posts 6 mm tall in filament 1 with a deck of filament 2 between their tops,
-for a bridge in a filament of its own held by what stands beside it; comb is a spine with teeth 0.5 to 2 mm
+for a bridge in a filament of its own held by what stands beside it; table is a
+plate with three posts, a deck across them and a post on that, for top and
+bottom surfaces grown under what rises from them or holds them; comb is a spine with teeth 0.5 to 2 mm
 wide standing on the bed, and twocomb the same with the teeth in filament 2,
 for the first layer's elephant foot compensation; steps is three tiers with a
 top surface on each, the lowest with a hole through it, for ironing. cylinder
@@ -231,6 +233,10 @@ SHAPES = {
     # of different sizes (dont_filter_internal_bridges, enable_extra_bridge_layer)
     "gaps": [(113, 126, 0, 45, 20, 6)] + [
         (113 + x, 126, 6, w, 20, 3) for x, w in ((0, 8), (9, 6), (17, 6), (26, 6), (37, 8))],
+    # a plate with a post, a bar and a wider post on it, a deck across their
+    # tops and one small post on the deck
+    "table": [(115, 116, 0, 40, 38, 2), (120, 121, 2, 8, 8, 3), (134, 119, 2, 1.2, 32, 3),
+              (141, 130, 2, 10, 14, 3), (116, 118, 5, 38, 34, 2), (128, 132, 7, 6, 6, 1.6)],
     # two blocks that touch, one in each of two filaments
     "span": [(120.5, 126, 0, 10, 20, 6), (140.5, 126, 0, 10, 20, 6), (130.5, 126, 5, 10, 20, 1)],
     "twotone": [(115.5, 126, 0, 20, 20, 6), (135.5, 126, 0, 20, 20, 4)],

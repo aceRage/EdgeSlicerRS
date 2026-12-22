@@ -48,6 +48,9 @@ pub struct Remembered {
     /// `flush_volumes_vector`).
     pub flush_volumes_matrix: Option<String>,
     pub flush_volumes_vector: Option<String>,
+    /// The flushing multiplier set on it, where it is not its preset's own
+    /// (`FLUSH_MULTIPLIER_PRINTER_SETTING`).
+    pub flush_multiplier: Option<String>,
 }
 
 /// Everything kept.
@@ -223,6 +226,7 @@ impl Data {
                     filament_colour_mode: text(entry, "filament_colour_mode"),
                     flush_volumes_matrix: text(entry, "flush_volumes_matrix"),
                     flush_volumes_vector: text(entry, "flush_volumes_vector"),
+                    flush_multiplier: text(entry, "flush_multiplier"),
                 },
             );
         }
@@ -370,6 +374,7 @@ impl Data {
                     ("filament_colour_mode", &kept.filament_colour_mode),
                     ("flush_volumes_matrix", &kept.flush_volumes_matrix),
                     ("flush_volumes_vector", &kept.flush_volumes_vector),
+                    ("flush_multiplier", &kept.flush_multiplier),
                 ] {
                     if let (Some(value), Some(entry)) = (value, entry.as_object_mut()) {
                         entry.insert(key.into(), json!(value));

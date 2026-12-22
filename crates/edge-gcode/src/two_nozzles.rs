@@ -46,7 +46,19 @@ pub(crate) fn check(s: &PrintSettings) -> Result<(), GcodeError> {
 /// `first_non_support_filaments`; Bambu Studio's
 /// `match_physical_extruder_for_each_filament`), by
 /// `physical_extruder_map`. `layers` are the writer's, in print order.
-pub(crate) fn start(variables: &mut Variables, map: &NozzleMap, layers: &[Layer<'_>]) {
+///
+/// `initial_nozzle_id` and `initial_no_support_nozzle_id` are the nozzle
+/// the first filament prints from, which the start G-code loads and tells
+/// the firmware the size of (`M620.10 A1 ... H`, `M983.3 ... A`). Not as the
+/// reference with support printing first: it names the first filament
+/// there (`initial_no_support_filament_id`) with the nozzle of another,
+/// which may be of another size.
+pub(crate) fn start(
+    variables: &mut Variables,
+    map: &NozzleMap,
+    layers: &[Layer<'_>],
+    first_filament: usize,
+) {
     let int = Value::Int;
     let filaments = variables
         .list("filament_colour")
@@ -99,46 +111,67 @@ pub(crate) fn start(variables: &mut Variables, map: &NozzleMap, layers: &[Layer<
     variables.set_list("first_filaments", to_physical(&first));
     variables.set_list("first_non_support_filaments", to_physical(&first_model));
     by_nozzle_id(variables, map);
+    for name in ["initial_nozzle_id", "initial_no_support_nozzle_id"] {
+        variables.set(name, int(nozzle_of(map, first_filament) as i64));
+    }
+    hotend_rates(variables, nozzles);
+}
+
+/// How fast each extruder's hotend cools and heats, which the change G-code
+/// asks for by extruder (`hotend_cooling_rate[filament_map[..] - 1]`, its
+/// `SYNC T` waits). A printer preset holds a value to each nozzle variant,
+/// so each extruder is given its own variant's (GCode.cpp `_do_export`).
+fn hotend_rates(variables: &mut Variables, extruders: usize) {
+    let texts: std::collections::HashMap<&str, Vec<String>> = [
+        "printer_extruder_id",
+        "printer_extruder_variant",
+        "extruder_type",
+        "extruder_variant_list",
+        "nozzle_volume_type",
+    ]
+    .into_iter()
+    .map(|key| {
+        let list = variables.list(key).unwrap_or(&[]);
+        (key, list.iter().map(ToString::to_string).collect())
+    })
+    .collect();
+    for key in ["hotend_cooling_rate", "hotend_heating_rate"] {
+        let Some(list) = variables.list(key).filter(|list| {
+            list.len() > extruders && list.len() == texts["printer_extruder_id"].len()
+        }) else {
+            continue;
+        };
+        let own = (0..extruders)
+            .map(|extruder| {
+                let entry = edge_config::variants::extruder_entry(
+                    |key| texts.get(key).map_or(&[][..], Vec::as_slice),
+                    list.len(),
+                    extruder,
+                );
+                list[entry].clone()
+            })
+            .collect();
+        variables.set_list(key, own);
+    }
 }
 
 /// On a nozzle rack the templates index each nozzle's diameter and kind by
-/// the nozzle's number (`nozzle_diameter_at_nozzle_id[next_nozzle_id]`;
-/// GCode.cpp `get_nozzle_diameters_by_nozzle_id`,
-/// `get_nozzle_volume_types_by_nozzle_id`), which reaches past the one
-/// entry to each extruder `bambu_vars` gives: every nozzle a filament prints
-/// from is given its extruder's. Nothing changes with one nozzle to each
+/// the nozzle's number (`nozzle_diameter_at_nozzle_id[next_nozzle_id]`,
+/// `nozzle_volume_types[current_nozzle_id] == "TPU High Flow"`; GCode.cpp
+/// `get_nozzle_diameters_by_nozzle_id`,
+/// `get_nozzle_volume_types_by_nozzle_id`): each nozzle's own, as a rack may
+/// hold nozzles of several sizes and kinds. With one nozzle to each
+/// extruder the lists stay what `bambu_vars` gives, an entry to each
 /// extruder.
 fn by_nozzle_id(variables: &mut Variables, map: &NozzleMap) {
-    let Some(last) = map.nozzles.iter().copied().max().filter(|n| *n >= 0) else {
+    if map.rack.is_empty() {
         return;
-    };
-    let count = last as usize + 1;
-    for name in ["nozzle_diameter_at_nozzle_id", "nozzle_volume_types"] {
-        let Some(list) = variables.list(name).map(<[Value]>::to_vec) else {
-            continue;
-        };
-        if list.len() >= count || list.is_empty() {
-            continue;
-        }
-        // Each nozzle's extruder, from a filament on it; a nozzle no
-        // filament prints from is never asked for and keeps the last
-        // extruder's.
-        let mut extruder_of = vec![list.len() - 1; count];
-        for (filament, nozzle) in map.nozzles.iter().enumerate() {
-            if *nozzle >= 0 {
-                extruder_of[*nozzle as usize] = map.extruder(filament);
-            }
-        }
-        let values = (0..count)
-            .map(|nozzle| {
-                if nozzle < list.len() && map.nozzles.iter().all(|n| *n != nozzle as i32) {
-                    return list[nozzle].clone();
-                }
-                list[extruder_of[nozzle].min(list.len() - 1)].clone()
-            })
-            .collect();
-        variables.set_list(name, values);
     }
+    let (diameters, kinds) = (map.rack.iter())
+        .map(|(diameter, kind)| (Value::text(diameter.clone()), Value::text(kind.clone())))
+        .unzip();
+    variables.set_list("nozzle_diameter_at_nozzle_id", diameters);
+    variables.set_list("nozzle_volume_types", kinds);
 }
 
 /// The nozzle a filament prints from, by number (`filament_nozzle_map`),
@@ -195,18 +228,11 @@ impl Held {
     /// On the H2C's rack this holds for a change onto another nozzle of
     /// the same extruder too: the nozzle taken from the rack still holds
     /// the filament it last printed, which is what the new one pushes out.
-    /// The reference flushes there from the filament put away instead
-    /// (Print.cpp `_make_wipe_tower`: its nozzle tracker,
-    /// `HotendFilamentTracker`, runs on the H3C alone; GCode.cpp
-    /// `append_tcr` zeroes only changes onto another extruder), which
-    /// flushes a full colour change into a nozzle that already holds the
-    /// new filament (measured: work/tower/h2c2, h2c_two_22_pn, two
-    /// filaments each on a rack nozzle of its own: every change there is
-    /// `M620.10 ... L82.7` (0 to 1) or `L265.7` (1 to 0), here `L0`, the
-    /// nozzle taken holding the new filament or, at its first use,
-    /// nothing, as on the H2D); not followed. Owner's decision
-    /// (2026-11-22): a rack nozzle is flushed only when it really changes
-    /// colour. Not checked on a real H2C or against Bambu Studio.
+    /// As the reference does since aceRage/EdgeSlicer#1160 (measured on
+    /// h2c_two_22_pn, two filaments each on a rack nozzle of its own: every
+    /// change is `M620.10 ... L0` in both). Owner's decision (2026-11-22): a
+    /// rack nozzle is flushed only when it really changes colour. Not
+    /// checked on a real H2C or against Bambu Studio.
     pub(crate) fn cross_flush(
         &self,
         map: &NozzleMap,
@@ -250,12 +276,8 @@ impl Held {
 /// each nozzle (2 × n × n, as Bambu Studio writes an H2D project) is read
 /// at that nozzle's; one of a single n × n matrix, at it for both.
 ///
-/// The reference reads the list as one square matrix whatever its length
-/// (GCode.cpp `set_extruder`, `cross_extruder_flush_volume`: n is the
-/// square root of its length), so with a matrix to each nozzle it reads
-/// the first nozzle's rows for both, and those out of place for more
-/// than two filaments. That is a flaw and is not followed here; the two
-/// agree on a project of one matrix.
+/// As the reference reads it since aceRage/EdgeSlicer#1169
+/// (`flush_matrix_layout`).
 pub(crate) fn flush_volume(s: &PrintSettings, map: &NozzleMap, from: usize, to: usize) -> f64 {
     let volumes = &s.flush_volumes;
     let filaments = s.filaments.max(1);
@@ -355,34 +377,83 @@ mod tests {
 
     #[test]
     fn a_rack_nozzle_is_known_by_its_number_in_the_templates_lists() {
-        let mut variables = Variables::default();
-        variables.set_list(
-            "nozzle_diameter_at_nozzle_id",
-            vec![Value::text("0.4"), Value::text("0.6")],
-        );
-        variables.set_list("nozzle_volume_types", vec![Value::Int(0), Value::Int(1)]);
-        // The left nozzle and nozzles 2 and 4 of the right extruder's rack.
+        let extruders = || {
+            let mut variables = Variables::default();
+            variables.set_list("nozzle_diameter_at_nozzle_id", vec![Value::text("0.4"); 2]);
+            variables.set_list("nozzle_volume_types", vec![Value::Int(0), Value::Int(0)]);
+            variables
+        };
+        let texts = |variables: &Variables, name: &str| -> Vec<String> {
+            (variables.list(name).unwrap().iter())
+                .map(ToString::to_string)
+                .collect()
+        };
+        // The left nozzle, and the right extruder's rack of two sizes and
+        // kinds, filaments on nozzles 0, 3 and 1.
+        let nozzle = |diameter: &str, kind: &str| (diameter.to_string(), kind.to_string());
         let map = NozzleMap {
             extruders: vec![1, 2, 2],
-            nozzles: vec![0, 4, 2],
-            volumes: vec![0, 1, 1],
+            nozzles: vec![0, 3, 1],
+            volumes: vec![0, 0, 3],
+            rack: vec![
+                nozzle("0.4", "Standard"),
+                nozzle("0.4", "TPU High Flow"),
+                nozzle("0.6", "Standard"),
+                nozzle("0.6", "Standard"),
+            ],
         };
+        let mut variables = extruders();
         by_nozzle_id(&mut variables, &map);
-        let diameters: Vec<String> = (variables.list("nozzle_diameter_at_nozzle_id").unwrap())
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(diameters, ["0.4", "0.6", "0.6", "0.6", "0.6"]);
-        assert_eq!(variables.list("nozzle_volume_types").unwrap().len(), 5);
+        assert_eq!(
+            texts(&variables, "nozzle_diameter_at_nozzle_id"),
+            ["0.4", "0.4", "0.6", "0.6"]
+        );
+        assert_eq!(
+            texts(&variables, "nozzle_volume_types"),
+            ["Standard", "TPU High Flow", "Standard", "Standard"]
+        );
         // One nozzle to each extruder (the H2D): nothing changes.
-        let mut two = Variables::default();
-        two.set_list("nozzle_diameter_at_nozzle_id", vec![Value::text("0.4"); 2]);
+        let mut two = extruders();
         let h2d = NozzleMap {
             extruders: vec![1, 2],
             nozzles: vec![0, 1],
-            volumes: vec![0, 0],
+            ..NozzleMap::default()
         };
         by_nozzle_id(&mut two, &h2d);
-        assert_eq!(two.list("nozzle_diameter_at_nozzle_id").unwrap().len(), 2);
+        assert_eq!(texts(&two, "nozzle_diameter_at_nozzle_id"), ["0.4", "0.4"]);
+        assert_eq!(texts(&two, "nozzle_volume_types"), ["0", "0"]);
+    }
+
+    #[test]
+    fn each_extruder_gets_its_own_hotend_rates() {
+        // The H2C's shape: the right extruder's own variant comes after the
+        // left's two.
+        let mut variables = Variables::default();
+        let text = |list: &[&str]| {
+            list.iter()
+                .map(|text| Value::text(*text))
+                .collect::<Vec<_>>()
+        };
+        variables.set_list("printer_extruder_id", text(&["1", "1", "2", "2"]));
+        variables.set_list(
+            "printer_extruder_variant",
+            text(&[
+                "Direct Drive Standard",
+                "Direct Drive High Flow",
+                "Direct Drive Standard",
+                "Direct Drive High Flow",
+            ]),
+        );
+        variables.set_list("extruder_type", text(&["Direct Drive", "Direct Drive"]));
+        variables.set_list("nozzle_volume_type", text(&["Standard", "High Flow"]));
+        variables.set_list("hotend_cooling_rate", text(&["1.8", "1.9", "3.3", "3.4"]));
+        variables.set_list("hotend_heating_rate", text(&["2", "2"]));
+        hotend_rates(&mut variables, 2);
+        let rates: Vec<String> = (variables.list("hotend_cooling_rate").unwrap().iter())
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(rates, ["1.8", "3.4"]);
+        // A list already to each extruder is left as it is.
+        assert_eq!(variables.list("hotend_heating_rate").unwrap().len(), 2);
     }
 }

@@ -110,11 +110,14 @@ impl Model {
     }
 
     /// The flushing volumes, the matrix (n × n) and the vector (2n), the
-    /// size of the filament list.
+    /// size of the filament list. Of a project with a matrix to each nozzle
+    /// (a Bambu Studio project for the H2D), the larger of each pair's
+    /// volumes; it is sliced with each nozzle's own until they are changed.
     pub fn flush_volumes(&self) -> (Vec<f64>, Vec<f64>) {
         let settings = self.underlying().map(|settings| &**settings);
+        let nozzles = numbers(settings, "nozzle_diameter").len();
         flush::resized(
-            &numbers(settings, "flush_volumes_matrix"),
+            &flush::in_one(&numbers(settings, "flush_volumes_matrix"), nozzles),
             &numbers(settings, "flush_volumes_vector"),
             self.filament_count(),
         )
