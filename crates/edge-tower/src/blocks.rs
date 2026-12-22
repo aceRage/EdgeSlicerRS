@@ -137,7 +137,7 @@ impl Blocks {
             let mut layer = bands::Layer::default();
             let mut row = Vec::new();
             for change in changes {
-                let ratio = settings.ram_ratio(change.old);
+                let ratio = settings.ram_shape(change.old);
                 let planned = |ram| {
                     settings.planned_by(span, heights[at], at == 0, ram, change.volume, ratio)
                 };
@@ -183,9 +183,9 @@ impl Blocks {
             .or(settings.ramming.last())
             .copied()
             .flatten()
-            .filter(|_| settings.printer_ramming && !settings.single_nozzle);
+            .filter(|_| settings.printer_ramming);
         if last_ram.is_some() {
-            let ratio = settings.ram_ratio(Some(last_tool));
+            let ratio = settings.ram_shape(Some(last_tool));
             let height = heights[changes.len() - 1];
             let depth = settings
                 .planned_by(span, height, false, last_ram, 0.0, ratio)

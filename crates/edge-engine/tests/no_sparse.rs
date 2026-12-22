@@ -378,6 +378,40 @@ fn a_tower_beside_the_print_is_refused_and_one_clear_of_it_is_not() {
 }
 
 #[test]
+fn layers_without_a_change_are_laid_as_one_at_the_print_s_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = bands(dir.path());
+    let set = r#""layer_height": "0.1", "initial_layer_print_height": "0.25""#;
+    let on = format!(r#"{{"wipe_tower_sparse_layers_combination": "1", {set}}}"#);
+    let gcode = slice(&model, &on).unwrap();
+    let laid: Vec<(f64, f64)> = {
+        let mut laid: Vec<(f64, f64)> = Vec::new();
+        for laying in moves(&gcode).iter().filter(|at| at.tower && at.extruding) {
+            if laid.last().is_none_or(|(top, _)| *top != laying.layer_top) {
+                laid.push((laying.layer_top, laying.z));
+            }
+        }
+        laid
+    };
+    assert!(laid.iter().all(|(top, z)| (top - z).abs() < 1e-6));
+    // Up to the U1's 0.32 mm a layer: three of 0.1 mm at a time below the
+    // first band, which starts at 3.05 mm, the last of them shorter.
+    let tops: Vec<f64> = laid.iter().map(|(top, _)| *top).collect();
+    assert_eq!(tops[..4], [0.25, 0.55, 0.85, 1.15], "{tops:?}");
+    assert!(tops.contains(&2.95) && tops.contains(&3.05), "{tops:?}");
+    // Each says how high it is, and the print's own lines theirs.
+    let second = gcode.split(";LAYER_CHANGE\n").nth(4).unwrap();
+    let said: Vec<&str> = (second.lines())
+        .filter(|line| line.starts_with(";HEIGHT:") || line.starts_with(";TYPE:Prime"))
+        .collect();
+    assert_eq!(
+        said[..3],
+        [";HEIGHT:0.100", ";TYPE:Prime tower", ";HEIGHT:0.3"]
+    );
+    assert!(said[3..].contains(&";HEIGHT:0.1"), "{said:?}");
+}
+
+#[test]
 fn with_the_setting_off_nothing_changes() {
     let dir = tempfile::tempdir().unwrap();
     let model = bands(dir.path());

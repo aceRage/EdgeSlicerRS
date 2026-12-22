@@ -115,24 +115,23 @@ impl Tools {
     /// The turn, an index into `entries` (each one's layer and filament),
     /// of every support line: the first in a filament that suits it, else
     /// the first of its layer. Empty where all of each layer's go with the
-    /// turn that starts it.
+    /// turn that starts it. A layer's turns need not follow one another:
+    /// between those of a shared pass lie the other layers' of the pass.
     pub(crate) fn turns(
         &self,
         supports: &[Vec<ExtrusionPath>],
         entries: &[(usize, usize)],
     ) -> Vec<Vec<usize>> {
-        // Layers printed in one pass take turns, so a layer's need not lie
-        // side by side.
-        let mut of_layer = vec![Vec::new(); supports.len()];
-        for (at, entry) in entries.iter().enumerate() {
-            if let Some(own) = of_layer.get_mut(entry.0) {
-                own.push(at);
+        let mut on: Vec<Vec<usize>> = vec![Vec::new(); supports.len()];
+        for (entry, (layer, _)) in entries.iter().enumerate() {
+            if let Some(turns) = on.get_mut(*layer) {
+                turns.push(entry);
             }
         }
         let mut turns = Vec::with_capacity(supports.len());
         let mut apart = false;
-        for ((layer, lines), here) in supports.iter().enumerate().zip(&of_layer) {
-            let first = here.first().copied().unwrap_or(0);
+        for (layer, (lines, here)) in supports.iter().zip(&on).enumerate() {
+            let first = here.first().copied().unwrap_or(entries.len());
             let on_layer: Vec<usize> = (lines.iter().enumerate())
                 .map(|(at, line)| {
                     (here.iter().copied())
@@ -198,6 +197,20 @@ mod tests {
     fn a_line_is_laid_in_the_filament_asked_for() {
         let plate = plate("3", "2", ["0"; 3]);
         assert_eq!(turns_of(&plate, [3, 2], &[(0, 1), (0, 2), (0, 3)]), [2, 1]);
+    }
+
+    #[test]
+    fn a_shared_pass_goes_from_layer_to_layer_and_back() {
+        // Layers 1 and 2 in one pass of filament 1, then of 2.
+        let plate = plate("0", "2", ["0"; 3]);
+        let lines = || vec![line(Role::Support, 0), line(Role::SupportInterface, 0)];
+        let supports = [Vec::new(), lines(), lines()];
+        let asked = vec![Vec::new(), vec![0, 2], vec![0, 2]];
+        let entries = [(0, 1), (1, 1), (2, 1), (1, 2), (2, 2)];
+        let turns = Tools::new(&supports, Vec::new(), asked, &plate, &[])
+            .unwrap()
+            .turns(&supports, &entries);
+        assert_eq!(turns, [vec![], vec![1, 3], vec![2, 4]]);
     }
 
     #[test]

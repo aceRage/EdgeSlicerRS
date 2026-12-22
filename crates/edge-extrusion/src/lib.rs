@@ -332,6 +332,34 @@ pub enum TowerStroke {
     Unretract,
 }
 
+/// One move of a filament put away over the prime tower, or of the next one
+/// taken up there, on a printer of one nozzle: rammed out, drawn back up
+/// the tube, cooled, and the other pushed down (WipeTower2.cpp
+/// `toolchange_Unload`, `toolchange_Load`). Speeds are in mm a second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SwapMove {
+    /// A line of this flow to here.
+    Lay(Point2, Flow, f64),
+    /// To here laying nothing, at the speed in force for none.
+    Go(Point2, Option<f64>),
+    /// To here at a speed while so many mm of filament go down, or up where
+    /// it is negative, inside the tube.
+    Ride(Point2, f64, f64),
+    /// So many mm of filament at a speed, the nozzle standing.
+    Push(f64, f64),
+    /// The ram's pressure advance, or the filament's own again.
+    Advance(bool),
+    /// The new filament's temperature, not waited for; where it is the one
+    /// in force only if the flag says so.
+    Heat(bool),
+    /// The old filament's temperature less so many degrees.
+    Cool(f64),
+    /// The printer's filament sensor watched or not (Prusa's `M591`).
+    Watch(bool),
+    /// So many seconds of waiting.
+    Wait(f64),
+}
+
 /// A closed line: the centre line the nozzle follows and what it extrudes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtrusionLoop {
