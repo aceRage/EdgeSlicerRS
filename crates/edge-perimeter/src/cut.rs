@@ -1,10 +1,12 @@
 //! Walls taken off an area they were generated over (Layer.cpp
 //! `remove_extrusions_over`): what a bridge's walls lose where the bridge
-//! runs on into a region beside it.
+//! runs on into a region beside it, and the inner walls over a top or
+//! bottom surface that keeps only its outer one.
 
-use edge_clip::ClipError;
-use edge_extrusion::ExtrusionPath;
-use edge_geom::{ExPolygon, Point2};
+use edge_arachne::{ExtrusionLine, Junction, VariableWidthLines};
+use edge_clip::{ClipError, Join};
+use edge_extrusion::{ExtrusionPath, Flow};
+use edge_geom::{Coord, ExPolygon, Point2};
 use edge_medial::ThickPolyline;
 
 use crate::{ExtrusionLoop, Perimeters};
@@ -96,6 +98,154 @@ impl Perimeters {
     }
 }
 
+/// What becomes of the ground of classic walls taken off a surface.
+#[derive(Default)]
+pub(crate) struct Cut {
+    /// What the walls that only graze the surface cover, kept whole.
+    pub kept: Vec<ExPolygon>,
+    /// What the walls taken off covered outside the surface.
+    pub freed: Vec<ExPolygon>,
+}
+
+/// How much of `line` runs over `area`. The points alone don't tell: a
+/// wall can cross a surface between two of them (`over_top_length`).
+fn length_over(line: &[Point2], area: &[ExPolygon]) -> Result<f64, ClipError> {
+    let over = edge_clip::clip_lines(std::slice::from_ref(&line.to_vec()), area)?;
+    Ok(over.iter().map(|piece| length(piece)).sum())
+}
+
+/// Takes the inner walls that run over `area`, surfaces that keep only
+/// their outer wall, off `loops` from `first` on. A classic wall is kept or
+/// taken off whole: one with less than two of its widths over the area is
+/// kept, and the fill goes round it (PerimeterGenerator.cpp
+/// `process_classic`, `reduce_over_top`).
+pub(crate) fn drop_loops_over(
+    loops: &mut Vec<ExtrusionLoop>,
+    first: usize,
+    area: &[ExPolygon],
+    inner: &Flow,
+) -> Result<Cut, ClipError> {
+    let half = inner.scaled_spacing() / 2;
+    let grazing = 2.0 * inner.scaled_width() as f64;
+    let band = |wall: &ExtrusionLoop| {
+        let mut contour = wall.polygon.clone();
+        if !contour.is_ccw() {
+            contour.points.reverse();
+        }
+        let middle = [ExPolygon {
+            contour,
+            holes: Vec::new(),
+        }];
+        edge_clip::difference(
+            &edge_clip::offset(&middle, half, Join::MITER)?,
+            &edge_clip::offset(&middle, -half, Join::MITER)?,
+        )
+    };
+    let mut cut = Cut::default();
+    let mut left = Vec::with_capacity(loops.len() - first);
+    for wall in loops.drain(first..) {
+        if wall.depth == 0 {
+            left.push(wall);
+            continue;
+        }
+        let mut round = wall.polygon.points.clone();
+        round.extend(round.first().copied());
+        let over = length_over(&round, area)?;
+        if over <= 0.0 {
+            left.push(wall);
+        } else if over < length(&round) - SAME && over < grazing {
+            cut.kept.extend(band(&wall)?);
+            left.push(wall);
+        } else {
+            cut.freed.extend(band(&wall)?);
+        }
+    }
+    loops.extend(left);
+    if !cut.freed.is_empty() {
+        // Rounding leaves hairlines between the bands of walls side by
+        // side, which would split the fill.
+        let bands = edge_clip::offset(&cut.freed, crate::SAFETY_OFFSET, Join::MITER)?;
+        cut.freed = edge_clip::difference(&bands, area)?;
+    }
+    Ok(cut)
+}
+
+/// Cuts the parts that run over `area` out of walls of changing width
+/// `width` wide, the cut half a width clear of the area for the line's
+/// round end. A wall that would lose less than two widths is kept whole,
+/// and what such walls cover is returned for the fill to go round; a piece
+/// shorter than a width goes too (`clip_inner_walls_over_top`).
+pub(crate) fn cut_lines_over(
+    walls: &mut [VariableWidthLines],
+    area: &[ExPolygon],
+    width: Coord,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    let mut covered = Vec::new();
+    let clear = edge_clip::offset(area, width / 2, Join::MITER)?;
+    for depth in walls {
+        let mut left = Vec::with_capacity(depth.len());
+        for wall in std::mem::take(depth) {
+            let points: Vec<Point2> = wall.junctions.iter().map(|at| at.p).collect();
+            let over = length_over(&points, area)?;
+            if over <= 0.0 {
+                left.push(wall);
+                continue;
+            }
+            let whole = length(&points);
+            if over >= whole - SAME {
+                continue;
+            }
+            let line: Vec<Spot> = (wall.junctions.iter())
+                .map(|at| (at.p, at.w as f64))
+                .collect();
+            let runs = runs_outside(&line, &clear)?.map(joined);
+            let kept: f64 = runs.as_ref().map_or(whole, |runs| {
+                runs.iter()
+                    .flat_map(|run| run.windows(2))
+                    .map(|pair| distance(pair[0].0, pair[1].0))
+                    .sum()
+            });
+            let Some(runs) = runs.filter(|_| whole - kept >= 2.0 * width as f64) else {
+                let widest = (wall.junctions.iter()).map(|at| at.w).max().unwrap_or(0);
+                covered.extend(edge_clip::thicken([points.as_slice()], widest / 2)?);
+                left.push(wall);
+                continue;
+            };
+            for run in runs {
+                let mut piece = ExtrusionLine::new(wall.inset_idx, wall.is_odd);
+                piece.junctions = (run.into_iter())
+                    .map(|(p, w)| Junction {
+                        p,
+                        w: w as Coord,
+                        perimeter_index: wall.inset_idx,
+                    })
+                    .collect();
+                let points: Vec<Point2> = piece.junctions.iter().map(|at| at.p).collect();
+                if points.len() >= 2 && length(&points) >= width as f64 {
+                    left.push(piece);
+                }
+            }
+        }
+        *depth = left;
+    }
+    edge_clip::union_ex(&covered)
+}
+
+/// A loop cut away from its start runs on from its last run into its
+/// first one.
+fn joined(mut runs: Vec<Vec<Spot>>) -> Vec<Vec<Spot>> {
+    if runs.len() > 1
+        && let (Some(first), Some(last)) = (runs.first(), runs.last())
+        && first.first().map(|spot| spot.0) == last.last().map(|spot| spot.0)
+    {
+        let first = runs.remove(0);
+        if let Some(last) = runs.last_mut() {
+            last.extend(first.into_iter().skip(1));
+        }
+    }
+    runs
+}
+
 fn distance(a: Point2, b: Point2) -> f64 {
     ((b.x - a.x) as f64).hypot((b.y - a.y) as f64)
 }
@@ -172,21 +322,7 @@ fn runs_of_loop(
         .map(|at| at % points.len().max(1))
         .filter_map(|at| points.get(at).map(|point| (*point, width(at))))
         .collect();
-    let Some(mut runs) = runs_outside(&round, area)? else {
-        return Ok(None);
-    };
-    // A loop cut away from its start runs on from its last run into its
-    // first one.
-    if runs.len() > 1
-        && let (Some(first), Some(last)) = (runs.first(), runs.last())
-        && first.first().map(|spot| spot.0) == last.last().map(|spot| spot.0)
-    {
-        let first = runs.remove(0);
-        if let Some(last) = runs.last_mut() {
-            last.extend(first.into_iter().skip(1));
-        }
-    }
-    Ok(Some(runs))
+    Ok(runs_outside(&round, area)?.map(joined))
 }
 
 /// One run of a cut loop as it is laid; nothing for a stub.
@@ -312,6 +448,78 @@ mod tests {
         (path.points.iter())
             .map(|p| (edge_geom::unscaled(p.x), edge_geom::unscaled(p.y)))
             .collect()
+    }
+
+    #[test]
+    fn a_classic_wall_is_taken_off_a_surface_whole_unless_it_grazes_it() {
+        let inner = Flow::new(0.4, 0.2, 0.4).unwrap();
+        let wall = |at: f64, depth: usize| ExtrusionLoop {
+            depth,
+            ..square(at)
+        };
+        // The surface takes 0.5 mm of the second wall's side and half of
+        // the third one; the outer wall over it stays whatever lies there.
+        let area = [
+            block(9.0, 4.0, 11.0, 14.0),
+            block(29.0, 4.0, 31.0, 4.5),
+            block(45.0, -1.0, 51.0, 11.0),
+        ];
+        let mut loops = vec![wall(0.0, 0), wall(20.0, 1), wall(40.0, 1), wall(60.0, 1)];
+        let cut = drop_loops_over(&mut loops, 0, &area, &inner).unwrap();
+        let left: Vec<i64> = (loops.iter())
+            .map(|wall| wall.polygon.points[0].x / scaled(1.0))
+            .collect();
+        assert_eq!(left, [0, 20, 60]);
+        // What they cover, a line's spacing wide all round 40 mm: the
+        // third one's less its half over the surface.
+        let area_of = |areas: &[ExPolygon]| areas.iter().map(ExPolygon::area_mm2).sum::<f64>();
+        let band = 40.0 * inner.spacing;
+        assert!((area_of(&cut.kept) - band).abs() < 0.01 * band);
+        assert!((area_of(&cut.freed) - band / 2.0).abs() < 0.02 * band);
+    }
+
+    #[test]
+    fn a_wall_of_changing_width_is_cut_unless_it_would_lose_next_to_nothing() {
+        let line = |at: f64| {
+            let mut line = ExtrusionLine::new(1, false);
+            line.is_closed = true;
+            let ring = [
+                (0.0, 0.0),
+                (10.0, 0.0),
+                (10.0, 10.0),
+                (0.0, 10.0),
+                (0.0, 0.0),
+            ];
+            line.junctions = (ring.into_iter())
+                .map(|(x, y)| Junction {
+                    p: Point2::from_mm(at + x, y),
+                    w: scaled(0.4),
+                    perimeter_index: 1,
+                })
+                .collect();
+            line
+        };
+        // 0.2 mm of the first wall's right side, 4 mm of the second's, and
+        // all of the third.
+        let area = [
+            block(9.0, 4.0, 11.0, 4.2),
+            block(29.0, 3.0, 31.0, 7.0),
+            block(39.0, -1.0, 51.0, 11.0),
+        ];
+        let mut walls = vec![vec![line(0.0), line(20.0), line(40.0)]];
+        let kept = cut_lines_over(&mut walls, &area, scaled(0.4)).unwrap();
+        let [whole, open] = walls[0].as_slice() else {
+            panic!("{}", walls[0].len());
+        };
+        assert!(whole.is_closed && !open.is_closed);
+        // One piece round the start, stopping half a width short each end.
+        let points: Vec<Point2> = open.junctions.iter().map(|at| at.p).collect();
+        assert_eq!(points.first(), Some(&Point2::from_mm(30.0, 7.2)));
+        assert_eq!(points.last(), Some(&Point2::from_mm(30.0, 2.8)));
+        assert!((length(&points) - 35.6 * scaled(1.0) as f64).abs() < 10.0);
+        assert!(open.junctions.iter().all(|at| at.w == scaled(0.4)));
+        let covered: f64 = kept.iter().map(ExPolygon::area_mm2).sum();
+        assert!((covered - 16.0).abs() < 0.2, "{covered}");
     }
 
     #[test]

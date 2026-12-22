@@ -39,7 +39,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
-| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -2702,14 +2702,14 @@ provided stops the export with the variable's name.
   Klipper reads only the second.
 
 A top surface below the last layer
-keeps only its outer wall, as the reference's `only_one_wall_top` does with
-`top_surface_expansion` at zero (PerimeterGenerator.cpp
-`split_top_surfaces`); what stands on that surface and is too narrow for two
-walls a side, such as lettering, has none laid round it. The other way of
-doing it, with an expansion set, is
-not ported. Overhangs are measured as the reference measures them, at the
-same places (see "Walls over overhangs" below), walls and the lines of a
-bridge alike: a bridge line that ends half over the edge of its anchor is
+keeps only its outer wall, as the reference's `only_one_wall_top` does
+(PerimeterGenerator.cpp `split_top_surfaces`); what stands on that surface
+and is too narrow for two walls a side, such as lettering, has none laid
+round it. `only_one_wall_bottom` does the same for a bottom surface above
+the first layer, and both kinds can be grown (see "Surfaces grown over
+what is beside them" below). Overhangs are measured as the reference
+measures them, at the same places (see "Walls over overhangs" below), walls
+and the lines of a bridge alike: a bridge line that ends half over the edge of its anchor is
 slowed there. With `slowdown_for_curled_perimeters` both are slowed as well
 over edges of the layer beneath that are expected to have curled up
 (`edge-gcode` `curled.rs`), and a wall with nothing under it goes at the last
@@ -3130,7 +3130,7 @@ carries its width at each point, is ordered and given its seam by the
 writer as any wall is, and is laid from the seam as pieces end to end,
 each of one width, cut where the width has drifted by 0.05 mm
 (`thick_polyline_to_multi_path`). `only_one_wall_top` is followed as
-the reference follows it with `top_surface_expansion` at zero: the
+the reference follows it: the
 outer wall is made alone, the top surface inside it is found from the
 layers above and below, and the inner walls go round what is left; on
 the lettered plate the top surface is then 4.47 m against 4.54 m. The
@@ -3143,15 +3143,80 @@ being split differently, not these walls. Not a port of the whole of
   are laid after the island's loops, whichever of walls and fill goes
   first, and begun where they happen to begin. The reference orders
   them among the loops (`getRegionOrder`).
-- With `top_surface_expansion` set, the reference cuts the inner walls
-  where they run over the top surface; that is not ported, for these
-  walls or the classic, and a note says so.
 - With `inner-outer-inner` the reference first orders these walls by
   which lies against which (`reorderPerimetersByProximity`); here they
   are ordered by nesting, as the classic walls are, and then put in
   the same inner-outer-inner order.
 - The check of a diagram that needs exact arithmetic
   (`is_voronoi_diagram_planar_angle`) is not here.
+
+### Surfaces grown over what is beside them
+
+`top_surface_expansion` carries top fill on under what rises from the
+middle of a top surface, and `bottom_surface_expansion` a bottom or a
+bridge over the parts it rests on, each `_direction` inward, outward or
+both ways and with a `_margin` to the walls (PrintObject.cpp
+`detect_surfaces_type`; `growth.rs` in `edge-infill`). A surface stays on
+its island and inside the walls, and a bottom takes nothing from a top.
+Where a surface keeps one wall and its fill takes the others' place (a
+grown top one with `only_one_wall_top`, any with `only_one_wall_bottom`),
+inner walls are not led round it: classic ones that run over it are left
+out whole, and `arachne` ones are cut where it begins.
+
+`table` in metres, C++ slicer / this engine (the bridge is over air):
+
+| Set | Walls | Inner wall | Top surface | Bridge | Solid infill |
+|---|---|---|---|---|---|
+| one wall on tops | classic | 7.31 / 7.31 | 6.74 / 6.74 | 2.68 / 2.68 | 31.81 / 31.81 |
+| the same, tops grown 3 mm | classic | 7.14 / 7.14 | 7.19 / 7.19 | 2.68 / 2.68 | 32.47 / 32.47 |
+| | `arachne` | 7.61 / 7.61 | 7.19 / 7.19 | 2.67 / 2.67 | 32.48 / 32.48 |
+| tops 2 mm inward with a margin of 0.3, bottoms 2 mm outward | classic | 7.75 / 7.75 | 6.40 / 6.40 | 2.68 / 2.68 | 32.37 / 32.37 |
+| one wall on bottoms, grown 2 mm | classic | 7.75 / 7.75 | 6.22 / 6.22 | 3.10 / 3.12 | 32.42 / 32.43 |
+| both kinds, one wall, grown 2 mm | classic | 7.14 / 7.14 | 7.10 / 7.10 | 3.10 / 3.12 | 32.90 / 32.90 |
+| | `arachne` | 7.60 / 7.60 | 7.10 / 7.10 | 3.10 / 3.12 | 32.91 / 32.91 |
+
+Walls are the reference's on every layer of these. With both kinds on, so
+is every feature of `twotone` and `span`, with and without
+`interface_shells`. Different on purpose: regions of which only some cut
+their inner walls have walls of their own here, where the reference lays
+all by the first one's setting; and where a bottom grown over a post meets
+a bridge over that post's infill, the one over air has the ground (see the
+overlapping bridges above), which is the whole of the 0.02 m in the table.
+
+### Denser sparse fill below tops, and lines that turn back
+
+`under_top_infill_layers` makes that many layers of sparse fill right
+below each top shell as dense as `under_top_infill_density` asks, below
+every exposed top or an object's highest alone (`under_top_infill_scope`),
+passing over tops narrower than `under_top_infill_min_width`
+(UnderTopInfill.hpp, `prepare_under_top_infill`; `reinforce.rs` in
+`edge-infill`). Bridges over infill run out to the denser lines, and
+`infill_combination` leaves those layers alone there. A pattern that sets
+its own density gets none, as in the reference.
+
+`sparse_infill_strategy` at `non_crossing` lays grid, triangles,
+tri-hexagon, cubic and quarter cubic with lines that turn back where they
+would cross (`fill_surface_trapezoidal`; `turning.rs`), their corners
+rounded by `sparse_infill_smooth_factor`. The octree patterns are not made
+here, and `fill_multiline` is not done, either of which is noted.
+
+In metres, C++ slicer / this engine:
+
+| Part, set | Sparse infill | Bridge over infill |
+|---|---|---|
+| `table`, 3 layers at 60% | 7.99 / 7.99 | 6.04 / 6.04 |
+| `table`, 3 layers below the topmost, gyroid | 3.35 / 3.35 | 5.98 / 5.98 |
+| `table`, 5 layers below tops over 9 mm, combined infill | 4.86 / 4.86 | 6.04 / 6.03 |
+| `steps` twice, 3 layers below the topmost, the second at 75% | 15.57 / 15.57 | 5.48 / 5.49 |
+| `steps`, `non_crossing`: grid | 7.59 / 7.59 | 2.74 / 2.75 |
+| triangles | 7.86 / 7.86 | 2.66 / 2.66 |
+| tri-hexagon | 7.62 / 7.64 | 2.79 / 2.69 |
+| cubic | 7.63 / 7.63 | 2.60 / 2.60 |
+| quarter cubic | 7.72 / 7.73 | 2.75 / 2.76 |
+
+Of the lines that turn back, 99.3% or more by length lie within 0.01 mm of
+the reference's. Not explained: on tri-hexagon the bridge over infill is
+shorter than the reference's, more so with crossing lines (2.73 / 2.58).
 
 Wall options, with the U1's presets, C++ slicer against this engine:
 
@@ -4970,6 +5035,7 @@ object's:
 | cubes, the second 0.15 mm larger, elephant foot 0.3 mm | inner / outer wall / sparse | 14.99 / 15.77 / 29.55 | 14.99 / 15.77 / 29.55 | |
 | holes, the second's 0.1 mm larger and circles made up for | inner / outer wall | 36.21 / 37.55 | 36.22 / 37.55 | |
 | cubes, the second bridged at 60% in two layers, unfiltered | internal bridge / solid | 1.87 / 8.45 | 1.87 / 8.45 | 2.07 / 7.54 both |
+| steps, the second with three walls | internal bridge / solid / sparse | 5.35 / 26.75 / 14.29 | 5.35 / 26.75 / 14.29 | |
 | cubes, seams aligned, the second's at the back | seam, both cubes | 200 starts | within 0.001 mm | |
 | mushrooms, the second's overhangs made printable | inner / outer wall / sparse | 9.13 / 9.80 / 16.50 | 9.13 / 9.80 / 16.21 | 10.61 / 11.28 / 21.06, 10.60 / 11.27 / 20.87 |
 | holes, polyholes in the second | inner / outer wall | 32.64 / 32.88 | 32.64 / 32.88 | 32.85 / 33.05 both |
