@@ -97,6 +97,31 @@ impl Ladder {
         thinnest
     }
 
+    /// Puts the tower on what more of `layers` it takes to be printed at
+    /// all: the first, and in a stretch it is not on (the gap over a raft,
+    /// layers with nothing but supports) each one without which its next
+    /// layer would be thicker than `most`. `layers` are the tops of those up
+    /// to the tower's last, and whether it is on them.
+    ///
+    /// ToolOrdering.cpp `fill_wipe_tower_partitions`, which puts one layer
+    /// into the gap over a raft, half way, however thick the two then are;
+    /// here there are as many as it takes.
+    pub fn close_gaps(&self, layers: &mut [(f64, bool)]) {
+        let mut last = None;
+        for index in 0..layers.len() {
+            let (z, on) = layers[index];
+            let too_far = match (last, layers.get(index + 1)) {
+                (None, _) => true,
+                (Some(last), Some((next, _))) => next - last > self.most + EPSILON,
+                (Some(_), None) => false,
+            };
+            if on || too_far {
+                layers[index].1 = true;
+                last = Some(z);
+            }
+        }
+    }
+
     /// How each layer stands to the tower: `layers` are their tops and
     /// whether the tower is on them at all, from the bed up.
     pub fn stands(&self, layers: &[(f64, bool)]) -> Vec<Stand> {
@@ -305,6 +330,33 @@ mod tests {
         (ladder.stands(&layers).iter())
             .map(|stand| *stand == Stand::Joins)
             .collect()
+    }
+
+    #[test]
+    fn a_gap_is_closed_with_no_more_layers_than_it_takes() {
+        let ladder = rule(0.08, 0.32, 0.0);
+        let closed = |layers: &[(f64, bool)]| {
+            let mut layers = layers.to_vec();
+            ladder.close_gaps(&mut layers);
+            layers.iter().map(|(_, on)| *on).collect::<Vec<_>>()
+        };
+        // Over a raft of two layers a gap of 0.1 and a layer of 0.1 are one
+        // layer of the tower, 0.2 and 0.2 are not, and a gap of 0.6 needs
+        // both its layers.
+        let raft = [(0.25, true), (0.55, true)];
+        let over = |rest: &[(f64, bool)]| closed(&[&raft[..], rest].concat())[2..].to_vec();
+        assert_eq!(over(&[(0.65, false), (0.75, true)]), [false, true]);
+        assert_eq!(over(&[(0.75, false), (0.95, true)]), [true, true]);
+        assert_eq!(
+            over(&[(0.85, false), (1.15, false), (1.35, true)]),
+            [true, true, true]
+        );
+        // Supports alone from the bed up: the tower stands on it all the
+        // same, on every other layer of 0.15 mm.
+        assert_eq!(
+            closed(&[(0.2, false), (0.35, false), (0.5, false), (0.65, true)]),
+            [true, false, true, true]
+        );
     }
 
     /// The reference's own cases ("The tower join rule: floor, threshold

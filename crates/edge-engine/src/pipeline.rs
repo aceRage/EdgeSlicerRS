@@ -3349,16 +3349,21 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let tops: Vec<f64> = (0..layers.len())
             .map(|index| heights.top_of(index))
             .collect();
-        // The layers the tower is on: those of an object up to the last
-        // change, and any other that changes filament (ToolOrdering.cpp
+        // The layers the tower is on: those of an object or of a raft up to
+        // the last change, any other that changes filament, and what more it
+        // takes for none of its layers to be too thick (ToolOrdering.cpp
         // `fill_wipe_tower_partitions`).
+        let under = rafts.iter().map(|raft| raft.layers).max().unwrap_or(0);
         let last = rams.iter().rposition(|changes| !changes.is_empty());
-        let on: Vec<(f64, bool)> = (tops.iter().enumerate())
+        let mut on: Vec<(f64, bool)> = (tops.iter().enumerate())
             .map(|(index, top)| {
-                let printed = !layers[index].regions.is_empty() || !rams[index].is_empty();
+                let printed =
+                    index < under || !layers[index].regions.is_empty() || !rams[index].is_empty();
                 (*top, Some(index) <= last && printed)
             })
             .collect();
+        let up_to = last.map_or(0, |last| last + 1);
+        ladder.close_gaps(&mut on[..up_to]);
         let stands = ladder.stands(&on);
         if layering.mixed.is_some() {
             // Print.cpp `mixed_layering_extra_tool_changes`,
@@ -3376,7 +3381,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 ));
             }
         }
-        if (stands.iter().zip(&on)).all(|(stand, (_, on))| !on || *stand == edge_tower::Stand::Own)
+        if (stands[..up_to].iter()).all(|stand| *stand == edge_tower::Stand::Own)
             && layering.mixed.is_none()
         {
             edge_tower::plan_changes(&rams, &heights.all(), &tower_settings)?
@@ -3964,6 +3969,8 @@ pub(crate) struct OverRaft {
     keys: Vec<usize>,
     /// The tops of its objects' own layers, in mm over the bed.
     tops: Arc<[f64]>,
+    /// How many layers the raft has, those in the gap over it left out.
+    layers: usize,
 }
 
 /// What slicing a group of objects at their layers gives: everything
@@ -4032,6 +4039,7 @@ impl ObjectStage {
             tops: (under..under + own)
                 .map(|index| self.heights.top_of(index))
                 .collect(),
+            layers: raft.layers.len(),
         }];
         let bottom = self.planes.first().copied().unwrap_or(0.0);
         self.planes.splice(0..0, vec![bottom; under]);
