@@ -77,6 +77,13 @@ pub(crate) struct Asked {
 }
 
 /// A layer's moves, ready to be timed at any slowdown.
+impl Asked {
+    /// The longest any filament asks for.
+    pub(crate) fn longest_layer_time(&self) -> f64 {
+        (self.filaments.iter().flatten()).fold(0.0, |longest, own| longest.max(own.layer_time))
+    }
+}
+
 #[derive(Debug)]
 struct Pace {
     moves: Moves,

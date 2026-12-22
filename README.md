@@ -1452,6 +1452,25 @@ Known gap: typed settings (values are text until a stage needs them).
     slowed together up to the shortest time asked for, then the others
     up to the next. Each filament's fans are its own from the
     change to it on, set ahead of the command that takes it up.
+    With `resonance_avoidance`, outer walls the slowdown would bring into
+    the printer's range are held at the top of it and the rest of the layer
+    is slowed more, or held at the bottom where that falls short.
+  - The extra filament pushed on a restart (`retract_restart_extra`, less
+    where negative), and after a change of filament
+    `retract_restart_extra_toolchange`, which the reference drops: the
+    ordinary retraction asked for before the next travel puts its own
+    extra in its place.
+  - A start G-code that sets no temperature, on any firmware but Klipper:
+    the bed is waited for and every nozzle in use set ahead of it, as in
+    the reference, and the first filament's nozzle waited for after it,
+    which the reference does for Bambu Lab's printers only.
+  - The chamber is heated only on a printer that can
+    (`support_chamber_temp_control`), and not waited for on Bambu Lab's;
+    a note says so where a filament asks for it.
+  - Object by object, the head goes 3 mm over the tallest copy before the
+    end G-code where the last one is lower.
+  - The first travel after a timelapse picture that moves nothing goes
+    round walls like any other (`reduce_crossing_wall`).
   - Auxiliary fans: the standard one (`M106 P2`) and, where the printer
     drives it by itself or along with the first
     (`aux_fan_independent_control`, `sync_auxiliary_fan_to_second_fan`),

@@ -176,6 +176,11 @@ pub struct PrintSettings {
     pub retraction_speed: f64,
     /// Zero means "same as retraction".
     pub deretraction_speed: f64,
+    /// Filament pushed back over and above what was pulled back, in mm,
+    /// after a travel (`retract_restart_extra`) and after a change of
+    /// filament (`retract_restart_extra_toolchange`); less where negative.
+    pub retract_restart_extra: f64,
+    pub retract_restart_extra_toolchange: f64,
     /// Travels shorter than this are made without retracting.
     pub retraction_minimum_travel: f64,
     pub z_hop: f64,
@@ -343,6 +348,9 @@ pub struct PrintSettings {
     /// hottest of its filaments' once any of them asks).
     pub activate_chamber_temp_control: bool,
     pub chamber_temperature: f64,
+    /// Whether the printer can heat its chamber at all
+    /// (`support_chamber_temp_control`).
+    pub chamber_controlled: bool,
     /// The part fan told early and kick-started (`fan_speedup_time`,
     /// `fan_speedup_overhangs`, `fan_kickstart`), where asked.
     pub fan_timing: Option<FanTiming>,
@@ -632,6 +640,8 @@ impl Default for PrintSettings {
             retraction_length: 0.8,
             retraction_speed: 30.0,
             deretraction_speed: 0.0,
+            retract_restart_extra: 0.0,
+            retract_restart_extra_toolchange: 0.0,
             retraction_minimum_travel: 2.0,
             z_hop: 0.4,
             z_offset: 0.0,
@@ -704,6 +714,7 @@ impl Default for PrintSettings {
             part_fan_floor: 0,
             activate_chamber_temp_control: false,
             chamber_temperature: 0.0,
+            chamber_controlled: true,
             fan_timing: None,
             rate_smoothing: None,
             layer_times: None,
@@ -1138,6 +1149,16 @@ impl PrintSettings {
             .filter(|model| !model.is_empty())
             .or(settings.text("printer_settings_id"))
             .is_some_and(|name| name.starts_with("Bambu Lab"));
+        // GCode.cpp `_do_export`, `SlicingChamberNoControl`.
+        if flag("activate_chamber_temp_control", false)?
+            && first("chamber_temperature")?.is_some_and(|heat| heat > 0.0)
+            && !flag("support_chamber_temp_control", true)?
+        {
+            unsupported.push(
+                "activate_chamber_temp_control: this printer cannot control its chamber's temperature, so no command for it is written"
+                    .into(),
+            );
+        }
         // LayerTimeSpeedSmoothingFilter.cpp, its constructor.
         let layer_times = match settings.text("layer_time_speed_smoothing") {
             _ if flag("spiral_mode", false)? => None,
@@ -1427,6 +1448,8 @@ impl PrintSettings {
             retraction_length: overridable("retraction_length", defaults.retraction_length)?,
             retraction_speed: overridable("retraction_speed", defaults.retraction_speed)?,
             deretraction_speed: overridable("deretraction_speed", defaults.deretraction_speed)?,
+            retract_restart_extra: overridable("retract_restart_extra", 0.0)?,
+            retract_restart_extra_toolchange: overridable("retract_restart_extra_toolchange", 0.0)?,
             retraction_minimum_travel: overridable(
                 "retraction_minimum_travel",
                 defaults.retraction_minimum_travel,
@@ -1615,6 +1638,7 @@ impl PrintSettings {
             part_fan_floor,
             activate_chamber_temp_control: flag("activate_chamber_temp_control", false)?,
             chamber_temperature: number("chamber_temperature", 0.0)?,
+            chamber_controlled: flag("support_chamber_temp_control", true)?,
             fan_timing: FanTiming::of(
                 number("fan_speedup_time", 0.0)?,
                 flag("fan_speedup_overhangs", true)?,

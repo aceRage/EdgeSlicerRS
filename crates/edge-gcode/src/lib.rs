@@ -760,7 +760,7 @@ pub fn write_timed(
             // lift before the first layer rises from there.
             z: settings[first].z_offset,
             tool: first,
-            parked: vec![(false, 0.0); settings.len()],
+            parked: vec![(false, 0.0, 0.0); settings.len()],
             held: two_nozzles::Held::new(),
             used: vec![(0.0, 0.0); settings.len()],
             flushed: flush::Flushed::new(settings.len()),
@@ -777,6 +777,8 @@ pub fn write_timed(
         extruding: false,
         tool_changes_before: 0,
         slowdowns: Vec::new(),
+        held_walls: Vec::new(),
+        wall_speeds: Vec::new(),
         last_use,
         file: FileInfo {
             layers: total_layers,
@@ -1034,7 +1036,7 @@ pub fn write_timed(
         let mut layer = Some(LaidLayer {
             index,
             own: writer.object_layer.map_or(index, |(number, _)| number),
-            slowed: !writer.slowdowns.is_empty(),
+            slowed: !writer.slowdowns.is_empty() || !writer.held_walls.is_empty(),
         });
         // Extrusion rate smoothing holds each layer until it has seen the
         // next (GCode.cpp `process_layers`, the `pressure_equalizer`
@@ -1637,6 +1639,15 @@ fn sets_chamber(text: &str) -> bool {
     })
 }
 
+/// Whether a line of G-code starts with one of these commands.
+fn sets_command(text: &str, commands: &[&str]) -> bool {
+    text.lines().any(|line| {
+        let code = line.split(';').next().unwrap_or_default();
+        (code.split_whitespace().next())
+            .is_some_and(|word| (commands.iter()).any(|command| word.eq_ignore_ascii_case(command)))
+    })
+}
+
 /// Whether G-code sets the jerk itself, which the writer then forgets
 /// (GCode.cpp `custom_gcode_motion_state_changes`): `M205`, `M207` or
 /// `M566` with an X or a Y, or `SET_VELOCITY_LIMIT` with a corner velocity.
@@ -1748,6 +1759,13 @@ struct Writer<'a> {
     /// What the layer's extrusion speeds are held to, for each filament;
     /// empty if the layer is not slowed.
     slowdowns: Vec<Slowdown>,
+    /// The filaments whose outer walls are held out of the speeds the
+    /// printer rings at while the rest of the layer is slowed: those laid
+    /// at the first speed or faster go at the second. Empty if none are.
+    held_walls: Vec<Option<(f64, f64)>>,
+    /// With `resonance_avoidance`, the speeds of the layer's outer walls
+    /// that may be slowed, each with its filament.
+    wall_speeds: Vec<(usize, f64)>,
     /// For each filament, the last entry of the print that uses it.
     last_use: Vec<usize>,
     /// What the file's first and last lines say about the print.
@@ -1974,7 +1992,8 @@ struct State {
     short_lines: bool,
     /// The tool in use, and what was left retracted in each tool put away.
     tool: usize,
-    parked: Vec<(bool, f64)>,
+    /// (the extra to push back with it last).
+    parked: Vec<(bool, f64, f64)>,
     /// On a printer of two nozzles, what each nozzle holds and how far
     /// each extruder's filament was left retracted (`two_nozzles`).
     held: two_nozzles::Held,
@@ -1997,6 +2016,10 @@ struct State {
     retracted: bool,
     /// How far the filament is pulled back while `retracted`.
     retracted_length: f64,
+    /// How much more than that is pushed back (`retract_restart_extra`,
+    /// after a change of filament `retract_restart_extra_toolchange`),
+    /// less where it is below zero.
+    restart_extra: f64,
     /// The retraction length a calibration sets from a layer on, in place
     /// of the filament's (GCode.cpp `process_layer`,
     /// `Calib_Retraction_tower`: `writer().config.apply`).
@@ -2085,13 +2108,92 @@ impl Writer<'_> {
             .and_then(|first| first.labels.filter(|_| !first.plate.labels.is_empty()))
     }
 
+    /// The commands that set a nozzle's temperature.
+    fn nozzle_commands(&self) -> &'static [&'static str] {
+        if self.settings.reprap {
+            &["M104", "M109", "G10"]
+        } else {
+            &["M104", "M109"]
+        }
+    }
+
+    /// Which nozzle a temperature is for, where it is said.
+    fn nozzle_word(&self, tool: usize) -> String {
+        match (
+            self.all.len() > 1 && !self.settings.single_nozzle,
+            self.settings.reprap,
+        ) {
+            (false, _) => String::new(),
+            (true, true) => format!(" P{tool}"),
+            (true, false) => format!(" T{tool}"),
+        }
+    }
+
+    /// Sets the nozzle of every filament the print uses for the first
+    /// layer, without waiting, the one about to print last; a waiting one
+    /// at its standby temperature where idle nozzles are kept cooler; with
+    /// one nozzle, only the one about to print (GCode.cpp
+    /// `_print_first_layer_extruder_temperatures`).
+    fn first_layer_nozzles(&self) -> String {
+        let word = if self.settings.reprap { "G10" } else { "M104" };
+        let active = self.state.tool;
+        let mut heat = String::new();
+        let waiting = (self.file.filaments.iter())
+            .map(|filament| filament - 1)
+            .filter(|tool| *tool < self.all.len() && !self.settings.single_nozzle)
+            .filter(|tool| *tool != active)
+            .map(|tool| {
+                let own = &self.all[tool];
+                let temperature = own.nozzle_temperature_initial_layer;
+                let kept = own
+                    .idle_temperature
+                    .or((own.standby_temperature_delta).map(|delta| temperature + delta));
+                (tool, kept.unwrap_or(temperature))
+            });
+        let first = (active, self.all[active].nozzle_temperature_initial_layer);
+        for (tool, temperature) in waiting.chain([first]) {
+            if temperature > 0.0 {
+                heat.push_str(&format!(
+                    "{word} S{temperature:.0}{} ; set nozzle temperature\n",
+                    self.nozzle_word(tool)
+                ));
+            }
+        }
+        heat
+    }
+
+    /// Waits for a filament's nozzle to reach the first layer's temperature
+    /// (GCodeWriter.cpp `set_temperature`).
+    fn nozzle_waited_for(&self, tool: usize) -> String {
+        let temperature = self.all[tool].nozzle_temperature_initial_layer;
+        if temperature <= 0.0 {
+            return String::new();
+        }
+        let named = self.nozzle_word(tool);
+        if self.settings.reprap {
+            format!(
+                "G10 S{temperature:.0}{named} ; set nozzle temperature\n\
+                 M116 ; wait for temperature to be reached\n"
+            )
+        } else {
+            format!(
+                "M109 S{temperature:.0}{named} ; set nozzle temperature and wait for it to be reached\n"
+            )
+        }
+    }
+
     /// What each filament the print uses asks of the exhaust fan
     /// (GCode.cpp `_do_export`, over `m_writer.extruders()`, the
     /// filaments used).
     /// The chamber temperature the print heats to, where any of its
     /// filaments asks for the chamber to be heated: the hottest any of
     /// them gives (GCode.cpp `_do_export`, over the writer's extruders).
+    /// None on a printer that cannot control it: `M191` there would wait
+    /// for a heat that need not come.
     fn chamber(&self) -> Option<i64> {
+        if !self.settings.chamber_controlled {
+            return None;
+        }
         let used = || {
             (self.file.filaments.iter()).filter_map(|number| self.all.get(number.checked_sub(1)?))
         };
@@ -2358,13 +2460,15 @@ impl Writer<'_> {
         }
         match &s.machine_start_gcode {
             Some(template) => {
+                let before = self.out.len();
                 writeln!(self.out, "{}Custom", self.tags().feature)?;
                 let at = self.out.len();
                 started = self.custom("machine_start_gcode", template)?;
                 // The chamber heated and waited for ahead of the start
                 // G-code, unless that sets it itself (GCode.cpp
-                // `_do_export`, `custom_gcode_sets_temperature`).
-                if let Some(chamber) = self.chamber()
+                // `_do_export`, `custom_gcode_sets_temperature`). Bambu
+                // Lab's start G-code heats and waits for it itself.
+                if let Some(chamber) = self.chamber().filter(|_| !s.bambu)
                     && !sets_chamber(&started)
                 {
                     let mut heat = String::new();
@@ -2378,6 +2482,33 @@ impl Writer<'_> {
                         heat.push_str("M106 P2 S0 \n");
                     }
                     self.out.splice(at..at, heat.into_bytes());
+                }
+                // The bed's and the nozzles' temperatures where the start
+                // G-code sets none (GCode.cpp
+                // `_print_first_layer_bed_temperature`,
+                // `_print_first_layer_extruder_temperatures`); Klipper's
+                // start macro heats by itself. The reference waits for the
+                // bed only, and for the nozzle after the start G-code on a
+                // Bambu Lab printer alone, though it says "before and after
+                // start G-code": the print would set off with it cold.
+                if !s.klipper {
+                    let bed = (self.file.first_layer_bed)
+                        .filter(|_| !sets_command(&started, &["M140", "M190"]));
+                    let mut heat = String::new();
+                    if let Some(bed) = bed {
+                        heat = format!(
+                            "M190 S{bed:.0} ; set bed temperature and wait for it to be reached\n"
+                        );
+                    }
+                    let nozzles = !sets_command(&started, self.nozzle_commands());
+                    if nozzles {
+                        heat.push_str(&self.first_layer_nozzles());
+                    }
+                    self.out.splice(before..before, heat.into_bytes());
+                    if nozzles {
+                        let wait = self.nozzle_waited_for(self.state.tool);
+                        self.out.extend_from_slice(wait.as_bytes());
+                    }
                 }
                 // Where the idle nozzle's pre-cooling starts from
                 // (GCode.cpp `_do_export`: only where it is done).
@@ -3219,6 +3350,7 @@ impl Writer<'_> {
                 self.state.retracted_length = s.retract_length_toolchange;
                 self.spend(more / s.retraction_speed);
             }
+            self.state.restart_extra = s.retract_restart_extra_toolchange;
         }
         if let Some(template) = &s.filament_end_gcode {
             // Told which filament it ends (GCode.cpp `set_extruder`).
@@ -3256,8 +3388,7 @@ impl Writer<'_> {
         // `single_extruder_multi_material`), so the new filament is
         // pushed on by as much as the change pulled back.
         if !s.single_nozzle {
-            self.state.parked[from] = (self.state.retracted, self.state.retracted_length);
-            (self.state.retracted, self.state.retracted_length) = self.state.parked[to];
+            self.park(from, to);
         }
         self.state.tool = to;
         self.state.tool_changes += 1;
@@ -3462,73 +3593,19 @@ impl Writer<'_> {
             }
             None => String::new(),
         };
-        let sets = |codes: &[&str]| {
-            between.lines().any(|line| {
-                let code = line.split(';').next().unwrap_or_default();
-                code.split_whitespace()
-                    .next()
-                    .is_some_and(|word| codes.iter().any(|c| word.eq_ignore_ascii_case(c)))
-            })
-        };
         // The reference puts the temperature on the writer's record
         // whether or not the line is written (`set_bed_temperature` is
         // always called, "as if the custom start G-code emited these").
         let bed = self.file.first_layer_bed.unwrap_or(0.0);
         if bed != self.bed_on_record() {
             self.state.bed_set = Some(bed);
-            if !sets(&["M140", "M190"]) {
+            if !sets_command(&between, &["M140", "M190"]) {
                 writeln!(self.out, "M140 S{bed:.0} ; set bed temperature")?;
             }
         }
-        let nozzle_codes: &[&str] = if s.reprap {
-            &["M104", "M109", "G10"]
-        } else {
-            &["M104", "M109"]
-        };
-        if !sets(nozzle_codes) {
-            let named = self.all.len() > 1 && !s.single_nozzle;
-            let word = if s.reprap { "G10" } else { "M104" };
-            let tool_word = |tool: usize| match (named, s.reprap) {
-                (false, _) => String::new(),
-                (true, true) => format!(" P{tool}"),
-                (true, false) => format!(" T{tool}"),
-            };
-            let active = self.state.tool;
-            // Every filament the print uses, the one about to print
-            // last; a waiting one at its standby temperature where idle
-            // nozzles are kept cooler; with one nozzle, only the one
-            // about to print. Not as the reference, on purpose: without
-            // idle nozzles kept cooler it means to set every one
-            // ("Set temperatures of all the printing extruders") but
-            // writes only the highest-numbered, which need not be the one
-            // about to print.
-            let used: Vec<usize> = (self.file.filaments.iter())
-                .map(|filament| filament - 1)
-                .filter(|tool| *tool < self.all.len() && !s.single_nozzle)
-                .collect();
-            for tool in used.iter().copied().filter(|tool| *tool != active) {
-                let mut temperature = self.all[tool].nozzle_temperature_initial_layer;
-                if let Some(idle) = self.all[tool].idle_temperature {
-                    temperature = idle;
-                } else if let Some(delta) = self.all[tool].standby_temperature_delta {
-                    temperature += delta;
-                }
-                if temperature > 0.0 {
-                    writeln!(
-                        self.out,
-                        "{word} S{temperature:.0}{} ; set nozzle temperature",
-                        tool_word(tool)
-                    )?;
-                }
-            }
-            let temperature = self.all[active].nozzle_temperature_initial_layer;
-            if temperature > 0.0 {
-                writeln!(
-                    self.out,
-                    "{word} S{temperature:.0}{} ; set nozzle temperature",
-                    tool_word(active)
-                )?;
-            }
+        if !sets_command(&between, self.nozzle_commands()) {
+            let heat = self.first_layer_nozzles();
+            self.out.extend_from_slice(heat.as_bytes());
         }
         if !between.is_empty() {
             self.state.flushed.read(&between, self.all);
@@ -3829,6 +3906,7 @@ impl Writer<'_> {
         let changes_before = self.state.tool_changes;
         let before = self.state.clone();
         self.slowdowns.clear();
+        self.held_walls.clear();
         self.measured.clear();
         self.measured_used = 0;
         self.body(own, parts, cursor)?;
@@ -3854,21 +3932,6 @@ impl Writer<'_> {
                 "T"
             },
         };
-        // What the smoothing does to the layer counts before it is slowed,
-        // as in the reference.
-        let smoothed =
-            (self.smoother.as_ref()).map(|smoother| smoother.ahead(&self.out, self.timed_from));
-        let (text, free, from) = match &smoothed {
-            Some((text, free, from)) => (text.as_slice(), free.as_slice(), *from),
-            None => (self.out.as_slice(), self.free.as_slice(), self.timed_from),
-        };
-        let laid = clock::Laid {
-            text,
-            free,
-            from,
-            twice: doubled,
-            tools,
-        };
         // Each filament's lines are slowed by its own settings, and its fan
         // goes by the layer's time.
         let filaments: Vec<Option<Cooled>> = (all.iter())
@@ -3888,15 +3951,38 @@ impl Writer<'_> {
             })
             .fold(self.pause_target, f64::max);
         let asked = clock::Asked { filaments, longest };
-        let (slowdowns, seconds) = self.clock.cool(start, &laid, &asked);
-        if slowdowns.iter().any(|slowdown| *slowdown != Slowdown::NONE) {
+        let (mut slowdowns, mut seconds) = self.time_layer(start, tools, doubled, &asked);
+        // Slowed, an outer wall may come into the speeds the printer rings
+        // at, which it was kept out of when laid: it is then held at the
+        // top of them and the rest of the layer slowed more, or, where that
+        // falls short, at the bottom (CoolingBuffer.cpp
+        // `slow_down_layer_as_off`, Orca #17534).
+        if let Some(band) = s.resonance_avoidance {
+            let ringing = self.ringing(&slowdowns, band);
+            if ringing.iter().any(|rings| *rings) {
+                let wanted = 0.998 * seconds.min(asked.longest_layer_time());
+                for speed in [band.1, band.0] {
+                    self.out.truncate(head);
+                    self.take_back(before.clone());
+                    self.held_walls = (ringing.iter())
+                        .map(|rings| rings.then_some((band.1, speed)))
+                        .collect();
+                    self.body(own, parts, cursor)?;
+                    (slowdowns, seconds) = self.time_layer(start, tools, doubled, &asked);
+                    if seconds >= wanted {
+                        break;
+                    }
+                }
+            }
+        }
+        let slowed = slowdowns.iter().any(|slowdown| *slowdown != Slowdown::NONE);
+        if slowed {
             self.out.truncate(head);
-            self.state = before;
-            self.settings = &self.all[self.state.tool];
-            self.filament_area = PI * (self.settings.filament_diameter / 2.0).powi(2);
+            self.take_back(before);
             self.slowdowns = slowdowns;
-            self.measured_used = 0;
             self.body(own, parts, cursor)?;
+        }
+        if slowed || !self.held_walls.is_empty() {
             self.state.summary.slowed_layers += 1;
         }
         self.clock.remember(&self.out);
@@ -3918,9 +4004,56 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Back to where the layer started, to lay it out once more.
+    fn take_back(&mut self, before: State) {
+        self.state = before;
+        self.settings = &self.all[self.state.tool];
+        self.filament_area = PI * (self.settings.filament_diameter / 2.0).powi(2);
+        self.measured_used = 0;
+    }
+
+    /// How much each filament of the layer just laid is to be slowed, and
+    /// how long the layer then takes.
+    fn time_layer(
+        &self,
+        start: clock::Start,
+        tools: fans::Tools<'_>,
+        twice: bool,
+        asked: &clock::Asked,
+    ) -> (Vec<Slowdown>, f64) {
+        // What the smoothing does to the layer counts before it is slowed,
+        // as in the reference.
+        let smoothed =
+            (self.smoother.as_ref()).map(|smoother| smoother.ahead(&self.out, self.timed_from));
+        let (text, free, from) = match &smoothed {
+            Some((text, free, from)) => (text.as_slice(), free.as_slice(), *from),
+            None => (self.out.as_slice(), self.free.as_slice(), self.timed_from),
+        };
+        let laid = clock::Laid {
+            text,
+            free,
+            from,
+            twice,
+            tools,
+        };
+        self.clock.cool(start, &laid, asked)
+    }
+
+    /// For each filament, whether being slowed brings one of its outer
+    /// walls into `band`, the speeds the printer rings at.
+    fn ringing(&self, slowdowns: &[Slowdown], band: (f64, f64)) -> Vec<bool> {
+        let mut ringing = vec![false; slowdowns.len()];
+        for &(tool, speed) in &self.wall_speeds {
+            let slowed = slowdowns[tool].apply(speed);
+            ringing[tool] |= slowed < speed && slowed > band.0 + 1e-4 && slowed < band.1 - 1e-4;
+        }
+        ringing
+    }
+
     /// Everything the layer prints, each filament's part in turn.
     fn body(&mut self, index: usize, parts: &[Layer<'_>], cursor: usize) -> Result<(), GcodeError> {
         self.free.clear();
+        self.wall_speeds.clear();
         self.timed_from = 0;
         self.tool_changes_before = self.state.tool_changes;
         self.extruding = false;
@@ -4377,8 +4510,8 @@ impl Writer<'_> {
         self.variables.set("layer_z", Value::Float(z));
         let text = self.custom("time_lapse_gcode", template)?;
         self.after_timelapse(&text, z + self.z_offset, bambu)?;
-        // The template moves the head, so where it is after is not known.
-        if bambu {
+        // Where the head is after a template that moves it is not known.
+        if bambu && timelapse::moves_the_head(&text) {
             self.state.position = None;
         }
         Ok(())
@@ -4535,7 +4668,7 @@ impl Writer<'_> {
             }
         }
         let text = text?;
-        if !inline {
+        if !inline && timelapse::moves_the_head(&text) {
             self.state.position = None;
         }
         self.after_timelapse(&text, z + self.z_offset, true)
@@ -5703,6 +5836,7 @@ impl Writer<'_> {
             writeln!(self.out, "G1 E-{length:.5}{feed_word}")?;
             self.state.retracted = true;
             self.state.retracted_length = length;
+            self.state.restart_extra = s.retract_restart_extra;
             self.state.summary.retractions += 1;
             self.spend(length / s.retraction_speed);
         }
@@ -7058,6 +7192,23 @@ impl Writer<'_> {
         }
     }
 
+    /// The speed an outer wall laid at `speed` is held at while the rest of
+    /// the layer is slowed, if it is; one that is not is taken down as one
+    /// that may be slowed.
+    fn held_wall(&mut self, speed: f64) -> Option<f64> {
+        self.settings.resonance_avoidance?;
+        let tool = self.state.tool;
+        if let Some(Some((from, held))) = self.held_walls.get(tool)
+            && speed > from - 1e-4
+        {
+            return Some(*held);
+        }
+        if !self.wall_speeds.contains(&(tool, speed)) {
+            self.wall_speeds.push((tool, speed));
+        }
+        None
+    }
+
     /// `speed` as far as the filament in use is slowed on this layer.
     fn slowed(&self, speed: f64) -> f64 {
         (self.slowdowns.get(self.state.tool)).map_or(speed, |slowdown| slowdown.apply(speed))
@@ -7282,6 +7433,12 @@ impl Writer<'_> {
         let held = role == Role::ExternalPerimeter && s.dont_slow_down_outer_wall
             || matches!(role, Role::PrimeTower | Role::PrimeLine)
             || self.circle_wall_held(role);
+        let (own, held) = if role == Role::ExternalPerimeter && !held && contoured.is_none() {
+            self.held_wall(own)
+                .map_or((own, false), |speed| (speed, true))
+        } else {
+            (own, held)
+        };
         let speed = if held { own } else { self.slowed(own) };
         let short = s.small_area.as_ref().filter(|_| self.state.short_lines);
         let share = share
@@ -7521,6 +7678,8 @@ impl Writer<'_> {
         }
         self.state.retracted = true;
         self.state.retracted_length = total;
+        // Only with a retraction (Extruder.cpp `retract`).
+        self.state.restart_extra = s.retract_restart_extra;
         self.state.summary.retractions += 1;
         self.spend((before + after) / s.retraction_speed);
 
@@ -7573,14 +7732,30 @@ impl Writer<'_> {
             };
             self.feed(speed);
             let feed_word = self.feed_word();
-            // Whatever this tool's filament was last pulled back by.
-            let length = self.state.retracted_length;
+            // Whatever this tool's filament was last pulled back by, and
+            // the extra asked for (Extruder.cpp `unretract`).
+            let extra = std::mem::take(&mut self.state.restart_extra);
+            let length = self.state.retracted_length + extra;
             writeln!(self.out, "G1 E{length:.5}{feed_word}")?;
             self.state.retracted = false;
             self.state.retracted_length = 0.0;
-            self.spend(length / speed);
+            self.state.summary.filament_mm += extra;
+            self.state.summary.filament_mm3 += extra * self.filament_area;
+            if let Some(used) = self.state.used.get_mut(self.state.tool) {
+                used.0 += extra;
+                used.1 += extra * self.filament_area;
+            }
+            self.spend(length.abs() / speed);
         }
         Ok(())
+    }
+
+    /// Leaves filament `from` pulled back as it is and takes up `to` as it
+    /// was left.
+    fn park(&mut self, from: usize, to: usize) {
+        let state = &mut self.state;
+        state.parked[from] = (state.retracted, state.retracted_length, state.restart_extra);
+        (state.retracted, state.retracted_length, state.restart_extra) = state.parked[to];
     }
 
     /// Makes `speed` (mm/s) the feedrate of the move about to be written.
@@ -7625,6 +7800,7 @@ impl Writer<'_> {
         self.state.primed = true;
         self.state.retracted = retracted > 0.0;
         self.state.retracted_length = retracted;
+        self.state.restart_extra = 0.0;
         // Where the nozzle is is not known to the writer; its next move
         // says it whole.
         self.state.position = None;
@@ -7632,6 +7808,35 @@ impl Writer<'_> {
         self.state.z = top;
         self.state.height = Some(top);
         self.state.max_z = top - self.z_offset;
+        Ok(())
+    }
+
+    /// Object by object, the last copy need not be the tallest, and an end
+    /// G-code may move across the plate before it goes up: 3 mm (or the lift
+    /// of a travel) above the tallest copy first, as far as the printer
+    /// reaches (GCode.cpp `_do_export`, `BY_OBJECT_END_LIFT_MARGIN`).
+    fn clear_the_copies(&mut self) -> io::Result<()> {
+        let s = self.settings;
+        let tallest = self.state.max_z + self.z_offset;
+        if self.object_layer.is_none()
+            || s.plate.by_object.len() < 2
+            || self.state.z >= tallest - 1e-4
+        {
+            return Ok(());
+        }
+        let mut clear = tallest + s.z_hop.max(3.0);
+        if s.printable_height > 0.0 {
+            clear = clear.min(s.printable_height);
+        }
+        let height = self.state.height.unwrap_or(self.state.z);
+        if clear > height + 1e-4 {
+            self.feed(s.z_speed);
+            let feed_word = self.feed_word();
+            writeln!(self.out, "G1 Z{clear:.3}{feed_word}")?;
+            self.spend((clear - height) / s.z_speed);
+            self.state.height = Some(clear);
+            self.state.pending_lift = None;
+        }
         Ok(())
     }
 
@@ -7664,6 +7869,7 @@ impl Writer<'_> {
         }
         self.retract(false)?;
         self.flush_labels()?;
+        self.clear_the_copies()?;
         writeln!(self.out, "M106 S0")?;
         for fan in &s.auxiliary_fans {
             writeln!(self.out, "M106 P{} S0", fan.index)?;
