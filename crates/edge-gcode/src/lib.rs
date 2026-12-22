@@ -230,6 +230,11 @@ pub struct Layer<'a> {
     /// regions' settings, as `region` is one, or none for the filament's
     /// own. Empty for the filament's own throughout.
     pub support_own: &'a [Option<usize>],
+    /// What the layer's supports cover, in every filament: a move to a
+    /// line of a support's body that stays within one piece of it skips
+    /// retraction (GCode.cpp `needs_retraction`, `support_islands`). One to
+    /// a line of a dense layer retracts, as there.
+    pub support_islands: &'a [ExPolygon],
     pub loops: &'a [ExtrusionLoop],
     /// Which of `loops` make up each island.
     pub islands: &'a [Range<usize>],
@@ -4814,7 +4819,7 @@ impl Writer<'_> {
             if let Some(own) = own.and_then(|at| self.regions.get(at)) {
                 self.settings = own;
             }
-            let laid = self.lines(&lines, &[]);
+            let laid = self.lines(&lines, layer.support_islands);
             self.settings = tool;
             laid?;
         }
@@ -5299,9 +5304,12 @@ impl Writer<'_> {
                     // (GCode.cpp `travel_to` asks `needs_retraction`
                     // again of the travel it planned).
                     let mut sheltered = false;
-                    if self.settings.reduce_infill_retraction
-                        && let Some(at) = self.state.position
-                    {
+                    let asked = if self.state.routing.kind == Kind::Support {
+                        path.role == Role::Support
+                    } else {
+                        self.settings.reduce_infill_retraction
+                    };
+                    if asked && let Some(at) = self.state.position {
                         // A straight move as a way round: the areas
                         // sorted into cells answer as the plain test
                         // does, without going over every edge of the

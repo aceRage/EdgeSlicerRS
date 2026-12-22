@@ -84,6 +84,7 @@ fn one_layer<'a>(
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops,
         islands,
         paths,
@@ -715,6 +716,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             around: &[],
             support: &[],
             support_own: &[],
+            support_islands: &[],
             loops: &loops,
             islands: &[0..1],
             paths: &fill,
@@ -739,6 +741,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             around: &[],
             support: &[],
             support_own: &[],
+            support_islands: &[],
             loops: &loops,
             islands: &[0..1],
             paths: &fill,
@@ -813,6 +816,7 @@ fn temperatures_change_after_the_first_layer() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops: &loops,
         islands: &[0..1],
         paths: &[],
@@ -932,6 +936,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops: &[],
         islands: &[],
         paths: &fill,
@@ -1401,6 +1406,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             around: &[],
             support: &[],
             support_own: &[],
+            support_islands: &[],
             loops: &loops,
             islands: &[0..1],
             paths: &fill,
@@ -3513,6 +3519,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops,
         islands: &[0..1],
         paths: &[],
@@ -4890,6 +4897,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops,
         islands: &[0..1],
         paths: &[],
@@ -4981,6 +4989,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops,
         islands: &[0..1],
         paths: &[],
@@ -7312,4 +7321,33 @@ fn a_part_is_slowed_as_it_grows() {
         "{second}"
     );
     assert!(third.contains("1000") && !third.contains("5000"), "{third}");
+}
+
+/// GCode.cpp `needs_retraction`: a move to a line of a support's body goes
+/// unretracted inside one support island, whatever lies between; one to a
+/// line of a dense layer, and one from island to island, retract.
+#[test]
+fn moves_within_one_island_of_support_are_not_retracted() {
+    let island = |x: f64| ExPolygon {
+        contour: wall(x, 0.0, 10.0, 0).polygon,
+        holes: Vec::new(),
+    };
+    let islands = [island(0.0), island(20.0)];
+    let retracted = |role: Role, to: f64, islands: &[ExPolygon]| {
+        let lines = [
+            line((1.0, 1.0), (1.0, 9.0), Role::Support),
+            line((to, 9.0), (to, 1.0), role),
+        ];
+        let layer = [Layer {
+            support: &lines,
+            support_islands: islands,
+            ..one_layer(&[], &[], &[])[0]
+        }];
+        // Off the last line the filament is pulled back in any case.
+        print(&layer, &basic()).1.retractions - 1
+    };
+    assert_eq!(retracted(Role::Support, 9.0, &[]), 1);
+    assert_eq!(retracted(Role::Support, 9.0, &islands), 0);
+    assert_eq!(retracted(Role::SupportInterface, 9.0, &islands), 1);
+    assert_eq!(retracted(Role::Support, 21.0, &islands), 1);
 }

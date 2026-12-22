@@ -1417,8 +1417,10 @@ Known gap: typed settings (values are text until a stage needs them).
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
     an overhanging wall.
-    A move between support lines always retracts;
-    the reference leaves it out inside one island of support.
+    A move to a line of a support's body goes unretracted inside one
+    island of support, dense layers and all, on any layer but those of a
+    raft under its contact layer (`support_islands`); a move to a dense
+    line always retracts, as there.
   - Travel round the walls (`reduce_crossing_wall`): every travel whose
     start is known is routed as the reference routes it
     (AvoidCrossingPerimeters.cpp, GCode.cpp `travel_to`). A move in the
