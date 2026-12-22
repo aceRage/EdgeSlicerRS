@@ -41,6 +41,14 @@ pub(crate) fn taken(
         .collect()
 }
 
+/// Which lines are the body's stripes in woven layers, before [`taken`]
+/// takes that off them.
+pub(crate) fn woven(supports: &[Vec<ExtrusionPath>]) -> Vec<Vec<bool>> {
+    (supports.iter())
+        .map(|lines| (lines.iter().map(|line| line.part == edge_support::WOVEN)).collect())
+        .collect()
+}
+
 /// The filament a part's supports are woven with where none is chosen for
 /// their body: the first of `model`, those it is printed in, that is not
 /// their dense layers' and does not dissolve; 0 for any without one.
@@ -262,6 +270,7 @@ mod tests {
             line(Role::SupportInterface, 2),
             line(Role::SupportInterface, 9),
         ]];
+        assert_eq!(woven(&lines), [[true, false, false, false]]);
         assert_eq!(taken(&mut lines, 4, 3), [[3, 0, 2, 1]]);
         assert!(lines[0].iter().all(|line| line.part == 0));
         // Not in the dense layers' own, nor in one that dissolves.

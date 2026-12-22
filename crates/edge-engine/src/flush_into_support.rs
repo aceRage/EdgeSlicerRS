@@ -4,7 +4,7 @@
 //! and only what they do not take is flushed elsewhere (ToolOrdering.cpp
 //! `WipingExtrusions::mark_wiping_extrusions`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use edge_config::{ConfigError, Settings};
 use edge_extrusion::{ExtrusionPath, Role};
@@ -70,13 +70,18 @@ impl Object {
             "support_filament",
             "support_interface_filament",
             "support_interface_not_for_body",
+            "support_filament_matching",
         ] {
             let own = (own.iter().find(|(name, _)| name == key)).map(|(_, value)| value.as_str());
             if let Some(value) = own.or_else(|| plate.text(key)) {
                 settings.insert(key, edge_config::Value::One(value.to_owned()));
             }
         }
-        let into = settings.flag("flush_into_support")?.unwrap_or(true) && !parts_own;
+        // Dense layers matched to the walls they hold up take no other
+        // colour, nor does the support beside them.
+        let into = settings.flag("flush_into_support")?.unwrap_or(true)
+            && settings.flag("support_filament_matching")? != Some(true)
+            && !parts_own;
         let named = |key| -> Result<Option<usize>, ConfigError> {
             Ok((settings.integer(key)?)
                 .and_then(|filament| usize::try_from(filament).ok())
@@ -186,7 +191,10 @@ impl Flushes {
 /// starts with, none for a plate printed object by object, whose towers
 /// take it all. `alike` is which copies are one object (`print_objects`);
 /// what their supports take is counted once, as there. Only an object's own
-/// layers count, not the raft under it, which has no layer of the object.
+/// layers count, not the raft under it, which has no layer of the object;
+/// and nothing goes into the body of supports on a layer it is woven into
+/// the dense one (`woven`, line by line): the two hold together by the
+/// filaments they are of.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan(
     settings: &Settings,
@@ -201,6 +209,7 @@ pub(crate) fn plan(
     supports: &[Vec<ExtrusionPath>],
     support_group: &[Vec<usize>],
     support_filament: &[Vec<usize>],
+    woven: &[Vec<bool>],
     group_of: &[usize],
     changes: &mut [Vec<edge_tower::Change>],
     first: Option<usize>,
@@ -325,6 +334,10 @@ pub(crate) fn plan(
         let mut laid: Vec<Option<[f64; 2]>> = vec![None; objects.len()];
         if !volumes.is_empty() {
             for layer in passes.members(pass) {
+                let weaves: BTreeSet<usize> = (woven.get(layer).into_iter().flatten())
+                    .zip(&copies[layer])
+                    .filter_map(|(woven, copy)| woven.then_some(*copy))
+                    .collect();
                 for (line, path) in supports.get(layer).into_iter().flatten().enumerate() {
                     if support_filament[layer][line] != 0
                         || !over_raft(layer, group_at(layer, line))
@@ -333,6 +346,7 @@ pub(crate) fn plan(
                     }
                     let both = laid[copies[layer][line]].get_or_insert_default();
                     match path.role {
+                        Role::Support if weaves.contains(&copies[layer][line]) => {}
                         Role::Support => both[0] += path.volume_mm3(),
                         Role::SupportInterface => both[1] += path.volume_mm3(),
                         _ => {}

@@ -2133,6 +2133,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             support_groups,
             raft.as_ref(),
         )?;
+        let support_woven = crate::support_filaments::woven(&supports);
         let support_filament = crate::support_filaments::taken(
             &mut supports,
             crate::regions::filaments_in(settings),
@@ -2985,6 +2986,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             contours,
             support_group: Vec::new(),
             support_filament,
+            support_woven,
             support_islands,
             supports,
             support,
@@ -3035,6 +3037,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         support_islands,
         support_group,
         support_filament,
+        support_woven,
         support,
         infill,
         object_filaments,
@@ -4011,6 +4014,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &supports,
         &support_group,
         &support_filament,
+        &support_woven,
         &layering.group_of,
         &mut rams,
         orders
@@ -4821,6 +4825,8 @@ pub(crate) struct ObjectStage {
     /// The filament each support line is asked to be laid in, from 1, and
     /// 0 where any will do.
     pub(crate) support_filament: Vec<Vec<usize>>,
+    /// Which support lines are the body's stripes in woven layers.
+    pub(crate) support_woven: Vec<Vec<bool>>,
     pub(crate) support: SupportSettings,
     pub(crate) infill: InfillSettings,
     pub(crate) object_filaments: Vec<usize>,

@@ -13,7 +13,7 @@ const BED: Bed = Bed {
     max: [256.0, 256.0],
 };
 
-fn x1c() -> Chosen {
+fn x1c(filaments: usize) -> Chosen {
     let profiles: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../reference/EdgeSlicer")
         .join("resources/profiles");
@@ -23,25 +23,34 @@ fn x1c() -> Chosen {
     Chosen {
         machine: Some(preset(Kind::Machine, "Bambu Lab X1 Carbon 0.4 nozzle")),
         process: Some(preset(Kind::Process, "0.20mm Standard @BBL X1C")),
-        filaments: vec![filament.clone(), filament],
+        filaments: vec![filament; filaments],
     }
 }
 
 /// A block in filament 1 and, in filament 2, a post with an arm out over
-/// the bed at 2 mm, with `own` settings.
+/// the bed at 2 mm and further out at 3 mm, with `own` settings.
 fn plate(own: &[(&str, &str)]) -> Model {
-    let mut soup = cuboid([100.0, 120.0, 0.0], [112.0, 135.0, 3.0]).to_vec();
+    let mut soup = cuboid([100.0, 120.0, 0.0], [112.0, 135.0, 4.0]).to_vec();
     // The post and its arm in x and z, 15 mm deep.
     let outline = [
         [0.0, 0.0],
         [6.0, 0.0],
         [6.0, 2.0],
-        [24.0, 2.0],
+        [15.0, 2.0],
+        [15.0, 3.0],
         [24.0, 3.0],
-        [0.0, 3.0],
+        [24.0, 4.0],
+        [0.0, 4.0],
     ];
     let at = |[x, z]: [f32; 2], y: f32| [150.0 + x, y, z];
-    for [a, b, c] in [[0, 1, 2], [0, 2, 5], [2, 4, 5], [2, 3, 4]] {
+    for [a, b, c] in [
+        [0, 1, 2],
+        [0, 2, 7],
+        [2, 3, 4],
+        [4, 5, 6],
+        [2, 4, 7],
+        [4, 6, 7],
+    ] {
         let corner = |of: usize, y| at(outline[of], y);
         soup.push([a, b, c].map(|of| corner(of, 120.0)));
         soup.push([a, c, b].map(|of| corner(of, 135.0)));
@@ -76,22 +85,30 @@ struct Laid {
     supports: Vec<Vec<(usize, bool)>>,
     /// The tools of the layer in the order they print.
     tools: Vec<Vec<usize>>,
-    /// The filament the changes flush, in mm.
+    /// The filament the changes flush, in mm, and that by layer.
     flushed: f64,
+    flushed_on: Vec<f64>,
     notes: Vec<String>,
 }
 
 fn laid(own: &[(&str, &str)], more: &str) -> Laid {
+    laid_in(2, own, more)
+}
+
+/// The same with that many filaments chosen.
+fn laid_in(filaments: usize, own: &[(&str, &str)], more: &str) -> Laid {
+    let colours = vec!["\"#FFFFFF\"", "\"#000000\"", "\"#FF0000\""][..filaments].join(", ");
     let settings = Settings::from_json(&format!(
         r##"{{"enable_support": "1", "support_type": "normal(auto)", "enable_prime_tower": "1",
-            "filament_colour": ["#FFFFFF", "#000000"]{more}}}"##
+            "filament_colour": [{colours}]{more}}}"##
     ))
     .unwrap();
     let overrides = Overrides {
         settings,
         ..Overrides::default()
     };
-    let job = edge_engine::prepare(plate(own).place(None).unwrap(), &x1c(), &overrides).unwrap();
+    let job =
+        edge_engine::prepare(plate(own).place(None).unwrap(), &x1c(filaments), &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     let notes = sliced.notes().cloned().collect();
     let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
@@ -100,6 +117,7 @@ fn laid(own: &[(&str, &str)], more: &str) -> Laid {
         supports: Vec::new(),
         tools: Vec::new(),
         flushed: 0.0,
+        flushed_on: Vec::new(),
         notes,
     };
     let (mut tool, mut feature, mut started) = (0, "", false);
@@ -107,6 +125,7 @@ fn laid(own: &[(&str, &str)], more: &str) -> Laid {
     for line in text.lines() {
         if line.starts_with("; CHANGE_LAYER") {
             laid.supports.push(Vec::new());
+            laid.flushed_on.push(0.0);
             laid.tools.push(vec![tool]);
             started = false;
         } else if let Some(name) = line.strip_prefix("; FEATURE: ") {
@@ -114,7 +133,7 @@ fn laid(own: &[(&str, &str)], more: &str) -> Laid {
         } else if line.starts_with("; FLUSH_START") || line.starts_with("; FLUSH_END") {
             flushing = line.starts_with("; FLUSH_START");
         } else if let Some(to) = line.strip_prefix('T').and_then(|to| to.parse().ok())
-            && to < 2
+            && to < filaments
         {
             (tool, started) = (to, false);
             if let Some(tools) = laid.tools.last_mut() {
@@ -127,6 +146,7 @@ fn laid(own: &[(&str, &str)], more: &str) -> Laid {
                 .unwrap_or(0.0);
             if flushing && !laid.tools.is_empty() {
                 laid.flushed += pushed;
+                *laid.flushed_on.last_mut().unwrap() += pushed;
             } else if pushed > 0.0 && line.contains('X') && feature.starts_with("Support") {
                 if let Some(supports) = laid.supports.last_mut()
                     && supports.last().is_none_or(|last| last.0 != tool)
@@ -200,4 +220,43 @@ fn an_object_may_be_left_out_and_a_named_filament_stays() {
         "{tools:?}"
     );
     assert!((named.flushed - off.flushed).abs() < 1e-6);
+}
+
+/// On a layer the body is woven into the dense layers nothing is flushed
+/// into it (ToolOrdering.cpp `mark_wiping_extrusions`, `interlock_woven`),
+/// and it is on those below.
+#[test]
+fn nothing_is_flushed_into_a_woven_layer() {
+    let woven = |more: &str| {
+        let own = [
+            ("support_interface_filament", "3"),
+            ("support_interface_top_layers", "3"),
+            ("support_interface_not_for_body", "0"),
+            ("support_interface_interlock", "1"),
+            ("support_interface_interlock_layers", "2"),
+        ];
+        laid_in(3, &own, more)
+    };
+    let (on, off) = (woven(""), woven(r#", "flush_into_support": "0""#));
+    assert!((on.notes.iter()).all(|note| !note.contains("interlock")));
+    let taken: Vec<bool> = (on.flushed_on.iter().zip(&off.flushed_on))
+        .map(|(on, off)| on + 1.0 < *off)
+        .collect();
+    // Under the arm's first step: plain layers, two woven ones with the body
+    // of the second step's supports beside them, and the contact layer.
+    let first = (on.supports.iter())
+        .position(|supports| supports.iter().any(|(tool, _)| *tool == 2))
+        .unwrap();
+    assert!(taken[..first].iter().all(|taken| *taken), "{taken:?}");
+    assert_eq!(taken[first..first + 3], [false, false, true]);
+}
+
+/// Supports whose dense layers are matched to the walls over them take no
+/// flush (ToolOrdering.cpp `is_support_overriddable`).
+#[test]
+fn matched_supports_take_no_flush() {
+    let matched = r#", "support_filament_matching": "1""#;
+    let on = laid(&[], matched);
+    let off = laid(&[], &format!(r#"{matched}, "flush_into_support": "0""#));
+    assert!((on.flushed - off.flushed).abs() < 1e-6);
 }
