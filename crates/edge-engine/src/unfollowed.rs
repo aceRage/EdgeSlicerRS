@@ -461,9 +461,6 @@ const SILENT: &[Silent] = &[
     // GCode.cpp l.11107: the brim in a filament of its own.
     silent("brim_filament_id", Is("0")).many(Many::InProject),
     // Fill.
-    // Flow.cpp l.49 (`use_initial_layer_infill_width`): the first layer's
-    // fill at a width of its own.
-    silent("initial_layer_infill_line_width", Is("0")),
     // PrintRegion.cpp `top_surface_filament_1based`, `ironing_filament`:
     // at 0 they follow the outer wall's filament, and the ironed surface's.
     silent("top_surface_filament", Is("0")).many(Many::InProject),

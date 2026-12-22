@@ -4,7 +4,7 @@
 
 use std::f64::consts::PI;
 
-use edge_config::FloatOrPercent;
+use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_geom::{Coord, Point2, Polygon, UNITS_PER_MM, scaled};
 
 mod bridge_width;
@@ -143,9 +143,7 @@ impl Flow {
                     ..*self
                 };
             }
-            // As the reference has it, which takes the thread's radius
-            // for its width.
-            let thread = (wanted / PI).sqrt();
+            let thread = 2.0 * (wanted / PI).sqrt();
             return Self {
                 width: thread,
                 height: thread,
@@ -355,6 +353,18 @@ impl ExtrusionLoop {
     }
 }
 
+/// `initial_layer_infill_line_width` in mm: how wide the first layer's
+/// fill is laid in place of `initial_layer_line_width`. 0 leaves it that,
+/// and so do first-layer widths set nozzle by nozzle (Flow.hpp
+/// `use_initial_layer_infill_width`).
+pub fn initial_layer_infill_line_width(settings: &Settings) -> Result<f64, ConfigError> {
+    let by_nozzle = settings
+        .texts("nozzle_initial_layer_line_width")
+        .is_some_and(|widths| !widths.is_empty());
+    let width = settings.float("initial_layer_infill_line_width")?;
+    Ok(if by_nozzle { 0.0 } else { width.unwrap_or(0.0) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +381,19 @@ mod tests {
             (450_000, 407_080)
         );
         assert_eq!(Flow::auto_width(0.4), 0.45);
+    }
+
+    /// Flow.cpp `with_flow_ratio`, OrcaSlicer #17643.
+    #[test]
+    fn a_line_over_air_has_the_share_of_its_plastic_asked_for() {
+        // The last leaves a line narrower than it is tall: a round thread.
+        let flow = Flow::new(0.45, 0.3, 0.4).unwrap();
+        for ratio in [0.95, 0.8, 0.5] {
+            let laid = flow.bridging(ratio, false).mm3_per_mm() / flow.mm3_per_mm();
+            assert!((laid - ratio).abs() < 1e-9, "{ratio}: {laid}");
+        }
+        let thread = flow.bridging(0.5, false);
+        assert_eq!(thread.width, thread.height);
     }
 
     #[test]
