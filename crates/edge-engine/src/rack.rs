@@ -201,9 +201,8 @@ pub(crate) fn mixed_sizes(racks: &[Vec<RackNozzle>]) -> bool {
 }
 
 /// Each filament's extruder, from 0, by `filament_map` (`crate::nozzle_process::extruders_of`;
-/// the reference's `physical_extruder_for_filament` takes the filament's
-/// own number where there are no more filaments than nozzles, a bug that
-/// is not copied, see there).
+/// the reference's `physical_extruder_for_filament`, see there for an
+/// automatic map).
 fn extruder_of(settings: &Settings, filament: usize) -> usize {
     let extruders = numbers(settings, "nozzle_diameter").len().max(1);
     crate::nozzle_process::extruders_of(settings, extruders)
