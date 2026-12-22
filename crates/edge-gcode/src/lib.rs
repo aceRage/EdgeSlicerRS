@@ -264,6 +264,7 @@ impl Layer<'_> {
         self.ram.is_none()
             && self.wipe.is_none()
             && self.tower.is_empty()
+            && self.visits.is_empty()
             && self.around.is_empty()
             && self.support.is_empty()
             && self.loops.is_empty()

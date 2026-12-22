@@ -152,18 +152,9 @@ impl Ladder {
     }
 }
 
-/// The tower for a print whose layers stand to it as `stands` says, with
-/// `tops` their tops: planned for the layers it has of its own
-/// ([`plan_changes`]), each with the changes of those that join it, and
-/// given back layer by layer of the print. A layer that joins one has its
-/// changes at that one's height ([`TowerLayer::z`]).
-pub fn plan_standing(
-    changes: &[Vec<Change>],
-    tops: &[f64],
-    stands: &[Stand],
-    settings: &TowerSettings,
-) -> Result<Tower, TowerError> {
-    // The tower's layers: the print's that make each up.
+/// The tower's layers where the print's stand to it as `stands` says: the
+/// print's that make each up, the one it has the height of first.
+pub fn members(stands: &[Stand]) -> Vec<Vec<usize>> {
     let mut members: Vec<Vec<usize>> = Vec::new();
     for (index, stand) in stands.iter().enumerate() {
         match stand {
@@ -175,6 +166,21 @@ pub fn plan_standing(
             Stand::Absent => {}
         }
     }
+    members
+}
+
+/// The tower for a print whose layers stand to it as `stands` says, with
+/// `tops` their tops: planned for the layers it has of its own
+/// ([`plan_changes`]), each with the changes of those that join it, and
+/// given back layer by layer of the print. A layer that joins one has its
+/// changes at that one's height ([`TowerLayer::z`]).
+pub fn plan_standing(
+    changes: &[Vec<Change>],
+    tops: &[f64],
+    stands: &[Stand],
+    settings: &TowerSettings,
+) -> Result<Tower, TowerError> {
+    let members = members(stands);
     let mut below = 0.0;
     let mut heights = Vec::with_capacity(members.len());
     let mut merged = Vec::with_capacity(members.len());

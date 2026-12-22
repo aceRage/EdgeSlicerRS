@@ -5920,6 +5920,36 @@ fn a_layer_with_nothing_to_lay_is_not_written_but_still_counted() {
 }
 
 #[test]
+fn a_layer_with_a_visit_to_bambus_tower_alone_is_written() {
+    // The gap over a raft: nothing of an object there, but the tower has a
+    // layer in it that its next one stands on.
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let [first] = one_layer(&loops, &[0..1], &[]);
+    let visits = [TowerVisit {
+        gcode: "G1 X1.000 Y1.000\nG1 X5.000 Y1.000 E0.2000 F3000\n".into(),
+        origin: [100.0, 50.0],
+        start: Point2::from_mm(101.0, 51.0),
+        end: Point2::from_mm(105.0, 51.0),
+        ..TowerVisit::default()
+    }];
+    let gap = Layer {
+        z: 0.4,
+        loops: &[],
+        islands: &[],
+        visits: &visits,
+        ..first
+    };
+    let settings = PrintSettings {
+        bambu_tower: true,
+        prime_tower: true,
+        ..basic()
+    };
+    let (text, _) = print(&[first, gap, Layer { z: 0.6, ..first }], &settings);
+    assert_eq!(text.matches(";LAYER_CHANGE").count(), 3, "{text}");
+    assert!(text.contains("G1 X105.000 Y51.000 E0.2000 F3000"), "{text}");
+}
+
+#[test]
 fn the_z_offset_is_added_to_every_height_the_nozzle_is_sent_to() {
     // Templates are told the layers' own heights, without the offset
     // (GCode.cpp `process_layer`, `layer_z` and `max_layer_z`).

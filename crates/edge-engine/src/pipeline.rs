@@ -3335,10 +3335,33 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         None => tower_settings.clone(),
     };
     tower_settings = laid_settings;
-    let mut tower = if tower_settings.bambu_tower && tower_settings.enabled {
-        let tops: Vec<f64> = (0..layers.len())
-            .map(|index| heights.top_of(index))
-            .collect();
+    let bambus = tower_settings.bambu_tower && tower_settings.enabled;
+    let tops: Vec<f64> = (0..layers.len())
+        .map(|index| heights.top_of(index))
+        .collect();
+    // The layers the tower is on: those of an object or of a raft up to
+    // the last change, any other that changes filament, and what more it
+    // takes for none of its layers to be too thick (ToolOrdering.cpp
+    // `fill_wipe_tower_partitions`).
+    let under = rafts.iter().map(|raft| raft.layers).max().unwrap_or(0);
+    let last = rams.iter().rposition(|changes| !changes.is_empty());
+    // Bambu's stands under every photo of a smooth timelapse, to the top.
+    let last = if bambus && settings.text("timelapse_type") == Some("1") {
+        last.map(|_| layers.len() - 1)
+    } else {
+        last
+    };
+    let mut on: Vec<(f64, bool)> = (tops.iter().enumerate())
+        .map(|(index, top)| {
+            let printed =
+                index < under || !layers[index].regions.is_empty() || !rams[index].is_empty();
+            (*top, Some(index) <= last && printed)
+        })
+        .collect();
+    let up_to = last.map_or(0, |last| last + 1);
+    ladder.close_gaps(&mut on[..up_to]);
+    let stands = ladder.stands(&on);
+    let mut tower = if bambus {
         let start = (orders.first())
             .and_then(|order| order.first())
             .map_or(0, |filament| tools[*filament] - 1);
@@ -3347,33 +3370,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             plate,
             &tower_settings,
             &rams,
-            &heights.all(),
             &tops,
+            &stands,
             start,
             nozzles.as_ref(),
         )?;
         bambu_visits = laid.visits;
         laid.tower
     } else {
-        let tops: Vec<f64> = (0..layers.len())
-            .map(|index| heights.top_of(index))
-            .collect();
-        // The layers the tower is on: those of an object or of a raft up to
-        // the last change, any other that changes filament, and what more it
-        // takes for none of its layers to be too thick (ToolOrdering.cpp
-        // `fill_wipe_tower_partitions`).
-        let under = rafts.iter().map(|raft| raft.layers).max().unwrap_or(0);
-        let last = rams.iter().rposition(|changes| !changes.is_empty());
-        let mut on: Vec<(f64, bool)> = (tops.iter().enumerate())
-            .map(|(index, top)| {
-                let printed =
-                    index < under || !layers[index].regions.is_empty() || !rams[index].is_empty();
-                (*top, Some(index) <= last && printed)
-            })
-            .collect();
-        let up_to = last.map_or(0, |last| last + 1);
-        ladder.close_gaps(&mut on[..up_to]);
-        let stands = ladder.stands(&on);
         if layering.mixed.is_some() {
             // Print.cpp `mixed_layering_extra_tool_changes`,
             // `warn_mixed_layering`.

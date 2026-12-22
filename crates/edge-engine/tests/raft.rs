@@ -42,15 +42,25 @@ fn slice(model: &Model, set: &str) -> String {
 
 /// The same with that PLA loaded `count` times.
 fn slice_in(model: &Model, count: usize, set: &str) -> String {
-    let vendor = Vendor::open(&reference("resources/profiles"), "Snapmaker").unwrap();
+    let names = [
+        "Snapmaker",
+        "Snapmaker U1 (0.4 nozzle)",
+        "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+        "Generic PLA @U1 0.4 nozzle",
+    ];
+    slice_on(names, model, count, set)
+}
+
+/// The same with the presets named: the vendor, and its machine, process
+/// and filament.
+fn slice_on(names: [&str; 4], model: &Model, count: usize, set: &str) -> String {
+    let [vendor, machine, process, filament] = names;
+    let vendor = Vendor::open(&reference("resources/profiles"), vendor).unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let chosen = Chosen {
-        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
-        process: Some(preset(
-            Kind::Process,
-            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
-        )),
-        filaments: vec![preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle"); count],
+        machine: Some(preset(Kind::Machine, machine)),
+        process: Some(preset(Kind::Process, process)),
+        filaments: vec![preset(Kind::Filament, filament); count],
     };
     let overrides = Overrides {
         settings: Settings::from_json(set).unwrap(),
@@ -205,6 +215,31 @@ fn an_object_on_a_raft_has_no_brim() {
     assert_eq!(brims(&model), [false, false]);
 }
 
+/// The heights at which a prime tower is laid, which is not the layer's top
+/// where two layers share one of the tower's.
+fn tower_heights(gcode: &str) -> Vec<f64> {
+    let (mut z, mut on, mut found) = (0.0, false, Vec::new());
+    for line in gcode.lines() {
+        let feature = (line.strip_prefix(";TYPE:")).or(line.strip_prefix("; FEATURE: "));
+        on = feature.map_or(on, |kind| kind == "Prime tower");
+        if !line.starts_with("G1 ") {
+            continue;
+        }
+        let code = line.split(';').next().unwrap();
+        let word = |letter: char| {
+            code.split_whitespace()
+                .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+        };
+        z = word('Z').unwrap_or(z);
+        if on && word('X').is_some() && word('E').is_some_and(|e| e > 0.0) {
+            found.push(z);
+        }
+    }
+    found.sort_by(f64::total_cmp);
+    found.dedup();
+    found
+}
+
 /// The prime tower stands on the bed, on every layer of the raft, whatever
 /// the layers over it: also where they are thinner than the nozzle's least,
 /// 0.08 mm, and share the tower's layers by twos. The heights are those of
@@ -215,43 +250,26 @@ fn the_prime_tower_is_on_the_layers_of_a_raft() {
     let mut model = two_cubes(dir.path());
     let other = model.objects()[1].id();
     model.set_filament(Some(&U1), other, 2).unwrap();
-    let tower = |height: &str| -> Vec<f64> {
-        let gcode = slice_in(
-            &model,
-            2,
-            &format!(
-                r#"{{"raft_layers": "3", "enable_prime_tower": "1", "layer_height": "{height}",
-                     "raft_contact_distance": "0.1",
-                     "independent_support_layer_height": "0"}}"#
-            ),
-        );
-        // Where the tower's lines are, which is not the layer's top where
-        // two share one.
-        let (mut z, mut on, mut found) = (0.0, false, Vec::new());
-        for line in gcode.lines() {
-            on = line
-                .strip_prefix(";TYPE:")
-                .map_or(on, |kind| kind == "Prime tower");
-            if !line.starts_with("G1 ") {
-                continue;
-            }
-            let code = line.split(';').next().unwrap();
-            let word = |letter: char| {
-                code.split_whitespace()
-                    .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
-            };
-            z = word('Z').unwrap_or(z);
-            if on && word('X').is_some() && word('E').is_some_and(|e| e > 0.0) {
-                found.push(z);
-            }
-        }
-        found.sort_by(f64::total_cmp);
-        found.dedup();
-        found
+    let set = |height: &str| {
+        format!(
+            r#"{{"raft_layers": "3", "enable_prime_tower": "1", "layer_height": "{height}",
+                 "raft_contact_distance": "0.1", "independent_support_layer_height": "0"}}"#
+        )
     };
-    // The gap of 0.2, a whole layer, and a layer of 0.2 are more than the nozzle lays at
-    // once, so the tower has a layer in the gap.
+    let tower = |height: &str| tower_heights(&slice_in(&model, 2, &set(height)));
+    // The gap of 0.2, a whole layer, and a layer of 0.2 are more than the
+    // nozzle lays at once, so the tower has a layer in the gap.
     assert_eq!(tower("0.2")[..6], [0.25, 0.55, 0.85, 1.05, 1.25, 1.45]);
     // The gap, of two layers of 0.06, and a layer of 0.06 are not.
     assert_eq!(tower("0.06")[..6], [0.25, 0.55, 0.85, 1.03, 1.15, 1.27]);
+    // And Bambu's, which is laid by its own rules on the same layers.
+    let x1c = [
+        "BBL",
+        "Bambu Lab X1 Carbon 0.4 nozzle",
+        "0.20mm Standard @BBL X1C",
+        "Bambu PLA Basic @BBL X1C",
+    ];
+    let tower = |height: &str| tower_heights(&slice_on(x1c, &model, 2, &set(height)));
+    assert_eq!(tower("0.2")[..6], [0.2, 0.5, 0.8, 1.0, 1.2, 1.4]);
+    assert_eq!(tower("0.06")[..6], [0.2, 0.5, 0.8, 0.98, 1.1, 1.22]);
 }
