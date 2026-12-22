@@ -212,8 +212,13 @@ async function showItemSettings() {
 async function itemSet(book, args) {
   const item = book.item;
   if (!item) return;
-  const op = args.reset ? { op: 'item_reset', ...itemArgs(item) } : { op: 'item_set', ...itemArgs(item), key: args.key, value: args.value };
-  await itemEdit(op);
+  if (args.reset) { await itemEdit({ op: 'item_reset', ...itemArgs(item) }); return; }
+  const project = state.project.id;
+  const set = { ...itemArgs(item), key: args.key, value: args.value };
+  // What the option brings with it goes in the same step.
+  const needs = await answered((answers) => call('item_needs', { project, ...set, answers }));
+  if (!needs) return;
+  await itemEdit({ op: 'item_set', ...set, ...(Object.keys(needs.with).length ? { with: needs.with } : {}) });
 }
 
 async function itemEdit(op) {

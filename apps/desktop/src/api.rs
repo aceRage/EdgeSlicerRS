@@ -22,6 +22,7 @@ mod edit;
 mod emboss;
 mod export;
 mod filaments;
+mod flushing;
 mod layout;
 mod menu;
 mod mesh;
@@ -35,7 +36,7 @@ mod setup;
 mod ticks;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -168,6 +169,10 @@ struct Project {
     /// layer to layer (`calib.rs`); let go when a model is added to it,
     /// as the reference's `load_files` lets it go. Not saved.
     calibration: Option<edge_engine::calib::CalibParams>,
+    /// The filaments (interface, print) the support's top Z distance was
+    /// kept for when setting it to 0 was offered: not asked again while
+    /// the project is open.
+    kept_gaps: BTreeSet<settings::Pair>,
 }
 
 /// A project's model as it stands at one moment: as it was opened, or as
@@ -240,6 +245,8 @@ struct Choices {
     /// read from its file, saved here, written with it. Each project has
     /// its own; they are found after the vendor's and the person's.
     inside: Vec<edge_engine::InsidePreset>,
+    /// Where the flushing multiplier comes from.
+    flushing: flushing::Multiplier,
 }
 
 impl Choices {
@@ -591,6 +598,7 @@ impl Project {
             footprints: HashMap::new(),
             remembered: None,
             calibration: None,
+            kept_gaps: BTreeSet::new(),
         }
     }
 
@@ -893,8 +901,11 @@ impl State {
             bed_type,
             ..Choices::default()
         };
-        project.baseline = project.choices.clone();
         let machine = project.choices.machine.clone();
+        if let Some(machine) = &machine {
+            project.choices.flushing = flushing::Multiplier::of_printer(self, machine);
+        }
+        project.baseline = project.choices.clone();
         self.active = project.id;
         self.projects.insert(from + 1, project);
         // A new project starts with what was kept with its printer, as the
@@ -1391,7 +1402,7 @@ impl Session {
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
-            "item_settings" | "layer_profile" => self.items_json(name, args),
+            "item_settings" | "item_needs" | "layer_profile" => self.items_json(name, args),
             name if ticks::JSON.contains(&name) => self.ticks_json(name, args),
             name if filaments::JSON.contains(&name) => self.filaments_json(name, args),
             name if print_host::JSON.contains(&name) => self.print_host_json(name, args),
@@ -1551,7 +1562,8 @@ impl Session {
         if let Some(answer) = place(&mut lock(&self.state)) {
             return Ok(answer);
         }
-        let file = Arc::new(read(path)?);
+        let (file, repaired) = self.with_flushing_read(read(path)?)?;
+        let file = Arc::new(file);
         let mut state = lock(&self.state);
         if let Some(answer) = place(&mut state) {
             return Ok(answer);
@@ -1564,7 +1576,14 @@ impl Session {
         };
         state.projects[at].load(file);
         let id = state.projects[at].id;
-        Ok(state.listing_with(json!({ "id": id })))
+        if !repaired {
+            return Ok(state.listing_with(json!({ "id": id })));
+        }
+        // It differs from its file now, and new projects on its printer
+        // start with the volumes as they are.
+        state.projects[at].opened = None;
+        printers::remember(&mut state, at, &json!({ "colours": true }));
+        Ok(state.listing_with(json!({ "id": id, "notice": flushing::notice() })))
     }
 
     /// A backup opened as a project of its own (Preferences' "Auto-Backup"):
@@ -1576,7 +1595,7 @@ impl Session {
         origin: Option<PathBuf>,
         name: String,
     ) -> Result<u32, String> {
-        let read = read(backup)?;
+        let (read, _) = self.with_flushing_read(read(backup)?)?;
         let mut model = read.model.clone();
         if let Some(origin) = &origin {
             model.saved_as(origin);
@@ -1665,6 +1684,7 @@ impl Session {
                     return Err("the model has no settings of its own".into());
                 }
                 choices.from_presets = false;
+                choices.flushing = flushing::Multiplier::Own;
             }
             Some(other) => return Err(format!("source cannot be {other}")),
         }
@@ -1762,6 +1782,15 @@ impl Session {
         if let Some(view) = view {
             project.view = view;
         }
+        // Another printer brings its flushing multiplier.
+        if choices.from_presets
+            && let Some(machine) = &choices.machine
+            && printers::machine_of(project).as_deref() != Some(machine)
+        {
+            let machine = machine.clone();
+            choices.flushing = flushing::Multiplier::of_printer(&state, &machine);
+        }
+        let project = &mut state.projects[at];
         if !choices.settle_as(&project.choices) {
             project.forget();
         }

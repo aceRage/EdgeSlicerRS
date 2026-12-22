@@ -12,7 +12,30 @@
 # The C++ application's own words (`_L`), newer than its catalog: they
 # go through t() / tr() like any message id, and read in English in every
 # language until a pin bump brings catalogs that have them.
-Side stabilizers must be off too.	GUI/ConfigManipulation.cpp:1522
+# The settings that need one another (src/api/settings/needs.rs).
+Smooth timelapse needs a prime tower on every layer, which is not compatible with "No sparse layers". "No sparse layers" has been turned off.	GUI/Tab.cpp:2914
+"No sparse layers" is not compatible with smooth timelapse, which needs a prime tower on every layer. Timelapse has been switched to traditional mode.	GUI/Tab.cpp:2944
+The support interface uses a different filament. Set the top Z distance to 0 for a soluble/breakaway-style interface?	GUI/ConfigManipulation.cpp:1977
+The interface filament is a support material, so 0 interface spacing, the interlaced rectilinear pattern and no independent support layer height are set as well.	GUI/ConfigManipulation.cpp:1980
+Yes - Set the top Z distance to 0\nNo  - Keep the current distance (not asked again for these filaments)	GUI/ConfigManipulation.cpp:1982
+Suggestion	GUI/ConfigManipulation.cpp:1984
+Interlock and support filament matching cannot run together. Turn off matching and keep interlock?	GUI/ConfigManipulation.cpp:1919
+Yes - Turn off support filament matching and keep interlock\nNo  - Keep support filament matching and turn interlock off	GUI/ConfigManipulation.cpp:1922
+Support filament matching and interlock cannot run together. Turn off interlock and keep matching?	GUI/ConfigManipulation.cpp:1920
+Yes - Turn off interlock and keep support filament matching\nNo  - Keep interlock and turn support filament matching off	GUI/ConfigManipulation.cpp:1924
+Interlock needs %1% interface layers: the top layer that touches the model and %2% woven layers. Raise Top interface layers from %3% to %1%?	GUI/ConfigManipulation.cpp:1874
+Bottom interface layers are raised from %1% to %2% as well.	GUI/ConfigManipulation.cpp:1878
+Yes - Raise the interface layers\nNo  - Turn the interlock off	GUI/ConfigManipulation.cpp:1879
+Initial layer height is too small. It will be set to the minimum (%g mm).	GUI/ConfigManipulation.cpp:322
+Layer height is too small. It will be set to the minimum (%g mm).	GUI/ConfigManipulation.cpp:323
+Initial layer height is outside the limits set in Printer Settings -> Extruder -> Layer height limits, this may cause printing quality issues.	GUI/ConfigManipulation.cpp:354
+Layer height is outside the limits set in Printer Settings -> Extruder -> Layer height limits, this may cause printing quality issues.	GUI/ConfigManipulation.cpp:356
+Adjust it to the limit (%g mm) automatically?	GUI/ConfigManipulation.cpp:358
+Bambu Lab printers do not support a cone prime tower wall.\nReset to Rectangle.	GUI/ConfigManipulation.cpp:641
+The Type 1 wipe tower does not support a cone prime tower wall.\nReset to Rectangle.	GUI/ConfigManipulation.cpp:642
+Offset layers is experimental and requires: first layer height equal to layer height, top surface line width equal to outer wall line width, and spiral mode off.	GUI/ConfigManipulation.cpp:740
+Change these settings automatically?\nYes - Adjust the settings and enable offset layers\nNo  - Keep the settings and disable offset layers	GUI/ConfigManipulation.cpp:743
+Side stabilizers and support fins must be off too.	GUI/ConfigManipulation.cpp:1820
 "%s" has unsaved changes. Save them before closing it?	GUI/ProjectStrip.cpp:589
 "%s" is slicing. Stop slicing and close it?	GUI/ProjectStrip.cpp:602
 "%1%" contains settings that can run programs on this computer or write files outside the output folder. EdgeSlicer runs post-processing scripts every time G-code is exported, and for Bambu Lab printers every time a plate is sliced.	GUI/UntrustedSettingsGuard.cpp:129
@@ -306,6 +329,7 @@ Start printing this file on the printer (Enter)	GUI/PrinterStoragePanel.cpp:240
 System presets cannot be deleted.	GUI/PresetManagerDialog.cpp:511
 System presets cannot be renamed.	GUI/PresetManagerDialog.cpp:430
 Stringing (temp × retraction)	GUI/MainFrame.cpp:4035
+The flushing volumes saved in this project were damaged (a Bambu Studio project read by an earlier version) and have been recalculated from the filament colours. Check them under Flushing volumes and save the project to keep them.	GUI/Plater.cpp:13216
 The file has been transferred, but some unknown errors occurred. Please check the device page for the file and try to start printing again.	Utils/ElegooLink.cpp:612
 The G-code files on the printer	GUI/PrinterWebView.cpp:125
 The plate's process	GUI/PresetManagerDialog.cpp:542

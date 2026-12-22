@@ -590,3 +590,54 @@ fn the_variable_layer_height_tool_edits_an_objects_profile_one_step_each() {
     );
     assert_eq!(count(&layers(&session, project, &object)), plain_count);
 }
+
+#[test]
+fn an_items_option_brings_what_it_needs_in_the_same_step() {
+    let session = Arc::new(Session::new(None));
+    let project = open(&session, &reference(SMALL));
+    choose_presets(&session, project);
+    let scene = ask(&session, "scene", json!({ "project": project }));
+    let object = scene["objects"][0]["id"].clone();
+    let args = json!({ "object": object, "key": "wall_generator", "value": "classic" });
+    let with = |extra: Value| {
+        let mut args = args.clone();
+        for (key, value) in extra.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        args
+    };
+    let global = |key: &str, value: &str| {
+        ask(
+            &session,
+            "process_set",
+            json!({ "project": project, "key": key, "value": value }),
+        )
+    };
+    global("wall_generator", "arachne");
+    global("fuzzy_skin_mode", "extrusion");
+    let asked = ask(&session, "item_needs", args.clone());
+    let text = asked["question"]["text"].as_str().unwrap();
+    assert!(text.contains("Arachne"), "{text}");
+    let needs = ask(&session, "item_needs", with(json!({ "answers": ["no"] })));
+    assert_eq!(
+        needs,
+        json!({ "with": { "fuzzy_skin_mode": "displacement" } })
+    );
+    let set = with(json!({ "op": "item_set", "with": needs["with"] }));
+    edit(&session, set);
+    let own = |key: &str| {
+        let item = ask(&session, "item_settings", json!({ "object": object }));
+        item["set"].get(key).cloned()
+    };
+    assert_eq!(own("wall_generator"), Some(json!("classic")));
+    assert_eq!(own("fuzzy_skin_mode"), Some(json!("displacement")));
+    // One step takes both back.
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(
+        (own("wall_generator"), own("fuzzy_skin_mode")),
+        (None, None)
+    );
+    // What the item cannot set is refused.
+    let foreign = with(json!({ "op": "item_set", "with": { "spiral_mode": "1" } }));
+    assert!(refused(&session, "scene_edit", foreign).contains("spiral_mode"));
+}

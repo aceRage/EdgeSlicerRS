@@ -30,7 +30,7 @@ use edge_config::{Settings, Value as Setting};
 use edge_engine::{Bed, LayerRange, Model, PartKind, SettingChange};
 use serde_json::{Value, json};
 
-use super::{Book, Described, address, checked, held, overrides, pages, rules, shown, tr};
+use super::{Book, Described, address, checked, held, needs, overrides, pages, rules, shown, tr};
 use crate::api::{Session, lock, needed, whole};
 
 /// The words of this work that are not the reference's, in one place.
@@ -288,6 +288,7 @@ impl Session {
     pub(crate) fn items_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "item_settings" => self.item_settings(args),
+            "item_needs" => self.item_needs(args),
             "layer_profile" => self.layer_profile(args),
             other => Err(format!("there is no call named {other}")),
         }
@@ -307,6 +308,69 @@ impl Session {
         let item = found(&file.model, named)?;
         let (global, filaments) = global(self, id)?;
         Ok(described(id, named, &item, &global, filaments))
+    }
+
+    /// What setting an item's option (`key`, `value`; null for its
+    /// parent's) brings with it ([`super::needs`]): the next `question`,
+    /// or the settings to change with it (`with`), which the page gives
+    /// `item_set` along, so that it is all one step of the history.
+    /// Nothing is changed here but a No remembered.
+    fn item_needs(&self, args: &Value) -> Result<Value, String> {
+        let named = Named::of(args)?;
+        let (id, file, declined) = {
+            let state = lock(&self.state);
+            let project = &state.projects[state.target(args)?];
+            (project.id, project.file.clone(), project.kept_gaps.clone())
+        };
+        let file = file.ok_or("the project has no objects")?;
+        let item = found(&file.model, named)?;
+        let key = needed(args, "key")?;
+        let kind = named.kind();
+        let Some(option) = (pages(Book::Process).options.get(key))
+            .filter(|_| allowed(kind).iter().any(|held| held == key))
+        else {
+            return Err(format!("{key} {} {}", words::NOT_ON_THIS_ITEM, kind.said()));
+        };
+        let answers = needs::answers(args)?;
+        let (global, filaments) = global(self, id)?;
+        let parent = match kind {
+            ItemKind::Object => global,
+            _ => laid_over(&global, &item.object_own),
+        };
+        let mut settled = laid_over(&parent, &item.own);
+        let set = match args.get("value") {
+            None => return Err("value was not given".into()),
+            Some(Value::Null) => parent.get(key).cloned(),
+            Some(value) => Some(held(option, &checked(option, value)?, parent.get(key))),
+        };
+        if set.is_none() || set.as_ref() == settled.get(key) {
+            return Ok(json!({ "with": {} }));
+        }
+        settled.insert(key.to_owned(), set.ok_or("no value")?);
+        let edit = needs::Edit {
+            key,
+            settled,
+            scope: needs::Scope::Item,
+            filaments,
+            preset_style: parent.text("support_style").map(str::to_owned),
+            declined: &declined,
+        };
+        match needs::settle(edit, &answers) {
+            Err(question) => Ok(json!({ "question": question.json(key) })),
+            Ok(outcome) => {
+                if outcome.declined.is_some() {
+                    let mut state = lock(&self.state);
+                    let at = state.target(&json!({ "project": id }))?;
+                    state.projects[at].kept_gaps.extend(outcome.declined);
+                }
+                // An item changes what it may set; the rest is its
+                // project's.
+                let with: BTreeMap<String, String> = (outcome.changes.into_iter())
+                    .filter(|(key, _)| allowed(kind).contains(key))
+                    .collect();
+                Ok(json!({ "with": with }))
+            }
+        }
     }
 
     /// An object's layers for the "Variable layer height" tool: its layer
@@ -382,7 +446,7 @@ fn described(id: u32, named: Named, item: &Found, global: &Settings, filaments: 
             ))
         })
         .collect();
-    let toggles = rules::toggles(&effective, filaments);
+    let toggles = rules::toggles(&effective, filaments, false);
     let hidden: Vec<&str> = keys
         .iter()
         .map(String::as_str)
@@ -597,11 +661,33 @@ pub(crate) fn apply(
                         .own
                         .iter()
                         .any(|(held, now)| held == key && *now == text)
+                        && args.get("with").is_none()
                     {
                         return Ok(None);
                     }
                     changes.push((key.to_owned(), Some(text)));
                 }
+            }
+            // What the option brings with it (`item_needs`), in the same
+            // step; a change of the option itself (a No) has the last word.
+            for (key, value) in args
+                .get("with")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                let option = (pages(Book::Process).options.get(key.as_str()))
+                    .filter(|_| allowed(kind).contains(key))
+                    .ok_or_else(|| format!("{key} {} {}", words::NOT_ON_THIS_ITEM, kind.said()))?;
+                let value = checked(option, value)?;
+                let parent = match kind {
+                    ItemKind::Object => global.clone(),
+                    _ => laid_over(global, &item.object_own),
+                };
+                let text =
+                    edge_config::serialized(key, &held(option, &value, parent.get(key.as_str())));
+                changes.retain(|(changed, _)| changed != key);
+                changes.push((key.clone(), Some(text)));
             }
             // Tab.cpp `TabPrintModel::on_value_change`, untranslated.
             format!("Change Option {key}")
