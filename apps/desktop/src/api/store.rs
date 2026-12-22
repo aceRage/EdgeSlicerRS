@@ -51,6 +51,10 @@ pub struct Remembered {
     /// The flushing multiplier set on it, where it is not its preset's own
     /// (`FLUSH_MULTIPLIER_PRINTER_SETTING`).
     pub flush_multiplier: Option<String>,
+    /// The nozzles set on it, where they are not its preset's own: each
+    /// one's size in mm (0 for the preset's) and flow, joined by commas.
+    pub nozzle_diameter_override: Option<String>,
+    pub nozzle_volume_type: Option<String>,
 }
 
 /// Everything kept.
@@ -227,6 +231,8 @@ impl Data {
                     flush_volumes_matrix: text(entry, "flush_volumes_matrix"),
                     flush_volumes_vector: text(entry, "flush_volumes_vector"),
                     flush_multiplier: text(entry, "flush_multiplier"),
+                    nozzle_diameter_override: text(entry, "nozzle_diameter_override"),
+                    nozzle_volume_type: text(entry, "nozzle_volume_type"),
                 },
             );
         }
@@ -375,6 +381,8 @@ impl Data {
                     ("flush_volumes_matrix", &kept.flush_volumes_matrix),
                     ("flush_volumes_vector", &kept.flush_volumes_vector),
                     ("flush_multiplier", &kept.flush_multiplier),
+                    ("nozzle_diameter_override", &kept.nozzle_diameter_override),
+                    ("nozzle_volume_type", &kept.nozzle_volume_type),
                 ] {
                     if let (Some(value), Some(entry)) = (value, entry.as_object_mut()) {
                         entry.insert(key.into(), json!(value));

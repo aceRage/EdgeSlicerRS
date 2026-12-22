@@ -26,6 +26,7 @@ mod flushing;
 mod layout;
 mod menu;
 mod mesh;
+mod nozzles;
 mod paint;
 mod prefs;
 mod preset_files;
@@ -247,6 +248,8 @@ struct Choices {
     inside: Vec<edge_engine::InsidePreset>,
     /// Where the flushing multiplier comes from.
     flushing: flushing::Multiplier,
+    /// The size and flow of each nozzle, as set here.
+    nozzles: nozzles::Nozzles,
 }
 
 impl Choices {
@@ -259,6 +262,7 @@ impl Choices {
                 choices.over.clone(),
                 choices.filament_over.clone(),
                 choices.printer_over.clone(),
+                choices.nozzles.clone(),
             )
         };
         match (self.from_presets, other.from_presets) {
@@ -678,9 +682,10 @@ impl Project {
         };
         // A project's own bed type is in force until another is chosen
         // for it: the one that went with the printer the empty project
-        // was on is not a choice made for this file.
+        // was on is not a choice made for this file. Nor are its nozzles.
         if file.settings.is_some() {
             self.choices.bed_type = None;
+            self.choices.nozzles = nozzles::Nozzles::default();
         }
         self.baseline = self.choices.clone();
         self.opened = Some(file.clone());
@@ -904,6 +909,7 @@ impl State {
         let machine = project.choices.machine.clone();
         if let Some(machine) = &machine {
             project.choices.flushing = flushing::Multiplier::of_printer(self, machine);
+            project.choices.nozzles = nozzles::Nozzles::of_printer(self, machine);
         }
         project.baseline = project.choices.clone();
         self.active = project.id;
@@ -1364,6 +1370,7 @@ impl Session {
             "settings" => self.settings(args, settings::Book::of(args)?),
             "settings_set" => self.settings_set(args, settings::Book::of(args)?),
             "settled" => self.settled(args),
+            "nozzle_set" => self.nozzle_set(args),
             "plate_view" => self.plate_view(args),
             "slice" => self.slice(args),
             "arrange_options" => self.arrange_options(args),
@@ -1685,6 +1692,7 @@ impl Session {
                 }
                 choices.from_presets = false;
                 choices.flushing = flushing::Multiplier::Own;
+                choices.nozzles = nozzles::Nozzles::default();
             }
             Some(other) => return Err(format!("source cannot be {other}")),
         }
@@ -1782,13 +1790,14 @@ impl Session {
         if let Some(view) = view {
             project.view = view;
         }
-        // Another printer brings its flushing multiplier.
+        // Another printer brings its flushing multiplier and nozzles.
         if choices.from_presets
             && let Some(machine) = &choices.machine
             && printers::machine_of(project).as_deref() != Some(machine)
         {
             let machine = machine.clone();
             choices.flushing = flushing::Multiplier::of_printer(&state, &machine);
+            choices.nozzles = nozzles::Nozzles::of_printer(&state, &machine);
         }
         let project = &mut state.projects[at];
         if !choices.settle_as(&project.choices) {
@@ -1950,7 +1959,10 @@ impl Session {
                 "closing_radius": number("slice_closing_radius"),
             })
         });
-        Ok(json!({ "printer": printer, "process": process }))
+        // Null while a preset chosen is not found: said when slicing.
+        let nozzles = (self.basis(&choices, file.as_deref()))
+            .map_or(Value::Null, |basis| self.nozzles_json(&choices, &basis));
+        Ok(json!({ "printer": printer, "process": process, "nozzles": nozzles }))
     }
 
     /// A plate seen from above, for Prepare: the bed of the printer chosen
@@ -3208,7 +3220,10 @@ mod tests {
         let session = Arc::new(Session::new(None));
         // Nothing chosen: nothing can be said.
         let nothing = ask(&session, "settled", json!({}));
-        assert_eq!(nothing, json!({ "printer": null, "process": null }));
+        assert_eq!(
+            nothing,
+            json!({ "printer": null, "process": null, "nozzles": null })
+        );
         assert_eq!(ask(&session, "plate_view", json!({}))["bed"], Value::Null);
 
         // An empty project shows the bed of the printer chosen.

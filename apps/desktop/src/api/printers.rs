@@ -670,15 +670,21 @@ impl Session {
             .ok_or_else(|| format!("there is no project {id}"))?;
         // Another printer brings its flushing multiplier; the one the
         // project is on already leaves it (Tab.cpp l.10636).
-        let flushing = if machine_of(&state.projects[at]).as_deref() == Some(machine) {
-            state.projects[at].choices.flushing
+        // So with the nozzles set on it.
+        let (flushing, nozzles) = if machine_of(&state.projects[at]).as_deref() == Some(machine) {
+            let choices = &state.projects[at].choices;
+            (choices.flushing, choices.nozzles.clone())
         } else {
-            super::flushing::Multiplier::of_printer(&state, machine)
+            (
+                super::flushing::Multiplier::of_printer(&state, machine),
+                super::nozzles::Nozzles::of_printer(&state, machine),
+            )
         };
         let project = &mut state.projects[at];
         let choices = Choices {
             from_presets: true,
             flushing,
+            nozzles,
             vendor: Some(vendor.to_owned()),
             machine: Some(machine.to_owned()),
             process,
@@ -719,6 +725,11 @@ impl Session {
                     .and_then(|old| old.flush_multiplier.clone()),
                 ..Default::default()
             };
+            if let Some(old) = data.printers.get(&machine) {
+                kept.nozzle_diameter_override
+                    .clone_from(&old.nozzle_diameter_override);
+                kept.nozzle_volume_type.clone_from(&old.nozzle_volume_type);
+            }
             match &lists {
                 Some(lists) => lists.keep(&mut kept),
                 // What was kept of the colours stays where the project

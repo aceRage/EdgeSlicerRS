@@ -2332,11 +2332,19 @@ its use and heated back in time for its next (`enable_pre_heating`,
 PreCoolingInjector, placed by the file's time); copies printed one after
 another take the plate's own `filament_map` (GCode.cpp `_do_export`,
 `group_by_plate_map`); a matrix to each nozzle (2 × n × n) is read per
-nozzle everywhere, where the reference reads it as one square. Nozzles
+nozzle everywhere, where the reference reads it as one square. A size set
+for one nozzle in the project (`nozzle_diameter_override`,
+`crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place,
+and a layer higher than a nozzle that prints it is refused in the
+reference's words. Nozzles
 of two sizes (0.4 + 0.6) print each filament with a system process of its
 nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
-`filament_map` puts it on; Bambu's prime tower on them lays each
+`filament_map` puts it on, on a toolchanger (the Snapmaker U1) by its own
+tool; nozzles all set to another size than the preset's do the same. A
+toolchanger's prime tower on them is laid at the finest nozzle's width
+throughout, with a note, where the reference lays each purge at its own
+nozzle's (the plastic is the same). Bambu's prime tower on them lays each
 filament's purge and ramming at its own nozzle's width over a structure
 of the finest nozzle's (WipeTower.cpp `tool_line_width`, 100 % of the
 reference's tower lines on the fixtures where the tool order agrees).

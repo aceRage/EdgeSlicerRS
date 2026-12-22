@@ -583,9 +583,16 @@ fn held(option: &Described, value: &str, under: Option<&Setting>) -> Setting {
 pub(super) struct Basis {
     pub(super) chosen: Chosen,
     pub(super) project: Option<Arc<Settings>>,
+    /// How many filaments there are.
+    pub(super) filaments: usize,
 }
 
 impl Basis {
+    /// The printer's settings: the preset's, else the project's own.
+    pub(super) fn printer(&self) -> Option<&Settings> {
+        self.under(Book::Printer)
+    }
+
     /// The settings a value set by hand lies over: the preset's when
     /// presets are chosen, else the project's own.
     fn under(&self, book: Book) -> Option<&Settings> {
@@ -638,6 +645,7 @@ pub(super) fn overrides(choices: &Choices, basis: &Basis) -> Overrides {
     if let Some(multiplier) = choices.flushing.over(choices, printer, project) {
         settings.insert("flush_multiplier", multiplier);
     }
+    choices.nozzles.over(choices, basis, &mut settings);
     let filaments = choices
         .filament_over
         .iter()
@@ -717,6 +725,9 @@ impl Session {
             _ => Chosen::default(),
         };
         Ok(Basis {
+            filaments: file
+                .map_or(0, |file| file.model.filament_count())
+                .max(chosen.filaments.len()),
             chosen,
             // What the presets are laid over: the file's own settings, or
             // what says what its filaments are once they were changed.
