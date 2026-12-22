@@ -6007,6 +6007,11 @@ impl Writer<'_> {
             Role::ExternalPerimeter => self.wall_speed(self.outer_wall_speed()),
             Role::Perimeter => self.wall_speed(s.inner_wall_speed),
             Role::SparseInfill => s.sparse_infill_speed,
+            // A bottom that lies on supports or on another part is laid as
+            // the first layer's fill is (GCode.cpp `_extrude`).
+            Role::BottomSurface if s.initial_layer_infill_speed > 0.0 => {
+                s.initial_layer_infill_speed
+            }
             Role::SolidInfill | Role::BottomSurface => s.internal_solid_infill_speed,
             Role::TopSolidInfill => s.top_surface_speed,
             Role::BridgeInfill | Role::OverhangPerimeter => s.bridge_speed,

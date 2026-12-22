@@ -2467,6 +2467,8 @@ pub(crate) mod tests {
 
     const HELD: &str = r#"{"enable_support": "1", "support_type": "normal(auto)",
         "support_top_z_distance": "0.2", "support_interface_top_layers": "2",
+        "slow_down_for_layer_cooling": ["0", "0", "0"],
+        "filament_max_volumetric_speed": ["30", "30", "30"],
         "filament_diameter": ["1.75", "1.75", "1.75"]}"#;
 
     #[test]
@@ -2524,6 +2526,30 @@ pub(crate) mod tests {
         assert!(bridges(&more, 13.0, 30.0));
         assert!(bridges(&touching, -5.0, 13.0));
         assert!(!bridges(&touching, 13.0, 30.0));
+        // At the speed of the first layer's fill, 60 mm/s unless set.
+        let speeds = |sliced: &Sliced| -> BTreeSet<String> {
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let (mut layer, mut role, mut speed) = (0, String::new(), String::new());
+            let mut found = BTreeSet::new();
+            for line in text.lines() {
+                layer += usize::from(line.starts_with(";LAYER_CHANGE"));
+                if let Some(name) = line.strip_prefix(";TYPE:") {
+                    role = name.to_owned();
+                }
+                if line.starts_with("G1 ")
+                    && let Some(own) = line.split(' ').find_map(|word| word.strip_prefix('F'))
+                {
+                    speed = own.to_owned();
+                }
+                let lays = line.contains(" X") && line.contains(" E");
+                if layer > 1 && role == "Bottom surface" && lays {
+                    found.insert(speed.clone());
+                }
+            }
+            found
+        };
+        assert_eq!(speeds(&more), BTreeSet::new());
+        assert_eq!(speeds(&touching), BTreeSet::from(["3600".to_owned()]));
         // What is an object's in the reference too is said to be.
         let said = |sliced: &Sliced, key: &str| {
             (sliced.gaps().iter())
