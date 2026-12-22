@@ -1040,7 +1040,6 @@ mod tests {
             assert_eq!(detail["dirty"], true);
             let over = &detail["choices"]["over"];
             assert_eq!(over["layer_height"], "0.2", "{over}");
-            assert_eq!(over["seam_slope_type"], "none");
             assert_eq!(
                 detail["choices"]["printer_over"]["resonance_avoidance"],
                 "0"
@@ -1048,6 +1047,12 @@ mod tests {
             let objects = ask(&session, "plate_view", json!({ "project": id }));
             let count = objects["objects"].as_array().map_or(0, Vec::len);
             assert_eq!(count, tiles, "{test}: {objects}");
+            // What an object can hold is on each tile, not over the process.
+            let scene = ask(&session, "scene", json!({ "project": id }));
+            for tile in scene["objects"].as_array().unwrap() {
+                let own = ask(&session, "item_settings", json!({ "object": tile["id"] }));
+                assert_eq!(own["set"]["seam_slope_type"], "none", "{test}");
+            }
             if test == "flow_pass1" {
                 let gcode = slice_and_read(&session, id, dir.path());
                 assert_eq!(gcode.matches(";LAYER_CHANGE").count(), 10);
@@ -1101,7 +1106,13 @@ mod tests {
         let choices = &detail["choices"];
         assert_eq!(choices["over"]["wipe_inward"], "0", "{choices}");
         assert_eq!(choices["over"]["initial_layer_print_height"], "0.2");
-        assert_eq!(choices["over"]["seam_slope_type"], "none");
+        let scene = ask(&session, "scene", json!({ "project": id }));
+        let own = ask(
+            &session,
+            "item_settings",
+            json!({ "object": scene["objects"][0]["id"] }),
+        );
+        assert_eq!(own["set"]["seam_slope_type"], "none", "{own}");
         assert_eq!(choices["printer_over"]["use_firmware_retraction"], "0");
         let gcode = slice_and_read(&session, id, dir.path());
         // 1.4 + 20 = 21.4 mm: the tower is 40 mm high, so cut; 107 layers.

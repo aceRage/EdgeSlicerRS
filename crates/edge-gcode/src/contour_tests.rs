@@ -74,6 +74,10 @@ fn contoured() -> (ExtrusionPath, Arc<Profile>, ExtrusionLoop, Arc<Profile>) {
 
 /// Two layers, the second's line and wall contoured.
 fn written(settings: &PrintSettings, speed_scaling: bool) -> String {
+    let settings = &PrintSettings {
+        contour_speed: speed_scaling,
+        ..settings.clone()
+    };
     let (path, heights, wall, wall_heights) = contoured();
     let paths = [path];
     let loops = [wall];
@@ -112,7 +116,6 @@ fn written(settings: &PrintSettings, speed_scaling: bool) -> String {
         &SeamScene::default(),
         &Contours {
             layers: &[&flat, &profiles],
-            speed_scaling,
         },
         std::slice::from_ref(settings),
     )
@@ -291,7 +294,6 @@ fn without_contours_the_writer_lays_what_it_always_has() {
         &SeamScene::default(),
         &Contours {
             layers: &[&flat, &flat],
-            speed_scaling: true,
         },
         std::slice::from_ref(&settings),
     )

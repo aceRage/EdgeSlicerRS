@@ -13,9 +13,10 @@ use crate::layer_heights::LayerHeights;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Printable {
     /// The steepest overhang left, in degrees from upright, and the area
-    /// in mm² under which a hole in the underside is kept; `None` with
-    /// the option off.
-    asked: Option<(f64, f64)>,
+    /// in mm² under which a hole in the underside is kept.
+    limits: (f64, f64),
+    /// Whether some regions of the plate are grown and others not.
+    mixed: bool,
     /// The plate's first layer as grown, where it was added to: what
     /// stands on the bed is then no longer what the model has there.
     on_bed: Option<Vec<ExPolygon>>,
@@ -23,22 +24,23 @@ pub(crate) struct Printable {
 
 impl Printable {
     pub(crate) fn from_settings(settings: &Settings) -> Result<Self, ConfigError> {
-        let on = settings.flag("make_overhang_printable")? == Some(true);
         Ok(Self {
-            asked: on
-                .then(|| -> Result<_, ConfigError> {
-                    Ok((
-                        settings
-                            .float("make_overhang_printable_angle")?
-                            .unwrap_or(55.0),
-                        settings
-                            .float("make_overhang_printable_hole_size")?
-                            .unwrap_or(0.0),
-                    ))
-                })
-                .transpose()?,
+            limits: (
+                settings
+                    .float("make_overhang_printable_angle")?
+                    .unwrap_or(55.0),
+                settings
+                    .float("make_overhang_printable_hole_size")?
+                    .unwrap_or(0.0),
+            ),
+            mixed: false,
             on_bed: None,
         })
+    }
+
+    /// Whether a region with `settings` has its overhangs made printable.
+    pub(crate) fn asked(settings: &Settings) -> Result<bool, ConfigError> {
+        Ok(settings.flag("make_overhang_printable")? == Some(true))
     }
 
     /// Grows the layers as cut under their overhangs, before anything
@@ -47,19 +49,30 @@ impl Printable {
     /// says whether colour is painted on anything: a note is returned
     /// for what is not done then.
     ///
-    /// The reference lets each part and modifier turn the option on or
-    /// off for itself; here it is the plate's, as every setting is.
+    /// Each region is grown or not by its own setting (`grows`, asked of
+    /// a region's key); `single` is the key of layers that are not shared
+    /// out.
     pub(crate) fn apply(
         &mut self,
         layers: &mut [LayerRegions],
         heights: &LayerHeights,
         painted: bool,
+        single: usize,
+        grows: &dyn Fn(usize) -> bool,
     ) -> Result<Vec<String>, ClipError> {
-        let Some((angle, hole)) = self.asked else {
+        let mut keys: std::collections::BTreeSet<usize> = (layers.iter())
+            .flat_map(|layer| layer.by_filament.iter().map(|(key, _)| *key))
+            .collect();
+        if keys.is_empty() {
+            keys.insert(single);
+        }
+        if !keys.iter().any(|key| grows(*key)) {
             return Ok(Vec::new());
-        };
+        }
+        self.mixed = !keys.iter().all(|key| grows(*key));
+        let (angle, hole) = self.limits;
         let first = layers.first().map(|layer| layer.regions.clone());
-        edge_slice::make_overhangs_printable(layers, &heights.all(), angle, hole)?;
+        edge_slice::make_overhangs_printable_where(layers, &heights.all(), angle, hole, grows)?;
         self.on_bed = layers
             .first()
             .map(|layer| layer.regions.clone())
@@ -81,7 +94,8 @@ impl Printable {
     /// layer as cut, unless the first layer was added to. Then it is the
     /// plate's first layer as grown where the object is `alone` on the
     /// plate with nothing carved out of it, and otherwise the whole
-    /// object is cut and grown as the plate was.
+    /// object is cut and grown as the plate was, held to what the plate's
+    /// first layer has where not every region was grown.
     pub(crate) fn first_layer(
         &self,
         body: &[Body<'_>],
@@ -93,15 +107,20 @@ impl Printable {
         if let (true, Some(grown)) = (alone, &self.on_bed) {
             return Ok(grown.clone());
         }
-        let grown = self.asked.filter(|_| self.on_bed.is_some());
+        let grown = self.on_bed.as_ref().map(|on_bed| (self.limits, on_bed));
         let cut = if grown.is_some() {
             planes
         } else {
             &planes[..1]
         };
         let mut layers = edge_slice::slice_regions(body, cut, closing_radius)?;
-        if let Some((angle, hole)) = grown {
+        if let Some(((angle, hole), on_bed)) = grown {
             edge_slice::make_overhangs_printable(&mut layers, &heights.all(), angle, hole)?;
+            if self.mixed
+                && let Some(first) = layers.first_mut()
+            {
+                first.regions = edge_clip::intersection(&first.regions, on_bed)?;
+            }
         }
         Ok(layers
             .into_iter()
@@ -146,22 +165,17 @@ mod tests {
 
     #[test]
     fn the_option_is_off_unless_asked_for() {
-        assert_eq!(read("{}"), Printable::default());
-        assert_eq!(
-            read(r#"{"make_overhang_printable": "0", "make_overhang_printable_angle": "30"}"#),
-            Printable::default()
-        );
-        assert_eq!(
-            read(r#"{"make_overhang_printable": "1"}"#).asked,
-            Some((55.0, 0.0))
-        );
+        let asked = |json: &str| Printable::asked(&Settings::from_json(json).unwrap()).unwrap();
+        assert!(!asked("{}") && !asked(r#"{"make_overhang_printable": "0"}"#));
+        assert!(asked(r#"{"make_overhang_printable": "1"}"#));
+        assert_eq!(read("{}").limits, (55.0, 0.0));
         assert_eq!(
             read(
                 r#"{"make_overhang_printable": "1", "make_overhang_printable_angle": "40",
                     "make_overhang_printable_hole_size": "25"}"#
             )
-            .asked,
-            Some((40.0, 25.0))
+            .limits,
+            (40.0, 25.0)
         );
     }
 
@@ -171,7 +185,11 @@ mod tests {
         let (mut layers, _, heights) = cut(&mesh, 60);
         let as_cut: Vec<Vec<ExPolygon>> = layers.iter().map(|l| l.regions.clone()).collect();
         let mut off = read("{}");
-        assert!(off.apply(&mut layers, &heights, true).unwrap().is_empty());
+        assert!(
+            off.apply(&mut layers, &heights, true, 1, &|_| false)
+                .unwrap()
+                .is_empty()
+        );
         assert!(layers.iter().zip(&as_cut).all(|(l, cut)| l.regions == *cut));
     }
 
@@ -181,7 +199,9 @@ mod tests {
         let mesh = mushroom(10.0);
         let (mut layers, planes, heights) = cut(&mesh, 60);
         let mut on = read(r#"{"make_overhang_printable": "1"}"#);
-        let notes = on.apply(&mut layers, &heights, false).unwrap();
+        let notes = on
+            .apply(&mut layers, &heights, false, 1, &|_| true)
+            .unwrap();
         assert!(notes.is_empty());
         assert!(area(&layers[49].regions) > 800.0);
         assert!((area(&layers[0].regions) - 100.0).abs() < 1e-6);
@@ -202,7 +222,8 @@ mod tests {
         let mesh = mushroom(2.0);
         let (mut layers, planes, heights) = cut(&mesh, 20);
         let mut on = read(r#"{"make_overhang_printable": "1"}"#);
-        on.apply(&mut layers, &heights, false).unwrap();
+        on.apply(&mut layers, &heights, false, 1, &|_| true)
+            .unwrap();
         assert_eq!(on.on_bed.as_ref(), Some(&layers[0].regions));
         let side = 30.0 - 2.0 * 10.0 * 55f64.to_radians().tan() * 0.2;
         assert!((area(&layers[0].regions) - side * side).abs() < 1e-3);
@@ -230,7 +251,7 @@ mod tests {
         let mesh = mushroom(10.0);
         let (mut layers, _, heights) = cut(&mesh, 60);
         let mut on = read(r#"{"make_overhang_printable": "1"}"#);
-        let notes = on.apply(&mut layers, &heights, true).unwrap();
+        let notes = on.apply(&mut layers, &heights, true, 1, &|_| true).unwrap();
         assert_eq!(notes.len(), 1);
         assert!(notes[0].starts_with("make_overhang_printable"));
     }

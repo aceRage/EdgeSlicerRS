@@ -806,7 +806,9 @@ Working:
   | brim type, width and gap | yes | ignored (as the reference) | ignored | ignored |
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
   | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer` | yes | ignored | ignored | ignored |
-  | holes to polyholes, `make_overhang_printable`, Z contouring, scarf seams | noted | noted | noted | noted |
+  | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
+  | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
+  | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
   | EdgeSlicer support groups (`support_group` on a part) | | noted | | |
 
   Not as the reference, each marked in the code: where parts of one
@@ -818,7 +820,15 @@ Working:
   region; painted triangles that stand upright, which the reference
   hands tree supports as points to grow a tip from, are not followed;
   colour painted on an object with settings of its own prints with the
-  plate's settings (a note says so).
+  plate's settings (a note says so). An object is cut for Z contouring
+  where the lowest `zaa_min_z` of its contoured regions asks
+  (PrintObjectSlice.cpp `compute_slice_z`); not as the reference, one with
+  a variable layer height profile, which neither contours, is then cut
+  through its layers' middles, and a modifier that only turns contouring
+  on or off has the top surface it shares with its part filled apart,
+  where the reference fills both as one and contours all of it or none.
+  Regions of two objects have their walls laid together only where they
+  are written alike in everything, the reference never doing it.
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and
@@ -4596,6 +4606,11 @@ object's:
 | holes, the second's 0.1 mm larger and circles made up for | inner / outer wall | 36.21 / 37.55 | 36.22 / 37.55 | |
 | cubes, the second bridged at 60% in two layers, unfiltered | internal bridge / solid | 1.87 / 8.45 | 1.87 / 8.45 | 2.07 / 7.54 both |
 | cubes, seams aligned, the second's at the back | seam, both cubes | 200 starts | within 0.001 mm | |
+| mushrooms, the second's overhangs made printable | inner / outer wall / sparse | 9.13 / 9.80 / 16.50 | 9.13 / 9.80 / 16.21 | 10.61 / 11.28 / 21.06, 10.60 / 11.27 / 20.87 |
+| holes, polyholes in the second | inner / outer wall | 32.64 / 32.88 | 32.64 / 32.88 | 32.85 / 33.05 both |
+| wedges, the second contoured | outer wall / top surface; filament mm | 4.32 / 3.13; 1209.8 | 4.32 / 3.13; 1209.2 | 1196.1 / 1193.8 |
+| cube, scarf seams in a modifier over its right half | outer wall; of it sloped | 13.61; 3.936 | 13.61; 3.936 | |
+| cube, three walls, a wipe on loops and a 60% seam gap in the same | inner / outer wall; filament mm | 16.01 / 11.63; 1539.1 | 16.01 / 11.63; 1539.1 | |
 
 Walls are the reference's to the metre on every layer of every
 modifier and range fixture; on the height range the solid fill the

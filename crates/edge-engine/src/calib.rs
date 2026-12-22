@@ -2024,7 +2024,6 @@ mod tests {
                 // Set on the object by the reference; not followed on an
                 // object here, so over the process.
                 ("brim_ears_max_angle", "135"),
-                ("seam_slope_type", "none"),
                 ("wipe_inward", "0"),
             ])
         );
@@ -2037,6 +2036,7 @@ mod tests {
             "{own:?}"
         );
         assert!(own.contains(&("seam_position".into(), "back".into())));
+        assert!(own.contains(&("seam_slope_type".into(), "none".into())));
         assert!(own.contains(&("brim_type".into(), "brim_ears".into())));
         let copy = object.copies()[0].id();
         let (_, reach) = made.model.in_scene(Some(&bed), copy).unwrap();

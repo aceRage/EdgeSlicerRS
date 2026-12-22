@@ -467,7 +467,8 @@ pub(crate) fn settle(
         let Some(own) = own.iter().find(|own| own.object == place) else {
             continue;
         };
-        let overrides = crate::regions::object_wide(plate.settings, own);
+        let mut overrides = crate::regions::object_wide(plate.settings, own);
+        crate::regions::contouring(plate.settings, own, &mut overrides);
         let mine = layering::object_layers(&object.params, &object.profile, false);
         let plain_params = SlicingParams {
             layer_height: plate.layer_height,
@@ -852,11 +853,14 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
                 fills.extend(paths.iter().cloned());
                 if contoured {
                     match stage.contours.get(own).and_then(|layers| layers.get(index)) {
-                        Some(theirs) => {
+                        Some(theirs) if !theirs.is_empty() => {
                             profiles.loops.extend(theirs.loops.iter().cloned());
                             profiles.paths.extend(theirs.paths.iter().cloned());
                         }
-                        None => {
+                        // Nothing of the layer's contoured: a place kept
+                        // for each of its lines, so that those that come
+                        // after are laid by their own.
+                        _ => {
                             profiles.loops.extend(perimeters.loops.iter().map(|_| None));
                             profiles.paths.extend(paths.iter().map(|_| None));
                         }
@@ -910,7 +914,6 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             *sum += own;
         }
     }
-    let contour_speed = stages.iter().any(|stage| stage.contour_speed);
     let body_keys = stages
         .iter()
         .flat_map(|stage| stage.body_keys.iter().copied())
@@ -969,7 +972,6 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         fills_by,
         shelter,
         contours,
-        contour_speed,
         supports,
         support_group,
         support: first.support,

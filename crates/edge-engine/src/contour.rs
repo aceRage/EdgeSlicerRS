@@ -28,10 +28,12 @@ pub(crate) fn plane(
 
 /// Contours the walls and lines of every layer but the first ("to avoid
 /// a build plate collision", PrintObject.cpp `contour_z`), each layer on
-/// a thread of its own, and gives what each is laid by: by filament, as
-/// `walls_by` and `fills_by` are, then by layer.
+/// a thread of its own, and gives what each is laid by: by region, as
+/// `walls_by` and `fills_by` are, then by layer. `zaa` has each region's
+/// own settings (`Layer::make_contour_z`: "if (!config().zaa_enabled)
+/// continue"), none for one that is laid flat.
 pub(crate) fn apply(
-    zaa: &ZaaSettings,
+    zaa: &[Option<ZaaSettings>],
     bodies: &[Body],
     planes: &[f64],
     heights: &LayerHeights,
@@ -43,7 +45,11 @@ pub(crate) fn apply(
     walls_by
         .iter_mut()
         .zip(fills_by.iter_mut())
-        .map(|(walls, fills)| {
+        .zip(zaa)
+        .map(|((walls, fills), zaa)| {
+            let Some(zaa) = zaa else {
+                return vec![LayerProfiles::default(); walls.len()];
+            };
             walls
                 .par_iter_mut()
                 .zip(fills.par_iter_mut())

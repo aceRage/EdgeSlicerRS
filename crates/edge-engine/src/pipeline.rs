@@ -197,7 +197,6 @@ pub struct Sliced {
     /// `used` and layer as the walls and fill are; empty without Z
     /// contouring. And whether a contoured move is slowed for its height.
     contours: Vec<Vec<edge_contour::LayerProfiles>>,
-    contour_speed: bool,
     pub supports: Vec<Vec<ExtrusionPath>>,
     /// The group of objects each support line is of, and the settings
     /// each group is sliced by where they are not the plate's
@@ -989,6 +988,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 None => regions.key(plate_settings, body.filament, &Default::default()),
             })
             .collect();
+        for (body, key) in bodies.iter().zip(&body_keys) {
+            regions.met(*key, body.part.map(|(object, _)| object));
+        }
         let borrowed: Vec<edge_slice::Body<'_>> = bodies
             .iter()
             .zip(&body_keys)
@@ -1057,7 +1059,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // (`make_overhang_printable`), before anything else is done to the
         // layers as cut; `crate::printable` has the rest.
         let mut printable = crate::printable::Printable::from_settings(settings)?;
-        quality_notes.extend(printable.apply(&mut layers, &heights, !painted.is_empty())?);
+        let growing: std::collections::BTreeMap<usize, bool> = (layers.iter())
+            .flat_map(|layer| layer.by_filament.iter().map(|(key, _)| *key))
+            .chain(body_keys.iter().copied())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|key| {
+                let theirs = (regions.own(key)).map_or(plate_settings, |own| &*own.settings);
+                Ok((key, crate::printable::Printable::asked(theirs)?))
+            })
+            .collect::<Result<_, Failure>>()?;
+        quality_notes.extend(printable.apply(
+            &mut layers,
+            &heights,
+            !painted.is_empty(),
+            body_keys.first().copied().unwrap_or(1),
+            &|key| growing.get(&key) == Some(&true),
+        )?);
         let cut_time = started.elapsed();
         let painting = Instant::now();
 
@@ -1383,7 +1401,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // polygons of few sides (`enable_circle_compensation`,
         // `hole_to_polyhole`): after the compensations above and in that
         // order, as in the reference. `crate::holes` has the rest.
-        let circle_marks = crate::holes::apply(&holes, &mut layers, &mut shares, &used)?;
+        let polyholes = keys
+            .iter()
+            .map(|key| match regions.own(*key) {
+                Some(own) => crate::holes::HoleSettings::from_settings(&own.settings)
+                    .map(|theirs| theirs.polyholes),
+                None => Ok(holes.polyholes),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let circle_marks =
+            crate::holes::apply(&holes, &mut layers, &mut shares, &used, &polyholes)?;
         let share = |filament: usize, layer: usize| -> &[ExPolygon] {
             match shares.get(filament) {
                 Some(own) => &own[layer],
@@ -1930,7 +1957,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let settings_of = |slot: usize| {
                         regions
                             .own(keys[slot])
-                            .map_or(settings, |region| &*region.settings)
+                            .map_or(plate_settings, |region| &*region.settings)
                     };
                     let same = |other: usize| -> Result<bool, String> {
                         Ok(used[other] == used[filament]
@@ -2150,8 +2177,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // Z contouring: every layer's walls, top surfaces and ironing laid
         // at the height of the model's surface under them.
         let contours = match &zaa.zaa {
-            Some(contouring) => crate::contour::apply(
-                contouring,
+            // Each region's by its own settings: a part may be laid flat
+            // beside one that is contoured.
+            Some(_) => crate::contour::apply(
+                &(keys.iter())
+                    .map(|key| {
+                        let theirs =
+                            (regions.own(*key)).map_or(plate_settings, |own| &*own.settings);
+                        edge_contour::ZaaSettings::read(theirs).map(|asked| asked.zaa)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
                 bodies,
                 &planes,
                 &heights,
@@ -2179,7 +2214,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             fills_by,
             shelter,
             contours,
-            contour_speed: zaa.zaa.is_some_and(|contouring| contouring.speed_scaling),
             support_group: Vec::new(),
             supports,
             support,
@@ -2219,7 +2253,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         fills_by,
         shelter,
         contours,
-        contour_speed,
         supports,
         support_group,
         support,
@@ -3325,7 +3358,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         fills_by,
         shelter,
         contours,
-        contour_speed,
         supports,
         around,
         skirt_loops,
@@ -3392,7 +3424,6 @@ pub(crate) struct ObjectStage {
     pub(crate) fills_by: Vec<Vec<Vec<ExtrusionPath>>>,
     pub(crate) shelter: Vec<Vec<ExPolygon>>,
     pub(crate) contours: Vec<Vec<edge_contour::LayerProfiles>>,
-    pub(crate) contour_speed: bool,
     pub(crate) supports: Vec<Vec<ExtrusionPath>>,
     /// The group (`crate::layering::Layering::groups`, from 1; 0 the
     /// plate's) each support line is of. Empty where there is one.
@@ -4240,10 +4271,7 @@ impl Sliced {
             Some(split) if !self.contours.is_empty() => split.profiles(),
             _ => base_profiles,
         };
-        let contours = edge_gcode::Contours {
-            layers: &profiles,
-            speed_scaling: self.contour_speed,
-        };
+        let contours = edge_gcode::Contours { layers: &profiles };
         let part_joints = (self.settings.flag("seam_prefer_part_joints")?).unwrap_or(true);
         let (summary, timings) =
             self.seams
