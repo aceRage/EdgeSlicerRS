@@ -70,6 +70,30 @@ def literal(source, at):
     return "".join(text), at + 1
 
 
+def without_plugins(source):
+    """The source as built with EDGE_PYTHON_PLUGINS off, as the reference
+    is released (CMakeLists.txt): the pages' plugin pickers are not in it,
+    nor are the settings they show defined."""
+    kept, lines = [], iter(source.split("\n"))
+    for line in lines:
+        if line.strip() != "#ifdef EDGE_PYTHON_PLUGINS":
+            kept.append(line)
+            continue
+        leaving = True
+        for line in lines:
+            directive = line.strip().split(" ")[0]
+            if directive == "#endif":
+                break
+            if directive == "#else":
+                leaving = False
+            elif directive.startswith("#if") or directive.startswith("#elif"):
+                sys.exit("a condition inside EDGE_PYTHON_PLUGINS in Tab.cpp: " + line.strip())
+            elif not leaving:
+                kept.append(line)
+        else:
+            sys.exit("EDGE_PYTHON_PLUGINS is not closed in Tab.cpp")
+    return "\n".join(kept)
+
 def without_comments(source):
     """`source` with its comments blanked, strings left as they are."""
     result, at, count = [], 0, len(source)
@@ -696,11 +720,15 @@ def book(layout, described, table, made, kind):
 
 def config_class_keys(header, name):
     """The options of one `PRINT_CONFIG_CLASS_DEFINE` of PrintConfig.hpp, in
-    order: what `PrintObjectConfig().keys()` and the like give."""
-    start = re.search(r"PRINT_CONFIG_CLASS_DEFINE\(\s*" + name + r"\s*,", header).end()
+    order, after those of the classes a `PRINT_CONFIG_CLASS_DERIVED_DEFINE`
+    names as its parents: what `PrintObjectConfig().keys()` and the like give."""
+    found = re.search(r"PRINT_CONFIG_CLASS_(?:DERIVED_)?DEFINE\(\s*" + name + r"\s*,(?:\s*\(([\w\s,]+)\)\s*,)?", header)
+    inherited = [key for parent in (found.group(1) or "").split(",") if parent.strip()
+                 for key in config_class_keys(header, parent.strip())]
+    start = found.end()
     end = header.find("PRINT_CONFIG_CLASS_", start)
     body = without_comments(header[start:end if end >= 0 else len(header)])
-    return re.findall(r"\(\(\s*ConfigOption[\w<>:]*\s*,\s*(\w+)\s*\)\)", body)
+    return inherited + re.findall(r"\(\(\s*ConfigOption[\w<>:]*\s*,\s*(\w+)\s*\)\)", body)
 
 
 def item_keys(pages, tab, factories, preset, header):
@@ -734,7 +762,7 @@ def item_keys(pages, tab, factories, preset, header):
 def main():
     config = read("src", "libslic3r", "PrintConfig.cpp")
     described = options(config)
-    tab = read("src", "slic3r", "GUI", "Tab.cpp")
+    tab = without_plugins(read("src", "slic3r", "GUI", "Tab.cpp"))
     table = defaults()
     filament, filament_made = filament_pages(tab)
     printer, printer_made = printer_pages(tab, config)

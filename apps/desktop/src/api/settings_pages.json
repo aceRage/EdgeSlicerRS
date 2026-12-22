@@ -35,6 +35,11 @@
        },
        {
         "keys": [
+         "initial_layer_infill_line_width"
+        ]
+       },
+       {
+        "keys": [
          "outer_wall_line_width"
         ]
        },
@@ -362,6 +367,16 @@
         "keys": [
          "curved_tops_max_angle"
         ]
+       },
+       {
+        "keys": [
+         "curved_tops_nozzle_tolerance"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_pattern"
+        ]
        }
       ]
      },
@@ -371,6 +386,66 @@
        {
         "keys": [
          "wall_generator"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Thin features",
+      "lines": [
+       {
+        "keys": [
+         "fine_detail"
+        ]
+       },
+       {
+        "keys": [
+         "thin_feature_line_width"
+        ]
+       },
+       {
+        "keys": [
+         "thin_feature_min_size"
+        ]
+       },
+       {
+        "keys": [
+         "fine_detail_speed"
+        ]
+       },
+       {
+        "keys": [
+         "min_feature_size"
+        ]
+       },
+       {
+        "keys": [
+         "min_bead_width"
+        ]
+       },
+       {
+        "keys": [
+         "initial_layer_min_bead_width"
+        ]
+       },
+       {
+        "keys": [
+         "min_length_factor"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Wall count changes",
+      "lines": [
+       {
+        "keys": [
+         "min_odd_wall_line_width"
+        ]
+       },
+       {
+        "keys": [
+         "min_even_wall_line_width"
         ]
        },
        {
@@ -391,26 +466,6 @@
        {
         "keys": [
          "wall_distribution_count"
-        ]
-       },
-       {
-        "keys": [
-         "initial_layer_min_bead_width"
-        ]
-       },
-       {
-        "keys": [
-         "min_bead_width"
-        ]
-       },
-       {
-        "keys": [
-         "min_feature_size"
-        ]
-       },
-       {
-        "keys": [
-         "min_length_factor"
         ]
        },
        {
@@ -471,6 +526,11 @@
        {
         "keys": [
          "only_one_wall_first_layer"
+        ]
+       },
+       {
+        "keys": [
+         "only_one_wall_bottom"
         ]
        },
        {
@@ -645,6 +705,11 @@
        },
        {
         "keys": [
+         "top_surface_global_fill"
+        ]
+       },
+       {
+        "keys": [
          "top_surface_density"
         ]
        },
@@ -661,6 +726,16 @@
        {
         "keys": [
          "top_shell_thickness"
+        ]
+       },
+       {
+        "keys": [
+         "resin_rim_layers"
+        ]
+       },
+       {
+        "keys": [
+         "resin_rim_wall_loops"
         ]
        },
        {
@@ -700,6 +775,11 @@
        },
        {
         "keys": [
+         "bottom_surface_global_fill"
+        ]
+       },
+       {
+        "keys": [
          "bottom_surface_density"
         ]
        },
@@ -716,6 +796,21 @@
        {
         "keys": [
          "bottom_layer_direction"
+        ]
+       },
+       {
+        "keys": [
+         "bottom_surface_expansion"
+        ]
+       },
+       {
+        "keys": [
+         "bottom_surface_expansion_margin"
+        ]
+       },
+       {
+        "keys": [
+         "bottom_surface_expansion_direction"
         ]
        },
        {
@@ -770,6 +865,11 @@
        },
        {
         "keys": [
+         "sparse_infill_strategy"
+        ]
+       },
+       {
+        "keys": [
          "adaptive_infill_mode"
         ]
        },
@@ -786,6 +886,26 @@
        {
         "keys": [
          "gyroid_optimized"
+        ]
+       },
+       {
+        "keys": [
+         "under_top_infill_layers"
+        ]
+       },
+       {
+        "keys": [
+         "under_top_infill_density"
+        ]
+       },
+       {
+        "keys": [
+         "under_top_infill_scope"
+        ]
+       },
+       {
+        "keys": [
+         "under_top_infill_min_width"
         ]
        },
        {
@@ -1092,6 +1212,41 @@
         "keys": [
          "small_support_perimeter_threshold"
         ]
+       },
+       {
+        "keys": [
+         "enable_height_slowdown"
+        ]
+       },
+       {
+        "keys": [
+         "slowdown_start_height"
+        ]
+       },
+       {
+        "keys": [
+         "slowdown_start_speed"
+        ]
+       },
+       {
+        "keys": [
+         "slowdown_start_acc"
+        ]
+       },
+       {
+        "keys": [
+         "slowdown_end_height"
+        ]
+       },
+       {
+        "keys": [
+         "slowdown_end_speed"
+        ]
+       },
+       {
+        "keys": [
+         "slowdown_end_acc"
+        ]
        }
       ]
      },
@@ -1174,6 +1329,71 @@
        {
         "keys": [
          "layer_time_speed_slowdown_scope"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_target"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_auto_percentile"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_max_time_increase"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_tolerance"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_start_layer"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_max_speedup"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_max_slowdown"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_wait"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_wait_retract"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_tower"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_tower_loops"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_tower_min_speed"
         ]
        },
        {
@@ -1479,6 +1699,41 @@
       ]
      },
      {
+      "title": "Support anchors",
+      "lines": [
+       {
+        "keys": [
+         "support_anchors"
+        ]
+       },
+       {
+        "keys": [
+         "support_anchor_direction"
+        ]
+       },
+       {
+        "keys": [
+         "support_anchor_tip_diameter"
+        ]
+       },
+       {
+        "keys": [
+         "support_anchor_gap"
+        ]
+       },
+       {
+        "keys": [
+         "support_anchor_count"
+        ]
+       },
+       {
+        "keys": [
+         "support_anchor_spacing"
+        ]
+       }
+      ]
+     },
+     {
       "title": "Support ironing",
       "lines": [
        {
@@ -1778,6 +2033,16 @@
        },
        {
         "keys": [
+         "stabilizer_rib_tine_spacing"
+        ]
+       },
+       {
+        "keys": [
+         "stabilizer_rib_grip_from"
+        ]
+       },
+       {
+        "keys": [
          "stabilizer_wall_loops"
         ]
        },
@@ -1789,6 +2054,76 @@
        {
         "keys": [
          "stabilizer_infill_pattern"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Support fins",
+      "lines": [
+       {
+        "keys": [
+         "support_fins"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_thickness"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_depth"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_height"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_spacing"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_gap"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_tine_spacing"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_tine_depth"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_tine_base_rows"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_lean_side_only"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_walls"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_wall_spacing"
+        ]
+       },
+       {
+        "keys": [
+         "support_fin_wall_cutouts"
         ]
        }
       ]
@@ -1809,6 +2144,11 @@
        {
         "keys": [
          "prime_tower_width"
+        ]
+       },
+       {
+        "keys": [
+         "prime_volume_mode"
         ]
        },
        {
@@ -1848,12 +2188,27 @@
        },
        {
         "keys": [
+         "wipe_tower_material_blocks"
+        ]
+       },
+       {
+        "keys": [
          "wipe_tower_extra_flow"
         ]
        },
        {
         "keys": [
          "wipe_tower_max_purge_speed"
+        ]
+       },
+       {
+        "keys": [
+         "flush_into_prime_tower"
+        ]
+       },
+       {
+        "keys": [
+         "mixed_layering_shared_pass"
         ]
        },
        {
@@ -2003,6 +2358,16 @@
        },
        {
         "keys": [
+         "wipe_tower_interface_run_in"
+        ]
+       },
+       {
+        "keys": [
+         "wipe_tower_run_in_trigger"
+        ]
+       },
+       {
+        "keys": [
          "enable_tower_interface_features"
         ]
        },
@@ -2014,11 +2379,6 @@
        {
         "keys": [
          "wipe_tower_interface_temp"
-        ]
-       },
-       {
-        "keys": [
-         "wipe_tower_interface_run_in"
         ]
        },
        {
@@ -2039,6 +2399,16 @@
        {
         "keys": [
          "preload_all_filaments"
+        ]
+       },
+       {
+        "keys": [
+         "prime_tower_per_object"
+        ]
+       },
+       {
+        "keys": [
+         "object_prime_tower"
         ]
        }
       ]
@@ -2064,6 +2434,26 @@
        {
         "keys": [
          "solid_infill_filament"
+        ]
+       },
+       {
+        "keys": [
+         "top_surface_filament"
+        ]
+       },
+       {
+        "keys": [
+         "bottom_surface_filament"
+        ]
+       },
+       {
+        "keys": [
+         "ironing_filament"
+        ]
+       },
+       {
+        "keys": [
+         "brim_filament_id"
         ]
        },
        {
@@ -2345,6 +2735,61 @@
         "keys": [
          "brim_ears_outer_only"
         ]
+       },
+       {
+        "keys": [
+         "brim_fins"
+        ]
+       },
+       {
+        "keys": [
+         "brim_fin_radius"
+        ]
+       },
+       {
+        "keys": [
+         "brim_fin_height"
+        ]
+       },
+       {
+        "keys": [
+         "brim_fin_gap"
+        ]
+       },
+       {
+        "keys": [
+         "brim_fin_web_gap"
+        ]
+       },
+       {
+        "keys": [
+         "brim_fin_web_width"
+        ]
+       },
+       {
+        "keys": [
+         "brim_fin_web_layout"
+        ]
+       },
+       {
+        "keys": [
+         "brim_fin_web_offset"
+        ]
+       },
+       {
+        "keys": [
+         "brim_fin_corner_angle"
+        ]
+       },
+       {
+        "keys": [
+         "brim_fin_corner_radius"
+        ]
+       },
+       {
+        "keys": [
+         "brim_fin_count"
+        ]
        }
       ]
      },
@@ -2473,7 +2918,7 @@
       "lines": [
        {
         "keys": [
-         "reduce_infill_retraction"
+         "reduce_infill_retraction_mode"
         ]
        },
        {
@@ -2581,6 +3026,16 @@
     "max": 1000,
     "max_literal": 10,
     "ratio_over": "nozzle_diameter",
+    "mode": "advanced",
+    "default": "0"
+   },
+   "initial_layer_infill_line_width": {
+    "label": "Initial layer infill",
+    "type": "float",
+    "tooltip": "Line width of the infill of initial layer, including sparse infill, solid infill and top surface. Walls, support and everything else of the initial layer are not affected and keep using the line width of initial layer. Zero means to use the line width of initial layer.",
+    "unit": "mm",
+    "min": 0,
+    "max_literal": 10,
     "mode": "advanced",
     "default": "0"
    },
@@ -3148,7 +3603,7 @@
    "curved_tops_enabled": {
     "label": "Curved tops (experimental)",
     "type": "bool",
-    "tooltip": "EXPERIMENTAL. Print the last top layers of gently curved top surfaces as non-planar layers that follow the surface, instead of a staircase of flat layers.\nFor now only available on the Elegoo Centauri Carbon and the Bambu Lab X1 Carbon, the printers whose print head clearance is known. On any other printer the top layers stay flat and a slicing warning says so.\nOnly surfaces flatter than the maximum angle are bent. A surface taller than the print head's nozzle clearance is curved over its upper part and printed flat below it. Supports are allowed as long as they stay out of the print head's way near the curved layers. One object, one nozzle only. Watch the first print.",
+    "tooltip": "EXPERIMENTAL. Print the last top layers of gently curved top surfaces as non-planar layers that follow the surface, instead of a staircase of flat layers.\nNeeds the print head's clearance for the printer. It has been checked by a print on the Elegoo Centauri Carbon and the Bambu Lab X1 Carbon. On any other printer, enter the nozzle protrusion in Printer settings > Basic information > Head clearance (EdgeSlicer's own estimate is used where it has one), then press Slice and accept the risk once for that printer. Without values the top layers stay flat and a slicing warning says so.\nOnly surfaces flatter than the maximum angle are bent. A surface taller than the print head's nozzle clearance is curved over its upper part and printed flat below it. Supports are allowed as long as they stay out of the print head's way near the curved layers. One object, one nozzle only. Watch the first print.",
     "mode": "advanced",
     "default": "0"
    },
@@ -3167,9 +3622,36 @@
     "tooltip": "Steepest surface slope that is printed curved. It is further limited by the print head's clearance for this printer, and never more than 20 degrees are used: a higher value acts as 20 (or as the head's limit, if lower), and the slicing summary says so.",
     "unit": "°",
     "min": 1,
-    "max": 40,
+    "max": 60,
     "mode": "advanced",
     "default": "15"
+   },
+   "curved_tops_nozzle_tolerance": {
+    "label": "Nozzle contact tolerance",
+    "type": "float",
+    "tooltip": "How deep the hot nozzle (its tip and the cone just above it, nothing else of the print head) may pass through material that is already printed while it lays the curved layers. The lowest curved layers run below the top of the flat layers beside the curved surface, so the nozzle grazes them; in PLA up to about 0.6 mm printed cleanly. Within this tolerance such contact is allowed and reported; deeper, or by any other head part (sock, heater block, fan duct), the G-code is not exported. 0 = no nozzle contact allowed.\nCapped by what has been printed with the printer's print head: never more than the deepest nozzle contact its head data records from a clean print (0.61 mm on the Elegoo Centauri Carbon, 0.44 mm on the Bambu Lab X1 Carbon), and not applied at all on a print head with no such print recorded. The slicing summary says when the value is capped or not applied.",
+    "unit": "mm",
+    "min": 0,
+    "max": 1,
+    "mode": "advanced",
+    "default": "0.4"
+   },
+   "curved_tops_pattern": {
+    "label": "Curved tops pattern",
+    "type": "enum",
+    "tooltip": "How the curved layers are filled inside their wall loop.\nMonotonic: straight lines, crossing direction every layer, always laid next to the line before in one direction.\nConcentric: loops following the outline of the curved surface inward, with variable line width in the middle so the centre is neither left open nor over-filled.\nSpiral: the same loops joined into one continuous path that runs inward from the wall loop, moving from one loop to the next a little at a time: no seam on every loop and no lift between loops (a part that splits into several gets one spiral each).\nThe curved layers make their own paths: one wall loop (outer wall line width) and this fill (top surface line width), with their own gap fill. They do not follow the top surface pattern, the wall and top wall counts, \"Only one wall on top surfaces\", the wall generator or the gap fill setting, and they are not ironed. The flow ratios (print, filament, top surface) apply as usual.",
+    "values": [
+     "monotonic",
+     "concentric",
+     "spiral"
+    ],
+    "labels": [
+     "Monotonic",
+     "Concentric",
+     "Spiral"
+    ],
+    "mode": "advanced",
+    "default": "monotonic"
    },
    "wall_generator": {
     "label": "Wall generator",
@@ -3186,10 +3668,115 @@
     "mode": "advanced",
     "default": "arachne"
    },
-   "wall_transition_angle": {
-    "label": "Wall transitioning threshold angle",
+   "fine_detail": {
+    "label": "Fine detail",
+    "type": "enum",
+    "tooltip": "Lets features narrower than a wall, such as thin text strokes, print with a thinner line instead of being widened to the Thinnest line. Walls of a normal thickness are printed exactly as with Off.\nOff: as before.\nBalanced: thin features may go down to 60% of the nozzle (a 0.28 mm line on a 0.4 nozzle).\nFine text: down to 45% of the nozzle (a 0.22 mm line on a 0.4 nozzle), and features down to 15% of the nozzle are printed instead of skipped.\nCustom: use the two values below.\nA line is never made narrower than the layer is tall, so for the finest text lower the layer height. The first layer keeps its own Thinnest line, first layer. With the Classic wall generator any level other than Off turns on Detect thin wall. Thin lines print no faster than Fine detail speed.",
+    "values": [
+     "off",
+     "balanced",
+     "fine_text",
+     "custom"
+    ],
+    "labels": [
+     "Off",
+     "Balanced",
+     "Fine text",
+     "Custom"
+    ],
+    "mode": "advanced",
+    "default": "off"
+   },
+   "thin_feature_line_width": {
+    "label": "Thinnest line for thin features",
+    "type": "percent",
+    "tooltip": "Used while Fine detail is on. The narrowest line a feature thinner than a wall is printed with; a feature between this and the Thinnest line is printed at its own width. It does not change when a wall splits into two lines. Values above the Thinnest line act as the Thinnest line, and the line is never narrower than the layer is tall. Choosing Balanced or Fine text writes its value here; changing it sets Fine detail to Custom. Percent of the nozzle diameter.",
+    "unit": "%",
+    "min": 10,
+    "max": 100,
+    "mode": "advanced",
+    "default": "60%"
+   },
+   "thin_feature_min_size": {
+    "label": "Skip thin features thinner than",
+    "type": "percent",
+    "tooltip": "Used while Fine detail is on. Features thinner than this are not printed. 0 means the same as Skip features thinner than; a larger value than that acts as that. Choosing Balanced or Fine text writes its value here; changing it sets Fine detail to Custom. Percent of the nozzle diameter.",
+    "unit": "%",
+    "min": 0,
+    "max": 100,
+    "mode": "advanced",
+    "default": "0%"
+   },
+   "fine_detail_speed": {
+    "label": "Fine detail speed",
     "type": "float",
-    "tooltip": "When to create transitions between even and odd numbers of walls. A wedge shape with an angle greater than this setting will not have transitions and no walls will be printed in the center to fill the remaining space. Reducing this setting reduces the number and length of these center walls, but may leave gaps or overextrude.",
+    "tooltip": "Used while Fine detail is on. Wall lines narrower than the Thinnest line print no faster than this. A line narrower than the nozzle needs a slower speed to come out clean. 0 leaves their speed alone.",
+    "unit": "mm/s",
+    "min": 0,
+    "mode": "advanced",
+    "default": "50"
+   },
+   "min_feature_size": {
+    "label": "Skip features thinner than",
+    "type": "percent",
+    "tooltip": "Arachne only. Parts of the model thinner than this are not printed at all. Anything thicker gets at least one line. Lower it to keep hair-thin details; they are printed wider than they are (see Thinnest line). The outer wall's inset (more with Precise wall) is taken off a feature before this is compared. Percent of the nozzle diameter.",
+    "unit": "%",
+    "min": 0,
+    "mode": "advanced",
+    "default": "25%"
+   },
+   "min_bead_width": {
+    "label": "Thinnest line",
+    "type": "percent",
+    "tooltip": "Arachne only. The narrowest line the slicer prints. A detail thinner than this is printed this wide, so very fine text comes out bolder than drawn. Unless the odd / even minimums below are set, it also decides when a thin wall is printed as one wide line or two narrow ones: at 85% a wall up to about 1.6 line widths is one line, at 45% it becomes two from about 1.0. For thin text without changing the walls use Fine detail instead. Percent of the nozzle diameter.",
+    "unit": "%",
+    "min": 0,
+    "mode": "advanced",
+    "default": "85%"
+   },
+   "initial_layer_min_bead_width": {
+    "label": "Thinnest line, first layer",
+    "type": "percent",
+    "tooltip": "Arachne only. Same as Thinnest line, for the first layer only, where it does all of that setting's jobs (Fine detail and the odd / even minimums do not apply on the first layer). Wider lines stick to the bed better; the nozzle diameter is a good value. Percent of the nozzle diameter.",
+    "unit": "%",
+    "min": 0,
+    "mode": "advanced",
+    "default": "85%"
+   },
+   "min_length_factor": {
+    "label": "Drop centre lines shorter than",
+    "type": "float",
+    "tooltip": "Arachne only. Open centre lines shorter than this many times their own width are not printed, which saves short starts and stops. Higher values remove more and longer lines. A short wall that is all there is of an island, such as the tip of a spike, is always kept.\n\nNOTE: Bottom and top surfaces always use 0.5 to prevent visual gaps on the outside of the model. Adjust 'One wall threshold' in the Advanced settings below to adjust the sensitivity of what is considered a top-surface. 'One wall threshold' is only visible if this setting is set above the default value of 0.5, or if single-wall top surfaces is enabled.",
+    "unit": "x",
+    "min": 0,
+    "max": 25,
+    "mode": "advanced",
+    "default": "0.5"
+   },
+   "min_odd_wall_line_width": {
+    "label": "Minimum odd wall line width",
+    "type": "percent",
+    "tooltip": "Arachne only. Decides when a wall printed with one line (or an odd number of lines) becomes two: the single line splits once two lines would each be at least this wide. Lower splits thinner walls into two narrow lines; higher keeps one wide line longer. 0 means the same as Thinnest line, as before. Percent of the nozzle diameter.",
+    "unit": "%",
+    "min": 0,
+    "max": 100,
+    "mode": "advanced",
+    "default": "0%"
+   },
+   "min_even_wall_line_width": {
+    "label": "Minimum even wall line width",
+    "type": "percent",
+    "tooltip": "Arachne only. Decides when a centre line is added between two (or an even number of) wall lines: once the gap between them is at least this wide. Lower adds thin centre lines sooner; higher widens the two lines instead. 0 means the same as Thinnest line, as before. Percent of the nozzle diameter.",
+    "unit": "%",
+    "min": 0,
+    "max": 100,
+    "mode": "advanced",
+    "default": "0%"
+   },
+   "wall_transition_angle": {
+    "label": "No centre line in corners sharper than",
+    "type": "float",
+    "tooltip": "Arachne only. In a wedge or corner that opens faster than this angle no extra centre line is added. Lower: fewer short centre lines, but small unfilled tips in sharp corners. Higher: sharper corners are filled, with more short lines.",
     "unit": "°",
     "min": 1,
     "max": 59,
@@ -3197,67 +3784,30 @@
     "default": "10"
    },
    "wall_transition_filter_deviation": {
-    "label": "Wall transitioning filter margin",
+    "label": "Allowed width drift before changing wall count",
     "type": "percent",
-    "tooltip": "Prevent transitioning back and forth between one extra wall and one less. This margin extends the range of extrusion widths which follow to [Minimum wall width - margin, 2 * Minimum wall width + margin]. Increasing this margin reduces the number of transitions, which reduces the number of extrusion starts/stops and travel time. However, large extrusion width variation can lead to under- or overextrusion problems. It's expressed as a percentage over nozzle diameter.",
+    "tooltip": "Arachne only. How far a line may be squeezed or stretched to avoid adding a wall and dropping it again a moment later. Higher: fewer starts and stops and less travel, but a less even line width, which can under- or over-extrude. Percent of the nozzle diameter.",
     "unit": "%",
     "min": 0,
     "mode": "advanced",
     "default": "25%"
    },
    "wall_transition_length": {
-    "label": "Wall transition length",
+    "label": "Wall count change length",
     "type": "percent",
-    "tooltip": "When transitioning between different numbers of walls as the part becomes thinner, a certain amount of space is allotted to split or join the wall segments. It's expressed as a percentage over nozzle diameter.",
+    "tooltip": "Arachne only. Where a part gets thinner and loses a wall, the change is spread over this length. Longer is smoother but leaves the lines off their ideal width for longer. Percent of the nozzle diameter.",
     "unit": "%",
     "min": 0,
     "mode": "advanced",
     "default": "100%"
    },
    "wall_distribution_count": {
-    "label": "Wall distribution count",
+    "label": "Walls that absorb width changes",
     "type": "int",
-    "tooltip": "The number of walls, counted from the center, over which the variation needs to be spread. Lower values mean that the outer walls don't change in width.",
+    "tooltip": "Arachne only. When a wall does not fit a whole number of lines, this many lines, counted from the middle, are made wider or narrower. 1 keeps all the outer lines at their set width.",
     "min": 1,
     "mode": "advanced",
     "default": "1"
-   },
-   "initial_layer_min_bead_width": {
-    "label": "First layer minimum wall width",
-    "type": "percent",
-    "tooltip": "The minimum wall width that should be used for the first layer is recommended to be set to the same size as the nozzle. This adjustment is expected to enhance adhesion.",
-    "unit": "%",
-    "min": 0,
-    "mode": "advanced",
-    "default": "85%"
-   },
-   "min_bead_width": {
-    "label": "Minimum wall width",
-    "type": "percent",
-    "tooltip": "Width of the wall that will replace thin features (according to the Minimum feature size) of the model. If the Minimum wall width is thinner than the thickness of the feature, the wall will become as thick as the feature itself. It's expressed as a percentage over nozzle diameter.",
-    "unit": "%",
-    "min": 0,
-    "mode": "advanced",
-    "default": "85%"
-   },
-   "min_feature_size": {
-    "label": "Minimum feature size",
-    "type": "percent",
-    "tooltip": "Minimum thickness of thin features. Model features that are thinner than this value will not be printed, while features thicker than than this value will be widened to the minimum wall width. It's expressed as a percentage over nozzle diameter.",
-    "unit": "%",
-    "min": 0,
-    "mode": "advanced",
-    "default": "25%"
-   },
-   "min_length_factor": {
-    "label": "Minimum wall length",
-    "type": "float",
-    "tooltip": "Adjust this value to prevent short, unclosed walls from being printed, which could increase print time. Higher values remove more and longer walls.\n\nNOTE: Bottom and top surfaces will not be affected by this value to prevent visual gaps on the outside of the model. Adjust 'One wall threshold' in the Advanced settings below to adjust the sensitivity of what is considered a top-surface. 'One wall threshold' is only visible if this setting is set above the default value of 0.5, or if single-wall top surfaces is enabled.",
-    "unit": "mm",
-    "min": 0,
-    "max": 25,
-    "mode": "advanced",
-    "default": "0.5"
    },
    "wall_maximum_resolution": {
     "label": "Maximum wall resolution",
@@ -3372,6 +3922,13 @@
     "mode": "simple",
     "default": "0"
    },
+   "only_one_wall_bottom": {
+    "label": "Only one wall on bottom surfaces",
+    "type": "bool",
+    "tooltip": "Use only one wall on bottom surfaces above the first layer, such as the underside of a part or a ledge printed on supports, to give more space to the bottom infill pattern. Overhangs printed without supports lose their inner walls too.\n\nBottom surfaces narrower than the one wall threshold keep their walls.",
+    "mode": "advanced",
+    "default": "0"
+   },
    "reduce_crossing_wall": {
     "label": "Avoid crossing walls",
     "type": "bool",
@@ -3399,12 +3956,10 @@
    "small_area_infill_flow_compensation_model": {
     "label": "Flow Compensation Model",
     "type": "strings",
-    "tooltip": "Flow Compensation Model, used to adjust the flow for small infill areas. The model is expressed as a comma separated pair of values for extrusion length and flow correction factor. Each pair is on a separate line, followed by a semicolon, in the following format: \"1.234, 5.678;\"",
+    "tooltip": "Flow Compensation Model, used to adjust the flow for small infill areas. The model is a curve through points, each a pair of an extrusion length in mm and a flow correction factor. An extrusion gets the factor the curve gives for its length. The points are edited on a graph or in a table in the editor that the button opens.",
     "mode": "advanced",
     "multiline": true,
-    "code": true,
-    "full_width": true,
-    "height": 15,
+    "widget": true,
     "default": "0,0\n0.2,0.4444\n0.4,0.6145\n0.6,0.7059\n0.8,0.7619\n1.5,0.8571\n2,0.8889\n3,0.9231\n5,0.9520\n10,1"
    },
    "bridge_flow": {
@@ -3616,7 +4171,7 @@
    "detect_thin_wall": {
     "label": "Detect thin wall",
     "type": "bool",
-    "tooltip": "Detect thin wall which can't contain two line width. And use single line to print. Maybe printed not very well, because it's not closed loop.",
+    "tooltip": "Classic wall generator only. Parts thinner than two lines are printed as one line of their own width, down to a third of the nozzle, instead of being left out. Such a line is open, with its own start and end. Fine detail turns this on by itself.",
     "mode": "advanced",
     "default": "0"
    },
@@ -3637,6 +4192,7 @@
      "rectilinear",
      "alignedrectilinear",
      "concentric",
+     "contourconcentric",
      "spiralinset",
      "hilbertcurve",
      "archimedeanchords",
@@ -3648,6 +4204,7 @@
      "Rectilinear",
      "Aligned Rectilinear",
      "Concentric",
+     "Contour Concentric",
      "Spiral Inset",
      "Hilbert Curve",
      "Archimedean Chords",
@@ -3659,7 +4216,7 @@
    "top_surface_fill_order": {
     "label": "Top surface fill order",
     "type": "enum",
-    "tooltip": "Direction in which top surfaces are filled when using a center-based pattern (Concentric, Spiral Inset, Archimedean Chords, Octagram Spiral).\nOutward starts at the center of the surface, so any excess material is pushed towards the edge where it is least visible. Inward starts at the edge and ends with the tight curves at the center.\nDefault uses shortest-path ordering, which may run in either direction.",
+    "tooltip": "Direction in which top surfaces are filled when using a center-based pattern (Concentric, Contour Concentric, Spiral Inset, Archimedean Chords, Octagram Spiral).\nOutward starts at the center of the surface, so any excess material is pushed towards the edge where it is least visible. Inward starts at the edge and ends with the tight curves at the center.\nDefault uses shortest-path ordering, which may run in either direction.",
     "values": [
      "default",
      "outward",
@@ -3673,10 +4230,17 @@
     "mode": "advanced",
     "default": "default"
    },
+   "top_surface_global_fill": {
+    "label": "Top surface global fill",
+    "type": "bool",
+    "tooltip": "Fills each top surface in a single sweep across its holes, instead of filling the areas around the holes one after the other. This avoids a visible line where those areas meet, but the extra travel takes longer.\nAvailable for the Monotonic line, Rectilinear, Aligned Rectilinear, Contour Concentric, Archimedean Chords and Octagram Spiral patterns. The Outward and Inward fill orders already print this way.",
+    "mode": "advanced",
+    "default": "0"
+   },
    "top_surface_density": {
     "label": "Top surface density",
     "type": "percent",
-    "tooltip": "Density of top surface layer. A value of 100% creates a fully solid, smooth top layer. Reducing this value results in a textured top surface, according to the chosen top surface pattern. A value of 0% will result in only the walls on the top layer being created. Intended for aesthetic or functional purposes, not to fix issues such as over-extrusion.",
+    "tooltip": "Density of top surface layer. A value of 100% creates a fully solid, smooth top layer. Reducing this value results in a textured top surface, according to the chosen top surface pattern. A value of 0% will result in only the walls on the top layer being created. For walls-only layers more than one layer deep, with a real top surface below them, use Resin rim height. Intended for aesthetic or functional purposes, not to fix issues such as over-extrusion.",
     "unit": "%",
     "min": 0,
     "max": 100,
@@ -3694,6 +4258,7 @@
      "rectilinear",
      "alignedrectilinear",
      "concentric",
+     "contourconcentric",
      "spiralinset",
      "hilbertcurve",
      "archimedeanchords",
@@ -3706,6 +4271,7 @@
      "Rectilinear",
      "Aligned Rectilinear",
      "Concentric",
+     "Contour Concentric",
      "Spiral Inset",
      "Hilbert Curve",
      "Archimedean Chords",
@@ -3733,6 +4299,24 @@
     "min": 0,
     "mode": "simple",
     "default": "0.6"
+   },
+   "resin_rim_layers": {
+    "label": "Resin rim height",
+    "type": "int",
+    "tooltip": "Lower the solid top shell by this many layers and print only walls above it. The object height stays the same. Unlike Top surface density 0%, which leaves only the last layer as walls over ordinary solid infill, the rim can be several layers deep and the layer below it is printed as a real top surface (top pattern, ironing and shell thickness move down with it). Use a flat, uniform top with 100% top surface density. Rim walls use zero seam gap. Check the preview and test for leaks before pouring resin. Set to 0 to disable.",
+    "unit": "layers",
+    "min": 0,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "resin_rim_wall_loops": {
+    "label": "Resin rim wall loops",
+    "type": "int",
+    "tooltip": "Number of wall loops on the rim only. Set to 0 to use Wall loops. One wall on top surfaces and alternating extra walls do not change the rim.",
+    "min": 0,
+    "max": 1000,
+    "mode": "advanced",
+    "default": "0"
    },
    "top_layer_direction": {
     "label": "Top layer direction",
@@ -3799,6 +4383,7 @@
      "rectilinear",
      "alignedrectilinear",
      "concentric",
+     "contourconcentric",
      "spiralinset",
      "hilbertcurve",
      "archimedeanchords",
@@ -3810,6 +4395,7 @@
      "Rectilinear",
      "Aligned Rectilinear",
      "Concentric",
+     "Contour Concentric",
      "Spiral Inset",
      "Hilbert Curve",
      "Archimedean Chords",
@@ -3821,7 +4407,7 @@
    "bottom_surface_fill_order": {
     "label": "Bottom surface fill order",
     "type": "enum",
-    "tooltip": "Direction in which bottom surfaces are filled when using a center-based pattern (Concentric, Spiral Inset, Archimedean Chords, Octagram Spiral).\nInward starts each surface with the wider outer curves, which improves first layer adhesion on build plates where the tight curves at the center may not stick. Outward starts at the center, pushing any excess material towards the edge.\nDefault uses shortest-path ordering, which may run in either direction.",
+    "tooltip": "Direction in which bottom surfaces are filled when using a center-based pattern (Concentric, Contour Concentric, Spiral Inset, Archimedean Chords, Octagram Spiral).\nInward starts each surface with the wider outer curves, which improves first layer adhesion on build plates where the tight curves at the center may not stick. Outward starts at the center, pushing any excess material towards the edge.\nDefault uses shortest-path ordering, which may run in either direction.",
     "values": [
      "default",
      "outward",
@@ -3834,6 +4420,13 @@
     ],
     "mode": "advanced",
     "default": "default"
+   },
+   "bottom_surface_global_fill": {
+    "label": "Bottom surface global fill",
+    "type": "bool",
+    "tooltip": "Fills each bottom surface in a single sweep across its holes, instead of filling the areas around the holes one after the other. This avoids a visible line where those areas meet, but the extra travel takes longer.\nAvailable for the Monotonic line, Rectilinear, Aligned Rectilinear, Contour Concentric, Archimedean Chords and Octagram Spiral patterns. The Outward and Inward fill orders already print this way.",
+    "mode": "advanced",
+    "default": "0"
    },
    "bottom_surface_density": {
     "label": "Bottom surface density",
@@ -3874,6 +4467,42 @@
     "max": 360,
     "mode": "simple",
     "default": "-1"
+   },
+   "bottom_surface_expansion": {
+    "label": "Bottom surface expansion",
+    "type": "float",
+    "tooltip": "Expands the bottom surfaces above the first layer, bridges included, by this distance to connect distinct bottom surfaces and fill gaps.\nUseful for cases where a bottom surface is interrupted by the part it rests on, such as a plate printed over posts. Expanding it lets the bottom or bridge infill run across the posts as one continuous layer, anchored on them.\nA bottom surface never grows into a top surface.",
+    "unit": "mm",
+    "min": 0,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "bottom_surface_expansion_margin": {
+    "label": "Bottom expansion wall margin",
+    "type": "float",
+    "tooltip": "Using “Bottom surface expansion” may cause a surface that did not previously touch the model's outer walls to now do so.\nThis can cause contraction marks on the outer walls.\nBy adding a small margin, this contraction will not occur directly on the walls, thereby preventing a visible mark.",
+    "unit": "mm",
+    "min": 0,
+    "max": 10,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "bottom_surface_expansion_direction": {
+    "label": "Bottom expansion direction",
+    "type": "enum",
+    "tooltip": "Direction in which the bottom surface expansion grows.\n - Inward grows into the holes and gaps left by the parts a bottom surface rests on, such as posts under a plate.\n - Outward grows the outer edge of the surface further over the part it rests on, connecting surfaces that part separates.\n - Inward and Outward does both.",
+    "values": [
+     "inward_and_outward",
+     "inward",
+     "outward"
+    ],
+    "labels": [
+     "Inward and Outward",
+     "Inward",
+     "Outward"
+    ],
+    "mode": "advanced",
+    "default": "inward_and_outward"
    },
    "center_of_surface_pattern": {
     "label": "Center surface pattern on",
@@ -4009,6 +4638,23 @@
     "mode": "simple",
     "default": "crosshatch"
    },
+   "sparse_infill_strategy": {
+    "label": "Sparse infill strategy",
+    "type": "enum",
+    "tooltip": "How the lines of the Grid, Triangles, Tri-hexagon, Cubic, Quarter Cubic, Adaptive Cubic and Support Cubic patterns meet.\n - Default: EdgeSlicer's usual infill. The lines run straight across each other. With multiline infill, Adaptive Cubic and Support Cubic print copies of each line next to it and hook their ends onto the other lines, as with a single line.\n - Crossing: the lines run straight across each other. With multiline infill, each line is printed as copies side by side, and the copies of two lines overlap where they cross.\n - Non-crossing: the lines turn back where they meet instead of crossing, so the lines touch without overlapping and no filament is laid twice at the crossings.",
+    "values": [
+     "default",
+     "crossing",
+     "non_crossing"
+    ],
+    "labels": [
+     "Default",
+     "Crossing",
+     "Non-crossing"
+    ],
+    "mode": "advanced",
+    "default": "default"
+   },
    "adaptive_infill_mode": {
     "label": "Adaptive density (experimental)",
     "type": "enum",
@@ -4067,7 +4713,50 @@
     "label": "Z-buckling bias optimization (experimental)",
     "type": "bool",
     "tooltip": "Tightens the gyroid wave along the Z (vertical) axis at low infill density to shorten the effective vertical column length and improve Z-axis compression buckling resistance. Filament use is preserved. No effect at ~30% sparse infill density and above. Only applies when Sparse infill pattern is set to Gyroid.",
-    "mode": "simple",
+    "mode": "advanced",
+    "default": "0"
+   },
+   "under_top_infill_layers": {
+    "label": "Denser infill below top shells",
+    "type": "int",
+    "tooltip": "Number of consecutive sparse infill layers to reinforce directly beneath each selected top shell. Zero disables reinforcement. Layers in the band are not combined. Does not apply to Lightning, Adaptive Cubic, Support Cubic, Locked Zag, adaptive density or merged nozzle layers. To grade the infill from every surface instead of only below tops, use Adaptive density (Gyroid and TPMS).",
+    "unit": "layers",
+    "min": 0,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "under_top_infill_density": {
+    "label": "Infill density below top shells",
+    "type": "percent",
+    "tooltip": "Target sparse infill density below the shell. Never reduces the existing density or fills empty regions. For solid layers, increase Top shell layers instead.",
+    "unit": "%",
+    "min": 1,
+    "max": 99,
+    "mode": "advanced",
+    "default": "40%"
+   },
+   "under_top_infill_scope": {
+    "label": "Top shells to reinforce",
+    "type": "enum",
+    "tooltip": "Choose All exposed tops to follow steps and recesses, or Topmost only to reinforce just the highest top surface of each object.",
+    "values": [
+     "all_exposed",
+     "topmost"
+    ],
+    "labels": [
+     "All exposed tops",
+     "Topmost only"
+    ],
+    "mode": "advanced",
+    "default": "all_exposed"
+   },
+   "under_top_infill_min_width": {
+    "label": "Skip tops narrower than",
+    "type": "float",
+    "tooltip": "Top surfaces narrower than this get no denser infill below them, for example the thin rings of a sloped or curved top. Measured on the exposed top, so a wide top keeps its denser infill where the infill area below it narrows. 0 reinforces every top, also small ones such as the floors of debossed text.",
+    "unit": "mm",
+    "min": 0,
+    "mode": "advanced",
     "default": "0"
    },
    "sparse_infill_smooth_factor": {
@@ -4427,6 +5116,7 @@
      "rectilinear",
      "alignedrectilinear",
      "concentric",
+     "contourconcentric",
      "spiralinset",
      "hilbertcurve",
      "archimedeanchords",
@@ -4438,6 +5128,7 @@
      "Rectilinear",
      "Aligned Rectilinear",
      "Concentric",
+     "Contour Concentric",
      "Spiral Inset",
      "Hilbert Curve",
      "Archimedean Chords",
@@ -4467,7 +5158,7 @@
    "gap_fill_target": {
     "label": "Apply gap fill",
     "type": "enum",
-    "tooltip": "Enables gap fill for the selected solid surfaces. The minimum gap length that will be filled can be controlled from the filter out tiny gaps option below.\n\nOptions:\n1. Everywhere: Applies gap fill to top, bottom and internal solid surfaces for maximum strength\n2. Top and Bottom surfaces: Applies gap fill to top and bottom surfaces only, balancing print speed, reducing potential over extrusion in the solid infill and making sure the top and bottom surfaces have no pinhole gaps\n3. Nowhere: Disables gap fill for all solid infill areas\n\nNote that if using the classic perimeter generator, gap fill may also be generated between perimeters, if a full width line cannot fit between them. That perimeter gap fill is not controlled by this setting.\n\nIf you would like all gap fill, including the classic perimeter generated one, removed, set the filter out tiny gaps value to a large number, like 999999.\n\nHowever this is not advised, as gap fill between perimeters is contributing to the model's strength. For models where excessive gap fill is generated between perimeters, a better option would be to switch to the arachne wall generator and use this option to control whether the cosmetic top and bottom surface gap fill is generated.",
+    "tooltip": "Fills narrow leftovers inside solid infill. It does not act on Arachne walls (they change width instead) or on curved tops.\n\nEnables gap fill for the selected solid surfaces. The minimum gap length that will be filled can be controlled from the filter out tiny gaps option below.\n\nOptions:\n1. Everywhere: Applies gap fill to top, bottom and internal solid surfaces for maximum strength\n2. Top and Bottom surfaces: Applies gap fill to top and bottom surfaces only, balancing print speed, reducing potential over extrusion in the solid infill and making sure the top and bottom surfaces have no pinhole gaps\n3. Nowhere: Disables gap fill for all solid infill areas\n\nNote that if using the classic perimeter generator, gap fill may also be generated between perimeters, if a full width line cannot fit between them. That perimeter gap fill is not controlled by this setting.\n\nIf you would like all gap fill, including the classic perimeter generated one, removed, set the filter out tiny gaps value to a large number, like 999999.\n\nHowever this is not advised, as gap fill between perimeters is contributing to the model's strength. For models where excessive gap fill is generated between perimeters, a better option would be to switch to the arachne wall generator and use this option to control whether the cosmetic top and bottom surface gap fill is generated.",
     "values": [
      "everywhere",
      "topbottom",
@@ -4770,6 +5461,74 @@
     "list": true,
     "default": "0"
    },
+   "enable_height_slowdown": {
+    "label": "Slow down by height",
+    "type": "bool",
+    "tooltip": "Enable this option to slow printing down by height.\n\nFrom Starting height to Ending height, the print speed, the travel speed and the accelerations of walls, infill and gap fill are capped by a limit that goes linearly from the starting to the ending values. Above Ending height the ending values apply. Below Starting height nothing is capped. Tall, narrow prints wobble less this way.",
+    "mode": "advanced",
+    "list": true,
+    "default": "0"
+   },
+   "slowdown_start_height": {
+    "label": "Starting height",
+    "type": "float",
+    "tooltip": "The height starts to slow down",
+    "unit": "mm",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "default": "0"
+   },
+   "slowdown_start_speed": {
+    "label": "Speed at starting height",
+    "type": "float",
+    "tooltip": "The speed limit at Starting height. Print and travel speeds above it are lowered to it.",
+    "unit": "mm/s",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "default": "1000"
+   },
+   "slowdown_start_acc": {
+    "label": "Acceleration at starting height",
+    "type": "float",
+    "tooltip": "The acceleration limit at Starting height. Print and travel accelerations above it are lowered to it.",
+    "unit": "mm/s²",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "default": "100000"
+   },
+   "slowdown_end_height": {
+    "label": "Ending height",
+    "type": "float",
+    "tooltip": "The height finishes slowing down, Ending height should be larger than Starting height, or the slowing down will not work!",
+    "unit": "mm",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "default": "400"
+   },
+   "slowdown_end_speed": {
+    "label": "Speed at ending height",
+    "type": "float",
+    "tooltip": "The speed limit at Ending height and above.",
+    "unit": "mm/s",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "default": "1000"
+   },
+   "slowdown_end_acc": {
+    "label": "Acceleration at ending height",
+    "type": "float",
+    "tooltip": "The acceleration limit at Ending height and above.",
+    "unit": "mm/s²",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "default": "100000"
+   },
    "enable_overhang_speed": {
     "label": "Slow down for overhang",
     "type": "bool",
@@ -4952,6 +5711,135 @@
     ],
     "mode": "advanced",
     "default": "exclude_outer_walls"
+   },
+   "consistent_layer_time": {
+    "label": "Consistent layer time",
+    "type": "bool",
+    "tooltip": "Bring every layer to the same print time, for glossy and silk filaments whose sheen changes with layer time. Only inner walls, sparse and internal solid infill and support are sped up or slowed down; outer walls are never retimed, and the part fan runs at the one speed the filament's fan settings give for the target time. Layers that cannot reach the target are left as close as the limits allow and reported in the G-code. Overhang, small perimeter and curled perimeter slowdowns still change outer-wall speed by geometry. While this is on, layer time speed smoothing is ignored. Not in spiral vase mode or when printing by object. Recommended with the inner/outer wall order.",
+    "mode": "advanced",
+    "default": "0"
+   },
+   "consistent_layer_time_target": {
+    "label": "Target layer time",
+    "type": "float",
+    "tooltip": "The print time every layer is brought to. It is raised to the longest minimum layer time (\"Slow printing down for better layer cooling\") of the filaments in use. 0 = automatic: the shortest time that the share of layers set in \"Automatic target covers\" can reach, within \"Max print time increase\". Not in Low RAM mode, which refuses the automatic target (the mode then does nothing).",
+    "unit": "s",
+    "min": 0,
+    "max": 600,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "consistent_layer_time_auto_percentile": {
+    "label": "Automatic target covers",
+    "type": "percent",
+    "tooltip": "With an automatic target (target layer time 0): the share of the layers the target is chosen for. The target is the shortest time this share of the layers can reach with their inner features at the fastest the speed-up allows; the remaining, longer layers (usually a wide base) are left as they are. 100% brings every layer into the band, which can make the target as long as the longest layer.",
+    "unit": "%",
+    "min": 50,
+    "max": 100,
+    "mode": "advanced",
+    "default": "90%"
+   },
+   "consistent_layer_time_max_time_increase": {
+    "label": "Max print time increase",
+    "type": "percent",
+    "tooltip": "With an automatic target: when one target for every layer would add more than this share of the print time (against the same print with consistent layer time off), the target follows the layers instead, changing by at most 2% from one layer to the next, so the sheen changes as a slow gradient rather than a band. A notice says so. Raise it to keep one target. A manual target has no limit.",
+    "unit": "%",
+    "min": 0,
+    "max": 1000,
+    "mode": "advanced",
+    "default": "100%"
+   },
+   "consistent_layer_time_tolerance": {
+    "label": "Tolerance",
+    "type": "float",
+    "tooltip": "A layer within this many seconds of the target is left as it is.",
+    "unit": "s",
+    "min": 0.5,
+    "max": 30,
+    "mode": "advanced",
+    "default": "2"
+   },
+   "consistent_layer_time_start_layer": {
+    "label": "Start at layer",
+    "type": "int",
+    "tooltip": "The first layer brought to the target time (the first layer is 1). Set it above the solid bottom layers and any wide base, which usually cannot be made fast enough.",
+    "min": 2,
+    "max": 1000,
+    "mode": "advanced",
+    "default": "2"
+   },
+   "consistent_layer_time_max_speedup": {
+    "label": "Max inner speed-up",
+    "type": "percent",
+    "tooltip": "How much faster inner walls, infill and support may print on a layer longer than the target. 50% means up to 1.5 times their speed, never above the filament's maximum volumetric speed.",
+    "unit": "%",
+    "min": 0,
+    "max": 300,
+    "mode": "advanced",
+    "default": "50%"
+   },
+   "consistent_layer_time_max_slowdown": {
+    "label": "Max inner slowdown",
+    "type": "percent",
+    "tooltip": "How much slower inner walls, infill and support may print on a layer shorter than the target. 100% means down to half their speed, never below the filament's minimum print speed. The wait below covers the rest. With the wait off, a layer still shorter than the filament's minimum layer time is slowed further, down to the minimum print speed, to keep its cooling.",
+    "unit": "%",
+    "min": 0,
+    "max": 500,
+    "mode": "advanced",
+    "default": "100%"
+   },
+   "consistent_layer_time_wait": {
+    "label": "Wait for the rest",
+    "type": "enum",
+    "tooltip": "Where a layer still shorter than the target (by more than the tolerance, or under the filament's minimum layer time) waits for the time it lacks. The head retracts, lifts, moves there, waits with the fan running, then comes back and carries on; the outer wall is not changed. Over the prime tower: above the middle of the prime tower, so ooze falls on the tower, not the part; without a prime tower it waits away from the print. Away from the print: where the minimum layer time pause would park (its \"Pause position\" settings). Off: no wait; a short layer is slowed down to the filament's minimum layer time where its inner features allow it and otherwise stays short. Not after the last layer.",
+    "values": [
+     "off",
+     "prime_tower",
+     "away"
+    ],
+    "labels": [
+     "Off",
+     "Over the prime tower",
+     "Away from the print"
+    ],
+    "mode": "advanced",
+    "default": "prime_tower"
+   },
+   "consistent_layer_time_wait_retract": {
+    "label": "Extra retraction while waiting",
+    "type": "float",
+    "tooltip": "Filament pulled back on top of the normal retraction once the head has reached the wait position, and pushed back there after the wait, before the head returns. Less ooze while waiting; the extra is given back over the wait position, not over the part. 0 = the normal retraction only. Not with firmware retraction.",
+    "unit": "mm",
+    "min": 0,
+    "max": 10,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "consistent_layer_time_tower": {
+    "label": "Use the prime tower",
+    "type": "bool",
+    "tooltip": "Print a prime tower on every layer, also with a single filament, and spend the time a layer lacks there: first by printing the tower's loops more slowly, then by waiting over the tower. The tower is printed last in each layer, after any wait, so the head always primes on the tower before it returns to the part; the last loop runs at the outer wall's flow rate. Needs \"Enable prime tower\" on. On printers with the Orca-style prime tower (Snapmaker U1 and others) the wait over the tower is a slow travel above it instead of a standing stop.",
+    "mode": "advanced",
+    "default": "1"
+   },
+   "consistent_layer_time_tower_loops": {
+    "label": "Extra tower loops",
+    "type": "int",
+    "tooltip": "Loops printed inside the prime tower's wall on every layer of a single-filament print. More loops can take up more time without waiting, at the cost of filament. The wall and all loops but the last are slowed down as the layer needs; the last loop keeps the outer wall's flow rate. On a print with several filaments only the tower's wall is slowed down (the purge lines never are) and this setting is not used.",
+    "min": 0,
+    "max": 10,
+    "mode": "advanced",
+    "default": "2"
+   },
+   "consistent_layer_time_tower_min_speed": {
+    "label": "Slowest tower speed",
+    "type": "float",
+    "tooltip": "The tower's loops are never slowed down below this speed; the wait covers the rest. On printers with the Orca-style prime tower the travel of the wait over the tower is no faster either.",
+    "unit": "mm/s",
+    "min": 2,
+    "max": 100,
+    "mode": "advanced",
+    "default": "10"
    },
    "min_layer_time_pause": {
     "label": "Minimum layer time (pause)",
@@ -5465,6 +6353,78 @@
     "max": 4,
     "mode": "advanced",
     "default": "2"
+   },
+   "support_anchors": {
+    "label": "Support anchors",
+    "type": "enum",
+    "tooltip": "Small tines of support interface material that fill the top Z gap between the support and the part at a few points, so a part that prints entirely on supports is held to them and its first layer is laid onto material that touches it. Needs Enable supports.\n\nOff: no anchors.\nAuto: anchors under the lowest supported points of an object the build plate does not hold (lifted above the bed, or resting on it on a point or a sliver), plus every patch painted with \"Paint anchor points\" in Support painting. A tine needs an underside wider than its tip, so a rounded or steep bottom (a ball) gets no vertical tine; horizontal ones (Anchor direction) can hold it.\nPainted: only the painted patches.\nWith Auto or Painted the painted patches also act as support enforcers: support is made under them, exactly as under enforcer paint (which also wins over support blockers), so they need no enforcer paint of their own.\n\nEach layer that holds tines gets one more visit by each interface filament they print with that would not print there otherwise (a tool change on multi-filament printers; support groups may each have their own interface filament).",
+    "values": [
+     "off",
+     "auto",
+     "painted"
+    ],
+    "labels": [
+     "Off",
+     "Auto",
+     "Painted"
+    ],
+    "mode": "advanced",
+    "default": "off"
+   },
+   "support_anchor_direction": {
+    "label": "Anchor direction",
+    "type": "enum",
+    "tooltip": "Which anchors are made.\nVertical: dots of interface material in the top Z gap under the part.\nHorizontal: short beads across the XY gap from the support beside the part to its outer wall, on its lowest supported layers. They hold rounded and tilted parts sideways; a flat bottom has no support beside it and gets none.\nBoth: both kinds.\nA point painted on a steep side asks for a horizontal anchor whatever this says.",
+    "values": [
+     "vertical",
+     "horizontal",
+     "both"
+    ],
+    "labels": [
+     "Vertical",
+     "Horizontal",
+     "Both"
+    ],
+    "mode": "advanced",
+    "default": "vertical"
+   },
+   "support_anchor_tip_diameter": {
+    "label": "Anchor tip diameter",
+    "type": "float",
+    "tooltip": "Diameter of the tip of each anchor where it meets the part. A tip narrower than two interface lines prints as one small closed loop (or a short stroke under one line wide).",
+    "unit": "mm",
+    "min": 0.4,
+    "max": 5,
+    "mode": "advanced",
+    "default": "0.8"
+   },
+   "support_anchor_gap": {
+    "label": "Anchor gap",
+    "type": "float",
+    "tooltip": "Distance between the anchor tips and the part. 0 = touching. Vertical anchors: rounded up to whole layers; a gap equal to or larger than the top Z distance makes no vertical anchors. Horizontal anchors: the exact sideways gap to the part's wall (at most the support XY distance); they always touch the layer above them. With 0 and the same material as the part (or no support interface filament set) the tips weld to the part.",
+    "unit": "mm",
+    "min": 0,
+    "max": 2,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "support_anchor_count": {
+    "label": "Anchors per site",
+    "type": "int",
+    "tooltip": "Most anchors at each anchor site, the first (lowest) one included. 1 = only the lowest point.",
+    "min": 1,
+    "max": 50,
+    "mode": "advanced",
+    "default": "6"
+   },
+   "support_anchor_spacing": {
+    "label": "Anchor spacing",
+    "type": "float",
+    "tooltip": "Least distance between two anchors of a site. Never less than twice the tip diameter.",
+    "unit": "mm",
+    "min": 1,
+    "mode": "advanced",
+    "default": "5"
    },
    "support_ironing": {
     "label": "Ironing Support Interface",
@@ -6010,16 +6970,18 @@
    "stabilizer_column_shape": {
     "label": "Stabilizer column shape",
     "type": "enum",
-    "tooltip": "Cross-section of the stabilizer pillars.\n\nRound: round pillars.\nRounded rectangle: every pillar is a column with a filleted rectangular cross-section, like a prime tower, which is much stiffer than a thin round pillar.\nAuto: round pillars, and a rounded-rectangle column for a pillar at least the column height tall that stands alone or still has a stretch longer than the max unbraced height.",
+    "tooltip": "Cross-section of the stabilizer pillars.\n\nRound: round pillars.\nRounded rectangle: every pillar is a column with a filleted rectangular cross-section, like a prime tower, which is much stiffer than a thin round pillar.\nAuto: round pillars, and a rounded-rectangle column for a pillar at least the column height tall that stands alone or still has a stretch longer than the max unbraced height.\nRib: no struts or pillars. An edge-on rib stands on the plate against the part's side in each stabilizer direction, up to the highest ring: 15% of its height deep at the plate, narrowing to a 4 mm flat top, 1.2 mm thick plus 0.004 mm per mm of height (at most 2.4 mm). It keeps the tip gap (at least 0.2 mm) off the part, and one-layer tines bridge that gap every rib tine spacing.",
     "values": [
      "round",
      "rounded_rect",
-     "auto"
+     "auto",
+     "rib"
     ],
     "labels": [
      "Round",
      "Rounded rectangle",
-     "Auto"
+     "Auto",
+     "Rib"
     ],
     "mode": "advanced",
     "default": "round"
@@ -6053,6 +7015,26 @@
     "max": 500,
     "mode": "advanced",
     "default": "30"
+   },
+   "stabilizer_rib_tine_spacing": {
+    "label": "Rib tine spacing",
+    "type": "float",
+    "tooltip": "With the Rib column shape: the height between two tines of a rib. A tine is a single bead, one layer tall, that bridges the gap between the rib and the part and fuses a little into the part, so the part cannot sway away from the rib; it snaps off by bending. 0 prints plain ribs without tines.",
+    "unit": "mm",
+    "min": 0,
+    "max": 100,
+    "mode": "advanced",
+    "default": "6"
+   },
+   "stabilizer_rib_grip_from": {
+    "label": "Rib tines from",
+    "type": "float",
+    "tooltip": "With the Rib column shape: the height above the plate of the first rib tine; the others follow every rib tine spacing above it. Never on the first layer. Raise it to keep tine marks off the bottom of the part.",
+    "unit": "mm",
+    "min": 0,
+    "max": 1000,
+    "mode": "advanced",
+    "default": "0"
    },
    "stabilizer_wall_loops": {
     "label": "Stabilizer walls",
@@ -6092,6 +7074,146 @@
     "mode": "advanced",
     "default": "rectilinear"
    },
+   "support_fins": {
+    "label": "Support fins",
+    "type": "enum",
+    "tooltip": "Thin breakaway walls that stand on the build plate beside a part printed tilted onto an edge or a corner, with one-layer tines that bridge the gap and fuse into the part every few millimetres, so the part cannot tip away from them. Printed with the support filament, speed and line width; Enable supports does not need to be on. Not with a raft.\n\nOff: no fins.\nAuto: fins on the side the part leans to (both sides when it is balanced on its edge), plus any fin spots painted with the support painting tool.\nPainted: only the painted fin spots.",
+    "values": [
+     "off",
+     "auto",
+     "painted"
+    ],
+    "labels": [
+     "Off",
+     "Auto",
+     "Painted"
+    ],
+    "mode": "advanced",
+    "default": "off"
+   },
+   "support_fin_thickness": {
+    "label": "Fin thickness",
+    "type": "float",
+    "tooltip": "Thickness of each fin wall. Fins get a wider foot on their first millimetre.",
+    "unit": "mm",
+    "min": 0.4,
+    "max": 10,
+    "mode": "advanced",
+    "default": "1.2"
+   },
+   "support_fin_depth": {
+    "label": "Fin depth",
+    "type": "float",
+    "tooltip": "How far a fin reaches out from the part on the build plate. Deeper fins stand steadier.",
+    "unit": "mm",
+    "min": 1,
+    "max": 100,
+    "mode": "advanced",
+    "default": "8"
+   },
+   "support_fin_height": {
+    "label": "Fin height",
+    "type": "float",
+    "tooltip": "Fins are generated up to this height above the bed. Set to 0 to generate them up to the height of the part's centre of mass.",
+    "unit": "mm",
+    "min": 0,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "support_fin_spacing": {
+    "label": "Fin spacing",
+    "type": "float",
+    "tooltip": "Largest distance between neighbouring fins along the part. A part shorter than half of it gets one fin in the middle, a longer one a fin near each end and more between them.",
+    "unit": "mm",
+    "min": 2,
+    "mode": "advanced",
+    "default": "15"
+   },
+   "support_fin_gap": {
+    "label": "Fin gap",
+    "type": "float",
+    "tooltip": "Space between a fin and the part, beside it and under it. Only the tines cross it.",
+    "unit": "mm",
+    "min": 0.1,
+    "max": 2,
+    "mode": "advanced",
+    "default": "0.2"
+   },
+   "support_fin_tine_spacing": {
+    "label": "Tine spacing",
+    "type": "float",
+    "tooltip": "Vertical distance between tines. A tine is a one-layer bead that bridges the gap and fuses the fin to the part, always on one of the part's own layers.",
+    "unit": "mm",
+    "min": 0.5,
+    "mode": "advanced",
+    "default": "3"
+   },
+   "support_fin_tine_depth": {
+    "label": "Tine depth",
+    "type": "float",
+    "tooltip": "How far a tine reaches into the part. Deeper tines hold better but leave a larger mark after removal.",
+    "unit": "mm",
+    "min": 0,
+    "max": 2,
+    "mode": "advanced",
+    "default": "0.3"
+   },
+   "support_fin_tine_base_rows": {
+    "label": "Extra tines near the bed",
+    "type": "bool",
+    "tooltip": "Tines on every other layer up to 2 mm above the bed, where the part is least stable, before the tine spacing takes over.",
+    "mode": "advanced",
+    "default": "1"
+   },
+   "support_fin_lean_side_only": {
+    "label": "Lean side only",
+    "type": "bool",
+    "tooltip": "Only generate fins on the side the part leans to (where its centre of mass lies beyond its bed contact). A part balanced on its edge gets fins on both sides either way.",
+    "mode": "advanced",
+    "default": "1"
+   },
+   "support_fin_walls": {
+    "label": "Fin walls under overhangs",
+    "type": "enum",
+    "tooltip": "Thin breakaway walls that stand on the build plate under an overhang, in rows across it and along its free edge, their tops one fin gap under its underside. Where a wall meets a sloped underside from the side it gets one-layer tines, like the support fins. The overhangs the walls hold get no other support; supports, when on, still cover the rest. Printed with the support filament, speed and line width; Enable supports does not need to be on. Not with a raft. The fin thickness, gap and tine settings apply to the walls too, and the gap under the overhang is rounded up to whole layers (0.28 mm at 0.28 mm layers).\n\nOff: no walls.\nAuto: walls standing on the build plate under the overhangs they can reach.\nFull: also walls standing on the part's own top surfaces (one fin gap above them, in whole layers), short walls under small overhangs and fill rows under whatever Auto left bare, so the part should need no other support. Holes and slots narrower than 6 mm get no walls, since a wall inside one cannot be pulled out.",
+    "values": [
+     "off",
+     "auto",
+     "full"
+    ],
+    "labels": [
+     "Off",
+     "Auto",
+     "Full"
+    ],
+    "mode": "advanced",
+    "default": "off"
+   },
+   "support_fin_wall_spacing": {
+    "label": "Fin wall spacing",
+    "type": "float",
+    "tooltip": "Largest distance between neighbouring fin walls under an overhang. The overhang bridges between them.",
+    "unit": "mm",
+    "min": 3,
+    "max": 30,
+    "mode": "advanced",
+    "default": "10"
+   },
+   "support_fin_wall_cutouts": {
+    "label": "Fin wall cutouts",
+    "type": "enum",
+    "tooltip": "Windows through the fin walls, to save filament and make the walls easier to break away.\n\nNone: solid walls.\nDiamond: diamond windows 3 to 6 mm wide through walls with room for them. Each window's roof rises at 60 degrees, so it prints without bridging. Solid rails stay along the foot and under the top (1.2 mm each), 2 mm posts at the wall's ends and corners and 1.6 mm webs between the windows. Walls too short or too low for a 3 mm window stay solid, and no window is cut near a tine.",
+    "values": [
+     "none",
+     "diamond"
+    ],
+    "labels": [
+     "None",
+     "Diamond"
+    ],
+    "mode": "advanced",
+    "default": "none"
+   },
    "enable_prime_tower": {
     "label": "Enable",
     "type": "bool",
@@ -6107,6 +7229,23 @@
     "min": 2,
     "mode": "simple",
     "default": "60"
+   },
+   "prime_volume_mode": {
+    "label": "Purge mode",
+    "type": "enum",
+    "tooltip": "How a Bambu Lab printer purges at a filament change.\nStandard: the prime tower primes each filament's prime volume (filament settings).\nPrime saving: the prime tower primes 15 mm³ per change instead, so the tower is smaller and the print faster. Bambu Studio offers it on H2C and H3C; it may mix colours slightly or leave small surface defects.\nFast: flushes at the filaments' fast purge temperature with the fast flush multiplier. Only on printers that support fast purging (A2L 0.4 nozzle); elsewhere it slices as Standard.",
+    "values": [
+     "Default",
+     "Saving",
+     "Fast"
+    ],
+    "labels": [
+     "Standard",
+     "Prime saving",
+     "Fast"
+    ],
+    "mode": "simple",
+    "default": "Default"
    },
    "prime_volume": {
     "label": "Prime volume",
@@ -6170,6 +7309,13 @@
     "mode": "advanced",
     "default": "100%"
    },
+   "wipe_tower_material_blocks": {
+    "label": "Separate materials",
+    "type": "bool",
+    "tooltip": "Purges filaments of different material categories (PLA, PETG, TPU, support, ...) into separate bands of the prime tower, so materials that do not bond are not purged onto each other. The category comes from the filament type, or from the filament's Adhesiveness category when one is set. Makes the tower deeper when the plate mixes categories; plates with one category are not changed. Mixed colour sublayer tool changes purge into their material's band too, except with \"No sparse layers (beta)\", where the tower is planned as without this option. The tower's outer wall and brim are still printed by one filament per layer, which can change from layer to layer.",
+    "mode": "advanced",
+    "default": "0"
+   },
    "wipe_tower_extra_flow": {
     "label": "Extra flow for purging",
     "type": "percent",
@@ -6188,6 +7334,20 @@
     "min": 10,
     "mode": "advanced",
     "default": "90"
+   },
+   "flush_into_prime_tower": {
+    "label": "Flush into prime tower",
+    "type": "bool",
+    "tooltip": "Flushes the old filament into the prime tower instead of the purge chute at each filament change. The tower prints the filament's prime volume plus the flush volume (flush volumes x multiplier, less what flushing into infill, objects or support takes), so it becomes much larger, and the purge speed is limited by \"Maximum wipe tower print speed\" and the filament's max volumetric speed. A small amount still goes to the chute (the cut, load and nozzle wipe), and any flush the tower cannot fully print stays at the chute. Bambu Lab X1, X1 Carbon, X1E, P1P, P1S, A1, A1 mini and H2S only, with a prime tower and without per-object prime towers. Experimental on the A1, A1 mini and H2S: the printer firmware may still purge during load.",
+    "mode": "advanced",
+    "default": "0"
+   },
+   "mixed_layering_shared_pass": {
+    "label": "Share tool changes between objects",
+    "type": "bool",
+    "tooltip": "On a plate whose objects have different layer heights, prints layers of different objects that lie less than the finest layer height apart in one pass per filament, so they share their tool changes: fewer filament changes, less purging and a smaller prime tower. The nozzle rises above the higher object between the objects. Only for objects at least 2 mm (or 3 nozzle diameters) apart from each other and from the prime tower that share a filament, and only when it saves tool changes; plates without a prime tower too (tool changers, filament changes between objects). Plates whose objects share one layer height print as before.",
+    "mode": "advanced",
+    "default": "1"
    },
    "prime_tower_acceleration": {
     "label": "Prime tower acceleration",
@@ -6451,9 +7611,31 @@
    "wipe_tower_stagger_toolchange_start": {
     "label": "Stagger toolchange start",
     "type": "bool",
-    "tooltip": "Vary the prime tower entry point for toolchange wiping between layers. This spreads startup ooze and ironing marks across several purge lines instead of stacking them at the same wall gap.\nThe tower's first layer, local-Z dithering tool changes, and tower-interface run-in changes keep the legacy start so the wall gap and the purge stay aligned.",
+    "tooltip": "Vary the prime tower entry point for toolchange wiping between layers. This spreads startup ooze and ironing marks across several purge lines instead of stacking them at the same wall gap.\nThe tower's first layer, local-Z dithering tool changes, and tower-interface run-in changes keep the legacy start so the wall gap and the purge stay aligned.\nOn the Bambu Lab tower each block's tool changes take the four corners of the tower in turn (the wall changes at every visit), with the wall gap and the purge direction following; a plate with merged slabs of mixed nozzle sizes always does this.",
     "mode": "advanced",
     "default": "0"
+   },
+   "wipe_tower_interface_run_in": {
+    "label": "Run in from outside the tower",
+    "type": "bool",
+    "tooltip": "Start the purge outside the side of the tower and extrude from there into it, so the blob that builds up while the pressure returns does not land on the tower. \"Run in type\" picks the tool changes.\nThis needs \"Wall gap\": the run-in line only ever enters the tower through a gap in its outer wall, so it is greyed out and does nothing while wall gaps are off.",
+    "mode": "advanced",
+    "default": "0"
+   },
+   "wipe_tower_run_in_trigger": {
+    "label": "Run in type",
+    "type": "enum",
+    "tooltip": "Default: runs on the tool changes \"Interface features apply on\" picks. The purge starts the filament's full tower interface run-in distance outside the tower and runs in through a wall gap cut on that layer and the three below, so the tower's area grows by that distance. Not used while \"Enable tower interface features\" is on.\n\nNozzle changes: runs on every switch to the other nozzle, whatever the material (Bambu Lab tower). The nozzle comes down just outside the tower wall, restoring the retracted filament on the way down, and runs a thin line into the purge start, as long as the filament's tower interface run-in distance. The tower's area grows by that distance.",
+    "values": [
+     "interface",
+     "nozzle_change"
+    ],
+    "labels": [
+     "Default",
+     "Nozzle changes"
+    ],
+    "mode": "advanced",
+    "default": "interface"
    },
    "enable_tower_interface_features": {
     "label": "Enable tower interface features",
@@ -6473,13 +7655,6 @@
     "label": "Heat up for tower interfaces",
     "type": "bool",
     "tooltip": "At a tower interface tool change, wait for the new filament's tower interface temperature (filament setting) before purging it on the prime tower, and set the normal nozzle temperature again right after the purge. A hotter first line bonds better onto a different material. Costs one heat-up wait per interface.",
-    "mode": "advanced",
-    "default": "0"
-   },
-   "wipe_tower_interface_run_in": {
-    "label": "Run in from outside the tower",
-    "type": "bool",
-    "tooltip": "At a tower interface tool change, start the purge the filament's tower interface run-in distance (filament setting) outside the side of the tower and extrude from there into it, so the blob that builds up while the pressure returns lands outside the tower instead of on it. The run-in line enters through a gap cut in the tower's outer wall on that layer and the three layers below, so it never drags across the wall: this needs \"Wall gap\" and does nothing without it. The prime tower's reserved area grows by the run-in distance, so objects and the skirt keep clear of the run-in; the start is also kept on the printable bed.",
     "mode": "advanced",
     "default": "0"
    },
@@ -6521,6 +7696,20 @@
     "mode": "advanced",
     "default": "0"
    },
+   "prime_tower_per_object": {
+    "label": "Prime tower per object",
+    "type": "bool",
+    "tooltip": "With print sequence By object, give each multi-colour object its own small prime tower beside it, printed with that object. At most 4 towers per plate.",
+    "mode": "advanced",
+    "default": "0"
+   },
+   "object_prime_tower": {
+    "label": "Prime tower for this object",
+    "type": "bool",
+    "tooltip": "With Prime tower per object on, this object gets its own prime tower. Turn it off for an object whose colour changes need no priming.",
+    "mode": "advanced",
+    "default": "1"
+   },
    "wall_filament": {
     "label": "Walls",
     "type": "int",
@@ -6556,6 +7745,42 @@
     "open": true,
     "mode": "advanced",
     "default": "1"
+   },
+   "top_surface_filament": {
+    "label": "Top surface",
+    "type": "int",
+    "tooltip": "Filament to print the top surface (the topmost skin; ironing on it follows it unless the Ironing filament is set). \"Same as walls\" uses the outer wall filament. The solid infill layers under the top surface keep the solid infill filament.",
+    "min": 0,
+    "open": true,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "bottom_surface_filament": {
+    "label": "Bottom surface",
+    "type": "int",
+    "tooltip": "Filament to print the bottom surface (the bottommost skin, including bottom surfaces bridged over air or printed on support). \"Same as walls\" uses the outer wall filament. The solid infill layers above the bottom surface keep the solid infill filament.",
+    "min": 0,
+    "open": true,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "ironing_filament": {
+    "label": "Ironing",
+    "type": "int",
+    "tooltip": "Filament to iron with. \"Same as the ironed surface\" irons each surface with the filament that printed it: the top surface filament on top surfaces, the solid infill filament on other solid layers.",
+    "min": 0,
+    "open": true,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "brim_filament_id": {
+    "label": "Brim",
+    "type": "int",
+    "tooltip": "Filament to print the brim.\n\"Default\" prints it with the first filament that prints the object on the first layer, or as the Brim filament setting in the Brim group says (Nearest wall). A filament chosen here wins over Nearest wall.",
+    "min": 0,
+    "open": true,
+    "mode": "advanced",
+    "default": "0"
    },
    "wipe_tower_filament": {
     "label": "Wipe tower",
@@ -6935,7 +8160,7 @@
    "brim_filament_source": {
     "label": "Brim filament",
     "type": "enum",
-    "tooltip": "object: brim uses each object's filament (default). nearest_wall: each brim extrusion uses the filament of the nearest first-layer wall, so brims match what they touch (multi-filament prints only). Applies to by-layer printing; by-object (sequential) prints use the object's filament.",
+    "tooltip": "object: brim uses each object's filament (default). nearest_wall: each brim extrusion uses the filament of the nearest first-layer wall, so brims match what they touch (multi-filament prints only). Applies to by-layer printing; by-object (sequential) prints use the object's filament. An object with its own Brim filament in Filament for Features ignores this setting.",
     "values": [
      "object",
      "nearest_wall"
@@ -7013,6 +8238,128 @@
     "label": "Brim ears outer only",
     "type": "bool",
     "tooltip": "Generate mouse ears only on the outer contour of the model, excluding holes and enclosed sections.",
+    "mode": "advanced",
+    "default": "0"
+   },
+   "brim_fins": {
+    "label": "Brim fins",
+    "type": "enum",
+    "tooltip": "Low cone-shaped wedges standing on the build plate at the part's corners, where warping starts, joined to the part by thin vertical webs that are easy to break off. They work with any brim type or with no brim: a brim stops at a fin's foot, so nothing prints twice.\nAuto: a fin at every sharp corner of the first layer, plus one at every point placed with the Brim Ears tool.\nPainted: a fin only at the points placed with the Brim Ears tool, each the size of its point.\nBrim fins print as support, in the support filament. Arrange does not leave room for them.",
+    "values": [
+     "off",
+     "auto",
+     "painted"
+    ],
+    "labels": [
+     "Off",
+     "Auto",
+     "Painted"
+    ],
+    "mode": "advanced",
+    "default": "off"
+   },
+   "brim_fin_radius": {
+    "label": "Brim fin radius",
+    "type": "float",
+    "tooltip": "Radius of an automatic brim fin's foot on the build plate, measured from the corner. A fin at a Brim Ears point takes the point's own radius (2 to 20 mm).",
+    "unit": "mm",
+    "min": 2,
+    "max": 20,
+    "mode": "advanced",
+    "default": "6"
+   },
+   "brim_fin_height": {
+    "label": "Brim fin height",
+    "type": "float",
+    "tooltip": "How high a brim fin stands against the part. The fin narrows from its radius on the build plate to a small top, so radius and height set its slope.",
+    "unit": "mm",
+    "min": 0.4,
+    "max": 10,
+    "mode": "advanced",
+    "default": "2"
+   },
+   "brim_fin_gap": {
+    "label": "Brim fin gap",
+    "type": "float",
+    "tooltip": "Distance between a brim fin's body and the part, on every layer. The webs cross it. 0 makes the whole fin touch the part, with no webs: it holds most and must be cut off.",
+    "unit": "mm",
+    "min": 0,
+    "max": 1,
+    "mode": "advanced",
+    "default": "0.2"
+   },
+   "brim_fin_web_gap": {
+    "label": "Brim fin web gap",
+    "type": "float",
+    "tooltip": "Distance between the end of a web and the part. 0 makes the webs touch the part's wall and fuse to it. On the first layer the webs end on the uncompensated outline, so with elephant foot compensation they stop that much short there.",
+    "unit": "mm",
+    "min": 0,
+    "max": 0.3,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "brim_fin_web_width": {
+    "label": "Brim fin web width",
+    "type": "float",
+    "tooltip": "Thickness of a web. 0 means one support line. A thicker web holds more and is harder to break off.",
+    "unit": "mm",
+    "min": 0,
+    "max": 2,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "brim_fin_web_layout": {
+    "label": "Brim fin web layout",
+    "type": "enum",
+    "tooltip": "Where a corner's brim fin joins the part.\nCorner tip: one web into the very tip of the corner, where it is least visible.\nSide pair: two webs, one square to each side of the corner, a little back from the tip.\nBoth: the tip web and the side pair. Holds most, and leaves the most marks.\nA fin at a Brim Ears point on a side has one web square to the side.",
+    "values": [
+     "corner",
+     "side",
+     "both"
+    ],
+    "labels": [
+     "Corner tip",
+     "Side pair",
+     "Both"
+    ],
+    "mode": "advanced",
+    "default": "corner"
+   },
+   "brim_fin_web_offset": {
+    "label": "Brim fin side web offset",
+    "type": "float",
+    "tooltip": "How far back from the corner's tip the side pair's webs stand, along each side.",
+    "unit": "mm",
+    "min": 0.5,
+    "max": 10,
+    "mode": "advanced",
+    "default": "1.5"
+   },
+   "brim_fin_corner_angle": {
+    "label": "Brim fin corner angle",
+    "type": "float",
+    "tooltip": "The largest corner angle of the first layer that gets a brim fin. A square corner is 90 degrees.",
+    "unit": "°",
+    "min": 0,
+    "max": 180,
+    "mode": "advanced",
+    "default": "125"
+   },
+   "brim_fin_corner_radius": {
+    "label": "Brim fin corner radius",
+    "type": "float",
+    "tooltip": "A corner rounded up to this radius still counts as a corner and gets a brim fin. Rounder corners, and round parts, get none.",
+    "unit": "mm",
+    "min": 0,
+    "max": 10,
+    "mode": "advanced",
+    "default": "2"
+   },
+   "brim_fin_count": {
+    "label": "Brim fin count",
+    "type": "int",
+    "tooltip": "The most brim fins on one outline. The corner farthest from the part's middle comes first and the rest are spread evenly along the outline. 0 puts a fin at every corner.",
+    "min": 0,
     "mode": "advanced",
     "default": "0"
    },
@@ -7273,12 +8620,22 @@
     "mode": "advanced",
     "default": "0"
    },
-   "reduce_infill_retraction": {
+   "reduce_infill_retraction_mode": {
     "label": "Reduce infill retraction",
-    "type": "bool",
-    "tooltip": "Don't retract when the travel is in infill area absolutely. That means the oozing can't been seen. This can reduce times of retraction for complex model and save printing time, but make slicing and G-code generating slower.",
+    "type": "enum",
+    "tooltip": "Controls whether retraction is skipped when traveling within the infill area. \"Auto\" enables this optimization for filaments with low metal stickiness (e.g. PLA) and disables it for medium/high metal stickiness filaments (e.g. PETG) to avoid oozing artifacts. \"Enabled\" always skips retraction in infill areas regardless of filament type. \"Disabled\" always retracts normally.",
+    "values": [
+     "Disabled",
+     "Auto",
+     "Enabled"
+    ],
+    "labels": [
+     "Disabled",
+     "Auto",
+     "Enabled"
+    ],
     "mode": "advanced",
-    "default": "0"
+    "default": "Disabled"
    },
    "gcode_add_line_number": {
     "label": "Add line number",
@@ -7425,15 +8782,23 @@
     "curved_tops_enabled",
     "curved_tops_layers",
     "curved_tops_max_angle",
+    "curved_tops_nozzle_tolerance",
+    "curved_tops_pattern",
     "wall_generator",
+    "fine_detail",
+    "thin_feature_line_width",
+    "thin_feature_min_size",
+    "fine_detail_speed",
+    "min_feature_size",
+    "min_bead_width",
+    "initial_layer_min_bead_width",
+    "min_length_factor",
+    "min_odd_wall_line_width",
+    "min_even_wall_line_width",
     "wall_transition_angle",
     "wall_transition_filter_deviation",
     "wall_transition_length",
     "wall_distribution_count",
-    "initial_layer_min_bead_width",
-    "min_bead_width",
-    "min_feature_size",
-    "min_length_factor",
     "wall_maximum_resolution",
     "wall_maximum_deviation",
     "wall_sequence",
@@ -7445,6 +8810,7 @@
     "only_one_wall_top",
     "min_width_top_surface",
     "only_one_wall_first_layer",
+    "only_one_wall_bottom",
     "small_area_infill_flow_compensation",
     "bridge_flow",
     "internal_bridge_flow",
@@ -7471,10 +8837,13 @@
     "offset_layers",
     "top_surface_pattern",
     "top_surface_fill_order",
+    "top_surface_global_fill",
     "top_surface_density",
     "undertop_surface_pattern",
     "top_shell_layers",
     "top_shell_thickness",
+    "resin_rim_layers",
+    "resin_rim_wall_loops",
     "top_layer_direction",
     "top_surface_expansion",
     "top_surface_expansion_margin",
@@ -7482,10 +8851,14 @@
     "top_color_penetration_layers",
     "bottom_surface_pattern",
     "bottom_surface_fill_order",
+    "bottom_surface_global_fill",
     "bottom_surface_density",
     "bottom_shell_layers",
     "bottom_shell_thickness",
     "bottom_layer_direction",
+    "bottom_surface_expansion",
+    "bottom_surface_expansion_margin",
+    "bottom_surface_expansion_direction",
     "center_of_surface_pattern",
     "bottom_color_penetration_layers",
     "top_bottom_infill_wall_overlap",
@@ -7494,10 +8867,15 @@
     "sparse_infill_density",
     "fill_multiline",
     "sparse_infill_pattern",
+    "sparse_infill_strategy",
     "adaptive_infill_mode",
     "adaptive_infill_interior_density",
     "adaptive_infill_gradient",
     "gyroid_optimized",
+    "under_top_infill_layers",
+    "under_top_infill_density",
+    "under_top_infill_scope",
+    "under_top_infill_min_width",
     "sparse_infill_smooth_factor",
     "infill_direction",
     "sparse_infill_rotate_template",
@@ -7551,6 +8929,13 @@
     "support_interface_speed",
     "small_support_perimeter_speed",
     "small_support_perimeter_threshold",
+    "enable_height_slowdown",
+    "slowdown_start_height",
+    "slowdown_start_speed",
+    "slowdown_start_acc",
+    "slowdown_end_height",
+    "slowdown_end_speed",
+    "slowdown_end_acc",
     "enable_overhang_speed",
     "slowdown_for_curled_perimeters",
     "overhang_shadow_inner_wall",
@@ -7604,6 +8989,12 @@
     "support_interface_interlock",
     "support_interface_interlock_layers",
     "support_interface_interlock_beam_lines",
+    "support_anchors",
+    "support_anchor_direction",
+    "support_anchor_tip_diameter",
+    "support_anchor_gap",
+    "support_anchor_count",
+    "support_anchor_spacing",
     "support_ironing",
     "support_ironing_pattern",
     "support_ironing_flow",
@@ -7657,13 +9048,33 @@
     "stabilizer_column_width",
     "stabilizer_column_length",
     "stabilizer_column_min_height",
+    "stabilizer_rib_tine_spacing",
+    "stabilizer_rib_grip_from",
     "stabilizer_wall_loops",
     "stabilizer_infill_density",
     "stabilizer_infill_pattern",
+    "support_fins",
+    "support_fin_thickness",
+    "support_fin_depth",
+    "support_fin_height",
+    "support_fin_spacing",
+    "support_fin_gap",
+    "support_fin_tine_spacing",
+    "support_fin_tine_depth",
+    "support_fin_tine_base_rows",
+    "support_fin_lean_side_only",
+    "support_fin_walls",
+    "support_fin_wall_spacing",
+    "support_fin_wall_cutouts",
+    "object_prime_tower",
     "wall_filament",
     "outer_wall_filament",
     "sparse_infill_filament",
     "solid_infill_filament",
+    "top_surface_filament",
+    "bottom_surface_filament",
+    "ironing_filament",
+    "brim_filament_id",
     "flush_into_infill",
     "flush_into_objects",
     "flush_into_support",
@@ -7689,6 +9100,17 @@
     "brim_ears_max_angle",
     "brim_ears_detection_length",
     "brim_ears_outer_only",
+    "brim_fins",
+    "brim_fin_radius",
+    "brim_fin_height",
+    "brim_fin_gap",
+    "brim_fin_web_gap",
+    "brim_fin_web_width",
+    "brim_fin_web_layout",
+    "brim_fin_web_offset",
+    "brim_fin_corner_angle",
+    "brim_fin_corner_radius",
+    "brim_fin_count",
     "slicing_mode",
     "fuzzy_skin",
     "fuzzy_skin_mode",
@@ -7747,6 +9169,10 @@
     "zaa_dont_alternate_fill_direction",
     "zaa_speed_scaling",
     "zaa_max_segment_rate",
+    "fine_detail",
+    "thin_feature_line_width",
+    "thin_feature_min_size",
+    "fine_detail_speed",
     "wall_sequence",
     "is_infill_first",
     "wall_direction",
@@ -7756,6 +9182,7 @@
     "only_one_wall_top",
     "min_width_top_surface",
     "only_one_wall_first_layer",
+    "only_one_wall_bottom",
     "small_area_infill_flow_compensation",
     "bridge_flow",
     "internal_bridge_flow",
@@ -7775,6 +9202,7 @@
     "offset_layers",
     "top_surface_pattern",
     "top_surface_fill_order",
+    "top_surface_global_fill",
     "top_surface_density",
     "undertop_surface_pattern",
     "top_shell_layers",
@@ -7786,10 +9214,14 @@
     "top_color_penetration_layers",
     "bottom_surface_pattern",
     "bottom_surface_fill_order",
+    "bottom_surface_global_fill",
     "bottom_surface_density",
     "bottom_shell_layers",
     "bottom_shell_thickness",
     "bottom_layer_direction",
+    "bottom_surface_expansion",
+    "bottom_surface_expansion_margin",
+    "bottom_surface_expansion_direction",
     "center_of_surface_pattern",
     "bottom_color_penetration_layers",
     "top_bottom_infill_wall_overlap",
@@ -7798,6 +9230,7 @@
     "sparse_infill_density",
     "fill_multiline",
     "sparse_infill_pattern",
+    "sparse_infill_strategy",
     "adaptive_infill_mode",
     "adaptive_infill_interior_density",
     "adaptive_infill_gradient",
@@ -7849,6 +9282,13 @@
     "top_surface_speed",
     "gap_infill_speed",
     "ironing_speed",
+    "enable_height_slowdown",
+    "slowdown_start_height",
+    "slowdown_start_speed",
+    "slowdown_start_acc",
+    "slowdown_end_height",
+    "slowdown_end_speed",
+    "slowdown_end_acc",
     "enable_overhang_speed",
     "slowdown_for_curled_perimeters",
     "overhang_shadow_inner_wall",
@@ -7881,6 +9321,9 @@
     "outer_wall_filament",
     "sparse_infill_filament",
     "solid_infill_filament",
+    "top_surface_filament",
+    "bottom_surface_filament",
+    "ironing_filament",
     "fuzzy_skin",
     "fuzzy_skin_mode",
     "fuzzy_skin_noise_type",
@@ -7939,6 +9382,10 @@
     "zaa_dont_alternate_fill_direction",
     "zaa_speed_scaling",
     "zaa_max_segment_rate",
+    "fine_detail",
+    "thin_feature_line_width",
+    "thin_feature_min_size",
+    "fine_detail_speed",
     "wall_sequence",
     "is_infill_first",
     "wall_direction",
@@ -7948,6 +9395,7 @@
     "only_one_wall_top",
     "min_width_top_surface",
     "only_one_wall_first_layer",
+    "only_one_wall_bottom",
     "small_area_infill_flow_compensation",
     "bridge_flow",
     "internal_bridge_flow",
@@ -7967,6 +9415,7 @@
     "offset_layers",
     "top_surface_pattern",
     "top_surface_fill_order",
+    "top_surface_global_fill",
     "top_surface_density",
     "undertop_surface_pattern",
     "top_shell_layers",
@@ -7978,10 +9427,14 @@
     "top_color_penetration_layers",
     "bottom_surface_pattern",
     "bottom_surface_fill_order",
+    "bottom_surface_global_fill",
     "bottom_surface_density",
     "bottom_shell_layers",
     "bottom_shell_thickness",
     "bottom_layer_direction",
+    "bottom_surface_expansion",
+    "bottom_surface_expansion_margin",
+    "bottom_surface_expansion_direction",
     "center_of_surface_pattern",
     "bottom_color_penetration_layers",
     "top_bottom_infill_wall_overlap",
@@ -7990,6 +9443,7 @@
     "sparse_infill_density",
     "fill_multiline",
     "sparse_infill_pattern",
+    "sparse_infill_strategy",
     "adaptive_infill_mode",
     "adaptive_infill_interior_density",
     "adaptive_infill_gradient",
@@ -8041,6 +9495,13 @@
     "top_surface_speed",
     "gap_infill_speed",
     "ironing_speed",
+    "enable_height_slowdown",
+    "slowdown_start_height",
+    "slowdown_start_speed",
+    "slowdown_start_acc",
+    "slowdown_end_height",
+    "slowdown_end_speed",
+    "slowdown_end_acc",
     "enable_overhang_speed",
     "slowdown_for_curled_perimeters",
     "overhang_shadow_inner_wall",
@@ -8060,6 +9521,9 @@
     "outer_wall_filament",
     "sparse_infill_filament",
     "solid_infill_filament",
+    "top_surface_filament",
+    "bottom_surface_filament",
+    "ironing_filament",
     "fuzzy_skin",
     "fuzzy_skin_mode",
     "fuzzy_skin_noise_type",
@@ -8115,6 +9579,11 @@
        {
         "keys": [
          "filament_adhesiveness_category"
+        ]
+       },
+       {
+        "keys": [
+         "filament_metal_stickiness"
         ]
        },
        {
@@ -8345,6 +9814,11 @@
         "keys": [
          "filament_max_volumetric_speed"
         ]
+       },
+       {
+        "keys": [
+         "filament_adaptive_volumetric_speed"
+        ]
        }
       ]
      }
@@ -8429,6 +9903,11 @@
        },
        {
         "keys": [
+         "pre_start_fan_time"
+        ]
+       },
+       {
+        "keys": [
          "internal_bridge_fan_speed"
         ]
        },
@@ -8440,16 +9919,6 @@
        {
         "keys": [
          "ironing_fan_speed"
-        ]
-       }
-      ]
-     },
-     {
-      "title": "Auxiliary part cooling fan",
-      "lines": [
-       {
-        "keys": [
-         "additional_cooling_fan_speed"
         ]
        }
       ]
@@ -9003,12 +10472,33 @@
    "filament_adhesiveness_category": {
     "label": "Adhesiveness category",
     "type": "int",
-    "tooltip": "Filament category. The prime tower of Bambu Lab printers purges filaments of different categories into separate blocks, so materials that do not bond are not purged onto each other.",
+    "tooltip": "Filament category. The prime tower of Bambu Lab printers, and the Type 2 prime tower with \"Separate materials\" on, purge filaments of different categories into separate blocks, so materials that do not bond are not purged onto each other. 0 takes the category from the filament type (PLA, PETG, TPU, ...); give two filaments the same value to purge them together, or different values to keep them apart.",
     "min": 0,
-    "mode": "developer",
+    "mode": "advanced",
     "list": true,
     "vector": true,
     "default": "0"
+   },
+   "filament_metal_stickiness": {
+    "label": "Metal stickiness",
+    "type": "enum",
+    "tooltip": "Indicates how strongly the filament tends to stick to the metal nozzle and leave residue. \"None\" means untested or custom filament, behaves the same as Low. Low: e.g. PLA - retraction can be safely skipped in infill areas. Medium: moderate stickiness - use with caution. High: e.g. PETG - retraction should not be skipped to avoid oozing artifacts on outer walls.",
+    "values": [
+     "None",
+     "Low",
+     "Medium",
+     "High"
+    ],
+    "labels": [
+     "None",
+     "Low",
+     "Medium",
+     "High"
+    ],
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "None"
    },
    "required_nozzle_HRC": {
     "label": "Required nozzle HRC",
@@ -9506,6 +10996,15 @@
     "vector": true,
     "default": "2"
    },
+   "filament_adaptive_volumetric_speed": {
+    "label": "Adaptive volumetric speed",
+    "type": "bool",
+    "tooltip": "When enabled, the extrusion flow is limited by the smaller of the fitted value (calculated from line width and layer height) and the user-defined maximum flow. When disabled, only the user-defined maximum flow is applied.\n\nNote: Experimental and incomplete feature imported from BBS. Functional for some profiles that already have the variable saved.",
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
    "close_fan_the_first_x_layers": {
     "label": "No cooling for the first",
     "type": "int",
@@ -9674,6 +11173,18 @@
     "vector": true,
     "default": "100"
    },
+   "pre_start_fan_time": {
+    "label": "Pre start fan time",
+    "type": "float",
+    "tooltip": "Force fan start early(0-5 second) when encountering overhangs. This is because the fan needs time to physically increase its speed. Not used when the printer's own fan speed-up time is set.",
+    "unit": "s",
+    "min": 0,
+    "max": 5,
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
    "internal_bridge_fan_speed": {
     "label": "Internal bridges fan speed",
     "type": "int",
@@ -9709,18 +11220,6 @@
     "list": true,
     "vector": true,
     "default": "-1"
-   },
-   "additional_cooling_fan_speed": {
-    "label": "Fan speed",
-    "type": "int",
-    "tooltip": "Speed of auxiliary part cooling fan. Auxiliary fan will run at this speed during printing except the first several layers which is defined by no cooling layers.\nPlease enable auxiliary_fan in printer settings to use this feature. G-code command: M106 P2 S(0-255)",
-    "unit": "%",
-    "min": 0,
-    "max": 100,
-    "mode": "simple",
-    "list": true,
-    "vector": true,
-    "default": "0"
    },
    "activate_air_filtration": {
     "label": "Activate air filtration",
@@ -9830,6 +11329,7 @@
     "type": "float",
     "tooltip": "If you set this to a positive value, Z lift will only take place above the specified absolute Z.",
     "unit": "mm",
+    "min": 0,
     "mode": "advanced",
     "list": true,
     "vector": true,
@@ -9842,6 +11342,7 @@
     "type": "float",
     "tooltip": "If you set this to a positive value, Z lift will only take place below the specified absolute Z.",
     "unit": "mm",
+    "min": 0,
     "mode": "advanced",
     "list": true,
     "vector": true,
@@ -10426,7 +11927,7 @@
    "filament_ramming_travel_time": {
     "label": "Extruder change",
     "type": "float",
-    "tooltip": "To prevent oozing, the nozzle will perform a reverse travel movement for a certain period after the ramming is complete. The setting define the travel time.",
+    "tooltip": "To prevent oozing, the nozzle will perform a reverse travel movement for a certain period after the ramming is complete. The setting define the travel time. Other tool changers: used with the precooling target, the outgoing tool travels over the prime tower for this time while it cools, and a tool without ramming then visits the tower too.",
     "unit": "s",
     "min": 0,
     "mode": "advanced",
@@ -10472,7 +11973,7 @@
    "filament_pre_cooling_temperature": {
     "label": "Extruder change",
     "type": "int",
-    "tooltip": "To prevent oozing, the nozzle temperature will be cooled during ramming. Therefore, the ramming time must be greater than the cooldown time. 0 means disabled.",
+    "tooltip": "To prevent oozing, the nozzle temperature will be cooled during ramming. Therefore, the ramming time must be greater than the cooldown time. 0 means disabled. Other tool changers (Enable pre-heating and Ooze prevention on): the outgoing tool is set to this temperature when it starts ramming on the prime tower, never below its standby temperature.",
     "unit": "°C",
     "min": 0,
     "mode": "advanced",
@@ -10630,6 +12131,11 @@
        },
        {
         "keys": [
+         "bed_leveling_tool"
+        ]
+       },
+       {
+        "keys": [
          "thumbnails"
         ]
        },
@@ -10696,6 +12202,26 @@
       ]
      },
      {
+      "title": "Head clearance",
+      "lines": [
+       {
+        "keys": [
+         "head_nozzle_protrusion"
+        ]
+       },
+       {
+        "keys": [
+         "head_max_surface_angle"
+        ]
+       },
+       {
+        "keys": [
+         "head_nozzle_contact_record"
+        ]
+       }
+      ]
+     },
+     {
       "title": "Adaptive bed mesh",
       "lines": [
        {
@@ -10746,6 +12272,11 @@
        {
         "keys": [
          "support_air_filtration"
+        ]
+       },
+       {
+        "keys": [
+         "cooling_filter_enabled"
         ]
        }
       ]
@@ -10897,6 +12428,11 @@
         "keys": [
          "manual_filament_change"
         ]
+       },
+       {
+        "keys": [
+         "multiace_purge_from_flush_volumes"
+        ]
        }
       ]
      },
@@ -11017,6 +12553,21 @@
         "keys": [
          "tool_change_temprature_wait"
         ]
+       },
+       {
+        "keys": [
+         "enable_pre_heating"
+        ]
+       },
+       {
+        "keys": [
+         "hotend_cooling_rate"
+        ]
+       },
+       {
+        "keys": [
+         "tower_precool_max_time"
+        ]
        }
       ]
      }
@@ -11056,6 +12607,16 @@
        {
         "keys": [
          "extruder_offset"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Cooling Fan",
+      "lines": [
+       {
+        "keys": [
+         "tool_part_fan_name"
         ]
        }
       ]
@@ -11528,6 +13089,15 @@
     "mode": "advanced",
     "default": "0"
    },
+   "bed_leveling_tool": {
+    "label": "Bed leveling tool",
+    "type": "int",
+    "tooltip": "For troubleshooting bed meshes on a multi-tool printer. Auto levels with the first tool the print uses. Pick a tool to have that nozzle cleaned, home Z and probe the bed instead; the print then switches to its first tool. Only takes effect when the printer's start G-code uses the bed_leveling_extruder placeholder (the Snapmaker U1 profiles do).",
+    "min": 0,
+    "open": true,
+    "mode": "advanced",
+    "default": "0"
+   },
    "thumbnails": {
     "label": "G-code thumbnails",
     "type": "string",
@@ -11623,6 +13193,36 @@
     "mode": "advanced",
     "default": "120"
    },
+   "head_nozzle_protrusion": {
+    "label": "Nozzle protrusion",
+    "type": "float",
+    "tooltip": "How far the nozzle tip stands below the lowest other part that moves with the print head. Curved tops needs it on a printer EdgeSlicer has no checked head data for: a curved surface may rise at most this much less 0.5 mm. 0 = not entered (curved tops then uses EdgeSlicer's own data for this printer, if there is any).\nThe lowest part is often not the silicone sock. Check each of: the sock or heater block, the part-cooling fan duct outlets, the bed probe (a stowed BLTouch pin, an inductive probe or a scanner), a second nozzle on the same carriage, nozzle wiper arms, lights, a camera.\nHow to measure: home the printer with the heaters off and lower the nozzle until it just rests on the bed (or on a sheet of paper). Then find the thickest feeler gauge or drill shank that still slides under each of those parts. Enter the smallest of them. If unsure, enter less, not more.",
+    "unit": "mm",
+    "min": 0,
+    "max": 20,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "head_max_surface_angle": {
+    "label": "Max surface angle",
+    "type": "float",
+    "tooltip": "Steepest surface slope the nozzle may follow on curved tops without its side touching the print. 0 = automatic: from EdgeSlicer's head data for this printer, otherwise 10 degrees. Never more than 20 degrees is used, and never more than the curved tops max angle of the process. Used only when the nozzle protrusion is entered.",
+    "unit": "°",
+    "min": 0,
+    "max": 30,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "head_nozzle_contact_record": {
+    "label": "Nozzle contact printed cleanly",
+    "type": "float",
+    "tooltip": "The deepest the hot nozzle has passed through already printed material on a curved tops print with these head values on this printer, with no visible mark. It caps the process setting \"Nozzle contact tolerance\". 0 = no such print yet: the nozzle may not touch printed material at all (strict), which is the safe start. Raise it only after a print showed it, using the depth the slicing summary reported for that print. Used only when the nozzle protrusion is entered.",
+    "unit": "mm",
+    "min": 0,
+    "max": 1,
+    "mode": "advanced",
+    "default": "0"
+   },
    "bed_mesh_min": {
     "label": "Bed mesh min",
     "type": "point",
@@ -11705,6 +13305,13 @@
     "tooltip": "Enable this if printer support air filtration\nG-code command: M106 P3 S(0-255)",
     "mode": "developer",
     "default": "1"
+   },
+   "cooling_filter_enabled": {
+    "label": "Use cooling filter",
+    "type": "bool",
+    "tooltip": "Enable this if the printer supports a cooling filter",
+    "mode": "advanced",
+    "default": "0"
    },
    "unload_filaments_at_end": {
     "label": "Unload filaments after print",
@@ -11853,6 +13460,13 @@
     "label": "Manual Filament Change",
     "type": "bool",
     "tooltip": "Enable this option to omit the custom Change filament G-code only at the beginning of the print. The tool change command (e.g., T0) will be skipped throughout the entire print. This is useful for manual multi-material printing, where we use M600/PAUSE to trigger the manual filament change action.",
+    "mode": "advanced",
+    "default": "0"
+   },
+   "multiace_purge_from_flush_volumes": {
+    "label": "Send flushing volumes to multiACE",
+    "type": "bool",
+    "tooltip": "For a printer with multiACE: before each tool change that swaps the filament on a head, set multiACE's flush length from the flushing volumes (ACE_SET_PURGE LENGTH=..., up to 200 mm), and reset it after the change. multiACE uses these lengths only when its own purge matrix setting is on. For multiACE's multi mode (slot N of every changer feeds head N); leave it off in head mode. Off: multiACE flushes by its own settings.",
     "mode": "advanced",
     "default": "0"
    },
@@ -12017,6 +13631,33 @@
     "mode": "advanced",
     "default": "1"
    },
+   "enable_pre_heating": {
+    "label": "Enable pre-heating",
+    "type": "bool",
+    "tooltip": "Bambu Lab printers with several nozzles: the printer cools an idle nozzle between uses and heats it back before it prints again.\nOther tool changers: the outgoing tool starts cooling to its filament's precooling target (Filament > Multimaterial) while it rams on the prime tower, before it is put away. This needs the prime tower and Ooze prevention, which still sets the standby temperature and heats the tool back.",
+    "mode": "advanced"
+   },
+   "hotend_cooling_rate": {
+    "label": "Hotend cooling rate",
+    "type": "float",
+    "tooltip": "How fast an idle hotend cools, in degrees per second.\nTool changers with Enable pre-heating: the outgoing tool stays over the prime tower after its ram for (print temperature - precooling target) / this rate seconds while it cools, at most the Maximum tower cool-down time, plus the filament's Travel time after ramming. 0 means no computed time.",
+    "unit": "°C/s",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "2"
+   },
+   "tower_precool_max_time": {
+    "label": "Maximum tower cool-down time",
+    "type": "float",
+    "tooltip": "Tool changers with Enable pre-heating: the longest time the outgoing tool waits over the prime tower, moving, for its nozzle to cool to the filament's precooling target (computed from the Hotend cooling rate). Slicing shows a notice when this limit cuts the time. The filament's Travel time after ramming is added on top. 0 means no computed cool-down time.",
+    "unit": "s",
+    "min": 0,
+    "max": 300,
+    "mode": "advanced",
+    "default": "15"
+   },
    "nozzle_diameter": {
     "label": "Nozzle diameter",
     "type": "float",
@@ -12057,6 +13698,14 @@
     "mode": "advanced",
     "vector": true,
     "default": "0x0"
+   },
+   "tool_part_fan_name": {
+    "label": "Part fan name (Klipper)",
+    "type": "strings",
+    "tooltip": "For printers whose tools have their own part cooling fans, controlled by Klipper's SET_FAN_SPEED: the name of this tool's fan in the printer's Klipper configuration (for example fan0). At every tool change the fan of the tool that takes over is set to the current part cooling fan speed, and the other tools' fans are switched off. Leave it empty for printers whose firmware handles this itself. Used only with Klipper G-code and when at least two different fan names are set.",
+    "mode": "advanced",
+    "vector": true,
+    "default": ""
    },
    "retraction_length": {
     "label": "Length",
@@ -12241,6 +13890,7 @@
     "type": "float",
     "tooltip": "If you set this to a positive value, Z lift will only take place above the specified absolute Z.",
     "unit": "mm",
+    "min": 0,
     "mode": "advanced",
     "list": true,
     "vector": true,
@@ -12251,6 +13901,7 @@
     "type": "float",
     "tooltip": "If you set this to a positive value, Z lift will only take place below the specified absolute Z.",
     "unit": "mm",
+    "min": 0,
     "mode": "advanced",
     "list": true,
     "vector": true,
