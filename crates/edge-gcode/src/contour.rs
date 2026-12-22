@@ -20,12 +20,11 @@ use crate::{Layer, Writer, address};
 
 /// What the lines contoured in height are laid by: for each of the
 /// layers written, the profiles of its loops and paths (or nothing for
-/// any layer, where none are); and whether a contoured move is slowed
-/// for its height (`zaa_speed_scaling`).
+/// any layer, where none are). Whether a contoured move is slowed for
+/// its height is the region's setting (`zaa_speed_scaling`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Contours<'a> {
     pub layers: &'a [&'a LayerProfiles],
-    pub speed_scaling: bool,
 }
 
 /// The contoured line being laid.
@@ -181,7 +180,7 @@ impl Writer<'_> {
         length: f64,
         mm3_per_mm: f64,
     ) -> Option<Contoured> {
-        let scaling = self.contour_speed;
+        let scaling = self.settings.contour_speed;
         let max_volumetric = self.settings.filament_max_volumetric_speed;
         let base = self.state.z;
         let laying = self.state.contour.as_mut().filter(|laying| laying.active)?;

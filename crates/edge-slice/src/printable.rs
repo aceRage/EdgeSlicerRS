@@ -54,6 +54,23 @@ pub fn make_overhangs_printable(
     angle: f64,
     max_hole_area: f64,
 ) -> Result<(), ClipError> {
+    make_overhangs_printable_where(layers, heights, angle, max_hole_area, &|_| true)
+}
+
+/// [`make_overhangs_printable`] for the regions `grows` picks alone, each
+/// known by its number in `by_filament`; a layer that is not shared out
+/// is grown whole. As the reference has it
+/// (`region().config().make_overhang_printable`): what of the layer
+/// above is in a region that grows is added below, and nothing is added
+/// to a layer on which no region does ("Skip if entire layer has this
+/// disabled").
+pub fn make_overhangs_printable_where(
+    layers: &mut [LayerRegions],
+    heights: &[f64],
+    angle: f64,
+    max_hole_area: f64,
+    grows: &dyn Fn(usize) -> bool,
+) -> Result<(), ClipError> {
     assert_eq!(layers.len(), heights.len(), "a height for every layer");
     if angle >= 90.0 {
         return Ok(());
@@ -63,6 +80,11 @@ pub fn make_overhangs_printable(
         let (below, above) = layers.split_at_mut(index + 1);
         let (layer, upper) = (&mut below[index], &above[0]);
         if upper.regions.is_empty() || layer.regions.is_empty() {
+            continue;
+        }
+        if !layer.by_filament.is_empty()
+            && !(layer.by_filament.iter()).any(|(of, share)| !share.is_empty() && grows(*of))
+        {
             continue;
         }
         let mut held = upper.regions.clone();
@@ -105,6 +127,9 @@ pub fn make_overhangs_printable(
             added = uncovered(held, &layer.regions)?;
         } else {
             for (filament, share) in &upper.by_filament {
+                if !grows(*filament) {
+                    continue;
+                }
                 let own = uncovered(edge_clip::intersection(share, &held)?, &layer.regions)?;
                 if own.is_empty() {
                     continue;

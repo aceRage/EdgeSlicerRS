@@ -164,6 +164,7 @@ mod tests {
             visits: &[],
             around: &[],
             support: &[],
+            support_own: &[],
             loops,
             islands: &islands,
             paths: &[],

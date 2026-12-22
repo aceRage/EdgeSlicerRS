@@ -51,6 +51,8 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
             solid: Mesh::from_triangle_soup(primitives::cuboid(min, max)),
             negative: None,
             filament,
+            // So that the plate's filaments for features are read.
+            given: false,
             part: None,
             object: None,
             cut: None,
