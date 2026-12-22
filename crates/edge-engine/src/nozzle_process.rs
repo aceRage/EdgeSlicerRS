@@ -24,15 +24,12 @@
 //!   command line fills its config before slicing; [`filament_overrides`]
 //!   reads it back as what each filament's regions print with.
 //!
-//! Where this differs from the reference on purpose: a filament takes the
-//! process of the nozzle `filament_map` puts it on. The reference takes
-//! the nozzle of the filament's own number whenever there are no more
-//! filaments than nozzles (PrintConfig.cpp l.635 `physical_extruder_for_filament`),
-//! so on an H2D with two filaments mapped 2,1 or 2,2 a filament printed
-//! from the 0.6 nozzle gets the 0.4 process's widths (measured: 0.03073
-//! E/mm at 0.2 mm, a 0.42 mm line, from the 0.6 nozzle), while its speeds
-//! do follow the map (`process_extruder_for_filament`). That is a bug and
-//! is not copied.
+//! A filament takes the process of the nozzle `filament_map` puts it on, as
+//! in the reference with a map set by hand since aceRage/EdgeSlicer#1167.
+//! On an automatic map, with no more filaments than nozzles, the reference
+//! still takes the nozzle of the filament's own number (PrintConfig.cpp
+//! `physical_extruder_for_filament`), as the map is settled after the walls
+//! are laid.
 //!
 //! Refused here (an error, no G-code): an automatic filament map (which
 //! nozzle a filament prints from is only settled after the walls are laid),
@@ -69,7 +66,7 @@ const EPSILON: f64 = 1e-4;
 
 /// PrintConfig.cpp `per_nozzle_process_options`: `process_flow_variant_options`
 /// but the four read once for the whole print.
-pub(crate) const PER_NOZZLE_KEYS: [&str; 45] = [
+pub(crate) const PER_NOZZLE_KEYS: [&str; 52] = [
     "outer_wall_speed",
     "inner_wall_speed",
     "sparse_infill_speed",
@@ -94,6 +91,13 @@ pub(crate) const PER_NOZZLE_KEYS: [&str; 45] = [
     "overhang_3_4_speed",
     "overhang_4_4_speed",
     "enable_overhang_speed",
+    "enable_height_slowdown",
+    "slowdown_start_height",
+    "slowdown_start_speed",
+    "slowdown_start_acc",
+    "slowdown_end_height",
+    "slowdown_end_speed",
+    "slowdown_end_acc",
     "slowdown_for_curled_perimeters",
     "default_acceleration",
     "outer_wall_acceleration",

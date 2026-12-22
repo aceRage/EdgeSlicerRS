@@ -575,3 +575,25 @@ fn a_layer_height_profile_is_read_set_and_written_as_the_reference_writes_it() {
             .is_err()
     );
 }
+
+/// Four parts of one mesh, so of one id in `model_settings.config`: each
+/// keeps its own place, name and filament.
+#[test]
+fn parts_that_share_a_mesh_keep_what_is_their_own() {
+    let path = reference().join("tests/data/test_3mf/shared_mesh_components.3mf");
+    let mut project = Project::open(&path).unwrap();
+    let parts = &mut project.objects[0].parts;
+    assert_eq!(parts.len(), 4);
+    for (index, part) in parts.iter_mut().enumerate() {
+        part.name = Some(format!("Part {index}"));
+        part.own_filament = Some(index + 1);
+        part.filament = index + 1;
+    }
+    let again = Project::read(Cursor::new(saved(&project))).unwrap();
+    let parts = |project: &Project| {
+        (project.objects[0].parts.iter())
+            .map(|part| (part.name.clone(), part.own_filament, part.transform))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(parts(&again), parts(&project));
+}

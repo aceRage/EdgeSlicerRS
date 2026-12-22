@@ -4413,6 +4413,32 @@ fn the_plates_first_layer_and_the_filaments_reach_the_templates() {
     );
 }
 
+/// The tool that probes the bed and its filament's temperature (GCode.cpp
+/// `resolve_bed_leveling_extruder`), and the print mode, always "MULTI".
+#[test]
+fn the_bed_leveling_tool_reaches_the_start_gcode() {
+    let with = |tool: Option<usize>| {
+        let mut settings = PrintSettings {
+            bed_leveling_tool: tool,
+            ..profile(&[(
+                "start",
+                "LEVEL T{bed_leveling_extruder} S{bed_leveling_nozzle_temperature - 90}\n\
+                 {print_mode_name} T{print_mode_extruder}",
+            )])
+        };
+        settings
+            .variables
+            .set_list("nozzle_temperature", vec![Value::Int(220), Value::Int(250)]);
+        printed(1, &settings)
+    };
+    assert!(
+        with(None).contains("LEVEL T0 S130\nMULTI T0"),
+        "{}",
+        with(None)
+    );
+    assert!(with(Some(1)).contains("LEVEL T1 S160\nMULTI T0"));
+}
+
 #[test]
 fn a_bambu_lab_printer_of_two_nozzles_is_refused() {
     let settings = PrintSettings {

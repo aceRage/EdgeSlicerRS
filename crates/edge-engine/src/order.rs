@@ -116,9 +116,8 @@ pub(crate) fn layers(
 
 /// Every layer's order on a printer of two extruders whose filaments the
 /// grouping has placed (the H2D, H2C, X2D), as filaments from 0, by the
-/// routine Bambu Studio orders such a printer with (the rule of C++ fix PR
-/// aceRage/EdgeSlicer#1169, work/cppfix/order/ORDER_RULE.md, after the
-/// lead's reading of Bambu Studio 02.09.01.70):
+/// routine Bambu Studio orders such a printer with (the reference's
+/// `ToolOrdering::order_layers_by_nozzle` since aceRage/EdgeSlicer#1169):
 ///
 /// - an extruder with a nozzle rack (`rack`: `extruder_max_nozzle_count`
 ///   above one on some extruder, the H2C): nozzle by nozzle,
@@ -145,12 +144,7 @@ pub(crate) fn layers(
 /// routines go on from it. Nothing is loaded before it, as the reference
 /// has it (an empty `NozzleStatusRecorder` / `nozzle_status`).
 ///
-/// A deliberate difference from the pinned reference, whose layers are
-/// ordered by one chain over the whole layer whatever nozzle a filament
-/// prints from (ToolOrdering.cpp l.2266-2318,
-/// `reorder_extruders_for_minimum_flush_volume`, `get_extruders_order`):
-/// C++ fix PR aceRage/EdgeSlicer#1169 (`ToolOrdering::order_layers_by_nozzle`)
-/// brings the reference to this order. As there, none (the chain orders
+/// As there, none (the chain orders
 /// the plate) where a filament is numbered 32 or more (the routines key
 /// their caches on a bit per filament), has no nozzle or lies outside its
 /// extruder's matrix, where there are not two matrices, or where a layer

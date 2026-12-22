@@ -44,7 +44,7 @@ pub use kept::{
     PlateKept,
 };
 use model::{ModelFile, RawObject, Shape};
-use model_settings::{ModelSettings, ObjectSettings};
+use model_settings::{ByComponent, ModelSettings, ObjectSettings};
 use package::Package;
 pub use paint::{Facet, PaintKind, SeamFacet, SeamPaint};
 pub use recipe::{
@@ -1103,7 +1103,7 @@ fn parts(
     file: &str,
     object: &RawObject,
     settings: Option<&ObjectSettings>,
-    kept: &HashMap<u32, PartKept>,
+    kept: &ByComponent<PartKept>,
 ) -> Result<Vec<Part>, Error> {
     let mut parts = read_parts(files, file, object, settings, kept)?;
     for (index, part) in parts.iter_mut().enumerate() {
@@ -1127,7 +1127,7 @@ fn read_parts(
     file: &str,
     object: &RawObject,
     settings: Option<&ObjectSettings>,
-    kept: &HashMap<u32, PartKept>,
+    kept: &ByComponent<PartKept>,
 ) -> Result<Vec<Part>, Error> {
     // Zero stands for "not chosen" at either level.
     let chosen = |extruder: Option<u32>| extruder.filter(|extruder| *extruder > 0);
@@ -1156,8 +1156,9 @@ fn read_parts(
     };
 
     let mut parts = Vec::new();
-    for component in components {
-        let part_settings = settings.and_then(|settings| settings.parts.get(&component.object));
+    for (index, component) in components.iter().enumerate() {
+        let part_settings =
+            settings.and_then(|settings| settings.parts.at(index, component.object));
         let mut leaves = Vec::new();
         let child_file = component.path.as_deref().map_or(file, part_key);
         flatten(
@@ -1171,7 +1172,10 @@ fn read_parts(
         for (name, mesh, paint, seam, extras, transform) in leaves {
             let own =
                 chosen(part_settings.and_then(|s| s.extruder)).map(|extruder| extruder as usize);
-            let mut part_kept = kept.get(&component.object).cloned().unwrap_or_default();
+            let mut part_kept = kept
+                .at(index, component.object)
+                .cloned()
+                .unwrap_or_default();
             part_kept.extras = extras;
             let text = TextVolume::from_entries(&part_kept.entries).map(Arc::new);
             parts.push(Part {
