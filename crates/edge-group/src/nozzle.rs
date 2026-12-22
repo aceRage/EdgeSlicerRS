@@ -28,6 +28,19 @@ impl VolumeType {
             _ => return None,
         })
     }
+
+    /// The setting's text for it (`get_nozzle_volume_type_string`),
+    /// "Standard" for a number that is none of them.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::HIGH_FLOW => "High Flow",
+            Self::HYBRID => "Hybrid",
+            Self::TPU_HIGH_FLOW => "TPU High Flow",
+            Self::TPU_285 => "TPU285",
+            Self::E3D_HIGH_FLOW => "E3D High Flow",
+            _ => "Standard",
+        }
+    }
 }
 
 /// One nozzle: its diameter as the reference writes it ("0.4"), its kind,

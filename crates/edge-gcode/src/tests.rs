@@ -6982,6 +6982,7 @@ fn two_nozzles() -> [PrintSettings; 3] {
             extruders: vec![1, 2, 1],
             nozzles: vec![0, 1, 0],
             volumes: vec![0, 0, 0],
+            rack: Vec::new(),
         }),
         ..Plate::default()
     };
@@ -7123,6 +7124,7 @@ fn a_rack_nozzle_change_flushes_what_the_nozzle_holds() {
             extruders: vec![2, 2, 2],
             nozzles: vec![1, 2, 1],
             volumes: vec![0, 0, 0],
+            rack: Vec::new(),
         });
         s.change_filament_gcode = Some(
             "; change [current_filament_id]>[next_filament_id] L[flush_length] \
@@ -7336,6 +7338,28 @@ fn two_nozzles_start_names_each_extruders_first_filament() {
     // Filament 0 (support) and 2 print from logical extruder 0, which is
     // physical extruder 1; filament 1 from logical 1, physical 0.
     assert!(text.contains("; map 121 first 1,0 model 1,2"), "{text}");
+}
+
+/// The start G-code reads the size of the nozzle the first filament prints
+/// from, the right one of the two when the plate starts there.
+#[test]
+fn two_nozzles_start_on_the_first_filaments_own_nozzle() {
+    let mut settings = two_nozzles();
+    for s in &mut settings {
+        s.machine_start_gcode = Some(
+            "; load H{nozzle_diameter_at_nozzle_id[initial_no_support_nozzle_id]} \
+             H{nozzle_diameter_at_nozzle_id[initial_nozzle_id]}\nT0 H-1"
+                .into(),
+        );
+        s.variables.set_list(
+            "nozzle_diameter",
+            vec![Value::text("0.4"), Value::text("0.6")],
+        );
+    }
+    let (text, _) = in_filaments(&[&[0, 1]], &settings);
+    assert!(text.contains("; load H0.4 H0.4"), "{text}");
+    let (text, _) = in_filaments(&[&[1, 0]], &settings);
+    assert!(text.contains("; load H0.6 H0.6"), "{text}");
 }
 
 /// Two nozzles: the timelapse picture is taken (`timelapse`) and the idle

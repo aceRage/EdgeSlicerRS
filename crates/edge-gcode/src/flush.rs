@@ -6,7 +6,10 @@
 //! `process_elegoo_M6211`), and on a printer whose change G-code marks
 //! its purge between `; FLUSH_START` and `; FLUSH_END` (Bambu Lab's)
 //! what is pushed out there with the head standing still
-//! (GCodeProcessor.cpp `process_G1`, `m_flushing`).
+//! (GCodeProcessor.cpp `process_G1`, `m_flushing`). The newer ones (H2D,
+//! H2C, H2S, X2D, P2S, A2L) flush in their firmware, and their change
+//! G-code tells what: `;VG1 E<mm>` between `; VFLUSH_START` and
+//! `; VFLUSH_END` (`process_virtual_flush_move`).
 //!
 //! Each purge is the new filament's. The processor's code would first
 //! book what the filament put away left in the nozzle (`nozzle_volume`)
@@ -30,6 +33,8 @@ pub(crate) struct Flushed {
     current: usize,
     /// Between `; FLUSH_START` and `; FLUSH_END`.
     flushing: bool,
+    /// Between `; VFLUSH_START` and `; VFLUSH_END`.
+    by_firmware: bool,
 }
 
 impl Flushed {
@@ -74,6 +79,20 @@ impl Flushed {
                     self.flushing = true;
                 } else if comment.starts_with(" FLUSH_END") {
                     self.flushing = false;
+                } else if comment.starts_with(" VFLUSH_START") {
+                    self.by_firmware = true;
+                } else if comment.starts_with(" VFLUSH_END") {
+                    self.by_firmware = false;
+                } else if self.by_firmware
+                    && code.is_empty()
+                    && let Some(push) = comment.strip_prefix("VG1 ")
+                    && let Some(e) = push
+                        .split_whitespace()
+                        .find_map(|word| word.strip_prefix('E')?.parse::<f32>().ok())
+                    && e > 0.0
+                {
+                    let current = self.current.min(all.len() - 1);
+                    self.add(current, area(&all[current]) * e);
                 }
             }
             let Some(command) = code.split_whitespace().next() else {
@@ -153,6 +172,21 @@ mod tests {
         let mut other = Flushed::new(2);
         other.read("M6211 T1 L52 M523", &tools(false));
         assert_eq!(other.volume(1), 0.0);
+    }
+
+    #[test]
+    fn a_flush_of_the_firmware_s_is_the_filament_s_it_loads() {
+        let all = tools(false);
+        let mut flushed = Flushed::new(2);
+        let area = f64::from(area(&all[0]));
+        flushed.read(
+            "T1 H0\n;VG1 E4 F311\n; VFLUSH_START\n;VG1 E41.5 F498\n;VG1 E68.9 F623\n\
+             ;VG1 E0 F623\nSYNC T15\n; VFLUSH_END\n;VG1 E9 F300",
+            &all,
+        );
+        // The pushes outside the marks take filament back up to the nozzle.
+        assert_eq!(flushed.volume(0), 0.0);
+        assert!((flushed.volume(1) - 110.4 * area).abs() < 1e-2);
     }
 
     #[test]

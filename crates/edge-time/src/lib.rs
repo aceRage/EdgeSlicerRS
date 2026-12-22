@@ -226,9 +226,24 @@ pub struct Estimate {
     pub seconds: f64,
     /// Seconds spent on each line of the file, in order.
     pub by_line: Vec<f64>,
+    /// The part of `by_line` that is the printer's own flushing at a change
+    /// (Bambu Lab's H2D and its kin), by line. It is time the print takes,
+    /// but no move or wait of the file's: what is placed in the file by its
+    /// time goes by [`Estimate::without_firmware`], as the reference's does
+    /// (GCodeProcessor.cpp `planning_time`).
+    pub firmware: Vec<(usize, f64)>,
 }
 
 impl Estimate {
+    /// `by_line` without the printer's own flushing.
+    pub fn without_firmware(&self) -> Vec<f64> {
+        let mut by_line = self.by_line.clone();
+        for (line, seconds) in &self.firmware {
+            by_line[*line] -= seconds;
+        }
+        by_line
+    }
+
     /// Seconds gone by the end of each line.
     pub fn elapsed(&self) -> Vec<f64> {
         let mut total = 0.0;
@@ -256,13 +271,17 @@ pub(crate) trait Planner {
 
 /// Times a G-code file.
 pub fn estimate(gcode: &str, limits: &Limits, model: Model) -> Estimate {
-    let by_line = match model {
+    let (mut by_line, firmware) = match model {
         Model::Reference => reader::read(gcode, limits, model, marlin::Marlin::new(limits)),
         Model::Klipper => reader::read(gcode, limits, model, klipper::Klipper::new(limits)),
     };
+    for (line, seconds) in &firmware {
+        by_line[*line] += seconds;
+    }
     Estimate {
         seconds: by_line.iter().sum(),
         by_line,
+        firmware,
     }
 }
 

@@ -114,6 +114,10 @@ pub struct Change {
     /// Where its purge starts on the outer wall, in the tower's frame
     /// (`start_point`; set with the wall gap).
     pub start_point: (f32, f32),
+    /// The corner of its block its purge starts at (`entry_phase`): 0 and 1
+    /// left bottom and right top, 2 and 3 right bottom and left top; the
+    /// layer's number, or its block's visits in turn (`plan_entry_phases`).
+    pub phase: usize,
 }
 
 /// A layer as planned (`WipeTowerInfo`).
@@ -1011,6 +1015,28 @@ impl Planner<'_> {
         last
     }
 
+    /// `plan_entry_phases`: with `wipe_tower_stagger_toolchange_start` the
+    /// purges into a block take its four corners in turn, one a visit,
+    /// all changes into it on a layer from the same. Going by the layer's
+    /// number, a filament that comes back every fourth layer starts at one
+    /// corner every time, and its starts pile up there.
+    fn stagger_entries(&mut self) {
+        const ORDER: [usize; 4] = [0, 2, 3, 1];
+        let mut visits: BTreeMap<i32, usize> = BTreeMap::new();
+        let settings = self.settings;
+        for layer in &mut self.plan {
+            let mut on_layer: BTreeMap<i32, usize> = BTreeMap::new();
+            for change in &mut layer.changes {
+                let category = settings.category(change.new);
+                change.phase = *on_layer.entry(category).or_insert_with(|| {
+                    let visit = visits.entry(category).or_default();
+                    *visit += 1;
+                    ORDER[(*visit - 1) % 4]
+                });
+            }
+        }
+    }
+
     /// `get_all_wall_skip_points` / `get_wall_skip_points`: each purge
     /// starts on the outer wall, by layer at the left front, the right
     /// back, the right front or the left back of its rows (after the
@@ -1092,7 +1118,7 @@ impl Planner<'_> {
                 }
                 let gap = self.gap_width(change.new);
                 let last_row = process + wipe_depth - extra * gap;
-                let point = match index % 4 {
+                let point = match change.phase {
                     0 => (0.0, process),
                     1 => (self.width, last_row),
                     2 => (self.width, process),
@@ -1289,6 +1315,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
                 nozzle_change_length: 0.0,
                 nozzle_change_depth: 0.0,
                 start_point: (0.0, 0.0),
+                phase: index % 4,
             };
             planner.replan(&mut change, layer.height);
             planner.plan[index].changes.push(change);
@@ -1413,6 +1440,9 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
     planner.update_all_layer_depth(most);
     let last_layers = planner.last_layers();
     let y_shifts = planner.y_shifts();
+    if settings.stagger {
+        planner.stagger_entries();
+    }
     let skip_points = planner.wall_skip_points(&last_layers, &y_shifts);
     if let Some(ribs) = &mut ribs {
         let (w, d) = (planner.width, planner.depth);
@@ -2037,6 +2067,32 @@ pub(crate) mod tests {
         }
         assert_eq!(auto_brim(50.0), 4.0);
         assert_eq!(auto_brim(150.0), 8.0);
+    }
+
+    #[test]
+    fn a_staggered_purge_goes_round_with_its_blocks_visits() {
+        // A change on every fourth layer only: by the layer's number it
+        // always starts at the same corner.
+        let mut plate = layers(17, &[0, 1]);
+        for (index, layer) in plate.iter_mut().enumerate() {
+            layer.changes.truncate(1);
+            if index % 4 != 0 {
+                layer.changes.clear();
+            }
+        }
+        let phases = |json: &str| -> Vec<usize> {
+            let plan = super::plan(&settings(json), &plate, 0).unwrap();
+            let changes = plan.layers.iter().flat_map(|layer| &layer.changes);
+            changes.map(|change| change.phase).collect()
+        };
+        assert_eq!(phases(TWO_PLA), [0, 0, 0, 0, 0]);
+        let staggered =
+            TWO_PLA.replacen('{', r#"{"wipe_tower_stagger_toolchange_start": "1", "#, 1);
+        assert_eq!(phases(&staggered), [0, 2, 3, 1, 0]);
+        // The gap in the wall goes with the corner.
+        let plan = super::plan(&settings(&staggered), &plate, 0).unwrap();
+        assert_eq!(plan.skip_points[4][0].0, 35.0);
+        assert_eq!(plan.skip_points[8][0].0, 0.0);
     }
 
     #[test]

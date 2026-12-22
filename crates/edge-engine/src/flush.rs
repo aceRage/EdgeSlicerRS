@@ -177,6 +177,64 @@ pub fn min_flush_volumes(settings: &Settings) -> Vec<i32> {
         .collect()
 }
 
+/// The largest whole number whose square is no more than `count`.
+fn side(count: usize) -> usize {
+    let mut side = (count as f64).sqrt() as usize;
+    while side * side > count {
+        side -= 1;
+    }
+    while (side + 1) * (side + 1) <= count {
+        side += 1;
+    }
+    side
+}
+
+/// How many filaments a flush matrix is for and how many matrices it holds:
+/// one square for every nozzle, or as Bambu Studio writes a printer of two
+/// extruders, one square to each of `nozzles`, one after the other
+/// (PrintConfig.cpp `flush_matrix_layout`). Four squares alike are one too
+/// and are read as one, as there. None where it is neither.
+fn layout(count: usize, nozzles: usize) -> Option<(usize, usize)> {
+    let one = side(count);
+    if one * one == count {
+        return Some((one, 1));
+    }
+    let each = side(count / nozzles.max(1));
+    (nozzles > 1 && each > 0 && each * each * nozzles == count).then_some((each, nozzles))
+}
+
+/// A project's matrix as one square: of a list with a square to each
+/// nozzle, the larger volume for each pair of filaments, and nothing from a
+/// filament to itself (PrintConfig.cpp `normalize_loaded_flush_matrix`).
+/// Any other list comes back as it is.
+pub fn in_one(matrix: &[f64], nozzles: usize) -> Vec<f64> {
+    let Some((n, blocks @ 2..)) = layout(matrix.len(), nozzles) else {
+        return matrix.to_vec();
+    };
+    (0..n * n)
+        .map(|at| {
+            if at / n == at % n {
+                return 0.0;
+            }
+            (0..blocks)
+                .map(|block| matrix[block * n * n + at])
+                .fold(0.0, f64::max)
+        })
+        .collect()
+}
+
+/// Whether a project's volumes cannot be trusted: they flush a filament
+/// into itself (more than 0.5 mm³), which no slicer writes. A matrix to
+/// each nozzle read as one square, as EdgeSlicer did before
+/// aceRage/EdgeSlicer#1489, and saved again looks so, every volume then
+/// belonging to another pair (`normalize_loaded_flush_matrix`, "Damaged").
+pub fn out_of_place(matrix: &[f64], nozzles: usize) -> bool {
+    let Some((n @ 2.., blocks)) = layout(matrix.len(), nozzles) else {
+        return false;
+    };
+    (0..blocks).any(|block| (0..n).any(|i| matrix[block * n * n + i * n + i].abs() > 0.5))
+}
+
 /// The flushing volumes made the size of `count` filaments as the
 /// reference makes them when filaments are added (PresetBundle.cpp
 /// `update_multi_material_filament_presets`): two numbers of the vector for
@@ -328,6 +386,32 @@ pub fn calculated(colours: &[String], minimums: &[i32], support: &[bool]) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_matrix_to_each_nozzle_becomes_one() {
+        // Two nozzles, three filaments, as Bambu Studio writes it.
+        let left = [0.0, 100.0, 200.0, 300.0, 0.0, 400.0, 500.0, 600.0, 0.0];
+        let right = [0.0, 110.0, 190.0, 310.0, 0.0, 390.0, 510.0, 590.0, 1e-311];
+        let both = [left, right].concat();
+        assert_eq!(
+            in_one(&both, 2),
+            [0.0, 110.0, 200.0, 310.0, 0.0, 400.0, 510.0, 600.0, 0.0]
+        );
+        assert!(!out_of_place(&both, 2));
+        // One matrix is left alone, and the U1's 4 x 4 for two filaments is
+        // not four of 2 x 2.
+        assert_eq!(in_one(&left, 2), left);
+        let sixteen: Vec<f64> = (0..16).map(f64::from).collect();
+        assert_eq!(in_one(&sixteen, 4), sixteen);
+        assert_eq!(in_one(&both, 1), both);
+        // The same list read as one square of floor(sqrt(18)) and saved.
+        let mut scrambled = both[..16].to_vec();
+        assert!(out_of_place(&scrambled, 2));
+        (0..4).for_each(|i| scrambled[i * 5] = 0.4);
+        assert!(!out_of_place(&scrambled, 2));
+        // One filament never flushes.
+        assert!(!out_of_place(&[140.0], 2));
+    }
 
     #[test]
     fn like_colours_flush_the_least_and_dark_to_light_the_most() {
