@@ -1417,6 +1417,8 @@ Known gap: typed settings (values are text until a stage needs them).
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
     an overhanging wall.
+    A move between support lines always retracts;
+    the reference leaves it out inside one island of support.
   - Travel round the walls (`reduce_crossing_wall`): every travel whose
     start is known is routed as the reference routes it
     (AvoidCrossingPerimeters.cpp, GCode.cpp `travel_to`). A move in the
@@ -1461,7 +1463,8 @@ Known gap: typed settings (values are text until a stage needs them).
     printers are not told the jerk.
   - Cooling: a layer shorter than `slow_down_layer_time`, timed with
     acceleration, is laid out again with its fastest lines slowed, down
-    to `slow_down_min_speed`; the part
+    to `slow_down_min_speed` (one of supports alone by itself, where the
+    reference counts it with the next); the part
     fan follows layer time. Each filament's fans are its own from the
     change to it on, set ahead of the command that takes it up.
   - Auxiliary fans: the standard one (`M106 P2`) and, where the printer
@@ -1594,7 +1597,9 @@ Known gap: typed settings (values are text until a stage needs them).
     in one layer with the contact's (0.5 mm from a 0.4 mm nozzle).
     A prime tower stands on every layer of the raft, and in the gap on as
     many as it takes for none of its own to be too thick, where the
-    reference puts one half way.
+    reference puts one half way. With nothing else on the bed the raft is
+    laid in the filament that would go first there without it, and the fans'
+    first layers are the object's and its raft's, not the tower's in the gap.
     `support_angle` turns every layer; there a raft of one layer, and the
     columns through one of two or three, keep their angle. `first_layer_acceleration_over_raft` does nothing in
     either.
@@ -2582,7 +2587,9 @@ provided stops the export with the variable's name.
   companions; `crates/edge-gcode/src/layer_time.rs`): long layers sped up,
   with or without their outer walls, or short ones slowed down, until no
   layer is further from the one beside it than asked, each layer headed by
-  the reference's `; LAYER_TIME_SPEED_SMOOTH` line. On `steps` at 10 % the
+  the reference's `; LAYER_TIME_SPEED_SMOOTH` line. Layers with nothing of
+  an object on them, supports alone or the tower's in a raft's gap, count
+  with the next. On `steps` at 10 % the
   times asked of the layers agree to 0.2 s where the layers took as long
   before; the whole print goes from 4m 48s at its speeds to 3m 19s against
   3m 18s sped up, and to 5m 38s against 5m 39s slowed down. A printer's own
