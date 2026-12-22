@@ -692,6 +692,25 @@ async function showProcess() {
   if (presetPanel.book) await showPresetPanel();
 }
 
+// Makes a call that sets an option, and puts what the session asks before
+// it does: the settings that need one another ("Change these settings
+// automatically?", settings/needs.rs). The same call is made again with
+// one answer more, until there is nothing left to ask. Nothing is changed
+// until then; none when the project was left meanwhile.
+async function answered(ask) {
+  const project = activeId();
+  const answers = [];
+  for (;;) {
+    const answer = await ask(answers);
+    if (project !== activeId()) return null;
+    if (!answer || !answer.question) return answer;
+    const { title, text, yes, no } = answer.question;
+    const said = await confirmBox(title, text, yes, no);
+    if (project !== activeId()) return null;
+    answers.push(said || !no ? 'yes' : 'no');
+  }
+}
+
 // Sets an option over the preset, gives it back (value null), or gives
 // all of them back (`reset`); then shows what came of it. The slices made
 // before go, as with anything else the project is sliced with.
@@ -699,18 +718,10 @@ async function setSettings(book, args) {
   if (book.kind === 'item') { await itemSet(book, args); return; }
   const project = state.project;
   const asked = ++book.asked;
-  let answer = book.kind === 'process'
-    ? await call('process_set', { project: project.id, ...args })
-    : await call('settings_set', { project: project.id, ...askFor(book), ...args });
-  // A setting the reference asks about before it is changed ("Spiral
-  // vase" where the settings do not suit a vase): Yes or No, and the
-  // same call again with the answer (ConfigManipulation.cpp).
-  if (answer && answer.question) {
-    const yes = await confirmBox(t('Warning'), answer.question.text, t('Yes'), t('No'));
-    if (project.id !== activeId()) return;
-    answer = await call('process_set', { project: project.id, ...args, answer: yes ? 'yes' : 'no' });
-  }
-  if (project.id !== activeId()) return;
+  const answer = await answered((answers) => (book.kind === 'process'
+    ? call('process_set', { project: project.id, ...args, answers })
+    : call('settings_set', { project: project.id, ...askFor(book), ...args })));
+  if (!answer) return;
   if (takeAnswer(book, answer, asked)) {
     showSettingsPage(book);
     showSettingsSearch(book);

@@ -35,7 +35,7 @@ mod setup;
 mod ticks;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -168,6 +168,10 @@ struct Project {
     /// layer to layer (`calib.rs`); let go when a model is added to it,
     /// as the reference's `load_files` lets it go. Not saved.
     calibration: Option<edge_engine::calib::CalibParams>,
+    /// The filaments (interface, print) the support's top Z distance was
+    /// kept for when setting it to 0 was offered: not asked again while
+    /// the project is open.
+    kept_gaps: BTreeSet<settings::Pair>,
 }
 
 /// A project's model as it stands at one moment: as it was opened, or as
@@ -591,6 +595,7 @@ impl Project {
             footprints: HashMap::new(),
             remembered: None,
             calibration: None,
+            kept_gaps: BTreeSet::new(),
         }
     }
 
@@ -1391,7 +1396,7 @@ impl Session {
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
-            "item_settings" | "layer_profile" => self.items_json(name, args),
+            "item_settings" | "item_needs" | "layer_profile" => self.items_json(name, args),
             name if ticks::JSON.contains(&name) => self.ticks_json(name, args),
             name if filaments::JSON.contains(&name) => self.filaments_json(name, args),
             name if print_host::JSON.contains(&name) => self.print_host_json(name, args),

@@ -347,12 +347,13 @@ fn a_value_an_option_does_not_take_is_refused_with_the_reason() {
         // Within what the option takes, and still nothing the engine
         // will slice with: its own reason is given.
         (
-            json!({ "key": "layer_height", "value": 5 }),
+            // "Ignore" to the printer's limits.
+            json!({ "key": "layer_height", "value": 5, "answers": ["no"] }),
             "too narrow for a 5 mm layer",
         ),
         (
-            json!({ "key": "layer_height", "value": 0 }),
-            "layer heights must be positive",
+            json!({ "key": "spiral_mode", "value": true, "answers": ["maybe"] }),
+            "is not an answer",
         ),
     ] {
         let said = refused(&session, "process_set", bad.clone());
@@ -681,7 +682,7 @@ fn ticking_spiral_vase_asks_first_and_yes_or_no_does_what_the_reference_does() {
     let tick = |answer: Option<&str>| {
         let mut args = json!({ "project": id, "key": "spiral_mode", "value": true });
         if let Some(answer) = answer {
-            args["answer"] = json!(answer);
+            args["answers"] = json!([answer]);
         }
         ask(&session, "process_set", args)
     };
@@ -690,7 +691,7 @@ fn ticking_spiral_vase_asks_first_and_yes_or_no_does_what_the_reference_does() {
     let asked = tick(None);
     let text = asked["question"]["text"].as_str().unwrap();
     assert!(text.starts_with(
-        "Spiral mode only works when wall loops is 1, support is disabled, top shell layers is 0, sparse infill density is 0 and timelapse type is traditional. Side stabilizers must be off too."
+        "Spiral mode only works when wall loops is 1, support is disabled, top shell layers is 0, sparse infill density is 0 and timelapse type is traditional. Side stabilizers and support fins must be off too."
     ));
     // The English catalog's words for the message id.
     assert!(
@@ -721,4 +722,67 @@ fn ticking_spiral_vase_asks_first_and_yes_or_no_does_what_the_reference_does() {
     let again = tick(None);
     assert!(again.get("question").is_none());
     assert_eq!(again["set"]["spiral_mode"], "1");
+}
+
+#[test]
+fn a_layer_height_beyond_the_printers_limits_is_asked_about() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = |value: f64, answers: Value| {
+        ask(
+            &session,
+            "process_set",
+            json!({ "project": id, "key": "layer_height", "value": value, "answers": answers }),
+        )
+    };
+    let asked = set(0.5, json!([]));
+    let question = &asked["question"];
+    assert_eq!(question["yes"], "Adjust");
+    assert_eq!(question["no"], "Ignore");
+    assert!(
+        (question["text"].as_str().unwrap())
+            .ends_with("Adjust it to the limit (0.32 mm) automatically?"),
+        "{question}"
+    );
+    // Asked, nothing is set yet.
+    let now = ask(&session, "process", json!({ "project": id }));
+    assert_eq!(now["set"].get("layer_height"), None);
+    assert_eq!(set(0.5, json!(["yes"]))["set"]["layer_height"], "0.32");
+    // Nothing is too small to print: a notice, with one button.
+    let zero = set(0.0, json!([]));
+    assert_eq!(zero["question"]["no"], Value::Null);
+    assert_eq!(set(0.0, json!(["yes"]))["set"]["layer_height"], "0.08");
+}
+
+#[test]
+fn a_change_brings_what_it_needs() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = |key: &str, value: Value, answers: Value| {
+        ask(
+            &session,
+            "process_set",
+            json!({ "project": id, "key": key, "value": value, "answers": answers }),
+        )
+    };
+    let named = set("fine_detail", json!("fine_text"), json!([]));
+    assert_eq!(named["set"]["thin_feature_line_width"], "45%");
+    let own = set("thin_feature_line_width", json!("50%"), json!([]));
+    assert_eq!(own["set"]["fine_detail"], "custom");
+    // Classic walls under a fuzzy skin that needs Arachne.
+    set("wall_generator", json!("arachne"), json!([]));
+    set("fuzzy_skin_mode", json!("extrusion"), json!([]));
+    let classic = set("wall_generator", json!("classic"), json!([]));
+    assert!(classic.get("question").is_some(), "{classic}");
+    let kept = set("wall_generator", json!("classic"), json!(["no"]));
+    // Both the preset's again.
+    for (key, value) in [
+        ("wall_generator", "classic"),
+        ("fuzzy_skin_mode", "displacement"),
+    ] {
+        assert_eq!(kept["set"].get(key), None);
+        assert_eq!(kept["values"][key], value);
+    }
+    let plain = set("enable_arc_fitting", json!(true), json!([]));
+    assert!(plain.get("question").is_none());
 }
