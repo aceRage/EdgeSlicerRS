@@ -3989,7 +3989,7 @@ build plate, and the support pattern's own way of joining lines):
 | `mushroom`, normal | 24.14 / 23.75 / 24.10 (-0.1%) | 2.68 / 2.58 / 2.68 |
 | `shelf`, normal | 5.54 / 5.46 / 5.53 (-0.1%) | 1.32 / 1.25 / 1.30 |
 | `bridge`, normal | 7.17 / 7.27 / 7.14 (-0.4%) | 0.89 / 0.84 / 0.90 |
-| `ledge`, normal | 4.17 / 2.93 / 4.10 (-1.7%) | 0.58 / 0.53 / 0.57 |
+| `ledge`, normal | 4.17 / 2.93 / 4.17 (-0.2%) | 0.58 / 0.53 / 0.57 |
 | `funnel`, normal, 60 degrees | 13.10 / 11.28 / 12.60 (-3.8%) | none |
 
 Rafts, 2026-12-22, the same way (`raft_layers` in the name; "base" is
@@ -4003,20 +4003,29 @@ every open line, the supports standing on the raft with it):
 | two filaments with a tower, 3 | 34 / 34 | 2.50 / 2.50 | 2.41 / 2.41 |
 | `mushroom`, normal supports, 1 | 71 / 72 | 24.19 / 24.61 (+1.7%) | 3.06 / 3.06 |
 | `mushroom`, normal supports, 3 | 74 / 74 | 25.62 / 25.92 (+1.2%) | 3.47 / 3.48 |
-| `mushroom`, tree, 3 | 74 / 74 | 22.31 / 22.78 (+2.1%) | 2.43 / 2.31 (-4.9%) |
+| `mushroom`, tree, 3 | 74 / 74 | 22.31 / 22.77 (+2.1%) | 2.43 / 2.43 (-0.2%) |
 
 What is on the raft has the reference's own length feature for feature,
 and the tower its 21.45 m. Of two cubes with one on a raft each is as it
 is alone, at the reference's heights; the reference has to be told not
 to check for crossing paths to print that plate, though the two are far
-apart. Beside a tree the contact layer reaches 0.9 mm less far here. In 24
+apart. Branches that pass right by the object's footing on the raft are
+dense there, a line's spacing out from it, as under any roof. In 24
 random cases of the raft's and the supports' settings on three of these,
 14 came out the same but for what the projects differ in already.
 
 What the trees still have over the reference is low down, where the
 branches here join into trunks a little later (24 against 18 of them
-2.45 mm up the `mushroom`). Paint that calls for normal supports gets no
-dense layers here (1.32 m in the reference on `painted`).
+2.45 mm up the `mushroom`).
+
+Normal supports called for by paint are dense at the top wherever the
+overhang goes more than 0.6 of a line past the layer below, as any are.
+`painted` leans 50 degrees from upright, a hair short of that, and the
+reference lays two small squares of dense lines at the ends of the wall
+on every layer, because it squares corners off when it measures. This
+engine does the same since 2026-12-22 (support 4.25 / 4.36 m, dense
+1.32 / 1.29; none before). Leaning 55, 60 and 70 degrees the dense lines
+are within 2.5% of the reference's and the open ones within 5.2%.
 
 Arcs, 2026-11-11, on three round parts from `tools/make_fixture.py`
 (`cylinder`, `tube`, `curve`) with the Centauri Carbon's presets, which

@@ -146,6 +146,8 @@ pub(crate) struct Reaching {
     pub contacts: Vec<ExPolygon>,
     /// Dense layers of supports that would lie in it.
     pub dense: Vec<ExPolygon>,
+    /// What is dense on the contact layer beside the contact.
+    pub beside: Vec<ExPolygon>,
     /// What stands on each layer of the raft or goes through it.
     pub bodies: Vec<Vec<ExPolygon>>,
     /// Whether those are a tree's branches, drawn as walls down to the
@@ -216,7 +218,7 @@ pub(crate) fn lay(
             )?;
         }
         fill(
-            &contact,
+            &union(&contact, &reaching.beside)?,
             close,
             raft.dense_angle(0, angle),
             Role::SupportInterface,
@@ -285,17 +287,11 @@ pub(crate) fn lay(
             )?;
         }
         if !through.is_empty() {
-            // On the contact layer the part's own footing is not cut into.
-            let trees = if index + 1 == count {
-                edge_clip::difference(through, &contact)?
-            } else {
-                through.to_vec()
-            };
-            walls(&trees, &flow, settings.double_wall_over(), true, paths)?;
+            walls(through, &flow, settings.double_wall_over(), true, paths)?;
         }
         if index >= raft.base {
             let area = if index + 1 == count {
-                contact.clone()
+                union(&contact, &reaching.beside)?
             } else {
                 clear(&dense)?
             };
