@@ -94,6 +94,9 @@ pub struct Shells {
     /// (`bottom_surface_expansion`).
     pub top_growth: Option<crate::Growth>,
     pub bottom_growth: Option<crate::Growth>,
+    /// Whether what has nothing below it sits right on supports, no gap
+    /// between: it is laid as a bottom then, not as a bridge.
+    pub held_up: bool,
 }
 
 /// The one set of walls a layer would have were it all in one filament.
@@ -529,6 +532,14 @@ pub fn classify_over(
                 }
             };
             push(SurfaceKind::Top, within(top)?);
+            // What sits right on supports is a plain bottom, whether what
+            // lands on supports is told apart or not: the reference takes
+            // only bridges for that (`stBottomOverSupport`).
+            let (over_air, landed) = if shells.held_up {
+                (SurfaceKind::Bottom, &[][..])
+            } else {
+                (SurfaceKind::Bridge, landed[layer].as_slice())
+            };
             if layer == 0 {
                 push(SurfaceKind::Bottom, within(bottom)?);
             } else if shells.interface && !bottom.is_empty() {
@@ -538,26 +549,23 @@ pub fn classify_over(
                 // What rests on nothing, or was grown from what does.
                 let carried = edge_clip::difference(outlines[layer - 1], &spans[layer])?;
                 let mut air = edge_clip::difference(&bottom, &carried)?;
-                if !landed[layer].is_empty() {
+                if !landed.is_empty() {
                     push(
                         SurfaceKind::OverSupport,
-                        edge_clip::intersection(&air, &landed[layer])?,
+                        edge_clip::intersection(&air, landed)?,
                     );
-                    air = edge_clip::difference(&air, &landed[layer])?;
+                    air = edge_clip::difference(&air, landed)?;
                 }
-                push(SurfaceKind::Bridge, air);
+                push(over_air, air);
                 push(
                     SurfaceKind::Bottom,
                     edge_clip::intersection(&bottom, &carried)?,
                 );
-            } else if !landed[layer].is_empty() {
-                push(SurfaceKind::OverSupport, within(&landed[layer])?);
-                push(
-                    SurfaceKind::Bridge,
-                    edge_clip::difference(&within(bottom)?, &landed[layer])?,
-                );
+            } else if !landed.is_empty() {
+                push(SurfaceKind::OverSupport, within(landed)?);
+                push(over_air, edge_clip::difference(&within(bottom)?, landed)?);
             } else {
-                push(SurfaceKind::Bridge, within(bottom)?);
+                push(over_air, within(bottom)?);
             }
 
             let internal = if top.is_empty() && bottom.is_empty() {
@@ -1231,6 +1239,7 @@ mod tests {
             interface: false,
             top_growth: None,
             bottom_growth: None,
+            held_up: false,
         }
     }
 

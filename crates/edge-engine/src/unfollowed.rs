@@ -120,8 +120,6 @@ const SILENT: &[Silent] = &[
             "consistent_layer_time_wait_retract",
         ],
     ),
-    // CoolingBuffer.cpp l.84: a part fan for each tool, on Klipper.
-    silent("tool_part_fan_name", Blank),
     // PrintMode.cpp: one of two nozzles, or both at once.
     Silent {
         key: "print_mode",
@@ -224,7 +222,6 @@ const SILENT: &[Silent] = &[
         &["nozzle_slot_process_missing"],
     ),
     silent("nozzle_region_values", Blank),
-    silent("process_extruder_values", Blank),
     silent("process_nozzle_line_widths", Blank),
     silent("line_width_nozzle_diameter", Blank),
     silent("print_extruder_nozzle_diameter", Blank),
@@ -489,7 +486,7 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
             !(by_nozzle
                 && matches!(
                     silent.key,
-                    "process_extruder_values" | "nozzle_region_values" | "nozzle_process_presets"
+                    "nozzle_region_values" | "nozzle_process_presets"
                 ))
         })
         .filter_map(|silent| {
@@ -873,25 +870,10 @@ mod tests {
             "unload_filaments_at_end",
             "upward_compatible_machine",
         ];
-        /// The prime / wipe tower and SEMM ramming: on hold, listed only.
+        /// The prime / wipe tower: on hold, listed only.
         pub const TOWER: &[&str] = &[
-            "cooling_tube_length",
-            "cooling_tube_retraction",
-            "extra_loading_move",
-            "filament_cooling_final_speed",
-            "filament_cooling_initial_speed",
-            "filament_cooling_moves",
             "filament_idle_travel_cooling_enabled",
-            "filament_loading_speed",
-            "filament_loading_speed_start",
-            "filament_stamping_distance",
-            "filament_stamping_loading_speed",
-            "filament_toolchange_delay",
-            "filament_unloading_speed",
-            "filament_unloading_speed_start",
-            "high_current_on_filament_swap",
             "local_z_wipe_tower_purge_lines",
-            "parking_pos_retraction",
             "prime_tower_feedrate_factor",
             "prime_tower_side_scrape",
             "prime_tower_side_scrape_along_length",
@@ -905,7 +887,6 @@ mod tests {
             "prime_tower_tail_speed_factor",
             "prime_tower_wipe_distance",
             "prime_tower_wipe_speed",
-            "printer_notes",
             "single_extruder_multi_material_priming",
             "wait_for_temp_on_wipe_tower",
             "wipe_tower_cone_angle",

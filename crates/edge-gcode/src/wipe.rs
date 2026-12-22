@@ -341,7 +341,7 @@ impl Writer<'_> {
             wanted
         } else {
             self.free.push(self.out.len());
-            self.slowdown.apply(wanted)
+            self.slowed(wanted)
         };
         self.feed(speed);
         let feed_word = self.feed_word();

@@ -1153,6 +1153,7 @@ impl InfillSettings {
             interface: false,
             top_growth: self.growth(layer_height, layer_height, true)?[0],
             bottom_growth: self.growth(layer_height, layer_height, true)?[1],
+            held_up: false,
         })
     }
 
