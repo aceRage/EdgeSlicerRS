@@ -6156,8 +6156,9 @@ impl Writer<'_> {
                 } else {
                     s.inner_wall_speed
                 };
-                let melts = s.filament_max_volumetric_speed / self.melted(role, flow);
-                let reference = if s.filament_max_volumetric_speed <= 0.0 {
+                let most = s.most_melted(flow);
+                let melts = most / self.melted(role, flow);
+                let reference = if most <= 0.0 {
                     own
                 } else if own == 0.0 {
                     melts
@@ -6521,8 +6522,8 @@ impl Writer<'_> {
             _ if first_layer => wanted,
             _ => self.slowed_down(role, wanted),
         };
-        let melts = (s.filament_max_volumetric_speed > 0.0)
-            .then(|| s.filament_max_volumetric_speed / self.melted(role, flow));
+        let most = s.most_melted(flow);
+        let melts = (most > 0.0).then(|| most / self.melted(role, flow));
         let speed = melts.map_or(wanted, |melts| wanted.min(melts));
         let speed = match s.resonance_avoidance {
             Some(band) if role == Role::ExternalPerimeter => out_of_resonance(speed, band, melts),

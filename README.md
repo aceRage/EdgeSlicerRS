@@ -1432,6 +1432,11 @@ Known gap: typed settings (values are text until a stage needs them).
     the four steps in mm/s, a wall with nothing under it
     (`filament_overhang_totally_speed`) and bridges
     (`filament_bridge_speed`).
+  - Adaptive volumetric speed (`filament_adaptive_volumetric_speed`): the
+    most the hot end melts is taken from `volumetric_speed_coefficients`
+    for the line's height and width, where that is less than
+    `filament_max_volumetric_speed`; coefficients that can't be used, or
+    come to nothing for a line, are left aside.
   - Height slowdown (`enable_height_slowdown`): from
     `slowdown_start_height` up the speed, acceleration and jerk of the
     part's lines and of the travel to them are held to a limit that runs

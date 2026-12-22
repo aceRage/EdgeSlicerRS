@@ -120,13 +120,6 @@ const SILENT: &[Silent] = &[
             "consistent_layer_time_wait_retract",
         ],
     ),
-    // PrintConfig.cpp l.14244: the volumetric limit fitted to a line's
-    // width and height.
-    gate(
-        "filament_adaptive_volumetric_speed",
-        Is("0"),
-        &["volumetric_speed_coefficients"],
-    ),
     // Fans: CoolingBuffer.cpp l.1689, l.1831.
     with(
         "close_additional_fan_first_x_layers",

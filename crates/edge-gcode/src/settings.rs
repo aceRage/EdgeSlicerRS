@@ -166,6 +166,11 @@ pub struct PrintSettings {
     pub z_speed: f64,
     /// Most plastic the hot end can melt, in mm³/s; zero for no limit.
     pub filament_max_volumetric_speed: f64,
+    /// The same as fitted to a line's height `h` and width `w`, in mm:
+    /// `a·h² + b·w² + c·h·w + d·h + e·w + f`, where the filament is to be
+    /// held to that too (`filament_adaptive_volumetric_speed`,
+    /// `volumetric_speed_coefficients`).
+    pub volumetric_fit: Option<[f64; 6]>,
 
     pub retraction_length: f64,
     pub retraction_speed: f64,
@@ -621,6 +626,7 @@ impl Default for PrintSettings {
             travel_speed: 120.0,
             z_speed: 120.0,
             filament_max_volumetric_speed: 0.0,
+            volumetric_fit: None,
             retraction_length: 0.8,
             retraction_speed: 30.0,
             deretraction_speed: 0.0,
@@ -793,7 +799,38 @@ struct OwnOverhangs {
     bridge: f64,
 }
 
+/// The six numbers of a volumetric speed fit; none where there are more or
+/// fewer, one is no number, or all are 0, which is no fit (PrintConfig.cpp
+/// `parse_volumetric_speed_coefficients`).
+fn volumetric_fit(text: &str) -> Option<[f64; 6]> {
+    let numbers: Vec<f64> = (text.split_whitespace())
+        .map(|word| word.parse().ok().filter(|number: &f64| number.is_finite()))
+        .collect::<Option<_>>()?;
+    let fit: [f64; 6] = numbers.try_into().ok()?;
+    fit.iter().any(|number| *number != 0.0).then_some(fit)
+}
+
 impl PrintSettings {
+    /// The most the hot end can melt for a line of this height and width,
+    /// in mm³/s, 0 for no limit (PrintConfig.hpp
+    /// `adaptive_max_volumetric_speed`). A fit that comes to nothing or
+    /// less is a bad one, and is left aside.
+    pub(crate) fn most_melted(&self, flow: &Flow) -> f64 {
+        let most = self.filament_max_volumetric_speed;
+        let Some([a, b, c, d, e, f]) = self.volumetric_fit else {
+            return most;
+        };
+        let (h, w) = (flow.height, flow.width);
+        let fitted = a * h * h + b * w * w + c * h * w + d * h + e * w + f;
+        if fitted.is_nan() || fitted <= 0.0 {
+            most
+        } else if most > 0.0 {
+            most.min(fitted)
+        } else {
+            fitted
+        }
+    }
+
     /// How the printer is told a pressure advance.
     pub(crate) fn advance_firmware(&self) -> crate::AdvanceFirmware {
         use crate::AdvanceFirmware as Firmware;
@@ -1337,6 +1374,14 @@ impl PrintSettings {
                 "filament_max_volumetric_speed",
                 defaults.filament_max_volumetric_speed,
             )?,
+            volumetric_fit: if first_text("filament_adaptive_volumetric_speed")
+                .is_some_and(|text| text.trim() != "nil")
+                && flag("filament_adaptive_volumetric_speed", false)?
+            {
+                first_text("volumetric_speed_coefficients").and_then(|text| volumetric_fit(text))
+            } else {
+                None
+            },
             retraction_length: overridable("retraction_length", defaults.retraction_length)?,
             retraction_speed: overridable("retraction_speed", defaults.retraction_speed)?,
             deretraction_speed: overridable("deretraction_speed", defaults.deretraction_speed)?,
@@ -3198,6 +3243,33 @@ mod tests {
         );
         assert!(!off.enable_overhang_speed);
         assert_eq!((off.bridge_speed, off.unsupported_speed), (50.0, None));
+    }
+
+    #[test]
+    fn a_volumetric_limit_fitted_to_the_line_holds_beside_the_plain_one() {
+        let read = |own: &str| {
+            let json = format!(r#"{{"filament_adaptive_volumetric_speed": ["1"]{own}}}"#);
+            PrintSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap()
+        };
+        let line = |width: f64, height: f64| Flow::new(width, height, 0.4).unwrap();
+        let fit = r#", "volumetric_speed_coefficients": ["100 -10 5 1 20 -4"]"#;
+        // 100·0.04 - 10·0.25 + 5·0.1 + 0.2 + 10 - 4.
+        let own = read(fit);
+        assert!((own.most_melted(&line(0.5, 0.2)) - 8.2).abs() < 1e-6);
+        // Nothing left at this width: a bad fit, which holds nothing.
+        assert_eq!(own.most_melted(&line(0.05, 0.05)), 0.0);
+        let both = read(&format!(r#"{fit}, "filament_max_volumetric_speed": ["6"]"#));
+        assert_eq!(both.most_melted(&line(0.5, 0.2)), 6.0);
+        assert_eq!(both.most_melted(&line(0.05, 0.05)), 6.0);
+        for unusable in [
+            "1 2 3 4 5",
+            "1 2 3 4 5 6 7",
+            "0 0 0 0 0 0",
+            "1 2 3 4 5 x",
+            "",
+        ] {
+            assert_eq!(volumetric_fit(unusable), None, "{unusable}");
+        }
     }
 
     #[test]
