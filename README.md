@@ -2201,7 +2201,7 @@ per nozzle everywhere, and a matrix whose diagonal is not nought, as one
 saved out of place by an earlier EdgeSlicer, is reported on the
 command line, with the advice to have the flushing volumes worked out
 again (2026-12-22; the reference's desktop app does that on loading). What
-the firmware flushes on a two-nozzle printer (`;VG1 E` between
+the firmware flushes, here and on the H2S, P2S and A2L (`;VG1 E` between
 `; VFLUSH_START` and `; VFLUSH_END`) is counted in the time, for the file's
 total and not for when to pre-heat, and in the filament used; each extruder's
 hotend cools and heats at the rate of its own nozzle variant
