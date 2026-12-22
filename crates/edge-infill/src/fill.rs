@@ -19,6 +19,9 @@ pub enum FillError {
     /// Adaptive and support cubic are laid from the shape of the whole part.
     #[error("adaptive or support cubic infill was asked for without the part it is for")]
     NoOctree,
+    /// Lightning grows from the top of the part down.
+    #[error("lightning infill was asked for without the part it is for")]
+    NoLightning,
 }
 
 /// What filling one layer needs.
@@ -83,12 +86,15 @@ pub struct FillParams {
     /// What adaptive or support cubic is laid from on this layer; None for
     /// any other pattern.
     pub octree: Option<crate::OctreeLayer>,
+    /// What lightning is laid from on this layer; None for any other
+    /// pattern.
+    pub lightning: Option<crate::LightningLayer>,
     /// How much the corners of a sparse pattern are rounded, from 0 to
     /// 1, and the G-code resolution in mm the rounded corners keep to
     /// (`sparse_infill_smooth_factor`, `resolution`): only for the
     /// patterns the reference rounds (PrintConfig.hpp
     /// `is_smoothable_infill_pattern`: Hilbert curve, octagram spiral,
-    /// honeycomb, 3D honeycomb and cross hatch, and those whose lines
+    /// honeycomb, 3D honeycomb, cross hatch and lightning, and those whose lines
     /// turn back at their crossings). None leaves them sharp.
     pub smooth: Option<(f64, f64)>,
     /// Whether lines laid in the fill's own direction turn a quarter on
@@ -182,7 +188,8 @@ impl FillParams {
             | Pattern::Archimedean
             | Pattern::Octagram
             | Pattern::AdaptiveCubic
-            | Pattern::SupportCubic => Vec::new(),
+            | Pattern::SupportCubic
+            | Pattern::Lightning => Vec::new(),
             // One set of lines for a third of the height of a cell, then
             // two that part and come together again over two thirds, the
             // next cell half a pitch along (`FillLateralHoneycomb`).
@@ -525,7 +532,8 @@ pub fn fill_within(
                 | Pattern::Archimedean
                 | Pattern::Octagram
                 | Pattern::AdaptiveCubic
-                | Pattern::SupportCubic => (
+                | Pattern::SupportCubic
+                | Pattern::Lightning => (
                     params.sparse,
                     Role::SparseInfill,
                     params.sparse_spacing / params.density,
@@ -718,7 +726,10 @@ pub fn fill_within(
                 // (`_infill_direction`).
                 let angle = match params.pattern {
                     Pattern::Gyroid | Pattern::TpmsD => angles[0] - std::f64::consts::FRAC_PI_4,
-                    Pattern::Honeycomb | Pattern::AdaptiveCubic | Pattern::SupportCubic => 0.0,
+                    Pattern::Honeycomb
+                    | Pattern::AdaptiveCubic
+                    | Pattern::SupportCubic
+                    | Pattern::Lightning => 0.0,
                     Pattern::Hilbert | Pattern::Archimedean | Pattern::Octagram => {
                         angles[0] + FRAC_PI_2
                     }
@@ -780,6 +791,7 @@ pub fn fill_within(
                                 | Pattern::Honeycomb
                                 | Pattern::Honeycomb3D
                                 | Pattern::CrossHatch
+                                | Pattern::Lightning
                         )
                     });
                     let mut pattern = match params.pattern {
@@ -790,6 +802,10 @@ pub fn fill_within(
                             (octree.lines(&frame, back(first)).into_iter())
                                 .map(|(a, b)| vec![a, b])
                                 .collect()
+                        }
+                        Pattern::Lightning => {
+                            let trees = params.lightning.as_ref().ok_or(FillError::NoLightning)?;
+                            trees.lines(&frame, line / 2)
                         }
                         Pattern::Gyroid => {
                             curves::gyroid(bounds, flow.spacing, params.density, params.z)
@@ -867,10 +883,15 @@ pub fn fill_within(
                     if let Some((factor, resolution)) = smoothing
                         && !matches!(params.pattern, Pattern::Hilbert | Pattern::Octagram)
                     {
-                        crate::smooth::smooth_lines(
+                        // A branch is as long as the part, so its corners
+                        // are cut by no more than half the way to the next.
+                        let most = (params.pattern == Pattern::Lightning)
+                            .then(|| 0.5 * line as f64 / params.density);
+                        crate::smooth::smooth_lines_within(
                             &mut pattern,
                             factor,
                             resolution * edge_geom::UNITS_PER_MM,
+                            most,
                         );
                     }
                     // Honeycomb's pieces are all kept; the others drop
@@ -2073,6 +2094,7 @@ mod tests {
             sparse: flow,
             sparse_spacing: flow.spacing,
             octree: None,
+            lightning: None,
             density,
             pattern,
             sparse_angle: 45f64.to_radians(),

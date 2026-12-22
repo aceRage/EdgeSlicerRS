@@ -21,6 +21,7 @@ mod growth;
 mod hooks;
 mod internal_bridges;
 mod ironing;
+mod lightning;
 pub mod lines;
 mod narrow;
 mod octree;
@@ -46,6 +47,9 @@ pub use internal_bridges::{
 pub use ironing::{
     FlowRamp, IronedLayer, IronedSurface, Ironing, IroningPattern, IroningSettings, IroningType,
     exposed, iron, iron_ramped, ironing_areas,
+};
+pub use lightning::{
+    Lightning, LightningHow, LightningLayer, LightningObject, sparse_under_bridges,
 };
 pub use narrow::NarrowFill;
 pub use octree::{OctreeLayer, OctreeObject, OctreeSpacing, Octrees, Triangle};

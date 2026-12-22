@@ -2668,15 +2668,17 @@ pub(crate) mod tests {
 
     /// Adaptive cubic takes its small cubes from each object's own mesh, at
     /// each region's own density, and from the object's foot on a raft too.
-    #[test]
-    fn the_cubes_of_adaptive_cubic_are_each_objects_own() {
+    /// The sparse fill of two cubes by layer, laid in `pattern`: both at
+    /// 10%, both at 40%, the second alone at 40%, and the second alone on
+    /// a raft.
+    fn each_objects_own(pattern: &str) -> [[Vec<f64>; 2]; 4] {
         let cube = |x: f32| {
             let x = x * 2.0;
             Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 20.0, 20.0, 10.0]))
         };
         let process = |density: &str| {
             format!(
-                r#"{{"sparse_infill_pattern": "adaptivecubic",
+                r#"{{"sparse_infill_pattern": "{pattern}",
                     "sparse_infill_density": "{density}"}}"#
             )
         };
@@ -2709,15 +2711,33 @@ pub(crate) mod tests {
                     .collect()
             })
         };
+        [
+            lines(&[], "10%"),
+            lines(&[], "40%"),
+            lines(&[("sparse_infill_density", "40%")], "10%"),
+            lines(&[("raft_layers", "3")], "10%"),
+        ]
+    }
+
+    #[test]
+    fn the_branches_of_lightning_are_each_objects_own() {
+        let [thin, dense, mixed, raised] = each_objects_own("lightning");
+        assert_eq!(mixed, [thin[0].clone(), dense[1].clone()]);
+        assert_eq!(raised[1], thin[1]);
+        // Most of them right under the top, so that a shift would show.
+        let own = &thin[1];
+        assert!(own[own.len() - 1] > 1.5 * own[own.len() / 2], "{own:?}");
+    }
+
+    #[test]
+    fn the_cubes_of_adaptive_cubic_are_each_objects_own() {
         let near = |a: &[f64], b: &[f64], share: f64| {
             assert_eq!(a.len(), b.len());
             for (layer, (a, b)) in a.iter().zip(b).enumerate() {
                 assert!((a - b).abs() <= share * b, "{layer}: {a} {b}");
             }
         };
-        let (thin, dense) = (lines(&[], "10%"), lines(&[], "40%"));
-        let mixed = lines(&[("sparse_infill_density", "40%")], "10%");
-        let raised = lines(&[("raft_layers", "3")], "10%");
+        let [thin, dense, mixed, raised] = each_objects_own("adaptivecubic");
         near(&mixed[0], &thin[0], 1e-6);
         near(&mixed[1], &dense[1], 1e-6);
         near(&raised[1], &thin[1], 1e-6);

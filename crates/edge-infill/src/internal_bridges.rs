@@ -99,7 +99,11 @@ struct Bridged {
 /// the first part of [`bridge_over_infill_by`], by itself because an octree
 /// pattern is made denser beneath it before its lines are laid.
 #[derive(Clone, Debug)]
-pub struct WorthBridging(Vec<Vec<Candidate>>);
+pub struct WorthBridging {
+    found: Vec<Vec<Candidate>>,
+    /// Which filaments lay their sparse fill as lightning, if any do.
+    lightning: Vec<bool>,
+}
 
 /// Finds it among each filament's `surfaces`, `beneath` being what each
 /// layer gives the next to rest on.
@@ -112,21 +116,47 @@ pub fn worth_bridging(
         .into_par_iter()
         .map(|layer| candidates_on(surfaces, beneath, layer, over))
         .collect::<Result<_, ClipError>>()
-        .map(WorthBridging)
+        .map(|found| WorthBridging {
+            found,
+            lightning: Vec::new(),
+        })
 }
 
 impl WorthBridging {
+    /// Which filaments lay their sparse fill as lightning: a bridge by such
+    /// fill is not run out further than 10 mm.
+    pub fn with_lightning(mut self, lightning: Vec<bool>) -> Self {
+        self.lightning = lightning;
+        self
+    }
+
     /// The surfaces it was picked out of, each whole, with the layer and
     /// the filament of each.
     pub fn surfaces<'a>(
         &'a self,
         surfaces: &'a [Vec<Vec<Surface>>],
     ) -> impl Iterator<Item = (usize, usize, &'a ExPolygon)> {
-        self.0.iter().enumerate().flat_map(move |(layer, found)| {
-            found.iter().map(move |one| {
-                let whole = &surfaces[one.filament][layer][one.surface].area;
-                (layer, one.filament, whole)
+        self.found
+            .iter()
+            .enumerate()
+            .flat_map(move |(layer, found)| {
+                found.iter().map(move |one| {
+                    let whole = &surfaces[one.filament][layer][one.surface].area;
+                    (layer, one.filament, whole)
+                })
             })
+    }
+
+    /// Those on one layer, with the filament and the whole surface of each
+    /// and the part of it that is worth it.
+    pub(crate) fn areas<'a>(
+        &'a self,
+        surfaces: &'a [Vec<Vec<Surface>>],
+        layer: usize,
+    ) -> impl Iterator<Item = (usize, &'a ExPolygon, &'a [ExPolygon])> {
+        self.found[layer].iter().map(move |one| {
+            let whole = &surfaces[one.filament][layer][one.surface].area;
+            (one.filament, whole, one.area.as_slice())
         })
     }
 }
@@ -297,7 +327,7 @@ where
         assert_eq!(own.len(), count, "one layer beneath per layer");
     }
     // 1. What is worth bridging, layer by layer: found already.
-    let candidates = &worth.0;
+    let candidates = &worth.found;
     let had: Vec<bool> = candidates.iter().map(|found| !found.is_empty()).collect();
     if !had.contains(&true) {
         return Ok(surfaces.to_vec());
@@ -379,6 +409,7 @@ where
                     over,
                     &lines[layer - 1],
                     &lower,
+                    &worth.lightning,
                 )?;
                 done.push((layer, bridged));
             }
@@ -535,7 +566,9 @@ fn candidates_on(
 /// One layer's candidates run out to their anchors and turned (the
 /// third part of `PrintObject::bridge_over_infill`). `lines` are the
 /// sparse lines of the layer beneath and `lower` what was bridged on the
-/// layers beneath within a thread's reach.
+/// layers beneath within a thread's reach. `lightning` says which filaments
+/// lay such fill, whose branches lie so far apart that no line is run
+/// further than 10 mm for one.
 #[allow(clippy::too_many_arguments)]
 fn bridges_on(
     layer: usize,
@@ -546,6 +579,7 @@ fn bridges_on(
     over: &OverInfill,
     lines: &[Vec<Point2>],
     lower: &[ExPolygon],
+    lightning: &[bool],
 ) -> Result<Vec<Bridged>, ClipError> {
     let join = Join::MITER;
     // Left to right, then outward from the first: neighbours that would
@@ -625,6 +659,12 @@ fn bridges_on(
     let reach = 4 * spacing + over.thread_width;
     // The edges of all the layer's fill, a little outside it.
     let outline = closed_lines(&edge_clip::offset(&total, at(1.3), join)?);
+    let branched: Vec<ExPolygon> = (surfaces.iter().zip(lightning))
+        .filter(|(_, branches)| **branches)
+        .flat_map(|(own, _)| &own[layer])
+        .filter(|surface| surface.kind == SurfaceKind::Sparse)
+        .map(|surface| surface.area.clone())
+        .collect();
     let mut made: Vec<Bridged> = Vec::with_capacity(order.len());
     for (candidate, _) in order {
         let mut pieces = Vec::new();
@@ -678,6 +718,10 @@ fn bridges_on(
         // Run out to the sparse lines, or to the edges of what it may
         // reach into where there are none.
         boundary.extend(anchors.iter().cloned());
+        if !branched.is_empty() && !edge_clip::intersection(&pieces, &branched)?.is_empty() {
+            let near = edge_clip::offset(&pieces, edge_geom::scaled(10.0), join)?;
+            boundary = edge_clip::clip_lines(&boundary, &near)?;
+        }
         let held = segments_of_lines(&boundary);
         let run_out = |angle| anchored(&pieces, &held, spacing, over.thread_width, angle, scan);
         let mut area = run_out(angle)?;
@@ -1259,6 +1303,89 @@ mod tests {
         // layer is covered once.
         assert!(area(layer, InternalSolid) < 1e-6);
         assert!((total(layer) - 900.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn over_lightning_no_line_is_run_out_further_than_10_mm() {
+        // The same patch with the lines beneath 13 mm off either side.
+        let whole = block(0.0, 0.0, 30.0, 30.0);
+        let patch = block(13.0, 13.0, 17.0, 17.0);
+        let rest =
+            edge_clip::difference(std::slice::from_ref(&whole), std::slice::from_ref(&patch))
+                .unwrap();
+        let mut upper = vec![Surface::new(InternalSolid, patch)];
+        upper.extend(rest.into_iter().map(|area| Surface::new(Sparse, area)));
+        let stacks = [vec![vec![Surface::new(Sparse, whole.clone())], upper]];
+        let beneath: Vec<Beneath> = (stacks[0].iter())
+            .map(|layer| Beneath::gather([(layer.as_slice(), std::slice::from_ref(&whole))]))
+            .collect();
+        let over = over(Filter);
+        let height = |lightning: bool| {
+            let worth = worth_bridging(&stacks, &beneath, &over)
+                .unwrap()
+                .with_lightning(vec![lightning]);
+            let lines = vec![
+                vec![Point2::from_mm(0.0, 1.0), Point2::from_mm(30.0, 1.0)],
+                vec![Point2::from_mm(0.0, 29.0), Point2::from_mm(30.0, 29.0)],
+            ];
+            let found = bridge_over_infill_by::<ClipError>(
+                &stacks,
+                &beneath,
+                &[0.2, 0.4],
+                &over,
+                &worth,
+                &|_| Ok(lines.clone()),
+            )
+            .unwrap();
+            let bridges: Vec<ExPolygon> = (found[0][1].iter())
+                .filter(|surface| surface.kind == InternalBridge)
+                .map(|surface| surface.area.clone())
+                .collect();
+            extent(&bridges).map(|(low, high)| edge_geom::unscaled(high.y - low.y))
+        };
+        // From line to line, 28 mm apart, or not at all.
+        assert!(height(false).is_some_and(|height| height > 28.0));
+        assert_eq!(height(true), None);
+    }
+
+    #[test]
+    fn lightning_grows_under_the_ends_of_a_bridge_as_well() {
+        // Two regions side by side under one of solid: 4 mm of solid by
+        // the second's sparse fill, the first with nothing on that layer.
+        let whole = block(0.0, 0.0, 30.0, 30.0);
+        let solid = block(10.0, 0.0, 14.0, 30.0);
+        let empty = vec![Vec::new(), Vec::new()];
+        let second = vec![
+            vec![Surface::new(Sparse, whole.clone())],
+            vec![
+                Surface::new(InternalSolid, solid),
+                Surface::new(Sparse, block(14.0, 0.0, 30.0, 30.0)),
+            ],
+        ];
+        let stacks = [empty, second];
+        let beneath: Vec<Beneath> = (0..2)
+            .map(|layer| {
+                Beneath::gather(
+                    (stacks.iter())
+                        .map(|stack| (stack[layer].as_slice(), std::slice::from_ref(&whole))),
+                )
+            })
+            .collect();
+        let worth = worth_bridging(&stacks, &beneath, &over(Filter)).unwrap();
+        let left = |lightning: [bool; 2]| {
+            let found =
+                crate::sparse_under_bridges(&stacks, &lightning, &worth, &|_| true).unwrap();
+            (area_of(&found[0]), area_of(&found[1]))
+        };
+        // 3 mm less beside the bridge, where the fill below it is
+        // lightning; else as it is.
+        let (below, above) = left([false, true]);
+        assert!((below - 900.0).abs() < 1e-3);
+        assert!((above - 13.0 * 30.0).abs() < 0.1, "{above}");
+        assert!((left([true, false]).1 - 16.0 * 30.0).abs() < 1e-3);
+        // Of another object nothing is seen.
+        let none = crate::sparse_under_bridges(&stacks, &[true; 2], &worth, &|_| false).unwrap();
+        assert!(none.iter().all(Vec::is_empty));
     }
 
     #[test]

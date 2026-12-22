@@ -2263,7 +2263,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|index| heights.top_of(index))
             .collect();
         let over_infill = infill.over_infill(layer_height)?;
-        let worth = edge_infill::worth_bridging(&anchored_by, &beneath, &over_infill)?;
+        let hows: Vec<_> = (stages.iter().map(|stage| stage.infill.lightning_how())).collect();
+        let worth = edge_infill::worth_bridging(&anchored_by, &beneath, &over_infill)?
+            .with_lightning(hows.iter().map(Option::is_some).collect());
         let place = |point: Option<Point2>| {
             frame_of(&middles, point).unwrap_or(edge_infill::Frame {
                 origin: middle,
@@ -2296,6 +2298,22 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             },
             &|point| place(Some(point)),
         )?;
+        let lightning = crate::octrees::branch(
+            &hows,
+            &(middles.iter())
+                .map(|&(low, high, origin)| edge_infill::Frame {
+                    origin,
+                    bounds: Some((low, high)),
+                })
+                .chain(objects.is_empty().then(|| place(None)))
+                .collect::<Vec<_>>(),
+            &anchored_by,
+            &worth,
+            &(0..layers.len())
+                .map(|index| heights.height_of(index))
+                .collect::<Vec<_>>(),
+            &|point| place(Some(point)),
+        )?;
         // What laying a layer's fill needs. A sparse pattern is laid
         // through the middle of the object it fills, as in the reference.
         let params_of =
@@ -2322,6 +2340,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         spacing,
                         layer: index,
                         z: heights.top_of(index),
+                    });
+                }
+                // Branches are of the object's own layers, on a raft too.
+                // (The reference counts the raft's in when it lays them, and
+                // so lays those of a layer further up.)
+                if let (Some(trees), Some(how)) = (&lightning, hows[filament]) {
+                    params.lightning = Some(edge_infill::LightningLayer {
+                        trees: std::sync::Arc::clone(trees),
+                        how,
+                        layer: index,
                     });
                 }
                 Ok(params)

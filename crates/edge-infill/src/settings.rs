@@ -70,6 +70,9 @@ pub enum Pattern {
     /// The same, but only towards what hangs over inside the part
     /// (`supportcubic`).
     SupportCubic,
+    /// Branches under what has nothing below it, and nothing else
+    /// (`lightning`).
+    Lightning,
 }
 
 /// Which bridges get a second layer of bridge laid over them
@@ -141,6 +144,11 @@ pub struct InfillSettings {
     /// pattern that sets its own density.
     pub reinforcement: Option<crate::Reinforcement>,
     pub can_reinforce: bool,
+    /// How far from the upright lightning's branches lean at most out from
+    /// a wall, how fast their loose ends draw back and how fast they are
+    /// straightened, in degrees (`lightning_overhang_angle`,
+    /// `lightning_prune_angle`, `lightning_straightening_angle`).
+    pub lightning_angles: [f64; 3],
     /// Whether sparse lines turn back where they would cross
     /// ([`crate::FillParams::non_crossing`]).
     pub non_crossing: bool,
@@ -391,6 +399,7 @@ impl Default for InfillSettings {
             under_top: None,
             reinforcement: None,
             can_reinforce: true,
+            lightning_angles: [45.0; 3],
             non_crossing: false,
             extra_solid_infills: String::new(),
             smooth_factor: 0.0,
@@ -532,6 +541,7 @@ impl InfillSettings {
                 "crosszag" => (Pattern::CrossZag, None),
                 "adaptivecubic" => (Pattern::AdaptiveCubic, None),
                 "supportcubic" => (Pattern::SupportCubic, None),
+                "lightning" => (Pattern::Lightning, None),
                 other => (Pattern::Grid, Some(other.to_owned())),
             },
         };
@@ -744,10 +754,9 @@ impl InfillSettings {
         // PrintConfig.hpp `supports_under_top_infill`.
         let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD)
             || unsupported_pattern.as_deref() == Some("tpmsfk");
-        let can_reinforce = !matches!(
-            unsupported_pattern.as_deref(),
-            Some("lightning" | "lockedzag")
-        ) && !octree
+        let can_reinforce = unsupported_pattern.as_deref() != Some("lockedzag")
+            && !octree
+            && pattern != Pattern::Lightning
             && !(graded
                 && (settings.text("adaptive_infill_mode")).is_some_and(|mode| mode != "disabled"));
         let reinforcement = {
@@ -921,6 +930,17 @@ impl InfillSettings {
             under_top,
             reinforcement,
             can_reinforce,
+            // PrintConfig.cpp: from 5 to 85 degrees each.
+            lightning_angles: {
+                let angle = |key: &str| -> Result<f64, ConfigError> {
+                    Ok(settings.float(key)?.unwrap_or(45.0).clamp(5.0, 85.0))
+                };
+                [
+                    angle("lightning_overhang_angle")?,
+                    angle("lightning_prune_angle")?,
+                    angle("lightning_straightening_angle")?,
+                ]
+            },
             non_crossing,
             extra_solid_infills: settings
                 .text("extra_solid_infills")
@@ -1396,6 +1416,32 @@ impl InfillSettings {
         })
     }
 
+    /// How lightning's branches grow, where the sparse fill is that
+    /// (Generator.cpp, `Generator::Generator`).
+    ///
+    /// The reference takes the width, density and angles of an object's
+    /// first region for all of it; here each region has its own.
+    pub fn lightning_how(&self) -> Option<crate::LightningHow> {
+        if self.pattern != Pattern::Lightning || self.sparse_infill_density_percent <= 0.0 {
+            return None;
+        }
+        let nozzle = self.widths.nozzle_diameter;
+        let width = [self.sparse_infill_line_width, self.widths.line_width]
+            .map(|width| width.resolve(nozzle))
+            .into_iter()
+            .find(|width| *width > 0.0)
+            .unwrap_or_else(|| Flow::auto_width(nozzle));
+        let whole = edge_geom::scaled(width) as f64 * 100.0;
+        let [overhang, prune, straighten] =
+            (self.lightning_angles).map(|angle| angle.to_radians().tan());
+        Some(crate::LightningHow {
+            radius: (whole / self.sparse_infill_density_percent) as Coord,
+            overhang,
+            prune,
+            straighten,
+        })
+    }
+
     /// How far, in units, the sparse fill laid for several layers is
     /// kept off the rest of each layer's (PrintObject.cpp
     /// `combine_infill`): half an inner wall's width and a solid line's
@@ -1468,6 +1514,7 @@ impl InfillSettings {
         let non_crossing = self.non_crossing && crate::turning::turns_back(self.pattern);
         Ok(FillParams {
             octree: None,
+            lightning: None,
             solid,
             bridge,
             bridge_spacing: bridge.spacing / self.bridge_density,
@@ -1501,6 +1548,7 @@ impl InfillSettings {
                             | Pattern::Honeycomb
                             | Pattern::Honeycomb3D
                             | Pattern::CrossHatch
+                            | Pattern::Lightning
                     )))
             .then_some((
                 self.smooth_factor,
@@ -2000,15 +2048,16 @@ mod tests {
             ("archimedeanchords", Pattern::Archimedean),
             ("octagramspiral", Pattern::Octagram),
             ("tpmsd", Pattern::TpmsD),
+            ("lightning", Pattern::Lightning),
         ] {
             let found = read(&format!(r#"{{"sparse_infill_pattern": "{name}"}}"#)).unwrap();
             assert_eq!((found.pattern, found.unsupported_pattern), (pattern, None));
         }
         // One that is not is laid as a grid, and said.
-        let other = read(r#"{"sparse_infill_pattern": "lightning"}"#).unwrap();
+        let other = read(r#"{"sparse_infill_pattern": "lockedzag"}"#).unwrap();
         assert_eq!(
             (other.pattern, other.unsupported_pattern.as_deref()),
-            (Pattern::Grid, Some("lightning"))
+            (Pattern::Grid, Some("lockedzag"))
         );
         // With none set it is the reference's default.
         assert_eq!(read("{}").unwrap().pattern, Pattern::CrossHatch);
@@ -2408,6 +2457,44 @@ mod tests {
             assert!((auto.octree_spacing().unwrap().lines - 10.0 * width).abs() < 1e-9);
         }
         assert_eq!(read("cubic", "").octree_spacing(), None);
+    }
+
+    /// Generator.cpp: a tip holds up a line's width over the density, and
+    /// a branch leans by the tangents of the angles set.
+    #[test]
+    fn lightning_grows_by_its_density_and_angles() {
+        let read = |more: &str| {
+            InfillSettings::from_settings(
+                &Settings::from_json(&format!(
+                    r#"{{"sparse_infill_pattern": "lightning", "sparse_infill_density": "15%",
+                    "line_width": "0.6", "nozzle_diameter": ["0.4"]{more}}}"#
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let own = read(r#", "sparse_infill_line_width": "0.45""#);
+        let how = own.lightning_how().unwrap();
+        assert_eq!(how.radius, 3_000_000);
+        for share in [how.overhang, how.prune, how.straighten] {
+            assert!((share - 1.0).abs() < 1e-9);
+        }
+        assert!(own.unsupported.is_empty(), "{:?}", own.unsupported);
+        // No width of its own: the common one.
+        assert_eq!(read("").lightning_how().unwrap().radius, 4_000_000);
+        let set = read(
+            r#", "lightning_overhang_angle": "30", "lightning_prune_angle": "60",
+            "lightning_straightening_angle": "89""#,
+        );
+        let how = set.lightning_how().unwrap();
+        assert!((how.overhang - 3f64.sqrt() / 3.0).abs() < 1e-9);
+        assert!((how.prune - 3f64.sqrt()).abs() < 1e-9);
+        // 85 degrees at most.
+        assert!((how.straighten - 11.430052).abs() < 1e-5);
+        assert_eq!(
+            read(r#", "sparse_infill_density": "0%""#).lightning_how(),
+            None
+        );
     }
 
     /// PrintObject.cpp `detect_surfaces_type`: what surfaces are grown by.

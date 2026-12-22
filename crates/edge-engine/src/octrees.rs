@@ -1,12 +1,15 @@
-//! What adaptive and support cubic are laid from: a tree of cubes for each
-//! object, out of its mesh and the solid fill that is to bridge its sparse
-//! fill (PrintObject.cpp `prepare_adaptive_infill_data`).
+//! What the patterns that go by the whole of an object are laid from:
+//! adaptive and support cubic from a tree of cubes, out of its mesh and the
+//! solid fill that is to bridge its sparse fill (PrintObject.cpp
+//! `prepare_adaptive_infill_data`), lightning from branches grown through
+//! its layers (`prepare_lightning_infill_data`).
 
 use std::sync::Arc;
 
 use edge_geom::{ExPolygon, Point2, UNITS_PER_MM};
 use edge_infill::{
-    Frame, InfillSettings, OctreeObject, OctreeSpacing, Octrees, Surface, WorthBridging,
+    Frame, InfillSettings, Lightning, LightningHow, LightningObject, OctreeObject, OctreeSpacing,
+    Octrees, Surface, WorthBridging,
 };
 use edge_mesh::Mesh;
 
@@ -111,4 +114,45 @@ pub(crate) fn plant(
         layers.tops,
         &|point| Some(frame_of(point)),
     )?)))
+}
+
+/// The branches of the objects some region of which lays its sparse fill as
+/// lightning, `hows` by region; None where none does. `surfaces` are the
+/// regions', layer by layer, before their bridges are cut in.
+pub(crate) fn branch(
+    hows: &[Option<LightningHow>],
+    objects: &[Frame],
+    surfaces: &[Vec<Vec<Surface>>],
+    worth: &WorthBridging,
+    heights: &[f64],
+    frame_of: &(dyn Fn(Point2) -> Frame + Sync),
+) -> Result<Option<Arc<Lightning>>, Failure> {
+    if hows.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let lightning: Vec<bool> = hows.iter().map(Option::is_some).collect();
+    let mut grown = Vec::new();
+    for &frame in objects {
+        let of_it = |area: &ExPolygon| {
+            (area.contour.points.first()).is_some_and(|point| frame_of(*point) == frame)
+        };
+        let mut own: Vec<LightningHow> = Vec::new();
+        for (how, surfaces) in hows.iter().zip(surfaces) {
+            if let Some(how) = how
+                && !own.contains(how)
+                && (surfaces.iter().flatten()).any(|surface| of_it(&surface.area))
+            {
+                own.push(*how);
+            }
+        }
+        if !own.is_empty() {
+            grown.push(LightningObject {
+                frame,
+                sparse: edge_infill::sparse_under_bridges(surfaces, &lightning, worth, &of_it)?,
+                heights: heights.to_vec(),
+                hows: own,
+            });
+        }
+    }
+    Ok(Some(Arc::new(Lightning::grow(&grown)?)))
 }
