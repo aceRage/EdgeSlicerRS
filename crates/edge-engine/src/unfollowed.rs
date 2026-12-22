@@ -120,38 +120,6 @@ const SILENT: &[Silent] = &[
             "consistent_layer_time_wait_retract",
         ],
     ),
-    // Fans: CoolingBuffer.cpp l.1689, l.1831.
-    with(
-        "close_additional_fan_first_x_layers",
-        Is("-1"),
-        "auxiliary_fan",
-        Is("0"),
-    ),
-    with("first_x_layer_fan_speed", Is("0"), "auxiliary_fan", Is("0")),
-    with(
-        "additional_fan_full_speed_layer",
-        Is("0"),
-        "auxiliary_fan",
-        Is("0"),
-    ),
-    // The second auxiliary fan (P10), of its own or in step with the first.
-    gate(
-        "aux_fan_independent_control",
-        Is("0"),
-        &[
-            "close_optional_fan_first_x_layers",
-            "first_x_layer_optional_fan_speed",
-            "optional_cooling_fan_speed",
-            "optional_fan_full_speed_layer",
-        ],
-    ),
-    silent("sync_auxiliary_fan_to_second_fan", Is("0")),
-    with(
-        "pre_start_fan_time",
-        Is("0"),
-        "enable_overhang_bridge_fan",
-        Is("0"),
-    ),
     // CoolingBuffer.cpp l.84: a part fan for each tool, on Klipper.
     silent("tool_part_fan_name", Blank),
     // PrintMode.cpp: one of two nozzles, or both at once.
@@ -1038,11 +1006,7 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 21] = [
-        // Bambu's templates read them; the fan commands written here do not.
-        "additional_fan_full_speed_layer",
-        "close_additional_fan_first_x_layers",
-        "first_x_layer_fan_speed",
+    const PARTLY: [&str; 18] = [
         // Read for Bambu printers of two nozzles alone.
         "enable_pre_heating",
         "stabilizer_supports",

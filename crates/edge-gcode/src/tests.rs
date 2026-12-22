@@ -2378,11 +2378,20 @@ fn short_layers_are_slowed_to_give_them_time_to_cool() {
     assert_eq!(plain.filament_mm, slowed.filament_mm);
 }
 
+fn auxiliary_fan(speed: i32) -> crate::AuxiliaryFan {
+    crate::AuxiliaryFan {
+        index: 2,
+        speed,
+        first_speed: 0,
+        first_layers: 1,
+        full_speed_layer: 0,
+    }
+}
+
 #[test]
 fn the_auxiliary_fan_comes_on_after_the_first_layers() {
     let settings = PrintSettings {
-        auxiliary_fan: true,
-        additional_cooling_fan_speed: 50.0,
+        auxiliary_fans: vec![auxiliary_fan(50)],
         ..basic()
     };
     let text = printed(3, &settings);
@@ -5630,7 +5639,7 @@ fn the_chamber_is_heated_before_the_start_gcode_and_put_off_at_the_end() {
     let heated = PrintSettings {
         activate_chamber_temp_control: true,
         chamber_temperature: 45.0,
-        auxiliary_fan: true,
+        auxiliary_fans: vec![auxiliary_fan(0)],
         ..profile(&[("start", "START"), ("end", "END")])
     };
     let text = printed(1, &heated);

@@ -326,10 +326,12 @@ pub struct PrintSettings {
     /// `circle_compensation_speed`, the speed its compensation was
     /// measured at. Zero leaves them at the walls' own speeds.
     pub circle_compensation_speed: f64,
-    /// Whether the printer has a second, auxiliary fan, and its speed in
-    /// percent once the first layers are down.
-    pub auxiliary_fan: bool,
-    pub additional_cooling_fan_speed: f64,
+    /// The printer's auxiliary fans, the standard one first; none where it
+    /// has none (`auxiliary_fan`).
+    pub auxiliary_fans: Vec<crate::AuxiliaryFan>,
+    /// How many seconds ahead of an overhang the part fan is raised for it
+    /// (`pre_start_fan_time`): 0 where `fan_speedup_time` moves every rise.
+    pub pre_start_fan_time: f64,
     /// The filament is changed by hand (`manual_filament_change`).
     pub manual_filament_change: bool,
     /// The least the part fan is run at where it runs at all, as `M106 S`
@@ -696,7 +698,8 @@ impl Default for PrintSettings {
             slow_down_min_speed: 10.0,
             dont_slow_down_outer_wall: false,
             circle_compensation_speed: 200.0,
-            auxiliary_fan: false,
+            auxiliary_fans: Vec::new(),
+            pre_start_fan_time: 0.0,
             manual_filament_change: false,
             part_fan_floor: 0,
             activate_chamber_temp_control: false,
@@ -704,7 +707,6 @@ impl Default for PrintSettings {
             fan_timing: None,
             rate_smoothing: None,
             layer_times: None,
-            additional_cooling_fan_speed: 0.0,
             skirt_speed: 50.0,
             support_speed: 80.0,
             support_interface_speed: 80.0,
@@ -1200,6 +1202,46 @@ impl PrintSettings {
         } else {
             None
         };
+        // The standard fan, and the optional one where it is driven by
+        // itself or along with the standard one (PrintConfig.cpp
+        // `collect_aux_fan_slots`).
+        let auxiliary_fans = if flag("auxiliary_fan", false)? {
+            let off_layers = match number("close_additional_fan_first_x_layers", -1.0)? {
+                // As many layers as the part fan is kept off for
+                // (PrintConfig.hpp `aux_fan_initial_layers`).
+                layers if layers < 0.0 => number(
+                    "close_fan_the_first_x_layers",
+                    defaults.close_fan_the_first_x_layers as f64,
+                )?
+                .max(0.0),
+                layers => layers,
+            };
+            let standard = crate::AuxiliaryFan {
+                index: 2,
+                speed: number("additional_cooling_fan_speed", 0.0)? as i32,
+                first_speed: number("first_x_layer_fan_speed", 0.0)? as i32,
+                first_layers: off_layers as i32,
+                full_speed_layer: number("additional_fan_full_speed_layer", 0.0)? as i32,
+            };
+            let mut fans = vec![standard];
+            if flag("aux_fan_independent_control", false)? {
+                fans.push(crate::AuxiliaryFan {
+                    index: 10,
+                    speed: number("optional_cooling_fan_speed", 0.0)? as i32,
+                    first_speed: number("first_x_layer_optional_fan_speed", 0.0)? as i32,
+                    first_layers: number("close_optional_fan_first_x_layers", 1.0)? as i32,
+                    full_speed_layer: number("optional_fan_full_speed_layer", 0.0)? as i32,
+                });
+            } else if flag("sync_auxiliary_fan_to_second_fan", false)? {
+                fans.push(crate::AuxiliaryFan {
+                    index: 10,
+                    ..standard
+                });
+            }
+            fans
+        } else {
+            Vec::new()
+        };
         let height_slowdown = if flag("enable_height_slowdown", false)? {
             Some(crate::HeightSlowdown {
                 start: number("slowdown_start_height", 0.0)?,
@@ -1563,12 +1605,16 @@ impl PrintSettings {
                 defaults.circle_compensation_speed,
             )?
             .max(0.0),
-            auxiliary_fan: flag("auxiliary_fan", false)?,
+            auxiliary_fans,
+            pre_start_fan_time: if number("fan_speedup_time", 0.0)? == 0.0 {
+                number("pre_start_fan_time", 0.0)?
+            } else {
+                0.0
+            },
             manual_filament_change: flag("manual_filament_change", false)?,
             part_fan_floor,
             activate_chamber_temp_control: flag("activate_chamber_temp_control", false)?,
             chamber_temperature: number("chamber_temperature", 0.0)?,
-            additional_cooling_fan_speed: number("additional_cooling_fan_speed", 0.0)?,
             fan_timing: FanTiming::of(
                 number("fan_speedup_time", 0.0)?,
                 flag("fan_speedup_overhangs", true)?,
@@ -3316,8 +3362,56 @@ mod tests {
             ),
             (false, 40.0)
         );
-        assert!(settings.reduce_fan_stop_start_freq && settings.auxiliary_fan);
-        assert_eq!(settings.additional_cooling_fan_speed, 50.0);
+        assert!(settings.reduce_fan_stop_start_freq);
+        // Off for as many layers as the part fan, unless told otherwise.
+        let fan = crate::AuxiliaryFan {
+            index: 2,
+            speed: 50,
+            first_speed: 0,
+            first_layers: 1,
+            full_speed_layer: 0,
+        };
+        assert_eq!(settings.auxiliary_fans, [fan]);
+        let fans = |own: &str| {
+            let json = format!(
+                r#"{{"auxiliary_fan": "1", "additional_cooling_fan_speed": ["50"],
+                    "close_fan_the_first_x_layers": ["4"], "optional_cooling_fan_speed": ["70"]{own}}}"#
+            );
+            read(&json).auxiliary_fans
+        };
+        let fan = crate::AuxiliaryFan {
+            first_layers: 4,
+            ..fan
+        };
+        assert_eq!(fans(""), [fan]);
+        // The second along with the first, or by itself.
+        let second = crate::AuxiliaryFan { index: 10, ..fan };
+        let synced = r#", "sync_auxiliary_fan_to_second_fan": "1""#;
+        assert_eq!(fans(synced), [fan, second]);
+        let own = fans(&format!(
+            r#"{synced}, "aux_fan_independent_control": "1", "first_x_layer_optional_fan_speed": ["15"],
+                "optional_fan_full_speed_layer": ["9"], "close_additional_fan_first_x_layers": ["0"]"#
+        ));
+        let first = crate::AuxiliaryFan {
+            first_layers: 0,
+            ..fan
+        };
+        let second = crate::AuxiliaryFan {
+            speed: 70,
+            first_speed: 15,
+            first_layers: 1,
+            full_speed_layer: 9,
+            ..second
+        };
+        assert_eq!(own, [first, second]);
+        // Where the printer's own time moves every rise, this one is left.
+        let early = |own: &str| {
+            read(&format!(r#"{{"pre_start_fan_time": ["2"]{own}}}"#)).pre_start_fan_time
+        };
+        assert_eq!(
+            (early(""), early(r#", "fan_speedup_time": "1""#)),
+            (2.0, 0.0)
+        );
         assert!(
             settings.unsupported.is_empty(),
             "{:?}",

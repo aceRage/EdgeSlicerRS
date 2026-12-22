@@ -28,6 +28,7 @@ mod cooling;
 mod copy_order;
 mod curled;
 mod fan_mover;
+mod fans;
 mod flush;
 mod height;
 mod inside;
@@ -306,15 +307,16 @@ pub struct Summary {
     pub tool_changes: usize,
 }
 
+pub use cooling::AuxiliaryFan;
 pub use edge_time::Model as TimeModel;
 pub use height::HeightSlowdown;
 
 /// Starts a line the writer leaves for itself where a tool is changed:
 /// the tool taken up and the temperature it prints at.
 const CHANGE_MARK: &[u8] = b";_TOOL_CHANGE ";
-/// Where the fans are set back to the layer's speeds after a tool change,
-/// replaced once the layer's speeds are known.
-const RESUME_FAN_MARK: &[u8] = b";_RESUME_FAN_SPEED\n";
+/// Starts the line where the fans are set back to the layer's speeds after
+/// a tool change, replaced once the layer's speeds are known.
+const RESUME_FAN_MARK: &[u8] = b";_RESUME_FAN_SPEED";
 /// What a tool is taken up with when the filament is changed by hand
 /// (`manual_filament_change`; GCodeWriter.cpp `toolchange_prefix`, the
 /// processor's `Manual_Tool_Change` tag): a comment, the number after it.
@@ -2041,11 +2043,12 @@ struct State {
     /// The last travel acceleration written where the firmware has one
     /// apart from the printing one (`AccelerationForm::separate_travel`).
     travel_acceleration: f64,
-    /// The last fan speeds written, 0 to 255.
-    fan: Option<u8>,
+    /// The last layer speeds written for the fans.
+    fans: fans::Running,
     /// Whether the fan has been asked to run for an overhang or a bridge.
     over_air: bool,
-    auxiliary_fan: Option<u8>,
+    /// Whether the path in hand is a bridge over sparse fill.
+    inside: bool,
     role: Option<Role>,
     /// The kind of the last line that was not the prime tower's, which
     /// the G-code for a change of kind goes by (GCode.cpp
@@ -2346,8 +2349,11 @@ impl Writer<'_> {
         }
         // Both fans off before anything heats, as the reference does when
         // the printer has an auxiliary fan.
-        if s.auxiliary_fan && s.close_fan_the_first_x_layers > 0 {
-            writeln!(self.out, "M106 S0\nM106 P2 S0")?;
+        if !s.auxiliary_fans.is_empty() && s.close_fan_the_first_x_layers > 0 {
+            writeln!(self.out, "M106 S0")?;
+            for fan in &s.auxiliary_fans {
+                writeln!(self.out, "M106 P{} S0", fan.index)?;
+            }
         }
         match &s.machine_start_gcode {
             Some(template) => {
@@ -2361,13 +2367,13 @@ impl Writer<'_> {
                     && !sets_chamber(&started)
                 {
                     let mut heat = String::new();
-                    if s.auxiliary_fan {
+                    if !s.auxiliary_fans.is_empty() {
                         heat.push_str("M106 P2 S255 \n");
                     }
                     heat.push_str(&format!(
                         "M191 S{chamber} ;set chamber_temperature and wait for it to be reached\n"
                     ));
-                    if s.auxiliary_fan {
+                    if !s.auxiliary_fans.is_empty() {
                         heat.push_str("M106 P2 S0 \n");
                     }
                     self.out.splice(at..at, heat.into_bytes());
@@ -3260,7 +3266,7 @@ impl Writer<'_> {
         // as the reference's cooling sets them at `;_FORCE_RESUME_FAN_SPEED`
         // (CoolingBuffer.cpp); not to the speeds in force, which before
         // the layer's own are set are the layer below's.
-        self.out.extend_from_slice(RESUME_FAN_MARK);
+        self.resume_fans();
         if let Some(command) = swapped.command {
             self.out.extend_from_slice(command.as_bytes());
         }
@@ -3402,11 +3408,8 @@ impl Writer<'_> {
             // the next copy's first layer sets them, whatever they were
             // (the reference leaves its mark for them unread here, its
             // cooling being off between copies).
-            let text = String::from_utf8_lossy(&self.out)
-                .replace(std::str::from_utf8(RESUME_FAN_MARK).unwrap_or_default(), "");
-            self.out = text.into_bytes();
-            self.state.fan = None;
-            self.state.auxiliary_fan = None;
+            self.out = fans::unmarked(&self.out);
+            self.state.fans = fans::Running::default();
         } else {
             self.retract(false)?;
             self.flush_labels()?;
@@ -3859,7 +3862,14 @@ impl Writer<'_> {
             layer_time,
             min_speed: s.slow_down_min_speed,
             longest: (layer_time.unwrap_or(0.0))
-                .max(s.fan_cooling_layer_time)
+                .max(if self.state.tool_changes == changes_before {
+                    s.fan_cooling_layer_time
+                } else {
+                    // Each filament's fan goes by the layer's time.
+                    (self.all.iter())
+                        .map(|s| s.fan_cooling_layer_time)
+                        .fold(0.0, f64::max)
+                })
                 .max(self.pause_target),
         };
         let (slowdown, seconds) = self.clock.cool(start, &laid, &asked);
@@ -3878,70 +3888,33 @@ impl Writer<'_> {
             self.state.summary.paused_layers += 1;
         }
 
-        // The fans are set ahead of the layer, where the reference sets them.
-        let fan = cooling::Fan {
-            min_speed: s.fan_min_speed,
-            max_speed: s.fan_max_speed,
-            cooling_layer_time: s.fan_cooling_layer_time,
-            slow_down_layer_time: s.slow_down_layer_time,
-            off_layers: s.close_fan_the_first_x_layers,
-            full_speed_layer: s.full_fan_speed_layer,
-            keep_running: s.reduce_fan_stop_start_freq,
+        // The fans, now that the layer's time is known: its first
+        // filament's ahead of the layer, where the reference sets them.
+        let all = self.all;
+        let early = (all.iter()).any(|s| s.pre_start_fan_time > 0.0 && s.overhang_fan.is_some());
+        let times = if early && find(&self.out, FAN_OVER_AIR).is_some() {
+            self.clock.lines(start, &self.out)
+        } else {
+            Vec::new()
         };
-        let mut fans = String::new();
-        let speed = cooling::pwm(fan.percent(own, seconds));
-        // Bridges and overhangs get their own fan speed where that is
-        // more than the layer's (CoolingBuffer.cpp `overhang_fan_control`).
-        let over_air = s
-            .overhang_fan
-            .and_then(|wanted| fan.overhang_percent(own, wanted.speed))
-            .map(cooling::pwm)
-            .filter(|over_air| *over_air > speed);
-        self.settle_fan(speed, over_air);
-        self.settle_ironing_fan(speed);
-        if self.state.fan != Some(speed) {
-            let speed = cooling::floored(speed, s.part_fan_floor);
-            fans.push_str(&format!("M106 S{speed}\n"));
-            self.state.fan = Some(speed);
-        }
-        if s.auxiliary_fan {
-            let speed = if own >= s.close_fan_the_first_x_layers {
-                cooling::auxiliary_pwm(s.additional_cooling_fan_speed)
-            } else {
-                0
-            };
-            if self.state.auxiliary_fan != Some(speed) {
-                fans.push_str(&format!("M106 P2 S{speed}\n"));
-                self.state.auxiliary_fan = Some(speed);
-            }
-        }
-        // Each tool change's fans, set back to the layer's speeds.
-        let resume = {
-            let mut text = String::new();
-            if let Some(speed) = self.state.auxiliary_fan {
-                text.push_str(&format!("M106 P2 S{speed}\n"));
-            }
-            if let Some(speed) = self.state.fan {
-                let speed = cooling::floored(speed, s.part_fan_floor);
-                text.push_str(&format!("M106 S{speed}\n"));
-            }
-            text.into_bytes()
+        let speeds = |tool: usize| fans::Speeds::of(&all[tool], own, seconds);
+        let prefix = if s.manual_filament_change {
+            MANUAL_TOOL_CHANGE
+        } else {
+            "T"
         };
-        if self.state.tool_changes != changes_before {
-            let mut out = Vec::with_capacity(self.out.len());
-            let mut rest = &self.out[..];
-            while let Some(at) = rest
-                .windows(RESUME_FAN_MARK.len())
-                .position(|window| window == RESUME_FAN_MARK)
-            {
-                out.extend_from_slice(&rest[..at]);
-                out.extend_from_slice(&resume);
-                rest = &rest[at + RESUME_FAN_MARK.len()..];
-            }
-            out.extend_from_slice(rest);
-            self.out = out;
-        }
-        self.out.splice(0..0, fans.into_bytes());
+        let text = std::mem::take(&mut self.out);
+        self.out = fans::settle(
+            &text,
+            &times,
+            fans::Tools {
+                first: start.tool,
+                count: all.len(),
+                prefix,
+            },
+            &mut self.state.fans,
+            &speeds,
+        );
         Ok(())
     }
 
@@ -4634,51 +4607,30 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Marks where a change of filament sets the fans back. Whatever had
+    /// a fan speed of its own is over with the filament that asked for it:
+    /// the new one asks again (CoolingBuffer.cpp, at the tool command).
+    fn resume_fans(&mut self) {
+        self.out.extend_from_slice(RESUME_FAN_MARK);
+        self.out.push(b'\n');
+        self.state.over_air = false;
+        self.state.interface_fan = None;
+    }
+
     /// Asks for the overhang fan, or for the layer's own again. What
     /// speeds those are is only known once the layer has been timed, so
-    /// a marker is written for [`Self::settle_fan`] to fill in.
+    /// a marker is written for [`fans::settle`] to fill in.
     fn fan_over_air(&mut self, wanted: bool) -> io::Result<()> {
         if wanted != self.state.over_air {
             self.state.over_air = wanted;
             self.out
-                .extend_from_slice(if wanted { FAN_OVER_AIR } else { FAN_AS_LAYER });
+                .extend_from_slice(match (wanted, self.state.inside) {
+                    (true, false) => FAN_OVER_AIR,
+                    (true, true) => FAN_OVER_FILL,
+                    (false, _) => FAN_AS_LAYER,
+                });
         }
         Ok(())
-    }
-
-    /// Turns the layer's fan markers into fan commands: `over_air` where
-    /// an overhang starts and `layer` where it ends, or nothing when
-    /// overhangs get no fan of their own on this layer.
-    fn settle_fan(&mut self, layer: u8, over_air: Option<u8>) {
-        let marked = |text: &[u8]| {
-            text.windows(FAN_MARK.len())
-                .position(|window| window == FAN_MARK)
-        };
-        if marked(&self.out).is_none() {
-            return;
-        }
-        let mut settled = Vec::with_capacity(self.out.len());
-        let mut rest = self.out.as_slice();
-        while let Some(at) = marked(rest) {
-            settled.extend_from_slice(&rest[..at]);
-            let tail = &rest[at..];
-            let (length, speed) = if tail.starts_with(FAN_OVER_AIR) {
-                (FAN_OVER_AIR.len(), over_air)
-            } else if tail.starts_with(FAN_AS_LAYER) {
-                (FAN_AS_LAYER.len(), over_air.map(|_| layer))
-            } else {
-                settled.extend_from_slice(&tail[..FAN_MARK.len()]);
-                rest = &tail[FAN_MARK.len()..];
-                continue;
-            };
-            if let Some(speed) = speed {
-                let speed = cooling::floored(speed, self.settings.part_fan_floor);
-                settled.extend_from_slice(format!("M106 S{speed}\n").as_bytes());
-            }
-            rest = &tail[length..];
-        }
-        settled.extend_from_slice(rest);
-        self.out = settled;
     }
 
     /// Islands nearest first, each finished before the next is begun: its
@@ -4758,7 +4710,7 @@ impl Writer<'_> {
     /// `apply_role_based_fan_speed`, CoolingBuffer.cpp
     /// `supp_interface_fan_control`): turned on as a line of `role` is
     /// laid, and off again as anything else is, or with `None`, told by
-    /// the markers ironing's is ([`Self::settle_ironing_fan`]).
+    /// the markers ironing's is ([`fans::settle`]).
     fn interface_fan(&mut self, role: Option<Role>) -> io::Result<()> {
         let s = self.settings;
         let wanted = (s.support_interface_fan_speed)
@@ -4927,34 +4879,6 @@ impl Writer<'_> {
         self.lines(paths, shelter)?;
         self.out.extend_from_slice(FAN_IRONING);
         writeln!(self.out, "OFF {fan}")
-    }
-
-    /// Turns the layer's ironing fan markers into fan commands, now that
-    /// the layer's own fan speed is known: the ironing speed where
-    /// ironing starts and `layer` where it ends, or nothing where the
-    /// two are the same (CoolingBuffer.cpp skips a command for the speed
-    /// the fan already runs at).
-    fn settle_ironing_fan(&mut self, layer: u8) {
-        if find(&self.out, FAN_IRONING).is_none() {
-            return;
-        }
-        let text = std::mem::take(&mut self.out);
-        for line in text.split_inclusive(|byte| *byte == b'\n') {
-            let Some(marked) = line.strip_prefix(FAN_IRONING) else {
-                self.out.extend_from_slice(line);
-                continue;
-            };
-            let marked = String::from_utf8_lossy(marked);
-            let mut words = marked.split_whitespace();
-            let on = words.next() == Some("ON");
-            let ironing: Option<u8> = words.next().and_then(|word| word.parse().ok());
-            if let Some(ironing) = ironing.filter(|ironing| *ironing != layer) {
-                let speed = if on { ironing } else { layer };
-                let speed = cooling::floored(speed, self.settings.part_fan_floor);
-                self.out
-                    .extend_from_slice(format!("M106 S{speed}\n").as_bytes());
-            }
-        }
     }
 
     /// Which of an island's loops are over air and which of those wait
@@ -5952,6 +5876,7 @@ impl Writer<'_> {
             self.state.advance.average = None;
         }
         self.state.small_support = self.small_support_speed(role, points);
+        self.state.inside = role == Role::InternalBridge;
         let motion = self.motion(role, flow, self.state.first_layer);
         // Bridges always get the overhang fan, and with no threshold set
         // so does every outer wall (GCode.cpp `overhang_fan_on_for_role`).
@@ -7735,8 +7660,8 @@ impl Writer<'_> {
         self.retract(false)?;
         self.flush_labels()?;
         writeln!(self.out, "M106 S0")?;
-        if s.auxiliary_fan {
-            writeln!(self.out, "M106 P2 S0")?;
+        for fan in &s.auxiliary_fans {
+            writeln!(self.out, "M106 P{} S0", fan.index)?;
         }
         if s.bambu {
             // GCode.cpp `_do_export`: "M981 is also used to tell xcam the
@@ -8370,9 +8295,12 @@ fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Markers a layer is written with where the fan is to change for an
 /// overhang and back, until the layer's own fan speed is known.
-const FAN_MARK: &[u8] = b";_FAN_OVER_AIR_";
 const FAN_OVER_AIR: &[u8] = b";_FAN_OVER_AIR_ON\n";
 const FAN_AS_LAYER: &[u8] = b";_FAN_OVER_AIR_OFF\n";
+/// The first of them where it is a bridge over sparse fill, which the fan
+/// is not raised ahead of (CoolingBuffer.cpp looks ahead for
+/// `TYPE_OVERHANG_FAN_START` alone).
+const FAN_OVER_FILL: &[u8] = b";_FAN_OVER_FILL_ON\n";
 /// Starts the line a layer is written with where ironing or a support
 /// interface begins and where it ends, when it has a fan speed of its
 /// own: `ON` or `OFF`, and that speed.
