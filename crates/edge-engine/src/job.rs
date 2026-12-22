@@ -308,6 +308,8 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     // A printer laid out per extruder and nozzle variant: each extruder's
     // own variant's values.
     remarks.extend(variants::for_extruders(&mut settings));
+    // The size each nozzle has in this project.
+    remarks.extend(crate::nozzle_set::settle(&mut settings)?);
     // The presets are named in the file, as the reference names them, for
     // whoever reads it back.
     if let Some((name, process)) = &chosen.process {

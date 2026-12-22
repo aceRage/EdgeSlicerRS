@@ -1,8 +1,14 @@
-//! Nozzles of two sizes on a Bambu Lab printer of two extruders (an H2D
-//! with a 0.4 and a 0.6 nozzle): each nozzle prints with a process made
-//! for its own size, as the reference's per-nozzle processes do
-//! (NozzleProcess.cpp, PresetBundle.cpp `auto_nozzle_process_in`,
-//! Snapmaker_Orca.cpp l.4040-4171).
+//! Nozzles of different sizes on a printer of several extruders (an H2D
+//! with a 0.4 and a 0.6 nozzle, a Snapmaker U1 with a 0.6 among its four):
+//! each nozzle prints with a process made for its own size, as the
+//! reference's per-nozzle processes do (NozzleProcess.cpp, PresetBundle.cpp
+//! `auto_nozzle_process_in`, Snapmaker_Orca.cpp l.4040-4171).
+//!
+//! On a toolchanger (the U1) a filament prints from the tool of its own
+//! number, or the one it was put on (`filament_nozzle_assignment`), so
+//! nothing waits for a grouping there; its process has a value for each
+//! flow and none for each extruder, and is given slots for both as the
+//! reference's is ([`fill`]).
 //!
 //! What the reference does, and this module with it:
 //!
@@ -36,9 +42,9 @@
 //! except where rack pins settle it (`settled_by_pins`),
 //! the project's own changes to a nozzle's process (`nozzle_process_edits`),
 //! line widths per nozzle set by hand (`process_nozzle_line_widths`),
-//! `nozzle_diameter_override`, a nozzle no process is made for, a process
-//! without the per-extruder slot layout, and without the vendor profiles
-//! to pick from. [`check_merging`] refuses a plate where the reference would
+//! a nozzle no process is made for, and without the vendor profiles
+//! to pick from. A size set in the project (`nozzle_diameter_override`) is
+//! the printer's by the time this looks (`crate::nozzle_set`). [`check_merging`] refuses a plate where the reference would
 //! print the larger nozzle's layers merged into slabs (AdaptiveLayerMerge.cpp).
 //!
 //! The prime tower (edge-tower `type1`): each filament purges and rams at
@@ -208,17 +214,16 @@ fn size_text(diameter: f64) -> String {
     text.trim_end_matches('.').to_owned()
 }
 
-/// The diameters of the nozzles, when the printer is one this is done for
-/// and they differ: two extruders, not one nozzle fed by many filaments,
-/// a printer that groups filaments onto its nozzles (the H2D).
+/// The diameters of the nozzles, when the printer is one this is done for:
+/// two extruders or more, not one nozzle fed by many filaments
+/// (NozzleProcess.cpp `has_several_process_extruders`).
 fn extruder_sizes(settings: &Settings) -> Result<Option<Vec<f64>>, Failure> {
     let diameters: Vec<f64> = (settings.floats("nozzle_diameter")?.unwrap_or_default())
         .into_iter()
         .map(|diameter| diameter.unwrap_or(0.0))
         .collect();
-    let fits = diameters.len() == 2
-        && settings.flag("single_extruder_multi_material")? != Some(true)
-        && crate::pipeline::groups_onto_nozzles(settings);
+    let fits =
+        diameters.len() >= 2 && settings.flag("single_extruder_multi_material")? != Some(true);
     Ok(fits.then_some(diameters))
 }
 
@@ -285,12 +290,14 @@ impl Tools {
 
 /// The tools, where a filament prints with another size than another's
 /// (two extruders of different sizes, or a filament pinned to a rack size
-/// other than its extruder's); none where every nozzle is of one size.
+/// other than its extruder's), or the project has set them all to another
+/// size than the printer preset's; none where every nozzle is of the one
+/// size of the preset.
 pub(crate) fn mixed(settings: &Settings) -> Result<Option<Tools>, Failure> {
     let Some(extruder_sizes) = extruder_sizes(settings)? else {
         return Ok(None);
     };
-    let extruders = extruders_of(settings, 2);
+    let extruders = extruders_of(settings, extruder_sizes.len());
     let racks = crate::rack::racks(settings);
     let sizes: Vec<f64> = (0..extruders.len())
         .map(|filament| crate::rack::filament_size(settings, &racks, filament))
@@ -316,7 +323,15 @@ pub(crate) fn mixed(settings: &Settings) -> Result<Option<Tools>, Failure> {
             (size_tools.iter()).position(|(e, d)| e == extruder && crate::rack::same(*d, *size))
         })
         .collect();
-    if (extruder_sizes[0] - extruder_sizes[1]).abs() <= 1e-6 && size_tools.is_empty() {
+    let one_size = (extruder_sizes.iter()).all(|size| (size - extruder_sizes[0]).abs() <= 1e-6);
+    // All of one size the printer preset is not made for: a process of that
+    // size for each (`crate::nozzle_set` leaves no other override).
+    let set = (settings
+        .floats("nozzle_diameter_override")?
+        .unwrap_or_default())
+    .iter()
+    .any(|size| size.is_some_and(|size| size > 0.0));
+    if one_size && size_tools.is_empty() && !set {
         return Ok(None);
     }
     Ok(Some(Tools {
@@ -353,11 +368,18 @@ fn settled_by_pins(settings: &Settings, tools: &Tools) -> Result<bool, Failure> 
 }
 
 /// The extruder each filament prints from, from 0: the one `filament_map`
-/// puts it on (see the module's notes on the reference).
+/// puts it on (see the module's notes on the reference), or on a
+/// toolchanger the tool of its own number or the one it was put on
+/// (PrintConfig.cpp `nozzle_for_filament`).
 pub(crate) fn extruders_of(settings: &Settings, extruders: usize) -> Vec<usize> {
     let count = settings
         .texts("filament_diameter")
         .map_or(0, <[String]>::len);
+    if !crate::pipeline::groups_onto_nozzles(settings) {
+        return (0..count)
+            .map(|filament| edge_config::variants::process_extruder(settings, extruders, filament))
+            .collect();
+    }
     let map = settings.texts("filament_map").unwrap_or_default();
     (0..count)
         .map(|filament| {
@@ -461,6 +483,22 @@ impl Layout {
             }
         }
         if count >= 2 { count } else { 0 }
+    }
+
+    /// One slot for each extruder and flow the process declares, Standard
+    /// where it declares none.
+    fn for_each_extruder(&self, extruders: usize) -> (Vec<usize>, Vec<String>) {
+        let variant = |mode: &String| match mode.as_str() {
+            "high_flow" => "Direct Drive High Flow".to_owned(),
+            _ => "Direct Drive Standard".to_owned(),
+        };
+        let mut modes: Vec<String> = self.flow_support.iter().map(variant).collect();
+        if modes.is_empty() {
+            modes.push("Direct Drive Standard".to_owned());
+        }
+        (1..=extruders)
+            .flat_map(|id| modes.iter().map(move |mode| (id, mode.clone())))
+            .unzip()
     }
 
     /// The column of `mode` (`process_flow_support`, Standard when it is
@@ -600,8 +638,12 @@ fn pick(candidates: &[(String, f64)], plate_layer_height: f64, plate_name: &str)
 }
 
 /// The tool's name in messages: "Left (T1)", "Right (T2)" on Bambu's
-/// two-extruder machines (NozzleProcess.cpp `nozzle_tool_name`).
-fn tool_name(extruder: usize) -> String {
+/// two-extruder machines, "T3" on the others (NozzleProcess.cpp
+/// `nozzle_tool_name`).
+fn tool_name(extruder: usize, sides: bool) -> String {
+    if !sides {
+        return format!("T{}", extruder + 1);
+    }
     format!(
         "{} (T{})",
         if extruder == 0 { "Left" } else { "Right" },
@@ -692,6 +734,26 @@ fn plate_width_for(
     (width_text(scaled, false), true)
 }
 
+/// Scales the widths given in mm to nozzles that are all of `diameter`,
+/// where the printer preset's are `preset`; whether any changed.
+pub(crate) fn scale_widths(settings: &mut Settings, diameter: f64, preset: &[f64]) -> bool {
+    let scaled: Vec<(&str, String)> = (WIDTH_KEYS.iter())
+        .filter(|key| settings.get(key).is_some())
+        .filter_map(|key| {
+            let (width, scaled) = plate_width_for(settings, key, diameter, preset);
+            // A 0 goes on standing for `line_width`, which is scaled itself.
+            let zero = (settings.texts(key).and_then(|texts| texts.first()))
+                .and_then(|text| parse_width(text))
+                .is_some_and(|(value, _)| value == 0.0);
+            (scaled && !zero).then_some((*key, width))
+        })
+        .collect();
+    for (key, width) in &scaled {
+        settings.insert(*key, Value::One(width.clone()));
+    }
+    !scaled.is_empty()
+}
+
 /// Whether a vendor's index names `preset` at all: read as text, so the
 /// vendors that do not are not opened (opening one reads the filament
 /// library's index too).
@@ -755,7 +817,9 @@ pub(crate) fn fill(
     let mode = settings
         .text("filament_map_mode")
         .unwrap_or("Auto For Flush");
-    if !crate::rack::hand_set(mode) && !settled_by_pins(settings, &tools)? {
+    // The filaments of a toolchanger are on tools of their own.
+    let sides = crate::pipeline::groups_onto_nozzles(settings);
+    if sides && !crate::rack::hand_set(mode) && !settled_by_pins(settings, &tools)? {
         return Err(refuse(&format!(
             "with filament_map_mode \"{mode}\" which nozzle each filament prints from, and so \
              the process its walls and fill are laid with, is only settled after they are laid; \
@@ -775,10 +839,6 @@ pub(crate) fn fill(
             "a nozzle's own changes to its process",
         ),
         ("process_nozzle_line_widths", "line widths set per nozzle"),
-        (
-            "nozzle_diameter_override",
-            "a nozzle size set in the project",
-        ),
     ] {
         if !blank(key) {
             return Err(refuse(&format!("{key} ({what}) is not followed yet")));
@@ -917,7 +977,7 @@ pub(crate) fn fill(
                     format!(
                         "{tool} has a {size} mm nozzle, and neither the plate's process nor any \
                          process of this printer is made for {size} mm nozzles",
-                        tool = tool_name(extruder),
+                        tool = tool_name(extruder, sides),
                         size = size_text(diameter)
                     )
                 } else {
@@ -1008,7 +1068,7 @@ pub(crate) fn fill(
         }
         return Ok(notes);
     }
-    fill_slots(settings, &sources, &filament_tools, &tools).map_err(|what| refuse(&what))?;
+    fill_slots(settings, &sources, &filament_tools, &tools);
     for (array, values) in width_arrays(settings, &sources, &filament_tools, &tools) {
         settings.insert(array, Value::Many(values));
     }
@@ -1117,20 +1177,18 @@ fn region_values(settings: &Settings, sources: &Sources, filament_tools: &[usize
 /// flow mode of the extruder, right after the extruder's
 /// (`print_extruder_id` 1, 1, 1, 2, 2, 2, 2), and each such filament its
 /// slot (`nozzle_filament_process_slot`; -1 for the others).
-fn fill_slots(
-    settings: &mut Settings,
-    sources: &Sources,
-    filament_tools: &[usize],
-    tools: &Tools,
-) -> Result<(), String> {
+///
+/// A process without extruder slots (the U1's, a value for each flow) gets
+/// one for each extruder and flow it declares (`process_flow_support`):
+/// 1, 1, 2, 2, 3, 3, 4, 4.
+fn fill_slots(settings: &mut Settings, sources: &Sources, filament_tools: &[usize], tools: &Tools) {
     let plate = Layout::of(settings);
-    if plate.extruder_count() != 2 {
-        return Err(
-            "the process has no per-extruder slots (print_extruder_id, print_extruder_variant) \
-             for two extruders, which per-nozzle processes are kept in; that is not done yet"
-                .to_owned(),
-        );
-    }
+    let keep = plate.extruder_count() == tools.extruder_sizes.len();
+    let (ids, variants) = if keep {
+        (plate.ids.clone(), plate.variants.clone())
+    } else {
+        plate.for_each_extruder(tools.extruder_sizes.len())
+    };
     let split = settings.flag("process_extruder_values").ok().flatten() == Some(true);
     let extruder_tools = tools.extruder_sizes.len();
     // Each slot: its extruder, variant, place in the plate's layout (none
@@ -1141,7 +1199,7 @@ fn fill_slots(
         orig: Option<usize>,
         tool: usize,
     }
-    let mut slots: Vec<Slot> = (plate.ids.iter().zip(&plate.variants).enumerate())
+    let mut slots: Vec<Slot> = (ids.iter().zip(&variants).enumerate())
         .map(|(orig, (id, variant))| Slot {
             extruder: id - 1,
             variant: variant.clone(),
@@ -1187,7 +1245,7 @@ fn fill_slots(
             at += 1;
         }
     }
-    let layout = plate.ids.len();
+    let layout = ids.len();
     let source_layouts: Vec<Option<Layout>> = sources
         .iter()
         .map(|source| source.as_ref().map(Layout::of))
@@ -1199,7 +1257,7 @@ fn fill_slots(
         if plate_values.is_empty() {
             continue;
         }
-        let in_place = plate_values.len() == layout;
+        let in_place = keep && plate_values.len() == layout;
         let mut values = Vec::with_capacity(slots.len());
         for slot in &slots {
             let extruder = slot.extruder;
@@ -1222,13 +1280,13 @@ fn fill_slots(
         }
         settings.insert(key, Value::Many(values));
     }
-    if groups.is_empty() {
-        return Ok(());
+    if keep && groups.is_empty() {
+        return;
     }
     let many = |values: Vec<String>| Value::Many(values);
     let diameters = settings
         .texts("print_extruder_nozzle_diameter")
-        .filter(|values| values.len() == layout)
+        .filter(|values| keep && values.len() == layout)
         .map(<[String]>::to_vec);
     settings.insert(
         "print_extruder_nozzle_diameter",
@@ -1255,6 +1313,9 @@ fn fill_slots(
         "print_extruder_variant",
         many(slots.iter().map(|slot| slot.variant.clone()).collect()),
     );
+    if groups.is_empty() {
+        return;
+    }
     let modes = filament_modes(settings, filament_tools.len());
     let own: Vec<String> = (filament_tools.iter().enumerate())
         .map(|(filament, tool)| {
@@ -1268,7 +1329,6 @@ fn fill_slots(
         })
         .collect();
     settings.insert("nozzle_filament_process_slot", many(own));
-    Ok(())
 }
 
 /// PrintConfig.cpp `process_extruder_slots_differ`: whether an extruder's
@@ -1493,24 +1553,58 @@ pub(crate) fn filament_sizes(settings: &Settings) -> Result<Option<Vec<f64>>, Fa
 }
 
 /// What the prime tower reads, where every filament is set to one nozzle
-/// of a printer whose nozzles differ in size: the settings with both
+/// of a printer whose nozzles differ in size: the settings with all
 /// nozzles of that size, as each of the tower's widths is of the nozzle of
 /// the filament it is for (WipeTower.cpp `set_extruder`,
 /// `nozzle_diameter_for_filament`). None where the settings serve as they
 /// are.
-pub(crate) fn tower_view(settings: &Settings) -> Result<Option<Settings>, Failure> {
-    let Some(sizes) = filament_sizes(settings)? else {
+///
+/// On a toolchanger, whose tower is the reference's Type 2, the finest
+/// nozzle among the filaments that print (`used`, from 1): the reference
+/// lays the tower's structure at that one's width and each purge at its own
+/// nozzle's (WipeTower2.cpp `set_extruder`); the purges are at the finest's
+/// here too, with the same plastic, which [`tower_note`] says.
+pub(crate) fn tower_view(settings: &Settings, used: &[usize]) -> Result<Option<Settings>, Failure> {
+    let Some(tools) = mixed(settings)? else {
         return Ok(None);
     };
-    let Some(size) = sizes.first().copied() else {
-        return Ok(None);
+    let size = if crate::pipeline::groups_onto_nozzles(settings) {
+        let Some(size) = tools.sizes.first().copied() else {
+            return Ok(None);
+        };
+        if tools.sizes.iter().any(|other| (other - size).abs() > 1e-6) {
+            return Ok(None);
+        }
+        size
+    } else {
+        let finest =
+            (used.iter().map(|filament| tools.size_of(*filament))).fold(f64::MAX, f64::min);
+        if finest == f64::MAX {
+            return Ok(None);
+        }
+        finest
     };
-    if sizes.iter().any(|other| (other - size).abs() > 1e-6) {
+    let mut view = settings.clone();
+    let extruders = tools.extruder_sizes.len();
+    view.insert(
+        "nozzle_diameter",
+        Value::Many(vec![size_text(size); extruders]),
+    );
+    Ok(Some(view))
+}
+
+/// Said of a toolchanger's prime tower printed from nozzles of different
+/// sizes (see [`tower_view`]).
+pub(crate) fn tower_note(settings: &Settings, used: &[usize]) -> Result<Option<String>, Failure> {
+    if crate::pipeline::groups_onto_nozzles(settings) || !two_sizes(settings, used)? {
         return Ok(None);
     }
-    let mut view = settings.clone();
-    view.insert("nozzle_diameter", Value::Many(vec![size_text(size); 2]));
-    Ok(Some(view))
+    Ok(Some(
+        "nozzle_diameter: the prime tower is laid at the line width of the finest nozzle on the \
+         plate, the larger nozzles' purges too, with the same plastic; EdgeSlicer lays those at \
+         their own nozzle's width"
+            .to_owned(),
+    ))
 }
 
 #[cfg(test)]
@@ -1626,6 +1720,111 @@ mod tests {
         // The speeds are read at its own slot (Right, Standard), not at its
         // number's.
         assert_eq!(inner_wall_speed(&settings, 1), ["300"]);
+    }
+
+    fn many(items: &[&str]) -> Value {
+        Value::Many(items.iter().map(|item| (*item).to_owned()).collect())
+    }
+
+    /// A Snapmaker U1's settings, four filaments on its four tools, its
+    /// nozzles set to `sizes` in the project.
+    fn u1(sizes: [&str; 4]) -> Settings {
+        let vendor = Vendor::open(&profiles(), "Snapmaker").unwrap();
+        let mut settings = vendor
+            .resolve(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")
+            .unwrap();
+        let process = "0.20mm Standard @Snapmaker U1 (0.4 nozzle)";
+        settings.overlay(&vendor.resolve(Kind::Process, process).unwrap());
+        settings.insert("print_settings_id", Value::One(process.into()));
+        settings.insert("filament_diameter", many(&["1.75"; 4]));
+        settings.insert("nozzle_diameter_override", many(&sizes));
+        crate::nozzle_set::settle(&mut settings).unwrap();
+        settings
+    }
+
+    fn outer_speed(settings: &Settings, filament: usize) -> Vec<String> {
+        edge_config::variants::process_for(settings, filament)
+            .texts("outer_wall_speed")
+            .unwrap()
+            .to_vec()
+    }
+
+    /// One 0.6 nozzle on a U1, as the reference prints it (0.62 mm walls
+    /// on tool 3, the others as they were).
+    #[test]
+    fn a_toolchangers_nozzle_prints_with_a_process_of_its_size() {
+        let mut settings = u1(["0", "0", "0.6", "0"]);
+        let plate = outer_speed(&settings, 0);
+        // No map set by hand is asked for: a filament is on its own tool.
+        let notes = fill(&mut settings, Some(&profiles())).unwrap();
+        let picked = "0.18mm Standard @Snapmaker U1 (0.6 nozzle)";
+        assert!(
+            notes[0].contains(&format!("T3 (0.6 mm) uses '{picked}'")),
+            "{notes:?}"
+        );
+        let texts = |key: &str| settings.texts(key).unwrap().to_vec();
+        assert_eq!(
+            texts("nozzle_outer_wall_line_width"),
+            ["0.42", "0.42", "0.62", "0.42"]
+        );
+        // The process's value for each flow becomes one for each tool and flow.
+        assert_eq!(
+            texts("print_extruder_id"),
+            ["1", "1", "2", "2", "3", "3", "4", "4"]
+        );
+        let own = Vendor::open(&profiles(), "Snapmaker")
+            .unwrap()
+            .resolve(Kind::Process, picked)
+            .unwrap();
+        assert_eq!(
+            outer_speed(&settings, 2)[0],
+            own.texts("outer_wall_speed").unwrap()[0]
+        );
+        for filament in [0, 1, 3] {
+            assert_eq!(outer_speed(&settings, filament)[0], plate[0]);
+        }
+        let own = filament_overrides(&settings).unwrap().unwrap();
+        assert!(!own[2].is_empty());
+        assert!([0, 1, 3].iter().all(|filament| own[*filament].is_empty()));
+        // Its tower stands at the finest nozzle's width, which is said.
+        let view = tower_view(&settings, &[1, 3]).unwrap().unwrap();
+        assert_eq!(view.texts("nozzle_diameter").unwrap(), ["0.4"; 4]);
+        assert!(tower_note(&settings, &[1, 3]).unwrap().is_some());
+        assert!(tower_note(&settings, &[1, 2]).unwrap().is_none());
+    }
+
+    /// A filament put on another tool prints with that tool's process, at
+    /// the flow it is set to.
+    #[test]
+    fn a_filament_put_on_another_tool_takes_its_nozzle() {
+        let mut settings = u1(["0", "0", "0.6", "0"]);
+        let plate = settings.texts("outer_wall_speed").unwrap().to_vec();
+        settings.insert("filament_nozzle_assignment", many(&["3", "0", "1", "0"]));
+        settings.insert(
+            "filament_volume_type",
+            many(&["standard", "high_flow", "standard", "standard"]),
+        );
+        fill(&mut settings, Some(&profiles())).unwrap();
+        assert_eq!(
+            settings.texts("nozzle_outer_wall_line_width").unwrap(),
+            ["0.62", "0.42", "0.42", "0.42"]
+        );
+        // Standard and High Flow are the two columns of the plate's process.
+        assert_eq!(outer_speed(&settings, 1)[0], plate[1]);
+        assert_eq!(outer_speed(&settings, 2)[0], plate[0]);
+        assert_ne!(plate[0], plate[1]);
+    }
+
+    #[test]
+    fn nozzles_all_of_another_size_take_its_process() {
+        let mut settings = u1(["0.6"; 4]);
+        fill(&mut settings, Some(&profiles())).unwrap();
+        assert_eq!(
+            settings.texts("nozzle_outer_wall_line_width").unwrap(),
+            ["0.62"; 4]
+        );
+        let mut settings = u1(["0.4"; 4]);
+        assert!(fill(&mut settings, Some(&profiles())).unwrap().is_empty());
     }
 
     /// What the writer lays a filament's inner walls at.
@@ -1811,11 +2010,15 @@ mod tests {
     #[test]
     fn the_tower_takes_the_one_size_the_filaments_print_from() {
         let both = h2d("0.6", ["1", "2"]);
-        assert!(tower_view(&both).unwrap().is_none());
+        assert!(tower_view(&both, &[1, 2]).unwrap().is_none());
         let right = h2d("0.6", ["2", "2"]);
-        let view = tower_view(&right).unwrap().unwrap();
+        let view = tower_view(&right, &[1, 2]).unwrap().unwrap();
         assert_eq!(view.texts("nozzle_diameter").unwrap(), ["0.6", "0.6"]);
         // Nozzles of one size: nothing to do.
-        assert!(tower_view(&h2d("0.4", ["1", "2"])).unwrap().is_none());
+        assert!(
+            tower_view(&h2d("0.4", ["1", "2"]), &[1, 2])
+                .unwrap()
+                .is_none()
+        );
     }
 }
