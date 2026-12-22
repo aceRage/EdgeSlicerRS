@@ -71,7 +71,7 @@ impl Ladder {
     }
 
     /// Below what distance a layer at `z` joins the tower's last.
-    fn threshold(&self, z: f64) -> f64 {
+    pub fn threshold(&self, z: f64) -> f64 {
         if self.objects.is_empty() || self.finest <= 0.0 {
             return self.finest;
         }
@@ -101,22 +101,24 @@ impl Ladder {
     /// all: the first, and in a stretch it is not on (the gap over a raft,
     /// layers with nothing but supports) each one without which its next
     /// layer would be thicker than `most`. `layers` are the tops of those up
-    /// to the tower's last, and whether it is on them.
+    /// to the tower's last, and whether it is on them; one that is not
+    /// `free` to have it, printed in the pass of another, is passed over.
     ///
     /// ToolOrdering.cpp `fill_wipe_tower_partitions`, which puts one layer
     /// into the gap over a raft, half way, however thick the two then are;
     /// here there are as many as it takes.
-    pub fn close_gaps(&self, layers: &mut [(f64, bool)]) {
+    pub fn close_gaps(&self, layers: &mut [(f64, bool)], free: impl Fn(usize) -> bool) {
+        let free: Vec<usize> = (0..layers.len()).filter(|index| free(*index)).collect();
         let mut last = None;
-        for index in 0..layers.len() {
-            let (z, on) = layers[index];
-            let too_far = match (last, layers.get(index + 1)) {
+        for (nth, index) in free.iter().enumerate() {
+            let (z, on) = layers[*index];
+            let too_far = match (last, free.get(nth + 1)) {
                 (None, _) => true,
-                (Some(last), Some((next, _))) => next - last > self.most + EPSILON,
+                (Some(last), Some(next)) => layers[*next].0 - last > self.most + EPSILON,
                 (Some(_), None) => false,
             };
             if on || too_far {
-                layers[index].1 = true;
+                layers[*index].1 = true;
                 last = Some(z);
             }
         }
@@ -258,17 +260,19 @@ pub struct PlateObject {
 
 /// How many times as much the worst layer of the tower holds as it would
 /// were every object printed at the finest one's height, and no less than 1
-/// (WipeTowerEstimate.cpp `mixed_layering_purge_factor`).
-pub fn purge_factor(ladder: &Ladder, objects: &[PlateObject]) -> f64 {
+/// (WipeTowerEstimate.cpp `mixed_layering_purge_factor`). `shared` where the
+/// objects are sure to share their tool passes wherever their layers may
+/// (`shared.rs`).
+pub fn purge_factor(ladder: &Ladder, objects: &[PlateObject], shared: bool) -> f64 {
     if ladder.finest <= EPSILON {
         return 1.0;
     }
-    let mixed = worst_load(ladder, objects, |object| &object.tops);
+    let mixed = worst_load(ladder, objects, shared, |object| &object.tops);
     let plain = Ladder {
         objects: Vec::new(),
         ..ladder.clone()
     };
-    let even = worst_load(&plain, objects, |object| &object.at_finest);
+    let even = worst_load(&plain, objects, false, |object| &object.at_finest);
     if even <= EPSILON || mixed <= even {
         1.0
     } else {
@@ -276,11 +280,45 @@ pub fn purge_factor(ladder: &Ladder, objects: &[PlateObject]) -> f64 {
     }
 }
 
+/// The layers with those that share a tool pass as one, at the lowest's
+/// height, where that saves a tool change (`mixed_layering_shared_layers`).
+fn shared_layers(
+    ladder: &Ladder,
+    layers: Vec<(f64, std::collections::BTreeSet<usize>)>,
+    on: Vec<Vec<usize>>,
+) -> Vec<(f64, std::collections::BTreeSet<usize>)> {
+    let shared: Vec<crate::SharedLayer> = (layers.iter().zip(on).enumerate())
+        .map(|(index, ((z, _), objects))| crate::SharedLayer {
+            z: *z,
+            objects,
+            groupable: index > 0,
+            span: ladder.threshold(*z),
+        })
+        .collect();
+    let anchors = crate::shared_groups(&shared, |_, _| true);
+    let filaments: Vec<Vec<usize>> = (layers.iter())
+        .map(|(_, filaments)| filaments.iter().copied().collect())
+        .collect();
+    let (without, with) = crate::shared_tool_changes(&filaments, &anchors);
+    if with >= without {
+        return layers;
+    }
+    let mut merged: Vec<(f64, std::collections::BTreeSet<usize>)> = Vec::new();
+    for (index, (z, filaments)) in layers.into_iter().enumerate() {
+        match merged.last_mut() {
+            Some((_, all)) if anchors[index] != index => all.extend(filaments),
+            _ => merged.push((z, filaments)),
+        }
+    }
+    merged
+}
+
 /// The most tool changes a mm of the tower holds in one of its layers
 /// (`replay_mixed_layering`, `mixed_layering_depth_measure`).
 fn worst_load(
     ladder: &Ladder,
     objects: &[PlateObject],
+    shared: bool,
     tops: impl Fn(&PlateObject) -> &Vec<f64>,
 ) -> f64 {
     let mut all: Vec<(f64, usize)> = (objects.iter().enumerate())
@@ -288,13 +326,19 @@ fn worst_load(
         .collect();
     all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut layers: Vec<(f64, std::collections::BTreeSet<usize>)> = Vec::new();
+    let mut on: Vec<Vec<usize>> = Vec::new();
     for (top, index) in all {
         if layers.last().is_none_or(|(last, _)| top - last > EPSILON) {
             layers.push((top, Default::default()));
+            on.push(Vec::new());
         }
-        if let Some((_, filaments)) = layers.last_mut() {
+        if let (Some((_, filaments)), Some(on)) = (layers.last_mut(), on.last_mut()) {
             filaments.extend(&objects[index].filaments);
+            on.push(index);
         }
+    }
+    if shared {
+        layers = shared_layers(ladder, layers, on);
     }
     layers.retain(|(_, filaments)| !filaments.is_empty());
     let stands = ladder.stands(&layers.iter().map(|(z, _)| (*z, true)).collect::<Vec<_>>());
@@ -343,7 +387,7 @@ mod tests {
         let ladder = rule(0.08, 0.32, 0.0);
         let closed = |layers: &[(f64, bool)]| {
             let mut layers = layers.to_vec();
-            ladder.close_gaps(&mut layers);
+            ladder.close_gaps(&mut layers, |_| true);
             layers.iter().map(|(_, on)| *on).collect::<Vec<_>>()
         };
         // Over a raft of two layers a gap of 0.1 and a layer of 0.1 are one
@@ -357,6 +401,11 @@ mod tests {
             over(&[(0.85, false), (1.15, false), (1.35, true)]),
             [true, true, true]
         );
+        // Where the upper layer in the gap prints in a pass begun lower,
+        // the lower one has it alone.
+        let mut shared = [(0.2, true), (0.4, false), (0.45, false), (0.6, true)];
+        ladder.close_gaps(&mut shared, |index| index != 2);
+        assert_eq!(shared.map(|(_, on)| on), [true, true, false, true]);
         // Supports alone from the bed up: the tower stands on it all the
         // same, on every other layer of 0.15 mm.
         assert_eq!(
@@ -445,10 +494,28 @@ mod tests {
         };
         let ladder = rule(0.07, 0.3, 0.12);
         // Two layers in one of 0.12 mm, a change in each, over one.
-        let factor = purge_factor(&ladder, &[object(0.12), object(0.2)]);
+        let factor = purge_factor(&ladder, &[object(0.12), object(0.2)], false);
         assert!((factor - 2.0).abs() < 1e-9, "{factor}");
         // Whole multiples of the finest join nothing.
-        assert_eq!(purge_factor(&ladder, &[object(0.12), object(0.24)]), 1.0);
+        assert_eq!(
+            purge_factor(&ladder, &[object(0.12), object(0.24)], false),
+            1.0
+        );
+    }
+
+    /// Layers of 0.12 mm and of 0.15 mm, at 0.32 and 0.35, in one pass: it
+    /// makes one change where its layers made one each.
+    #[test]
+    fn a_shared_pass_counts_as_one_layer() {
+        let object = |tops: &[f64]| PlateObject {
+            tops: tops.to_vec(),
+            at_finest: vec![0.2, 0.32],
+            filaments: vec![0, 1],
+        };
+        let objects = [object(&[0.2, 0.32]), object(&[0.2, 0.35])];
+        let ladder = rule(0.07, 0.3, 0.12);
+        assert!((purge_factor(&ladder, &objects, false) - 2.0).abs() < 1e-9);
+        assert!((purge_factor(&ladder, &objects, true) - 1.0).abs() < 1e-9);
     }
 
     /// Three layers of the print on two of the tower's: the third's change

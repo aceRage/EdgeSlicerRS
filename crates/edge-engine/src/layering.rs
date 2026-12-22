@@ -641,6 +641,9 @@ pub(crate) struct Mixed {
     /// Whether an object's layers vary, so that the finest layer is looked
     /// for height by height.
     pub(crate) local: bool,
+    /// Whether they are over a prime tower; without one they may still
+    /// share their tool passes (`crate::shared_pass`).
+    pub(crate) tower: bool,
 }
 
 /// Whether the objects' layers differ (MixedLayeringTower.cpp
@@ -684,78 +687,20 @@ fn differ(objects: &[Object]) -> bool {
 
 /// The objects whose layers differ over a prime tower, or what the
 /// reference refuses of such a plate (Print.cpp
-/// `mixed_layering_tower_exclusion`). None where they do not differ or
-/// there is no tower.
+/// `mixed_layering_tower_exclusion`). None where they do not differ, and
+/// without a tower where what is refused over one is so
+/// (`shared_pass_layering_without_tower`).
 fn mixed(settings: &Settings, objects: &[Object]) -> Result<Option<Mixed>, Failure> {
-    if objects.len() < 2 || !has_tower(settings)? || !differ(objects) {
+    if objects.len() < 2 || !differ(objects) {
         return Ok(None);
     }
+    let tower = has_tower(settings)?;
+    match excluded(settings, objects, tower)? {
+        Some(refused) if tower => return Err(refused.into()),
+        Some(_) => return Ok(None),
+        None => {}
+    }
     let first = objects[0].first_print;
-    if (objects.iter()).any(|object| (object.first_print - first).abs() > EPSILON) {
-        return Err(
-            "The prime tower can print objects with different layer heights only when they share \
-             the first layer height. Set an initial layer height above 0, or give all objects the \
-             same layer height."
-                .into(),
-        );
-    }
-    if objects.iter().any(|object| object.raft_layers > 0) {
-        return Err(
-            "The prime tower cannot yet print objects with different layer heights over a raft. \
-             Remove the raft, or give all objects the same layer height."
-                .into(),
-        );
-    }
-    let nozzles: Vec<f64> = (settings.floats("nozzle_diameter")?.unwrap_or_default())
-        .into_iter()
-        .flatten()
-        .collect();
-    if nozzles.iter().any(|nozzle| *nozzle != nozzles[0])
-        || crate::rack::physical_nozzles(settings).is_some()
-    {
-        return Err(
-            "The prime tower cannot print objects with different layer heights on a printer with \
-             nozzles of different sizes. Give all objects the same layer height."
-                .into(),
-        );
-    }
-    let on = |key: &str| -> Result<bool, Failure> { Ok(settings.flag(key)? == Some(true)) };
-    if on("wipe_tower_no_sparse_layers")? {
-        return Err(
-            "The prime tower cannot yet print objects with different layer heights with \
-             \"No sparse layers\" on. Turn it off, or give all objects the same layer height."
-                .into(),
-        );
-    }
-    if settings.text("timelapse_type") == Some("1") {
-        return Err(
-            "The prime tower cannot yet print objects with different layer heights with a smooth \
-             timelapse. Use the traditional timelapse, or give all objects the same layer height."
-                .into(),
-        );
-    }
-    if on("wipe_tower_sparse_layers_combination")? {
-        return Err(
-            "The prime tower cannot yet print objects with different layer heights with \
-             \"Combine sparse layers\" on. Turn it off, or give all objects the same layer height."
-                .into(),
-        );
-    }
-    if on("dithering_local_z_mode")? {
-        return Err(
-            "The prime tower cannot yet print objects with different layer heights when the plate \
-             uses a mixed filament (Local-Z or mixed color sublayers). Give all objects the same \
-             layer height."
-                .into(),
-        );
-    }
-    if settings.text("print_sequence") == Some("by object") {
-        return Err(
-            "The prime tower cannot print objects with different layer heights by object. Print by \
-             layer, or give all objects the same layer height."
-                .into(),
-        );
-    }
     let heights = objects.iter().map(|object| object.params.layer_height);
     let finest = heights.clone().fold(f64::INFINITY, f64::min);
     let coarsest = heights.fold(0.0, f64::max);
@@ -763,6 +708,7 @@ fn mixed(settings: &Settings, objects: &[Object]) -> Result<Option<Mixed>, Failu
         finest,
         coarsest,
         local: objects.iter().any(|object| object.custom),
+        tower,
         objects: (objects.iter())
             .map(|object| edge_tower::PlateObject {
                 tops: layering::object_layers(&object.params, &object.profile, object.precise_z)
@@ -784,6 +730,75 @@ fn mixed(settings: &Settings, objects: &[Object]) -> Result<Option<Mixed>, Failu
             })
             .collect(),
     }))
+}
+
+/// What stands in the way of objects of different layers sharing a prime
+/// tower's layers, or their tool passes: with a `tower`, its own limits
+/// too.
+fn excluded(
+    settings: &Settings,
+    objects: &[Object],
+    tower: bool,
+) -> Result<Option<&'static str>, Failure> {
+    let first = objects[0].first_print;
+    if (objects.iter()).any(|object| (object.first_print - first).abs() > EPSILON) {
+        return Ok(Some(
+            "The prime tower can print objects with different layer heights only when they share \
+             the first layer height. Set an initial layer height above 0, or give all objects the \
+             same layer height.",
+        ));
+    }
+    if objects.iter().any(|object| object.raft_layers > 0) {
+        return Ok(Some(
+            "The prime tower cannot yet print objects with different layer heights over a raft. \
+             Remove the raft, or give all objects the same layer height.",
+        ));
+    }
+    let nozzles: Vec<f64> = (settings.floats("nozzle_diameter")?.unwrap_or_default())
+        .into_iter()
+        .flatten()
+        .collect();
+    if nozzles.iter().any(|nozzle| *nozzle != nozzles[0])
+        || crate::rack::physical_nozzles(settings).is_some()
+    {
+        return Ok(Some(
+            "The prime tower cannot print objects with different layer heights on a printer with \
+             nozzles of different sizes. Give all objects the same layer height.",
+        ));
+    }
+    let on = |key: &str| -> Result<bool, Failure> { Ok(settings.flag(key)? == Some(true)) };
+    if tower && on("wipe_tower_no_sparse_layers")? {
+        return Ok(Some(
+            "The prime tower cannot yet print objects with different layer heights with \
+             \"No sparse layers\" on. Turn it off, or give all objects the same layer height.",
+        ));
+    }
+    if settings.text("timelapse_type") == Some("1") {
+        return Ok(Some(
+            "The prime tower cannot yet print objects with different layer heights with a smooth \
+             timelapse. Use the traditional timelapse, or give all objects the same layer height.",
+        ));
+    }
+    if tower && on("wipe_tower_sparse_layers_combination")? {
+        return Ok(Some(
+            "The prime tower cannot yet print objects with different layer heights with \
+             \"Combine sparse layers\" on. Turn it off, or give all objects the same layer height.",
+        ));
+    }
+    if on("dithering_local_z_mode")? {
+        return Ok(Some(
+            "The prime tower cannot yet print objects with different layer heights when the plate \
+             uses a mixed filament (Local-Z or mixed color sublayers). Give all objects the same \
+             layer height.",
+        ));
+    }
+    if settings.text("print_sequence") == Some("by object") {
+        return Ok(Some(
+            "The prime tower cannot print objects with different layer heights by object. Print by \
+             layer, or give all objects the same layer height.",
+        ));
+    }
+    Ok(None)
 }
 
 /// The group a body is sliced in.

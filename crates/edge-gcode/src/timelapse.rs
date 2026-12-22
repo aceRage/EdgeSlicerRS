@@ -1167,6 +1167,7 @@ mod tests {
         };
         let part = |filament: usize| Layer {
             region: None,
+            pass: None,
             z: 0.2,
             height: 0.2,
             filament,

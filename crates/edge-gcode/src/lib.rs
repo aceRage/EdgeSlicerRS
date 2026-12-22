@@ -40,6 +40,7 @@ mod seam;
 mod seam_align;
 mod seam_plan;
 mod settings;
+mod shared_pass;
 mod simplify;
 mod small_area;
 mod smoothing;
@@ -85,6 +86,7 @@ pub use settings::{
     Plate, PrintSettings, PurgeDrop, Timelapse, TowerInterface, WallDirection, WallOrder,
     gcode_template,
 };
+pub use shared_pass::Pass;
 pub use smoothing::RateSmoothing;
 pub use spiral_vase::Spiral;
 
@@ -255,6 +257,10 @@ pub struct Layer<'a> {
     /// layer does (its tool change, fan, temperatures, travel between
     /// parts) goes by the filament's.
     pub region: Option<usize>,
+    /// The pass it shares with layers of other objects at nearly its
+    /// height (`shared_pass.rs`): their entries, a filament's together and
+    /// the lowest layer's first, make one layer of the file.
+    pub pass: Option<Pass>,
 }
 
 impl Layer<'_> {
@@ -597,7 +603,8 @@ pub fn write_timed(
         let run = run_of(index).unwrap_or(0);
         match groups.last_mut() {
             Some(group)
-                if layers[group.start].z == layer.z && own.last().map(|(r, _)| *r) == Some(run) =>
+                if layers[group.start].level() == layer.level()
+                    && own.last().map(|(r, _)| *r) == Some(run) =>
             {
                 group.end = index + 1
             }
@@ -2052,6 +2059,8 @@ struct State {
     primed: bool,
     /// A lift decided on at retraction, to be made by the travel that follows.
     pending_lift: Option<Lift>,
+    /// The pass being printed, where the layer is one (`shared_pass.rs`).
+    pass: Option<shared_pass::Visiting>,
     /// Down on a prime tower that stands lower than the layer
     /// ([`Layer::tower_z`]): the layer's height, to go back up to.
     lowered: Option<f64>,
@@ -3351,6 +3360,7 @@ impl Writer<'_> {
                 self.go(drop.park, None, RAM_PARK_SPEED, length)?;
             }
             None => {
+                self.pass_unloads();
                 self.tower_route(purge.start, self.state.position)?;
                 self.travel(purge.start, false, None)?;
                 self.prime()?;
@@ -3587,6 +3597,8 @@ impl Writer<'_> {
     ) -> Result<(), GcodeError> {
         let s = self.settings;
         let layer = &parts[0];
+        let (top, height) = layer.reported();
+        self.begin_pass(parts)?;
         // The layer's number among its object's, printing object by
         // object, for everything that goes by the first layers; the
         // print's own count otherwise.
@@ -3597,17 +3609,17 @@ impl Writer<'_> {
             writeln!(
                 self.out,
                 "; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}",
-                stream_double(layer.z),
-                stream_double(layer.height)
+                stream_double(top),
+                stream_double(height)
             )?;
         } else {
             writeln!(
                 self.out,
                 ";LAYER_CHANGE\n;Z:{:.3}\n;HEIGHT:{:.3}",
-                layer.z, layer.height
+                top, height
             )?;
         }
-        self.state.height_tag = layer.height;
+        self.state.height_tag = height;
         // The reference counts layers from 1 before the change and from 0 after it.
         self.variables
             .set("layer_num", Value::Int(index as i64 + 1));
@@ -3615,8 +3627,8 @@ impl Writer<'_> {
         // `process_layer`, `m_max_layer_z`), which the layer's templates
         // and the timelapse are given; by the end it is the print's top.
         self.variables
-            .set("max_layer_z", Value::Float(self.state.max_z.max(layer.z)));
-        self.variables.set("layer_z", Value::Float(layer.z));
+            .set("max_layer_z", Value::Float(self.state.max_z.max(top)));
+        self.variables.set("layer_z", Value::Float(top));
         if let Some(template) = &s.before_layer_change_gcode {
             self.custom("before_layer_change_gcode", template)?;
         }
@@ -3631,7 +3643,7 @@ impl Writer<'_> {
         // move of its own, which the spiral starts its ramp from
         // (GCode.cpp `change_layer`: "force to normal lift immediately in
         // spiral vase mode").
-        let z = layer.z + self.z_offset;
+        let z = layer.level() + self.z_offset;
         if s.spiral.is_some() {
             self.feed(s.z_speed);
             let feed_word = self.feed_word();
@@ -3651,7 +3663,7 @@ impl Writer<'_> {
             if s.retract_when_changing_layer {
                 self.retract(false)?;
             }
-            self.nozzle_photo(layer.z, None, false)?;
+            self.nozzle_photo(top, None, false)?;
         }
         // A bed-slinger with a smooth timelapse's tower takes its picture
         // as the layer starts, with no pull back (GCode.cpp
@@ -3659,13 +3671,13 @@ impl Writer<'_> {
         // is off once the tower takes the timelapse, and the i3 branch
         // after `change_layer`).
         if self.smooth_on_tower() {
-            self.timelapse(layer.z)?;
+            self.timelapse(top)?;
         }
         if let Some((_, Timelapse::LayerStart { .. })) = &s.time_lapse {
             // A farthest-point picture waits until the layer's farthest
             // point is known ([`Self::body`]).
             if !self.farthest_timelapse() {
-                self.timelapse(layer.z)?;
+                self.timelapse(top)?;
             }
         }
         if let Some(template) = &s.layer_change_gcode {
@@ -3815,7 +3827,7 @@ impl Writer<'_> {
                     used.1 += volume;
                 }
             }
-        } else if let Some(code) = self.codes.iter().find(|code| code.z == layer.z) {
+        } else if let Some(code) = self.codes.iter().find(|code| code.z == top) {
             self.layer_code(&code.code)?;
         }
         self.state.first_layer = own == 0;
@@ -3825,19 +3837,11 @@ impl Writer<'_> {
         self.shelters.clear();
         // The nozzle itself moves up with the layer's first travel.
         self.state.z = z;
-        self.state.max_z = self.state.max_z.max(layer.z);
+        self.state.max_z = self.state.max_z.max(top);
         self.below = if own == 0 {
             None
         } else {
-            // What is asked of it most often is within a wall's width
-            // of the outline beneath, and the corners of that outline
-            // grown by half a nozzle reach three times as far as that:
-            // by the widest nozzle a wall of this print may be laid
-            // with.
-            let widest = (self.all.iter())
-                .map(|filament| filament.nozzle_diameter)
-                .fold(s.nozzle_diameter, f64::max);
-            overhang::Below::new(layer.below, (1.5 * widest).max(0.6))
+            self.beneath(layer.below)
         };
         self.ground = (layer.landing)
             .filter(|_| self.below.is_some())
@@ -4011,7 +4015,7 @@ impl Writer<'_> {
                 .set("farthest_point_timelapse_enabled", Value::Bool(true));
             self.state.farthest = bambu_vars::farthest_point(parts);
             if self.state.farthest.is_none() {
-                self.timelapse(parts[0].z)?;
+                self.timelapse(parts[0].reported().0)?;
             }
         }
         // Two nozzles: the layer's farthest point and the nozzle printing
@@ -4032,6 +4036,15 @@ impl Writer<'_> {
             }
         }
         for (offset, layer) in parts.iter().enumerate() {
+            self.pass_beneath(layer.below);
+            // To the tower, a tool change and a picture from over a pass.
+            if layer.filament != self.state.tool
+                || !layer.tower.is_empty()
+                || layer.wipe.is_some()
+                || !layer.visits.is_empty()
+            {
+                self.pass_lift()?;
+            }
             // Two nozzles: before a change away from a nozzle that may take
             // the photo (`timelapse_head_ok`), on the tower before its
             // visit, without one before the change (GCode.cpp
@@ -4046,13 +4059,13 @@ impl Writer<'_> {
                     || layer.wipe.is_some()
                     || layer.filament != self.state.tool)
             {
-                self.placed_photo(layer.z, false)?;
+                self.placed_photo(layer.reported().0, false)?;
             }
             if traditional
                 && !self.state.pictured
                 && (!layer.tower.is_empty() || layer.wipe.is_some() || !layer.visits.is_empty())
             {
-                self.timelapse(layer.z)?;
+                self.timelapse(layer.reported().0)?;
             }
             // The stop of the copy the last tool printed, before the tool
             // change and the tower, which belong to no copy (GCode.cpp
@@ -4077,7 +4090,10 @@ impl Writer<'_> {
             }
             // Where the tower stands lower than the layer, what is laid
             // on it is laid down there.
-            let low = layer.tower_z.filter(|tower| *tower < layer.z - 1e-6);
+            let low = match layer.pass {
+                Some(pass) => Some(layer.tower_z.unwrap_or(pass.anchor)),
+                None => layer.tower_z.filter(|tower| *tower < layer.z - 1e-6),
+            };
             if !layer.visits.is_empty() {
                 for visit in layer.visits {
                     if visit.tool_change && layer.filament != self.state.tool {
@@ -4108,7 +4124,7 @@ impl Writer<'_> {
                 let in_place = self.change_tool(
                     layer.filament,
                     index,
-                    layer.z,
+                    layer.level(),
                     cursor + offset,
                     over,
                     enter,
@@ -4118,6 +4134,9 @@ impl Writer<'_> {
                     // (`force_travel`).
                     offset == 0 || laid_before,
                 )?;
+                if over.is_none() {
+                    self.pass_changed();
+                }
                 // A tool changed where it was comes round the tower and in
                 // through the gap in its wall (GCode.cpp `append_tcr2`, in
                 // place: `travel_to_tower_gap` after the change G-code).
@@ -4162,7 +4181,7 @@ impl Writer<'_> {
                         .map_or(0.0, |at| distance(at, wipe.start));
                     let s = self.settings;
                     self.go(wipe.start, None, s.travel_speed, length)?;
-                    let z = layer.z + self.z_offset;
+                    let z = self.state.z;
                     if self.state.height != Some(z) {
                         self.feed(s.z_speed);
                         let feed_word = self.feed_word();
@@ -4187,7 +4206,10 @@ impl Writer<'_> {
             self.tower_lines(layer.tower, low, layer.wipe.is_some())?;
             self.state.tower_first = false;
             // Straight up off the tower before going anywhere.
-            self.leave_tower()?;
+            if !self.pass_leaves_tower() {
+                self.leave_tower()?;
+            }
+            self.pass_visit(layer.z);
             self.state.routing.outside_once |= towered;
             // Ironing has a fan speed of its own once the fan is on at
             // all (CoolingBuffer.cpp: not on the first layers it is
@@ -4205,9 +4227,12 @@ impl Writer<'_> {
             // `process_layer`, l.9779 and 9911 at the pin), so either
             // prints copy by copy, as the reference prints every plate (the
             // loop over `instances_to_print`).
+            // So does a pass: the nozzle goes from one copy to the next over
+            // all of them.
             let by_copy = (self.stringing_grid().is_some()
                 || self.all[0].label_comments
-                || self.all[0].listed_order)
+                || self.all[0].listed_order
+                || self.in_pass())
                 && !self.copies().is_empty();
             if self.labelling().is_none() && !by_copy {
                 let around: Vec<&ExtrusionLoop> = layer.around.iter().collect();
@@ -4247,6 +4272,7 @@ impl Writer<'_> {
                 .then(|| self.settings.plate.tower_at.or(self.all[0].plate.tower_at))
                 .flatten();
             for copy in labels::order(&copies, &present, tower, self.all[0].listed_order) {
+                self.pass_visit(layer.z);
                 self.stringing_copy(copy)?;
                 self.begin_copy(copy)?;
                 let own: Vec<&ExtrusionLoop> = (layer.around.iter().zip(&brims))
@@ -4263,6 +4289,7 @@ impl Writer<'_> {
                 self.end_copy(copy)?;
             }
         }
+        self.pass_lift()?;
         if self.pause_target > 0.0 {
             self.pause_block()?;
         }
@@ -4273,20 +4300,20 @@ impl Writer<'_> {
         {
             let (inline, placed) = (photos.inline(), photos.placed);
             if inline && !self.state.pictured {
-                self.placed_photo(parts[0].z, true)?;
+                self.placed_photo(parts[0].reported().0, true)?;
             }
             if placed && !self.state.pictured {
-                self.placed_photo(parts[0].z, false)?;
+                self.placed_photo(parts[0].reported().0, false)?;
             }
             self.state.farthest = None;
         }
         if traditional && !towered_layer && !self.state.pictured {
-            self.timelapse(parts[0].z)?;
+            self.timelapse(parts[0].reported().0)?;
         }
         // The farthest point missed (nothing laid ended within 0.5 mm of
         // it): the picture at the layer's end, as there.
         if self.state.farthest.take().is_some() && !self.state.pictured {
-            self.timelapse(parts[0].z)?;
+            self.timelapse(parts[0].reported().0)?;
         }
         self.interface_fan(None)?;
         self.fan_over_air(false)?;
@@ -4935,7 +4962,7 @@ impl Writer<'_> {
             let pictured = picture && !self.state.pictured && !rest.is_empty();
             if self.settings.infill_first {
                 if pictured {
-                    self.timelapse(layer.z)?;
+                    self.pass_picture(layer)?;
                 }
                 self.lines(&rest, layer.shelter)?;
             }
@@ -4944,7 +4971,7 @@ impl Writer<'_> {
             self.lines(&with_walls, layer.shelter)?;
             if !self.settings.infill_first {
                 if pictured {
-                    self.timelapse(layer.z)?;
+                    self.pass_picture(layer)?;
                 }
                 self.lines(&rest, layer.shelter)?;
                 // Then the loops left hanging in mid air, now that the
@@ -6955,6 +6982,9 @@ impl Writer<'_> {
     /// unless it leaves an outer wall, which always retracts. `role` is
     /// what the move is to, where it goes to a line.
     fn travel(&mut self, to: Point2, sheltered: bool, role: Option<Role>) -> io::Result<()> {
+        if self.pass_travel(to)? {
+            return Ok(());
+        }
         let s = self.settings;
         self.forget_motion();
         let from = self.state.position;
@@ -7695,7 +7725,9 @@ impl Writer<'_> {
             self.state.pending_lift = Some(match s.lift {
                 // In spiral vase mode the nozzle goes straight up at once
                 // (GCodeWriter.cpp `lift`, `spiral_vase`).
-                _ if s.spiral.is_some() => Lift::Normal,
+                // And in a pass, where a ramp or a spiral would swing out
+                // below the copy beside.
+                _ if s.spiral.is_some() || self.in_pass() => Lift::Normal,
                 Lift::Auto if layer_change => Lift::Spiral,
                 Lift::Auto => Lift::Slope,
                 chosen => chosen,

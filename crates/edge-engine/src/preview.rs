@@ -21,17 +21,15 @@ impl Sliced {
     /// skirt and brim, supports, walls, fill. Moves between lines are not
     /// part of it, nor is the order of lines within each of those.
     pub fn strokes(&self, index: usize) -> Vec<Stroke> {
-        let from = self.entries.partition_point(|entry| entry.layer < index);
-        let turns = self.entries[from..]
-            .iter()
-            .take_while(|entry| entry.layer == index);
+        // In a pass with other layers its turns stand among theirs.
+        let turns = (self.entries.iter().enumerate()).filter(|(_, entry)| entry.layer == index);
         let mut strokes = Vec::new();
-        for (turn, entry) in turns.enumerate() {
+        for (turn, (at, entry)) in turns.enumerate() {
             let (filament, tower) = (&entry.filament, &entry.lines);
             let number = self.slots[*filament];
             // A ram is laid by the tool that had the turn before.
             // So is what it lays on the tower before it is put away.
-            if let Some(before) = (from + turn).checked_sub(1).map(|at| &self.entries[at]) {
+            if let Some(before) = at.checked_sub(1).map(|at| &self.entries[at]) {
                 let ram = entry.ram.iter().flat_map(|ram| &ram.lines);
                 strokes.extend(entry.before.iter().chain(ram).map(|line| Stroke {
                     role: line.role,

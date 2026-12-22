@@ -72,6 +72,7 @@ fn print(
 ) -> (String, Summary) {
     let layers = [Layer {
         region: None,
+        pass: None,
         z: 0.2,
         height: 0.2,
         filament: 0,

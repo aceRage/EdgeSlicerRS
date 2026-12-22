@@ -80,6 +80,7 @@ fn layer<'a>(
 ) -> Layer<'a> {
     Layer {
         region: None,
+        pass: None,
         z,
         height: 0.2,
         filament: 0,

@@ -163,6 +163,8 @@ pub struct Sliced {
     pub support: SupportSettings,
     pub adhesion: AdhesionSettings,
     pub tower_settings: TowerSettings,
+    /// Where the prime tower was moved to, on which plate, if it was.
+    pub(crate) tower_moved_to: Option<(usize, f64, f64)>,
     /// Where on the bed a bare model was put, when it was.
     pub centred: Option<(f64, f64)>,
     /// Elephant foot compensation in mm, and the layers it is spread over.
@@ -240,6 +242,8 @@ pub struct Sliced {
     /// (layer, index into `used`, what that tool prints on the tower when
     /// its turn comes), in the order printed.
     pub(crate) entries: Vec<Entry>,
+    /// The layers printed in one pass together.
+    pub(crate) passes: crate::shared_pass::Passes,
     /// Things settled before slicing that the person should know of.
     pub remarks: Vec<String>,
     /// The calibration sliced for, which the G-code changes from layer
@@ -2725,7 +2729,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Objects of different layer heights share the tower: its layers follow
     // the finest one's.
     let ladder = tower_ladder(&settings, layering.mixed.as_ref())?;
-    if layering.mixed.is_some() && tower_settings.bambu_tower && tools.len() > 1 {
+    let mixed_tower = layering.mixed.as_ref().filter(|mixed| mixed.tower);
+    if mixed_tower.is_some() && tower_settings.bambu_tower && tools.len() > 1 {
         return Err(
             "objects of different layer heights over a Bambu Lab printer's prime tower: not done \
              yet; no G-code was written. Turn the prime tower off, or give all objects the same \
@@ -2733,34 +2738,92 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .into(),
         );
     }
-    let (finest_layer, purge_factor) = match &layering.mixed {
+    let (finest_layer, purge_factor) = match mixed_tower {
         Some(mixed) => (
             mixed.finest,
-            edge_tower::purge_factor(&ladder, &mixed.objects),
+            edge_tower::purge_factor(&ladder, &mixed.objects, false),
         ),
         None => (layer_height, 1.0),
     };
+    // Layers of different objects printed in one pass (`crate::shared_pass`).
+    let may_share = layering.mixed.is_some()
+        && sequence.is_none()
+        && crate::shared_pass::allowed(&settings, tools.len())?;
+    let codes_at: Vec<f64> = (custom_gcode.iter())
+        .flat_map(|info| &info.items)
+        .map(|item| item.print_z)
+        .collect();
+    let model_hulls: Vec<Polygon> = if may_share {
+        (objects.iter())
+            .map(|mesh| {
+                edge_geom::convex_hull(
+                    (mesh.vertices.iter())
+                        .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let sharing_objects = |hulls: Vec<Polygon>| -> Vec<crate::shared_pass::SharingObject> {
+        let of = layering.mixed.iter().flat_map(|mixed| &mixed.objects);
+        (hulls.into_iter().zip(of))
+            .map(|(hull, object)| crate::shared_pass::SharingObject {
+                hull,
+                filaments: object.filaments.clone(),
+            })
+            .collect()
+    };
+    let ground_with = |purge_factor: f64| edge_tower::Ground {
+        bed: print.bed.unwrap_or_default(),
+        filaments: tools.iter().map(|filament| filament - 1).collect(),
+        layer_height: finest_layer,
+        first_layer_height,
+        height: f64::from(max[2] - min[2]),
+        purge_factor,
+    };
+    // The tower as it would be with no pass shared: what the objects are to
+    // keep clear of (`mixed_layering_shared_tower_footprint`).
+    let apart_size = match mixed_tower {
+        Some(_) if may_share && tower_settings.enabled => {
+            edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
+        }
+        _ => None,
+    };
+    // Sized for shared passes where they are sure to be made
+    // (`Print::estimate_plate_wipe_tower_footprint`).
+    let purge_factor = match (mixed_tower, apart_size) {
+        (Some(mixed), Some(size))
+            if purge_factor > 1.0
+                && codes_at.is_empty()
+                && !(0..objects.len()).any(|place| {
+                    has_supports(&settings, own.iter().find(|own| own.object == place))
+                })
+                && crate::shared_pass::sure(
+                    &settings,
+                    &sharing_objects(model_hulls.clone()),
+                    &(instance_labels.iter())
+                        .map(|label| label.object)
+                        .collect::<Vec<_>>(),
+                    &crate::shared_pass::tower_outline((tower_settings.x, tower_settings.y), size),
+                )? =>
+        {
+            edge_tower::purge_factor(&ladder, &mixed.objects, true)
+        }
+        _ => purge_factor,
+    };
     let mut tower_moved: Option<String> = None;
+    let mut tower_moved_to = None;
     // A tower whose saved place no longer fits it is moved onto the bed
     // as the reference's command line moves it before slicing
     // (Snapmaker_Orca.cpp, PartPlate.cpp `estimate_wipe_tower_polygon`).
-    if let Some(bed) = print
-        .bed
-        .filter(|_| tower_settings.enabled && tools.len() > 1)
-    {
+    if print.bed.is_some() && tower_settings.enabled && tools.len() > 1 {
         let meshes: Vec<&Mesh> = if objects.is_empty() {
             bodies.iter().map(|body| &body.solid).collect()
         } else {
             objects.iter().collect()
         };
-        let ground = edge_tower::Ground {
-            bed,
-            filaments: tools.iter().map(|filament| filament - 1).collect(),
-            layer_height: finest_layer,
-            first_layer_height,
-            height: f64::from(max[2] - min[2]),
-            purge_factor,
-        };
+        let ground = ground_with(purge_factor);
         let obstacles = || -> Result<Vec<Polygon>, edge_clip::ClipError> {
             let mut obstacles = Vec::with_capacity(meshes.len());
             for (index, mesh) in meshes.iter().enumerate() {
@@ -2810,6 +2873,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ));
             tower_settings.x = moved.x;
             tower_settings.y = moved.y;
+            tower_moved_to = Some((plate, moved.x, moved.y));
         }
     }
     // A tower that leaves out the layers with no tool change stands lower
@@ -2849,14 +2913,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         Vec::new()
     };
     if let Some(clearance) = &clearance {
-        let ground = edge_tower::Ground {
-            bed: print.bed.unwrap_or_default(),
-            filaments: tools.iter().map(|filament| filament - 1).collect(),
-            layer_height: finest_layer,
-            first_layer_height,
-            height: f64::from(max[2] - min[2]),
-            purge_factor,
-        };
+        let ground = ground_with(purge_factor);
         if let Some(size) = edge_tower::estimated_size(&settings, &tower_settings, &ground)?
             && !edge_tower::estimate_clears(
                 clearance,
@@ -2985,14 +3042,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect();
         let tower = if tower_on && !by_plate_map {
-            let ground = edge_tower::Ground {
-                bed: print.bed.unwrap_or_default(),
-                filaments: tools.iter().map(|filament| filament - 1).collect(),
-                layer_height: finest_layer,
-                first_layer_height,
-                height: f64::from(max[2] - min[2]),
-                purge_factor,
-            };
+            let ground = ground_with(purge_factor);
             edge_tower::estimated_size(&settings, &tower_settings, &ground)?.map(
                 |(width, depth, brim)| {
                     let (x, y) = (tower_settings.x, tower_settings.y);
@@ -3080,69 +3130,139 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         _ => None,
     };
-    let mut orders = match nozzle_orders {
-        Some(sequences) => (sequences.iter())
-            .map(|layer| {
-                (layer.iter())
-                    .filter_map(|filament| tools.binary_search(&(*filament as usize + 1)).ok())
-                    .collect()
-            })
-            .collect(),
-        None => crate::order::layers(on_bed, &later, |from, to| {
-            let (old, new) = (tools[from] - 1, tools[to] - 1);
-            match &nozzles {
-                Some(map) => {
-                    tower_settings.change_cost_on(old, new, map.extruder(new), filament_count)
+    let mut pass_note: Option<String> = None;
+    // Printed as they stand, and again with each pass's layers as one at its
+    // lowest, the others then left without an order of their own.
+    let settle = |later: &[Vec<usize>],
+                  passes: Option<&crate::shared_pass::Passes>|
+     -> Result<Vec<Vec<usize>>, Failure> {
+        let mut orders: Vec<Vec<usize>> = match &nozzle_orders {
+            Some(sequences) => (sequences.iter())
+                .map(|layer| {
+                    (layer.iter())
+                        .filter_map(|filament| tools.binary_search(&(*filament as usize + 1)).ok())
+                        .collect()
+                })
+                .collect(),
+            None => crate::order::layers(on_bed.clone(), later, |from, to| {
+                let (old, new) = (tools[from] - 1, tools[to] - 1);
+                match &nozzles {
+                    Some(map) => {
+                        tower_settings.change_cost_on(old, new, map.extruder(new), filament_count)
+                    }
+                    None => tower_settings.change_cost(old, new),
                 }
-                None => tower_settings.change_cost(old, new),
+            }),
+        };
+        // Cyclic tool changes: every layer above the first, and the first
+        // too where asked, in one fixed order (ToolOrdering.cpp
+        // `reorder_extruders_for_minimum_flush_volume`, `get_custom_seq`).
+        // The first layer otherwise keeps the order it was given for the
+        // bed, which the reference does not turn to start from the tool in
+        // hand either way.
+        if tools.len() > 1 && settings.text("toolchange_ordering") == Some("cyclic") {
+            let count = settings
+                .texts("filament_diameter")
+                .map_or(tools.len(), <[String]>::len);
+            let whole = |key: &str| -> Result<Vec<i64>, Failure> {
+                Ok((settings.floats(key)?.unwrap_or_default().into_iter())
+                    .map(|number| number.unwrap_or(0.0) as i64)
+                    .collect())
+            };
+            let other_layers = crate::order::other_layers_sequences(
+                settings
+                    .integer("other_layers_print_sequence_nums")?
+                    .unwrap_or(0),
+                &whole("other_layers_print_sequence")?,
+            );
+            let sequence = crate::order::cyclic_sequence(
+                settings.text("toolchange_cyclic_order").unwrap_or(""),
+                &other_layers,
+                count,
+            );
+            let from = if settings.flag("toolchange_cyclic_first_layer")? == Some(true) {
+                0
+            } else {
+                1
+            };
+            for order in orders.iter_mut().skip(from) {
+                if !order.is_empty() {
+                    *order = crate::order::cyclic(order, &sequence, |tool| tools[tool] as u32);
+                }
             }
-        }),
+        }
+        // A layer with nothing of the part on it still has its place, for
+        // the tool in hand.
+        let mut in_hand: Option<usize> = None;
+        for (index, order) in orders.iter_mut().enumerate() {
+            if passes.is_some_and(|passes| passes.anchor(index) != index) {
+                continue;
+            }
+            if order.is_empty() {
+                order.push(in_hand.unwrap_or(0));
+            }
+            in_hand = order.last().copied();
+        }
+        Ok(orders)
     };
-    // Cyclic tool changes: every layer above the first, and the first
-    // too where asked, in one fixed order (ToolOrdering.cpp
-    // `reorder_extruders_for_minimum_flush_volume`, `get_custom_seq`).
-    // The first layer otherwise keeps the order it was given for the
-    // bed, which the reference does not turn to start from the tool in
-    // hand either way.
-    if tools.len() > 1 && settings.text("toolchange_ordering") == Some("cyclic") {
-        let count = settings
-            .texts("filament_diameter")
-            .map_or(tools.len(), <[String]>::len);
-        let whole = |key: &str| -> Result<Vec<i64>, crate::Failure> {
-            Ok((settings.floats(key)?.unwrap_or_default().into_iter())
-                .map(|number| number.unwrap_or(0.0) as i64)
-                .collect())
-        };
-        let other_layers = crate::order::other_layers_sequences(
-            settings
-                .integer("other_layers_print_sequence_nums")?
-                .unwrap_or(0),
-            &whole("other_layers_print_sequence")?,
+    let mut orders = settle(&later, None)?;
+    let mut passes = crate::shared_pass::Passes::alone(layers.len());
+    if let Some(mixed) = layering.mixed.as_ref().filter(|_| may_share) {
+        let tower = apart_size.map(|size| {
+            crate::shared_pass::tower_outline((tower_settings.x, tower_settings.y), size)
+        });
+        let tops: Vec<f64> = (0..layers.len())
+            .map(|index| heights.top_of(index))
+            .collect();
+        let filaments: Vec<usize> = used.iter().map(|filament| filament - 1).collect();
+        let (sharing, sharers) = sharing_layers(
+            mixed,
+            &layering.group_of,
+            &tops,
+            &objects,
+            &Printed {
+                layers: &layers,
+                walls: &walls_by,
+                fills: &fills_by,
+                filaments: &filaments,
+                supports: &supports,
+                support_group: &support_group,
+            },
         );
-        let sequence = crate::order::cyclic_sequence(
-            settings.text("toolchange_cyclic_order").unwrap_or(""),
-            &other_layers,
-            count,
-        );
-        let from = if settings.flag("toolchange_cyclic_first_layer")? == Some(true) {
-            0
-        } else {
-            1
-        };
-        for order in orders.iter_mut().skip(from) {
-            if !order.is_empty() {
-                *order = crate::order::cyclic(order, &sequence, |tool| tools[tool] as u32);
+        let every: Vec<Vec<usize>> = std::iter::once(on_bed.clone())
+            .chain(later.iter().cloned())
+            .collect();
+        let planned = crate::shared_pass::plan(
+            &settings,
+            &ladder,
+            &sharing,
+            &sharers,
+            tower.as_ref(),
+            &codes_at,
+            &every,
+        )?;
+        passes.crowded = planned.crowded;
+        if planned.sharing() > 0 {
+            // Kept only where the print then makes fewer changes (Print.cpp,
+            // `plan.with`, `plan.without`).
+            let merged = planned.merged(&every);
+            let together = settle(merged.get(1..).unwrap_or_default(), Some(&planned))?;
+            let (without, with) = (
+                crate::shared_pass::changes(&orders),
+                crate::shared_pass::changes(&together),
+            );
+            if with < without {
+                pass_note = Some(format!(
+                    "The objects have different layer heights. Where their layers are less than \
+                     the finest layer height apart, they print in one pass per filament and share \
+                     their tool changes: {} of {} layers share, and the plate makes {with} tool \
+                     changes instead of {without}.",
+                    planned.sharing(),
+                    layers.len()
+                ));
+                (orders, passes) = (together, planned);
             }
         }
-    }
-    // A layer with nothing of the part on it still has its place, for
-    // the tool in hand.
-    let mut in_hand: Option<usize> = None;
-    for order in &mut orders {
-        if order.is_empty() {
-            order.push(in_hand.unwrap_or(0));
-        }
-        in_hand = order.last().copied();
     }
     if let Some(mut grouped) = grouped_for_watch {
         let filaments = |order: &[usize]| -> Vec<u32> {
@@ -3171,8 +3291,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .to_owned(),
         );
     }
-    if !layering.plain() {
-        order_notes.extend(crate::unfollowed::shared_pass_note(&settings, tools.len()));
+    if layering.mixed.is_some() && sequence.is_none() {
+        order_notes.extend(crate::shared_pass::not_done(&settings, tools.len()));
     }
     order_notes.extend(crate::spiral::object_notes(
         &settings,
@@ -3351,15 +3471,18 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     } else {
         last
     };
+    // Of the layers printed in one pass only the lowest, where their changes
+    // are made, has one.
     let mut on: Vec<(f64, bool)> = (tops.iter().enumerate())
         .map(|(index, top)| {
             let printed =
                 index < under || !layers[index].regions.is_empty() || !rams[index].is_empty();
-            (*top, Some(index) <= last && printed)
+            let begins = passes.anchor(index) == index;
+            (*top, Some(index) <= last && begins && printed)
         })
         .collect();
     let up_to = last.map_or(0, |last| last + 1);
-    ladder.close_gaps(&mut on[..up_to]);
+    ladder.close_gaps(&mut on[..up_to], |index| passes.anchor(index) == index);
     let stands = ladder.stands(&on);
     let mut tower = if bambus {
         let start = (orders.first())
@@ -3378,30 +3501,54 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         bambu_visits = laid.visits;
         laid.tower
     } else {
-        if layering.mixed.is_some() {
+        if mixed_tower.is_some() {
             // Print.cpp `mixed_layering_extra_tool_changes`,
             // `warn_mixed_layering`.
             let extra: usize = (rams.iter().zip(&stands))
                 .filter(|(_, stand)| **stand == edge_tower::Stand::Joins)
                 .map(|(changes, _)| changes.len())
                 .sum();
-            if extra > 0 {
+            if passes.sharing() > 0 {
+                let mut left = match extra {
+                    0 => String::new(),
+                    1 => " 1 tool change could not be shared.".to_owned(),
+                    _ => format!(" {extra} tool changes could not be shared."),
+                };
+                if extra > 0 && passes.crowded {
+                    left.push_str(
+                        " Some objects stand too close to each other or to the prime tower to \
+                         share them.",
+                    );
+                }
+                if let Some(note) = pass_note.as_mut() {
+                    note.push_str(&left);
+                }
+            } else if extra > 0 {
                 let all: usize = rams.iter().map(Vec::len).sum();
+                let apart = match passes.crowded {
+                    true => format!(
+                        " Objects at least {} mm apart from each other and from the prime tower \
+                         would share them.",
+                        crate::shared_pass::clearance(&settings)?
+                    ),
+                    false => String::new(),
+                };
                 order_notes.push(format!(
                     "The objects have different layer heights, so they cannot share their tool \
                      changes. This plate needs {extra} extra tool changes ({all} in all), which \
-                     add purging and make the prime tower larger."
+                     add purging and make the prime tower larger.{apart}"
                 ));
             }
         }
         if (stands[..up_to].iter()).all(|stand| *stand == edge_tower::Stand::Own)
-            && layering.mixed.is_none()
+            && mixed_tower.is_none()
         {
             edge_tower::plan_changes(&rams, &heights.all(), &tower_settings)?
         } else {
             edge_tower::plan_standing(&rams, &tops, &stands, &tower_settings)?
         }
     };
+    order_notes.extend(pass_note);
     // And by what the tower lays, layer by layer (Print.cpp
     // `validate_compacted_wipe_tower_clearance`).
     if let Some(clearance) = &clearance {
@@ -3445,8 +3592,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
     // Each tool's turn on a layer, as its regions there, in order.
     let tool_orders = orders;
-    let orders: Vec<Vec<usize>> = (tool_orders.iter().enumerate())
-        .map(|(index, order)| {
+    let orders: Vec<Vec<usize>> = (0..tool_orders.len())
+        .map(|index| {
+            // A pass's tools, on each of its layers they print on.
+            let alone = passes.members(passes.anchor(index)).len() == 1;
+            let order = &tool_orders[passes.anchor(index)];
             order
                 .iter()
                 .flat_map(|tool| {
@@ -3456,7 +3606,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let printing: Vec<usize> = (mine.iter().copied())
                         .filter(|filament| index < layers.len() && on_layer(*filament, index))
                         .collect();
-                    if printing.is_empty() {
+                    if printing.is_empty() && !alone {
+                        Vec::new()
+                    } else if printing.is_empty() {
                         mine.into_iter().take(1).collect()
                     } else {
                         printing
@@ -3765,7 +3917,26 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut held = (orders.first())
         .and_then(|order| order.first())
         .map(|filament| tool_of[*filament]);
-    for (index, order) in orders.iter().enumerate() {
+    for index in 0..orders.len() {
+        // Each tool's turn on the layer; in a pass, on each layer of the pass
+        // in turn, the lowest first.
+        let turns: Vec<(usize, usize)> = match passes.members(index) {
+            members if members.len() == 1 => {
+                (orders[index].iter().map(|filament| (index, *filament))).collect()
+            }
+            members => (tool_orders[index].iter())
+                .flat_map(|tool| {
+                    members.clone().flat_map(|layer| {
+                        (orders[layer].iter())
+                            .filter(|filament| tool_of[**filament] == *tool)
+                            .map(move |filament| (layer, *filament))
+                    })
+                })
+                .collect(),
+        };
+        if turns.is_empty() {
+            continue;
+        }
         let mut blocks = tower.layers[index].changes.iter();
         let laid_tower = &tower.layers[index];
         let mut finish = Some(&laid_tower.finish);
@@ -3776,7 +3947,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // wall, a layer with no change) go to the layer's first turn, each
         // change's to the turn it starts.
         let mut visits = bambu_visits.get(index).into_iter().flatten().peekable();
-        for (turn, filament) in order.iter().enumerate() {
+        for (turn, (layer, filament)) in turns.iter().enumerate() {
             let mut lines = Vec::new();
             let (mut ram, mut enter, mut wipe, mut laid) = (None, Vec::new(), None, 0);
             let mut mine: Vec<edge_gcode::TowerVisit> = Vec::new();
@@ -3833,7 +4004,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 laid = lines.len();
             }
             entries.push(Entry {
-                layer: index,
+                layer: *layer,
                 filament: *filament,
                 lines,
                 before,
@@ -3850,7 +4021,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // What is written at each printed layer, from the items set there.
     let mut printed: Vec<(f64, Vec<usize>)> = Vec::new();
     for entry in &entries {
-        let top = heights.top_of(entry.layer);
+        let top = heights.top_of(passes.members(passes.anchor(entry.layer)).end - 1);
         if printed.last().is_none_or(|(z, _)| *z != top) {
             printed.push((top, Vec::new()));
         }
@@ -3936,6 +4107,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         order_notes,
         paint_notes,
         entries,
+        passes,
         remarks,
         calibration,
         timings: Timings {
@@ -3952,6 +4124,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         codes,
         code_notes,
         plate_facts,
+        tower_moved_to,
     })
 }
 
@@ -4407,6 +4580,31 @@ impl Sliced {
         self.heights.top_of(index)
     }
 
+    /// For each entry, whether it is the first on its layer.
+    pub(crate) fn starts(&self) -> Vec<bool> {
+        let mut begun = vec![false; self.layers.len()];
+        (self.entries.iter())
+            .map(|turn| !std::mem::replace(&mut begun[turn.layer], true))
+            .collect()
+    }
+
+    /// The pass layer `index` is printed in with others, if it is.
+    fn pass_of(&self, index: usize) -> Option<edge_gcode::Pass> {
+        let anchor = self.passes.anchor(index);
+        let members = self.passes.members(anchor);
+        (members.len() > 1).then(|| {
+            let top = self.top_of(members.end - 1);
+            edge_gcode::Pass {
+                anchor: self.top_of(anchor),
+                top,
+                height: top
+                    - anchor
+                        .checked_sub(1)
+                        .map_or(0.0, |below| self.top_of(below)),
+            }
+        })
+    }
+
     /// The first layer's entries' skirt and brim loops, and their
     /// support lines with the stretches of brim that go before them, where
     /// the brim is shared out by filament (`brim_shares`): each piece to
@@ -4601,6 +4799,9 @@ impl Sliced {
             print.tower_mesh_bottom = self.tower.mesh_bottom;
             print.own_heights = self.below.is_some();
             print.over_raft = over_raft(&|raft| raft.group == 0);
+            if let Some((plate, x, y)) = self.tower_moved_to {
+                state_tower_place(&mut print.config, plate, x, y);
+            }
         }
         if let Some(params) = &self.calibration {
             let mut calibration = params.for_writer(&self.settings, self.print.bambu)?;
@@ -4651,11 +4852,12 @@ impl Sliced {
         // sets speeds of its own for them: its settings, as the filament
         // that lays them prints them. The stretches of a shared brim, laid
         // ahead of the first layer's, are the filament's own.
+        let starts = self.starts();
         let mut support_own: Vec<Vec<Option<usize>>> = vec![Vec::new(); self.entries.len()];
         let mut prints_of: std::collections::BTreeMap<(usize, usize), usize> = Default::default();
         for (entry, turn) in self.entries.iter().enumerate() {
-            let starts = entry == 0 || self.entries[entry - 1].layer != turn.layer;
-            let Some(groups) = (self.support_group.get(turn.layer)).filter(|_| starts) else {
+            let Some(groups) = (self.support_group.get(turn.layer)).filter(|_| starts[entry])
+            else {
                 continue;
             };
             let filament = self.slots[turn.filament];
@@ -4695,7 +4897,8 @@ impl Sliced {
             .enumerate()
             .map(|(entry, turn)| {
                 let (index, filament) = (turn.layer, &turn.filament);
-                let starts = entry == 0 || self.entries[entry - 1].layer != index;
+                let starts = starts[entry];
+                let anchor = self.passes.anchor(index);
                 let own = &self.walls_by[*filament][index];
                 edge_gcode::Layer {
                     z: self.top_of(index),
@@ -4718,7 +4921,7 @@ impl Sliced {
                         wipe_path: &wipe.wipe_path,
                     }),
                     tower: &turn.lines[turn.laid..],
-                    tower_z: self.tower.layers.get(index).and_then(|layer| layer.z),
+                    tower_z: self.tower.layers.get(anchor).and_then(|layer| layer.z),
                     tower_first: turn.first_speed.1,
                     visits: &turn.visits,
                     around: match shared.get(entry) {
@@ -4743,6 +4946,7 @@ impl Sliced {
                     },
                     landing: self.landings.get(index),
                     region: region_of[*filament],
+                    pass: self.pass_of(index),
                 }
             })
             .collect();
@@ -4907,19 +5111,28 @@ impl Sliced {
             .filter(|_| routed)
             .map(|index| {
                 (self.surfaces_by.iter())
-                    .flat_map(|surfaces| &surfaces[index])
+                    .flat_map(|surfaces| surfaces[self.passes.members(index)].iter().flatten())
                     .filter(|surface| surface.kind == edge_infill::SurfaceKind::Top)
                     .map(|surface| surface.area.clone())
                     .collect()
             })
             .collect();
         let mut slices = Vec::new();
+        // A pass's layers together, for what goes by the file's layers.
+        let together = self.passes.outlines(&outlines);
+        let pass_outline = |layer: usize| match together.get(self.passes.anchor(layer)) {
+            Some(all) if !all.is_empty() => all.as_slice(),
+            _ => outlines[layer],
+        };
         for turn in from.iter().map(|at| &self.entries[*at]).filter(|_| routed) {
             let index = turn.layer;
             let walls = self.walls.params(self.height_of(index), index == 0)?;
             slices.push(edge_gcode::Slices {
-                outline: &self.layers[index].regions,
-                tops: &tops[index],
+                outline: match self.passes.members(self.passes.anchor(index)).len() {
+                    1 => &self.layers[index].regions,
+                    _ => pass_outline(index),
+                },
+                tops: &tops[self.passes.anchor(index)],
                 spacing: walls.inner.spacing,
                 outer_width: walls.outer.width,
             });
@@ -4932,9 +5145,12 @@ impl Sliced {
         let mut printed: Vec<&[ExPolygon]> = Vec::new();
         for (entry, at) in from.iter().enumerate() {
             let turn = &self.entries[*at];
-            if entry == 0 || self.entries[from[entry - 1]].layer != turn.layer || starts_run(entry)
+            let anchor = |layer: usize| self.passes.anchor(layer);
+            if entry == 0
+                || anchor(self.entries[from[entry - 1]].layer) != anchor(turn.layer)
+                || starts_run(entry)
             {
-                printed.push(outlines[turn.layer]);
+                printed.push(pass_outline(turn.layer));
             }
         }
         let profiles: Vec<&edge_contour::LayerProfiles> = match &split {
@@ -5002,6 +5218,139 @@ fn support_filaments(plate: &Settings, own: Option<&crate::OwnObject>) -> Vec<us
         .into_iter()
         .filter(|filament| *filament > 0)
         .collect()
+}
+
+/// Puts where the prime tower stands in the settings the file lists, as the
+/// reference does (its `Print::apply` has the place it found): the plate's
+/// own of the values `wipe_tower_x` and `wipe_tower_y` have.
+fn state_tower_place(config: &mut [(String, String)], plate: usize, x: f64, y: f64) {
+    for (key, value) in config {
+        let at = match key.as_str() {
+            "wipe_tower_x" => x,
+            "wipe_tower_y" => y,
+            _ => continue,
+        };
+        let mut places: Vec<String> = value.split(',').map(str::to_owned).collect();
+        // A plate with no value of its own has the first's.
+        let place = if plate < places.len() { plate } else { 0 };
+        places[place] = format!("{}", (at * 1000.0).round() / 1000.0);
+        *value = places.join(",");
+    }
+}
+
+/// Whether an object has supports, or may have them where it is painted or
+/// marked so (`uses_support_filament`).
+fn has_supports(plate: &Settings, own: Option<&crate::OwnObject>) -> bool {
+    let on = |key: &str| {
+        (own.and_then(|own| own.settings.iter().find(|(name, _)| name == key)))
+            .map(|(_, value)| value.as_str())
+            .or_else(|| plate.text(key))
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .is_some_and(|value| value > 0.0)
+    };
+    on("enable_support")
+        || on("raft_layers")
+        || own.is_some_and(|own| !own.support_paint.is_empty())
+}
+
+/// The lines a print's objects are told apart by, layer by layer.
+struct Printed<'a> {
+    layers: &'a [edge_slice::LayerRegions],
+    /// By slot, with the filament of each, from 0.
+    walls: &'a [Vec<Perimeters>],
+    fills: &'a [Vec<Vec<ExtrusionPath>>],
+    filaments: &'a [usize],
+    supports: &'a [Vec<ExtrusionPath>],
+    support_group: &'a [Vec<usize>],
+}
+
+/// Which objects are on each layer, a support layer counting as its
+/// object's, and each object's outline with its supports and the filaments
+/// it prints in (`plan_shared_pass`). Objects are sliced together, so whose
+/// a line is goes by the nearest of the objects on its layer.
+fn sharing_layers(
+    mixed: &crate::layering::Mixed,
+    group_of: &[usize],
+    tops: &[f64],
+    objects: &[Mesh],
+    printed: &Printed<'_>,
+) -> (
+    Vec<crate::shared_pass::SharingLayer>,
+    Vec<crate::shared_pass::SharingObject>,
+) {
+    let boxes: Vec<[f64; 4]> = (objects.iter())
+        .map(|mesh| {
+            let (low, high) = mesh.bounds().unwrap_or_default();
+            [low[0], low[1], high[0], high[1]].map(f64::from)
+        })
+        .collect();
+    let nearest = |at: Point2, among: &mut dyn Iterator<Item = usize>| -> Option<usize> {
+        let (x, y) = (unscaled(at.x), unscaled(at.y));
+        let away = |object: usize| {
+            let [left, front, right, back] = boxes[object];
+            (left - x).max(x - right).max(0.0) + (front - y).max(y - back).max(0.0)
+        };
+        among.min_by(|a, b| away(*a).total_cmp(&away(*b)))
+    };
+    let mut outlines: Vec<Vec<Point2>> = vec![Vec::new(); objects.len()];
+    let mut filaments: Vec<std::collections::BTreeSet<usize>> =
+        vec![Default::default(); objects.len()];
+    let layers = (tops.iter().enumerate())
+        .map(|(index, top)| {
+            let mut on: Vec<usize> = (mixed.objects.iter().enumerate())
+                .filter(|(_, object)| {
+                    let at = object.tops.partition_point(|z| *z < top - 1e-4);
+                    (object.tops.get(at)).is_some_and(|z| crate::shared_pass::same_top(*z, *top))
+                })
+                .map(|(object, _)| object)
+                .collect();
+            let own = !on.is_empty();
+            for region in &printed.layers[index].regions {
+                if let Some(first) = region.contour.points.first()
+                    && let Some(object) = nearest(*first, &mut on.iter().copied())
+                {
+                    outlines[object].extend(&region.contour.points);
+                }
+            }
+            for (slot, filament) in printed.filaments.iter().enumerate() {
+                let loops = &printed.walls[slot][index].loops;
+                let paths = &printed.fills[slot][index];
+                let starts = (loops.iter().filter_map(|line| line.polygon.points.first()))
+                    .chain(paths.iter().filter_map(|line| line.points.first()));
+                for first in starts {
+                    if let Some(object) = nearest(*first, &mut on.iter().copied()) {
+                        filaments[object].insert(*filament);
+                    }
+                }
+            }
+            let paths = printed.supports.get(index).into_iter().flatten();
+            let groups = printed.support_group.get(index).into_iter().flatten();
+            for (path, group) in paths.zip(groups) {
+                let mut theirs =
+                    (0..objects.len()).filter(|object| group_of.get(*object) == Some(group));
+                if let Some(first) = path.points.first()
+                    && let Some(object) = nearest(*first, &mut theirs)
+                {
+                    outlines[object].extend(&path.points);
+                    on.push(object);
+                }
+            }
+            on.sort_unstable();
+            on.dedup();
+            crate::shared_pass::SharingLayer {
+                top: *top,
+                objects: on,
+                own,
+            }
+        })
+        .collect();
+    let objects = (outlines.into_iter().zip(filaments))
+        .map(|(points, filaments)| crate::shared_pass::SharingObject {
+            hull: edge_geom::convex_hull(points),
+            filaments: filaments.into_iter().collect(),
+        })
+        .collect();
+    (layers, objects)
 }
 
 /// The rule by which the print's layers make up the prime tower's: from the
