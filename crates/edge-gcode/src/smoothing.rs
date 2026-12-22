@@ -481,14 +481,15 @@ impl Smoother {
     /// Writes one line out, in its pieces where it was slowed.
     fn write(&mut self, line: &Line, out: &mut Vec<u8>) {
         if !line.changed {
-            out.extend_from_slice(&line.text);
             // After a slowed line the speed has to be said again.
+            let code = line.text.split(|byte| *byte == b';').next();
+            let says = code.is_some_and(|code| code.contains(&b'F'));
+            if line.moves && !says && self.said != line.speed {
+                crate::layer_time::say_speed(out, &line.text, line.speed * 60.0);
+            } else {
+                out.extend_from_slice(&line.text);
+            }
             if line.moves {
-                let says = line.text.split(|byte| *byte == b';').next();
-                let says = says.is_some_and(|code| code.contains(&b'F'));
-                if !says && self.said != line.speed {
-                    out.extend_from_slice(format!(" F{:.0}", line.speed * 60.0).as_bytes());
-                }
                 self.said = line.speed;
             }
             out.push(b'\n');
@@ -662,6 +663,19 @@ mod tests {
         assert!(out.lines().count() > 4, "{out}");
         // The travel after it goes at the speed it was to go at.
         assert!(out.contains("G1 X22 Y0 F6000\n"), "{out}");
+    }
+
+    #[test]
+    fn a_speed_said_again_goes_before_a_comment() {
+        // A fast line slowed towards a slow one, with a move of the
+        // printer's own G-code between them that says no speed: it goes at
+        // the fast line's own, 100 mm/s.
+        let kind = Role::SparseInfill;
+        let text = lines(&[(20.0, 100.0, kind), (1.0, 20.0, kind)])
+            .replace("\nG1 X21", "\nG1 X20 Y0 ; park it\nG1 X21");
+        let out = smoothed(&mut smoother(100.0, 1.0, false), &text);
+        assert!(out.contains("E0.09600 F1200\n"), "{out}");
+        assert!(out.contains("\nG1 X20 Y0 F6000 ; park it\n"), "{out}");
     }
 
     #[test]

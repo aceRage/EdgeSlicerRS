@@ -560,8 +560,9 @@ impl LayerTimer {
     }
 }
 
-/// Writes a move with `speed` in mm/min as its F word (`rewrite_f`).
-fn say_speed(out: &mut Vec<u8>, raw: &[u8], speed: f64) {
+/// Writes a move with `speed` in mm/min as its F word (`rewrite_f`), ahead of
+/// a comment.
+pub(crate) fn say_speed(out: &mut Vec<u8>, raw: &[u8], speed: f64) {
     let code = raw.iter().position(|byte| *byte == b';');
     let (code, comment) = raw.split_at(code.unwrap_or(raw.len()));
     let mut first = true;
