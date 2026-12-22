@@ -25,6 +25,8 @@ pub(crate) struct Speeds {
     pub(crate) early: f64,
     /// The least the part fan runs at (`cooling::floored`).
     pub(crate) floor: u8,
+    /// [`PrintSettings::tool_part_fans`].
+    pub(crate) tool_fans: Vec<(String, bool)>,
 }
 
 impl Speeds {
@@ -52,6 +54,7 @@ impl Speeds {
                 .collect(),
             early: s.pre_start_fan_time,
             floor: s.part_fan_floor,
+            tool_fans: s.tool_part_fans.clone(),
         }
     }
 }
@@ -100,6 +103,17 @@ fn part(out: &mut Vec<u8>, speed: u8, floor: u8) {
 
 fn auxiliary(out: &mut Vec<u8>, (index, speed): (u8, u8)) {
     out.extend_from_slice(format!("M106 P{index} S{speed}\n").as_bytes());
+}
+
+/// Hands the part fan's speed to the fan of the tool just taken up and
+/// stops the other tools' (CoolingBuffer.cpp `tool_part_fan_gcode`). Klipper
+/// takes a share of one here.
+fn by_tool(out: &mut Vec<u8>, fans: &[(String, bool)], speed: u8, floor: u8) {
+    let percent = (f64::from(cooling::floored(speed, floor)) / 2.55).round();
+    for (name, own) in fans {
+        let share = if *own { percent / 100.0 } else { 0.0 };
+        out.extend_from_slice(format!("SET_FAN_SPEED FAN={name} SPEED={share}\n").as_bytes());
+    }
 }
 
 /// The lines ahead of which the fan is raised for an overhang that starts
@@ -209,12 +223,16 @@ pub(crate) fn settle(
             }
             part(&mut out, now.layer, now.floor);
         } else {
-            if let Some(taken) = tools.taken_up(line).filter(|taken| *taken != tool) {
+            let taken_up = tools.taken_up(line).filter(|taken| *taken != tool);
+            if let Some(taken) = taken_up {
                 tool = taken;
                 now = speeds(tool);
                 change(&mut out, &now);
             }
             out.extend_from_slice(line);
+            if taken_up.is_some() {
+                by_tool(&mut out, &now.tool_fans, now.layer, now.floor);
+            }
             // A skipped object drops what was written inside it, and the
             // overhang to come would not say it again.
             if waiting
@@ -249,6 +267,7 @@ mod tests {
                 auxiliary: vec![(2, 50), (10, 60)],
                 early: 2.0,
                 floor: 0,
+                tool_fans: Vec::new(),
             },
             Speeds {
                 layer: 30,
@@ -256,6 +275,7 @@ mod tests {
                 auxiliary: vec![(2, 50), (10, 0)],
                 early: 0.0,
                 floor: 0,
+                tool_fans: Vec::new(),
             },
         ][tool]
             .clone()
@@ -303,6 +323,36 @@ mod tests {
             ["M106 S100", "M106 P10 S60", "G1 X4"]
         );
         assert_eq!(settled("G1 X5\n", &[], &mut running), ["G1 X5"]);
+    }
+
+    #[test]
+    fn each_tool_has_its_own_part_fan() {
+        // Fans of three tools: the last two share one.
+        let speeds = |tool: usize| Speeds {
+            layer: [255, 89, 0][tool],
+            over_air: None,
+            auxiliary: Vec::new(),
+            early: 0.0,
+            floor: 0,
+            tool_fans: vec![("fan1".into(), tool > 0), ("fan0".into(), tool == 0)],
+        };
+        let tools = Tools {
+            first: 0,
+            count: 3,
+            prefix: "T",
+        };
+        let text = b"G1 X1\nT1\nG1 X2\nT1\nT2\nT0\n";
+        let out = settle(text, &[], tools, &mut Running::default(), &speeds);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "M106 S255\nG1 X1\n\
+             M106 S89\nT1\n\
+             SET_FAN_SPEED FAN=fan1 SPEED=0.35\nSET_FAN_SPEED FAN=fan0 SPEED=0\nG1 X2\nT1\n\
+             M106 S0\nT2\n\
+             SET_FAN_SPEED FAN=fan1 SPEED=0\nSET_FAN_SPEED FAN=fan0 SPEED=0\n\
+             M106 S255\nT0\n\
+             SET_FAN_SPEED FAN=fan1 SPEED=0\nSET_FAN_SPEED FAN=fan0 SPEED=1\n"
+        );
     }
 
     #[test]

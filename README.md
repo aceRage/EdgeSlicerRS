@@ -1452,6 +1452,9 @@ Known gap: typed settings (values are text until a stage needs them).
     slowed together up to the shortest time asked for, then the others
     up to the next. Each filament's fans are its own from the
     change to it on, set ahead of the command that takes it up.
+    On Klipper, tools with part fans of their own (`tool_part_fan_name`,
+    Sovol M1D) hand the speed over at the change with `SET_FAN_SPEED`, and
+    the other tools' fans stop.
     With `resonance_avoidance`, outer walls the slowdown would bring into
     the printer's range are held at the top of it and the rest of the layer
     is slowed more, or held at the bottom where that falls short.

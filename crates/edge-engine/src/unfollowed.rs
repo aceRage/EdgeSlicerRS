@@ -120,8 +120,6 @@ const SILENT: &[Silent] = &[
             "consistent_layer_time_wait_retract",
         ],
     ),
-    // CoolingBuffer.cpp l.84: a part fan for each tool, on Klipper.
-    silent("tool_part_fan_name", Blank),
     // PrintMode.cpp: one of two nozzles, or both at once.
     Silent {
         key: "print_mode",

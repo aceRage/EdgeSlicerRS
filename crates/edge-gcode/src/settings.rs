@@ -342,6 +342,11 @@ pub struct PrintSettings {
     /// The least the part fan is run at where it runs at all, as `M106 S`
     /// takes it (`part_cooling_fan_min_pwm`, in percent; 0 for none).
     pub part_fan_floor: u8,
+    /// The tools' part fans by Klipper's name for each, in the order they
+    /// are told, and whether it is this tool's (`tool_part_fan_name`):
+    /// empty where the tools have one fan between them, or the firmware
+    /// sees to it.
+    pub tool_part_fans: Vec<(String, bool)>,
     /// Whether this filament has the chamber heated to its
     /// `chamber_temperature`, in °C, before the start G-code and the heater
     /// put off at the end (GCode.cpp `_do_export`; the print takes the
@@ -712,6 +717,7 @@ impl Default for PrintSettings {
             pre_start_fan_time: 0.0,
             manual_filament_change: false,
             part_fan_floor: 0,
+            tool_part_fans: Vec::new(),
             activate_chamber_temp_control: false,
             chamber_temperature: 0.0,
             chamber_controlled: true,
@@ -1636,6 +1642,7 @@ impl PrintSettings {
             },
             manual_filament_change: flag("manual_filament_change", false)?,
             part_fan_floor,
+            tool_part_fans: tool_part_fans(settings, index),
             activate_chamber_temp_control: flag("activate_chamber_temp_control", false)?,
             chamber_temperature: number("chamber_temperature", 0.0)?,
             chamber_controlled: flag("support_chamber_temp_control", true)?,
@@ -3039,6 +3046,30 @@ fn filament_retraction_overrides(settings: &Settings, variables: &mut Variables)
         })
         .collect();
     variables.set_list("long_retractions_when_cut", effective);
+}
+
+/// CoolingBuffer.cpp, its constructor: on Klipper, where the tools name at
+/// least two fans between them, each fan once from the highest tool down.
+/// Nothing for a tool that names none.
+fn tool_part_fans(settings: &Settings, tool: usize) -> Vec<(String, bool)> {
+    if settings.text("gcode_flavor") != Some("klipper") {
+        return Vec::new();
+    }
+    let names: Vec<&str> = (settings.texts("tool_part_fan_name").unwrap_or_default())
+        .iter()
+        .map(|name| name.trim())
+        .collect();
+    let own = names.get(tool).copied().unwrap_or_default();
+    let mut fans: Vec<(String, bool)> = Vec::new();
+    for name in names.iter().rev().filter(|name| !name.is_empty()) {
+        if !fans.iter().any(|(fan, _)| fan == name) {
+            fans.push(((*name).to_owned(), *name == own));
+        }
+    }
+    if own.is_empty() || fans.len() < 2 {
+        fans.clear();
+    }
+    fans
 }
 
 #[cfg(test)]
