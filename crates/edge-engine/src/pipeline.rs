@@ -818,6 +818,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     } = job;
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
     let instance_labels = loaded.labels;
+    let plate_name = loaded.plate_name;
     let object_middles = loaded.middles;
     let negatives = loaded.negatives;
     let seam_parts = loaded.parts;
@@ -3391,7 +3392,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
     let tower_on = tower_settings.enabled && tools.len() > 1;
     let by_plate_map = crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
-    let filament_count = settings.texts("filament_colour").map_or(0, <[String]>::len);
+    let filament_count = crate::grouping::filament_count(&settings);
     let cyclic = settings.text("toolchange_ordering") == Some("cyclic");
     // The nozzle of each filament and every layer's order: as the layers
     // stand, and again with each pass's as one at its lowest, the others
@@ -4218,27 +4219,25 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .collect();
     // The prime tower's ground, brim included: no brim is laid on it,
     // and the skirt goes round it.
-    let tower_ground: Vec<ExPolygon> = tower
-        .footprint
-        .map(|[min_x, min_y, max_x, max_y]| ExPolygon {
+    let square = |[min_x, min_y, max_x, max_y]: [f64; 4]| {
+        [
+            (min_x, min_y),
+            (max_x, min_y),
+            (max_x, max_y),
+            (min_x, max_y),
+        ]
+        .map(|(x, y)| Point2::from_mm(x, y))
+        .to_vec()
+    };
+    let tower_ground: Vec<ExPolygon> = (tower.footprint.into_iter())
+        .map(|ground| ExPolygon {
             contour: Polygon {
-                points: [
-                    (min_x, min_y),
-                    (max_x, min_y),
-                    (max_x, max_y),
-                    (min_x, max_y),
-                ]
-                .map(|(x, y)| Point2::from_mm(x, y))
-                .to_vec(),
+                points: square(ground),
             },
             holes: Vec::new(),
         })
-        .into_iter()
         .collect();
-    let tower_corners: Vec<Point2> = tower_ground
-        .iter()
-        .flat_map(|ground| ground.contour.points.iter().copied())
-        .collect();
+    let tower_corners = (tower.corners.or(tower.footprint)).map_or(Vec::new(), square);
     let brim = edge_adhesion::brim(&footings, &tower_ground, &adhesion, first_layer_height)?;
     // Nozzles of two sizes: brim and skirt are laid at the plate's first
     // layer width, where the reference takes that of the filament that lays
@@ -4380,6 +4379,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     plate_facts.labels = object_labels(&meshes, &instance_labels, &lifts, &settings)?;
     plate_facts.tower_at = Some(Point2::from_mm(tower_settings.x, tower_settings.y));
     plate_facts.nozzles = nozzles;
+    plate_facts.named = Some((plate + 1, plate_name));
     let mut around: Vec<Vec<ExtrusionLoop>> = vec![Vec::new(); layers.len()];
     for (index, lines) in around.iter_mut().enumerate() {
         if adhesion.has_skirt(index) {
@@ -4934,6 +4934,7 @@ fn plate_facts(
         tower_at: None,
         by_object: Vec::new(),
         nozzles: None,
+        named: None,
         first_layer_box,
         first_layer_centre,
         in_head_wrap_detect_zone,

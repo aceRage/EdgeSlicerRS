@@ -259,13 +259,18 @@ pub fn for_filaments(
 
     let mut merged = first.clone();
     // Every list any of the presets has, so a filament whose preset has a
-    // setting the first lacks keeps its own value.
+    // setting the first lacks keeps its own value. A filament's setting is
+    // a list also where a preset writes the one entry by itself (as the
+    // Creality ones do their `filament_diameter`).
+    let listed = |key: &str, value: &Value| {
+        matches!(value, Value::Many(_)) || (count > 1 && crate::filaments::is_per_filament(key))
+    };
     let mut lists: Vec<&str> = tables
         .iter()
         .flat_map(|table| {
             table
                 .iter()
-                .filter(|(_, value)| matches!(value, Value::Many(_)))
+                .filter(|(key, value)| listed(key, value))
                 .map(|(key, _)| *key)
         })
         .filter(|key| !NOT_PER_FILAMENT.contains(key))
@@ -274,7 +279,7 @@ pub fn for_filaments(
     lists.dedup();
     for key in lists {
         // A setting that is one value in the first preset stays its value.
-        if matches!(tables[0].get(key), Some(Value::One(_))) {
+        if (tables[0].get(key)).is_some_and(|value| !listed(key, value)) {
             continue;
         }
         let flow_variant = FILAMENT_FLOW_VARIANT_KEYS.contains(&key);

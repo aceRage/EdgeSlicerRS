@@ -1215,6 +1215,10 @@ pub struct Tower {
     /// The ground the tower takes, ribs and brim included, as min x, min
     /// y, max x, max y in mm; none when there is no tower.
     pub footprint: Option<[f64; 4]>,
+    /// The same to the middle of the outermost lines only, as the reference
+    /// counts it for the skirt and the first layer's hull (Print.cpp
+    /// `first_layer_wipe_tower_corners`); none where that is `footprint`.
+    pub corners: Option<[f64; 4]>,
     /// Where the nozzle goes round on its way into the tower through a
     /// gap in its wall: the box round the middles of its first layer's
     /// lines, brim and ribs included, as min x, min y, max x, max y in mm
@@ -2306,6 +2310,7 @@ pub fn plan_changes(
     let mut tower = Tower {
         layers: vec![TowerLayer::default(); count],
         footprint: None,
+        corners: None,
         envelope: None,
         mesh_bottom: None,
     };
@@ -3392,6 +3397,7 @@ pub fn plan_changes(
             })
         });
     tower.footprint = middles.map(|[a, b, c, d]| [a - half, b - half, c + half, d + half]);
+    tower.corners = middles;
     tower.envelope = middles.filter(|_| settings.wall_gap);
     Ok(tower)
 }

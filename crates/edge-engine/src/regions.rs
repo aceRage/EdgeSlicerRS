@@ -2183,6 +2183,7 @@ pub(crate) mod tests {
             parts: Vec::new(),
             plate: 0,
             first_layer_sequence: Vec::new(),
+            plate_name: String::new(),
             plate_settings: Default::default(),
             bounds: ([0.0; 3], [25.0, 10.0, 10.0]),
             placed: true,
