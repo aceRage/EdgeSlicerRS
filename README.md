@@ -1554,6 +1554,9 @@ Known gap: typed settings (values are text until a stage needs them).
     supports stand on the raft, trees go through it. Every layer has its
     own height here: the reference lays the columns beside the raft's gap
     in one layer with the contact's (0.5 mm from a 0.4 mm nozzle).
+    A prime tower stands on every layer of the raft, and in the gap on as
+    many as it takes for none of its own to be too thick, where the
+    reference puts one half way.
     `support_angle` turns every layer; there a raft of one layer, and the
     columns through one of two or three, keep their angle. `first_layer_acceleration_over_raft` does nothing in
     either.
@@ -1686,7 +1689,8 @@ Known gap: typed settings (values are text until a stage needs them).
     change before its block, from a corner that goes round the tower a
     layer at a time, and after the block the frame round the depth no
     change uses and lines across it 10 mm apart (solid on the first
-    layer); a layer with no change laid whole by the nozzle in hand;
+    layer); a layer with no change laid whole by the nozzle in hand, and
+    a layer thinner than the nozzle's least joined to the one below;
     a ribbed tower squared to the purge area it had at the width set,
     and a tower too shallow for its height spread to depth, or with
     ribs, given longer ribs; the brim round the wall, a loop narrower
