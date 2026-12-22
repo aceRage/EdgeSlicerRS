@@ -97,6 +97,33 @@ impl Ladder {
         thinnest
     }
 
+    /// Puts the tower on what more of `layers` it takes to be printed at
+    /// all: the first, and in a stretch it is not on (the gap over a raft,
+    /// layers with nothing but supports) each one without which its next
+    /// layer would be thicker than `most`. `layers` are the tops of those up
+    /// to the tower's last, and whether it is on them; one that is not
+    /// `free` to have it, printed in the pass of another, is passed over.
+    ///
+    /// ToolOrdering.cpp `fill_wipe_tower_partitions`, which puts one layer
+    /// into the gap over a raft, half way, however thick the two then are;
+    /// here there are as many as it takes.
+    pub fn close_gaps(&self, layers: &mut [(f64, bool)], free: impl Fn(usize) -> bool) {
+        let free: Vec<usize> = (0..layers.len()).filter(|index| free(*index)).collect();
+        let mut last = None;
+        for (nth, index) in free.iter().enumerate() {
+            let (z, on) = layers[*index];
+            let too_far = match (last, free.get(nth + 1)) {
+                (None, _) => true,
+                (Some(last), Some(next)) => layers[*next].0 - last > self.most + EPSILON,
+                (Some(_), None) => false,
+            };
+            if on || too_far {
+                layers[*index].1 = true;
+                last = Some(z);
+            }
+        }
+    }
+
     /// How each layer stands to the tower: `layers` are their tops and
     /// whether the tower is on them at all, from the bed up.
     pub fn stands(&self, layers: &[(f64, bool)]) -> Vec<Stand> {
@@ -127,18 +154,9 @@ impl Ladder {
     }
 }
 
-/// The tower for a print whose layers stand to it as `stands` says, with
-/// `tops` their tops: planned for the layers it has of its own
-/// ([`plan_changes`]), each with the changes of those that join it, and
-/// given back layer by layer of the print. A layer that joins one has its
-/// changes at that one's height ([`TowerLayer::z`]).
-pub fn plan_standing(
-    changes: &[Vec<Change>],
-    tops: &[f64],
-    stands: &[Stand],
-    settings: &TowerSettings,
-) -> Result<Tower, TowerError> {
-    // The tower's layers: the print's that make each up.
+/// The tower's layers where the print's stand to it as `stands` says: the
+/// print's that make each up, the one it has the height of first.
+pub fn members(stands: &[Stand]) -> Vec<Vec<usize>> {
     let mut members: Vec<Vec<usize>> = Vec::new();
     for (index, stand) in stands.iter().enumerate() {
         match stand {
@@ -150,6 +168,21 @@ pub fn plan_standing(
             Stand::Absent => {}
         }
     }
+    members
+}
+
+/// The tower for a print whose layers stand to it as `stands` says, with
+/// `tops` their tops: planned for the layers it has of its own
+/// ([`plan_changes`]), each with the changes of those that join it, and
+/// given back layer by layer of the print. A layer that joins one has its
+/// changes at that one's height ([`TowerLayer::z`]).
+pub fn plan_standing(
+    changes: &[Vec<Change>],
+    tops: &[f64],
+    stands: &[Stand],
+    settings: &TowerSettings,
+) -> Result<Tower, TowerError> {
+    let members = members(stands);
     let mut below = 0.0;
     let mut heights = Vec::with_capacity(members.len());
     let mut merged = Vec::with_capacity(members.len());
@@ -347,6 +380,38 @@ mod tests {
         (ladder.stands(&layers).iter())
             .map(|stand| *stand == Stand::Joins)
             .collect()
+    }
+
+    #[test]
+    fn a_gap_is_closed_with_no_more_layers_than_it_takes() {
+        let ladder = rule(0.08, 0.32, 0.0);
+        let closed = |layers: &[(f64, bool)]| {
+            let mut layers = layers.to_vec();
+            ladder.close_gaps(&mut layers, |_| true);
+            layers.iter().map(|(_, on)| *on).collect::<Vec<_>>()
+        };
+        // Over a raft of two layers a gap of 0.1 and a layer of 0.1 are one
+        // layer of the tower, 0.2 and 0.2 are not, and a gap of 0.6 needs
+        // both its layers.
+        let raft = [(0.25, true), (0.55, true)];
+        let over = |rest: &[(f64, bool)]| closed(&[&raft[..], rest].concat())[2..].to_vec();
+        assert_eq!(over(&[(0.65, false), (0.75, true)]), [false, true]);
+        assert_eq!(over(&[(0.75, false), (0.95, true)]), [true, true]);
+        assert_eq!(
+            over(&[(0.85, false), (1.15, false), (1.35, true)]),
+            [true, true, true]
+        );
+        // Where the upper layer in the gap prints in a pass begun lower,
+        // the lower one has it alone.
+        let mut shared = [(0.2, true), (0.4, false), (0.45, false), (0.6, true)];
+        ladder.close_gaps(&mut shared, |index| index != 2);
+        assert_eq!(shared.map(|(_, on)| on), [true, true, false, true]);
+        // Supports alone from the bed up: the tower stands on it all the
+        // same, on every other layer of 0.15 mm.
+        assert_eq!(
+            closed(&[(0.2, false), (0.35, false), (0.5, false), (0.65, true)]),
+            [true, false, true, true]
+        );
     }
 
     /// The reference's own cases ("The tower join rule: floor, threshold

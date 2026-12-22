@@ -178,6 +178,40 @@ impl Fan {
     }
 }
 
+/// One of the printer's auxiliary fans as a filament drives it, by the
+/// height of the layer alone. Speeds are whole percentages, as the
+/// reference has them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AuxiliaryFan {
+    /// The `P` of its `M106`: 2 for the standard fan, 10 for the optional.
+    pub index: u8,
+    pub speed: i32,
+    /// Its speed on the first layers, and how many those are.
+    pub first_speed: i32,
+    pub first_layers: i32,
+    /// The layer it reaches `speed` on, ramping up from `first_speed`; no
+    /// ramp where that is no later than the first layers' end.
+    pub full_speed_layer: i32,
+}
+
+impl AuxiliaryFan {
+    /// Its speed in percent on this layer (PrintConfig.hpp
+    /// `calc_aux_fan_speed`).
+    pub fn percent(&self, layer: usize) -> f64 {
+        let layer = i32::try_from(layer).unwrap_or(i32::MAX - 1);
+        if layer < self.first_layers {
+            return f64::from(self.first_speed);
+        }
+        if layer + 1 < self.full_speed_layer && self.full_speed_layer > self.first_layers {
+            let factor = (layer + 1 - self.first_layers) as f32
+                / (self.full_speed_layer - self.first_layers) as f32;
+            let speed = self.first_speed as f32 * (1.0 - factor) + self.speed as f32 * factor;
+            return f64::from((speed + 0.5) as i32).clamp(0.0, 100.0);
+        }
+        f64::from(self.speed)
+    }
+}
+
 /// The value `M106 S` takes for a percentage, as GCodeWriter::set_fan computes it.
 pub fn pwm(percent: f64) -> u8 {
     (255.5 * percent / 100.0) as u8
@@ -204,6 +238,29 @@ pub fn auxiliary_pwm(percent: f64) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_auxiliary_fan_ramps_from_its_first_layers_speed() {
+        let fan = AuxiliaryFan {
+            index: 2,
+            speed: 70,
+            first_speed: 20,
+            first_layers: 3,
+            full_speed_layer: 8,
+        };
+        // Fifths of the way from 20 to 70 from the fourth layer on.
+        let speeds: Vec<f64> = (0..9).map(|layer| fan.percent(layer)).collect();
+        assert_eq!(
+            speeds,
+            [20.0, 20.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 70.0]
+        );
+        // No ramp that would end before the first layers do.
+        let none = AuxiliaryFan {
+            full_speed_layer: 3,
+            ..fan
+        };
+        assert_eq!((none.percent(2), none.percent(3)), (20.0, 70.0));
+    }
 
     fn seconds_after(timing: &Timing, slowdown: Slowdown) -> f64 {
         timing.fixed

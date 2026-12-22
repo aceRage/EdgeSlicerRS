@@ -1,5 +1,7 @@
 //! Supports: scaffolding under whatever would otherwise be printed over air.
 //!
+//! With them the raft a part may stand on, supports or none (`raft.rs`).
+//!
 //! Two styles: normal supports, here, a first working version of the
 //! reference's rather than a port of it; and tree supports, in `tree/`, a
 //! port of the reference's organic trees.
@@ -24,18 +26,21 @@
 //! `support_angle`.
 //!
 //! Not done: the "snug" and the older tree
-//! styles, bridges left unsupported, rafts, an outline round each normal
+//! styles, bridges left unsupported, an outline round each normal
 //! support, and support in a filament of its own.
 
 mod loops;
+mod raft;
 mod settings;
 mod tree;
 
 use edge_clip::{ClipError, Join};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, Role};
 use edge_geom::{ExPolygon, Point2, Polygon, scaled, unscaled};
+use raft::Reaching;
 use rayon::prelude::*;
 
+pub use raft::Raft;
 pub use settings::{Style, SupportSettings};
 
 #[derive(Debug, thiserror::Error)]
@@ -83,12 +88,18 @@ fn snap(regions: &[ExPolygon], cell: i64) -> Result<Vec<ExPolygon>, SupportError
     // Rows of samples close enough together that nothing a line could be
     // printed on slips between them.
     let pitch = (cell / 8).max(1);
+    // How far in from a region's ends the last rows are.
+    let end = scaled(0.005);
     let mut cells = std::collections::BTreeSet::new();
     for region in regions {
         let [_, min_y, _, max_y] = bounds(region);
         let mut crossings: Vec<i64> = Vec::new();
-        let mut y = min_y.div_euclid(pitch) * pitch + pitch / 2;
-        while y <= max_y {
+        // And at the ends of the region: the reference takes a square for
+        // any part of it that is covered.
+        let rows = (min_y.div_euclid(pitch)..=max_y.div_euclid(pitch))
+            .map(|row| row * pitch + pitch / 2)
+            .chain([min_y + end, max_y - end]);
+        for y in rows.filter(|y| (min_y..=max_y).contains(y)) {
             crossings.clear();
             for ring in region.rings() {
                 let points = &ring.points;
@@ -113,7 +124,6 @@ fn snap(regions: &[ExPolygon], cell: i64) -> Result<Vec<ExPolygon>, SupportError
                     cells.insert((y.div_euclid(cell), column));
                 }
             }
-            y += pitch;
         }
     }
     // One rectangle for each run of squares side by side.
@@ -154,17 +164,28 @@ fn touching(regions: Vec<ExPolygon>, kept: &[ExPolygon]) -> Result<Vec<ExPolygon
     Ok(out)
 }
 
-/// What one layer of the part needs holding up.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Overhang {
-    /// Everything over air; a support column stands under all of it.
-    pub whole: Vec<ExPolygon>,
-    /// The part of it far enough out to need the dense interface.
-    pub dense: Vec<ExPolygon>,
+/// `overhangs` grown by `distance`, off the layer below: half a millimetre
+/// at a time, dropping what a step reaches only across that layer, so that
+/// the growth never gets past a wall however thin (SupportMaterial.cpp
+/// `expand_overhangs_inside_walls`, EdgeSlicer #1149).
+fn expand_inside_walls(
+    overhangs: Vec<ExPolygon>,
+    distance: i64,
+    lower: &[ExPolygon],
+) -> Result<Vec<ExPolygon>, SupportError> {
+    let step = scaled(0.5);
+    let mut grown = overhangs;
+    let mut done = 0;
+    while done < distance && !grown.is_empty() {
+        let wider = edge_clip::offset(&grown, step.min(distance - done), Join::Square)?;
+        grown = touching(edge_clip::difference(&wider, lower)?, &grown)?;
+        done += step;
+    }
+    Ok(grown)
 }
 
-/// The overhang of a layer over the one below, after
-/// `normal_support_region_overhangs` and `fill_contact_layer`.
+/// What of a layer hangs over the one below and needs holding up, after
+/// `normal_support_region_overhangs`.
 fn overhang(
     current: &[ExPolygon],
     lower: &[ExPolygon],
@@ -172,9 +193,9 @@ fn overhang(
     covered: Option<&[ExPolygon]>,
     settings: &SupportSettings,
     wall_width: f64,
-) -> Result<Overhang, SupportError> {
+) -> Result<Vec<ExPolygon>, SupportError> {
     if current.is_empty() {
-        return Ok(Overhang::default());
+        return Ok(Vec::new());
     }
     // How far a layer may reach past the one below unsupported: by the
     // threshold angle (the reference adds a degree), or, with no angle
@@ -196,7 +217,7 @@ fn overhang(
         beyond = edge_clip::difference(&beyond, covered)?;
     }
     if beyond.is_empty() {
-        return Ok(Overhang::default());
+        return Ok(Vec::new());
     }
     // Grown back to the edge of the layer below, so the support reaches
     // under the whole of what hangs, not just the part past the threshold.
@@ -205,25 +226,42 @@ fn overhang(
     let mut whole = edge_clip::difference(&grown, lower)?;
     // Slivers thinner than a fifth of a wall hold nothing up.
     if edge_clip::offset(&whole, scaled(-0.1 * wall_width), Join::MITER)?.is_empty() {
-        return Ok(Overhang::default());
+        return Ok(Vec::new());
     }
     if settings.expansion > 0.0 {
+        whole = expand_inside_walls(whole, scaled(settings.expansion), lower)?;
+    } else if settings.expansion < 0.0 {
         whole = edge_clip::offset(&whole, scaled(settings.expansion), Join::Square)?;
     }
-    // The dense top goes only where the overhang is more than about 0.6 of
-    // a wall past the layer below; nearer in, the wall carries itself.
+    Ok(whole)
+}
+
+/// Where the dense top goes under what a layer needs holding up: only
+/// where that is more than about 0.6 of a wall past the layer below;
+/// nearer in, the wall carries itself (SupportMaterial.cpp
+/// `fill_contact_layer`). The corners are squared off as there, which
+/// leaves a little of them past the line on a slope just too steep for a
+/// dense top along its middle.
+fn dense_under(
+    whole: &[ExPolygon],
+    lower: &[ExPolygon],
+    wall_width: f64,
+) -> Result<Vec<ExPolygon>, SupportError> {
+    if whole.is_empty() {
+        return Ok(Vec::new());
+    }
     let near = edge_clip::offset2(
         lower,
         scaled(-0.5 * wall_width),
         scaled(1.1 * wall_width),
-        Join::MITER,
+        Join::Square,
     )?;
-    let far = edge_clip::difference(&whole, &near)?;
-    let dense = edge_clip::intersection(
-        &edge_clip::offset(&far, scaled(0.1 * wall_width), Join::MITER)?,
-        &whole,
-    )?;
-    Ok(Overhang { whole, dense })
+    let far = edge_clip::difference(whole, &near)?;
+    if far.is_empty() {
+        return Ok(far);
+    }
+    let evened = edge_clip::offset(&far, scaled(0.1 * wall_width), Join::MITER)?;
+    Ok(edge_clip::difference(&evened, lower)?)
 }
 
 /// Drops overhangs too small to need support (`support_remove_small_overhang`):
@@ -232,11 +270,11 @@ fn overhang(
 ///
 /// The reference also keeps "sharp tails", islands that start in mid-air;
 /// here only the size is looked at, and anything `CANTILEVER` long is kept.
-fn drop_small(overhangs: &mut [Overhang], wall_width: f64) -> Result<(), SupportError> {
+fn drop_small(overhangs: &mut [Vec<ExPolygon>], wall_width: f64) -> Result<(), SupportError> {
     // Every island, with its layer, extent and a copy grown by a wall.
     let mut islands = Vec::new();
     for (layer, overhang) in overhangs.iter().enumerate() {
-        for (index, region) in overhang.whole.iter().enumerate() {
+        for (index, region) in overhang.iter().enumerate() {
             let grown = edge_clip::offset(
                 std::slice::from_ref(region),
                 scaled(wall_width),
@@ -308,11 +346,10 @@ fn drop_small(overhangs: &mut [Overhang], wall_width: f64) -> Result<(), Support
             continue;
         }
         let mut index = 0;
-        overhang.whole.retain(|_| {
+        overhang.retain(|_| {
             index += 1;
             !dropped.contains(&(index - 1))
         });
-        overhang.dense = edge_clip::intersection(&overhang.dense, &overhang.whole)?;
     }
     Ok(())
 }
@@ -339,6 +376,7 @@ pub fn generate(
         layer_height,
         settings,
         &Annotations::default(),
+        None,
     )
 }
 
@@ -388,7 +426,11 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     blocking_volumes: Vec::new(),
 };
 
-/// [`generate`], with support enforcers and blockers.
+/// [`generate`], with support enforcers and blockers, and with the raft
+/// the part stands on: the result then has the lines of the raft's layers
+/// and of those in the gap over it ([`Raft::count`]) before those of the
+/// part's own, all of which are `layer_height` thick.
+#[allow(clippy::too_many_arguments)]
 pub fn generate_with(
     slices: &[&[ExPolygon]],
     centre: Point2,
@@ -396,9 +438,12 @@ pub fn generate_with(
     layer_height: f64,
     settings: &SupportSettings,
     annotations: &Annotations,
+    raft: Option<&Raft>,
 ) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
-    if !settings.enabled || slices.len() < 2 {
-        return Ok(vec![Vec::new(); slices.len()]);
+    let supported = settings.enabled && slices.len() >= 2;
+    let under = raft.map_or(0, Raft::count);
+    if !supported && raft.is_none() || slices.is_empty() {
+        return Ok(vec![Vec::new(); under + slices.len()]);
     }
     let moved = |polygon: &Polygon| Polygon {
         points: polygon
@@ -410,8 +455,9 @@ pub fn generate_with(
             })
             .collect(),
     };
-    let local: Vec<Vec<ExPolygon>> = slices
-        .iter()
+    // Layers under a part on a raft have nothing of it on them.
+    let local: Vec<Vec<ExPolygon>> = std::iter::repeat_n(&[][..], under)
+        .chain(slices.iter().copied())
         .map(|layer| {
             layer
                 .iter()
@@ -424,8 +470,12 @@ pub fn generate_with(
         .collect();
     let local: Vec<&[ExPolygon]> = local.iter().map(Vec::as_slice).collect();
     let shift = |layers: &Vec<Vec<ExPolygon>>| -> Vec<Vec<ExPolygon>> {
-        layers
-            .iter()
+        if layers.is_empty() {
+            return Vec::new();
+        }
+        let none = Vec::new();
+        std::iter::repeat_n(&none, under)
+            .chain(layers)
             .map(|layer| {
                 layer
                     .iter()
@@ -463,6 +513,7 @@ pub fn generate_with(
         settings,
         bed,
         &annotations,
+        raft,
     )?;
     for point in supports
         .iter_mut()
@@ -477,6 +528,8 @@ pub fn generate_with(
 
 /// A part to be supported, its middle at the origin, and how.
 pub(crate) struct Job<'a> {
+    /// The part's layers from the bed up, after an empty one for each layer
+    /// under it where it stands on a raft.
     pub slices: &'a [&'a [ExPolygon]],
     pub first_layer_height: f64,
     pub layer_height: f64,
@@ -489,15 +542,28 @@ pub(crate) struct Job<'a> {
     pub bed: Option<ExPolygon>,
     /// Where supports are asked for and kept off.
     pub annotations: &'a Annotations,
+    pub raft: Option<&'a Raft>,
 }
 
 impl Job<'_> {
     pub fn height_of(&self, index: usize) -> f64 {
-        if index == 0 {
+        if let Some(raft) = self.raft {
+            raft.heights().nth(index).unwrap_or(self.layer_height)
+        } else if index == 0 {
             self.first_layer_height
         } else {
             self.layer_height
         }
+    }
+
+    /// The index of the part's own first layer.
+    pub fn ground(&self) -> usize {
+        self.raft.map_or(0, Raft::count)
+    }
+
+    /// How many layers the raft has, those in the gap over it left out.
+    pub fn raft_layers(&self) -> usize {
+        self.raft.map_or(0, |raft| raft.layers.len())
     }
 
     /// Where no support may be on a layer: within the set distance of the
@@ -530,6 +596,7 @@ fn about_origin(
     settings: &SupportSettings,
     bed: Option<ExPolygon>,
     annotations: &Annotations,
+    raft: Option<&Raft>,
 ) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
     // A support's top sits a whole number of layers under what it holds
     // up, leaving `top_z_distance` of air: an overhang on layer L is met by
@@ -544,23 +611,41 @@ fn about_origin(
         gap_below: layers_in(settings.bottom_z_distance),
         bed,
         annotations,
+        raft,
     };
-    match settings.style {
-        Style::Normal => normal(&job, overhangs(&job)?),
-        Style::Tree => tree::build(&job),
+    let (mut lines, reaching) = if !settings.enabled || slices.len() < job.ground() + 2 {
+        (vec![Vec::new(); slices.len()], Reaching::default())
+    } else {
+        match settings.style {
+            Style::Normal => normal(&job, overhangs(&job)?)?,
+            Style::Tree => tree::build(&job)?,
+        }
+    };
+    if let Some(raft) = raft {
+        for (layer, paths) in (lines.iter_mut()).zip(raft::lay(
+            raft,
+            slices[job.ground()],
+            &reaching,
+            layer_height,
+            settings,
+        )?) {
+            *layer = paths;
+        }
     }
+    Ok(lines)
 }
 
 /// What every layer of the part needs holding up.
-fn overhangs(job: &Job<'_>) -> Result<Vec<Overhang>, SupportError> {
+fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
     let (slices, settings) = (job.slices, job.settings);
     let count = slices.len();
+    let ground = job.ground();
     let wall_width = settings.wall_width(job.layer_height)?;
 
     let detect = |index: usize, covered: Option<&[ExPolygon]>| {
         // With "(manual)" supports, only what is enforced.
-        if index == 0 || !settings.auto {
-            return Ok(Overhang::default());
+        if index <= ground || !settings.auto {
+            return Ok(Vec::new());
         }
         overhang(
             slices[index],
@@ -571,7 +656,7 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Overhang>, SupportError> {
             wall_width,
         )
     };
-    let mut overhangs: Vec<Overhang> = (0..count)
+    let mut overhangs: Vec<Vec<ExPolygon>> = (0..count)
         .into_par_iter()
         .map(|index| detect(index, None))
         .collect::<Result<_, SupportError>>()?;
@@ -579,10 +664,13 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Overhang>, SupportError> {
     // any of the part beneath it. What lies beneath a layer is everything
     // under it put together, which is only worth working out for the
     // layers that have an overhang at all.
-    let highest = overhangs
-        .iter()
-        .rposition(|overhang| !overhang.whole.is_empty());
+    // Enforcers are held to it as well (SupportMaterial.cpp
+    // `detect_overhangs`, EdgeSlicer #1478).
+    let enforces = |index: usize| index > ground && !job.annotations.enforcer(index).is_empty();
+    let highest = (0..count).rfind(|&index| !overhangs[index].is_empty() || enforces(index));
+    let mut under_enforcers: Vec<Vec<ExPolygon>> = Vec::new();
     if let (true, Some(highest)) = (settings.on_build_plate_only, highest) {
+        under_enforcers.resize(count, Vec::new());
         let mut beneath: Vec<ExPolygon> = Vec::new();
         for index in 1..=highest {
             beneath.extend(edge_clip::offset(
@@ -590,9 +678,15 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Overhang>, SupportError> {
                 scaled(0.01),
                 Join::MITER,
             )?);
-            if !overhangs[index].whole.is_empty() {
+            let hangs = !overhangs[index].is_empty();
+            if hangs || enforces(index) {
                 beneath = edge_clip::union_ex(&beneath)?;
+            }
+            if hangs {
                 overhangs[index] = detect(index, Some(&beneath))?;
+            }
+            if enforces(index) {
+                under_enforcers[index].clone_from(&beneath);
             }
         }
     }
@@ -610,43 +704,28 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Overhang>, SupportError> {
             // (SupportMaterial.cpp `SupportAnnotations`: "Expand the
             // blocker a bit", by 1000 times SCALED_EPSILON).
             let blocker = annotations.blocker(index);
-            let blocker = if blocker.is_empty() || overhang.whole.is_empty() {
+            let blocker = if blocker.is_empty() || overhang.is_empty() {
                 Vec::new()
             } else {
                 edge_clip::offset(&edge_clip::union_ex(blocker)?, 100_000, Join::MITER)?
             };
             if !blocker.is_empty() {
-                overhang.whole = edge_clip::difference(&overhang.whole, &blocker)?;
-                overhang.dense = edge_clip::difference(&overhang.dense, &blocker)?;
+                *overhang = edge_clip::difference(overhang, &blocker)?;
             }
             let enforcer = annotations.enforcer(index);
-            if index > 0 && !enforcer.is_empty() {
-                let lower = edge_clip::offset(slices[index - 1], scaled(0.01), Join::MITER)?;
-                let enforced = edge_clip::difference(
+            if index > ground && !enforcer.is_empty() {
+                let lower =
+                    edge_clip::offset(slices[index - 1], scaled(0.05 * wall_width), Join::Square)?;
+                let mut enforced = edge_clip::difference(
                     &edge_clip::intersection(slices[index], enforcer)?,
                     &lower,
                 )?;
+                if let Some(beneath) = under_enforcers.get(index) {
+                    enforced = edge_clip::difference(&enforced, beneath)?;
+                }
                 if !enforced.is_empty() {
-                    // The dense top as for any overhang: where it lies
-                    // further out than the walls below carry
-                    // (`lower_layer_polygons_for_dense_interface`).
-                    let near = edge_clip::offset2(
-                        slices[index - 1],
-                        scaled(-0.5 * wall_width),
-                        scaled(1.1 * wall_width),
-                        Join::MITER,
-                    )?;
-                    let far = edge_clip::difference(&enforced, &near)?;
-                    let dense = edge_clip::intersection(
-                        &edge_clip::offset(&far, scaled(0.1 * wall_width), Join::MITER)?,
-                        &enforced,
-                    )?;
-                    overhang.whole.extend(enforced);
-                    overhang.whole = edge_clip::union_ex(&overhang.whole)?;
-                    if !dense.is_empty() {
-                        overhang.dense.extend(dense);
-                        overhang.dense = edge_clip::union_ex(&overhang.dense)?;
-                    }
+                    overhang.extend(enforced);
+                    *overhang = edge_clip::union_ex(overhang)?;
                 }
             }
             Ok(())
@@ -658,13 +737,14 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Overhang>, SupportError> {
 /// Normal supports: columns squared off to a grid and filled with lines.
 fn normal(
     job: &Job<'_>,
-    overhangs: Vec<Overhang>,
-) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
+    overhangs: Vec<Vec<ExPolygon>>,
+) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching), SupportError> {
     let (slices, settings, layer_height) = (job.slices, job.settings, job.layer_height);
     let (gap_above, gap_below) = (job.gap_above, job.gap_below);
     let count = slices.len();
     let height_of = |index: usize| job.height_of(index);
     let flow = settings.flow(layer_height, false)?;
+    let wall_width = settings.wall_width(layer_height)?;
     // The grid supports are squared off to: one sparse line spacing wide.
     let cell = scaled(flow.spacing + settings.base_spacing);
     let mut contacts: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
@@ -674,14 +754,22 @@ fn normal(
     let mut held: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
     for (layer, overhang) in overhangs.into_iter().enumerate() {
         // An overhang too near the bed for a support to fit under is left.
-        let Some(at) = layer.checked_sub(1 + gap_above) else {
-            continue;
+        // Over a raft one too near it is held up by its contact layer
+        // (SupportMaterial.cpp `new_contact_layer`).
+        let at = match (layer.checked_sub(1 + gap_above), job.raft_layers()) {
+            (None, 0) => continue,
+            (Some(at), 0) => at,
+            (at, raft) => at.unwrap_or(0).max(raft - 1),
         };
         if settings.interface_loops {
-            held[at].extend(overhang.whole.iter().cloned());
+            held[at].extend(overhang.iter().cloned());
         }
-        contacts[at].extend(snap(&overhang.whole, cell)?);
-        dense[at].extend(snap(&overhang.dense, cell)?);
+        let contact = snap(&overhang, cell)?;
+        if layer > 0 {
+            let far = dense_under(&overhang, slices[layer - 1], wall_width)?;
+            dense[at].extend(snap(&edge_clip::intersection(&far, &contact)?, cell)?);
+        }
+        contacts[at].extend(contact);
     }
 
     // Each contact stands on a column that goes down until it meets the
@@ -719,10 +807,26 @@ fn normal(
         }
     }
 
-    (0..count)
+    // What of it lies in the raft is drawn with the raft.
+    let in_raft = job.raft_layers();
+    let reaching = match in_raft.checked_sub(1) {
+        None => Reaching::default(),
+        Some(last) => Reaching {
+            contacts: contacts[last].clone(),
+            dense: (dense[last..].iter().take(settings.interface_top_layers))
+                .flatten()
+                .cloned()
+                .collect(),
+            beside: Vec::new(),
+            bodies: columns[..in_raft].to_vec(),
+            trees: false,
+        },
+    };
+
+    let lines = (0..count)
         .into_par_iter()
-        .map(|index| {
-            if columns[index].is_empty() {
+        .map(|index| -> Result<Vec<ExtrusionPath>, SupportError> {
+            if index < in_raft || columns[index].is_empty() {
                 return Ok(Vec::new());
             }
             let keep_off = job.keep_off(index)?;
@@ -738,25 +842,17 @@ fn normal(
             if first {
                 // On the bed a support spreads out for a firmer footing,
                 // keeping its own small distance from the part.
-                let grown = edge_clip::offset(
-                    &area,
-                    scaled(settings.first_layer_expansion),
-                    Join::Round {
-                        tolerance: scaled(0.05),
-                    },
-                )?;
-                area = edge_clip::difference(
-                    &grown,
-                    &edge_clip::offset(slices[0], scaled(settings.first_layer_gap), Join::MITER)?,
-                )?;
+                let trimming =
+                    edge_clip::offset(slices[0], scaled(settings.first_layer_gap), Join::Square)?;
+                let spread = scaled(settings.first_layer_expansion).max(0);
+                area = raft::spread_out(area, spread, &flow, &trimming)?;
                 let spacing = flow.spacing / settings.first_layer_density.clamp(0.1, 1.0);
-                fill(
+                raft::sheathed(
                     &area,
                     spacing,
                     settings.angle + 90.0,
-                    Role::Support,
                     &flow,
-                    false,
+                    Laid::Grid,
                     &mut paths,
                 )?;
                 return Ok(paths);
@@ -816,48 +912,99 @@ fn normal(
                 settings.angle + 90.0,
                 Role::SupportInterface,
                 &flow,
-                true,
+                Laid::Base,
                 &mut paths,
             )?;
-            fill(
-                &base,
-                flow.spacing + settings.base_spacing,
-                settings.angle,
-                Role::Support,
-                &flow,
-                false,
-                &mut paths,
-            )?;
+            // `tree_support_wall_count` is the walls of normal supports'
+            // bodies too, one for any count (`with_sheath`).
+            let open = flow.spacing + settings.base_spacing;
+            if settings.tree_wall_count > 0 {
+                raft::sheathed(&base, open, settings.angle, &flow, Laid::Grid, &mut paths)?;
+            } else {
+                fill(
+                    &base,
+                    open,
+                    settings.angle,
+                    Role::Support,
+                    &flow,
+                    Laid::Base,
+                    &mut paths,
+                )?;
+            }
             fill(
                 &interface,
                 flow.spacing + settings.interface_spacing,
                 settings.angle + 90.0,
                 Role::SupportInterface,
                 &flow,
-                true,
+                Laid::Base,
                 &mut paths,
             )?;
             Ok(paths)
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok((lines, reaching))
+}
+
+/// How a support's lines are laid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Laid {
+    /// Joined at their ends, on one grid for the whole plane: the first
+    /// layer.
+    Grid,
+    /// As the reference's support pattern (`ipSupportBase`) lays them,
+    /// `gap` mm apart from edge to edge: [`edge_infill::support_lines`].
+    Base,
 }
 
 /// Lines `spacing` mm apart at `angle` degrees across each region, joined
 /// into zigzags. A region too narrow for a line to cross still gets its
 /// outline, so nothing above it is left standing on air.
 ///
-/// Lines lie on one grid for the whole plane unless `anchored`, when each
-/// region's lines start at its own edge, so the edge of a dense layer is
-/// held up wherever it happens to fall.
+/// Lines closer than one in 0.95 of their width are a solid layer
+/// (SupportParameters.hpp: `ipRectilinear` over 0.95), where each region's
+/// lines start at its own edge, so the edge of a dense layer is held up
+/// wherever it happens to fall.
 pub(crate) fn fill(
     regions: &[ExPolygon],
     spacing: f64,
     angle: f64,
     role: Role,
     flow: &Flow,
-    anchored: bool,
+    laid: Laid,
     paths: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
+    if laid == Laid::Base && flow.spacing / spacing <= 0.95 {
+        let mut refused = Vec::new();
+        for region in regions {
+            // Supports are worked out with the part's middle at the
+            // origin, which is where the reference lays its lines through.
+            let Some(lines) = edge_infill::support_lines(
+                region,
+                flow.spacing,
+                flow.spacing / spacing,
+                angle.to_radians(),
+                Some(Point2 { x: 0, y: 0 }),
+            )?
+            else {
+                // The reference leaves such a region empty.
+                refused.push(region.clone());
+                continue;
+            };
+            paths.extend(lines.into_iter().map(|points| ExtrusionPath {
+                points,
+                role,
+                flow: *flow,
+                in_turn: false,
+                part: 0,
+            }));
+        }
+        if refused.is_empty() {
+            return Ok(());
+        }
+        return fill(&refused, spacing, angle, role, flow, Laid::Grid, paths);
+    }
+    let anchored = laid == Laid::Base;
     // Lines stop half a line spacing short of the edge, as the reference's
     // do; areas reach that much past the grid, plus a hair, so a line on
     // the grid's own edge is kept.

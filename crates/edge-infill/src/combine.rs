@@ -18,17 +18,19 @@ pub struct Combined {
 }
 
 /// Which layers are laid together, as the reference groups them: from
-/// the second layer up, layers are added to a group until the next would
+/// the first layer that is not `on_bed` up, layers are added to a group until the next would
 /// bring it to `most` mm or more (with libslic3r's `EPSILON` to spare);
 /// the group's sparse fill is laid on its top layer. Each entry is the
 /// count of layers the layer at that index tops, 0 for none.
-pub fn combination_plan(heights: &[f64], most: f64) -> Vec<usize> {
+pub fn combination_plan(heights: &[f64], most: f64, on_bed: bool) -> Vec<usize> {
     const EPSILON: f64 = 1e-4;
     let mut plan = vec![0; heights.len()];
     let (mut height, mut count) = (0.0, 0);
-    for (index, layer) in heights.iter().enumerate().skip(1) {
+    for (index, layer) in heights.iter().enumerate().skip(usize::from(on_bed)) {
         if height + layer >= most + EPSILON {
-            plan[index - 1] = count;
+            if let Some(top) = index.checked_sub(1) {
+                plan[top] = count;
+            }
             (height, count) = (0.0, 0);
         }
         height += layer;
@@ -120,14 +122,17 @@ mod tests {
     fn layers_are_grouped_up_to_the_height_allowed() {
         // 0.2 mm layers under a 0.4 mm nozzle: two at a time; the first
         // layer stands alone, and the last group takes what is left.
-        assert_eq!(combination_plan(&[0.2; 8], 0.4), [0, 0, 2, 0, 2, 0, 2, 1]);
+        assert_eq!(
+            combination_plan(&[0.2; 8], 0.4, true),
+            [0, 0, 2, 0, 2, 0, 2, 1]
+        );
         // Three layers of 0.1 come to 0.3, below 0.35; a fourth would not.
         assert_eq!(
-            combination_plan(&[0.2, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1], 0.35),
+            combination_plan(&[0.2, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1], 0.35, true),
             [0, 0, 0, 3, 0, 0, 3]
         );
         // Nothing to group.
-        assert_eq!(combination_plan(&[0.2, 0.2, 0.2], 0.2), [0, 1, 1]);
+        assert_eq!(combination_plan(&[0.2, 0.2, 0.2], 0.2, true), [0, 1, 1]);
     }
 
     #[test]

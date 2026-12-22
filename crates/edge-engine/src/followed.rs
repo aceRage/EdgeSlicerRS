@@ -215,32 +215,29 @@ mod tests {
     }
 
     #[test]
-    fn a_raft_and_a_smooth_timelapse_in_one_filament_are_said_not_to_be_printed() {
-        // The reference lays both for a part in one filament with no
-        // supports; neither is laid here.
+    fn a_smooth_timelapse_in_one_filament_is_said_not_to_be_printed() {
+        // The reference lays a prime tower for the photos of a part in one
+        // filament; none is laid here. A raft is, with supports or not.
         let asked_for = asked(
             r#"{"raft_layers": "3", "enable_support": "0",
                 "timelapse_type": "1", "enable_prime_tower": "1"}"#,
         );
         assert_eq!(asked_for.refused, None);
         let said = |key| asked_for.notes_on(key).collect::<Vec<_>>();
-        assert_eq!(
-            said("raft_layers"),
-            ["raft_layers \"3\": no raft is printed"]
-        );
+        assert!(said("raft_layers").is_empty());
         assert_eq!(
             said("timelapse_type"),
             [
                 "timelapse_type \"1\": no prime tower is printed for the photos of a print in one filament"
             ]
         );
-        // With supports on the raft is still said once, and without a
-        // prime tower the reference lays none for the photos either.
+        // Without a prime tower the reference lays none for the photos
+        // either.
         let other = asked(
             r#"{"raft_layers": "3", "enable_support": "1",
                 "timelapse_type": "1", "enable_prime_tower": "0"}"#,
         );
-        assert_eq!(other.notes_on("raft_layers").count(), 1);
+        assert_eq!(other.notes_on("raft_layers").count(), 0);
         assert_eq!(other.notes_on("timelapse_type").count(), 0);
     }
 

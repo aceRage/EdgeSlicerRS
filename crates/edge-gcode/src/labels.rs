@@ -285,7 +285,20 @@ pub(crate) fn brim_owner(labels: &[ObjectLabel], brim: &ExtrusionLoop) -> Option
 /// and `_y` in millimetres taken as its own units, unscaled, and without
 /// the plate's place among the others, so its chain started at the first
 /// plate's corner instead.
-pub(crate) fn order(labels: &[ObjectLabel], present: &[bool], tower: Option<Point2>) -> Vec<usize> {
+///
+/// `listed`, they are printed as the project lists them, object by object
+/// and each one's copies in turn, tower or not (`print_order`
+/// `as_obj_list`; GCode.cpp `sort_object_instances_by_model_order`): the
+/// order the labels are given in.
+pub(crate) fn order(
+    labels: &[ObjectLabel],
+    present: &[bool],
+    tower: Option<Point2>,
+    listed: bool,
+) -> Vec<usize> {
+    if listed {
+        return (0..labels.len()).filter(|at| present[*at]).collect();
+    }
     // The tower's chain runs through every copy of each object printing
     // on the layer; the plate's through every copy.
     let chained: Vec<usize> = match tower {
@@ -388,14 +401,18 @@ mod tests {
         // before aceRage/EdgeSlicer#1041).
         let all = [true; 3];
         assert_eq!(
-            order(&labels, &all, Some(Point2::from_mm(100.0, 10.0))),
+            order(&labels, &all, Some(Point2::from_mm(100.0, 10.0)), false),
             [0, 1, 2]
         );
         assert_eq!(
-            order(&labels, &all, Some(Point2::from_mm(0.0, 10.0))),
+            order(&labels, &all, Some(Point2::from_mm(0.0, 10.0)), false),
             [2, 1, 0]
         );
-        let free = order(&labels, &[true, false, true], None);
+        let free = order(&labels, &[true, false, true], None, false);
         assert!(free == [0, 2] || free == [2, 0], "{free:?}");
+        // As the project lists them, wherever the tower stands.
+        let tower = Some(Point2::from_mm(0.0, 10.0));
+        assert_eq!(order(&labels, &all, tower, true), [0, 1, 2]);
+        assert_eq!(order(&labels, &[false, true, true], None, true), [1, 2]);
     }
 }

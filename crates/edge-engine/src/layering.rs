@@ -27,6 +27,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use edge_config::{Settings, Value};
 use edge_slice::layering::{self, HeightRange, SlicingParams, Span};
 
+use edge_extrusion::Landing;
 use edge_geom::ExPolygon;
 use edge_perimeter::Perimeters;
 
@@ -115,6 +116,8 @@ struct Object {
     /// `has_custom_layering`).
     custom: bool,
     raft_layers: i64,
+    /// The height of the first layer on the bed, its own or its raft's.
+    first_print: f64,
     /// Supports that the organic tree generator lays.
     organic: bool,
 }
@@ -198,15 +201,21 @@ fn object_of(
             .map_err(|_| format!("layer_height \"{value}\": not a number"))?,
         None => plate_layer_height,
     };
-    let first = if plate_first_layer_height <= 0.0 {
+    let raft_layers = settings.integer("raft_layers")?.unwrap_or(0);
+    // On a raft the first layer is one like the others (Slicing.cpp:
+    // `first_object_layer_height = layer_height`).
+    let on_raft = raft_layers > 0;
+    let first_print = if plate_first_layer_height <= 0.0 {
         layer_height
     } else {
         plate_first_layer_height
     };
+    let first = if on_raft { layer_height } else { first_print };
     let (min, max) = crate::layer_heights::limits(settings, layer_height, filaments)?;
     let params = SlicingParams {
         layer_height,
         first_layer_height: first,
+        on_raft,
         min_layer_height: min,
         max_layer_height: max,
         height,
@@ -233,7 +242,7 @@ fn object_of(
         _ => layering::profile_from_ranges(&params, &ranges),
     };
     let supported = settings.flag("enable_support")? == Some(true)
-        || settings.integer("raft_layers")?.unwrap_or(0) > 0
+        || on_raft
         || settings.integer("enforce_support_layers")?.unwrap_or(0) > 0;
     let tree = settings
         .text("support_type")
@@ -250,7 +259,8 @@ fn object_of(
         ranges,
         precise_z: settings.flag("precise_z_height")? == Some(true),
         custom,
-        raft_layers: settings.integer("raft_layers")?.unwrap_or(0),
+        raft_layers,
+        first_print,
         organic,
     })
 }
@@ -545,6 +555,52 @@ fn has_tower(settings: &Settings) -> Result<bool, Failure> {
                     > 1)))
 }
 
+/// The raft that objects sliced by `settings` stand on, if any, their
+/// layers `layer_height` thick and the plate's first `first_layer_height`;
+/// `filaments` are those the objects print in, from 1.
+pub(crate) fn raft_of(
+    settings: &Settings,
+    support: &edge_support::SupportSettings,
+    layer_height: f64,
+    first_layer_height: f64,
+    filaments: &[usize],
+) -> Result<Option<edge_support::Raft>, edge_config::ConfigError> {
+    if support.raft_layers == 0 {
+        return Ok(None);
+    }
+    let first = if first_layer_height <= 0.0 {
+        layer_height
+    } else {
+        first_layer_height
+    };
+    let (_, max) = crate::layer_heights::limits(settings, layer_height, filaments)?;
+    Ok(edge_support::Raft::plan(support, layer_height, first, max))
+}
+
+/// How far an object is lifted off the bed by the raft it stands on, in
+/// mm: 0 without one (`object_print_z_min`).
+pub(crate) fn lift_of(
+    plate: &Settings,
+    own: Option<&crate::OwnObject>,
+    layer_height: f64,
+    first_layer_height: f64,
+) -> Result<f64, Failure> {
+    let set = own.map_or(&[][..], |own| own.settings.as_slice());
+    if plate.integer("raft_layers")?.unwrap_or(0) <= 0
+        && !set.iter().any(|(key, _)| key == "raft_layers")
+    {
+        return Ok(0.0);
+    }
+    let settings = object_settings(plate, set);
+    let layer_height = match set.iter().find(|(key, _)| key == "layer_height") {
+        Some((_, value)) => value.trim().parse().unwrap_or(layer_height),
+        None => layer_height,
+    };
+    let support = edge_support::SupportSettings::from_settings(&settings)?;
+    let raft = raft_of(&settings, &support, layer_height, first_layer_height, &[])?;
+    Ok(raft.map_or(0.0, |raft| raft.top()))
+}
+
 /// What the reference refuses before slicing of objects of their own
 /// layers (Print.cpp `Print::validate`).
 fn refuse(settings: &Settings, objects: &[Object]) -> Result<(), Failure> {
@@ -644,7 +700,7 @@ fn mixed(settings: &Settings, objects: &[Object]) -> Result<Option<Mixed>, Failu
         Some(_) => return Ok(None),
         None => {}
     }
-    let first = objects[0].params.first_layer_height;
+    let first = objects[0].first_print;
     let heights = objects.iter().map(|object| object.params.layer_height);
     let finest = heights.clone().fold(f64::INFINITY, f64::min);
     let coarsest = heights.fold(0.0, f64::max);
@@ -684,8 +740,8 @@ fn excluded(
     objects: &[Object],
     tower: bool,
 ) -> Result<Option<&'static str>, Failure> {
-    let first = objects[0].params.first_layer_height;
-    if (objects.iter()).any(|object| (object.params.first_layer_height - first).abs() > EPSILON) {
+    let first = objects[0].first_print;
+    if (objects.iter()).any(|object| (object.first_print - first).abs() > EPSILON) {
         return Ok(Some(
             "The prime tower can print objects with different layer heights only when they share \
              the first layer height. Set an initial layer height above 0, or give all objects the \
@@ -822,6 +878,9 @@ pub(crate) fn slice_groups(
         for first in &mut made.first_layers {
             first.group = group;
         }
+        for raft in &mut made.rafts {
+            raft.group = group;
+        }
         stages.push(made);
     }
     Ok(lay_together(stages))
@@ -913,6 +972,10 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut layers = Vec::with_capacity(count);
     let mut modelled = Vec::with_capacity(count);
     let mut below = Vec::with_capacity(count);
+    // Where the groups' overhangs lie on support, for each of its own layer:
+    // all of a group's is all there is about its outline.
+    let landed = stages.iter().any(|stage| !stage.landings.is_empty());
+    let mut landings = Vec::new();
     let mut planes = Vec::with_capacity(count);
     let mut shelter = Vec::with_capacity(count);
     let mut supports = Vec::with_capacity(count);
@@ -946,10 +1009,20 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         };
         let (mut model, mut under, mut shelters, mut support) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut on_support: Vec<ExPolygon> = Vec::new();
         let mut support_by = Vec::new();
         for &(group, index) in members {
             let stage = &stages[group];
             let own = &stage.layers[index];
+            match stage.landings.get(index) {
+                None | Some(Landing::Nowhere) => {}
+                Some(Landing::Everywhere) => on_support.extend(about(&own.regions)),
+                Some(Landing::On(areas)) => on_support.extend(areas.iter().cloned()),
+                Some(Landing::Off(areas)) => {
+                    let all = about(&own.regions);
+                    on_support.extend(edge_clip::difference(&all, areas).unwrap_or(all));
+                }
+            }
             layer.regions.extend(own.regions.iter().cloned());
             layer.open_chains += own.open_chains;
             let merge = |into: &mut Vec<(usize, Vec<ExPolygon>)>,
@@ -1026,6 +1099,13 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         modelled.push(model);
         below.push(under);
         shelter.push(shelters);
+        if landed {
+            landings.push(if on_support.is_empty() {
+                Landing::Nowhere
+            } else {
+                Landing::On(on_support)
+            });
+        }
         supports.push(support);
         support_group.push(support_by);
     }
@@ -1067,6 +1147,9 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let first_layers = (stages.iter_mut())
         .flat_map(|stage| std::mem::take(&mut stage.first_layers))
         .collect();
+    let rafts = (stages.iter_mut())
+        .flat_map(|stage| std::mem::take(&mut stage.rafts))
+        .collect();
     // Groups cut at the same heights lie on the layers of the tallest,
     // each on the layer below; only heights of their own make layers of
     // the plate's.
@@ -1084,6 +1167,21 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
                         <= 0.5 * EPSILON
             })
         });
+    let own_layers = if alike && stages.iter().all(|stage| stage.own_layers.is_empty()) {
+        Vec::new()
+    } else {
+        (stages.iter_mut())
+            .flat_map(|stage| match std::mem::take(&mut stage.own_layers) {
+                own if own.is_empty() => vec![edge_gcode::OwnLayers {
+                    raft: 0,
+                    tops: (0..stage.layers.len())
+                        .map(|index| stage.heights.top_of(index))
+                        .collect(),
+                }],
+                own => own,
+            })
+            .collect()
+    };
     // What is said of supports not done: each group's own.
     let mut unsupported: Vec<String> = Vec::new();
     for stage in &stages {
@@ -1106,6 +1204,8 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         }),
         planes,
         first_layers,
+        rafts,
+        own_layers,
         layers,
         modelled,
         keys,
@@ -1131,7 +1231,36 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         times,
         body_keys,
         below: (!alike).then_some(below),
+        landings,
     }
+}
+
+/// A box round a layer's outline with room for its walls: where all that
+/// hangs over air on it lies.
+fn about(regions: &[ExPolygon]) -> Vec<ExPolygon> {
+    let points = || regions.iter().flat_map(|region| &region.contour.points);
+    let room = edge_geom::scaled(1.0);
+    let (Some(left), Some(right), Some(low), Some(high)) = (
+        points().map(|point| point.x).min(),
+        points().map(|point| point.x).max(),
+        points().map(|point| point.y).min(),
+        points().map(|point| point.y).max(),
+    ) else {
+        return Vec::new();
+    };
+    let corner = |x, y| edge_geom::Point2 { x, y };
+    let (left, right, low, high) = (left - room, right + room, low - room, high + room);
+    vec![ExPolygon {
+        contour: edge_geom::Polygon {
+            points: vec![
+                corner(left, low),
+                corner(right, low),
+                corner(right, high),
+                corner(left, high),
+            ],
+        },
+        holes: Vec::new(),
+    }]
 }
 
 #[cfg(test)]

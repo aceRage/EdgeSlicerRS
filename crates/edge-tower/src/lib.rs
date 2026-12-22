@@ -82,7 +82,7 @@ pub use blocks::Kind;
 pub use clearance::{
     CLEARANCE_ERROR, Clearance, Object, estimate_clears, purge_drop_clears, tower_clears,
 };
-pub use ladder::{Ladder, ObjectTops, PlateObject, Stand, plan_standing, purge_factor};
+pub use ladder::{Ladder, ObjectTops, PlateObject, Stand, members, plan_standing, purge_factor};
 pub use place::{Ground, Moved, PlaceError, estimated_size, placement_box, relocate};
 pub use shared::{SharedLayer, hulls_clear, shared_clearance, shared_groups, shared_tool_changes};
 pub use unload::{Swapped, Swapping};

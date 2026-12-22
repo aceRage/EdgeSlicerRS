@@ -7,7 +7,7 @@ use std::{
 use edge_3mf::Body;
 use edge_adhesion::{AdhesionSettings, BrimKind, Footing};
 use edge_config::{ConfigError, FloatOrPercent, Settings, Value};
-use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Landing, Role};
 use edge_gcode::{PrintSettings, Summary};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled, unscaled};
 use edge_infill::{InfillSettings, Surface};
@@ -53,6 +53,8 @@ struct Seams {
     /// where it sets that for itself.
     own: Vec<(Option<edge_gcode::Seam>, Option<bool>)>,
     bare: Option<Mesh>,
+    /// How far each object's raft lifts it, in mm.
+    lifts: Vec<f64>,
     floor: f64,
 }
 
@@ -89,6 +91,7 @@ impl Seams {
                 min,
                 max,
                 centre,
+                lift: self.lifts.get(object).copied().unwrap_or(0.0),
                 mesh: surface(object).map(|(mesh, negative_from)| edge_gcode::SeamMesh {
                     vertices: &mesh.vertices,
                     triangles: &mesh.triangles,
@@ -174,6 +177,9 @@ pub struct Sliced {
     /// What lies under each layer's objects where objects of their own
     /// heights are laid together (`ObjectStage::below`).
     pub(crate) below: Option<Vec<Vec<ExPolygon>>>,
+    /// What of each layer comes to lie on support material; empty where
+    /// nothing is laid any differently for it (`over_support_surfaces`).
+    landings: Vec<Landing>,
     /// The objects on the plate, as seams are placed by them: each one's
     /// bounds across the bed and their middle; its surface, with where
     /// in it the triangles of what is cut out of it start (none for a
@@ -211,6 +217,10 @@ pub struct Sliced {
     /// (`crate::layering::Layering::groups`, from 1).
     pub(crate) support_group: Vec<Vec<usize>>,
     pub(crate) group_settings: Vec<Arc<Settings>>,
+    /// The groups of objects that stand on a raft.
+    pub(crate) rafts: Vec<OverRaft>,
+    /// The layers of its objects, where they are not simply the plate's.
+    pub(crate) own_layers: Vec<edge_gcode::OwnLayers>,
     /// Whether any object on the plate asks for supports (PrintApply.cpp
     /// `m_support_used`).
     pub(crate) support_used: bool,
@@ -369,6 +379,76 @@ fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> usize {
         .unwrap_or(0)
 }
 
+/// Which of what hangs over air on each layer comes to lie on support
+/// material (PrintObject.cpp `over_support_settings`,
+/// `build_over_support_below`); none of it without a gap over the supports,
+/// where the part is laid on them as on another part of itself. It goes by
+/// what the settings say the supports hold up, before any is made.
+fn landings_of(
+    settings: &Settings,
+    support: &SupportSettings,
+    annotations: &edge_support::Annotations,
+    count: usize,
+) -> Result<Vec<Landing>, Failure> {
+    if !support.enabled || support.top_z_distance <= 0.0 {
+        return Ok(Vec::new());
+    }
+    // Every overhang is held up by supports that find them for themselves,
+    // but for bridges where those are left out: all of them with normal
+    // supports (`bridge_no_support`), the short ones with trees
+    // (`max_bridge_length`, [`edge_infill::OverSupport::bridgeable`]).
+    let all = support.auto
+        && match support.style {
+            edge_support::Style::Normal => !settings.flag("bridge_no_support")?.unwrap_or(false),
+            edge_support::Style::Tree => {
+                support.interface_top_layers > 0 && !support.critical_regions_only
+            }
+        };
+    let of = |areas: &[Vec<ExPolygon>], index: usize| areas.get(index).cloned().unwrap_or_default();
+    (0..count)
+        .map(|index| {
+            // Grown a little (`slice_support_annotations`), as painted ones
+            // come as thin strips.
+            let mut blocked = of(&annotations.blockers, index);
+            if !blocked.is_empty() {
+                blocked = edge_clip::offset(&blocked, scaled(0.1), edge_clip::Join::MITER)?;
+            }
+            let asked = of(&annotations.enforcers, index);
+            Ok(if index == 0 {
+                Landing::Nowhere
+            } else if all && blocked.is_empty() {
+                Landing::Everywhere
+            } else if all {
+                Landing::Off(blocked)
+            } else if asked.is_empty() {
+                Landing::Nowhere
+            } else {
+                Landing::On(if blocked.is_empty() {
+                    asked
+                } else {
+                    edge_clip::difference(&asked, &blocked)?
+                })
+            })
+        })
+        .collect()
+}
+
+/// How long a bridge the supports leave to itself, in mm, 0 for none: trees
+/// that find what to hold up for themselves leave out the short ones, and
+/// where they are laid by hand all that is asked for is held up
+/// (PrintObject.cpp `over_support_settings`, `bridgeable` for `stTreeAuto`).
+/// The walls over support go by the same (`bridges_left_out` in
+/// `edge-gcode`).
+fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f64, Failure> {
+    if support.style != edge_support::Style::Tree || !support.auto {
+        return Ok(0.0);
+    }
+    Ok(settings
+        .float("max_bridge_length")?
+        .unwrap_or(10.0)
+        .max(0.0))
+}
+
 /// Supports for each object by itself, laid about its own middle, as the
 /// reference makes them for each object alone (PrintObject.cpp
 /// `generate_support_material`, with the object's layers about its
@@ -377,7 +457,8 @@ fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> usize {
 /// with the object [`owner_of`] gives it: objects stood against one
 /// another, which this engine unites, are supported as the object their
 /// island starts in. With one object or none, the plate is one, about
-/// `middle` when there is no object.
+/// `middle` when there is no object. On a raft the layers under the
+/// objects come first (`edge_support::generate_with`).
 #[allow(clippy::too_many_arguments)]
 fn supports_by_object(
     outlines: &[&[ExPolygon]],
@@ -387,8 +468,9 @@ fn supports_by_object(
     layer_height: f64,
     support: &SupportSettings,
     annotations: &edge_support::Annotations,
+    raft: Option<&edge_support::Raft>,
 ) -> Result<Vec<Vec<ExtrusionPath>>, edge_support::SupportError> {
-    if objects.len() < 2 || !support.enabled {
+    if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
         return edge_support::generate_with(
             outlines,
@@ -397,6 +479,7 @@ fn supports_by_object(
             layer_height,
             support,
             annotations,
+            raft,
         );
     }
     let split = |layers: &[&[ExPolygon]]| -> Vec<Vec<Vec<ExPolygon>>> {
@@ -417,7 +500,8 @@ fn supports_by_object(
     let own_enforcers = split(&as_slices(&annotations.enforcers));
     let own_blockers = split(&as_slices(&annotations.blockers));
     let own_blocking = split(&as_slices(&annotations.blocking_volumes));
-    let mut supports: Vec<Vec<ExtrusionPath>> = vec![Vec::new(); outlines.len()];
+    let under = raft.map_or(0, edge_support::Raft::count);
+    let mut supports: Vec<Vec<ExtrusionPath>> = vec![Vec::new(); under + outlines.len()];
     for (at, object) in objects.iter().enumerate() {
         // An object with nothing on any layer has nothing to hold up.
         if own_outlines[at].iter().all(Vec::is_empty) {
@@ -435,6 +519,7 @@ fn supports_by_object(
             layer_height,
             support,
             &own_annotations,
+            raft,
         )?;
         for (layer, paths) in supports.iter_mut().zip(made) {
             layer.extend(paths);
@@ -703,6 +788,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect();
         }
     }
+    // How far each object is lifted by a raft of its own or the plate's; a
+    // bare model is one object.
+    let lifts: Vec<f64> = (0..objects.len().max(1))
+        .map(|at| {
+            let own = own.iter().find(|own| own.object == at);
+            crate::layering::lift_of(&settings, own, layer_height, first_layer_height)
+        })
+        .collect::<Result<_, _>>()?;
     // Printing object by object: whether the copies clear one another and
     // the order they are printed in (`crate::sequential`), by their place
     // among the copies as the file labels them (object by object in the
@@ -715,6 +808,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|at| crate::sequential::Copy {
                 name: &instance_labels[*at].name,
                 mesh: &objects[*at],
+                lift: lifts[*at],
             })
             .collect();
         // One copy is printed the same either way.
@@ -858,6 +952,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         parts: seam_parts,
         own: own_seams,
         bare,
+        lifts: lifts.clone(),
         floor: min[2].into(),
     });
     // How visible each object's surface is and where its parts meet go
@@ -995,6 +1090,26 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let middles: Vec<(Point2, Point2, Point2)> = (places.iter())
             .filter_map(|place| middles.get(*place).copied())
             .collect();
+        // The raft these objects stand on. They are sliced as they would be
+        // on the bed, but for their first layer, one like the others, and
+        // put over the raft's layers at the end.
+        let support = SupportSettings::from_settings(settings)?;
+        let filaments: Vec<usize> = bodies.iter().map(|body| body.filament).collect();
+        let raft = crate::layering::raft_of(
+            settings,
+            &support,
+            layer_height,
+            first_layer_height,
+            &filaments,
+        )?;
+        let lift = raft.as_ref().map_or(0.0, edge_support::Raft::top);
+        // What fill takes turns by counts the raft's layers too (`Layer::id`),
+        // so the first lines on the raft cross its last.
+        let number = |index: usize| index + support.raft_layers;
+        let (bed_layer_height, first_layer_height) = match &raft {
+            Some(_) => (first_layer_height, layer_height),
+            None => (first_layer_height, first_layer_height),
+        };
         // The top of what this group prints: the plate's, for the plate as
         // one.
         let group_top: f32 = bodies
@@ -1032,7 +1147,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // How thick each layer is. With `precise_z_height` the last five are
         // tuned, and cut where they then lie, so that the print ends at the
         // top of the part; `crate::layer_heights` has the rest.
-        let filaments: Vec<usize> = bodies.iter().map(|body| body.filament).collect();
         let tops: Vec<f64> = objects
             .iter()
             .filter_map(Mesh::bounds)
@@ -1320,10 +1434,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // The reference decides between the two for each object by its count
         // of regions; here a layer on which more than one filament has a share
         // is treated as the second kind, whichever object the shares are in.
-        // The reference also leaves a part on a raft as modelled; no raft is
-        // printed here, so the first layer is on the bed whatever
-        // `raft_layers` says and is shrunk.
-        let elephant_foot = settings.float("elefant_foot_compensation")?.unwrap_or(0.0);
+        // A part on a raft is left as modelled.
+        let elephant_foot = match raft {
+            Some(_) => 0.0,
+            None => settings.float("elefant_foot_compensation")?.unwrap_or(0.0),
+        };
         let elephant_layers = if elephant_foot > 0.0 {
             usize::try_from(
                 settings
@@ -1373,6 +1488,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         let first_layer = FirstLayerMade {
             group: 0,
+            on_raft: raft.is_some(),
             printable,
             planes: planes.clone(),
             heights: heights.clone(),
@@ -1417,7 +1533,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             crate::layer_codes::switches(custom_gcode.as_ref(), settings, &object_filaments);
         if let ([own], false) = (object_filaments.as_slice(), switches.is_empty()) {
             let tops: Vec<f64> = (0..layers.len())
-                .map(|index| heights.top_of(index))
+                .map(|index| lift + heights.top_of(index))
                 .collect();
             let by_layer = crate::layer_codes::filament_by_layer(&switches, *own, &tops);
             if by_layer.iter().any(|filament| filament != own) && !regions.any() {
@@ -1495,13 +1611,18 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             if let Some(count) = wall_loops {
                 own.walls.wall_loops = count;
             }
+            if raft.is_some() {
+                // None of the layers is squeezed onto the bed.
+                own.walls.raft_layers = support.raft_layers;
+                own.infill.elephant_foot_density = 1.0;
+            }
             own
         };
-        let plate_stages = crate::regions::StageSettings {
+        let plate_stages = walls_override(crate::regions::StageSettings {
             walls,
             infill: InfillSettings::from_settings(settings)?,
             ironing: edge_infill::IroningSettings::from_settings(settings)?,
-        };
+        });
         let stages: Vec<crate::regions::StageSettings> = keys
             .iter()
             .zip(&used)
@@ -1715,7 +1836,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 
         step(watch, Stage::Supports)?;
         let started = Instant::now();
-        let support = SupportSettings::from_settings(settings)?;
         // Support enforcers and blockers, and supports painted on.
         let annotations = if support.enabled
             && own.iter().any(|object| {
@@ -1736,12 +1856,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &outlines,
             &middles,
             middle,
-            first_layer_height,
+            bed_layer_height,
             layer_height,
             &support,
             &annotations,
+            raft.as_ref(),
         )?;
-        heights.fit(&mut supports)?;
+        heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
         // Supports are laid out for layers of one height: on an object of
         // layers of varying heights the gaps above and below them are
         // counted in layers of its layer height.
@@ -1754,6 +1875,27 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .to_owned(),
             );
         }
+        // What comes to lie on them, where that is laid as walls and bottoms
+        // rather than as bridges.
+        let landings = if (stages.iter()).any(|own| own.infill.over_support_surfaces) {
+            landings_of(settings, &support, &annotations, layers.len())?
+        } else {
+            Vec::new()
+        };
+        let bridgeable = bridges_left_out(settings, &support)?;
+        // Which of a filament's or a region's faces do: one that asks for it.
+        let over_support_of: Vec<Option<edge_infill::OverSupport<'_>>> = (stages.iter())
+            .map(|own| {
+                if landings.is_empty() || !own.infill.over_support_surfaces {
+                    return Ok(None);
+                }
+                Ok(Some(edge_infill::OverSupport {
+                    layers: &landings,
+                    bridgeable: scaled(bridgeable),
+                    walls: own.infill.wall_band(layer_height)?,
+                }))
+            })
+            .collect::<Result<_, edge_extrusion::FlowError>>()?;
         let support_time = started.elapsed();
 
         step(watch, Stage::Fill)?;
@@ -1831,20 +1973,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .enumerate()
             .map(|(filament, inside_walls)| -> Result<Classified, String> {
                 let (shells, anchoring) = (&shells_of[filament], &anchoring_of[filament]);
+                let over_support = &over_support_of[filament];
                 let slices: Vec<&[ExPolygon]> = (0..layers.len())
                     .map(|index| share(filament, index))
                     .collect();
                 let sheltered =
-                    edge_infill::internal(&slices, &outlines, shells).map_err(|e| e.to_string())?;
+                    edge_infill::internal(&slices, &outlines, shells, over_support.as_ref())
+                        .map_err(|e| e.to_string())?;
                 // Whatever the filament, a surface is a top or a bottom by
                 // what the whole part has above and below it.
-                let mut surfaces = edge_infill::classify(
+                let mut surfaces = edge_infill::classify_over(
                     &slices,
                     &outlines,
                     inside_walls,
                     &inside_all,
                     &thick,
                     shells,
+                    over_support.as_ref(),
                 )
                 .map_err(|e| e.to_string())?;
                 // A vase is solid only in its bottom layers, the last of
@@ -1891,8 +2036,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 // Bridges, bottoms and tops reach into the fill beside them,
                 // and each bridge is turned to run from support to support.
+                let inside = (used.len() == 1).then_some(inside_walls.as_slice());
                 let mut anchored =
-                    edge_infill::anchor(&surfaces, anchoring).map_err(|e| e.to_string())?;
+                    edge_infill::anchor(&surfaces, inside, anchoring).map_err(|e| e.to_string())?;
                 // What the walls left to be bridged over a hole that narrows
                 // is a bridge as it stands, walls between it and the rest.
                 if let Some(bore) = &stages[filament].walls.counterbore {
@@ -1942,7 +2088,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let params_of =
             |filament: usize, index: usize| -> Result<edge_infill::FillParams, Failure> {
                 let height = heights.height_of(index);
-                let mut params = stages[filament].infill.params(height, index == 0)?;
+                let mut params =
+                    (stages[filament].infill).params(height, index == 0 && raft.is_none())?;
                 // Sparse lines are laid apart as on a layer of the
                 // object's own height (Fill.cpp `group_fills`).
                 if index > 0 && (height - layer_height).abs() > 1e-9 {
@@ -1951,7 +2098,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .space_sparse(&mut params, layer_height)?;
                 }
                 params.origin = middle;
-                params.z = heights.top_of(index);
+                params.z = lift + heights.top_of(index);
                 Ok(params)
             };
         let frame = |surface: &edge_infill::Surface| {
@@ -1985,7 +2132,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 let params = params_of(filament, index)?;
                 lines.extend(
-                    edge_infill::fill_within(&sparse, index, &params, &frame, &[])?
+                    edge_infill::fill_within(&sparse, number(index), &params, &frame, &[])?
                         .into_iter()
                         .map(|path| path.points),
                 );
@@ -2017,7 +2164,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let own = &stages[slot].infill;
             combined_by.push(match own.combination {
                 Some(most) => {
-                    let plan = edge_infill::combination_plan(&layer_heights, most);
+                    let plan = edge_infill::combination_plan(&layer_heights, most, raft.is_none());
                     let (clearance, least) = own.combination_clearance(layer_height)?;
                     edge_infill::combine_infill(surfaces, &layer_heights, &plan, clearance, least)?
                 }
@@ -2062,7 +2209,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map_err(|e| e.to_string())?;
                     let mut paths = edge_infill::fill_within(
                         &surfaces,
-                        index / combined.layers,
+                        number(index) / combined.layers,
                         &params,
                         &frame,
                         &[],
@@ -2125,7 +2272,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let mut paths = edge_infill::fill_under_tops(
                         &bridged_by[filament][index],
                         &upper_tops,
-                        index,
+                        number(index),
                         &params,
                         &frame,
                         // What is inside this filament's walls on the layer,
@@ -2146,7 +2293,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let mut paths = edge_infill::fill_under_tops(
                     &merged,
                     &upper_tops,
-                    index,
+                    number(index),
                     &params,
                     &frame,
                     &no_overlap,
@@ -2256,11 +2403,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     .map_or(layers.len() - 1, |&(_, _, last)| last)
                                     == index
                             };
+                            let landed = match &over_support_of[filament] {
+                                Some(over) if index > 0 => {
+                                    over.split(index, &faces[index].1)
+                                        .map_err(|e| e.to_string())?
+                                        .0
+                                }
+                                _ => Vec::new(),
+                            };
                             let areas = edge_infill::ironing_areas(
                                 &edge_infill::IronedLayer {
                                     slices: slices[index],
                                     faces: &faces[index],
                                     on_bed: index == 0,
+                                    landed: &landed,
                                     surfaces: &surfaces[index],
                                     // As modelled: the reference keeps a layer
                                     // shrunk against elephant foot its outline
@@ -2309,11 +2465,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             });
                             match ramp {
                                 Some(ramp) => edge_infill::iron_ramped(
-                                    &areas, index, &own, &origin_of, first_part, &ramp,
+                                    &areas,
+                                    number(index),
+                                    &own,
+                                    &origin_of,
+                                    first_part,
+                                    &ramp,
                                 ),
-                                None => {
-                                    edge_infill::iron(&areas, index, &own, &origin_of, first_part)
-                                }
+                                None => edge_infill::iron(
+                                    &areas,
+                                    number(index),
+                                    &own,
+                                    &origin_of,
+                                    first_part,
+                                ),
                             }
                             .map_err(|e| e.to_string())
                         })
@@ -2369,10 +2534,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         let infill_time = started.elapsed();
 
-        Ok(ObjectStage {
+        let stage = ObjectStage {
             planes,
             heights,
             first_layers: vec![first_layer],
+            rafts: Vec::new(),
+            own_layers: Vec::new(),
             layers,
             modelled,
             keys,
@@ -2406,12 +2573,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ],
             body_keys,
             below: None,
+            landings,
+        };
+        Ok(match &raft {
+            Some(raft) => stage.over(raft),
+            None => stage,
         })
     };
     let ObjectStage {
         planes: _,
         heights,
         first_layers,
+        rafts,
+        own_layers,
         layers,
         modelled,
         mut keys,
@@ -2446,6 +2620,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ],
         body_keys: _,
         below,
+        landings,
     } = if layering.plain() {
         object_stage(
             &bodies,
@@ -2501,6 +2676,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let brim = AdhesionSettings::from_settings(&settings)?;
         (0..objects.len().max(1))
             .map(|at| {
+                // No brim round a raft (Brim.cpp, Print.hpp `has_brim`).
+                if lifts[at] > 0.0 {
+                    return Ok(None);
+                }
                 let object = own.iter().find(|own| own.object == at);
                 let theirs = object
                     .and_then(|object| crate::regions::object_brim(&settings, object))
@@ -2747,15 +2926,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             objects.iter().collect()
         };
-        (meshes.iter())
-            .filter_map(|mesh| {
+        (meshes.iter().enumerate())
+            .filter_map(|(at, mesh)| {
                 let (low, high) = mesh.bounds()?;
                 Some(edge_tower::Object {
                     hull: edge_geom::convex_hull(
                         (mesh.vertices.iter())
                             .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
                     ),
-                    top: f64::from(high[2] - low[2]),
+                    top: f64::from(high[2] - low[2]) + lifts.get(at).copied().unwrap_or(0.0),
                 })
             })
             .collect()
@@ -2785,13 +2964,24 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // done): its region's share of the layer after XY size and elephant
     // foot compensation, circle compensation and polyholes. Elephant foot
     // compensation shrinks a share along the outline of the part only, so
-    // of blocks side by side the ones at the ends come out smaller.
+    // of blocks side by side the ones at the ends come out smaller. An
+    // object on a raft counts with the layer it stands on it with, which is
+    // its first as well (`object->get_layer(0)`).
     let mut on_bed = if layers.is_empty() {
         Vec::new()
     } else {
         tools_on(0)
     };
-    if on_bed.len() > 1 {
+    let mut ranked = Vec::new();
+    if on_bed.len() > 1 || (!rafts.is_empty() && tools.len() > 1) {
+        let starts: Vec<(&OverRaft, usize)> = (rafts.iter())
+            .filter_map(|raft| {
+                let first = *raft.tops.first()?;
+                let at = (0..layers.len())
+                    .find(|index| (heights.top_of(*index) - first).abs() < 1e-6)?;
+                Some((raft, at))
+            })
+            .collect();
         let nozzle = settings
             .floats("nozzle_diameter")?
             .and_then(|nozzles| nozzles.first().copied().flatten())
@@ -2801,13 +2991,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             Some(FloatOrPercent::Percent(percent)) => percent / 100.0 * nozzle,
             None => 0.0,
         };
-        let mut pieces = Vec::with_capacity(on_bed.len());
-        for tool in &on_bed {
+        let mut pieces = Vec::with_capacity(tools.len());
+        for tool in 0..tools.len() {
             let kept = (0..used.len())
-                .filter(|slot| tool_of[*slot] == *tool && regions.whole(keys[*slot]))
-                .flat_map(|slot| match shares.get(slot) {
-                    Some(own) => own[0].as_slice(),
-                    None => layers[0].regions.as_slice(),
+                .filter(|slot| tool_of[*slot] == tool && regions.whole(keys[*slot]))
+                .flat_map(|slot| {
+                    let key = keys[slot];
+                    let raised = (starts.iter())
+                        .filter(move |(raft, _)| raft.keys.contains(&key))
+                        .map(|(_, at)| *at);
+                    std::iter::once(0).chain(raised).map(move |at| (slot, at))
+                })
+                .flat_map(|(slot, at)| match shares.get(slot) {
+                    Some(own) => own[at].as_slice(),
+                    None => layers[at].regions.as_slice(),
                 });
             let mut smallest = f64::INFINITY;
             for region in kept {
@@ -2820,17 +3017,34 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     smallest = smallest.min(region.contour.signed_area_mm2().abs());
                 }
             }
-            pieces.push((*tool, smallest));
+            pieces.push((tool, smallest));
         }
         // By what each prints the walls of; a tool that prints none there
         // has no piece, and comes after those that do, the lowest first
         // (`reorder_extruders`).
-        let (with, without): (Vec<_>, Vec<_>) =
-            (pieces.into_iter()).partition(|(_, smallest)| smallest.is_finite());
-        on_bed = crate::order::first_layer(&with, &first_layer_sequence, |tool| tools[tool] as u32);
-        on_bed.extend(without.into_iter().map(|(tool, _)| tool));
+        pieces.retain(|(_, smallest)| smallest.is_finite());
+        ranked =
+            crate::order::first_layer(&pieces, &first_layer_sequence, |tool| tools[tool] as u32);
+        let without = (on_bed.iter().copied()).filter(|tool| !ranked.contains(tool));
+        on_bed = (ranked.iter().copied())
+            .filter(|tool| on_bed.contains(tool))
+            .chain(without)
+            .collect();
     }
-    let later: Vec<Vec<usize>> = (1..layers.len()).map(tools_on).collect();
+    let mut later: Vec<Vec<usize>> = (1..layers.len()).map(tools_on).collect();
+    // A raft under everything is laid in the tool that would go first on
+    // the bed (ToolOrdering.cpp `reorder_extruders`: "all extruders are
+    // zero").
+    if !rafts.is_empty()
+        && on_bed.is_empty()
+        && let Some(first) = later.iter().position(|tools| !tools.is_empty())
+    {
+        let tool = ranked.first().copied().unwrap_or(later[first][0]);
+        on_bed.push(tool);
+        for under in &mut later[..first] {
+            under.push(tool);
+        }
+    }
     // What a change costs: on a printer with a nozzle for each filament
     // every change costs the tower the same; on one of one nozzle that
     // flushes in the tower, and on a Bambu Lab printer, what it flushes.
@@ -3291,10 +3505,36 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         None => tower_settings.clone(),
     };
     tower_settings = laid_settings;
-    let mut tower = if tower_settings.bambu_tower && tower_settings.enabled {
-        let tops: Vec<f64> = (0..layers.len())
-            .map(|index| heights.top_of(index))
-            .collect();
+    let bambus = tower_settings.bambu_tower && tower_settings.enabled;
+    let tops: Vec<f64> = (0..layers.len())
+        .map(|index| heights.top_of(index))
+        .collect();
+    // The layers the tower is on: those of an object or of a raft up to
+    // the last change, any other that changes filament, and what more it
+    // takes for none of its layers to be too thick (ToolOrdering.cpp
+    // `fill_wipe_tower_partitions`).
+    let under = rafts.iter().map(|raft| raft.layers).max().unwrap_or(0);
+    let last = rams.iter().rposition(|changes| !changes.is_empty());
+    // Bambu's stands under every photo of a smooth timelapse, to the top.
+    let last = if bambus && settings.text("timelapse_type") == Some("1") {
+        last.map(|_| layers.len() - 1)
+    } else {
+        last
+    };
+    // Of the layers printed in one pass only the lowest, where their changes
+    // are made, has one.
+    let mut on: Vec<(f64, bool)> = (tops.iter().enumerate())
+        .map(|(index, top)| {
+            let printed =
+                index < under || !layers[index].regions.is_empty() || !rams[index].is_empty();
+            let begins = passes.anchor(index) == index;
+            (*top, Some(index) <= last && begins && printed)
+        })
+        .collect();
+    let up_to = last.map_or(0, |last| last + 1);
+    ladder.close_gaps(&mut on[..up_to], |index| passes.anchor(index) == index);
+    let stands = ladder.stands(&on);
+    let mut tower = if bambus {
         let start = (orders.first())
             .and_then(|order| order.first())
             .map_or(0, |filament| tools[*filament] - 1);
@@ -3303,29 +3543,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             plate,
             &tower_settings,
             &rams,
-            &heights.all(),
             &tops,
+            &stands,
             start,
             nozzles.as_ref(),
         )?;
         bambu_visits = laid.visits;
         laid.tower
     } else {
-        let tops: Vec<f64> = (0..layers.len())
-            .map(|index| heights.top_of(index))
-            .collect();
-        // The layers the tower is on: those of an object up to the last
-        // change, and any other that changes filament (ToolOrdering.cpp
-        // `fill_wipe_tower_partitions`).
-        let last = rams.iter().rposition(|changes| !changes.is_empty());
-        let on: Vec<(f64, bool)> = (tops.iter().enumerate())
-            .map(|(index, top)| {
-                let printed = passes.anchor(index) == index
-                    && (!layers[index].regions.is_empty() || !rams[index].is_empty());
-                (*top, Some(index) <= last && printed)
-            })
-            .collect();
-        let stands = ladder.stands(&on);
         if mixed_tower.is_some() {
             // Print.cpp `mixed_layering_extra_tool_changes`,
             // `warn_mixed_layering`.
@@ -3365,7 +3590,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 ));
             }
         }
-        if (stands.iter().zip(&on)).all(|(stand, (_, on))| !on || *stand == edge_tower::Stand::Own)
+        if (stands[..up_to].iter()).all(|stand| *stand == edge_tower::Stand::Own)
             && mixed_tower.is_none()
         {
             edge_tower::plan_changes(&rams, &heights.all(), &tower_settings)?
@@ -3500,6 +3725,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .par_iter()
             .enumerate()
             .filter_map(|(object, mesh)| {
+                let made = made_of(object);
+                if made.on_raft {
+                    return None;
+                }
                 let (low, high) = mesh.bounds()?;
                 let body = [edge_slice::Body {
                     solid: mesh,
@@ -3509,7 +3738,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }];
                 // The object's own first layer, grown as the plate's was
                 // where overhangs were made printable down to the bed.
-                let made = made_of(object);
                 let first = made.printable.first_layer(
                     &body,
                     alone,
@@ -3665,11 +3893,26 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     } else {
         brim_shares
     };
+    // The first layer of each object, on the bed or on its raft
+    // (Print.cpp `first_layer_islands`).
+    let mut islands: Vec<ExPolygon> = outlines.first().map_or(Vec::new(), |own| own.to_vec());
+    for raft in &rafts {
+        let first = (0..layers.len()).find(|index| {
+            raft.tops
+                .first()
+                .is_some_and(|top| (heights.top_of(*index) - top).abs() < 1.5e-4)
+        });
+        islands.extend(
+            first
+                .into_iter()
+                .flat_map(|at| outlines[at].iter().cloned()),
+        );
+    }
     let mut plate_facts = plate_facts(
         PlateInput {
             beside,
             supports: &supports_beside,
-            first: outlines.first().copied().unwrap_or(&[]),
+            first: &islands,
             brim: &brim,
             tower: &tower_corners,
             objects: &middles,
@@ -3690,7 +3933,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     } else {
         objects.iter().collect()
     };
-    plate_facts.labels = object_labels(&meshes, &instance_labels, &settings)?;
+    plate_facts.labels = object_labels(&meshes, &instance_labels, &lifts, &settings)?;
     plate_facts.tower_at = Some(Point2::from_mm(tower_settings.x, tower_settings.y));
     plate_facts.nozzles = nozzles;
     let mut around: Vec<Vec<ExtrusionLoop>> = vec![Vec::new(); layers.len()];
@@ -3877,6 +4120,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         walls,
         infill,
         support_used,
+        rafts,
+        own_layers,
         support_group,
         group_settings: (layering.groups.iter())
             .map(|group| Arc::clone(&group.settings))
@@ -3890,6 +4135,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         layers,
         modelled,
         below,
+        landings,
         seams,
         measured,
         used: tools,
@@ -3938,6 +4184,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 pub(crate) struct FirstLayerMade {
     /// The group, as `crate::layering::Layering::group_of` numbers it.
     pub(crate) group: usize,
+    /// Whether it lies on a raft, where it has no brim.
+    pub(crate) on_raft: bool,
     pub(crate) printable: crate::printable::Printable,
     pub(crate) planes: Vec<f64>,
     pub(crate) heights: crate::layer_heights::LayerHeights,
@@ -3949,6 +4197,19 @@ pub(crate) struct FirstLayerMade {
     pub(crate) elephant_layers: usize,
 }
 
+/// A group of objects that stand on a raft.
+#[derive(Clone, Debug)]
+pub(crate) struct OverRaft {
+    /// The group, as `crate::layering::Layering::group_of` numbers it.
+    pub(crate) group: usize,
+    /// The regions of its objects.
+    keys: Vec<usize>,
+    /// The tops of its objects' own layers, in mm over the bed.
+    tops: Arc<[f64]>,
+    /// How many layers the raft has, those in the gap over it left out.
+    layers: usize,
+}
+
 /// What slicing a group of objects at their layers gives: everything
 /// up to the order of tools, the prime tower, skirt and brim, which are
 /// worked out for the plate as a whole (`crate::layering::slice_groups`
@@ -3958,6 +4219,10 @@ pub(crate) struct ObjectStage {
     pub(crate) heights: crate::layer_heights::LayerHeights,
     /// How each group's first layer was made.
     pub(crate) first_layers: Vec<FirstLayerMade>,
+    /// The groups that stand on a raft.
+    pub(crate) rafts: Vec<OverRaft>,
+    /// The layers of its objects, where they are not simply the plate's.
+    pub(crate) own_layers: Vec<edge_gcode::OwnLayers>,
     pub(crate) layers: Vec<edge_slice::LayerRegions>,
     pub(crate) modelled: Vec<Vec<ExPolygon>>,
     pub(crate) keys: Vec<usize>,
@@ -3990,6 +4255,65 @@ pub(crate) struct ObjectStage {
     /// what lies under each layer's objects, each on its own layer below.
     /// None where the layer below is what lies under them.
     pub(crate) below: Option<Vec<Vec<ExPolygon>>>,
+    /// What of each layer comes to lie on support material; empty where
+    /// nothing is laid any differently for it (`over_support_surfaces`).
+    pub(crate) landings: Vec<Landing>,
+}
+
+impl ObjectStage {
+    /// The objects put over the layers of `raft`, whose lines, and those
+    /// of the gap over it, are in `supports` already.
+    fn over(mut self, raft: &edge_support::Raft) -> Self {
+        fn raised<T: Clone + Default>(layers: &mut Vec<T>, under: usize) {
+            if !layers.is_empty() {
+                layers.splice(0..0, vec![T::default(); under]);
+            }
+        }
+        let under = raft.count();
+        let own = self.heights.all().len();
+        self.heights = self.heights.over(raft.heights());
+        self.rafts = vec![OverRaft {
+            group: 0,
+            keys: self.keys.clone(),
+            tops: (under..under + own)
+                .map(|index| self.heights.top_of(index))
+                .collect(),
+            layers: raft.layers.len(),
+        }];
+        self.own_layers = vec![edge_gcode::OwnLayers {
+            raft: raft.layers.len(),
+            tops: Arc::clone(&self.rafts[0].tops),
+        }];
+        let bottom = self.planes.first().copied().unwrap_or(0.0);
+        self.planes.splice(0..0, vec![bottom; under]);
+        let empty = edge_slice::LayerRegions {
+            z: bottom,
+            regions: Vec::new(),
+            by_filament: Vec::new(),
+            cut_by_filament: Vec::new(),
+            open_chains: 0,
+        };
+        self.layers.splice(0..0, vec![empty; under]);
+        raised(&mut self.modelled, under);
+        for layers in &mut self.shares {
+            raised(layers, under);
+        }
+        for layers in &mut self.walls_by {
+            raised(layers, under);
+        }
+        for layers in &mut self.surfaces_by {
+            raised(layers, under);
+        }
+        for layers in &mut self.fills_by {
+            raised(layers, under);
+        }
+        for layers in &mut self.contours {
+            raised(layers, under);
+        }
+        raised(&mut self.shelter, under);
+        raised(&mut self.landings, under);
+        self
+    }
 }
 
 /// What [`plate_facts`] works from.
@@ -4165,6 +4489,7 @@ fn plate_facts(
 fn object_labels(
     meshes: &[&Mesh],
     labels: &[crate::InstanceLabel],
+    lifts: &[f64],
     settings: &Settings,
 ) -> Result<Vec<edge_gcode::ObjectLabel>, Failure> {
     if labels.len() != meshes.len() {
@@ -4209,7 +4534,9 @@ fn object_labels(
             centre,
             hull: edge_gcode::label_outline(corners, tolerance),
             bounds: mesh.bounds().map_or([0.0; 6], |(lo, hi)| {
-                [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]].map(f64::from)
+                let mut bounds = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]].map(f64::from);
+                bounds[5] += lifts.get(at).copied().unwrap_or(0.0);
+                bounds
             }),
         });
     }
@@ -4232,7 +4559,16 @@ impl Sliced {
     /// `get_first_layer_bbox`, of the layer as sliced); none for one that
     /// does not reach it. Empty for a bare model, which is one object.
     pub fn first_layer_objects(&self) -> Vec<Option<FirstLayer>> {
-        let z = self.seams.floor + self.height_of(0) / 2.0;
+        // On a raft the object's first is a layer like the others.
+        let z_of = |object: usize| {
+            let raised = self.seams.lifts.get(object).is_some_and(|lift| *lift > 0.0);
+            let first = if raised {
+                self.layer_height
+            } else {
+                self.height_of(0)
+            };
+            self.seams.floor + first / 2.0
+        };
         let box_of = |points: &[Point2]| {
             let mut bbox = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
             for point in points {
@@ -4264,11 +4600,11 @@ impl Sliced {
         let overlaps = |a: &[f64; 4], b: &[f64; 4]| {
             a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
         };
-        (self.seams.meshes.par_iter())
-            .map(|(mesh, cut_from)| {
+        (self.seams.meshes.par_iter().enumerate())
+            .map(|(object, (mesh, cut_from))| {
                 let mut solid = mesh.clone();
                 solid.triangles.truncate(*cut_from);
-                let layer = edge_slice::slice(&solid, &[z]).pop()?;
+                let layer = edge_slice::slice(&solid, &[z_of(object)]).pop()?;
                 let area: f64 = layer.polygons.iter().map(Polygon::signed_area_mm2).sum();
                 let points: Vec<Point2> = (layer.polygons.iter())
                     .flat_map(|polygon| polygon.points.iter().copied())
@@ -4471,6 +4807,14 @@ impl Sliced {
     /// The print as G-code, with `produced_at` as the time in its first
     /// line. Nothing is returned for a print that would leave the bed.
     pub fn gcode(&self, produced_at: &str) -> Result<Gcode, Failure> {
+        // The layers over a raft, for what is laid by the settings of an
+        // object that stands on one.
+        let over_raft = |which: &dyn Fn(&OverRaft) -> bool| {
+            (self.rafts.iter())
+                .filter(|raft| which(raft))
+                .map(|raft| Arc::clone(&raft.tops))
+                .collect::<Vec<_>>()
+        };
         // One set of settings for each filament up to the highest in use.
         let highest = self.used.iter().copied().max().unwrap_or(1);
         // A filament the settings say nothing about cannot be printed:
@@ -4520,6 +4864,8 @@ impl Sliced {
             print.tower_footprint = self.tower.footprint;
             print.tower_mesh_bottom = self.tower.mesh_bottom;
             print.own_heights = self.states_heights();
+            print.own_layers.clone_from(&self.own_layers);
+            print.over_raft = over_raft(&|raft| raft.group == 0);
             if let Some((plate, x, y)) = self.tower_moved_to {
                 state_tower_place(&mut print.config, plate, x, y);
             }
@@ -4559,6 +4905,8 @@ impl Sliced {
                     let mut print = PrintSettings::for_filament(&region.settings, filament - 1)?;
                     print.produced_at = Some(produced_at.to_owned());
                     print.own_heights = self.states_heights();
+                    print.own_layers.clone_from(&self.own_layers);
+                    print.over_raft = over_raft(&|raft| raft.keys.contains(key));
                     print.calibration = prints.first().and_then(|first| first.calibration.clone());
                     region_prints.push(print);
                     Some(region_prints.len() - 1)
@@ -4596,6 +4944,8 @@ impl Sliced {
                             let mut print = PrintSettings::for_filament(settings, filament - 1)?;
                             print.produced_at = Some(produced_at.to_owned());
                             print.own_heights = self.states_heights();
+                            print.own_layers.clone_from(&self.own_layers);
+                            print.over_raft = over_raft(&|raft| raft.group == *group);
                             print.calibration =
                                 prints.first().and_then(|first| first.calibration.clone());
                             region_prints.push(print);
@@ -4665,6 +5015,7 @@ impl Sliced {
                         None if index > 0 => outlines[index - 1],
                         None => &[],
                     },
+                    landing: self.landings.get(index),
                     region: region_of[*filament],
                     pass: self.pass_of(index),
                 }
@@ -5473,6 +5824,7 @@ mod tests {
             0.2,
             &support,
             &edge_support::Annotations::default(),
+            None,
         )
         .unwrap();
         // Each shelf's supports are the same, moved with it.
@@ -5498,5 +5850,93 @@ mod tests {
             assert_eq!(first, second);
         }
         assert!(held > 0, "the shelves needed supports");
+    }
+
+    #[test]
+    fn only_trees_that_find_their_own_overhangs_leave_short_bridges_out() {
+        for (kind, length) in [
+            ("tree(auto)", 8.0),
+            ("tree(manual)", 0.0),
+            ("normal(auto)", 0.0),
+            ("normal(manual)", 0.0),
+        ] {
+            let settings = Settings::from_json(&format!(
+                r#"{{"enable_support": "1", "support_type": "{kind}", "max_bridge_length": "8"}}"#
+            ))
+            .unwrap();
+            let support = SupportSettings::from_settings(&settings).unwrap();
+            assert_eq!(
+                bridges_left_out(&settings, &support).unwrap(),
+                length,
+                "{kind}"
+            );
+            // As the walls have it.
+            let walls = edge_gcode::PrintSettings::for_filament(&settings, 0).unwrap();
+            assert_eq!(walls.bridges_left_out, length, "{kind}");
+        }
+    }
+
+    #[test]
+    fn overhangs_land_where_the_settings_put_supports() {
+        let square = |low: f64, high: f64| {
+            vec![ExPolygon {
+                contour: Polygon {
+                    points: [(low, low), (high, low), (high, high), (low, high)]
+                        .map(|(x, y)| Point2::from_mm(x, y))
+                        .to_vec(),
+                },
+                holes: Vec::new(),
+            }]
+        };
+        let of = |json: &str, enforced: bool, blocked: bool| {
+            let settings = Settings::from_json(json).unwrap();
+            let support = SupportSettings::from_settings(&settings).unwrap();
+            let layers = |given: bool, low: f64| {
+                if given {
+                    vec![Vec::new(), square(low, 10.0), Vec::new()]
+                } else {
+                    Vec::new()
+                }
+            };
+            let annotations = edge_support::Annotations {
+                enforcers: layers(enforced, 0.0),
+                blockers: layers(blocked, 5.0),
+                ..Default::default()
+            };
+            landings_of(&settings, &support, &annotations, 3).unwrap()
+        };
+        use Landing::{Everywhere, Nowhere};
+        let normal = r#"{"enable_support": "1", "support_type": "normal(auto)"}"#;
+        // The first layer is on the bed.
+        assert_eq!(of(normal, false, false), [Nowhere, Everywhere, Everywhere]);
+        // A blocker, grown by 0.1 mm, on its own layer only.
+        let found = of(normal, true, true);
+        assert_eq!(found[2], Everywhere);
+        let Landing::Off(areas) = &found[1] else {
+            panic!("{found:?}");
+        };
+        assert!((areas[0].area_mm2() - 5.2 * 5.2).abs() < 1e-3);
+        // By hand, only where a part asks for it.
+        let manual = r#"{"enable_support": "1", "support_type": "normal(manual)"}"#;
+        assert_eq!(of(manual, false, true), [Nowhere, Nowhere, Nowhere]);
+        let found = of(manual, true, true);
+        assert_eq!(found[2], Nowhere);
+        let Landing::On(areas) = &found[1] else {
+            panic!("{found:?}");
+        };
+        assert!((areas[0].area_mm2() - (100.0 - 5.1 * 5.1)).abs() < 1e-3);
+        // Nowhere without supports, without a gap over them, and where they
+        // leave every bridge out.
+        for json in [
+            r#"{"enable_support": "0", "support_type": "normal(auto)"}"#,
+            r#"{"enable_support": "1", "support_type": "normal(auto)", "support_top_z_distance": "0"}"#,
+            r#"{"enable_support": "1", "support_type": "normal(auto)", "bridge_no_support": "1"}"#,
+            r#"{"enable_support": "1", "support_type": "tree(auto)", "support_critical_regions_only": "1"}"#,
+        ] {
+            assert!(
+                of(json, false, false).iter().all(|on| *on == Nowhere),
+                "{json}"
+            );
+        }
     }
 }

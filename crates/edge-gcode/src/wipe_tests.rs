@@ -92,6 +92,7 @@ fn print(
         paths: &[],
         shelter: &[],
         below: &[],
+        landing: None,
     }];
     let mut out = Vec::new();
     let summary = write(&mut out, &layers, settings).unwrap();

@@ -20,7 +20,10 @@
 
 mod klipper;
 mod marlin;
+mod moves;
 mod reader;
+
+pub use moves::Moves;
 
 use edge_config::{ConfigError, Settings};
 

@@ -650,6 +650,7 @@ mod tests {
             gap_below: 1,
             bed: None,
             annotations: &crate::NO_ANNOTATIONS,
+            raft: None,
         };
         let config = TreeConfig::new(&job).unwrap();
         let volumes = Volumes::new(&[], &config).unwrap();
@@ -696,6 +697,7 @@ mod tests {
             gap_below: 1,
             bed: None,
             annotations: &crate::NO_ANNOTATIONS,
+            raft: None,
         };
         let config = TreeConfig::new(&job).unwrap();
         let mut volumes = Volumes::new(&slices, &config).unwrap();

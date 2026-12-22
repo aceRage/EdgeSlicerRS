@@ -24,6 +24,7 @@ mod narrow;
 mod rectilinear;
 mod settings;
 mod smooth;
+mod support_base;
 mod surfaces;
 
 pub use combine::{Combined, combination_plan, combine_infill};
@@ -44,7 +45,8 @@ pub use narrow::NarrowFill;
 pub use settings::{
     ExtraBridgeLayer, InfillSettings, Pattern, extra_solid_layer, steady_direction,
 };
+pub use support_base::support_lines;
 pub use surfaces::{
-    Anchoring, Beneath, Shells, Surface, SurfaceKind, WallsAround, anchor, classify, inside_walls,
-    inside_walls_by_layer, internal, shell_depths,
+    Anchoring, Beneath, OverSupport, Shells, Surface, SurfaceKind, WallsAround, anchor, classify,
+    classify_over, inside_walls, inside_walls_by_layer, internal, shell_depths,
 };

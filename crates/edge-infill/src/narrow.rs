@@ -516,6 +516,7 @@ pub(crate) fn loops(
                 wall_transition_filter_deviation: (0.25 * nozzle) as f32,
                 wall_distribution_count: 1,
                 is_top_or_bottom_layer: false,
+                keep_last_printed_line: false,
                 wall_maximum_resolution: scaled(0.5),
                 wall_maximum_deviation: scaled(0.025),
             },
