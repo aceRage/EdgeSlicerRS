@@ -263,6 +263,10 @@ pub struct PrintSettings {
     pub infill_first: bool,
     /// Skip retraction on moves between fill lines that stay inside the walls.
     pub reduce_infill_retraction: bool,
+    /// The tool the start G-code probes the bed with, counting from 0, where
+    /// the printer names one it has (GCode.cpp
+    /// `resolve_bed_leveling_extruder`); none for the first that prints.
+    pub bed_leveling_tool: Option<usize>,
     /// Travel goes round the inside of the walls where a straight move
     /// would cross them (`reduce_crossing_wall`), unless the way round is
     /// longer than the straight move by more than `max_travel_detour`
@@ -608,6 +612,7 @@ impl Default for PrintSettings {
             wall_direction: WallDirection::Auto,
             infill_first: false,
             reduce_infill_retraction: false,
+            bed_leveling_tool: None,
             reduce_crossing_wall: false,
             max_travel_detour: None,
             fan_min_speed: 20.0,
@@ -1224,12 +1229,33 @@ impl PrintSettings {
                 .flag("is_infill_first")?
                 .unwrap_or(defaults.infill_first),
             // Only with sparse fill to shelter in, as in the reference.
-            reduce_infill_retraction: settings
-                .flag("reduce_infill_retraction")?
-                .unwrap_or(defaults.reduce_infill_retraction)
-                && settings
-                    .float_or_percent("sparse_infill_density")?
-                    .is_none_or(|density| density.resolve(100.0) > 0.0),
+            bed_leveling_tool: settings
+                .float("bed_leveling_tool")?
+                .filter(|tool| {
+                    let tools = settings.texts("nozzle_diameter").map_or(1, <[String]>::len);
+                    (1.0..=tools as f64).contains(tool)
+                })
+                .map(|tool| tool as usize - 1),
+            // "Auto" goes by how much the filament sticks to the nozzle's
+            // metal (PrintConfig.hpp `reduce_infill_retraction_applies`).
+            reduce_infill_retraction: match settings.text("reduce_infill_retraction_mode") {
+                None => defaults.reduce_infill_retraction,
+                Some("Enabled") => true,
+                Some("Disabled") => false,
+                Some("Auto") => settings
+                    .texts("filament_metal_stickiness")
+                    .and_then(|texts| texts.get(index).or(texts.last()))
+                    .is_none_or(|sticks| matches!(sticks.as_str(), "" | "None" | "Low")),
+                Some(other) => {
+                    return Err(ConfigError::BadValue {
+                        key: "reduce_infill_retraction_mode".to_owned(),
+                        found: other.to_owned(),
+                        expected: "Disabled, Auto or Enabled",
+                    });
+                }
+            } && settings
+                .float_or_percent("sparse_infill_density")?
+                .is_none_or(|density| density.resolve(100.0) > 0.0),
             reduce_crossing_wall: settings
                 .flag("reduce_crossing_wall")?
                 .unwrap_or(defaults.reduce_crossing_wall),
@@ -2654,6 +2680,41 @@ fn filament_retraction_overrides(settings: &Settings, variables: &mut Variables)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PrintConfig.hpp `reduce_infill_retraction_applies`, and the switch it
+    /// was before.
+    #[test]
+    fn the_infill_retraction_goes_by_the_filament_on_auto() {
+        let read = |json: &str, filament: usize| {
+            PrintSettings::for_filament(&Settings::from_json(json).unwrap(), filament)
+                .unwrap()
+                .reduce_infill_retraction
+        };
+        assert!(read(r#"{"reduce_infill_retraction": "1"}"#, 0));
+        assert!(!read(r#"{"reduce_infill_retraction": "0"}"#, 0));
+        assert!(read(r#"{"reduce_infill_retraction_mode": "Enabled"}"#, 0));
+        assert!(!read(r#"{}"#, 0));
+        let auto = r#"{"reduce_infill_retraction_mode": "Auto",
+            "filament_metal_stickiness": ["None", "Low", "Medium", "High"]}"#;
+        assert_eq!(
+            [0, 1, 2, 3].map(|filament| read(auto, filament)),
+            [true, true, false, false]
+        );
+    }
+
+    /// GCode.cpp `resolve_bed_leveling_extruder`: tools count from 1, and
+    /// one the printer has not is as none.
+    #[test]
+    fn the_bed_leveling_tool_is_one_of_the_printers() {
+        let read = |tool: u32| {
+            let json =
+                format!(r#"{{"bed_leveling_tool": "{tool}", "nozzle_diameter": ["0.4", "0.4"]}}"#);
+            PrintSettings::from_settings(&Settings::from_json(&json).unwrap())
+                .unwrap()
+                .bed_leveling_tool
+        };
+        assert_eq!([0, 1, 2, 3].map(read), [None, Some(0), Some(1), None]);
+    }
 
     /// The first layer's travel speed is not followed; where it differs
     /// from the travel speed, as a speed or a share of it, that is said.

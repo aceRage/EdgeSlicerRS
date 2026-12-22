@@ -147,9 +147,31 @@ pub(super) fn toggles(settled: &Settings, index: usize) -> (Toggles, BTreeMap<St
     ] {
         t.field(key, has_enable_overhang_bridge_fan);
     }
+    // While the printer's fan commands are not moved ahead as a whole.
     t.field(
-        "additional_cooling_fan_speed",
-        f.printer_on("auxiliary_fan"),
+        "pre_start_fan_time",
+        has_enable_overhang_bridge_fan
+            && f.printer("fan_speedup_time").parse().unwrap_or(0.0) == 0.0,
+    );
+    let has_aux_fan = f.printer_on("auxiliary_fan");
+    t.fields(
+        &[
+            "additional_cooling_fan_speed",
+            "close_additional_fan_first_x_layers",
+            "first_x_layer_fan_speed",
+            "additional_fan_full_speed_layer",
+        ],
+        has_aux_fan,
+    );
+    // The second one's, where it is driven on its own (the H3C).
+    t.lines(
+        &[
+            "close_optional_fan_first_x_layers",
+            "first_x_layer_optional_fan_speed",
+            "optional_fan_full_speed_layer",
+            "optional_cooling_fan_speed",
+        ],
+        has_aux_fan && f.printer_on("aux_fan_independent_control"),
     );
     let activate_air_filtration = f.on("activate_air_filtration");
     t.field(
@@ -266,6 +288,25 @@ pub(super) fn toggles(settled: &Settings, index: usize) -> (Toggles, BTreeMap<St
         }
     }
 
+    // The overhang speeds of the filament's own, under their switch.
+    let overhang_override = f.on("override_process_overhang_speed");
+    // Unset (`nil`), the slowdown is on.
+    let overhang_slowdown = f.own("filament_enable_overhang_speed") != "0";
+    t.lines(
+        &["filament_enable_overhang_speed", "filament_bridge_speed"],
+        overhang_override,
+    );
+    t.lines(
+        &[
+            "filament_overhang_1_4_speed",
+            "filament_overhang_2_4_speed",
+            "filament_overhang_3_4_speed",
+            "filament_overhang_4_4_speed",
+            "filament_overhang_totally_speed",
+        ],
+        overhang_override && overhang_slowdown,
+    );
+
     // "Multimaterial"
     for key in [
         "filament_minimal_purge_on_wipe_tower",
@@ -315,6 +356,37 @@ mod tests {
             "Cool Steel Plate"
         );
         assert_eq!(labels["hot_plate_temp_initial_layer"], "Smooth PEI Plate");
+    }
+
+    #[test]
+    fn the_overhang_overrides_and_the_second_fan_show_with_their_switches() {
+        let (off, _) = with(r#"{"auxiliary_fan": "1"}"#, 0);
+        assert!(off.hidden("filament_bridge_speed") && off.hidden("filament_overhang_1_4_speed"));
+        assert!(off.hidden("optional_cooling_fan_speed"));
+        assert!(!off.off("first_x_layer_fan_speed"));
+        let (on, _) = with(
+            r#"{"override_process_overhang_speed": ["1", "1"],
+                "filament_enable_overhang_speed": ["nil", "0"],
+                "auxiliary_fan": "1", "aux_fan_independent_control": "1"}"#,
+            0,
+        );
+        assert!(!on.hidden("filament_bridge_speed") && !on.hidden("filament_overhang_1_4_speed"));
+        assert!(!on.hidden("optional_cooling_fan_speed"));
+        let (slow, _) = with(
+            r#"{"override_process_overhang_speed": ["1", "1"],
+                "filament_enable_overhang_speed": ["nil", "0"]}"#,
+            1,
+        );
+        assert!(!slow.hidden("filament_bridge_speed"));
+        assert!(slow.hidden("filament_overhang_1_4_speed") && slow.off("first_x_layer_fan_speed"));
+        // The overhang fan's start is moved by one or the other.
+        let fan = |json: &str| with(json, 0).0.off("pre_start_fan_time");
+        assert!(!fan(
+            r#"{"enable_overhang_bridge_fan": "1", "fan_speedup_time": "0"}"#
+        ));
+        assert!(fan(
+            r#"{"enable_overhang_bridge_fan": "1", "fan_speedup_time": "0.5"}"#
+        ));
     }
 
     #[test]

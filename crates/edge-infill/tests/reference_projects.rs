@@ -120,6 +120,21 @@ fn surfaces_partition_the_infill_area_and_every_one_is_filled() {
             let all = |kind| {
                 let other: Vec<ExPolygon> = (surfaces.iter())
                     .filter(|surface| surface.kind != kind)
+                    // Out over the air the top layer is a bottom first, as
+                    // in the reference (`detect_surfaces_type`: the top is
+                    // what is left beside the bottom).
+                    .filter(|surface| {
+                        let bottom =
+                            matches!(surface.kind, SurfaceKind::Bottom | SurfaceKind::Bridge);
+                        !(index > 0
+                            && bottom
+                            && !edge_clip::difference(
+                                std::slice::from_ref(&surface.area),
+                                slices[index - 1],
+                            )
+                            .unwrap()
+                            .is_empty())
+                    })
                     .map(|surface| surface.area.clone())
                     .collect();
                 edge_clip::opening(&other, 5_000, edge_clip::Join::MITER)

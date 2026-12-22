@@ -215,15 +215,17 @@ fn the_blacklist_is_read_with_the_references_sentences() {
     assert_eq!(list.len(), 9);
     let tpu = mapping::blacklisted(&list, "Generic", "TPU").unwrap();
     assert_eq!(
-        (tpu.action.as_str(), tpu.said),
+        (tpu.action.as_str(), tpu.said.as_str()),
         ("prohibition", "TPU is not supported by AMS.")
     );
     // Bambu Lab's own PET-CF ("Bambu Lab" is the presets' vendor).
+    let pet = mapping::blacklisted(&list, "Bambu Lab", "PET-CF").unwrap();
     assert_eq!(
-        mapping::blacklisted(&list, "Bambu Lab", "PET-CF")
-            .unwrap()
-            .action,
-        "prohibition"
+        (pet.action.as_str(), pet.said.as_str()),
+        (
+            "warning",
+            "Bambu PET-CF/PA6-CF: the filament may break in the bent PTFE tube of an AMS"
+        )
     );
     // Somebody else's PET-CF is not Bambu's.
     assert!(mapping::blacklisted(&list, "Polymaker", "PET-CF").is_none());

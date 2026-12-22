@@ -21,8 +21,45 @@ pub(crate) struct ObjectSettings {
     pub name: Option<String>,
     /// The filament the object is printed in, counting from 1.
     pub extruder: Option<u32>,
-    /// Keyed by the id of the component the part comes from.
-    pub parts: HashMap<u32, PartSettings>,
+    /// Under the id of the component each part comes from.
+    pub parts: ByComponent<PartSettings>,
+}
+
+/// What a file says of an object's parts, in the file's order, each under
+/// the id of the component it comes from: parts that share a mesh share
+/// the id too.
+#[derive(Clone, Debug)]
+pub(crate) struct ByComponent<T>(Vec<(u32, T)>);
+
+impl<T> Default for ByComponent<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: Default> ByComponent<T> {
+    /// A part under `id`, after those said so far.
+    pub fn push(&mut self, id: u32, part: T) -> &mut T {
+        self.0.push((id, part));
+        &mut self.0.last_mut().expect("pushed").1
+    }
+
+    /// The part being said, which is under `id`.
+    pub fn current(&mut self, id: u32) -> &mut T {
+        if self.0.last().is_none_or(|(last, _)| *last != id) {
+            self.0.push((id, T::default()));
+        }
+        &mut self.0.last_mut().expect("there is one").1
+    }
+
+    /// The component at `index`: what stands in its place where that is
+    /// under its id, or else the first that is (bbs_3mf.cpp
+    /// `_generate_volumes_new`).
+    pub fn at(&self, index: usize, id: u32) -> Option<&T> {
+        let own = self.0.get(index).filter(|(own, _)| *own == id);
+        own.or_else(|| self.0.iter().find(|(own, _)| *own == id))
+            .map(|(_, part)| part)
+    }
 }
 
 #[derive(Default)]
@@ -131,8 +168,7 @@ pub(crate) fn parse(text: &str, part: &str) -> Result<ModelSettings, Error> {
                         .entry(object)
                         .or_default()
                         .parts
-                        .entry(id)
-                        .or_default();
+                        .push(id, PartSettings::default());
                     part.kind = PartKind::from_subtype(&subtype);
                     Scope::Part(object, id)
                 }
@@ -142,7 +178,7 @@ pub(crate) fn parse(text: &str, part: &str) -> Result<ModelSettings, Error> {
             // part it is (`slic3rpe:text`, `slic3rpe:shape`).
             ("text" | "shape", Some(Scope::Part(object, id))) => {
                 let object = settings.objects.entry(*object).or_default();
-                object.parts.entry(*id).or_default().decoration = true;
+                object.parts.current(*id).decoration = true;
                 Scope::Other
             }
             ("plate", _) => {
@@ -160,7 +196,7 @@ pub(crate) fn parse(text: &str, part: &str) -> Result<ModelSettings, Error> {
                     }
                     Scope::Part(object, id) if key == "name" => {
                         let object = settings.objects.entry(*object).or_default();
-                        object.parts.entry(*id).or_default().name = Some(value);
+                        object.parts.current(*id).name = Some(value);
                     }
                     Scope::Object(object) if key == "extruder" => {
                         settings.objects.entry(*object).or_default().extruder =
@@ -168,12 +204,11 @@ pub(crate) fn parse(text: &str, part: &str) -> Result<ModelSettings, Error> {
                     }
                     Scope::Part(object, id) if key == "precise_seam_type" => {
                         let object = settings.objects.entry(*object).or_default();
-                        object.parts.entry(*id).or_default().precise_seam =
-                            crate::is_precise_seam(&value);
+                        object.parts.current(*id).precise_seam = crate::is_precise_seam(&value);
                     }
                     Scope::Part(object, id) if key == "extruder" => {
                         let object = settings.objects.entry(*object).or_default();
-                        object.parts.entry(*id).or_default().extruder =
+                        object.parts.current(*id).extruder =
                             Some(number(part, "extruder", &value)?);
                     }
                     Scope::Plate => {

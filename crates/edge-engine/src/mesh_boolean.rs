@@ -38,9 +38,8 @@
 //!
 //! - an empty result (two parts that do not meet, intersected; a part the
 //!   other covers whole, taken away) is said as such ([`BooleanFailure::Empty`])
-//!   and changes nothing; the reference counts it as a failure, "Unable to
-//!   perform boolean operation on selected parts" (fixed in
-//!   aceRage/EdgeSlicer#1005, whose words are used);
+//!   and changes nothing, in the reference's words (since
+//!   aceRage/EdgeSlicer#1005);
 //! - the airbrush paint the reference carries onto the result
 //!   (`airbrush_carry_field`) is not, as this engine has no airbrush.
 

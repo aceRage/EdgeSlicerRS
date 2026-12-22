@@ -405,7 +405,7 @@ fn the_u1s_own_tool_change_gcode_runs() {
     let first = after("; Change Tool0 -> Tool1 (layer 0)");
     for expected in [
         "G91",
-        "G1 Z1.5 F1800",
+        "G1 Z1.5 F600",
         "G90",
         "G1 F21000",
         "; 0",
