@@ -277,6 +277,13 @@ impl Advancer {
         })
     }
 
+    /// Goes by text that has no marks and is written as it is: the start of
+    /// the file, or what goes between two copies, where a tool change sets
+    /// the filament's own value.
+    pub(crate) fn pass(&mut self, text: &[u8]) {
+        self.layer(&String::from_utf8_lossy(text));
+    }
+
     /// A layer's text with the marks read and taken out.
     pub(crate) fn layer(&mut self, text: &str) -> String {
         let lines: Vec<&str> = text.split_inclusive('\n').collect();

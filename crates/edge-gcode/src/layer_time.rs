@@ -223,6 +223,8 @@ pub(crate) struct LayerTimer {
     skipped: usize,
     /// In mm/min.
     travel_speed: f64,
+    /// The tool in use where the layers held begin.
+    tool: usize,
     held: Vec<Held>,
 }
 
@@ -240,8 +242,21 @@ impl LayerTimer {
             cooling,
             skipped: slow_down_layers.max(1),
             travel_speed: travel_speed * 60.0,
+            tool: 0,
             held: Vec::new(),
         }
+    }
+
+    /// Takes in which tool the next layers start with, picked in text that
+    /// does not come this way: the start of the file, or what goes between
+    /// two copies.
+    ///
+    /// Not as the reference, which takes it for the first
+    /// (LayerTimeSpeedSmoothingFilter.cpp `ParseState`, `extruder = 0`), so
+    /// that until the first change on a layer every line goes by the first
+    /// filament's limits, and may be sped up past its own.
+    pub(crate) fn starts_with(&mut self, tool: usize) {
+        self.tool = tool;
     }
 
     pub(crate) fn hold(&mut self, index: usize, own: usize, text: Vec<u8>, slowed: bool) {
@@ -262,7 +277,7 @@ impl LayerTimer {
         Reader {
             at: [0.0; 3],
             speed: self.travel_speed,
-            tool: 0,
+            tool: self.tool,
             kind: true,
             wipe: false,
             template: false,

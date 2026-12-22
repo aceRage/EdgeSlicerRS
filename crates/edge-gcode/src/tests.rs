@@ -4070,6 +4070,152 @@ fn pressure_advance_goes_by_the_speed_and_flow_of_each_wall() {
     }
 }
 
+/// A print object by object, one square wall a copy: each in the filament
+/// named, on `count` layers of its own.
+fn copies_in_filaments(filaments: &[usize], count: usize, settings: &[PrintSettings]) -> String {
+    let walls: Vec<ExtrusionLoop> = (0..filaments.len())
+        .map(|at| wall(30.0 * at as f64, 0.0, 10.0, 0))
+        .collect();
+    let layers: Vec<Layer<'_>> = (filaments.iter().zip(&walls))
+        .flat_map(|(filament, wall)| {
+            (1..=count).map(move |number| Layer {
+                z: 0.2 * number as f64,
+                filament: *filament,
+                loops: std::slice::from_ref(wall),
+                islands: std::slice::from_ref(&(0..1)),
+                ..one_layer(&[], &[], &[])[0]
+            })
+        })
+        .collect();
+    let mut settings = settings.to_vec();
+    for own in &mut settings {
+        own.plate.labels = (0..filaments.len())
+            .map(|at| copy_at("a", at, at as u32 + 1, 30.0 * at as f64))
+            .collect();
+        own.plate.by_object = (0..filaments.len())
+            .map(|copy| ObjectRun {
+                copy,
+                entries: copy * count..(copy + 1) * count,
+            })
+            .collect();
+    }
+    let mut out = Vec::new();
+    write_tools(&mut out, &layers, &settings).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn pressure_advance_is_set_again_after_a_change_between_two_copies() {
+    // The first copy and the third in a filament whose value goes by the
+    // flow, always the same here, and the second in one that has its own.
+    let [mut first, mut other] = two_tools(None);
+    (first.klipper, other.klipper) = (true, true);
+    first.pressure_advance = Some(0.02);
+    first.adaptive_advance = Some(AdaptiveAdvance {
+        model: Some(AdvanceModel::read("0.05,0.0501,100\n0.03,20.0501,100").unwrap()),
+        bridges: 0.0,
+        within: false,
+    });
+    first.outer_wall_speed = 25.0;
+    first.initial_layer_speed = 25.0;
+    other.pressure_advance = Some(0.04);
+    let text = copies_in_filaments(&[0, 1, 0], 2, &[first, other]);
+    let set: Vec<&str> = (text.lines())
+        .filter_map(|line| line.strip_prefix("SET_PRESSURE_ADVANCE ADVANCE="))
+        .map(|rest| rest.split(';').next().unwrap())
+        .collect();
+    let measured = set[1];
+    assert_ne!(measured, "0.02");
+    // Its own value comes with each change to it, and the measured one with
+    // the first line laid after.
+    assert_eq!(set, ["0.02", measured, "0.04", "0.02", measured], "{text}");
+}
+
+#[test]
+fn a_layer_is_sped_up_no_further_than_its_own_filament_melts() {
+    use layer_time::{LayerTimeMode, LayerTimes};
+    let [mut first, mut other] = two_tools(None);
+    first.filament_max_volumetric_speed = 20.0;
+    // What the walls lay at 50 mm/s, and a tenth more.
+    let own = wall(0.0, 0.0, 10.0, 0).flow.mm3_per_mm();
+    other.filament_max_volumetric_speed = 55.0 * own;
+    for settings in [&mut first, &mut other] {
+        settings.filament_flow_ratio = 1.0;
+        settings.outer_wall_speed = 50.0;
+        settings.slow_down_for_layer_cooling = false;
+        settings.layer_times = Some(LayerTimes {
+            mode: LayerTimeMode::SpeedUpAll,
+            variation: 0.0,
+            speedup: 1.0,
+            slowdown: 0.0,
+            increase: 0.0,
+        });
+    }
+    // A short layer, and then one as long as four of them.
+    let fastest = |filaments: &[usize]| -> Vec<f64> {
+        let walls: Vec<[ExtrusionLoop; 2]> = (0..filaments.len())
+            .map(|at| {
+                let x = 60.0 * at as f64;
+                [wall(x, 0.0, 10.0, 0), wall(x, 0.0, 40.0, 0)]
+            })
+            .collect();
+        let layers: Vec<Layer<'_>> = (filaments.iter().zip(&walls))
+            .flat_map(|(filament, walls)| {
+                [0, 0, 1]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, long)| Layer {
+                        z: 0.2 * (index + 1) as f64,
+                        filament: *filament,
+                        loops: &walls[long..long + 1],
+                        islands: std::slice::from_ref(&(0..1)),
+                        ..one_layer(&[], &[], &[])[0]
+                    })
+            })
+            .collect();
+        let mut settings = [first.clone(), other.clone()];
+        for own in &mut settings {
+            own.plate.labels = (0..filaments.len())
+                .map(|at| copy_at("a", at, at as u32 + 1, 60.0 * at as f64))
+                .collect();
+            if filaments.len() > 1 {
+                own.plate.by_object = (0..filaments.len())
+                    .map(|copy| ObjectRun {
+                        copy,
+                        entries: copy * 3..(copy + 1) * 3,
+                    })
+                    .collect();
+            }
+        }
+        let mut out = Vec::new();
+        write_tools(&mut out, &layers, &settings).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        // The fastest wall line of each copy, by where it lies.
+        let mut most = vec![0.0f64; filaments.len()];
+        let (mut speed, mut laying) = (0.0, false);
+        for line in text.lines() {
+            laying = line
+                .strip_prefix(";TYPE:")
+                .map_or(laying, |kind| kind == "Outer wall");
+            if !line.starts_with("G1 ") {
+                continue;
+            }
+            speed = word(line, 'F').unwrap_or(speed);
+            if let (true, Some(x), Some(_)) = (laying, word(line, 'X'), word(line, 'E')) {
+                let copy = ((x / 60.0 + 0.1) as usize).min(most.len() - 1);
+                most[copy] = most[copy].max((speed / 60.0f64).round());
+            }
+        }
+        most
+    };
+    // The first filament's lines may go twice as fast, the other's a tenth
+    // faster, whether the print starts in it or a copy does.
+    assert_eq!(fastest(&[0]), [100.0]);
+    assert_eq!(fastest(&[1]), [55.0]);
+    assert_eq!(fastest(&[0, 1]), [100.0, 55.0]);
+    assert_eq!(fastest(&[1, 0]), [55.0, 100.0]);
+}
+
 #[test]
 fn walls_go_slower_over_corners_that_curled_up() {
     // Three square walls 0.42 mm wide: the first 20 mm across, the second

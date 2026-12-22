@@ -936,7 +936,7 @@ pub fn write_timed(
         longer: vec![0.0; groups.len()],
     };
     writer.clock.remember(&writer.out);
-    output.between(&std::mem::take(&mut writer.out));
+    output.outside(&std::mem::take(&mut writer.out), writer.state.tool);
     let mut reached: Vec<(usize, f64)> = Vec::with_capacity(groups.len() + 1);
     if let Some(start) = find(&output.whole, EXECUTABLE_START) {
         reached.push((start + EXECUTABLE_START.len() + writer.file.defines, 0.0));
@@ -986,7 +986,7 @@ pub fn write_timed(
                     smoother.pass(&writer.out);
                 }
                 writer.clock.remember(&writer.out);
-                output.between(&writer.out);
+                output.outside(&writer.out, writer.state.tool);
                 writer.out.clear();
             }
             writer.object_layer = Some((number, run_layers[run]));
@@ -1382,6 +1382,18 @@ impl Output {
             text = advancer.layer(&String::from_utf8_lossy(&text)).into_bytes();
         }
         self.between(&text);
+    }
+
+    /// Adds text from before the layers, or from between two copies, which
+    /// leaves `tool` in use. What works on the layers goes by it.
+    fn outside(&mut self, text: &[u8], tool: usize) {
+        if let Some(timer) = &mut self.timer {
+            timer.starts_with(tool);
+        }
+        if let Some(advancer) = &mut self.advancer {
+            advancer.pass(text);
+        }
+        self.between(text);
     }
 
     /// Adds text to the file, less the notes of where a tool was changed,
