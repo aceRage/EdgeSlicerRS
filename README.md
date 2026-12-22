@@ -1648,9 +1648,8 @@ Known gap: typed settings (values are text until a stage needs them).
     project export would. The reference's window instead gives such a
     project the 280 mm³ default at 0.3 when it opens it, and works volumes
     out only when a colour changes, a filament is added or "Re-calculate"
-    is pressed; that under-purge is not followed. Not done, and said in a note: ramming, cooling and
-    loading the filament on the tower (`enable_filament_ramming`, which
-    neither printer uses), and flushing into infill, objects or support.
+    is pressed; that under-purge is not followed. Not done, and said in a note:
+    flushing into infill, objects or support.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to
@@ -1730,7 +1729,23 @@ Known gap: typed settings (values are text until a stage needs them).
     stopped (`toolchange_Unload`, `set_toolchange`), pushed out at
     `ramming_pressure_advance_value` where `enable_change_pressure_when_wiping`
     asks (`SET_PRESSURE_ADVANCE`, `M572` or `M900` by the firmware, not
-    set back by the tower, as there). The wall is left
+    set back by the tower, as there). On one nozzle with
+    `enable_filament_ramming` (neither the U1's nor the Centauri Carbon's
+    profiles, but many others') the old filament is rammed at the speeds of
+    `filament_ramming_parameters`, a quarter of a second each, drawn up
+    into the cooling tube, stamped and cooled there, and parked, and the
+    new one is pushed down where it was before its rows begin
+    (`toolchange_Unload`, `toolchange_Load`; `unload.rs`, `swap.rs`), with
+    `high_current_on_filament_swap` and Prusa's MK4 with an MMU as there.
+    On eleven Centauri Carbon plates made to ram (30 to 46 layers), every
+    layer has the reference's swap moves and speeds and its tower lines, but
+    for the gap in the wall: the reference guesses the side a ram ends on
+    by counting its speeds, not by its length, and often opens the wall on
+    the far side; here it is open where the ram ends. The line that leads
+    into a ram goes at the ram's speed, there at the last one written. On
+    other firmware than Klipper the reference's `G4 S0` at the end of each
+    block, and everywhere its repeat of the pressure advance already set,
+    are left out. The wall is left
     open for 2.5 mm where each new tool comes in, and the tool comes in
     that way (`wipe_tower_wall_gap`), lays 3 mm, is pulled back and irons
     the tower flat in a square spiral round where it is

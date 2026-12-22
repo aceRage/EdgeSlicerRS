@@ -4469,6 +4469,7 @@ impl Sliced {
                     z: below + purge.height,
                     lines: ram.lines.clone(),
                     speed: ram.speed,
+                    moves: ram.moves.clone(),
                     park: ram.park,
                 }),
             })
@@ -4593,6 +4594,7 @@ impl Sliced {
                     ram: turn.ram.as_ref().map(|ram| edge_gcode::Ram {
                         lines: &ram.lines,
                         speed: ram.speed,
+                        moves: &ram.moves,
                         park: ram.park,
                     }),
                     enter: &turn.enter,
@@ -4602,6 +4604,7 @@ impl Sliced {
                     }),
                     wipe: turn.wipe.as_ref().map(|wipe| edge_gcode::TowerWipe {
                         start: wipe.start,
+                        load: &wipe.load,
                         strokes: &wipe.strokes,
                         flow: wipe.flow,
                         wipe_path: &wipe.wipe_path,
