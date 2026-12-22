@@ -247,6 +247,60 @@ fn extrusion_starts(text: &str) -> Vec<(f64, f64)> {
     found
 }
 
+/// The reference's own case (test_seam_placer.cpp, OrcaSlicer #17731): a
+/// hole with an 8 mm slit into the part, a nanometre wide at its opening,
+/// whose tip is its rearmost point and turns the wall straight back.
+#[test]
+fn an_inner_seam_stays_beside_a_seam_at_a_hairpin() {
+    let ring = |points: &[(f64, f64)], depth: usize| {
+        let mut ring = wall(0.0, 0.0, 1.0, depth);
+        ring.polygon.points = (points.iter())
+            .map(|&(x, y)| Point2::from_mm(x, y))
+            .collect();
+        ring
+    };
+    let mut hole = ring(
+        &[
+            (10.0, 14.0),
+            (10.000_001, 6.0),
+            (14.0, 6.0),
+            (14.0, 4.0),
+            (6.0, 4.0),
+            (6.0, 6.0),
+            (10.0, 6.0),
+        ],
+        0,
+    );
+    let mut inner = ring(
+        &[
+            (9.6, 14.4),
+            (10.4, 14.4),
+            (10.4, 6.4),
+            (14.4, 6.4),
+            (14.4, 3.6),
+            (5.6, 3.6),
+            (5.6, 6.4),
+            (9.6, 6.4),
+        ],
+        1,
+    );
+    (hole.is_hole, inner.is_hole) = (true, true);
+    let settings = PrintSettings {
+        seam: Seam::Back,
+        staggered_inner_seams: true,
+        ..basic()
+    };
+    let loops = [wall(2.0, 2.0, 16.0, 0), hole, inner];
+    let (text, _) = print(&one_layer(&loops, &[0..3], &[]), &settings);
+    let from_tip: Vec<f64> = extrusion_starts(&text)
+        .iter()
+        .map(|(x, y)| (x - 10.0).hypot(y - 14.0))
+        .collect();
+    // The hole's wall at the tip, and the one behind it beside that.
+    let beside = from_tip.iter().filter(|off| **off < 1.0).count();
+    assert_eq!(beside, 2, "{from_tip:?}");
+}
+
 #[test]
 fn inner_walls_can_start_further_round_than_the_wall_outside_them() {
     // Three walls nested half a millimetre apart, seams kept in line.
