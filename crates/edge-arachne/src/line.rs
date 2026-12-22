@@ -159,6 +159,27 @@ impl ExtrusionLine {
             .fold(Coord::MAX, |min_width, j| min_width.min(j.w))
     }
 
+    /// Makes the line a tiny ring round `centre`, as much plastic as a
+    /// blob `width` wide: the ring of radius `width` / 8 is as long as
+    /// that needs (`make_dot`).
+    pub fn make_dot(&mut self, centre: Point2, width: Coord) {
+        let r = (width / 8) as f32;
+        let perimeter_index = self.inset_idx;
+        self.junctions = (0..6)
+            .map(|segment| {
+                let a = (2.0 * std::f64::consts::PI / 6.0 * f64::from(segment)) as f32;
+                Junction {
+                    p: Point2 {
+                        x: centre.x + (r * a.cos()) as Coord,
+                        y: centre.y + (r * a.sin()) as Coord,
+                    },
+                    w: width,
+                    perimeter_index,
+                }
+            })
+            .collect();
+    }
+
     /// Turns the line round: the last junction becomes the first.
     pub fn reverse(&mut self) {
         self.junctions.reverse();

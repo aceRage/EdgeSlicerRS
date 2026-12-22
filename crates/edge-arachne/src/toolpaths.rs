@@ -5,7 +5,7 @@
 //! points nobody would miss taken out.
 
 use edge_clip::ClipError;
-use edge_geom::{Coord, ExPolygon, Polygon, scaled};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 use edge_medial::MedialError;
 
 use crate::skeleton::Skeleton;
@@ -55,6 +55,9 @@ pub struct Params {
     /// Over how many of the innermost lines a change in width is shared.
     pub wall_distribution_count: i32,
     pub is_top_or_bottom_layer: bool,
+    /// The last line laid at all is not dropped as too short: it is all
+    /// there is of the outline.
+    pub keep_last_printed_line: bool,
     /// Points nearer each other than this may be merged, and how far
     /// that may move the line.
     pub wall_maximum_resolution: Coord,
@@ -209,6 +212,13 @@ fn shorter_than(line: &ExtrusionLine, check_length: Coord) -> bool {
 /// Drops loose lines down a middle that are too short to be worth
 /// starting (`removeSmallLines`).
 fn remove_small_lines(toolpaths: &mut [VariableWidthLines], params: &Params) {
+    // Lines of no width mark where the walls end.
+    let is_printed = |line: &ExtrusionLine| line.junctions.iter().any(|j| j.w > 0);
+    let mut printed = toolpaths
+        .iter()
+        .flatten()
+        .filter(|line| is_printed(line))
+        .count();
     for inset in toolpaths.iter_mut() {
         let mut index = 0;
         while index < inset.len() {
@@ -220,6 +230,29 @@ fn remove_small_lines(toolpaths: &mut [VariableWidthLines], params: &Params) {
                 (min_width as f32 * params.min_length_factor) as Coord
             };
             if line.is_odd && !line.is_closed && shorter_than(line, check_length) {
+                if params.keep_last_printed_line && is_printed(line) {
+                    // The only line of an outline nearly square or round
+                    // is as long as its sides differ, which may be next
+                    // to nothing: kept, as a dot where it is shorter than
+                    // one (the length of `make_dot`'s open ring).
+                    if printed == 1 {
+                        let line = &mut inset[index];
+                        let width = line.junctions.iter().map(|j| j.w).max().unwrap_or(0);
+                        if line.get_length() < width * 5 / 8
+                            && let (Some(a), Some(b)) =
+                                (line.junctions.first(), line.junctions.last())
+                        {
+                            let middle = Point2 {
+                                x: (a.p.x + b.p.x) / 2,
+                                y: (a.p.y + b.p.y) / 2,
+                            };
+                            line.make_dot(middle, width);
+                        }
+                        index += 1;
+                        continue;
+                    }
+                    printed -= 1;
+                }
                 // The last takes its place, and is looked at next.
                 inset.swap_remove(index);
             } else {
@@ -285,6 +318,7 @@ mod tests {
             wall_transition_filter_deviation: 0.1,
             wall_distribution_count: 1,
             is_top_or_bottom_layer: false,
+            keep_last_printed_line: false,
             wall_maximum_resolution: 500_000,
             wall_maximum_deviation: 25_000,
         }
@@ -303,6 +337,37 @@ mod tests {
 
     fn walls(shape: ExPolygon, inset_count: usize) -> Walls {
         generate(&[shape], &params(inset_count)).unwrap()
+    }
+
+    #[test]
+    fn the_only_line_of_a_small_outline_is_kept_as_a_dot() {
+        // A stub 0.50 by 0.52 mm: one line down its middle, 0.02 mm long.
+        let stub = [rect(0.0, 0.0, 0.5, 0.52)];
+        let made = |keep_last_printed_line: bool, outline: &[ExPolygon]| {
+            let params = Params {
+                keep_last_printed_line,
+                ..params(2)
+            };
+            generate(outline, &params).unwrap().toolpaths
+        };
+        assert_eq!(made(false, &stub), Vec::<VariableWidthLines>::new());
+        let kept = made(true, &stub);
+        assert_eq!((kept.len(), kept[0].len()), (1, 1));
+        let dot = &kept[0][0];
+        // A ring of an eighth of the line's width about the middle.
+        for junction in &dot.junctions {
+            let (x, y) = (junction.p.x - 250_000, junction.p.y - 260_000);
+            let r = (x as f64).hypot(y as f64);
+            assert!(
+                (r - junction.w as f64 / 8.0).abs() < 20.0,
+                "{r} {}",
+                junction.w
+            );
+        }
+        assert!(dot.junctions.len() >= 4);
+        // Beside something else that is printed, it is dropped as before.
+        let both = [stub[0].clone(), rect(5.0, 0.0, 15.0, 10.0)];
+        assert_eq!(made(true, &both), made(false, &both));
     }
 
     #[test]

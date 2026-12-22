@@ -829,29 +829,36 @@ pub fn arachne(
     } else {
         0
     };
-    let walled =
-        |outline: &[ExPolygon], bead_width_0: Coord, inset_count: usize, wall_0_inset: Coord| {
-            edge_arachne::generate(
-                outline,
-                &edge_arachne::Params {
-                    bead_width_0,
-                    bead_width_x: spacing,
-                    inset_count,
-                    wall_0_inset,
-                    layer_height: height,
-                    min_bead_width: tuning.min_bead_width,
-                    min_feature_size: tuning.min_feature_size,
-                    min_length_factor: tuning.min_length_factor,
-                    wall_transition_length: tuning.wall_transition_length,
-                    wall_transition_angle: tuning.wall_transition_angle,
-                    wall_transition_filter_deviation: tuning.wall_transition_filter_deviation,
-                    wall_distribution_count: tuning.wall_distribution_count,
-                    is_top_or_bottom_layer: tuning.is_top_or_bottom_layer,
-                    wall_maximum_resolution: tuning.wall_maximum_resolution,
-                    wall_maximum_deviation: tuning.wall_maximum_deviation,
-                },
-            )
-        };
+    // An island's own walls are all it prints, so their last line is
+    // kept however short; those made in a second pass lie inside an outer
+    // wall that is there already (`keep_last_printed_line`).
+    let walled = |outline: &[ExPolygon],
+                  bead_width_0: Coord,
+                  inset_count: usize,
+                  wall_0_inset: Coord,
+                  second_pass: bool| {
+        edge_arachne::generate(
+            outline,
+            &edge_arachne::Params {
+                bead_width_0,
+                bead_width_x: spacing,
+                inset_count,
+                wall_0_inset,
+                layer_height: height,
+                min_bead_width: tuning.min_bead_width,
+                min_feature_size: tuning.min_feature_size,
+                min_length_factor: tuning.min_length_factor,
+                wall_transition_length: tuning.wall_transition_length,
+                wall_transition_angle: tuning.wall_transition_angle,
+                wall_transition_filter_deviation: tuning.wall_transition_filter_deviation,
+                wall_distribution_count: tuning.wall_distribution_count,
+                is_top_or_bottom_layer: tuning.is_top_or_bottom_layer,
+                keep_last_printed_line: !second_pass,
+                wall_maximum_resolution: tuning.wall_maximum_resolution,
+                wall_maximum_deviation: tuning.wall_maximum_deviation,
+            },
+        )
+    };
     // One wall over top surfaces needs a wall to give up and the layers
     // next to this one to tell a top surface by.
     let one_wall_top = params
@@ -885,6 +892,7 @@ pub fn arachne(
                 params.wall_loops
             },
             wall_0_inset,
+            false,
         )?;
         let (mut perimeters, mut infill_contour) = (first_pass.toolpaths, first_pass.inner_contour);
         let mut top_fills: Vec<ExPolygon> = Vec::new();
@@ -925,7 +933,13 @@ pub fn arachne(
             let mut full: Option<edge_arachne::Walls> = None;
             let mut full_pass = || -> Result<edge_arachne::Walls, Error> {
                 if full.is_none() {
-                    full = Some(walled(&last, ext_spacing, inner_walls + 1, wall_0_inset)?);
+                    full = Some(walled(
+                        &last,
+                        ext_spacing,
+                        inner_walls + 1,
+                        wall_0_inset,
+                        false,
+                    )?);
                 }
                 Ok(full.clone().unwrap_or_default())
             };
@@ -971,7 +985,7 @@ pub fn arachne(
                 // layer with a top surface that much away from the outer
                 // wall and from the walls below and above it.
                 let inner_region = edge_clip::difference(&infill_contour, &tops)?;
-                let inner = walled(&inner_region, spacing, inner_walls, 0)?;
+                let inner = walled(&inner_region, spacing, inner_walls, 0, true)?;
                 let mut inner_paths = inner.toolpaths;
                 if !perimeters.is_empty() {
                     for line in inner_paths.iter_mut().flatten() {
