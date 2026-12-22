@@ -1295,3 +1295,70 @@ fn walls_go_round_normal_supports_when_asked_for() {
     // The first layer has its edge either way.
     assert_eq!(laid(&none[0], Role::Support), laid(&one[0], Role::Support));
 }
+
+/// A wall leaning out under enforcers (or paint) all along it, 20 mm long:
+/// past 0.6 of a line a layer (0.25 mm) its supports are dense at the top
+/// from end to end; just short of that only at the two ends, where the
+/// reference's squared-off corners leave a little past the line (its
+/// G-code of `painted`, 50 degrees from upright, has two squares of it on
+/// every layer); well short of it nowhere.
+#[test]
+fn enforced_slopes_are_dense_where_the_reference_makes_them_so() {
+    let dense_along = |step: f64| -> Vec<(f64, f64)> {
+        let layers: Vec<Vec<ExPolygon>> = (0..30)
+            .map(|at| vec![rect(-5.0, -10.0, 5.0 + step * f64::from(at), 10.0)])
+            .collect();
+        let annotations = Annotations {
+            enforcers: vec![vec![rect(-30.0, -30.0, 30.0, 30.0)]; 30],
+            ..Annotations::default()
+        };
+        let settings = SupportSettings {
+            style: Style::Normal,
+            auto: false,
+            ..on()
+        };
+        let found = annotated(&layers, &settings, &annotations);
+        assert!(laid(&found[12], Role::Support) > 0.0, "{step}");
+        (found[12].iter())
+            .filter(|path| path.role == Role::SupportInterface)
+            .flat_map(|path| path.points.windows(2))
+            .map(|pair| (unscaled(pair[0].y), unscaled(pair[1].y)))
+            .collect()
+    };
+    // Lines that reach the middle 6 mm of the wall.
+    let middle =
+        |lines: &[(f64, f64)]| (lines.iter()).any(|(a, b)| a.min(*b) < 3.0 && a.max(*b) > -3.0);
+    let steep = dense_along(0.1);
+    assert!(steep.is_empty(), "{steep:?}");
+    let near = dense_along(0.2384);
+    assert!(near.iter().any(|(y, _)| *y > 7.0) && near.iter().any(|(y, _)| *y < -7.0));
+    assert!(!middle(&near), "{near:?}");
+    assert!(middle(&dense_along(0.35)));
+}
+
+/// Where branches pass right by the part's footing on a raft they are
+/// dense as well, a line's spacing out from it (0.877 mm), as under any
+/// roof (SupportCommon.cpp `generate_interface_layers`).
+#[test]
+fn branches_right_by_a_rafts_contact_are_dense_too() {
+    let mut layers = vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 50];
+    layers.extend(vec![vec![rect(-15.0, -15.0, 15.0, 15.0)]; 5]);
+    let settings = SupportSettings {
+        enabled: true,
+        style: Style::Tree,
+        ..rafted(3)
+    };
+    let reach = |layers: &[Vec<ExPolygon>]| {
+        (on_raft(layers, &settings)[2].iter())
+            .filter(|path| path.role == Role::SupportInterface)
+            .flat_map(|path| &path.points)
+            .map(|p| unscaled(p.x).abs().max(unscaled(p.y).abs()))
+            .fold(0.0, f64::max)
+    };
+    let alone = reach(&vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 55]);
+    let beside = reach(&layers);
+    assert!(
+        beside > alone + 0.6 && beside < alone + 0.9,
+        "{beside} beside branches, {alone} without"
+    );
+}

@@ -89,10 +89,9 @@ pub(crate) fn build(job: &Job<'_>) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching)
     clock.lap("tips");
     let mut elements = tips.layers;
     elements.resize(max_layer, Vec::new());
-    let reaching = match job.raft {
-        Some(raft) => over_raft(job, raft, &mut elements, &mut tips.roofs)?,
-        None => Reaching::default(),
-    };
+    if let Some(raft) = job.raft {
+        over_raft(job, raft, &mut elements, &mut tips.roofs)?;
+    }
     pathing::create_layer_pathing(&volumes, &config, &mut elements)?;
     clock.lap("pathing");
     nodes::create_nodes_from_area(&volumes, &config, &mut elements)?;
@@ -100,13 +99,10 @@ pub(crate) fn build(job: &Job<'_>) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching)
     let drawn = branch::draw(job, &volumes, &config, &mut elements)?;
     clock.lap("draw");
     let mut layers = finish(job, &config, drawn, tips.roofs)?;
-    // The branches in the raft are drawn with it.
-    let reaching = Reaching {
-        bodies: (layers.base.iter_mut())
-            .take(job.raft_layers())
-            .map(std::mem::take)
-            .collect(),
-        ..reaching
+    // What of them is in the raft is drawn with it.
+    let reaching = match job.raft {
+        Some(raft) => in_raft(raft, &mut layers),
+        None => Reaching::default(),
     };
     clock.lap("interfaces");
     let mut out = toolpaths(job, &config, &layers)?;
@@ -115,16 +111,17 @@ pub(crate) fn build(job: &Job<'_>) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching)
     Ok((out, reaching))
 }
 
-/// Takes the tips and roofs out of a raft that would start in it, and
-/// gives what of the roofs is to be made part of it (TreeSupport3D.cpp
-/// `finalize_raft_contact`): tips under its contact layer are dropped,
-/// and those on it wherever they are inside it.
+/// Takes the tips and roofs out of a raft that would start in it
+/// (TreeSupport3D.cpp `finalize_raft_contact`): tips under its contact
+/// layer are dropped, and those on it wherever they are inside it. The
+/// contact layer itself is a roof like the others (`generate_raft_contact`),
+/// so the branches passing right by it are dense there too.
 fn over_raft(
     job: &Job<'_>,
     raft: &Raft,
     elements: &mut [Vec<element::Element>],
     roofs: &mut tips::Roofs,
-) -> Result<Reaching, SupportError> {
+) -> Result<(), SupportError> {
     let contact_layer = raft.layers.len() - 1;
     let contact = offset(
         job.slices[job.ground()],
@@ -138,22 +135,40 @@ fn over_raft(
             tips.retain(|tip| !geometry::contains(&contact, tip.state.target_position));
         }
     }
-    let taken = |layers: &mut Vec<Polys>| -> Polys {
-        let mut out = Polys::new();
-        for (layer, polys) in layers.iter_mut().enumerate().take(contact_layer + 1) {
-            let polys = std::mem::take(polys);
-            if layer == contact_layer {
-                out.extend(polys);
-            }
+    for layers in [&mut roofs.contacts, &mut roofs.interfaces] {
+        for polys in layers.iter_mut().take(contact_layer) {
+            polys.clear();
         }
-        out
+    }
+    if roofs.contacts.len() <= contact_layer {
+        roofs.contacts.resize(contact_layer + 1, Polys::new());
+    }
+    roofs.contacts[contact_layer].extend(contact);
+    Ok(())
+}
+
+/// Takes what of the supports is in the raft out of their layers.
+fn in_raft(raft: &Raft, layers: &mut Layers) -> Reaching {
+    let count = raft.layers.len();
+    let taken = |layers: &mut Vec<Polys>| -> Vec<Polys> {
+        let mut taken: Vec<Polys> = (layers.iter_mut().take(count))
+            .map(std::mem::take)
+            .collect();
+        taken.resize(count, Polys::new());
+        taken
     };
-    Ok(Reaching {
-        contacts: taken(&mut roofs.contacts),
-        dense: taken(&mut roofs.interfaces),
-        bodies: Vec::new(),
+    let mut dense = taken(&mut layers.interfaces);
+    Reaching {
+        contacts: taken(&mut layers.contacts).swap_remove(count - 1),
+        // The raft is made round the lowest of them (`generate_raft_base`
+        // takes the first).
+        dense: (dense.iter().find(|polys| !polys.is_empty()))
+            .cloned()
+            .unwrap_or_default(),
+        beside: dense.swap_remove(count - 1),
+        bodies: taken(&mut layers.base),
         trees: true,
-    })
+    }
 }
 
 /// Times each step when `EDGE_TREE_TIMES` is set, to stderr.
