@@ -1385,23 +1385,27 @@ Known gap: typed settings (values are text until a stage needs them).
     filament's is on (GCode.cpp `set_extruders`). One thing is narrower: the walls looked for beside a seam are
     the island's loops, where the reference also has the walls of thin
     parts that are not loops among them.
-  - Order of fill and supports: the fill of an island comes in parts,
-    one for each area filled, of whatever kind. The parts are chained by
-    their closest ends from where the nozzle is, the shortest hop
-    between two ends first, and then the lines of each part the same
-    way, so an area is finished before the next is begun
-    (ShortestPath.cpp `chain_segments_greedy_constrained_reversals_`,
-    which `chain_and_reorder_extrusion_entities` orders with). Where
+  - Order of fill and supports: the lines of an island's fill are
+    chained by their closest ends from where the nozzle is, the shortest
+    hop between two ends first, whichever areas they fill: an area is
+    left and come back to where that travels less (GCode.cpp
+    `ObjectByExtruder::Island::Region::append` hands them on one by one,
+    ShortestPath.cpp `chain_segments_greedy_constrained_reversals_`
+    chains them). A grid's lines are never turned round, so the way they
+    are laid changes from layer to layer as they are made. Where
     that chain would turn round a line that may not be turned, a swept
     surface or a tree branch's wall, the lines are taken nearest first
     instead, as there. The gap fill of a top or bottom surface whose
-    lines may be reordered is one more of its lines, chained with them
-    (FillBase.cpp `_create_gap_fill` adds it to the surface's
-    collection); that of a surface laid in turn (monotonic) is a part of
-    its own, where the reference slips each gap line in among the
-    surface's lines (`insert_gap_fill`, not followed yet). Gap fill
-    between walls and supports are chained the same way, each kind by
-    itself. Islands are taken nearest first from the nozzle, on purpose:
+    lines may be reordered is one more line among them; that of a surface
+    laid in turn (monotonic) goes in among the surface's lines. Supports
+    are chained the same way, bodies and dense layers together.
+    Holes side by side in an island are taken in the order that travels
+    little between their seams, from the nozzle, on purpose: the reference
+    chains them from the middle of the object by the first point of each
+    loop (PerimeterGenerator.cpp `traverse_loops`, `zero_point`); on the
+    U1's `holes` the walls and fill travel 14.1 m where the reference
+    travels 17.0 m.
+    Islands are taken nearest first from the nozzle, on purpose:
     the reference takes an object's islands in the order of its layer's
     `lslices` (GCode.cpp `process_layer`, "FIXME order islands?"), a
     chain of their outlines' first points that does not start from the
