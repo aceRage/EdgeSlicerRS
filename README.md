@@ -2477,6 +2477,16 @@ and 233 mm of wall are named so in both, at the same speeds, and on
 117 mm, in both. With no gap over the supports
 (`support_top_z_distance` 0) the reference lays all undersides on automatic
 supports as plain bottoms, and here they are still bridges.
+With `adaptive_pressure_advance` the filament's measurements give each wall
+and line its own pressure advance, by its flow and acceleration
+(`edge-gcode` `adaptive.rs`), once the layer's speeds are settled. On
+`mushroom` with flow ratios of 1 every feature is laid at the reference's
+values to 0.001; on a plate with tool changes (`mcbrim_test`) 3646 commands
+there and 3776 here. Four things are not as there: a wall's average flow
+counts the flow ratios (0.036 for 0.035 at a ratio of 0.98), a fan command
+before a wall does not make it take the speed of the feature before,
+measurements that can't be used leave the filament its own value where the
+reference writes 0, and a vase gets it too.
 Infill is not all a port yet: solid lines are joined along
 the walls in sweep order, each to its neighbour on the next row no
 further than three spacings, as the reference's rectilinear fill joins

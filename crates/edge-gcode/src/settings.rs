@@ -395,6 +395,9 @@ pub struct PrintSettings {
     pub limits: Option<edge_time::Limits>,
 
     pub pressure_advance: Option<f64>,
+    /// Another for each speed, flow and acceleration
+    /// (`adaptive_pressure_advance`); none with the filament's off.
+    pub adaptive_advance: Option<crate::AdaptiveAdvance>,
 
     /// The printer's and filament's own G-code, as templates. Without a
     /// start template a generic preamble is written instead.
@@ -710,6 +713,7 @@ impl Default for PrintSettings {
             ram_advance: Some(0.0),
             limits: None,
             pressure_advance: None,
+            adaptive_advance: None,
             machine_start_gcode: None,
             machine_end_gcode: None,
             before_layer_change_gcode: None,
@@ -769,6 +773,20 @@ impl Default for PrintSettings {
 }
 
 impl PrintSettings {
+    /// How the printer is told a pressure advance.
+    pub(crate) fn advance_firmware(&self) -> crate::AdvanceFirmware {
+        use crate::AdvanceFirmware as Firmware;
+        if self.bambu {
+            Firmware::Bambu
+        } else if self.klipper {
+            Firmware::Klipper
+        } else if self.reprap {
+            Firmware::RepRapFirmware
+        } else {
+            Firmware::Marlin
+        }
+    }
+
     /// Whether lines are slowed over edges expected to have curled up.
     pub(crate) fn slows_over_curls(&self) -> bool {
         self.enable_overhang_speed && self.slowdown_for_curled_perimeters
@@ -924,6 +942,27 @@ impl PrintSettings {
                     });
                 }
             })
+        };
+        let adaptive_advance = if settings.flag("enable_pressure_advance")?.unwrap_or(false)
+            && flag("adaptive_pressure_advance", false)?
+        {
+            let measured = first_text("adaptive_pressure_advance_model")
+                .map(|text| unescaped(text))
+                .unwrap_or_default();
+            let model = crate::AdvanceModel::read(&measured)
+                .map_err(|wrong| {
+                    unsupported.push(format!(
+                        "adaptive_pressure_advance_model: {wrong}; the filament's one pressure advance is used"
+                    ));
+                })
+                .ok();
+            Some(crate::AdaptiveAdvance {
+                model,
+                bridges: number("adaptive_pressure_advance_bridges", 0.0)?,
+                within: flag("adaptive_pressure_advance_overhangs", false)?,
+            })
+        } else {
+            None
         };
         // This filament's entry of a list of numbers that may each be a
         // percentage.
@@ -1494,6 +1533,7 @@ impl PrintSettings {
                 Some(true) => Some(number("pressure_advance", 0.02)?),
                 _ => None,
             },
+            adaptive_advance,
             machine_start_gcode: template("machine_start_gcode"),
             machine_end_gcode: template("machine_end_gcode"),
             before_layer_change_gcode: template("before_layer_change_gcode"),

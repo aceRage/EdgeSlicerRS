@@ -207,18 +207,6 @@ const SILENT: &[Silent] = &[
         many: Many::One,
     },
     // Extrusion.
-    // GCode.cpp l.11720: with pressure advance on.
-    Silent {
-        key: "adaptive_pressure_advance",
-        off: Is("0"),
-        with: Some(("enable_pressure_advance", Is("0"))),
-        covers: &[
-            "adaptive_pressure_advance_model",
-            "adaptive_pressure_advance_bridges",
-            "adaptive_pressure_advance_overhangs",
-        ],
-        many: Many::One,
-    },
     // Geometry.
     // PrintObjectSlice.cpp l.319.
     silent("enable_order_independent_overlap_carving", Is("0")),
@@ -747,7 +735,6 @@ mod tests {
             r#"{"z_offset": "0.0", "filament_shrink": ["100", "100%"],
                 "bottom_layer_direction": "-3", "curved_tops_enabled": "false",
                 "mixed_filament_definitions": "\"\"",
-                "adaptive_pressure_advance": ["1"], "enable_pressure_advance": ["0"],
                 "prime_volume_mode": "Saving"}"#,
         )
         .unwrap();
@@ -771,7 +758,6 @@ mod tests {
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
             r#"{"filament_shrink": ["100%", "98%"],
-                "adaptive_pressure_advance": ["1"], "enable_pressure_advance": ["1"],
                 "prime_volume_mode": "Fast", "stabilizer_supports": "auto",
                 "mixed_filament_definitions": "1,2 first\nline and second"}"#,
         )
@@ -780,7 +766,6 @@ mod tests {
         assert_eq!(
             said,
             [
-                "adaptive_pressure_advance \"1\": not followed; the print is made as if it were \"0\"",
                 "filament_shrink \"98%\": not followed; the print is made as if it were \"100%\"",
                 "prime_volume_mode \"Fast\": not followed; the print is made as if it were \"Default\"",
                 "mixed_filament_definitions \"1,2 first…\": not followed; the print is made as if it were \"\"",

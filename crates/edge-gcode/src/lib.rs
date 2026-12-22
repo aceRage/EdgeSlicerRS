@@ -13,6 +13,7 @@
 /// Arc fitting, which Bambu's prime tower (edge-tower `type1`) fits its
 /// walls with as well.
 mod absolute;
+mod adaptive;
 pub mod arc;
 mod avoid;
 mod bambu_tower;
@@ -63,6 +64,7 @@ use edge_geom::{ExPolygon, Point2, scaled, unscaled};
 use edge_template::{TemplateError, Value, Variables, stream_double};
 use rayon::prelude::*;
 
+pub use adaptive::{AdaptiveAdvance, AdvanceModel};
 pub use bambu_tower::{TowerRamming, TowerVisit};
 pub use calib::{
     AdvanceFirmware, Calibration, CalibrationKind, Corner, JerkForm, ShaperFirmware, StringingGrid,
@@ -880,6 +882,15 @@ pub fn write_timed(
         changes: Vec::new(),
         starts: Vec::with_capacity(groups.len()),
         fan_mover: writer.settings.fan_timing.map(fan_mover::FanMover::new),
+        advancer: adaptive::Advancer::new(
+            (settings.iter())
+                .map(|own| adaptive::Tool {
+                    asked: own.adaptive_advance.clone(),
+                    own: own.pressure_advance.unwrap_or(0.0),
+                    firmware: own.advance_firmware(),
+                })
+                .collect(),
+        ),
         timer: writer.settings.layer_times.map(|asked| {
             layer_time::LayerTimer::new(
                 asked,
@@ -1304,6 +1315,9 @@ struct Output {
     /// The part fan told early and kick-started: each layer's finished text
     /// is read again, after the cooling and the spiral (`fan_mover.rs`).
     fan_mover: Option<fan_mover::FanMover>,
+    /// Writes the pressure advance that goes by the speed, which is known
+    /// by now (`adaptive.rs`).
+    advancer: Option<adaptive::Advancer>,
     /// Layer times evened out, which holds back every layer (`layer_time.rs`).
     timer: Option<layer_time::LayerTimer>,
     /// By how much that made each layer longer, in seconds.
@@ -1337,6 +1351,9 @@ impl Output {
             text = mover
                 .process_layer(&String::from_utf8_lossy(&text))
                 .into_bytes();
+        }
+        if let Some(advancer) = &mut self.advancer {
+            text = advancer.layer(&String::from_utf8_lossy(&text)).into_bytes();
         }
         self.between(&text);
     }
@@ -1649,6 +1666,24 @@ fn sets_pressure_advance(text: &str) -> bool {
         .any(|command| text.contains(command))
 }
 
+/// Where the writer is with the marks that ask for the pressure advance to be
+/// looked at again (GCode.cpp `m_multi_flow_segment_path_pa_set` and the
+/// average beside it).
+#[derive(Clone, Copy, Debug, Default)]
+struct AdvanceState {
+    /// At the next line, whatever it is: a wall or line begins.
+    due: bool,
+    /// The wall being laid is more than one path, and only its start counts.
+    held: bool,
+    /// Its flow is to be averaged over the stretches it is measured into.
+    whole: bool,
+    /// Its flow in mm³/mm all round.
+    average: Option<f64>,
+    /// The last line's kind, speed and flow.
+    role: Option<Role>,
+    line: (f64, f64),
+}
+
 /// How fast a line is laid and how hard the printer may accelerate into it.
 #[derive(Clone, Copy)]
 struct Motion {
@@ -1902,6 +1937,8 @@ struct State {
     /// The speed of the wall loop being laid, where it is small enough
     /// to have one of its own (`small_perimeter_speed`).
     small_wall: Option<f64>,
+    /// What the pressure advance is next looked at for (`adaptive.rs`).
+    advance: AdvanceState,
     /// The speed of the support line being laid, where it is short
     /// enough to have one of its own (`small_support_perimeter_speed`).
     small_support: Option<f64>,
@@ -2437,13 +2474,8 @@ impl Writer<'_> {
     fn advance(&mut self) -> io::Result<()> {
         let s = self.settings;
         if let Some(advance) = s.pressure_advance {
-            match s.klipper {
-                true => writeln!(
-                    self.out,
-                    "SET_PRESSURE_ADVANCE ADVANCE={advance}; Override pressure advance value"
-                )?,
-                false => writeln!(self.out, "M900 K{advance}; Override pressure advance value")?,
-            }
+            let line = calib::pressure_advance_line(advance, s.advance_firmware());
+            self.out.extend_from_slice(line.as_bytes());
         }
         Ok(())
     }
@@ -4994,6 +5026,13 @@ impl Writer<'_> {
             if turned {
                 path.reverse();
             }
+            self.state.advance = AdvanceState {
+                due: true,
+                held: true,
+                whole: false,
+                average: Some(self.laid_per_mm(wall.role, &wall.flow)),
+                ..self.state.advance
+            };
             // Joined with a scarf, the loop is laid whole and its start
             // on a slope (`scarf.rs`); otherwise it stops short of it.
             if self.scarf_wall(layer, own, wall, turned, &path, (edge, start), unsupported)? {
@@ -5005,6 +5044,7 @@ impl Writer<'_> {
                 seam::clip_end(&mut path, s.seam_gap);
             }
             let Some(whole) = whole else {
+                self.state.advance.whole = true;
                 let fitted = self.fit_loop(wall, turned, path[0]);
                 let laid = fitted.as_ref().map_or(&path, |fitted| &fitted.points);
                 self.wipe_before_wall(own, wall, turned, laid, wall.flow.width)?;
@@ -5047,6 +5087,17 @@ impl Writer<'_> {
                 .first()
                 .map_or(wall.flow.width, |piece| piece.flow.width);
             self.wipe_before_wall(own, wall, turned, &line.points, width)?;
+            let (mut long, mut volume) = (0.0, 0.0);
+            for piece in &pieces {
+                let length: f64 = (piece.points.windows(2))
+                    .map(|pair| distance(pair[0], pair[1]))
+                    .sum();
+                long += length;
+                volume += length * self.laid_per_mm(wall.role, &piece.flow);
+            }
+            if long > 0.0 {
+                self.state.advance.average = Some(volume / long);
+            }
             for piece in pieces {
                 self.curved(&piece.points, wall.role, &piece.flow, false, true)?;
             }
@@ -5055,6 +5106,7 @@ impl Writer<'_> {
             self.wipe_after_wall(wall, turned, width, &mut printed)?;
         }
         self.state.small_wall = None;
+        self.state.advance.held = false;
         self.state.circle_wall = None;
         self.contour(None);
         Ok(())
@@ -5839,6 +5891,10 @@ impl Writer<'_> {
     ) -> io::Result<()> {
         let s = self.settings;
         self.forget_motion();
+        if !self.state.advance.held {
+            self.state.advance.due = true;
+            self.state.advance.average = None;
+        }
         self.state.small_support = self.small_support_speed(role, points);
         let motion = self.motion(role, flow, self.state.first_layer);
         // Bridges always get the overhang fan, and with no threshold set
@@ -5914,6 +5970,22 @@ impl Writer<'_> {
                 }
             };
             self.measured_used += 1;
+            // A wall that is over air on its way goes by its flow all round
+            // (GCode.cpp `extrude_loop`, "calculate average mm3_per_mm").
+            if self.state.advance.held && self.state.advance.whole && runs.len() > 1 {
+                let (mut long, mut volume) = (0.0, 0.0);
+                for run in &runs {
+                    let length: f64 = (run.points.windows(2))
+                        .map(|pair| distance(pair[0], pair[1]))
+                        .sum();
+                    let (role, flow, _) = laid.of(run);
+                    long += length;
+                    volume += length * self.laid_per_mm(role, flow);
+                }
+                if long > 0.0 {
+                    self.state.advance.average = Some(volume / long);
+                }
+            }
             self.lay_runs(points, parts, &runs, &laid)?;
         }
         self.state.wipe_path = points.to_vec();
@@ -6483,18 +6555,67 @@ impl Writer<'_> {
     /// scarf the scarf's. The prime tower's lines are not laid by
     /// `_extrude` in the reference, and keep their cross-section alone.
     fn melted(&self, role: Role, flow: &Flow) -> f64 {
+        let share = match role {
+            Role::TopSolidInfill
+            | Role::BottomSurface
+            | Role::BottomOverSupport
+            | Role::InternalBridge
+            | Role::Brim => 1.0,
+            _ => self.scarf_flow(),
+        };
+        self.laid_per_mm(role, flow) * share
+    }
+
+    /// [`Self::melted`] off the slope of a scarf.
+    fn laid_per_mm(&self, role: Role, flow: &Flow) -> f64 {
         let s = self.settings;
         let share = match role {
-            Role::PrimeTower | Role::PrimeLine => return flow.mm3_per_mm() * self.scarf_flow(),
+            Role::PrimeTower | Role::PrimeLine => return flow.mm3_per_mm(),
             Role::TopSolidInfill => s.top_solid_infill_flow_ratio,
             Role::BottomSurface => s.bottom_solid_infill_flow_ratio,
             Role::BottomOverSupport => s.over_support_flow,
-            Role::OverSupportPerimeter => s.over_support_flow * self.scarf_flow(),
+            Role::OverSupportPerimeter => s.over_support_flow,
             Role::InternalBridge => s.internal_bridge_flow,
             Role::Brim => s.brim_flow_ratio,
-            _ => self.scarf_flow(),
+            _ => 1.0,
         };
         flow.mm3_per_mm() * s.filament_flow_ratio * s.print_flow_ratio * share
+    }
+
+    /// Leaves a mark before a line where the filament's pressure advance goes
+    /// by speed and flow and one of them, or what is laid, is another from
+    /// here on (GCode.cpp `_extrude`, "Dynamic PA"; read by `adaptive.rs`).
+    /// The prime tower's lines are not `_extrude`'s and keep what is set.
+    fn mark_advance(&mut self, role: Role, flow: &Flow, motion: Motion) {
+        let Some(within) = (self.settings.adaptive_advance.as_ref()).map(|asked| asked.within)
+        else {
+            return;
+        };
+        let own = self.laid_per_mm(role, flow);
+        if own <= 0.0 || matches!(role, Role::PrimeTower | Role::PrimeLine) {
+            return;
+        }
+        let state = &mut self.state.advance;
+        let turned = state.role.replace(role) != Some(role);
+        let due = std::mem::take(&mut state.due) || turned;
+        let before = std::mem::replace(&mut state.line, (motion.speed, own));
+        if !due && (!within || before == state.line) {
+            return;
+        }
+        let over_air = role == Role::OverhangPerimeter;
+        let mark = adaptive::Mark {
+            tool: self.state.tool,
+            flow: state.average.filter(|_| due).unwrap_or(own),
+            acceleration: motion.acceleration.round(),
+            bridge: over_air || role == Role::BridgeInfill,
+            begins: turned || !due,
+            slow: if due {
+                over_air
+            } else {
+                before.0 > motion.speed
+            },
+        };
+        self.out.extend_from_slice(mark.line().as_bytes());
     }
 
     /// Tells the printer a new printing acceleration, if it is a change
@@ -7112,6 +7233,7 @@ impl Writer<'_> {
             * contoured.as_ref().map_or(1.0, |contoured| contoured.flow);
         let volume = length * flow.mm3_per_mm() * ratios * share;
         let feed = volume / self.filament_area;
+        self.mark_advance(role, flow, motion);
         self.feed(speed);
         let mut feed_word = self.feed_word();
         if self.smoother.is_some() && !matches!(role, Role::PrimeTower | Role::PrimeLine) {

@@ -3755,6 +3755,61 @@ fn a_straight_wall_short_enough_for_no_support_stays_a_bridge() {
 }
 
 #[test]
+fn pressure_advance_goes_by_the_speed_and_flow_of_each_wall() {
+    // 0.05 at no flow, a thousandth less for each mm³/s, 0.03 at 20.
+    let model = AdvanceModel::read("0.05,0.0501,100\n0.03,20.0501,100").unwrap();
+    let wide = |role: Role, at: f64| ExtrusionLoop {
+        role,
+        ..wall(at, at, 20.0, 0)
+    };
+    let walls = [
+        wide(Role::Perimeter, 1.0),
+        wide(Role::ExternalPerimeter, 0.0),
+    ];
+    let advances = |adaptive: bool, ratio: f64| -> Vec<f64> {
+        let settings = PrintSettings {
+            klipper: true,
+            pressure_advance: Some(0.02),
+            adaptive_advance: adaptive.then(|| AdaptiveAdvance {
+                model: Some(model.clone()),
+                bridges: 0.0,
+                within: false,
+            }),
+            filament_flow_ratio: ratio,
+            inner_wall_speed: 150.0,
+            outer_wall_speed: 60.0,
+            initial_layer_speed: 25.0,
+            ..basic()
+        };
+        let layers: Vec<Layer> = (0..3)
+            .map(|index| Layer {
+                z: 0.2 * f64::from(index + 1),
+                ..one_layer(&walls, &[0..2], &[])[0]
+            })
+            .collect();
+        let (text, _) = print(&layers, &settings);
+        assert!(!text.contains(";_ADVANCE"), "{text}");
+        (text.lines())
+            .filter_map(|line| line.strip_prefix("SET_PRESSURE_ADVANCE ADVANCE="))
+            .map(|rest| rest.split(';').next().unwrap().parse().unwrap())
+            .collect()
+    };
+    assert_eq!(advances(false, 1.0), [0.02]);
+    // What a wall lays each second, by the model's straight line.
+    let at = |speed: f64, ratio: f64| {
+        let flow = speed * ratio * walls[0].flow.mm3_per_mm();
+        ((0.05 - (flow - 0.0501) * 0.001) * 1000.0).round() / 1000.0
+    };
+    for ratio in [1.0, 0.8] {
+        let (inner, outer, first) = (at(150.0, ratio), at(60.0, ratio), at(25.0, ratio));
+        assert_eq!(
+            advances(true, ratio),
+            [0.02, first, inner, outer, inner, outer]
+        );
+    }
+}
+
+#[test]
 fn walls_go_slower_over_corners_that_curled_up() {
     // Three square walls 0.42 mm wide: the first 20 mm across, the second
     // 0.3 mm outside it on every side, the third on top of the second.
