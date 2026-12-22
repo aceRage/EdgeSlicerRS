@@ -2380,10 +2380,8 @@ and paint made with the desktop app's painting tools goes into the model
 Not done in G-code: the older tree styles (`tree_slim`,
 `tree_strong`, `tree_hybrid`: organic-style trees are built, with a note),
 rafts, brims inside holes, draft shields, seams put by Precise Seam
-parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, walls
-slowed over curled edges, preview pictures in the file
-(thumbnails). Bridge fill keeps its own speed along its whole
-length, where the reference also slows it near its anchors. A setting that asks for one of these is listed as a
+parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, preview pictures in the file
+(thumbnails). A setting that asks for one of these is listed as a
 note when the file is written. A template that needs a variable not
 provided stops the export with the variable's name.
 
@@ -2457,10 +2455,19 @@ keeps only its outer wall, as the reference's `only_one_wall_top` does with
 `top_surface_expansion` at zero (PerimeterGenerator.cpp
 `split_top_surfaces`); the other way of doing it, with an expansion set, is
 not ported. Overhangs are measured as the reference measures them, at the
-same places (see "Walls over overhangs" below), but only walls are: the
-reference measures the lines of a bridge too, and slows a wall over lines
-of the layer beneath that it expects to curl
-(`slowdown_for_curled_perimeters`), which is not estimated here.
+same places (see "Walls over overhangs" below), walls and the lines of a
+bridge alike: a bridge line that ends half over the edge of its anchor is
+slowed there. With `slowdown_for_curled_perimeters` both are slowed as well
+over edges of the layer beneath that are expected to have curled up
+(`edge-gcode` `curled.rs`), and a wall with nothing under it goes at the last
+overhang speed. The estimate is the reference's with two slips put right: it
+looks for bends by lengths that are off by one piece of the wall, and puts a
+curl where a wall happens to start on a corner. On `flare` (a square post
+that widens; inner walls at 150 mm/s) the print takes 4m 00s there and
+4m 03s here at the speeds written, against 2m 42s and 2m 41s with the
+setting off; 131 and 88 mm of inner wall go at 11 mm/s, and with the slips
+copied 131 and 131. Bridge lines slowed at their ends on `counterbore` with
+18 mm/s for a line half supported: 398 mm there, 394 here, of 1546 and 1543.
 Infill is not all a port yet: solid lines are joined along
 the walls in sweep order, each to its neighbour on the next row no
 further than three spacings, as the reference's rectilinear fill joins

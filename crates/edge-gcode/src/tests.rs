@@ -3601,6 +3601,143 @@ fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
     );
 }
 
+/// The speeds and lengths of the lines laid in a feature.
+fn laid_at(text: &str, feature: &str) -> Vec<(f64, f64)> {
+    let (mut kind, mut speed, mut at) = ("", 0.0, (0.0, 0.0));
+    let mut found = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix(";TYPE:") {
+            kind = name;
+        }
+        if line.starts_with("G1 ") {
+            speed = word(line, 'F').unwrap_or(speed);
+            let to = (
+                word(line, 'X').unwrap_or(at.0),
+                word(line, 'Y').unwrap_or(at.1),
+            );
+            let length = (to.0 - at.0).hypot(to.1 - at.1);
+            if kind == feature && length > 0.0 && word(line, 'E').is_some_and(|feed| feed > 0.0) {
+                found.push(((speed / 60.0).round(), length));
+            }
+            at = to;
+        }
+    }
+    found
+}
+
+#[test]
+fn walls_go_slower_over_corners_that_curled_up() {
+    // Three square walls 0.42 mm wide: the first 20 mm across, the second
+    // 0.3 mm outside it on every side, the third on top of the second.
+    let walls = [
+        [wall(0.3, 0.3, 20.0, 0)],
+        [wall(0.0, 0.0, 20.6, 0)],
+        [wall(0.0, 0.0, 20.6, 0)],
+    ];
+    let outline = |from: f64, side: f64| {
+        [ExPolygon {
+            contour: wall(from, from, side, 0).polygon,
+            holes: Vec::new(),
+        }]
+    };
+    let beneath = [outline(0.09, 20.42), outline(-0.21, 21.02)];
+    let layers: Vec<Layer> = (walls.iter().enumerate())
+        .map(|(index, walls)| Layer {
+            z: 0.2 * (index + 1) as f64,
+            below: index.checked_sub(1).map_or(&[], |below| &beneath[below]),
+            ..one_layer(walls, &[0..1], &[])[0]
+        })
+        .collect();
+    let speeds = |curled: bool| -> Vec<f64> {
+        let settings = PrintSettings {
+            slowdown_for_curled_perimeters: curled,
+            overhang_speeds: [
+                FloatOrPercent::Value(100.0),
+                FloatOrPercent::Value(50.0),
+                FloatOrPercent::Value(30.0),
+                FloatOrPercent::Value(10.0),
+            ],
+            ..overhanging()
+        };
+        let (text, _) = print(&layers, &settings);
+        let third = text.split(";Z:0.600").nth(1).unwrap();
+        // The feature is named where it changes, two layers down.
+        let third = format!(";TYPE:Outer wall\n{third}");
+        (laid_at(&third, "Outer wall").iter())
+            .map(|(speed, _)| *speed)
+            .collect()
+    };
+    // The third lies wholly on the second, and has nothing to slow for
+    // but the second's corners.
+    let own = speeds(false);
+    assert!(own.windows(2).all(|pair| pair[0] == pair[1]), "{own:?}");
+    let careful = speeds(true);
+    assert!(
+        careful.iter().any(|speed| *speed < own[0] - 1.0),
+        "{careful:?}"
+    );
+}
+
+#[test]
+fn a_bridge_line_is_slowed_where_it_ends_half_on_its_anchor() {
+    // Two posts 10 mm apart, and lines across that reach either 3 mm onto
+    // them or end right at the edge of the second.
+    let post = |x: f64| {
+        let mut contour = wall(0.0, 0.0, 10.0, 0).polygon;
+        for point in &mut contour.points {
+            point.x += scaled(x);
+        }
+        ExPolygon {
+            contour,
+            holes: Vec::new(),
+        }
+    };
+    let beneath = [post(0.0), post(20.0)];
+    let plate = [wall(0.0, 0.0, 10.0, 0)];
+    let line = |y: f64, to: f64| ExtrusionPath {
+        points: vec![
+            Point2 {
+                x: scaled(7.0),
+                y: scaled(y),
+            },
+            Point2 {
+                x: scaled(to),
+                y: scaled(y),
+            },
+        ],
+        role: Role::BridgeInfill,
+        flow: flow(),
+        in_turn: true,
+        part: 0,
+    };
+    let settings = PrintSettings {
+        bridge_speed: 80.0,
+        ..overhanging()
+    };
+    let bridge = |to: f64| -> Vec<(f64, f64)> {
+        let lines = [line(3.0, to)];
+        let layers = [
+            one_layer(&plate, &[0..1], &[])[0],
+            Layer {
+                z: 0.4,
+                below: &beneath,
+                ..one_layer(&[], &[], &lines)[0]
+            },
+        ];
+        laid_at(&print(&layers, &settings).0, "Bridge")
+    };
+    // Well onto both, the whole of it goes at the bridge's speed.
+    assert_eq!(bridge(23.0), [(80.0, 16.0)]);
+    // Ending at the edge, half of the line there has nothing under it: at
+    // half a width short of full support the speed is that of a line half
+    // over air, for as far as that and a line and a half more.
+    let slowed = bridge(20.0);
+    assert_eq!(slowed.len(), 2, "{slowed:?}");
+    assert_eq!((slowed[0].0, slowed[1].0), (80.0, 50.0));
+    let width = flow().width;
+    assert!((slowed[1].1 - 2.0 * width).abs() < 0.002, "{slowed:?}");
+}
+
 #[test]
 fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
     // An outer wall 0.42 mm wide with an inner wall of 0.45 mm behind

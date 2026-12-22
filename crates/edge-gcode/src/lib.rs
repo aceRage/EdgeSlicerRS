@@ -24,6 +24,7 @@ mod circle;
 mod contour;
 mod cooling;
 mod copy_order;
+mod curled;
 mod fan_mover;
 mod flush;
 mod inside;
@@ -686,6 +687,17 @@ pub fn write_timed(
         }
         _ => None,
     };
+    // Where each layer's edges are expected to curl up, which the walls and
+    // bridges of the next go slower over (PrintObject.cpp
+    // `estimate_curled_extrusions`: with the overhang speeds on anywhere).
+    let curled = if (settings.iter().chain(regions)).any(PrintSettings::slows_over_curls) {
+        curled::estimate(layers, &groups, |index| match own.get(index) {
+            Some((_, number)) => *number == 0,
+            None => index == 0,
+        })
+    } else {
+        Vec::new()
+    };
     let mut writer = Writer {
         out: Vec::new(),
         all: settings,
@@ -774,6 +786,7 @@ pub fn write_timed(
             },
         },
         below: None,
+        curled,
         seams: {
             let started = Instant::now();
             let (plan, measured) = seam_plan::Plan::timed(layers, &groups, settings, scene);
@@ -1642,6 +1655,9 @@ struct Writer<'a> {
     file: FileInfo,
     /// The outline of the layer beneath the one being written.
     below: Option<overhang::Below>,
+    /// Where each layer's edges are expected to curl up; empty where no
+    /// line is slowed over them.
+    curled: Vec<curled::Pieces>,
     /// What each outer wall's seam is chosen by (`seam_plan.rs`).
     seams: seam_plan::Plan,
     /// The line the layer's inner walls are printed with, when it has any.
@@ -5805,7 +5821,12 @@ impl Writer<'_> {
             .map(|(_, runs)| runs.clone());
         let measure = is_wall
             && self.below.is_some()
-            && (s.enable_overhang_speed || s.detect_overhang_wall || fan.is_some());
+            && (s.enable_overhang_speed || s.detect_overhang_wall || fan.is_some())
+            // A bridge is slowed beside its anchors and over curled edges.
+            // Its fan is on all along whatever is under it.
+            || matches!(role, Role::BridgeInfill | Role::InternalBridge)
+                && self.below.is_some()
+                && s.enable_overhang_speed;
         self.interface_fan(Some(role))?;
         if known.is_none() && !measure {
             self.fan_over_air(cooled)?;
@@ -5878,7 +5899,13 @@ impl Writer<'_> {
         let s = self.settings;
         // Each stretch with how far its points are from the outline
         // beneath, where cutting it has found that out already.
-        let stretches: Vec<(overhang::Stretch, Option<Vec<f64>>)> = match self.clear_of() {
+        let bridge = matches!(laid.role, Role::BridgeInfill | Role::InternalBridge);
+        let clear_of = self.clear_of().filter(|_| !bridge);
+        // The edges the layer beneath is expected to have curled up.
+        let curled = (self.state.layer.checked_sub(1))
+            .and_then(|beneath| self.curled.get(beneath))
+            .filter(|_| s.slows_over_curls());
+        let stretches: Vec<(overhang::Stretch, Option<Vec<f64>>)> = match clear_of {
             Some((below, by)) => (overhang::stretches_measured(below, by, points).into_iter())
                 .map(|(stretch, known)| (stretch, Some(known)))
                 .collect(),
@@ -5944,8 +5971,10 @@ impl Writer<'_> {
                         // With nothing under it at all a wall goes at
                         // the bridge's speed, or with
                         // `slowdown_for_curled_perimeters` at the last
-                        // of the overhang speeds.
-                        if s.slowdown_for_curled_perimeters {
+                        // of the overhang speeds. A bridge is meant to
+                        // have nothing under it, and always goes at its
+                        // own (`overhang_fully_unsupported_speed`).
+                        if s.slowdown_for_curled_perimeters && role != Role::BridgeInfill {
                             step(s.overhang_speeds[3])
                         } else {
                             Some(s.bridge_speed)
@@ -5955,13 +5984,16 @@ impl Writer<'_> {
                 );
                 // An overhang wall is cooled whatever is under it, so
                 // nothing along it turns on how much is.
-                let fan_at = laid.fan_at.filter(|_| !stretch.clear);
+                let fan_at = laid.fan_at.filter(|_| !stretch.clear && !bridge);
                 let mut readings = overhang::Gauge {
                     below,
                     width: flow.width as f32,
                     speeds: &speeds,
                     fan_at,
                     shadow: self.shadow(role, flow),
+                    inside: !bridge,
+                    curled,
+                    height: flow.height,
                 }
                 .readings(&stretch.points, known.as_deref());
                 // "with the slowdown off the points only carry the

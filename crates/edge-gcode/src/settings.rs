@@ -100,10 +100,10 @@ pub struct PrintSettings {
     /// up to below `max_resonance_avoidance_speed` is moved to the nearer
     /// end of it (GCode.cpp `_extrude`, "resonance-avoidance").
     pub resonance_avoidance: Option<(f64, f64)>,
-    /// With this on, the reference prints a wall with nothing under it
-    /// at the last of the overhang speeds, not at the bridge's
-    /// (`slowdown_for_curled_perimeters`). Slowing over edges that have
-    /// curled up, which the setting is named for, is not done.
+    /// Walls and bridges go slower over edges of the layer beneath that are
+    /// expected to have curled up (`slowdown_for_curled_perimeters`,
+    /// `curled.rs`), and a wall with nothing under it goes at the last of
+    /// the overhang speeds, not at the bridge's.
     pub slowdown_for_curled_perimeters: bool,
     /// EdgeSlicer's overhang shadow (`overhang_shadow_inner_wall`): an
     /// inner wall is graded as if it were further out over the layer
@@ -749,6 +749,11 @@ impl Default for PrintSettings {
 }
 
 impl PrintSettings {
+    /// Whether lines are slowed over edges expected to have curled up.
+    pub(crate) fn slows_over_curls(&self) -> bool {
+        self.enable_overhang_speed && self.slowdown_for_curled_perimeters
+    }
+
     /// Reads what is present; anything absent keeps its default. Lists are
     /// per extruder or filament and the first entry is used.
     pub fn from_settings(settings: &Settings) -> Result<Self, ConfigError> {
@@ -845,24 +850,12 @@ impl PrintSettings {
                 Seam::Aligned
             }
         };
-        // Present and not the value that turns the feature off.
-        for (key, off, instead) in [
-            (
-                "retract_lift_enforce",
-                "All Surfaces",
-                "the nozzle lifts over every surface",
-            ),
-            (
-                "slowdown_for_curled_perimeters",
-                "0",
-                "walls are not slowed over edges that have curled up",
-            ),
-        ] {
-            if let Some(value) = first_text(key)
-                && value != off
-            {
-                unsupported.push(format!("{key} \"{value}\": {instead}"));
-            }
+        if let Some(value) = first_text("retract_lift_enforce")
+            && value != "All Surfaces"
+        {
+            unsupported.push(format!(
+                "retract_lift_enforce \"{value}\": the nozzle lifts over every surface"
+            ));
         }
         if settings.flag("exclude_object")?.unwrap_or(false) && labelling(settings)?.is_none() {
             unsupported.push(format!(

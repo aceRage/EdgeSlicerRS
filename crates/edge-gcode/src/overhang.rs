@@ -22,10 +22,8 @@
 //! mitred). [`stretches`] makes that cut here, and each stretch is
 //! measured by itself.
 //!
-//! Not ported: the slowing over lines of the layer beneath that are
-//! expected to curl (`slowdown_for_curled_perimeters`, the reference's
-//! `curled_lines`), which this engine does not estimate; that setting
-//! only changes the speed of a line with nothing under it.
+//! A line that goes over edges of the layer beneath that are expected to
+//! have curled up (`curled.rs`) counts as further out than it is.
 
 use std::cell::Cell;
 
@@ -743,6 +741,15 @@ pub(crate) struct Gauge<'a> {
     /// an overhang's shadow (`overhang_shadow_shift`); 0 for none. The
     /// points it is measured at are the wall's own either way.
     pub(crate) shadow: f32,
+    /// Whether the inside of a long line is looked at as well as its ends:
+    /// for walls. A bridge is meant to cross open air between its anchors
+    /// (`sample_interior`).
+    pub(crate) inside: bool,
+    /// The edges beneath that are expected to have curled up, where lines
+    /// are slowed over them.
+    pub(crate) curled: Option<&'a crate::curled::Pieces>,
+    /// Height of the line in mm.
+    pub(crate) height: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -869,7 +876,9 @@ impl Gauge<'_> {
         // and the probes kept that print differently from what is
         // either side of them. Skipped where nothing can be found: no
         // speed step slows this wall and the fan does not go by cover.
-        if self.speeds.slows_from().is_some_and(|from| from > 0.0) || self.fan_at.is_some() {
+        if self.inside
+            && (self.speeds.slows_from().is_some_and(|from| from > 0.0) || self.fan_at.is_some())
+        {
             let probe = 2f64.max(4.0 * spacing);
             let mut sampled: Vec<Sample> = Vec::new();
             let mut inside: Vec<(f64, f32)> = Vec::new();
@@ -1016,6 +1025,13 @@ impl Gauge<'_> {
                     .at(here.short)
                     .min(self.speeds.at(next.short))
                     .min(self.speeds.original);
+                let curl = self.curled.map_or(0.0, |curled| {
+                    curled.shift((here.x, here.y), (next.x, next.y), self.width, self.height)
+                });
+                if self.curled.is_some() {
+                    speed = speed.min(self.speeds.at(curl));
+                }
+                let further = curl.max(shadow);
                 if shadow > 0.0 {
                     speed = speed.min(
                         (self.speeds.at(here.short + shadow))
@@ -1028,8 +1044,8 @@ impl Gauge<'_> {
                         y: scaled(here.y),
                     }),
                     speed,
-                    cover: (1.0 - (here.short + shadow) * width_inv)
-                        .min(1.0 - (next.short + shadow) * width_inv),
+                    cover: (1.0 - (here.short + further) * width_inv)
+                        .min(1.0 - (next.short + further) * width_inv),
                 }
             })
             .collect()
@@ -1214,6 +1230,9 @@ mod tests {
             speeds: &speeds,
             fan_at: None,
             shadow,
+            inside: true,
+            curled: None,
+            height: 0.2,
         };
         let plain = gauge(0.0).readings(&path, None);
         let shaded = gauge(0.12).readings(&path, None);
@@ -1253,6 +1272,9 @@ mod tests {
             speeds: &speeds,
             fan_at: None,
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         };
         let path = [Point2::from_mm(5.0, 5.0), Point2::from_mm(15.0, 5.0)];
         let readings = gauge.readings(&path, None);
@@ -1312,6 +1334,9 @@ mod tests {
             speeds: &speeds,
             fan_at: None,
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         };
         let path = [Point2::from_mm(4.5, 0.2), Point2::from_mm(36.5, 0.2)];
         assert_eq!(
@@ -1348,6 +1373,9 @@ mod tests {
             speeds: &speeds,
             fan_at: None,
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         };
         let short = [Point2::from_mm(17.6, 0.2), Point2::from_mm(19.5, 0.2)];
         assert_eq!(
@@ -1373,6 +1401,9 @@ mod tests {
             speeds: &speeds,
             fan_at: Some(0.5),
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         };
         let path: Vec<Point2> = (0..=40)
             .map(|step| Point2::from_mm(29.75 + 0.006 * step as f64, 5.0 + 0.5 * step as f64))
@@ -1417,6 +1448,9 @@ mod tests {
             speeds: &speeds,
             fan_at: Some(0.5),
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         }
         .readings(&path, None);
         assert!(cooled.iter().all(|reading| reading.speed == 5.0));
@@ -1434,6 +1468,9 @@ mod tests {
             speeds: &speeds,
             fan_at: None,
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         }
         .readings(&path, None);
         let ends: Vec<f64> = plain.iter().map(|reading| unscaled(reading.at.x)).collect();
