@@ -7,6 +7,7 @@
 //! - `nodes`: how they come down, join and are smoothed (`drop_nodes`,
 //!   `smooth_nodes`);
 //! - `draw`: what they come to on each layer (`draw_circles`);
+//! - `raft`: what they stand on, where the part has one;
 //! - this module: the lines (`generate_toolpaths`).
 //!
 //! The layers are the part's, as with `independent_support_layer_height`
@@ -15,6 +16,7 @@
 mod contacts;
 mod draw;
 mod nodes;
+pub(crate) mod raft;
 mod space;
 
 use edge_clip::Join;
@@ -22,7 +24,7 @@ use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{ExPolygon, scaled};
 use rayon::prelude::*;
 
-use super::geometry::{Polys, offset, offset2, union};
+use super::geometry::{offset, offset2, union};
 use super::{overhangs, paths};
 use crate::raft::{Reaching, sheathed};
 use crate::settings::{OlderTree, Pattern};
@@ -107,12 +109,8 @@ pub(crate) fn build(
     if job.raft.is_some() {
         // The raft reaches as far as what stands on it.
         let first = &drawn[0];
-        let stands = first.base.iter().map(|body| body.area.clone());
-        reaching.bodies = vec![Polys::new(); job.raft_layers()];
-        reaching.contacts = stands
-            .chain(first.roofs.iter().cloned())
-            .chain(first.floors.iter().cloned())
-            .collect();
+        reaching.bodies = vec![first.base.iter().map(|body| body.area.clone()).collect()];
+        reaching.contacts = first.roofs.iter().chain(&first.floors).cloned().collect();
     }
     Ok((lines, reaching))
 }
@@ -140,7 +138,7 @@ fn toolpaths(
     let mut out = Vec::new();
     for body in &drawn.base {
         let own = std::slice::from_ref(&body.area);
-        if layer == 0 {
+        if first {
             sheathed(
                 own,
                 flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),

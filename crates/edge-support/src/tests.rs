@@ -400,8 +400,8 @@ fn settings_are_read_and_what_is_not_done_is_said() {
             "independent_support_layer_height": "1", "support_style": "tree_slim"}"#,
     );
     assert_eq!(tree.unsupported.len(), 1, "{:?}", tree.unsupported);
-    assert!(tree.unsupported[0].contains("organic trees are built"));
-    assert_eq!(tree.tree_branch_distance, 1.0);
+    assert!(tree.unsupported[0].starts_with("independent_support_layer_height"));
+    assert_eq!(tree.style, Style::OlderTree(OlderTree::Slim));
     // Supports only where enforcers and paint ask are followed.
     let manual = read(r#"{"enable_support": "1", "support_type": "normal(manual)"}"#);
     assert!(manual.enabled && !manual.auto && manual.unsupported.is_empty());

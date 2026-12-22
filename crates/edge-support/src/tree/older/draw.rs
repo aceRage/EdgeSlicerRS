@@ -196,7 +196,11 @@ impl Layer<'_> {
             base = simplify(&base, width / 2)?;
         }
         let (mut base, floors) = self.over_part(base, stands)?;
-        if on_bed && settings.first_layer_expansion > 0.0 && !wide.is_empty() {
+        if on_bed
+            && self.job.raft.is_none()
+            && settings.first_layer_expansion > 0.0
+            && !wide.is_empty()
+        {
             base = self.spread(base, &wide)?;
         }
         // Clear of the part under it as the gap says.

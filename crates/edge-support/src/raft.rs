@@ -92,6 +92,11 @@ impl Raft {
         self.layers.len() + self.gap.len()
     }
 
+    /// How many of its layers are its base.
+    pub(crate) fn base_layers(&self) -> usize {
+        self.base
+    }
+
     /// The height of each of them, from the bed up.
     pub fn heights(&self) -> impl Iterator<Item = f64> + '_ {
         self.layers.iter().chain(&self.gap).copied()
@@ -165,6 +170,9 @@ pub(crate) fn lay(
     layer_height: f64,
     settings: &SupportSettings,
 ) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
+    if matches!(settings.style, Style::OlderTree(_)) {
+        return crate::tree::older::raft::lay(raft, stands, reaching, settings);
+    }
     let union = |a: &[ExPolygon], b: &[ExPolygon]| edge_clip::union_ex(&[a, b].concat());
     let count = raft.layers.len();
     let body = |index: usize| reaching.bodies.get(index).map_or(&[][..], Vec::as_slice);
