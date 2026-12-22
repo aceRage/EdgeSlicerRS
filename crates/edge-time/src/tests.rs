@@ -549,20 +549,18 @@ fn a_flush_in_the_firmware_takes_time_beside_the_moves() {
     let text = "G1 X50 F6000\n;VG1 E4 F240\n; VFLUSH_START\n;VG1 E41.5 F498\n  ;VG1 E60 F600\n\
                 ;VG1 E0 F623\nSYNC T15\nSYNC T-2\n; VFLUSH_END\nSYNC T100\nG1 X100\n";
     let bare = "G1 X50 F6000\n\n\n\n\n\n\n\n\n\nG1 X100\n";
-    for model in [Model::Reference] {
-        let bare = estimate(bare, &limits, model);
-        let timed = estimate(text, &limits, model);
-        // 1 s to push 4 mm back, 5 and 6 s of flushing, 15 s of waiting.
-        assert!(close(timed.seconds - bare.seconds, 27.0));
-        assert_eq!(timed.firmware.len(), 4);
-        let without = timed.without_firmware();
-        assert!(
-            without
-                .iter()
-                .zip(&bare.by_line)
-                .all(|(a, b)| close(*a, *b))
-        );
-    }
+    let bare = estimate(bare, &limits, Model::Reference);
+    let timed = estimate(text, &limits, Model::Reference);
+    // 1 s to push 4 mm back, 5 and 6 s of flushing, 15 s of waiting.
+    assert!(close(timed.seconds - bare.seconds, 27.0));
+    assert_eq!(timed.firmware.len(), 4);
+    let without = timed.without_firmware();
+    assert!(
+        without
+            .iter()
+            .zip(&bare.by_line)
+            .all(|(a, b)| close(*a, *b))
+    );
 }
 
 #[test]
