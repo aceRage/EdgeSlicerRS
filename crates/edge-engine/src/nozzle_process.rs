@@ -69,7 +69,7 @@ const EPSILON: f64 = 1e-4;
 
 /// PrintConfig.cpp `per_nozzle_process_options`: `process_flow_variant_options`
 /// but the four read once for the whole print.
-pub(crate) const PER_NOZZLE_KEYS: [&str; 45] = [
+pub(crate) const PER_NOZZLE_KEYS: [&str; 52] = [
     "outer_wall_speed",
     "inner_wall_speed",
     "sparse_infill_speed",
@@ -94,6 +94,13 @@ pub(crate) const PER_NOZZLE_KEYS: [&str; 45] = [
     "overhang_3_4_speed",
     "overhang_4_4_speed",
     "enable_overhang_speed",
+    "enable_height_slowdown",
+    "slowdown_start_height",
+    "slowdown_start_speed",
+    "slowdown_start_acc",
+    "slowdown_end_height",
+    "slowdown_end_speed",
+    "slowdown_end_acc",
     "slowdown_for_curled_perimeters",
     "default_acceleration",
     "outer_wall_acceleration",
