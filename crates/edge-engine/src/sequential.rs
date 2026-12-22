@@ -502,6 +502,7 @@ mod tests {
             solid: solid.clone(),
             negative: None,
             filament: 1,
+            given: true,
             part: None,
             object: None,
             cut: None,

@@ -20,6 +20,7 @@ mod contour;
 pub mod curved;
 pub mod drawn;
 pub mod export;
+mod features;
 pub mod flexi;
 pub mod flush;
 mod followed;

@@ -18,6 +18,7 @@ use edge_support::SupportSettings;
 use edge_tower::{Tower, TowerSettings};
 use rayon::prelude::*;
 
+use crate::features::Features;
 use crate::{Failure, Job, Stage, Watcher, load::shift};
 
 /// How long each stage took.
@@ -265,18 +266,9 @@ fn frame_of(
 /// brim follows that (`edge_adhesion::Footing`).
 type Footprint = (usize, Vec<ExPolygon>, f64, Option<Vec<ExPolygon>>);
 
-/// The brim shared out among the filaments by the first layer's walls
-/// (`edge_adhesion::share_brim`): each region's walls in its filament
-/// (`used`, by number from 1), each wall's object the one of `footprints`
-/// whose bounds hold its first point, else the nearest, for the
-/// reference's tie between two filaments by object area.
-fn nearest_wall_brim(
-    brim: &[ExtrusionLoop],
-    footprints: &[Footprint],
-    walls_by: &[Vec<Perimeters>],
-    used: &[usize],
-) -> Option<Vec<(usize, edge_adhesion::BrimPiece)>> {
-    let bounds: Vec<(Point2, Point2, Point2)> = footprints
+/// The bounds of each object's first layer, for [`owner_of`].
+fn footprint_bounds(footprints: &[Footprint]) -> Vec<(Point2, Point2, Point2)> {
+    footprints
         .iter()
         .map(|(_, footprint, ..)| {
             let points = footprint.iter().flat_map(|island| &island.contour.points);
@@ -296,7 +288,21 @@ fn nearest_wall_brim(
             }
             (low, high, low)
         })
-        .collect();
+        .collect()
+}
+
+/// The brim shared out among the filaments by the first layer's walls
+/// (`edge_adhesion::share_brim`): each region's walls in its filament
+/// (`used`, by number from 1), each wall's object the one of `footprints`
+/// whose bounds hold its first point, else the nearest, for the
+/// reference's tie between two filaments by object area.
+fn nearest_wall_brim(
+    brim: &[ExtrusionLoop],
+    footprints: &[Footprint],
+    walls_by: &[Vec<Perimeters>],
+    used: &[usize],
+) -> Option<Vec<(usize, edge_adhesion::BrimPiece)>> {
+    let bounds = footprint_bounds(footprints);
     let areas = footprints
         .iter()
         .map(|(_, footprint, ..)| footprint.iter().map(ExPolygon::area_mm2).sum())
@@ -321,20 +327,36 @@ fn nearest_wall_brim(
     edge_adhesion::share_brim(brim, &samples)
 }
 
+/// How far `point` lies outside an object's bounds, squared.
+fn outside((low, high, _): &(Point2, Point2, Point2), point: Point2) -> i128 {
+    let dx = (low.x - point.x).max(point.x - high.x).max(0);
+    let dy = (low.y - point.y).max(point.y - high.y).max(0);
+    i128::from(dx) * i128::from(dx) + i128::from(dy) * i128::from(dy)
+}
+
+/// Which of `objects` a loop of brim goes round: the one it is never as
+/// far from as from the others. Where it starts may lie nearer a
+/// neighbour.
+fn laid_round(objects: &[(Point2, Point2, Point2)], line: &ExtrusionLoop) -> usize {
+    let farthest = |object: &(Point2, Point2, Point2)| {
+        (line.polygon.points.iter())
+            .map(|point| outside(object, *point))
+            .max()
+    };
+    (0..objects.len())
+        .min_by_key(|&at| farthest(&objects[at]))
+        .unwrap_or(0)
+}
+
 /// Which of `objects` (bounds and middle) an island starting at `point`
 /// belongs to: of those whose bounds hold it, the one with the smallest
 /// bounds, as [`frame_of`] picks; else the one whose bounds are nearest.
 fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> usize {
-    let outside = |(low, high, _): &(Point2, Point2, Point2)| {
-        let dx = (low.x - point.x).max(point.x - high.x).max(0);
-        let dy = (low.y - point.y).max(point.y - high.y).max(0);
-        i128::from(dx) * i128::from(dx) + i128::from(dy) * i128::from(dy)
-    };
     let area = |(low, high, _): &(Point2, Point2, Point2)| {
         i128::from(high.x - low.x) * i128::from(high.y - low.y)
     };
     (0..objects.len())
-        .min_by_key(|&at| (outside(&objects[at]), area(&objects[at])))
+        .min_by_key(|&at| (outside(&objects[at], point), area(&objects[at])))
         .unwrap_or(0)
 }
 
@@ -593,7 +615,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let vase = crate::spiral::on(&settings)?;
     if vase {
         let copies = instance_labels.len().max(objects.len()).max(1);
-        let mut materials: Vec<usize> = bodies.iter().map(|body| body.filament).collect();
+        let mut materials: Vec<usize> = (bodies.iter())
+            .flat_map(|body| {
+                let features = match body.part.map(|(at, volume)| (&own[at], volume)) {
+                    Some((object, volume)) => {
+                        let volume = &object.volumes[volume];
+                        Features::of_part(
+                            &settings,
+                            (object.filament, &object.settings),
+                            (volume.filament, &volume.settings),
+                        )
+                    }
+                    None if body.given => Features::all_in(body.filament),
+                    None => Features::of_plate(&settings),
+                };
+                (features.within(crate::regions::filaments_in(&settings))).used()
+            })
+            .collect();
         materials.extend(
             (painted.iter())
                 .flat_map(|object| &object.facets)
@@ -624,6 +662,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     solid: solid.clone(),
                     negative: negative.filter(|mesh| !mesh.triangles.is_empty()).cloned(),
                     filament,
+                    given: true,
                     part: None,
                     object: Some(at),
                     negative_cut: cut.as_ref().and_then(|_| {
@@ -981,11 +1020,21 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|body| match body.part {
                 Some((object, volume)) => {
                     let (object, volume) = (&own[object], &own[object].volumes[volume]);
-                    let overrides =
+                    let (filament, overrides) =
                         crate::regions::part_overrides(plate_settings, object, volume, own_set);
-                    regions.key(plate_settings, body.filament, &overrides)
+                    regions.key(plate_settings, filament, &overrides)
                 }
-                None => regions.key(plate_settings, body.filament, &Default::default()),
+                None if body.given => {
+                    regions.key(plate_settings, body.filament, &Default::default())
+                }
+                // Given no filament, it prints in the plate's.
+                None => {
+                    let features = Features::of_plate(plate_settings)
+                        .within(crate::regions::filaments_in(plate_settings));
+                    let mut overrides = Default::default();
+                    features.store(&mut overrides);
+                    regions.key(plate_settings, features.wall, &overrides)
+                }
             })
             .collect();
         for (body, key) in bodies.iter().zip(&body_keys) {
@@ -1110,6 +1159,22 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect();
             let base = body_keys.first().copied().unwrap_or(1);
+            // What a colour paints of a part some of whose features are in
+            // filaments of their own.
+            let features = regions.features(base);
+            let mut becomes = std::collections::BTreeMap::new();
+            if !features.one() {
+                let colours: std::collections::BTreeSet<usize> = (painted.iter())
+                    .flat_map(|object| &object.facets)
+                    .map(|facet| usize::from(facet.filament))
+                    .filter(|colour| *colour > 0)
+                    .collect();
+                for colour in colours {
+                    let mut overrides = Default::default();
+                    features.painted(colour).store(&mut overrides);
+                    becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
+                }
+            }
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
@@ -1150,7 +1215,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .iter()
                         .map(|object| object[index].as_slice())
                         .collect();
-                    crate::paint::apply(layer, &painted, base)
+                    crate::paint::apply(layer, &painted, base, &becomes)
                 })?;
         }
 
@@ -1283,14 +1348,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     layer
                         .by_filament
                         .iter()
-                        .map(|(key, _)| regions.filament(*key))
+                        .flat_map(|(key, _)| regions.laid(*key).used())
                 })
                 .collect();
             if own.is_empty() {
                 own = body_keys
                     .iter()
-                    .map(|key| regions.filament(*key))
                     .take(1)
+                    .flat_map(|key| regions.laid(*key).used())
                     .collect();
             }
             own.sort_unstable();
@@ -1369,7 +1434,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect::<Result<_, String>>()?
         };
-        let used: Vec<usize> = keys.iter().map(|key| regions.filament(*key)).collect();
+        let mut used: Vec<usize> = keys.iter().map(|key| regions.filament(*key)).collect();
         // Nozzles of two sizes where the reference would lay the larger
         // one's layers as slabs: refused (`crate::nozzle_process`).
         crate::nozzle_process::check_merging(settings, &used, &used, layer_height)?;
@@ -1967,13 +2032,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             .map_or(plate_settings, |region| &*region.settings)
                     };
                     let same = |other: usize| -> Result<bool, String> {
-                        Ok(used[other] == used[filament]
-                            && params_of(other, index).map_err(|e| e.to_string())? == params
-                            && crate::regions::written_alike(
-                                settings_of(other),
-                                settings_of(filament),
-                            ))
+                        Ok(
+                            regions.laid(keys[other]).fill() == regions.laid(keys[filament]).fill()
+                                && params_of(other, index).map_err(|e| e.to_string())? == params
+                                && crate::regions::written_alike(
+                                    settings_of(other),
+                                    settings_of(filament),
+                                ),
+                        )
                     };
+                    // The first region with anything on the layer lays the
+                    // lines of all: one with nothing there lays none.
+                    if bridged_by[filament][index].is_empty() {
+                        return combined();
+                    }
                     for (other, surfaces) in bridged_by.iter().enumerate() {
                         if other < filament && same(other)? && !surfaces[index].is_empty() {
                             // An earlier region lays this one's lines.
@@ -2063,6 +2135,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
         }
+        // The filament of each ironing line, by slot and by layer.
+        let mut ironed_in: Vec<Vec<Vec<usize>>> = vec![Vec::new(); keys.len()];
         if stages.iter().any(|own| own.ironing.enabled()) {
             // The last layer of each object: the last whose middle, where it
             // is sliced, is still inside the object. A bare model is one
@@ -2091,96 +2165,135 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if !ironing.enabled() {
                     continue;
                 }
-                let own = ironing.for_filament(used[filament], layer_height);
+                // Ironing goes with the surface it irons, or has a filament
+                // of its own: once for each (Fill.cpp `make_ironing`,
+                // `filament_surfaces`), as that filament irons.
+                let features = regions.laid(keys[filament]);
+                let mut turns: Vec<(usize, Vec<edge_infill::IronedSurface>)> = Vec::new();
+                for surface in ironing.surfaces() {
+                    let laid_in = features.ironing(surface);
+                    match turns.iter_mut().find(|(own, _)| *own == laid_in) {
+                        Some((_, surfaces)) => surfaces.push(surface),
+                        None => turns.push((laid_in, vec![surface])),
+                    }
+                }
                 let slices: Vec<&[ExPolygon]> = (0..layers.len())
                     .map(|index| share(filament, index))
                     .collect();
                 let faces = edge_infill::exposed(&slices, &outlines, &shells_of[filament])?;
                 let surfaces = &surfaces_by[filament];
-                let ironed = (0..layers.len())
-                    .into_par_iter()
-                    .map(|index| {
-                        // The object standing at a point is the one with the
-                        // smallest bounds that hold it, as for sparse fill.
-                        let ends_here = |point: Point2| {
-                            lasts
-                                .iter()
-                                .filter(|(low, high, _)| {
-                                    point.x >= low.x
-                                        && point.x <= high.x
-                                        && point.y >= low.y
-                                        && point.y <= high.y
+                ironed_in[filament] = vec![Vec::new(); layers.len()];
+                for (laid_in, over) in turns {
+                    let own = ironing.for_filament(laid_in, layer_height);
+                    let ironed = (0..layers.len())
+                        .into_par_iter()
+                        .map(|index| {
+                            // The object standing at a point is the one with the
+                            // smallest bounds that hold it, as for sparse fill.
+                            let ends_here = |point: Point2| {
+                                lasts
+                                    .iter()
+                                    .filter(|(low, high, _)| {
+                                        point.x >= low.x
+                                            && point.x <= high.x
+                                            && point.y >= low.y
+                                            && point.y <= high.y
+                                    })
+                                    .min_by_key(|(low, high, _)| {
+                                        i128::from(high.x - low.x) * i128::from(high.y - low.y)
+                                    })
+                                    .map_or(layers.len() - 1, |&(_, _, last)| last)
+                                    == index
+                            };
+                            let areas = edge_infill::ironing_areas(
+                                &edge_infill::IronedLayer {
+                                    slices: slices[index],
+                                    faces: &faces[index],
+                                    on_bed: index == 0,
+                                    surfaces: &surfaces[index],
+                                    // As modelled: the reference keeps a layer
+                                    // shrunk against elephant foot its outline
+                                    // from before (PrintObjectSlice.cpp,
+                                    // "Store the uncompensated value there"),
+                                    // and ironing is kept back from that.
+                                    outline: outlines[index],
+                                    ends_here: &ends_here,
+                                },
+                                &own,
+                                &over,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            let origin_of = |area: &ExPolygon| {
+                                frame_of(&middles, area.contour.points.first().copied())
+                                    .map_or(middle, |frame| frame.origin)
+                            };
+                            // Numbered on from the layer's surfaces.
+                            let first_part = surfaces[index].len() as u32 + 1;
+                            // The ironing flow calibration: the flow ramped
+                            // from 5 mm inside the left of the object to 5 mm
+                            // inside its right (Fill.cpp `make_ironing`), at its
+                            // own layer height. The reference takes each
+                            // object's own box; here the object of the layer's
+                            // first area, the test's project holding one.
+                            let ramp = ramp_flows.and_then(|(start, end)| {
+                                let at = areas.first()?.contour.points.first().copied()?;
+                                let (low, high, _) = lasts
+                                    .iter()
+                                    .filter(|(low, high, _)| {
+                                        at.x >= low.x
+                                            && at.x <= high.x
+                                            && at.y >= low.y
+                                            && at.y <= high.y
+                                    })
+                                    .min_by_key(|(low, high, _)| {
+                                        i128::from(high.x - low.x) * i128::from(high.y - low.y)
+                                    })?;
+                                Some(edge_infill::FlowRamp {
+                                    start,
+                                    end,
+                                    x_start: low.x + scaled(5.0),
+                                    x_end: high.x - scaled(5.0),
+                                    layer_height,
                                 })
-                                .min_by_key(|(low, high, _)| {
-                                    i128::from(high.x - low.x) * i128::from(high.y - low.y)
-                                })
-                                .map_or(layers.len() - 1, |&(_, _, last)| last)
-                                == index
-                        };
-                        let areas = edge_infill::ironing_areas(
-                            &edge_infill::IronedLayer {
-                                slices: slices[index],
-                                faces: &faces[index],
-                                on_bed: index == 0,
-                                surfaces: &surfaces[index],
-                                // As modelled: the reference keeps a layer
-                                // shrunk against elephant foot its outline
-                                // from before (PrintObjectSlice.cpp,
-                                // "Store the uncompensated value there"),
-                                // and ironing is kept back from that.
-                                outline: outlines[index],
-                                ends_here: &ends_here,
-                            },
-                            &own,
-                        )
-                        .map_err(|e| e.to_string())?;
-                        let origin_of = |area: &ExPolygon| {
-                            frame_of(&middles, area.contour.points.first().copied())
-                                .map_or(middle, |frame| frame.origin)
-                        };
-                        // Numbered on from the layer's surfaces.
-                        let first_part = surfaces[index].len() as u32 + 1;
-                        // The ironing flow calibration: the flow ramped
-                        // from 5 mm inside the left of the object to 5 mm
-                        // inside its right (Fill.cpp `make_ironing`), at its
-                        // own layer height. The reference takes each
-                        // object's own box; here the object of the layer's
-                        // first area, the test's project holding one.
-                        let ramp = ramp_flows.and_then(|(start, end)| {
-                            let at = areas.first()?.contour.points.first().copied()?;
-                            let (low, high, _) = lasts
-                                .iter()
-                                .filter(|(low, high, _)| {
-                                    at.x >= low.x
-                                        && at.x <= high.x
-                                        && at.y >= low.y
-                                        && at.y <= high.y
-                                })
-                                .min_by_key(|(low, high, _)| {
-                                    i128::from(high.x - low.x) * i128::from(high.y - low.y)
-                                })?;
-                            Some(edge_infill::FlowRamp {
-                                start,
-                                end,
-                                x_start: low.x + scaled(5.0),
-                                x_end: high.x - scaled(5.0),
-                                layer_height,
-                            })
-                        });
-                        match ramp {
-                            Some(ramp) => edge_infill::iron_ramped(
-                                &areas, index, &own, &origin_of, first_part, &ramp,
-                            ),
-                            None => edge_infill::iron(&areas, index, &own, &origin_of, first_part),
-                        }
-                        .map_err(|e| e.to_string())
-                    })
-                    .collect::<Result<Vec<Vec<ExtrusionPath>>, String>>()?;
-                for (layer, lines) in fills.iter_mut().zip(ironed) {
-                    layer.extend(lines);
+                            });
+                            match ramp {
+                                Some(ramp) => edge_infill::iron_ramped(
+                                    &areas, index, &own, &origin_of, first_part, &ramp,
+                                ),
+                                None => {
+                                    edge_infill::iron(&areas, index, &own, &origin_of, first_part)
+                                }
+                            }
+                            .map_err(|e| e.to_string())
+                        })
+                        .collect::<Result<Vec<Vec<ExtrusionPath>>, String>>()?;
+                    for (index, lines) in ironed.into_iter().enumerate() {
+                        ironed_in[filament]
+                            .get_mut(index)
+                            .expect("a layer")
+                            .extend(std::iter::repeat_n(laid_in, lines.len()));
+                        fills[index].extend(lines);
+                    }
                 }
             }
         }
+        // What is not in the filament of its region's walls is taken out
+        // into slots of its own (`crate::features`).
+        let mut stages = stages;
+        crate::features::part_out(
+            &mut crate::features::Slots {
+                keys: &mut keys,
+                used: &mut used,
+                shares: &mut shares,
+                stages: &mut stages,
+                walls_by: &mut walls_by,
+                surfaces_by: &mut surfaces_by,
+                fills_by: &mut fills_by,
+            },
+            regions,
+            &layers,
+            &ironed_in,
+        );
         // Z contouring: every layer's walls, top surfaces and ironing laid
         // at the height of the model's surface under them.
         let contours = match &zaa.zaa {
@@ -2250,14 +2363,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         first_layers,
         layers,
         modelled,
-        keys,
-        used,
-        shares,
-        stages,
+        mut keys,
+        mut used,
+        mut shares,
+        mut stages,
         plate_stages,
-        walls_by,
-        surfaces_by,
-        fills_by,
+        mut walls_by,
+        mut surfaces_by,
+        mut fills_by,
         shelter,
         contours,
         supports,
@@ -2329,6 +2442,45 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map_or(layers[index].regions.as_slice(), Vec::as_slice)
         })
         .collect();
+    // The filament of each object's brim, where one is chosen for it. One
+    // that prints nothing else on the first layer has a turn there all the
+    // same (ToolOrdering.cpp `collect_extruders`), and a slot with no lines
+    // for it.
+    let brims_in: Vec<Option<usize>> = {
+        let brim = AdhesionSettings::from_settings(&settings)?;
+        (0..objects.len().max(1))
+            .map(|at| {
+                let object = own.iter().find(|own| own.object == at);
+                let theirs = object
+                    .and_then(|object| crate::regions::object_brim(&settings, object))
+                    .map(|theirs| AdhesionSettings::from_settings(&theirs))
+                    .transpose()?;
+                Ok(crate::features::brim_filament(
+                    &settings,
+                    object,
+                    theirs.as_ref().unwrap_or(&brim),
+                ))
+            })
+            .collect::<Result<_, Failure>>()?
+    };
+    let brim_chosen = brims_in.iter().any(Option::is_some);
+    if brim_chosen && sequence.is_none() {
+        for filament in brims_in.iter().copied().flatten() {
+            if used.contains(&filament) {
+                continue;
+            }
+            if shares.is_empty() {
+                shares.push(layers.iter().map(|layer| layer.regions.clone()).collect());
+            }
+            keys.push(filament);
+            used.push(filament);
+            shares.push(vec![Vec::new(); layers.len()]);
+            stages.push(plate_stages.clone());
+            walls_by.push(vec![Perimeters::default(); layers.len()]);
+            surfaces_by.push(vec![Vec::new(); layers.len()]);
+            fills_by.push(vec![Vec::new(); layers.len()]);
+        }
+    }
     // The tools: each filament in use once, in order, and the tool each
     // region is printed with.
     let mut tools = used.clone();
@@ -2354,8 +2506,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let tools_on = |index: usize| -> Vec<usize> {
         (0..tools.len())
             .filter(|tool| {
-                (0..used.len())
-                    .any(|filament| tool_of[filament] == *tool && on_layer(filament, index))
+                let lays_brim =
+                    index == 0 && sequence.is_none() && brims_in.contains(&Some(tools[*tool]));
+                lays_brim
+                    || (0..used.len())
+                        .any(|filament| tool_of[filament] == *tool && on_layer(filament, index))
             })
             .collect()
     };
@@ -2520,7 +2675,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut pieces = Vec::with_capacity(on_bed.len());
         for tool in &on_bed {
             let kept = (0..used.len())
-                .filter(|slot| tool_of[*slot] == *tool)
+                .filter(|slot| tool_of[*slot] == *tool && regions.whole(keys[*slot]))
                 .flat_map(|slot| match shares.get(slot) {
                     Some(own) => own[0].as_slice(),
                     None => layers[0].regions.as_slice(),
@@ -2538,8 +2693,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             pieces.push((*tool, smallest));
         }
-        on_bed =
-            crate::order::first_layer(&pieces, &first_layer_sequence, |tool| tools[tool] as u32);
+        // By what each prints the walls of; a tool that prints none there
+        // has no piece, and comes after those that do, the lowest first
+        // (`reorder_extruders`).
+        let (with, without): (Vec<_>, Vec<_>) =
+            (pieces.into_iter()).partition(|(_, smallest)| smallest.is_finite());
+        on_bed = crate::order::first_layer(&with, &first_layer_sequence, |tool| tools[tool] as u32);
+        on_bed.extend(without.into_iter().map(|(tool, _)| tool));
     }
     let later: Vec<Vec<usize>> = (1..layers.len()).map(tools_on).collect();
     // What a change costs: on a printer with a nozzle for each filament
@@ -2772,6 +2932,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     order_notes.extend(quality_notes);
     order_notes.extend(ironing_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
+    if brim_chosen && sequence.is_some() {
+        order_notes.push(
+            "brim_filament_id: not followed printing object by object; the brim is laid in the filament the first object starts with"
+                .to_owned(),
+        );
+    }
     if !layering.plain() {
         order_notes.extend(crate::unfollowed::shared_pass_note(&settings, tools.len()));
     }
@@ -2812,7 +2978,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
     }
-    if regions.any() && !painted.is_empty() {
+    if regions.any_settings() && !painted.is_empty() {
         order_notes.push(
             "paint: colour painted on an object with settings of its own prints with the plate's settings"
                 .to_owned(),
@@ -3158,17 +3324,91 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .into(),
         );
     }
-    // The brim shared out among the filaments by the wall it lies nearest
+    // What a region lays is as wide as its walls' nozzle asks, where the
+    // reference takes the nozzle of each feature's filament (PrintRegion.cpp
+    // `flow`); refused until that is done.
+    if regions.by_nozzle() {
+        let sizes = crate::nozzle_process::filament_sizes(&settings)?.unwrap_or_default();
+        let size = |filament: usize| sizes.get(filament.saturating_sub(1)).copied();
+        let across = keys.iter().zip(&used).any(|(key, filament)| {
+            let of = regions.own(*key).and_then(|region| region.part_of);
+            of.is_some_and(|whole| size(regions.filament(whole)) != size(*filament))
+        });
+        if across || brim_chosen {
+            return Err(
+                "nozzles of two sizes: walls and fill in filaments of their own are not laid at \
+                 the line width of the nozzle that lays them yet; put all of an object's features \
+                 in filaments of one nozzle to slice this print; no G-code was written"
+                    .into(),
+            );
+        }
+    }
+    // Each object's brim goes with the first filament that prints the
+    // object on the first layer (GCode.cpp `process_layer`, on the first
+    // visit to it), or with the one chosen for it, in that one's turn,
+    // whole, and are not shared out by the walls
+    // (GCode.cpp `generate_object_brim`). A line is the object's it goes
+    // round. Not as the reference where brims of objects with different
+    // filaments run together: it lays each object's own over the other's,
+    // and here the ground is shared.
+    let layer_by_layer = sequence.is_none();
+    let bounds = footprint_bounds(&footprints);
+    let starts = (orders.first()).and_then(|order| Some(used[*order.first()?]));
+    // The filament of the first turn that prints each of `footprints`,
+    // supports with the turn that starts the layer.
+    let first_in: Vec<Option<usize>> = {
+        let mut first_in = vec![None; footprints.len()];
+        for line in supports.first().into_iter().flatten() {
+            if let (Some(start), false) = (line.points.first(), bounds.is_empty()) {
+                first_in[owner_of(&bounds, *start)] = starts;
+            }
+        }
+        for slot in orders.first().into_iter().flatten() {
+            let walls = walls_by[*slot].first().into_iter();
+            let walls = walls.flat_map(|walls| &walls.loops);
+            let fills = fills_by[*slot].first().into_iter().flatten();
+            let starts = (walls.filter_map(|wall| wall.polygon.points.first()))
+                .chain(fills.filter_map(|path| path.points.first()));
+            for start in starts.filter(|_| !bounds.is_empty()) {
+                first_in[owner_of(&bounds, *start)].get_or_insert(used[*slot]);
+            }
+        }
+        first_in
+    };
+    // The filament a line of brim is laid in, and whether that was chosen.
+    let laid_in = |line: &ExtrusionLoop| -> (Option<usize>, bool) {
+        let at = laid_round(&bounds, line);
+        let object = footprints.get(at).map_or(0, |(object, ..)| *object);
+        match brims_in.get(object).copied().flatten() {
+            Some(chosen) => (Some(chosen), true),
+            None => (first_in.get(at).copied().flatten(), false),
+        }
+    };
+    let (chosen, left): (Vec<ExtrusionLoop>, Vec<ExtrusionLoop>) =
+        (brim.iter().cloned()).partition(|line| layer_by_layer && laid_in(line).1);
+    // The rest is shared out among the filaments by the wall it lies nearest
     // (`brim_filament_source` "nearest_wall"; Print.cpp l.6183): only
     // with more than one filament printing and layer by layer, as there.
-    let brim_shares = if settings.text("brim_filament_source") == Some("nearest_wall")
+    let nearest = settings.text("brim_filament_source") == Some("nearest_wall")
         && tools.len() > 1
-        && sequence.is_none()
-        && !brim.is_empty()
+        && layer_by_layer
+        && !left.is_empty();
+    let brim_shares = nearest
+        .then(|| nearest_wall_brim(&left, &footprints, &walls_by, &used))
+        .flatten();
+    let brim_shares = if layer_by_layer
+        && (brim.iter()).any(|line| laid_in(line).0.is_some_and(|own| Some(own) != starts))
+        && (brim_shares.is_none() || !chosen.is_empty())
     {
-        nearest_wall_brim(&brim, &footprints, &walls_by, &used)
+        let whole = |line: ExtrusionLoop| {
+            let filament = laid_in(&line).0.or(starts).unwrap_or(1);
+            (filament, edge_adhesion::BrimPiece::Whole(line))
+        };
+        let mut shares = brim_shares.unwrap_or_else(|| left.iter().cloned().map(whole).collect());
+        shares.extend(chosen.into_iter().map(whole));
+        Some(shares)
     } else {
-        None
+        brim_shares
     };
     let mut plate_facts = plate_facts(
         PlateInput {

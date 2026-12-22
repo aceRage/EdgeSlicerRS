@@ -54,10 +54,6 @@ struct Silent {
 enum Many {
     /// One is enough.
     One,
-    /// More than one in the project: a filament it names past the
-    /// project's is taken as the first (PrintObject.cpp
-    /// `clamp_exturder_to_default`).
-    InProject,
     /// More than one printing: it is about changing from one to another.
     Printing,
 }
@@ -304,14 +300,6 @@ const SILENT: &[Silent] = &[
     with("enable_pre_heating", Is("0"), "ooze_prevention", Is("0")).many(Many::Printing),
     // MultiAcePurge.cpp.
     silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
-    // PrintRegion.cpp l.58: walls and fill in a filament of their own.
-    // An object that names its own filament sets these over the plate's
-    // (PrintObject.cpp `apply_to_print_region_config`); said all the same,
-    // as a model that names none prints them in it.
-    silent("wall_filament", Is("1")).many(Many::InProject),
-    silent("outer_wall_filament", Is("0")).many(Many::InProject),
-    silent("sparse_infill_filament", Is("1")).many(Many::InProject),
-    silent("solid_infill_filament", Is("1")).many(Many::InProject),
     // Mixed (virtual) filaments: PrintApply.cpp l.1808-1831.
     gate(
         "mixed_filament_definitions",
@@ -460,14 +448,7 @@ const SILENT: &[Silent] = &[
             "brim_fin_web_width",
         ],
     ),
-    // GCode.cpp l.11107: the brim in a filament of its own.
-    silent("brim_filament_id", Is("0")).many(Many::InProject),
     // Fill.
-    // PrintRegion.cpp `top_surface_filament_1based`, `ironing_filament`:
-    // at 0 they follow the outer wall's filament, and the ironed surface's.
-    silent("top_surface_filament", Is("0")).many(Many::InProject),
-    silent("bottom_surface_filament", Is("0")).many(Many::InProject),
-    silent("ironing_filament", Is("0")).many(Many::InProject),
     // Fill.cpp l.1526: one pattern over a layer's whole surface.
     silent("top_surface_global_fill", Is("0")),
     silent("bottom_surface_global_fill", Is("0")),
@@ -649,17 +630,12 @@ fn note(key: &str, value: &str, off: Off) -> String {
 /// What `settings` ask for that nothing follows, for a print in
 /// `printing` filaments.
 pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
-    let in_project = (settings.unnoted("filament_diameter")).map_or(1, |value| match value {
-        Value::One(_) => 1,
-        Value::Many(entries) => entries.len(),
-    });
     let by_nozzle = (settings.unnoted("nozzle_outer_wall_line_width"))
         .is_some_and(|value| matches!(value, Value::Many(entries) if !entries.is_empty()));
     SILENT
         .iter()
         .filter(|silent| match silent.many {
             Many::One => true,
-            Many::InProject => in_project > 1,
             Many::Printing => printing > 1,
         })
         .filter(|silent| {
@@ -848,24 +824,12 @@ mod tests {
 
     #[test]
     fn what_is_about_more_filaments_than_one_waits_for_them() {
-        let one = Settings::from_json(
-            r#"{"prime_volume_mode": "Fast", "wall_filament": "2",
-                "filament_diameter": ["1.75"]}"#,
-        )
-        .unwrap();
+        let one = Settings::from_json(r#"{"prime_volume_mode": "Fast"}"#).unwrap();
         assert!(notes(&one, 1).is_empty());
         // Two printing: tool changes are written.
         let said = notes(&one, 2);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("prime_volume_mode \"Fast\""));
-        // Two in the project: walls may go to the second though only the
-        // first is printing.
-        let two =
-            Settings::from_json(r#"{"wall_filament": "2", "filament_diameter": ["1.75", "1.75"]}"#)
-                .unwrap();
-        let said = notes(&two, 1);
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("wall_filament \"2\""));
     }
 
     /// A tool to level the bed with that the printer has not, or that its

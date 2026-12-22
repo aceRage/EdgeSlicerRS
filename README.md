@@ -801,8 +801,9 @@ Working:
   | speeds, accelerations, flow ratios of walls and fill | yes | yes | yes | yes |
   | fuzzy skin | yes | yes | yes | yes |
   | ironing | yes | yes | yes | yes |
-  | the part's filament (`extruder`) | yes | yes | yes | no (as the reference) |
-  | wall, sparse and solid infill filaments | noted | noted | noted | noted |
+  | the part's filament (`extruder`) | yes | yes | yes | yes |
+  | filaments of walls, outer walls, sparse and solid infill, top and bottom surfaces, ironing | yes | yes | yes | yes |
+  | brim filament (`brim_filament_id`) | yes | ignored (as the reference) | ignored | ignored |
   | brim type, width and gap | yes | ignored (as the reference) | ignored | ignored |
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
   | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer` | yes | ignored | ignored | ignored |
@@ -872,10 +873,37 @@ Working:
   beside a plain one (125 and 50); a cone with a variable profile beside a
   cube (117 and 50).
 
-Known gaps: typed settings (values are text until a stage needs them),
-and the
-feature filaments (`wall_filament`, `sparse_infill_filament`,
-`solid_infill_filament`).
+- Filaments for features (`crates/edge-engine/src/features.rs`, ported
+  from PrintRegion.cpp, PrintApply.cpp and ToolOrdering.cpp):
+  `wall_filament`, `outer_wall_filament`, `sparse_infill_filament`,
+  `solid_infill_filament`, `top_surface_filament`,
+  `bottom_surface_filament` and `ironing_filament`, for the plate, an
+  object, a part, a modifier or a height range, 0 being the filament of
+  what they are set on. Each line goes to its filament's turn on the
+  layer, with the prime tower and the flush volumes going by the turns
+  there are. A project from before the surfaces had filaments prints them
+  in its solid infill's. `brim_filament_id` lays an object's brim in the
+  filament named; without it each object's brim goes with the first
+  filament that prints the object. Printing object by object, a brim
+  filament is noted and not followed. Features in filaments of two nozzle
+  sizes are refused: their line widths are not worked out per nozzle yet.
+  Not as the reference: a layer with only outer walls, in a filament of
+  their own, has no turn of the walls' filament, where the reference
+  changes to it and purges for nothing; and paint colours an outer wall
+  that has a filament of its own, where the reference leaves it.
+  Parity (`edge-parity` on the Snapmaker U1 with its prime tower,
+  reference and here, each feature's length in each filament alike): cube
+  with walls in 2 and sparse infill in 3: 4774.8 and 4774.3 mm of
+  filament, 102 tool changes; outer walls 2, top 3, bottom 4 and solid
+  infill 2: 4796.3 and 4795.8 mm, 103 changes; a height range in filament
+  2: 1708.5 and 1708.3 mm; two objects' brims in filaments 2 and 3:
+  2602.1 and 2601.9 mm. With one wall on top surfaces, outer walls 2:
+  4796.3 mm there and 4230.1 here, for the reason above.
+  Not explained yet, and not of the filaments: the internal bridge under
+  a sloped top (the `wedge` of `tools/make_fixture.py`) is 1.56 m here
+  against 1.52, 1.61 against 1.57 with Z contouring.
+
+Known gap: typed settings (values are text until a stage needs them).
 
 - Infill: each layer's inside is split into top, bottom, bridge, solid
   shell and sparse areas (`top_shell_layers`, `bottom_shell_layers`,

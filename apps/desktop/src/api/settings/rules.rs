@@ -283,6 +283,8 @@ pub(super) fn toggles(settled: &Settings, filaments: usize) -> Toggles {
     let has_bottom_shell = config.whole("bottom_shell_layers") > 0;
     let has_solid_infill = has_top_shell_layers || has_bottom_shell;
     t.field("top_surface_pattern", has_top_shell);
+    t.field("top_surface_filament", has_top_shell);
+    t.field("bottom_surface_filament", has_bottom_shell);
     t.field("undertop_surface_pattern", has_top_shell_layers);
     t.line(
         "undertop_surface_pattern",
@@ -466,6 +468,7 @@ pub(super) fn toggles(settled: &Settings, filaments: usize) -> Toggles {
     let have_brim_width = have_brim && brim_type != "auto_brim" && brim_type != "painted";
     t.field("brim_width", have_brim_width);
     t.field("brim_flow_ratio", have_brim);
+    t.field("brim_filament_id", have_brim);
     // wall_filament uses the same logic as in Print::extruders()
     t.field("wall_filament", have_perimeters || have_brim);
     t.field("outer_wall_filament", have_perimeters);
@@ -725,6 +728,7 @@ pub(super) fn toggles(settled: &Settings, filaments: usize) -> Toggles {
         has_ironing,
     );
     t.line("ironing_speed", has_ironing || has_support_ironing);
+    t.field("ironing_filament", has_ironing);
 
     // The detail settings only matter once Z contouring is on.
     let has_zaa = config.on("zaa_enabled");
@@ -792,6 +796,10 @@ pub(super) fn toggles(settled: &Settings, filaments: usize) -> Toggles {
             "outer_wall_filament",
             "sparse_infill_filament",
             "solid_infill_filament",
+            "top_surface_filament",
+            "bottom_surface_filament",
+            "ironing_filament",
+            "brim_filament_id",
             "wipe_tower_filament",
         ],
         have_multiple_filaments,
@@ -1278,6 +1286,11 @@ mod tests {
         assert!(no_shells.hidden("only_one_wall_top"));
         assert!(no_shells.hidden("only_one_wall_first_layer"));
         assert!(no_shells.off("top_surface_line_width"));
+        assert!(no_shells.off("top_surface_filament") && no_shells.off("bottom_surface_filament"));
+        // A filament for what is not printed.
+        assert!(with(r#"{"brim_type": "no_brim"}"#).off("brim_filament_id"));
+        assert!(with(r#"{"ironing_type": "no ironing"}"#).off("ironing_filament"));
+        assert!(!with(r#"{"ironing_type": "top"}"#).off("ironing_filament"));
         // Vase mode holds the wall direction and the scarf seam.
         let vase = with(r#"{"spiral_mode": "1"}"#);
         assert!(vase.off("wall_direction") && vase.off("seam_slope_type"));

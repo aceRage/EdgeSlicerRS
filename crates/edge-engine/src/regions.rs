@@ -21,6 +21,8 @@ use std::{
 
 use edge_config::{Reads, Settings, Value};
 
+use crate::features::Features;
+
 /// The first key of a region with settings of its own. Below it, a key is
 /// a filament number and its region has the plate's settings.
 pub(crate) const BASE: usize = 1 << 20;
@@ -620,7 +622,8 @@ pub(crate) fn per_region(key: &str) -> bool {
         || WRITTEN_BY_REGION.contains(&key)
         || WALLS_WRITTEN_BY_REGION.contains(&key)
         || SHAPED_BY_REGION.contains(&key)
-        || CONTOURED_BY_REGION.contains(&key))
+        || CONTOURED_BY_REGION.contains(&key)
+        || crate::features::KEYS.contains(&key))
         && !PLATE_WIDE.contains(&key)
 }
 
@@ -783,6 +786,9 @@ pub(crate) struct Region {
     pub(crate) overrides: BTreeMap<String, String>,
     /// The plate's settings with `overrides` laid over them.
     pub(crate) settings: Arc<Settings>,
+    /// The region this is taken out of, by key, for what of it prints in
+    /// a filament that is not its walls' (`crate::features`).
+    pub(crate) part_of: Option<usize>,
 }
 
 /// Every region of a plate with settings of its own, by key from
@@ -854,7 +860,8 @@ pub(crate) fn lay_over(
     allowed: impl Fn(&str) -> bool,
 ) {
     for (key, value) in pairs {
-        if !allowed(key) || FEATURE_FILAMENTS.contains(&key.as_str()) {
+        // A feature's filament is laid over apart (`crate::features`).
+        if !allowed(key) || crate::features::KEYS.contains(&key.as_str()) {
             continue;
         }
         let same = plate_text(plate, key).is_some_and(|own| same_value(&own, value));
@@ -865,16 +872,6 @@ pub(crate) fn lay_over(
         }
     }
 }
-
-/// The settings of an object, part or range that name the filament a
-/// feature is printed in. Not followed: the feature prints in the
-/// region's own filament, and a slice says so.
-pub(crate) const FEATURE_FILAMENTS: [&str; 4] = [
-    "wall_filament",
-    "outer_wall_filament",
-    "sparse_infill_filament",
-    "solid_infill_filament",
-];
 
 impl Regions {
     /// The key of the region printed in `filament` with `overrides` over
@@ -892,9 +889,11 @@ impl Regions {
         if overrides.is_empty() && nozzle.is_none() {
             return filament;
         }
-        if let Some(at) = (self.own.iter())
-            .position(|region| region.filament == filament && region.overrides == *overrides)
-        {
+        if let Some(at) = (self.own.iter()).position(|region| {
+            region.part_of.is_none()
+                && region.filament == filament
+                && region.overrides == *overrides
+        }) {
             return BASE + at;
         }
         let settings = laid_over(plate, nozzle.into_iter().flatten().chain(overrides));
@@ -902,8 +901,51 @@ impl Regions {
             filament,
             overrides: overrides.clone(),
             settings: Arc::new(settings),
+            part_of: None,
         });
         BASE + self.own.len() - 1
+    }
+
+    /// The key of what of region `key`, which has settings of its own,
+    /// prints in `filament` and not in its walls'.
+    pub(crate) fn taken_out(&mut self, key: usize, filament: usize) -> usize {
+        if let Some(at) = (self.own.iter())
+            .position(|region| region.part_of == Some(key) && region.filament == filament)
+        {
+            return BASE + at;
+        }
+        let Some(region) = self.own(key).cloned() else {
+            return filament;
+        };
+        self.own.push(Region {
+            filament,
+            part_of: Some(key),
+            ..region
+        });
+        BASE + self.own.len() - 1
+    }
+
+    /// Whether `key` is a region of its own and not something taken out
+    /// of one ([`Self::taken_out`]).
+    pub(crate) fn whole(&self, key: usize) -> bool {
+        self.own(key).is_none_or(|region| region.part_of.is_none())
+    }
+
+    /// The filament of each feature of region `key`.
+    pub(crate) fn features(&self, key: usize) -> Features {
+        match self.own(key) {
+            Some(region) => Features::of(region.filament, &region.overrides),
+            None => Features::all_in(key),
+        }
+    }
+
+    /// The same as the region's lines are laid ([`Features::laid_by`]).
+    pub(crate) fn laid(&self, key: usize) -> Features {
+        let features = self.features(key);
+        match self.own(key) {
+            Some(region) => features.laid_by(&region.settings),
+            None => features,
+        }
     }
 
     /// Sets what each filament's regions print with over the plate's
@@ -938,7 +980,8 @@ impl Regions {
     /// The same region printed in another filament: what a filament
     /// change set at a layer makes of it.
     pub(crate) fn in_filament(&mut self, key: usize, plate: &Settings, filament: usize) -> usize {
-        let overrides = self.overrides(key);
+        let mut overrides = self.overrides(key);
+        Features::all_in(filament).store(&mut overrides);
         let made = self.key(plate, filament, &overrides);
         if let Some(homes) = self.homes.get(&key).cloned() {
             self.homes.entry(made).or_default().extend(homes);
@@ -960,6 +1003,13 @@ impl Regions {
         }
     }
 
+    /// Whether any region has settings of its own besides its features'
+    /// filaments.
+    pub(crate) fn any_settings(&self) -> bool {
+        (self.own.iter().flat_map(|own| own.overrides.keys()))
+            .any(|key| !crate::features::KEYS.contains(&key.as_str()))
+    }
+
     /// Whether any region has settings of its own.
     pub(crate) fn any(&self) -> bool {
         !self.own.is_empty()
@@ -977,7 +1027,7 @@ pub(crate) fn part_overrides(
     object: &crate::OwnObject,
     volume: &crate::OwnVolume,
     set: &mut BTreeMap<String, BTreeSet<String>>,
-) -> BTreeMap<String, String> {
+) -> (usize, BTreeMap<String, String>) {
     let mut overrides = BTreeMap::new();
     lay_over(&mut overrides, plate, &object.settings, |key| {
         scope(key) != Scope::Plate
@@ -999,7 +1049,22 @@ pub(crate) fn part_overrides(
         |key| scope(key) == Scope::Region || key == "support_group",
         &format!("part \"{}\" of \"{}\"", volume.name, object.name),
     );
-    overrides
+    let features = Features::of_part(
+        plate,
+        (object.filament, &object.settings),
+        (volume.filament, &volume.settings),
+    )
+    .within(filaments_in(plate));
+    features.store(&mut overrides);
+    (features.wall, overrides)
+}
+
+/// How many filaments the plate's settings describe.
+pub(crate) fn filaments_in(plate: &Settings) -> usize {
+    plate
+        .texts("filament_diameter")
+        .map_or(1, <[String]>::len)
+        .max(1)
 }
 
 /// Puts each of `pairs` that differs from the plate's settings in `set`,
@@ -1014,10 +1079,7 @@ pub(crate) fn note_set(
     for (key, value) in pairs.iter().filter(|(key, _)| applies(key)) {
         // Set where nothing reads it to the value that does nothing: the
         // print there is the reference's (the plate's, if not, is said).
-        // Not so a feature's filament, whose 1 names a filament.
-        if !FEATURE_FILAMENTS.contains(&key.as_str())
-            && crate::unfollowed::off_where_set(key, value)
-        {
+        if crate::unfollowed::off_where_set(key, value) {
             continue;
         }
         if !plate_text(plate, key).is_some_and(|own| same_value(&own, value)) {
@@ -1027,10 +1089,12 @@ pub(crate) fn note_set(
 }
 
 /// What an object may set for itself that is followed for the object as a
-/// whole rather than region by region: its brim (Brim.cpp reads
+/// whole rather than region by region: its brim, and the filament it is
+/// laid in (`crate::features::brim_filament`; Brim.cpp reads
 /// `brim_type`, `brim_width`, `brim_object_gap` and `brim_use_efc_outline`
 /// from each object's config).
-const OBJECT_FOLLOWED: [&str; 4] = [
+const OBJECT_FOLLOWED: [&str; 5] = [
+    "brim_filament_id",
     "brim_type",
     "brim_width",
     "brim_object_gap",
@@ -1261,11 +1325,6 @@ pub(crate) fn unfollowed(set: &BTreeMap<String, BTreeSet<String>>) -> Vec<String
                     "support_group: set on {on}, not followed; the part is supported by its object's settings"
                 ));
             }
-            if FEATURE_FILAMENTS.contains(&key.as_str()) {
-                return Some(format!(
-                    "{key}: set on {on}, not followed; walls and fill there print in the part's own filament"
-                ));
-            }
             match scope(key) {
                 // The reference takes no notice of it there either.
                 Scope::Plate => None,
@@ -1314,10 +1373,9 @@ fn all_alike(keys: &[&str], a: &Settings, b: &Settings) -> bool {
 /// fuzzy skin: the reference merges regions that differ only in fuzzy
 /// skin and then fuzzes each piece of the walls by its own region's
 /// settings (PerimeterGenerator.cpp); walls here are fuzzed by one set of
-/// settings, so regions that differ in it keep walls of their own.
-const PERIMETER_KEYS: [&str; 54] = [
-    "wall_filament",
-    "outer_wall_filament",
+/// settings, so regions that differ in it keep walls of their own. The
+/// filaments of the walls are among it too ([`wall_groups`]).
+const PERIMETER_KEYS: [&str; 52] = [
     "wall_loops",
     "wall_sequence",
     "is_infill_first",
@@ -1389,7 +1447,9 @@ pub(crate) fn wall_groups(
             .map_or(plate, |region| &region.settings)
     };
     let alike = |a: usize, b: usize| {
+        let (own, other) = (regions.features(keys[a]), regions.features(keys[b]));
         used[a] == used[b]
+            && own.outer_wall() == other.outer_wall()
             && (regions.share_an_object(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))
                     && all_alike(&WALLS_WRITTEN_BY_REGION, settings_of(a), settings_of(b))))
@@ -1484,6 +1544,7 @@ pub(crate) fn lay_over_parts(
 ) -> Result<(), crate::Failure> {
     use crate::PartKind;
     use rayon::prelude::*;
+    let count = filaments_in(plate);
     for (at, object) in own.iter().enumerate() {
         let modifiers: Vec<&crate::OwnVolume> = (object.volumes.iter())
             .filter(|volume| volume.kind == PartKind::Modifier)
@@ -1517,7 +1578,11 @@ pub(crate) fn lay_over_parts(
                 lay_over(&mut overrides, plate, &range.settings, |key| {
                     scope(key) == Scope::Region
                 });
-                let child = regions.key(plate, regions.filament(*key), &overrides);
+                let mut features = regions.features(*key);
+                features.lay(None, &range.settings);
+                let features = features.within(count);
+                features.store(&mut overrides);
+                let child = regions.key(plate, features.wall, &overrides);
                 becomes.insert(*key, child);
                 range_children.insert(child);
             }
@@ -1542,8 +1607,11 @@ pub(crate) fn lay_over_parts(
                 lay_over(&mut overrides, plate, &modifier.settings, |key| {
                     scope(key) == Scope::Region
                 });
-                let filament = modifier.filament.unwrap_or_else(|| regions.filament(*key));
-                becomes.insert(*key, regions.key(plate, filament, &overrides));
+                let mut features = regions.features(*key);
+                features.lay(modifier.filament, &modifier.settings);
+                let features = features.within(count);
+                features.store(&mut overrides);
+                becomes.insert(*key, regions.key(plate, features.wall, &overrides));
             }
             met.extend(becomes.values().copied());
             let cut: Vec<Vec<edge_geom::ExPolygon>> = match &modifier.cut {
@@ -1884,6 +1952,7 @@ pub(crate) mod tests {
                     solid: cube(0.0),
                     negative: None,
                     filament: 1,
+                    given: true,
                     part: None,
                     object: None,
                     cut: None,
@@ -1893,6 +1962,7 @@ pub(crate) mod tests {
                     solid: cube(15.0),
                     negative: None,
                     filament: 1,
+                    given: true,
                     part: Some((0, 0)),
                     object: None,
                     cut: None,
@@ -1906,6 +1976,7 @@ pub(crate) mod tests {
             own: vec![OwnObject {
                 object: 1,
                 name: "second".into(),
+                filament: None,
                 settings: pairs(object),
                 volumes,
                 ranges,
@@ -1951,6 +2022,179 @@ pub(crate) mod tests {
                 })
             })
             .count()
+    }
+
+    /// Each slot's filament, how many outer and inner walls it lays and
+    /// the kinds of its lines, over the whole print.
+    fn laid_in(sliced: &Sliced, slot: usize) -> (usize, usize, usize, BTreeSet<String>) {
+        let loops = || sliced.walls_by[slot].iter().flat_map(|walls| &walls.loops);
+        (
+            sliced.slots[slot],
+            loops().filter(|wall| wall.depth == 0).count(),
+            loops().filter(|wall| wall.depth > 0).count(),
+            (sliced.fills_by[slot].iter().flatten())
+                .map(|path| format!("{:?}", path.role))
+                .collect(),
+        )
+    }
+
+    const FOUR: &str = r#"{"filament_diameter": ["1.75", "1.75", "1.75", "1.75"],
+        "wall_loops": "2", "only_one_wall_top": "0", "detect_thin_wall": "0"}"#;
+
+    #[test]
+    fn features_of_an_object_print_in_filaments_of_their_own() {
+        let sliced = two_cubes(
+            &[
+                ("outer_wall_filament", "2"),
+                ("sparse_infill_filament", "3"),
+                ("top_surface_filament", "4"),
+            ],
+            &[],
+            Vec::new(),
+            Vec::new(),
+            FOUR,
+        );
+        assert_eq!(sliced.used, [1, 2, 3, 4]);
+        assert!(sliced.gaps().iter().all(|note| !note.contains("_filament")));
+        let layers = sliced.layers.len();
+        let mut seen = Vec::new();
+        for slot in 0..sliced.slots.len() {
+            let (filament, outer, inner, lines) = laid_in(&sliced, slot);
+            let islands: usize = (sliced.walls_by[slot].iter())
+                .flat_map(|walls| &walls.islands)
+                .map(|island| island.len())
+                .sum();
+            assert_eq!(islands, outer + inner);
+            let lines: Vec<String> = lines.into_iter().collect();
+            seen.push((filament, outer, inner, lines.join(" ")));
+        }
+        seen.sort();
+        let all = "BottomSurface InternalBridge SolidInfill SparseInfill TopSolidInfill";
+        assert_eq!(
+            seen,
+            [
+                // The second cube, but for its other features; the first.
+                (1, 0, layers, "InternalBridge SolidInfill".to_owned()),
+                (1, layers, layers, all.to_owned()),
+                (2, layers, 0, "BottomSurface".to_owned()),
+                (3, 0, 0, "SparseInfill".to_owned()),
+                (4, 0, 0, "TopSolidInfill".to_owned()),
+            ]
+        );
+        // Each has its turn on a layer it lays something on, and no other.
+        let turns = |layer: usize| -> BTreeSet<usize> {
+            (sliced.entries.iter())
+                .filter(|entry| entry.layer == layer)
+                .map(|entry| sliced.slots[entry.filament])
+                .collect()
+        };
+        assert_eq!(turns(0), BTreeSet::from([1, 2]));
+        assert_eq!(turns(layers / 2), BTreeSet::from([1, 2, 3]));
+        assert_eq!(turns(layers - 1), BTreeSet::from([1, 2, 4]));
+    }
+
+    #[test]
+    fn a_modifier_and_a_height_range_name_filaments_for_features() {
+        let sliced = two_cubes(
+            &[],
+            &[],
+            vec![modifier(
+                [20.0, -1.0, -1.0],
+                [30.0, 11.0, 11.0],
+                &[("sparse_infill_filament", "2")],
+            )],
+            vec![edge_3mf::LayerRange {
+                min_z: 0.0,
+                max_z: 5.0,
+                settings: vec![("extruder".into(), "3".into())],
+            }],
+            FOUR,
+        );
+        let lays = |filament: usize, layer: usize| {
+            (0..sliced.slots.len()).any(|slot| {
+                sliced.slots[slot] == filament
+                    && !(sliced.walls_by[slot][layer].loops.is_empty()
+                        && sliced.fills_by[slot][layer].is_empty())
+            })
+        };
+        let (low, high) = (12, sliced.layers.len() / 2 + 5);
+        assert!(lays(3, low) && !lays(3, high));
+        // The modifier is laid over the range, whose filament its parent
+        // has there.
+        assert!(lays(2, low) && lays(2, high));
+    }
+
+    /// Regions laid alike are filled as one, by the first of them that
+    /// has anything on the layer. The first having nothing there, both
+    /// laid the lines of the other.
+    #[test]
+    fn what_a_height_range_fills_is_laid_once() {
+        let sliced = two_cubes(
+            &[],
+            &[],
+            Vec::new(),
+            vec![edge_3mf::LayerRange {
+                min_z: 0.0,
+                max_z: 5.0,
+                settings: vec![("wall_loops".into(), "3".into())],
+            }],
+            r#"{"wall_loops": "2"}"#,
+        );
+        for layer in 0..sliced.layers.len() {
+            let paths: Vec<_> = (sliced.fills_by.iter())
+                .flat_map(|fills| &fills[layer])
+                .map(|path| &path.points)
+                .collect();
+            for (at, path) in paths.iter().enumerate() {
+                assert!(!paths[..at].contains(path), "twice on layer {layer}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_objects_brim_is_laid_in_the_filament_named_for_it() {
+        let brim = r#"{"filament_diameter": ["1.75", "1.75", "1.75"], "brim_type": "outer_only",
+            "brim_width": "2"}"#;
+        let own = [("brim_filament_id", "3")];
+        let sliced = two_cubes(&own, &[], Vec::new(), Vec::new(), brim);
+        assert_eq!(sliced.used, [1, 3]);
+        let first: Vec<usize> = (sliced.entries.iter())
+            .filter(|entry| entry.layer == 0)
+            .map(|entry| sliced.slots[entry.filament])
+            .collect();
+        assert_eq!(first, [1, 3]);
+        assert!(
+            (sliced.entries.iter())
+                .filter(|entry| entry.layer > 0)
+                .all(|entry| sliced.slots[entry.filament] == 1)
+        );
+        // The second cube stands from 15 mm in x.
+        for (filament, piece) in sliced.brim_shares.as_ref().unwrap() {
+            let edge_adhesion::BrimPiece::Whole(line) = piece else {
+                panic!("a brim of one filament is laid whole")
+            };
+            let far = line.polygon.points.iter().map(|point| point.x).max();
+            let second = edge_geom::unscaled(far.unwrap()) > 14.0;
+            assert_eq!(*filament, if second { 3 } else { 1 });
+        }
+        // Not chosen, it goes with the filament that prints the object.
+        let own = [("extruder", "3")];
+        let sliced = two_cubes(&own, &[], Vec::new(), Vec::new(), brim);
+        assert!(
+            sliced
+                .brim_shares
+                .is_none_or(|shares| shares.iter().all(|(own, _)| *own == 1))
+        );
+        // Without a brim, or with one the plate has not, nothing changes.
+        for plate in [
+            r#"{"filament_diameter": ["1.75", "1.75", "1.75"], "brim_type": "no_brim"}"#,
+            "{}",
+        ] {
+            assert_eq!(
+                two_cubes(&own, &[], Vec::new(), Vec::new(), plate).used,
+                [1]
+            );
+        }
     }
 
     #[test]
@@ -2239,6 +2483,7 @@ pub(crate) mod tests {
         let object = |own: &[(&str, &str)], volumes, profile| OwnObject {
             object: 0,
             name: "wedge".into(),
+            filament: None,
             settings: pairs(own),
             volumes,
             ranges: Vec::new(),

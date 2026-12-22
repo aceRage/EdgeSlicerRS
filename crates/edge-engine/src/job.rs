@@ -187,6 +187,9 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     if let Some(project) = &mut project_settings {
         variants::unpack_flow_variants(project, &flows);
         crate::paint::migrate_legacy_depth(project);
+        // Not over a process preset named for it, which has the surfaces'
+        // filaments as its own.
+        crate::features::keep_legacy(project, chosen.process.is_some(), &mut loaded.own);
     }
     let is_project = project_settings.is_some();
     let placed = loaded.placed;
@@ -559,6 +562,7 @@ mod tests {
             solid: block(20.0),
             negative: None,
             filament: 2,
+            given: true,
             part: None,
             object: None,
             cut: None,
