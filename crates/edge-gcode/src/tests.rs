@@ -1483,6 +1483,42 @@ fn a_travel_off_an_outer_wall_is_retracted_however_short_where_asked() {
 }
 
 #[test]
+fn a_travel_off_a_wall_over_support_is_retracted_as_off_an_outer_wall() {
+    // Two walls 10 mm across, 5 mm apart, with nothing under either on the
+    // second layer but supports.
+    let walls = [wall(0.0, 0.0, 10.0, 0), wall(15.0, 0.0, 10.0, 0)];
+    let elsewhere = [ExPolygon {
+        contour: wall(80.0, 80.0, 5.0, 0).polygon,
+        holes: Vec::new(),
+    }];
+    let landing = Landing::Everywhere;
+    let retracted = |after_wall: bool| {
+        let settings = PrintSettings {
+            over_support_surfaces: true,
+            retraction_length: 0.8,
+            retraction_minimum_travel: 50.0,
+            retract_after_outer_wall: after_wall,
+            ..overhanging()
+        };
+        let layers: Vec<Layer> = (0..2)
+            .map(|index| Layer {
+                z: 0.2 * f64::from(index + 1),
+                below: if index == 0 { &[] } else { &elsewhere },
+                landing: Some(&landing),
+                ..one_layer(&walls, &[0..1, 1..2], &[])[0]
+            })
+            .collect();
+        let (text, summary) = print(&layers, &settings);
+        assert!(text.contains(";TYPE:Wall over support"), "{text}");
+        assert!(!text.contains(";TYPE:Overhang wall"), "{text}");
+        summary.retractions
+    };
+    // Off each wall but the last, after which the filament is pulled back
+    // either way.
+    assert_eq!(retracted(true), retracted(false) + 3);
+}
+
+#[test]
 fn a_change_of_line_runs_the_printers_filaments_and_processs_own_gcode() {
     let settings = PrintSettings {
         default_acceleration: 1000.0,

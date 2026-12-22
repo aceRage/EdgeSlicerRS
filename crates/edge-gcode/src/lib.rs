@@ -7009,21 +7009,20 @@ impl Writer<'_> {
             None => 0.0,
         };
         self.accelerate_and_jerk(true, acceleration, jerk)?;
-        let exposed = !sheltered
-            || matches!(
-                self.state.role,
-                Some(Role::ExternalPerimeter | Role::OverhangPerimeter)
-            );
+        // Any wall but an inner one (GCode.cpp `needs_retraction`,
+        // `leaving_external_perimeter`).
+        let leaves_outer_wall = matches!(
+            self.state.role,
+            Some(Role::ExternalPerimeter | Role::OverhangPerimeter | Role::OverSupportPerimeter)
+        );
+        let exposed = !sheltered || leaves_outer_wall;
         // Off an outer wall any travel at all, where asked: a short one
         // drags its hot end inward (GCode.cpp `needs_retraction`,
         // `force_after_outer_wall`; Orca #16982).
         let off_wall = s.retract_after_outer_wall
             && !(s.calibration.as_ref()).is_some_and(|test| test.kind.bares_retraction())
             && length > 1e-4
-            && matches!(
-                self.state.role,
-                Some(Role::ExternalPerimeter | Role::OverhangPerimeter)
-            );
+            && leaves_outer_wall;
         let long = off_wall || length > s.retraction_minimum_travel && exposed;
         if long {
             self.retract(false)?;
