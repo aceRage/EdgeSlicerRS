@@ -908,7 +908,10 @@ feature filaments (`wall_filament`, `sparse_infill_filament`,
   along the wall to hold on to it, stopping half a line short of the
   next end; nothing is joined or anchored along a wall a line already
   runs beside (FillBase.cpp `connect_infill`). Stretches of wall about as
-  long are taken in the order that joins the most lines. Lines in one direction
+  long are taken in the order that joins the most lines; where two orders
+  are as good but for a fraction of a micron, the two engines can pick
+  differently (nine layers of the benchy, bridges over them included).
+  Lines in one direction
   (`rectilinear`, `zig-zag`, `line`) are one zigzag that turns half a
   spacing inside the wall. The first solid layer over sparse
   fill is laid as an internal bridge: round threads across the lines
