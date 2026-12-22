@@ -2403,6 +2403,28 @@ provided stops the export with the variable's name.
   bed levelling and whatever a printer's macros do are in neither. The
   time at commanded speeds is kept on a line of its own. Cooling still
   slows a layer by its time at commanded speeds, as the reference's does.
+- The filament can be counted up instead of said line by line
+  (`use_relative_e_distances` off, `M82`; `crates/edge-gcode/src/absolute.rs`).
+  Every stage works in relative extrusion and the finished text is turned
+  into absolute, the count started again where the reference starts it
+  again. On `steps` both files feed 1300.7 and 1301.0 mm, as they do in
+  relative, and take as long. Not as the reference: it is done with a prime
+  tower as well, and with a `G92 E0` in the layer change G-code, both of
+  which the reference refuses; the first and last layers of a vase keep
+  their tapering; and a template that leaves `M83` in force is followed by
+  an `M82`, where the reference would extrude the whole count each line.
+- A profile's own G-code where one kind of line follows another
+  (`change_extrusion_role_gcode`, `filament_change_extrusion_role_gcode`,
+  `process_change_extrusion_role_gcode`, in that order, told
+  `extrusion_role`, `last_extrusion_role`, `layer_num` and `layer_z`): on
+  `steps` 194 changes against 198, the four where fill is split otherwise.
+  An acceleration or a jerk it sets holds for the path it was run for.
+  Also `file_start_gcode` ahead of the header, `disable_m73`,
+  `gcode_skip_config_block`, and `retract_after_outer_wall` (14 more
+  retractions in both on `comb`, `retraction_minimum_travel` at 6 mm).
+  `print_order` `as_obj_list` prints the copies on each layer as the
+  project lists them: on `mcbrim_test.3mf` plate 1 the same 288 copies in
+  the same order; the reference also labels 56 that lay nothing there.
 - Acceleration limits for Klipper are written with both `ACCEL_TO_DECEL`
   and `MINIMUM_CRUISE_RATIO`, as the reference writes them: current
   Klipper reads only the second.
@@ -2563,6 +2585,11 @@ first of the two purposely different below:
   filament: the reference lays the raft, and a prime tower for the photos.
   Neither is printed here yet, and a note now says so.
 
+The prime tower on the first layer with `first_layer_travel_acceleration`
+set went at that in the reference and at the first layer's own here; since
+2611c93e95 the reference lays it at the first layer's own as well (500
+against 500 mm/s2 on `mcbrim_test.3mf` with it at 6000).
+
 Different on purpose:
 
 - A bridge over an empty inside runs the short way. The reference at the
@@ -2579,8 +2606,6 @@ Not mended:
 
 - `flush_into_objects` on `bands`: the reference lays no prime tower at
   all, here it is laid as before, with no note. Not looked into.
-- `first_layer_travel_acceleration`: the reference's tower is laid at it on
-  the first layer, here at the first layer's own.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
   height of 0.23 mm on `twotone`, overhang walls 0.013 to 0.024 mm apart
   in width on `mushroom` with `wall_generator` arachne and with

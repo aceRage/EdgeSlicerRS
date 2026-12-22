@@ -1470,6 +1470,51 @@ fn the_file_starts_and_says_what_the_printer_asks() {
     assert!(text.contains("; total layers count = 3"));
 }
 
+#[test]
+fn figures_known_only_at_the_end_are_filled_in() {
+    let settings = PrintSettings {
+        file_start_gcode: Some(
+            ";TIME:{print_time_total_sec} {print_time_hour}:{print_time_minute}:{print_time_sec} \
+             {print_time}\n;Filament used:{used_filament_length}m {used_filament}m {total_weight}g"
+                .into(),
+        ),
+        filament_density: Some(1.24),
+        ..profile(&[("start", "G28\nM117 {print_time}")])
+    };
+    let (text, summary) = printed_with_summary(40, &settings);
+    let seconds = summary.seconds;
+    let (minutes, rest) = (seconds as u64 / 60, seconds as u64 % 60);
+    let length: f64 = (text.lines())
+        .find_map(|line| line.strip_prefix("; filament used [mm] = "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let grams: f64 = length * std::f64::consts::PI * 0.875 * 0.875 / 1000.0 * 1.24;
+    let said = short_time([0, 0, minutes, rest]);
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(";TIME:{seconds:.2} 0:{minutes}:{rest} {said}")
+    );
+    let metres = length / 1000.0;
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(";Filament used:{metres:.2}m {metres:.2}m {grams:.2}g")
+    );
+    assert!(text.contains(&format!("\nM117 {said}\n")));
+    assert!(!text.contains("_LATE_"));
+    assert_eq!(short_time([0, 1, 59, 30]), "2h0m");
+    assert_eq!(short_time([0, 23, 59, 31]), "1d0h0m");
+    // One that is not worked out here is refused, not left blank.
+    let costs = PrintSettings {
+        file_start_gcode: Some("; {total_cost}".into()),
+        ..basic()
+    };
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let refused = write(&mut Vec::new(), &one_layer(&loops, &[0..1], &[]), &costs);
+    assert!(refused.unwrap_err().to_string().contains("total_cost"));
+}
+
 fn profile(templates: &[(&str, &str)]) -> PrintSettings {
     let mut settings = PrintSettings {
         retract_when_changing_layer: true,

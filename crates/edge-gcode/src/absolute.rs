@@ -109,7 +109,7 @@ impl Absolute {
             );
             out.extend_from_slice(&line[at + word.len()..]);
             // Pulled back with nothing else: a retraction's end.
-            if fed < 0 && [b'X', b'Y', b'Z'].iter().all(|axis| !has(code, *axis)) {
+            if fed < 0 && b"XYZ".iter().all(|axis| !has(code, *axis)) {
                 self.start_again(out);
             }
             return;

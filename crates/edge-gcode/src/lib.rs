@@ -654,6 +654,11 @@ pub fn write_timed(
         variables.set("wipe_tower_center_pos_x", Value::Float(x));
         variables.set("wipe_tower_center_pos_y", Value::Float(y));
     }
+    // What is only known once the print is written: a mark in its place
+    // until then.
+    for name in LATE {
+        variables.set(*name, Value::Text(late_mark(name)));
+    }
     // Which way the file counts the filament, for the change G-code.
     variables.set("relative_e_axis", Value::Bool(!settings[first].absolute_e));
     // Two nozzles: which each filament prints from (GCode.cpp `_do_export`).
@@ -713,6 +718,8 @@ pub fn write_timed(
             first_layer_seconds: 0.0,
             estimate_at: None,
             defines: 0,
+            fed: 0.0,
+            weight: None,
             first_layer_bed: layers
                 .iter()
                 .take_while(|layer| layer.z == layers[0].z)
@@ -971,6 +978,8 @@ pub fn write_timed(
 
     // What is slipped into the file now that its time is known: (where, text).
     let mut slipped: Vec<(usize, String)> = Vec::new();
+    // And what is put in place of a mark: (from, to, text).
+    let mut filled: Vec<(usize, usize, String)> = Vec::new();
     // Progress for the printer's screen: how far through, in percent,
     // and the minutes left, said at the start and at each layer where
     // either has changed (the reference's `M73`). Printers given no
@@ -1102,6 +1111,15 @@ pub fn write_timed(
             }
         }
     }
+    // The figures the templates asked for before they were known.
+    for (name, value) in late(&summary, writer.file.fed, writer.file.weight) {
+        let mark = late_mark(name);
+        let mut from = 0;
+        while let Some(at) = find(&whole[from..], mark.as_bytes()) {
+            filled.push((from + at, from + at + mark.len(), value.clone()));
+            from += at + mark.len();
+        }
+    }
     // Each cooldown taken out leaves the reference's note in its place.
     cut.sort_unstable();
     cut.dedup();
@@ -1112,6 +1130,7 @@ pub fn write_timed(
             cut.into_iter()
                 .map(|(from, to)| (from, to, "; removed M104\n".to_owned())),
         )
+        .chain(filled)
         .collect();
     slipped.sort_by_key(|(at, end, _)| (*at, *end));
     let mut from = 0;
@@ -1588,6 +1607,11 @@ struct FileInfo {
     first_layer_bed: Option<f64>,
     /// The hottest bed the same filaments ask for above the first layer.
     other_layers_bed: Option<f64>,
+    /// What the whole print feeds, in mm of filament, and weighs in
+    /// grams where every filament's density is known, both with what the
+    /// printer's G-code flushes.
+    fed: f64,
+    weight: Option<f64>,
     /// How long the copies' definitions are that follow the start of
     /// the executable block, which the first progress line comes after.
     defines: usize,
@@ -7289,6 +7313,8 @@ impl Writer<'_> {
         if weighed {
             writeln!(self.out, "; filament used [g] = {}", listed(&grams))?;
         }
+        let total: f64 = used.iter().map(|(mm, _)| mm).sum();
+        let weight = weighed.then(|| (0..used.len()).map(grams).sum());
         if s.config_block && !s.config.is_empty() && !s.bambu {
             writeln!(self.out, "; CONFIG_BLOCK_START")?;
             for (key, value) in &s.config {
@@ -7313,6 +7339,7 @@ impl Writer<'_> {
             )?;
             writeln!(self.out, "; CONFIG_BLOCK_END\n")?;
         }
+        (self.file.fed, self.file.weight) = (total, weight);
         // A Bambu Lab printer's file ends with what each filament used,
         // its time being at the top (GCode.cpp `_do_export`).
         if s.bambu {
@@ -7709,6 +7736,75 @@ fn sandwich(walls: Vec<&ExtrusionLoop>) -> Vec<&ExtrusionLoop> {
         position = at + 1;
     }
     ordered
+}
+
+/// The figures a template may ask for that are known only once the whole
+/// print is written (GCode.cpp `_do_export`, `set_deferred`): a mark goes
+/// in the file and is filled in at the end (GCodeProcessor.cpp
+/// `process_inline_placeholders`). Not the costs, the prime tower's share
+/// and the quiet mode's time, which are not worked out here: a template
+/// that asks for one is refused, with its name.
+const LATE: &[&str] = &[
+    "print_time_total_sec",
+    "print_time_day",
+    "print_time_hour",
+    "print_time_minute",
+    "print_time_sec",
+    "print_time",
+    "normal_print_time",
+    "used_filament_length",
+    "used_filament",
+    "total_weight",
+];
+
+/// A print's time as its name gives it, to the minute from an hour on
+/// (Utils.hpp `short_time`).
+fn short_time([days, hours, minutes, seconds]: [u64; 4]) -> String {
+    let (mut days, mut hours, mut minutes) = (days, hours, minutes);
+    if days + hours > 0 && seconds >= 30 {
+        minutes += 1;
+        hours += minutes / 60;
+        minutes %= 60;
+        days += hours / 24;
+        hours %= 24;
+    }
+    if days > 0 {
+        format!("{days}d{hours}h{minutes}m")
+    } else if hours > 0 {
+        format!("{hours}h{minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m{seconds}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn late_mark(name: &str) -> String {
+    format!("@_LATE_{name}@")
+}
+
+/// Each of [`LATE`] as the reference writes it: the length in metres, the
+/// weight 0 where a filament's density is not known.
+fn late(summary: &Summary, fed: f64, weight: Option<f64>) -> Vec<(&'static str, String)> {
+    let seconds = summary.seconds.max(0.0);
+    let whole = seconds as u64;
+    let (days, hours) = (whole / 86400, whole % 86400 / 3600);
+    let (minutes, rest) = (whole % 3600 / 60, whole % 60);
+    LATE.iter()
+        .map(|name| {
+            let value = match *name {
+                "print_time_total_sec" => format!("{seconds:.2}"),
+                "print_time_day" => days.to_string(),
+                "print_time_hour" => hours.to_string(),
+                "print_time_minute" => minutes.to_string(),
+                "print_time_sec" => rest.to_string(),
+                "print_time" | "normal_print_time" => short_time([days, hours, minutes, rest]),
+                "total_weight" => format!("{:.2}", weight.unwrap_or(0.0)),
+                _ => format!("{:.2}", fed / 1000.0),
+            };
+            (*name, value)
+        })
+        .collect()
 }
 
 /// A length of time as the reference writes it: `1d 2h 3m 4s`, without
