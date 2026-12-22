@@ -597,7 +597,7 @@ fn the_nozzle_is_below_the_layer_only_over_the_tower() {
         (
             "one nozzle",
             &u1,
-            r#""single_extruder_multi_material": "1", "enable_filament_ramming": "0""#,
+            r#""single_extruder_multi_material": "1", "enable_filament_ramming": "0", "ooze_prevention": "0""#,
         ),
         // A printer of one nozzle as shipped, the reference's WipeTower2.
         // Its tower, as shipped, stands too near the post to go down to;
@@ -746,7 +746,7 @@ fn tool_change_on_wipe_tower_says_where_an_unrammed_tool_is_changed() {
     };
     for extra in [
         "",
-        r#", "single_extruder_multi_material": "1", "enable_filament_ramming": "0""#,
+        r#", "single_extruder_multi_material": "1", "enable_filament_ramming": "0", "ooze_prevention": "0""#,
     ] {
         let off = slice(&model, &set(extra, false)).unwrap();
         let on = slice(&model, &set(extra, true)).unwrap();
