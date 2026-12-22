@@ -1534,3 +1534,32 @@ fn a_foot_goes_by_the_part_it_stands_on() {
         assert!(tops[30..].iter().sum::<f64>() > 1.0, "{style:?}");
     }
 }
+
+#[test]
+fn a_bottom_lies_on_supports_that_touch_it() {
+    let held = |extra: &str| {
+        let settings = Settings::from_json(&format!(
+            r#"{{"enable_support": "1", "support_top_z_distance": "0", {extra}}}"#
+        ))
+        .unwrap();
+        SupportSettings::from_settings(&settings)
+            .unwrap()
+            .holds_bottoms_up(&settings)
+            .unwrap()
+    };
+    assert!(held(r#""support_type": "normal(auto)""#));
+    assert!(!held(r#""support_type": "normal(manual)""#));
+    assert!(!held(
+        r#""support_type": "normal(auto)", "bridge_no_support": "1""#
+    ));
+    // Trees leave out what is under bridges shorter than this.
+    assert!(held(
+        r#""support_type": "tree(auto)", "max_bridge_length": "0""#
+    ));
+    assert!(!held(
+        r#""support_type": "tree(auto)", "max_bridge_length": "10""#
+    ));
+    assert!(!held(
+        r#""support_type": "tree(auto)", "max_bridge_length": "0", "support_interface_top_layers": "0""#
+    ));
+}

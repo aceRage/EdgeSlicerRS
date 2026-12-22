@@ -2514,6 +2514,16 @@ pub(crate) mod tests {
             highest(&touching, 13.0, 30.0),
             highest(&touching, -5.0, 13.0) + 1
         );
+        // Its bottom then lies on them and is no bridge.
+        let bridges = |sliced: &Sliced, low: f64, high: f64| {
+            (sliced.fills_by.iter().flatten().flatten()).any(|line| {
+                let x = edge_geom::unscaled(line.points[0].x);
+                line.role == edge_extrusion::Role::BridgeInfill && x >= low && x <= high
+            })
+        };
+        assert!(bridges(&more, 13.0, 30.0));
+        assert!(bridges(&touching, -5.0, 13.0));
+        assert!(!bridges(&touching, 13.0, 30.0));
         // What is an object's in the reference too is said to be.
         let said = |sliced: &Sliced, key: &str| {
             (sliced.gaps().iter())

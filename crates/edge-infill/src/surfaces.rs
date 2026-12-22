@@ -87,6 +87,9 @@ pub struct Shells {
     /// is, and a face that rests on another share is a bottom and not a
     /// bridge (PrintObject.cpp `detect_surfaces_type`).
     pub interface: bool,
+    /// Whether what has nothing below it sits right on supports, no gap
+    /// between: it is laid as a bottom then, not as a bridge.
+    pub held_up: bool,
 }
 
 /// The one set of walls a layer would have were it all in one filament.
@@ -377,6 +380,11 @@ pub fn classify(
                 }
             };
             push(SurfaceKind::Top, within(top)?);
+            let over_air = if shells.held_up {
+                SurfaceKind::Bottom
+            } else {
+                SurfaceKind::Bridge
+            };
             if layer == 0 {
                 push(SurfaceKind::Bottom, within(bottom)?);
             } else if shells.interface && !bottom.is_empty() {
@@ -384,7 +392,7 @@ pub fn classify(
                 // rests on nothing is a bridge.
                 let bottom = within(bottom)?;
                 push(
-                    SurfaceKind::Bridge,
+                    over_air,
                     edge_clip::difference(&bottom, outlines[layer - 1])?,
                 );
                 push(
@@ -392,7 +400,7 @@ pub fn classify(
                     edge_clip::intersection(&bottom, outlines[layer - 1])?,
                 );
             } else {
-                push(SurfaceKind::Bridge, within(bottom)?);
+                push(over_air, within(bottom)?);
             }
 
             let internal = if top.is_empty() && bottom.is_empty() {
@@ -1050,6 +1058,7 @@ mod tests {
             outer_width: scaled(0.45),
             second_bridge: None,
             interface: false,
+            held_up: false,
         }
     }
 

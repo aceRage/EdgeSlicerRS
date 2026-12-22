@@ -790,7 +790,9 @@ Working:
     spacing, their loop and their filament. The supports are built once for
     the object, and each spot of their dense layers goes by the part it
     holds up or stands on (`edge_support::PartGroup`). A part that asks for
-    no gap over its supports has all of its object's touch, as there. Not as
+    no gap over its supports has all of its object's touch, as there. What
+    lies on supports without a gap is laid as a bottom and not as a bridge
+    (`detect_surfaces_type`). Not as
     the reference: a part's loop is followed, which it leaves at the
     object's, and a tree's dense layers are laid once where only one of two
     parts has some at that height, which it lays twice.

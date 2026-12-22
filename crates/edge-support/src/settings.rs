@@ -417,6 +417,24 @@ impl SupportSettings {
         })
     }
 
+    /// Whether a bottom surface over air lies on supports without a gap, and
+    /// so is no bridge (PrintObject.cpp `detect_surfaces_type`,
+    /// `bottom_is_fully_supported`): with supports that go everywhere they
+    /// are needed, `settings` leaving no bridge without.
+    pub fn holds_bottoms_up(&self, settings: &Settings) -> Result<bool, ConfigError> {
+        Ok(self.enabled
+            && self.auto
+            && self.top_z_distance == 0.0
+            && match self.style {
+                Style::Normal => settings.flag("bridge_no_support")? != Some(true),
+                Style::Tree => {
+                    self.interface_top_layers > 0
+                        && settings.float("max_bridge_length")?.unwrap_or(10.0) == 0.0
+                        && !self.critical_regions_only
+                }
+            })
+    }
+
     /// Has `lines`, dense ones, laid in the filament of these settings.
     pub(crate) fn asks_for(&self, lines: &mut [ExtrusionPath]) {
         for line in lines {

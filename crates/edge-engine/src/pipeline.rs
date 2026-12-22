@@ -1844,12 +1844,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // A shell is as thick as `top_shell_thickness` and
         // `bottom_shell_thickness` ask, measured in the layers as they lie.
         let thick = heights.all();
+        let held_up = support.holds_bottoms_up(settings)?;
         let shells_of: Vec<edge_infill::Shells> = (stages.iter())
             .map(|own| {
                 own.infill
                     .shells(layer_height)
                     .map(|shells| edge_infill::Shells {
                         interface: interfaces,
+                        held_up,
                         ..shells
                     })
             })
