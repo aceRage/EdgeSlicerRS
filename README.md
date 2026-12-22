@@ -455,7 +455,9 @@ Working:
   turned with those regions counted as holding it. It has no walls along
   them: its walls are laid round it and them together and then taken off
   them, and the same is done with the walls of a region that gave a
-  strip. No strip is taken from a top surface, which would show it, nor
+  strip. What is left of those walls follows the island's whole loops in
+  the order of `wall_sequence`, begun at whichever end is nearer (the
+  reference keeps each in its loop's place and direction). No strip is taken from a top surface, which would show it, nor
   on the last layer or on a plate that prints from nozzles of two sizes.
   A port of the reference's `anchor_bridges_in_neighbours` and
   `neighbours_along_overhangs`. Where bridges of two regions overlap the

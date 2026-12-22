@@ -1855,7 +1855,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if lent.is_empty() {
                     return Ok((made, bridged));
                 }
-                made.remove_over(&lent).map_err(|e| e.to_string())?;
+                let sequence = edge_perimeter::WallSequence::named(
+                    (regions_ref.own(keys[lays]))
+                        .map_or(settings, |region| &region.settings)
+                        .text("wall_sequence"),
+                );
+                made.remove_over(&lent, sequence)
+                    .map_err(|e| e.to_string())?;
                 // The fill there is the other regions'. Of a group each keeps
                 // its own below.
                 if group.len() < 2 {

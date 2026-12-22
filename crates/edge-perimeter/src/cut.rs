@@ -15,6 +15,39 @@ const SAME: f64 = 100.0;
 /// A point of a wall with the wall's width at it.
 type Spot = (Point2, f64);
 
+/// The order an island's walls are laid in (`wall_sequence`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WallSequence {
+    InnerOuter,
+    OuterInner,
+    /// The outer wall between the first inner wall, laid last, and those
+    /// behind it.
+    InnerOuterInner,
+}
+
+impl WallSequence {
+    /// Any other text is inner wall first; the writer notes it.
+    pub fn named(text: Option<&str>) -> Self {
+        match text {
+            Some("outer wall/inner wall") => Self::OuterInner,
+            Some("inner-outer-inner wall") => Self::InnerOuterInner,
+            _ => Self::InnerOuter,
+        }
+    }
+
+    /// When a wall with `depth` walls between it and the surface has its
+    /// turn; the lowest goes first.
+    fn turn(self, depth: usize) -> usize {
+        match (self, depth) {
+            (Self::InnerOuter, _) => usize::MAX - depth,
+            (Self::OuterInner, _) => depth,
+            (Self::InnerOuterInner, 0) => usize::MAX - 1,
+            (Self::InnerOuterInner, 1) => usize::MAX,
+            (Self::InnerOuterInner, _) => usize::MAX - depth,
+        }
+    }
+}
+
 impl Perimeters {
     /// Takes the parts of the walls and the gap lines that lie over
     /// `area` away. A loop the edge of `area` crosses is left as the lines
@@ -22,8 +55,15 @@ impl Perimeters {
     /// ([`Perimeters::gap_fill`]), the one through its first point in one
     /// piece. What is left of a line shorter than the line is wide would
     /// only leave a blob, and goes too. The area for infill stays as it
-    /// is.
-    pub fn remove_over(&mut self, area: &[ExPolygon]) -> Result<(), ClipError> {
+    /// is. The lines come in the order of `sequence`, for the writer lays
+    /// lines that are not loops as they are given, kind by kind: an outer
+    /// wall over air has its inner wall to hold on to. The lines between
+    /// walls come after them.
+    pub fn remove_over(
+        &mut self,
+        area: &[ExPolygon],
+        sequence: WallSequence,
+    ) -> Result<(), ClipError> {
         if area.is_empty() {
             return Ok(());
         }
@@ -36,7 +76,9 @@ impl Perimeters {
             for wall in walls.by_ref().take(island.len()) {
                 match runs_of_loop(&wall, area)? {
                     None => loops.push(wall),
-                    Some(runs) => open.extend(runs.into_iter().flat_map(|run| laid(&run, &wall))),
+                    Some(runs) => {
+                        open.extend((runs.into_iter()).map(|run| (wall.depth, laid(&run, &wall))))
+                    }
                 }
             }
             if loops.len() > first {
@@ -44,8 +86,11 @@ impl Perimeters {
             }
         }
         (self.loops, self.islands) = (loops, islands);
-        self.gap_fill = lines_left(&self.gap_fill, area)?;
-        self.gap_fill.extend(open);
+        open.sort_by_key(|(depth, _)| sequence.turn(*depth));
+        let between = lines_left(&self.gap_fill, area)?;
+        self.gap_fill = (open.into_iter().flat_map(|(_, lines)| lines))
+            .chain(between)
+            .collect();
         self.over_air = lines_left(&self.over_air, area)?;
         Ok(())
     }
@@ -273,7 +318,9 @@ mod tests {
     fn a_loop_is_left_as_the_line_outside_the_area() {
         let mut walls = walled(vec![square(0.0), square(20.0)]);
         // Its first corner is cut away.
-        walls.remove_over(&[block(-1.0, -1.0, 2.0, 11.0)]).unwrap();
+        walls
+            .remove_over(&[block(-1.0, -1.0, 2.0, 11.0)], WallSequence::InnerOuter)
+            .unwrap();
         assert_eq!(walls.gap_fill.len(), 1);
         assert_eq!(
             points(&walls.gap_fill[0]),
@@ -286,7 +333,9 @@ mod tests {
 
         // The far side cut away: one line through the first corner.
         let mut walls = walled(vec![square(0.0)]);
-        walls.remove_over(&[block(8.0, -1.0, 11.0, 11.0)]).unwrap();
+        walls
+            .remove_over(&[block(8.0, -1.0, 11.0, 11.0)], WallSequence::InnerOuter)
+            .unwrap();
         assert_eq!(walls.gap_fill.len(), 1);
         assert_eq!(
             points(&walls.gap_fill[0]),
@@ -296,12 +345,60 @@ mod tests {
     }
 
     #[test]
+    fn what_is_left_of_loops_keeps_the_wall_order() {
+        // An outer wall and the two behind it, outermost first.
+        let nested = [0usize, 1, 2].map(|depth| {
+            let mut wall = square(0.0);
+            let inset = scaled(0.4 * depth as f64);
+            for point in &mut wall.polygon.points {
+                point.x += if point.x == 0 { inset } else { -inset };
+                point.y += if point.y == 0 { inset } else { -inset };
+            }
+            wall.depth = depth;
+            if depth > 0 {
+                wall.role = Role::Perimeter;
+            }
+            wall
+        });
+        for (name, depths) in [
+            (None, [2, 1, 0]),
+            (Some("inner wall/outer wall"), [2, 1, 0]),
+            (Some("outer wall/inner wall"), [0, 1, 2]),
+            (Some("inner-outer-inner wall"), [2, 0, 1]),
+        ] {
+            let mut walls = walled(vec![nested[0].clone()]);
+            walls.loops = nested.to_vec();
+            walls.islands = std::iter::once(0..3).collect();
+            walls.gap_fill = vec![ExtrusionPath {
+                points: vec![Point2::from_mm(1.0, 5.0), Point2::from_mm(7.0, 5.0)],
+                role: Role::GapFill,
+                flow: nested[0].flow,
+                in_turn: false,
+                part: 0,
+            }];
+            walls
+                .remove_over(&[block(8.0, -1.0, 11.0, 11.0)], WallSequence::named(name))
+                .unwrap();
+            // The line in the gap between them goes after the walls.
+            let last = walls.gap_fill.pop().unwrap();
+            assert_eq!(last.role, Role::GapFill);
+            let laid: Vec<usize> = (walls.gap_fill.iter())
+                .map(|line| (points(line)[1].0 / 0.4).round() as usize)
+                .collect();
+            assert_eq!(laid, depths, "{name:?}");
+        }
+    }
+
+    #[test]
     fn a_stub_shorter_than_it_is_wide_goes_too() {
         let mut walls = walled(vec![square(0.0)]);
         // Leaves 0.3 mm of one side, and 3 mm of the one across.
         let area = [block(-1.0, 0.3, 11.0, 7.0), block(-1.0, -1.0, 11.0, 0.05)];
         walls
-            .remove_over(&[&area[..], &[block(-1.0, 6.0, 9.95, 11.0)]].concat())
+            .remove_over(
+                &[&area[..], &[block(-1.0, 6.0, 9.95, 11.0)]].concat(),
+                WallSequence::InnerOuter,
+            )
             .unwrap();
         assert_eq!(walls.gap_fill.len(), 1);
         assert_eq!(points(&walls.gap_fill[0])[0], (10.0, 7.0));
