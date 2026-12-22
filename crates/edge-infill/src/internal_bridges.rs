@@ -376,6 +376,29 @@ where
     Ok(out)
 }
 
+/// How far a bridge's lines reach at most, run at `angle`: the extent that
+/// way of the piece longest that way.
+fn reach_of(area: &[ExPolygon], angle: f64) -> f64 {
+    let (sin, cos) = angle.sin_cos();
+    area.iter()
+        .map(|piece| {
+            let (low, high) = piece
+                .contour
+                .points
+                .iter()
+                .map(|p| p.x as f64 * cos + p.y as f64 * sin)
+                .fold((f64::MAX, f64::MIN), |(low, high), at| {
+                    (low.min(at), high.max(at))
+                });
+            high - low
+        })
+        .fold(0.0, f64::max)
+}
+
+/// How much shorter a bridge with no lines beneath it has to come out for
+/// it to be turned from the way its walls voted for.
+const SHORTER: f64 = 0.9;
+
 /// The patches of a layer's solid fill worth bridging, in the order of
 /// the filaments and their surfaces (the first part of
 /// `PrintObject::bridge_over_infill`, "gather and filter surfaces").
@@ -599,6 +622,7 @@ fn bridges_on(
                 BridgeDirection::FromLines => {}
             }
         }
+        let voted = angle.is_none();
         let mut angle = angle.unwrap_or_else(|| {
             let by = if anchors.is_empty() {
                 &boundary
@@ -616,6 +640,20 @@ fn bridges_on(
         let held = segments_of_lines(&boundary);
         let run_out = |angle| anchored(&pieces, &held, spacing, over.thread_width, angle, scan);
         let mut area = run_out(angle)?;
+        // With no lines beneath, over an inside left empty, the vote goes
+        // by the walls nearest the outline and not by how far apart they
+        // are. A quarter turn is taken where it makes the bridge clearly
+        // shorter. Not as the reference at the pin, which keeps the vote;
+        // that also leaves an edge of the outline out, so there a bridge
+        // over a plain rectangle runs the long way or the short by where
+        // its outline starts.
+        if voted && anchors.is_empty() && over.set_angle.is_none() {
+            let turned = (angle + FRAC_PI_2).rem_euclid(PI);
+            let other = run_out(turned)?;
+            if !other.is_empty() && reach_of(&other, turned) < SHORTER * reach_of(&area, angle) {
+                (angle, area) = (turned, other);
+            }
+        }
         let near = edge_clip::offset(&area, 3 * spacing, join)?;
         for other in &made {
             if !edge_clip::intersection(&other.area, &near)?.is_empty() {
@@ -1032,6 +1070,47 @@ mod tests {
         let layer = found[0][1].clone();
         assert!((total(&layer) - 900.0).abs() < 1e-3, "{}", total(&layer));
         layer
+    }
+
+    #[test]
+    fn a_bridge_over_an_empty_inside_runs_the_short_way() {
+        // The upper layer solid in `solid`, the rest of it and the whole of
+        // the layer beneath left empty: no lines are laid anywhere.
+        let angle = |whole: &ExPolygon, solid: &ExPolygon| {
+            let mut upper = vec![Surface::new(InternalSolid, solid.clone())];
+            upper.extend(
+                edge_clip::difference(std::slice::from_ref(whole), std::slice::from_ref(solid))
+                    .unwrap()
+                    .into_iter()
+                    .map(|area| Surface::new(Sparse, area)),
+            );
+            let lower = vec![Surface::new(Sparse, whole.clone())];
+            let stacks = [vec![lower, upper]];
+            let found = bridged_with(&stacks, whole, &over(Filter), &|_| Vec::new());
+            let bridge = found[0][1]
+                .iter()
+                .find(|s| s.kind == InternalBridge)
+                .unwrap();
+            bridge.angle.unwrap().to_degrees()
+        };
+        let near = |found: f64, wanted: f64| {
+            let off = (found - wanted).rem_euclid(180.0);
+            assert!(off.min(180.0 - off) < 0.1, "{found}, not {wanted}");
+        };
+        // Whichever corner the outline starts from.
+        for turned in 0..4 {
+            let mut wide = block(0.0, 0.0, 39.0, 28.0);
+            let mut tall = block(0.0, 0.0, 20.0, 30.0);
+            wide.contour.points.rotate_left(turned);
+            tall.contour.points.rotate_left(turned);
+            near(angle(&wide, &wide), 90.0);
+            near(angle(&tall, &tall), 0.0);
+        }
+        // A strip 18 mm wide of a hollow 39 mm by 28: the short way across
+        // the strip, its lines would run on over the hollow to the far
+        // wall, 39 mm off.
+        let whole = block(0.0, 0.0, 39.0, 28.0);
+        near(angle(&whole, &block(0.0, 0.0, 18.0, 28.0)), 90.0);
     }
 
     #[test]
