@@ -6,12 +6,8 @@
 //! as it does there. `toggle_line` hides an option's line; `toggle_field`
 //! greys the option out.
 //!
-//! Left out, each where it stands: the values the reference changes by
-//! itself while it toggles (arc fitting turned off under extrusion rate
-//! smoothing, the smoothing's segment length brought to 1, a fill of
-//! several lines brought to one where the pattern has no such form, the
-//! reverse threshold set to 0% with "Reverse only internal perimeters").
-//! This page changes no value that was not changed by hand.
+//! The values the reference changes by itself while it toggles are changed
+//! with the edit that calls for them (`needs.rs`), never by looking.
 //! `brim_width` keeps one label; the reference calls it "Brim ear radius"
 //! with brim ears.
 
@@ -97,6 +93,26 @@ impl Toggles {
         self.field.get(key) == Some(&false)
     }
 }
+
+/// The sparse infill patterns that can lay several lines side by side.
+pub(super) const MULTILINE_INFILL: [&str; 16] = [
+    "gyroid",
+    "grid",
+    "rectilinear",
+    "tpmsd",
+    "tpmsfk",
+    "crosshatch",
+    "honeycomb",
+    "lateral-lattice",
+    "lateral-honeycomb",
+    "cubic",
+    "tri-hexagon",
+    "alignedrectilinear",
+    "lightning",
+    "3dhoneycomb",
+    "adaptivecubic",
+    "supportcubic",
+];
 
 /// The rules, for the settings a slice would be given (`settled`, the
 /// printer's and the filaments' among them) in a project of `filaments`
@@ -184,26 +200,7 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
     let have_combined_infill = config.on("infill_combination") && have_infill;
     t.line("infill_combination_max_layer_height", have_combined_infill);
 
-    // Infill patterns that support multiline infill.
-    let have_multiline_infill_pattern = matches!(
-        pattern,
-        "gyroid"
-            | "grid"
-            | "rectilinear"
-            | "tpmsd"
-            | "tpmsfk"
-            | "crosshatch"
-            | "honeycomb"
-            | "lateral-lattice"
-            | "lateral-honeycomb"
-            | "cubic"
-            | "tri-hexagon"
-            | "alignedrectilinear"
-            | "lightning"
-            | "3dhoneycomb"
-            | "adaptivecubic"
-            | "supportcubic"
-    );
+    let have_multiline_infill_pattern = MULTILINE_INFILL.contains(&pattern);
 
     // PrintConfig.hpp `is_adaptive_infill_pattern`.
     let have_adaptive_infill_pattern = have_infill
@@ -290,7 +287,10 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
 
     let is_cross_zag = pattern == "crosszag";
     let is_locked_zig = pattern == "lockedzag";
-    t.line("infill_shift_step", is_cross_zag || is_locked_zig);
+    t.line(
+        "infill_shift_step",
+        have_infill && (is_cross_zag || is_locked_zig),
+    );
     t.lines(
         &[
             "skeleton_infill_density",
@@ -308,7 +308,7 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
     let is_zig_zag = pattern == "zigzag";
     t.line(
         "symmetric_infill_y_axis",
-        is_zig_zag || is_cross_zag || is_locked_zig,
+        have_infill && (is_zig_zag || is_cross_zag || is_locked_zig),
     );
     t.line(
         "infill_complete_top",
@@ -477,10 +477,7 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
         "top_shell_thickness",
         !has_spiral_vase && has_top_shell_layers,
     );
-    t.field(
-        "bottom_shell_thickness",
-        !has_spiral_vase && has_bottom_shell,
-    );
+    t.field("bottom_shell_thickness", has_bottom_shell);
 
     t.field("wall_direction", !has_spiral_vase);
 
@@ -1384,7 +1381,9 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
         let interlock_on = interlock_visible && config.on("support_interface_interlock");
         t.line("support_interface_interlock_layers", interlock_on);
         t.line("support_interface_interlock_beam_lines", interlock_on);
-        let interlock_editable = have_support_material && !config.on("support_filament_matching");
+        // With filament matching on it stays: turning either on asks which
+        // to keep (`needs.rs`).
+        let interlock_editable = have_support_material;
         t.fields(
             &[
                 "support_interface_interlock",

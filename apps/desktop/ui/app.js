@@ -147,9 +147,7 @@ async function confirmBox(title, text, ok, cancel, options = null) {
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = text;
   $('confirm-ok').textContent = ok;
-  $('confirm-cancel').textContent = cancel || '';
-  // A notice has the one button.
-  $('confirm-cancel').hidden = !cancel;
+  $('confirm-cancel').textContent = cancel;
   $('confirm-list').replaceChildren(...(options || []).map((option, index) => el('li', {},
     el('label', {}, el('input', { type: 'radio', name: 'confirm-pick', value: index, checked: index === 0 }), option))));
   const yes = await modal($('confirm'));

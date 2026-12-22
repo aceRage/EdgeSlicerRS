@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use edge_config::Settings;
 
-use super::rules::Config;
+use super::rules::{Config, MULTILINE_INFILL};
 use super::tr;
 use crate::api::i18n::fill;
 
@@ -724,6 +724,27 @@ impl Pass<'_> {
             } else {
                 self.set("fuzzy_skin_mode", "displacement");
             }
+        }
+
+        // What `toggle_print_fff_options` changes while it toggles.
+        if self.number("max_volumetric_extrusion_rate_slope") > 0.0 {
+            self.set("enable_arc_fitting", "0");
+        }
+        let segment = "max_volumetric_extrusion_rate_slope_segment_length";
+        if self.number(segment) < 0.5 {
+            self.set(segment, "1");
+        }
+        if self.number("sparse_infill_density") > 0.0
+            && !self
+                .config()
+                .among("sparse_infill_pattern", &MULTILINE_INFILL)
+        {
+            self.set("fill_multiline", "1");
+        }
+        if self.on("overhang_reverse_internal_only")
+            && self.number("overhang_reverse_threshold") != 0.0
+        {
+            self.set("overhang_reverse_threshold", "0%");
         }
         Ok(())
     }

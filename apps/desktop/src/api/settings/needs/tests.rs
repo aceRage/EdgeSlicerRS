@@ -174,6 +174,22 @@ fn what_is_changed_without_a_word() {
         ),
         ["xy_hole_compensation=0"]
     );
+    assert_eq!(
+        changes(
+            r#"{"max_volumetric_extrusion_rate_slope": "100", "enable_arc_fitting": "1"}"#,
+            "max_volumetric_extrusion_rate_slope",
+            &[]
+        ),
+        ["enable_arc_fitting=0"]
+    );
+    assert_eq!(
+        changes(
+            r#"{"sparse_infill_pattern": "triangles", "fill_multiline": "2"}"#,
+            "sparse_infill_pattern",
+            &[]
+        ),
+        ["fill_multiline=1"]
+    );
     // A named level of fine detail and its two values.
     assert_eq!(
         changes(r#"{"fine_detail": "fine_text"}"#, "fine_detail", &[]),

@@ -705,9 +705,10 @@ async function answered(ask) {
     if (project !== activeId()) return null;
     if (!answer || !answer.question) return answer;
     const { title, text, yes, no } = answer.question;
-    const said = await confirmBox(title, text, yes, no);
+    // One without a No only tells what is changed.
+    const said = no ? await confirmBox(title, text, yes, no) : await inform(title, text).then(() => true);
     if (project !== activeId()) return null;
-    answers.push(said || !no ? 'yes' : 'no');
+    answers.push(said ? 'yes' : 'no');
   }
 }
 
