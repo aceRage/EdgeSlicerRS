@@ -899,15 +899,19 @@ Working:
   2: 1708.5 and 1708.3 mm; two objects' brims in filaments 2 and 3:
   2602.1 and 2601.9 mm. With one wall on top surfaces, outer walls 2:
   4796.3 mm there and 4230.1 here, for the reason above.
-  Not explained yet, and not of the filaments: the internal bridge under
-  a sloped top (the `wedge` of `tools/make_fixture.py`) is 1.56 m here
-  against 1.52, 1.61 against 1.57 with Z contouring.
+  The internal bridge under a sloped top (the `wedge` of
+  `tools/make_fixture.py`) is 1.63 m here against 1.66: the same to
+  0.1 mm on the first three bridged layers, then up to a tenth longer or
+  shorter from layer to layer, each bridge being cut from the lines
+  beneath it. Not explained yet: the first layer where that starts.
 
 Known gap: typed settings (values are text until a stage needs them).
 
 - Infill: each layer's inside is split into top, bottom, bridge, solid
   shell and sparse areas (`top_shell_layers`, `bottom_shell_layers`,
-  `sparse_infill_density`, `minimum_sparse_infill_area`) and filled with
+  `sparse_infill_density`, `minimum_sparse_infill_area`; a sparse patch
+  too small to keep becomes one with the solid fill it touches, so a
+  bridge over it is judged whole) and filled with
   lines, or for sparse areas one of nineteen patterns (below). Solid lines run to the edge of their
   area and, where one is joined to the next, turn half a line spacing
   inside it, as the reference's do. A row that a hole parts in two is
@@ -942,7 +946,10 @@ Known gap: typed settings (values are text until a stage needs them).
   shows on a surface: the area falls into regions that can each be
   zigzagged in one go, and a region waits for everything beside its
   first row on the side already swept (FillRectilinear.cpp
-  `generate_montonous_regions`). The writer lays such lines in the
+  `generate_montonous_regions`). Of the two ends of its first row a
+  region begins at the one from which the turns between its rows come
+  out shorter, as the reference's order by length does; plain joined
+  lines begin at the first row's far end. The writer lays such lines in the
   order given and never turns one round. Top and bottom surfaces and solid fill inside the part are fitted to their area: the lines are
   spread, by up to a fifth, so that a whole number of them fills the
   width, and each is made as wide as its share. They overlap their walls

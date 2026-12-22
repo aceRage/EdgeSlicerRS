@@ -871,14 +871,17 @@ fn join(
     }
     if matches!(joining.order, Order::Sweep | Order::Consistent) {
         let consistent = joining.order == Order::Consistent;
-        // Row by row; consistently, odd rows from their far ends.
+        // Row by row, each from its far end: the reference's turned frame
+        // has its rows run the other way from here
+        // (`traverse_graph_generate_polylines` takes the low end there).
+        // Consistently, only every other row.
         let begun: Vec<usize> = by_row
             .chunk_by(|&a, &b| {
                 (crossings[a].direction, crossings[a].row)
                     == (crossings[b].direction, crossings[b].row)
             })
             .flat_map(|row| {
-                let turned = consistent && crossings[row[0]].row.rem_euclid(2) == 0;
+                let turned = !consistent || crossings[row[0]].row.rem_euclid(2) == 0;
                 let mut row = row.to_vec();
                 if turned {
                     row.reverse();
@@ -1658,6 +1661,24 @@ mod tests {
                 !under || other < at
             })
         })
+    }
+
+    #[test]
+    fn a_plain_sweep_begins_at_its_first_rows_far_end() {
+        let square = Polygon {
+            points: [(0.0, 0.0), (10.0, 0.0), (10.0, 4.0), (0.0, 4.0)]
+                .map(|(x, y)| Point2::from_mm(x, y))
+                .to_vec(),
+        };
+        let area = ExPolygon {
+            contour: square,
+            holes: Vec::new(),
+        };
+        let (outer, inner) = drawn_in(&area, 0.1);
+        let far = scaled(100.0);
+        let paths = paths_turned(&outer, &inner, 1e6, 0.5e6, 0.0, far, Order::Sweep);
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0][0], Point2::from_mm(10.0, 0.5));
     }
 
     #[test]
