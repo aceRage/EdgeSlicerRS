@@ -85,7 +85,8 @@ impl Writer<'_> {
                     if always {
                         self.state.tower_temperature = None;
                     }
-                    if let Some(to) = to {
+                    // Rammed cold for the last time, its own again.
+                    if let Some(to) = to.or(always.then_some(from)) {
                         self.tower_temperature(to, layer)?;
                     }
                 }

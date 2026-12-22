@@ -1743,9 +1743,9 @@ Known gap: typed settings (values are text until a stage needs them).
     by counting its speeds, not by its length, and often opens the wall on
     the far side; here it is open where the ram ends. The line that leads
     into a ram goes at the ram's speed, there at the last one written. On
-    other firmware than Klipper the reference's `G4 S0` at the end of each
-    block, and everywhere its repeat of the pressure advance already set,
-    are left out. The wall is left
+    other firmware than Klipper the reference's `G4 S0` (and a second
+    `M907 E550`) at the end of each block, and everywhere its repeat of the
+    pressure advance already set, are left out. The wall is left
     open for 2.5 mm where each new tool comes in, and the tool comes in
     that way (`wipe_tower_wall_gap`), lays 3 mm, is pulled back and irons
     the tower flat in a square spiral round where it is
