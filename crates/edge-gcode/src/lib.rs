@@ -58,7 +58,7 @@ use std::{
 use cooling::{Slowdown, Timing};
 use edge_avoid::Kind;
 use edge_config::FloatOrPercent;
-use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Flow, Role, TowerStroke};
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Flow, Landing, Role, TowerStroke};
 use edge_geom::{ExPolygon, Point2, scaled, unscaled};
 use edge_template::{TemplateError, Value, Variables, stream_double};
 use rayon::prelude::*;
@@ -220,6 +220,10 @@ pub struct Layer<'a> {
     /// walls are measured against to find where they overhang. Empty on
     /// the first layer, or to leave overhangs alone.
     pub below: &'a [ExPolygon],
+    /// Which of what hangs over air on the layer comes to lie on support
+    /// material: walls there are laid as walls and not as bridges, where
+    /// `over_support_surfaces` is on. None for none of it.
+    pub landing: Option<&'a Landing>,
     /// The settings this part's walls and fill are laid with, where they
     /// are not the filament's own: an index into the regions' settings
     /// handed to [`write_timed`] (a region with settings of its own,
@@ -786,6 +790,7 @@ pub fn write_timed(
             },
         },
         below: None,
+        ground: None,
         curled,
         seams: {
             let started = Instant::now();
@@ -1655,6 +1660,8 @@ struct Writer<'a> {
     file: FileInfo,
     /// The outline of the layer beneath the one being written.
     below: Option<overhang::Below>,
+    /// Where there is support material under the layer being written.
+    ground: Option<overhang::Ground>,
     /// Where each layer's edges are expected to curl up; empty where no
     /// line is slowed over them.
     curled: Vec<curled::Pieces>,
@@ -1763,6 +1770,9 @@ struct Run {
     /// Whether it hangs clear of the layer beneath, and so is laid as an
     /// overhang wall.
     clear: bool,
+    /// Whether it hangs clear but lies on support material, and is laid as
+    /// the wall it is (`clear` is then not set).
+    landed: bool,
     /// The points it is written by, with their speeds and cover, where
     /// its speed or its fan changes on the way; empty where it is laid
     /// at one speed along its own points (GCode.cpp `_extrude`,
@@ -1784,6 +1794,8 @@ struct Laid<'a> {
     /// The line and motion of a stretch that hangs clear.
     bridge: &'a Flow,
     over_air: Motion,
+    /// The motion of a stretch that lies on support material.
+    on_support: Motion,
     /// Whether the wall gets the overhang fan wherever it goes, and
     /// whether there is an overhang fan at all.
     cooled: bool,
@@ -1795,8 +1807,10 @@ struct Laid<'a> {
 
 impl<'a> Laid<'a> {
     /// What a stretch is laid as, with what line and how fast.
-    fn of(&self, clear: bool) -> (Role, &'a Flow, Motion) {
-        if clear {
+    fn of(&self, run: &Run) -> (Role, &'a Flow, Motion) {
+        if run.landed {
+            (Role::OverSupportPerimeter, self.flow, self.on_support)
+        } else if run.clear {
             (Role::OverhangPerimeter, self.bridge, self.over_air)
         } else {
             (self.role, self.flow, self.motion)
@@ -3691,6 +3705,9 @@ impl Writer<'_> {
                 .fold(s.nozzle_diameter, f64::max);
             overhang::Below::new(layer.below, (1.5 * widest).max(0.6))
         };
+        self.ground = (layer.landing)
+            .filter(|_| self.below.is_some())
+            .and_then(overhang::Ground::new);
 
         // A layer that may still be too short once slowed ends with a
         // pause laid out for it, kept or dropped once its time is known
@@ -5853,6 +5870,7 @@ impl Writer<'_> {
                 motion,
                 bridge: &bridge,
                 over_air: self.motion(Role::OverhangPerimeter, &bridge, false),
+                on_support: self.motion(Role::OverSupportPerimeter, flow, false),
                 cooled,
                 fan: fan.is_some(),
                 fan_at: fan.and_then(|fan| fan.at).map(|at| at as f32),
@@ -5905,9 +5923,9 @@ impl Writer<'_> {
         let curled = (self.state.layer.checked_sub(1))
             .and_then(|beneath| self.curled.get(beneath))
             .filter(|_| s.slows_over_curls());
-        let stretches: Vec<(overhang::Stretch, Option<Vec<f64>>)> = match clear_of {
+        let mut stretches: Vec<(overhang::Stretch, Option<Vec<f64>>, bool)> = match clear_of {
             Some((below, by)) => (overhang::stretches_measured(below, by, points).into_iter())
-                .map(|(stretch, known)| (stretch, Some(known)))
+                .map(|(stretch, known)| (stretch, Some(known), false))
                 .collect(),
             None => vec![(
                 overhang::Stretch {
@@ -5915,25 +5933,62 @@ impl Writer<'_> {
                     clear: false,
                 },
                 None,
+                false,
             )],
         };
+        // What hangs clear but comes to lie on support material is laid as
+        // the wall it is part of.
+        if let (Some(ground), Some((below, _)), true) =
+            (&self.ground, clear_of, s.over_support_surfaces)
+        {
+            stretches = (stretches.into_iter())
+                .flat_map(|(stretch, known, landed)| {
+                    if !stretch.clear {
+                        return vec![(stretch, known, landed)];
+                    }
+                    let parts =
+                        ground.split(below, &stretch.points, laid.flow.width, s.bridges_left_out);
+                    if let [(_, false)] = parts[..] {
+                        return vec![(stretch, known, false)];
+                    }
+                    (parts.into_iter())
+                        .map(|(points, landed)| {
+                            let clear = !landed;
+                            (overhang::Stretch { points, clear }, None, landed)
+                        })
+                        .collect()
+                })
+                .collect();
+        }
         let Some(below) = self
             .below
             .as_ref()
             .filter(|_| s.enable_overhang_speed || laid.fan)
         else {
             return (stretches.into_iter())
-                .map(|(stretch, _)| Run {
+                .map(|(stretch, _, landed)| Run {
                     points: stretch.points,
                     clear: stretch.clear,
+                    landed,
                     readings: Vec::new(),
                     cooled: false,
                 })
                 .collect();
         };
         (stretches.into_iter())
-            .map(|(stretch, known)| {
-                let (role, flow, motion) = laid.of(stretch.clear);
+            .map(|(stretch, known, landed)| {
+                let mut run = Run {
+                    points: stretch.points,
+                    clear: stretch.clear,
+                    landed,
+                    readings: Vec::new(),
+                    cooled: false,
+                };
+                // "it must never reach the overhang degree classification".
+                if landed {
+                    return run;
+                }
+                let (role, flow, motion) = laid.of(&run);
                 // The speed the overhang speeds are shares of: the
                 // wall's own setting, the inner walls' for a stretch
                 // over air, held to what the hot end can melt and on a
@@ -5984,7 +6039,7 @@ impl Writer<'_> {
                 );
                 // An overhang wall is cooled whatever is under it, so
                 // nothing along it turns on how much is.
-                let fan_at = laid.fan_at.filter(|_| !stretch.clear && !bridge);
+                let fan_at = laid.fan_at.filter(|_| !run.clear && !bridge);
                 let mut readings = overhang::Gauge {
                     below,
                     width: flow.width as f32,
@@ -5995,7 +6050,7 @@ impl Writer<'_> {
                     curled,
                     height: flow.height,
                 }
-                .readings(&stretch.points, known.as_deref());
+                .readings(&run.points, known.as_deref());
                 // "with the slowdown off the points only carry the
                 // overhang fan transitions"
                 if !s.enable_overhang_speed {
@@ -6017,14 +6072,20 @@ impl Writer<'_> {
                 if !varies {
                     readings.clear();
                 }
-                Run {
-                    points: stretch.points,
-                    clear: stretch.clear,
-                    readings,
-                    cooled,
-                }
+                run.readings = readings;
+                run.cooled = cooled;
+                run
             })
             .collect()
+    }
+
+    /// The speed of what lies on support material: at 0 the outer wall's.
+    fn over_support_speed(&self) -> f64 {
+        if self.settings.over_support_speed > 0.0 {
+            self.settings.over_support_speed
+        } else {
+            self.outer_wall_speed()
+        }
     }
 
     /// How much further out over the layer beneath an inner wall is
@@ -6065,12 +6126,16 @@ impl Writer<'_> {
     ) -> io::Result<()> {
         for run in runs {
             self.forget_motion();
-            let (role, flow, motion) = laid.of(run.clear);
+            let (role, flow, motion) = laid.of(run);
             if !run.readings.is_empty() {
                 self.lay_readings(run, laid)?;
                 continue;
             }
-            self.fan_over_air(if run.clear {
+            // A wall on support is no overhang, nor an outer wall, which is
+            // what the fan goes by with no threshold set.
+            self.fan_over_air(if run.landed {
+                false
+            } else if run.clear {
                 laid.fan
             } else {
                 laid.cooled || run.cooled
@@ -6103,7 +6168,7 @@ impl Writer<'_> {
     /// straight move to each point it was measured at (GCode.cpp
     /// `_extrude`, the branch taken with `variable_speed`).
     fn lay_readings(&mut self, run: &Run, laid: &Laid<'_>) -> io::Result<()> {
-        let (role, flow, motion) = laid.of(run.clear);
+        let (role, flow, motion) = laid.of(run);
         let readings = &run.readings;
         // In mm/min, as the reference compares them.
         let own = motion.speed * 60.0;
@@ -6249,6 +6314,14 @@ impl Writer<'_> {
             Role::Perimeter => self.wall_speed(s.inner_wall_speed),
             Role::SparseInfill => s.sparse_infill_speed,
             Role::SolidInfill | Role::BottomSurface => s.internal_solid_infill_speed,
+            // "0 means match the walls around this feature" (GCode.cpp
+            // `_extrude`, `over_support_speed`). A small loop's wall keeps
+            // the small loop's speed.
+            Role::BottomOverSupport => self.over_support_speed(),
+            Role::OverSupportPerimeter => self.scarf_speed(
+                (self.state.small_wall).unwrap_or_else(|| self.over_support_speed()),
+                self.over_support_speed(),
+            ),
             Role::TopSolidInfill => s.top_surface_speed,
             Role::BridgeInfill | Role::OverhangPerimeter => s.bridge_speed,
             Role::InternalBridge => s.internal_bridge_speed.resolve(s.bridge_speed),
@@ -6289,7 +6362,9 @@ impl Writer<'_> {
             Role::SolidInfill | Role::BottomSurface | Role::BridgeInfill => s
                 .internal_solid_infill_acceleration
                 .resolve(s.default_acceleration),
-            Role::Skirt
+            Role::OverSupportPerimeter
+            | Role::BottomOverSupport
+            | Role::Skirt
             | Role::Brim
             | Role::GapFill
             | Role::Ironing
@@ -6354,7 +6429,10 @@ impl Writer<'_> {
         }
         let perimeter = matches!(
             role,
-            Role::ExternalPerimeter | Role::Perimeter | Role::OverhangPerimeter
+            Role::ExternalPerimeter
+                | Role::Perimeter
+                | Role::OverhangPerimeter
+                | Role::OverSupportPerimeter
         );
         let first = if perimeter {
             s.initial_layer_speed
@@ -6382,6 +6460,8 @@ impl Writer<'_> {
             Role::PrimeTower | Role::PrimeLine => return flow.mm3_per_mm() * self.scarf_flow(),
             Role::TopSolidInfill => s.top_solid_infill_flow_ratio,
             Role::BottomSurface => s.bottom_solid_infill_flow_ratio,
+            Role::BottomOverSupport => s.over_support_flow,
+            Role::OverSupportPerimeter => s.over_support_flow * self.scarf_flow(),
             Role::InternalBridge => s.internal_bridge_flow,
             Role::Brim => s.brim_flow_ratio,
             _ => self.scarf_flow(),
@@ -6947,6 +7027,10 @@ impl Writer<'_> {
         let share = match role {
             Role::TopSolidInfill => s.top_solid_infill_flow_ratio,
             Role::BottomSurface => s.bottom_solid_infill_flow_ratio,
+            Role::BottomOverSupport => s.over_support_flow,
+            Role::OverSupportPerimeter => {
+                s.over_support_flow * sloping.as_ref().map_or(1.0, |sloping| sloping.flow)
+            }
             Role::InternalBridge => s.internal_bridge_flow,
             Role::Brim => s.brim_flow_ratio,
             _ => sloping.as_ref().map_or(1.0, |sloping| sloping.flow),
@@ -8107,10 +8191,12 @@ fn template_role(role: Option<Role>) -> &'static str {
         Some(Role::Perimeter) => "Perimeter",
         Some(Role::ExternalPerimeter) => "ExternalPerimeter",
         Some(Role::OverhangPerimeter) => "OverhangPerimeter",
+        Some(Role::OverSupportPerimeter) => "OverSupportPerimeter",
         Some(Role::SparseInfill) => "InternalInfill",
         Some(Role::SolidInfill) => "SolidInfill",
         Some(Role::TopSolidInfill) => "TopSolidInfill",
         Some(Role::BottomSurface) => "BottomSurface",
+        Some(Role::BottomOverSupport) => "BottomSurfaceOverSupport",
         Some(Role::BridgeInfill | Role::InternalBridge) => "BridgeInfill",
         Some(Role::GapFill) => "GapFill",
         Some(Role::Ironing) => "Ironing",
@@ -8130,10 +8216,12 @@ pub fn role_name(role: Role) -> &'static str {
         Role::ExternalPerimeter => "Outer wall",
         Role::Perimeter => "Inner wall",
         Role::OverhangPerimeter => "Overhang wall",
+        Role::OverSupportPerimeter => "Wall over support",
         Role::SparseInfill => "Sparse infill",
         Role::SolidInfill => "Internal solid infill",
         Role::TopSolidInfill => "Top surface",
         Role::BottomSurface => "Bottom surface",
+        Role::BottomOverSupport => "Bottom surface over support",
         Role::Ironing => "Ironing",
         Role::BridgeInfill => "Bridge",
         Role::InternalBridge => "Internal Bridge",

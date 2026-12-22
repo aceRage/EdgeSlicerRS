@@ -86,6 +86,7 @@ fn one_layer<'a>(
         paths,
         shelter: &[],
         below: &[],
+        landing: None,
     }]
 }
 
@@ -659,6 +660,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            landing: None,
         },
         Layer {
             region: None,
@@ -679,6 +681,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            landing: None,
         },
     ];
     let feed_of = |text: &str, layer: usize, feature: &str| -> f64 {
@@ -749,6 +752,7 @@ fn temperatures_change_after_the_first_layer() {
         paths: &[],
         shelter: &[],
         below: &[],
+        landing: None,
     };
     let settings = PrintSettings {
         nozzle_temperature: 210.0,
@@ -864,6 +868,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         paths: &fill,
         shelter: &area,
         below: &[],
+        landing: None,
     }];
 
     let plain = basic();
@@ -890,6 +895,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
     let layer = [Layer {
         shelter: &holed,
         below: &[],
+        landing: None,
         ..layer[0]
     }];
     assert_eq!(print(&layer, &reduced).1.retractions, 2);
@@ -1328,6 +1334,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             paths: &fill,
             shelter: &[],
             below: &[],
+            landing: None,
         })
         .collect();
     print(&layers, settings)
@@ -3234,6 +3241,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     };
     let layers = [
         layer(0.2, &plate[..], &[][..]),
@@ -3623,6 +3631,127 @@ fn laid_at(text: &str, feature: &str) -> Vec<(f64, f64)> {
         }
     }
     found
+}
+
+#[test]
+fn a_wall_that_lands_on_support_is_laid_as_a_wall() {
+    // A square wall 30 mm across; the layer beneath reaches under its first
+    // 20 mm from the left, and 10 mm of it hang over air: 30 mm of wall with
+    // the 0.2 mm under it at both ends that rest on half the nozzle's width.
+    let walls = [wall(0.0, 0.0, 30.0, 0)];
+    let square = |from: f64, side: f64| ExPolygon {
+        contour: wall(from, from, side, 0).polygon,
+        holes: Vec::new(),
+    };
+    let whole = square(-5.0, 40.0);
+    let cut = |x: f64, width: f64| {
+        let mut part = whole.clone();
+        for point in &mut part.contour.points {
+            point.x = scaled(if point.x < scaled(0.0) { x } else { x + width });
+        }
+        vec![part]
+    };
+    let beneath = cut(-5.0, 25.0);
+    let lengths = |landing: Landing, on: bool, left_out: f64| {
+        let settings = PrintSettings {
+            over_support_surfaces: on,
+            over_support_speed: 37.0,
+            over_support_flow: 0.5,
+            bridges_left_out: left_out,
+            detect_overhang_wall: true,
+            ..overhanging()
+        };
+        let layers: Vec<Layer> = (0..2)
+            .map(|index| Layer {
+                z: 0.2 * f64::from(index + 1),
+                below: if index == 0 { &[] } else { &beneath },
+                landing: Some(&landing),
+                ..one_layer(&walls, &[0..1], &[])[0]
+            })
+            .collect();
+        let (text, _) = print(&layers, &settings);
+        let of = |name: &str| -> f64 {
+            (laid_at(&text, name).iter())
+                .map(|(_, length)| length)
+                .sum::<f64>()
+                .round()
+        };
+        (of("Overhang wall"), of("Wall over support"), text)
+    };
+    let is = |found: (f64, f64, String), over_air: f64, on_support: f64| {
+        assert_eq!((found.0, found.1), (over_air, on_support));
+        found.2
+    };
+    let own = is(lengths(Landing::Nowhere, true, 0.0), 50.0, 0.0);
+    // Off, where the support is does not matter.
+    assert_eq!(own, is(lengths(Landing::Everywhere, false, 0.0), 50.0, 0.0));
+    let landed = is(lengths(Landing::Everywhere, true, 0.0), 0.0, 50.0);
+    assert!(
+        (laid_at(&landed, "Wall over support").iter()).all(|(speed, _)| *speed == 37.0),
+        "{landed}"
+    );
+    // Half of what the outer wall lays for each mm.
+    let rate = |feature: &str| {
+        let (mut kind, mut at, mut fed, mut long) = ("", (0.0, 0.0), 0.0, 0.0);
+        for line in landed.lines() {
+            kind = line.strip_prefix(";TYPE:").unwrap_or(kind);
+            if line.starts_with("G1 ") {
+                let to = (
+                    word(line, 'X').unwrap_or(at.0),
+                    word(line, 'Y').unwrap_or(at.1),
+                );
+                let length = f64::hypot(to.0 - at.0, to.1 - at.1);
+                if let Some(feed) = word(line, 'E')
+                    && kind == feature
+                    && length > 1.0
+                {
+                    (fed, long) = (fed + feed, long + length);
+                }
+                at = to;
+            }
+        }
+        fed / long
+    };
+    let share = rate("Wall over support") / rate("Outer wall");
+    assert!((share - 0.5).abs() < 0.01, "{share}");
+    // Only the right 5 mm held up: that side and 5 mm of each beside it.
+    let right = || cut(25.0, 30.0);
+    is(lengths(Landing::On(right()), true, 0.0), 10.0, 40.0);
+    is(lengths(Landing::Off(right()), true, 0.0), 40.0, 10.0);
+    // It turns two corners, so it is no bridge however long one may be.
+    is(lengths(Landing::Everywhere, true, 100.0), 0.0, 50.0);
+}
+
+#[test]
+fn a_straight_wall_short_enough_for_no_support_stays_a_bridge() {
+    // The layer beneath with a slot 8 mm wide across it.
+    let side = |x0: f64, x1: f64| ExPolygon {
+        contour: Polygon {
+            points: [(x0, -5.0), (x1, -5.0), (x1, 35.0), (x0, 35.0)]
+                .map(|(x, y)| Point2::from_mm(x, y))
+                .to_vec(),
+        },
+        holes: Vec::new(),
+    };
+    let below = overhang::Below::new(&[side(-5.0, 10.0), side(18.0, 35.0)], 1.0).unwrap();
+    let ground = overhang::Ground::new(&Landing::Everywhere).unwrap();
+    let points = [Point2::from_mm(10.2, 0.0), Point2::from_mm(17.8, 0.0)];
+    // 7.6 mm, and a line's width of 0.42 mm at each end: 8.44 mm.
+    let landed = |points: &[Point2], bridgeable: f64| {
+        let parts = ground.split(&below, points, 0.42, bridgeable);
+        assert_eq!(parts.len(), 1);
+        parts[0].1
+    };
+    assert!(landed(&points, 0.0));
+    assert!(landed(&points, 8.4));
+    assert!(!landed(&points, 8.5));
+    // Nothing under one of its ends, or bent on the way: no bridge.
+    assert!(landed(
+        &[Point2::from_mm(10.2, 0.0), Point2::from_mm(15.0, 0.0)],
+        8.5
+    ));
+    let bent = [points[0], Point2::from_mm(14.0, 0.3), points[1]];
+    assert!(landed(&bent, 8.5));
 }
 
 #[test]
@@ -4119,6 +4248,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     };
     let layers = [
         layer(0.2, &plate[..], &[][..]),
@@ -4206,6 +4336,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     };
     let layers = [
         layer(0.2, &plate[..], &[][..]),
@@ -4264,6 +4395,7 @@ fn loops_over_air_go_last_and_those_out_of_reach_after_the_fill() {
     let second = Layer {
         z: 0.4,
         below: &block,
+        landing: None,
         ..one_layer(&loops, &[0..3], &fill)[0]
     };
     let laid = |unsupported_wall_last: bool, infill_first: bool| {

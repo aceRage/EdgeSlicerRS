@@ -105,13 +105,6 @@ use Off::{Blank, Is, Unless};
 const SILENT: &[Silent] = &[
     // Speed and motion.
     // Extrusion.
-    // PerimeterGenerator.hpp l.149: surfaces and walls over support,
-    // printed with their own speed and flow (GCode.cpp l.11261, l.11371).
-    gate(
-        "over_support_surfaces",
-        Is("0"),
-        &["over_support_speed", "over_support_flow"],
-    ),
     // GCode.cpp l.11720: with pressure advance on.
     Silent {
         key: "adaptive_pressure_advance",
@@ -521,14 +514,14 @@ mod tests {
 
     #[test]
     fn where_set_on_an_object_the_value_that_does_nothing_is_not_said() {
-        assert!(off_where_set("over_support_surfaces", "0"));
-        assert!(!off_where_set("over_support_surfaces", "1"));
+        assert!(off_where_set("hollow_interior", "0"));
+        assert!(!off_where_set("hollow_interior", "1"));
         // What is said with another setting is not the table's to weigh.
-        assert!(!off_where_set("over_support_speed", "0"));
+        assert!(!off_where_set("hollow_shell_thickness", "0"));
         assert_eq!(
-            note_where_set("over_support_surfaces", "an object").as_deref(),
+            note_where_set("hollow_interior", "an object").as_deref(),
             Some(
-                "over_support_surfaces: set on an object, not followed; the print is made as if it were \"0\""
+                "hollow_interior: set on an object, not followed; the print is made as if it were \"0\""
             )
         );
         assert_eq!(note_where_set("wall_loops", "an object"), None);

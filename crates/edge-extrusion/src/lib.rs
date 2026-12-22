@@ -5,7 +5,7 @@
 use std::f64::consts::PI;
 
 use edge_config::FloatOrPercent;
-use edge_geom::{Coord, Point2, Polygon, UNITS_PER_MM, scaled};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon, UNITS_PER_MM, scaled};
 
 mod bridge_width;
 
@@ -187,6 +187,9 @@ pub enum Role {
     Perimeter,
     /// A stretch of wall with nothing under it, printed as a bridge.
     OverhangPerimeter,
+    /// A stretch of wall over air with support material under it, printed as
+    /// the wall it is part of (`over_support_surfaces`).
+    OverSupportPerimeter,
     /// Partial fill inside the part.
     SparseInfill,
     /// Full fill inside the part, backing up a top or bottom surface.
@@ -195,6 +198,9 @@ pub enum Role {
     TopSolidInfill,
     /// Fill resting on the bed.
     BottomSurface,
+    /// Fill over air with support material under it, laid as a bottom surface
+    /// (`over_support_surfaces`).
+    BottomOverSupport,
     /// Lines laid again over a finished surface, close together and with
     /// next to no plastic, to smooth it (the reference's `erIroning`).
     Ironing,
@@ -217,6 +223,21 @@ pub enum Role {
     PrimeTower,
     /// The first line a fresh nozzle lays on the tower, put down slowly.
     PrimeLine,
+}
+
+/// Which of what hangs over air on a layer comes to lie on support material
+/// (Print.hpp `OverSupportSettings`, `over_support_below`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Landing {
+    /// None of it: every overhang is over air.
+    #[default]
+    Nowhere,
+    /// All of it.
+    Everywhere,
+    /// What lies within these areas.
+    On(Vec<ExPolygon>),
+    /// All but what lies within these areas.
+    Off(Vec<ExPolygon>),
 }
 
 /// An open line: the centre line the nozzle follows and what it extrudes.

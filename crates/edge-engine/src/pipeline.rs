@@ -7,7 +7,7 @@ use std::{
 use edge_3mf::Body;
 use edge_adhesion::{AdhesionSettings, BrimKind, Footing};
 use edge_config::{ConfigError, FloatOrPercent, Settings, Value};
-use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Landing, Role};
 use edge_gcode::{PrintSettings, Summary};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled, unscaled};
 use edge_infill::{InfillSettings, Surface};
@@ -161,6 +161,9 @@ pub struct Sliced {
     /// What lies under each layer's objects where objects of their own
     /// heights are laid together (`ObjectStage::below`).
     below: Option<Vec<Vec<ExPolygon>>>,
+    /// What of each layer comes to lie on support material; empty where
+    /// nothing is laid any differently for it (`over_support_surfaces`).
+    landings: Vec<Landing>,
     /// The objects on the plate, as seams are placed by them: each one's
     /// bounds across the bed and their middle; its surface, with where
     /// in it the triangles of what is cut out of it start (none for a
@@ -324,6 +327,60 @@ fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> usize {
     (0..objects.len())
         .min_by_key(|&at| (outside(&objects[at]), area(&objects[at])))
         .unwrap_or(0)
+}
+
+/// Which of what hangs over air on each layer comes to lie on support
+/// material (PrintObject.cpp `over_support_settings`,
+/// `build_over_support_below`); none of it without a gap over the supports,
+/// where the part is laid on them as on another part of itself. It goes by
+/// what the settings say the supports hold up, before any is made.
+fn landings_of(
+    settings: &Settings,
+    support: &SupportSettings,
+    annotations: &edge_support::Annotations,
+    count: usize,
+) -> Result<Vec<Landing>, Failure> {
+    if !support.enabled || support.top_z_distance <= 0.0 {
+        return Ok(Vec::new());
+    }
+    // Every overhang is held up by supports that find them for themselves,
+    // but for bridges where those are left out: all of them with normal
+    // supports (`bridge_no_support`), the short ones with trees
+    // (`max_bridge_length`, [`edge_infill::OverSupport::bridgeable`]).
+    let all = support.auto
+        && match support.style {
+            edge_support::Style::Normal => !settings.flag("bridge_no_support")?.unwrap_or(false),
+            edge_support::Style::Tree => {
+                support.interface_top_layers > 0 && !support.critical_regions_only
+            }
+        };
+    let of = |areas: &[Vec<ExPolygon>], index: usize| areas.get(index).cloned().unwrap_or_default();
+    (0..count)
+        .map(|index| {
+            // Grown a little (`slice_support_annotations`), as painted ones
+            // come as thin strips.
+            let mut blocked = of(&annotations.blockers, index);
+            if !blocked.is_empty() {
+                blocked = edge_clip::offset(&blocked, scaled(0.1), edge_clip::Join::MITER)?;
+            }
+            let asked = of(&annotations.enforcers, index);
+            Ok(if index == 0 {
+                Landing::Nowhere
+            } else if all && blocked.is_empty() {
+                Landing::Everywhere
+            } else if all {
+                Landing::Off(blocked)
+            } else if asked.is_empty() {
+                Landing::Nowhere
+            } else {
+                Landing::On(if blocked.is_empty() {
+                    asked
+                } else {
+                    edge_clip::difference(&asked, &blocked)?
+                })
+            })
+        })
+        .collect()
 }
 
 /// Supports for each object by itself, laid about its own middle, as the
@@ -1519,6 +1576,34 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .to_owned(),
             );
         }
+        // What comes to lie on them, where that is laid as walls and bottoms
+        // rather than as bridges.
+        let landings = if (stages.iter()).any(|own| own.infill.over_support_surfaces) {
+            landings_of(&settings, &support, &annotations, layers.len())?
+        } else {
+            Vec::new()
+        };
+        let bridgeable = if support.style == edge_support::Style::Tree {
+            settings
+                .float("max_bridge_length")?
+                .unwrap_or(10.0)
+                .max(0.0)
+        } else {
+            0.0
+        };
+        // Which of a filament's or a region's faces do: one that asks for it.
+        let over_support_of: Vec<Option<edge_infill::OverSupport<'_>>> = (stages.iter())
+            .map(|own| {
+                if landings.is_empty() || !own.infill.over_support_surfaces {
+                    return Ok(None);
+                }
+                Ok(Some(edge_infill::OverSupport {
+                    layers: &landings,
+                    bridgeable: scaled(bridgeable),
+                    walls: own.infill.wall_band(layer_height)?,
+                }))
+            })
+            .collect::<Result<_, edge_extrusion::FlowError>>()?;
         let support_time = started.elapsed();
 
         step(watch, Stage::Fill)?;
@@ -1596,20 +1681,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .enumerate()
             .map(|(filament, inside_walls)| -> Result<Classified, String> {
                 let (shells, anchoring) = (&shells_of[filament], &anchoring_of[filament]);
+                let over_support = &over_support_of[filament];
                 let slices: Vec<&[ExPolygon]> = (0..layers.len())
                     .map(|index| share(filament, index))
                     .collect();
                 let sheltered =
-                    edge_infill::internal(&slices, &outlines, shells).map_err(|e| e.to_string())?;
+                    edge_infill::internal(&slices, &outlines, shells, over_support.as_ref())
+                        .map_err(|e| e.to_string())?;
                 // Whatever the filament, a surface is a top or a bottom by
                 // what the whole part has above and below it.
-                let mut surfaces = edge_infill::classify(
+                let mut surfaces = edge_infill::classify_over(
                     &slices,
                     &outlines,
                     inside_walls,
                     &inside_all,
                     &thick,
                     shells,
+                    over_support.as_ref(),
                 )
                 .map_err(|e| e.to_string())?;
                 // A vase is solid only in its bottom layers, the last of
@@ -1994,11 +2082,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 .map_or(layers.len() - 1, |&(_, _, last)| last)
                                 == index
                         };
+                        let landed = match &over_support_of[filament] {
+                            Some(over) if index > 0 => {
+                                over.split(index, &faces[index].1)
+                                    .map_err(|e| e.to_string())?
+                                    .0
+                            }
+                            _ => Vec::new(),
+                        };
                         let areas = edge_infill::ironing_areas(
                             &edge_infill::IronedLayer {
                                 slices: slices[index],
                                 faces: &faces[index],
                                 on_bed: index == 0,
+                                landed: &landed,
                                 surfaces: &surfaces[index],
                                 // As modelled: the reference keeps a layer
                                 // shrunk against elephant foot its outline
@@ -2113,6 +2210,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ],
             body_keys,
             below: None,
+            landings,
         })
     };
     let ObjectStage {
@@ -2155,6 +2253,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ],
         body_keys: _,
         below,
+        landings,
     } = if layering.plain() {
         object_stage(
             &bodies,
@@ -3212,6 +3311,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         layers,
         modelled,
         below,
+        landings,
         seams,
         measured,
         used: tools,
@@ -3294,6 +3394,9 @@ pub(crate) struct ObjectStage {
     /// what lies under each layer's objects, each on its own layer below.
     /// None where the layer below is what lies under them.
     pub(crate) below: Option<Vec<Vec<ExPolygon>>>,
+    /// What of each layer comes to lie on support material; empty where
+    /// nothing is laid any differently for it (`over_support_surfaces`).
+    pub(crate) landings: Vec<Landing>,
 }
 
 /// What [`plate_facts`] works from.
@@ -3889,6 +3992,7 @@ impl Sliced {
                         None if index > 0 => outlines[index - 1],
                         None => &[],
                     },
+                    landing: self.landings.get(index),
                     region: region_of[*filament],
                 }
             })
@@ -4365,5 +4469,69 @@ mod tests {
             assert_eq!(first, second);
         }
         assert!(held > 0, "the shelves needed supports");
+    }
+
+    #[test]
+    fn overhangs_land_where_the_settings_put_supports() {
+        let square = |low: f64, high: f64| {
+            vec![ExPolygon {
+                contour: Polygon {
+                    points: [(low, low), (high, low), (high, high), (low, high)]
+                        .map(|(x, y)| Point2::from_mm(x, y))
+                        .to_vec(),
+                },
+                holes: Vec::new(),
+            }]
+        };
+        let of = |json: &str, enforced: bool, blocked: bool| {
+            let settings = Settings::from_json(json).unwrap();
+            let support = SupportSettings::from_settings(&settings).unwrap();
+            let layers = |given: bool, low: f64| {
+                if given {
+                    vec![Vec::new(), square(low, 10.0), Vec::new()]
+                } else {
+                    Vec::new()
+                }
+            };
+            let annotations = edge_support::Annotations {
+                enforcers: layers(enforced, 0.0),
+                blockers: layers(blocked, 5.0),
+                ..Default::default()
+            };
+            landings_of(&settings, &support, &annotations, 3).unwrap()
+        };
+        use Landing::{Everywhere, Nowhere};
+        let normal = r#"{"enable_support": "1", "support_type": "normal(auto)"}"#;
+        // The first layer is on the bed.
+        assert_eq!(of(normal, false, false), [Nowhere, Everywhere, Everywhere]);
+        // A blocker, grown by 0.1 mm, on its own layer only.
+        let found = of(normal, true, true);
+        assert_eq!(found[2], Everywhere);
+        let Landing::Off(areas) = &found[1] else {
+            panic!("{found:?}");
+        };
+        assert!((areas[0].area_mm2() - 5.2 * 5.2).abs() < 1e-3);
+        // By hand, only where a part asks for it.
+        let manual = r#"{"enable_support": "1", "support_type": "normal(manual)"}"#;
+        assert_eq!(of(manual, false, true), [Nowhere, Nowhere, Nowhere]);
+        let found = of(manual, true, true);
+        assert_eq!(found[2], Nowhere);
+        let Landing::On(areas) = &found[1] else {
+            panic!("{found:?}");
+        };
+        assert!((areas[0].area_mm2() - (100.0 - 5.1 * 5.1)).abs() < 1e-3);
+        // Nowhere without supports, without a gap over them, and where they
+        // leave every bridge out.
+        for json in [
+            r#"{"enable_support": "0", "support_type": "normal(auto)"}"#,
+            r#"{"enable_support": "1", "support_type": "normal(auto)", "support_top_z_distance": "0"}"#,
+            r#"{"enable_support": "1", "support_type": "normal(auto)", "bridge_no_support": "1"}"#,
+            r#"{"enable_support": "1", "support_type": "tree(auto)", "support_critical_regions_only": "1"}"#,
+        ] {
+            assert!(
+                of(json, false, false).iter().all(|on| *on == Nowhere),
+                "{json}"
+            );
+        }
     }
 }

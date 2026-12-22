@@ -148,7 +148,7 @@ impl SmallArea {
         !path.looped()
             && match path.role {
                 Role::TopSolidInfill => self.top,
-                Role::BottomSurface => self.bottom,
+                Role::BottomSurface | Role::BottomOverSupport => self.bottom,
                 Role::SolidInfill => self.solid,
                 _ => false,
             }
@@ -426,6 +426,7 @@ mod tests {
             paths,
             shelter: &[],
             below: &[],
+            landing: None,
         }];
         let mut out = Vec::new();
         crate::write(&mut out, &layers, &settings).unwrap();

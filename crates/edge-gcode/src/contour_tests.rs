@@ -97,6 +97,7 @@ fn written(settings: &PrintSettings, speed_scaling: bool) -> String {
         paths: &paths,
         shelter: &[],
         below: &[],
+        landing: None,
     };
     let flat = LayerProfiles::default();
     let profiles = LayerProfiles {
@@ -276,6 +277,7 @@ fn without_contours_the_writer_lays_what_it_always_has() {
         paths: &paths,
         shelter: &[],
         below: &[],
+        landing: None,
     };
     let settings = settings();
     let mut plain = Vec::new();

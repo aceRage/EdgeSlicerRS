@@ -259,10 +259,15 @@ SHAPES["halfmod"] = [(125.5, 126, 0, 20, 20, 20), (135.5, 121, -1, 15, 30, 22)]
 SHAPES["twomod"] = SHAPES["halfmod"] + [(120.5, 121, -1, 30, 15, 22)]
 SHAPES["rangecube"] = [(125.5, 126, 0, 20, 20, 20)]
 SHAPES["blocker"] = SHAPES["mushroom"] + [(110.5, 111, 0, 25, 50, 9.9)]
+# The same with the blocker, or an enforcer, reaching up through the cap.
+SHAPES["capblocker"] = SHAPES["mushroom"] + [(110.5, 111, 0, 25, 50, 20)]
+SHAPES["capenforcer"] = SHAPES["capblocker"]
 KINDS = {
     "halfmod": ["normal_part", "modifier_part"],
     "twomod": ["normal_part", "modifier_part", "modifier_part"],
     "blocker": ["normal_part", "normal_part", "support_blocker"],
+    "capblocker": ["normal_part", "normal_part", "support_blocker"],
+    "capenforcer": ["normal_part", "normal_part", "support_enforcer"],
     "enforcer": ["normal_part", "support_enforcer"],
     "painted": ["normal_part"],
 }

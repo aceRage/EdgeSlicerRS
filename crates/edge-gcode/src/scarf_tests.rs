@@ -387,6 +387,7 @@ fn printed(loops: &[ExtrusionLoop], below: &[ExPolygon], settings: &PrintSetting
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     };
     let mut out = Vec::new();
     write(&mut out, &[layer(0.2, &[]), layer(0.4, below)], settings).unwrap();
@@ -899,6 +900,7 @@ fn a_conditional_scarf_wants_a_smooth_loop_resting_on_the_layer_beneath() {
             paths: &[],
             shelter: &[],
             below,
+            landing: None,
         };
         let mut out = Vec::new();
         write(&mut out, &[layer(0.2, &[]), layer(0.4, below)], &both).unwrap();

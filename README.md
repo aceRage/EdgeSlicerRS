@@ -2468,6 +2468,16 @@ that widens; inner walls at 150 mm/s) the print takes 4m 00s there and
 setting off; 131 and 88 mm of inner wall go at 11 mm/s, and with the slips
 copied 131 and 131. Bridge lines slowed at their ends on `counterbore` with
 18 mm/s for a line half supported: 398 mm there, 394 here, of 1546 and 1543.
+With `over_support_surfaces` walls and undersides over air that come to lie
+on support are laid as the wall or bottom they are part of, with
+`over_support_flow` and `over_support_speed`: everywhere with automatic
+supports but under blockers, only in enforcers with manual ones, and not
+where the supports leave out a short bridge. On `mushroom` 1953 mm of fill
+and 233 mm of wall are named so in both, at the same speeds, and on
+`capblocker` and `capenforcer` (half the cap) 962 and 116 mm, and 976 and
+117 mm, in both. With no gap over the supports
+(`support_top_z_distance` 0) the reference lays all undersides on automatic
+supports as plain bottoms, and here they are still bridges.
 Infill is not all a port yet: solid lines are joined along
 the walls in sweep order, each to its neighbour on the next row no
 further than three spacings, as the reference's rectilinear fill joins

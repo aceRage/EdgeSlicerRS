@@ -2226,7 +2226,7 @@ impl Session {
 
 /// The features in the order the reference's legend lists them: that of
 /// its roles (libvgcode `EGCodeExtrusionRole`).
-const LEGEND: [Role; 16] = [
+const LEGEND: [Role; 18] = [
     Role::Perimeter,
     Role::ExternalPerimeter,
     Role::OverhangPerimeter,
@@ -2243,6 +2243,8 @@ const LEGEND: [Role; 16] = [
     Role::BottomSurface,
     Role::InternalBridge,
     Role::Brim,
+    Role::OverSupportPerimeter,
+    Role::BottomOverSupport,
 ];
 
 fn summary(done: &Done, plate: Option<u32>) -> Value {

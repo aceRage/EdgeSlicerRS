@@ -1184,6 +1184,7 @@ mod tests {
             paths: &[],
             shelter: &[],
             below: &[],
+            landing: None,
         };
         let a = [part(0), part(2)];
         let b = [part(0), part(1)];

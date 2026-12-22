@@ -98,6 +98,9 @@ impl ExtraBridgeLayer {
 pub struct InfillSettings {
     pub top_shell_layers: usize,
     pub bottom_shell_layers: usize,
+    /// Bottoms over air that come to lie on support material are laid as
+    /// bottoms, not as bridges (`over_support_surfaces`).
+    pub over_support_surfaces: bool,
     /// The least a top shell and a bottom shell are to measure, in mm
     /// (`top_shell_thickness`, `bottom_shell_thickness`): layers are
     /// added to the count until it is reached. Zero leaves it to the
@@ -347,6 +350,7 @@ impl Default for InfillSettings {
         Self {
             top_shell_layers: 4,
             bottom_shell_layers: 3,
+            over_support_surfaces: false,
             top_shell_thickness: 0.6,
             bottom_shell_thickness: 0.0,
             sparse_infill_density_percent: 20.0,
@@ -763,6 +767,7 @@ impl InfillSettings {
         Ok(Self {
             top_shell_layers,
             bottom_shell_layers: count("bottom_shell_layers", defaults.bottom_shell_layers)?,
+            over_support_surfaces: settings.flag("over_support_surfaces")?.unwrap_or(false),
             top_shell_thickness: thickness("top_shell_thickness", defaults.top_shell_thickness)?,
             bottom_shell_thickness: thickness(
                 "bottom_shell_thickness",
@@ -980,6 +985,20 @@ impl InfillSettings {
             // Set by the caller where shares are shells of their own.
             interface: false,
         })
+    }
+
+    /// What the walls take of a face's size on both its sides together, as
+    /// the reference counts it off before it looks whether a bridge is
+    /// short (PrintObject.cpp `detect_surfaces_type`, `wall_band`).
+    pub fn wall_band(&self, layer_height: f64) -> Result<Coord, FlowError> {
+        let inner = Flow::from_widths(
+            &self.widths,
+            self.inner_wall_line_width,
+            Flow::auto_width(self.widths.nozzle_diameter),
+            layer_height,
+            false,
+        )?;
+        Ok(2 * self.wall_loops as Coord * inner.scaled_spacing())
     }
 
     /// The one set of walls a layer of this height would have were it

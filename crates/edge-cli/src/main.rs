@@ -873,7 +873,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         infill.sparse_infill_density_percent,
         infill.pattern,
         area_of(SurfaceKind::Top),
-        area_of(SurfaceKind::Bottom),
+        area_of(SurfaceKind::Bottom) + area_of(SurfaceKind::OverSupport),
         area_of(SurfaceKind::Bridge),
         area_of(SurfaceKind::InternalSolid),
         area_of(SurfaceKind::InternalBridge),
@@ -1184,6 +1184,7 @@ fn svg(layer: &LayerRegions, perimeters: &Perimeters, fills: &[ExtrusionPath]) -
         let colour = match line.role {
             Role::TopSolidInfill => "#2a9d8f",
             Role::BottomSurface => "#8d6e63",
+            Role::BottomOverSupport => "#4a7bd0",
             Role::BridgeInfill => "#d62828",
             Role::InternalBridge => "#e76f51",
             Role::SolidInfill => "#b5651d",

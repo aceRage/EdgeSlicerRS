@@ -112,6 +112,17 @@ pub struct PrintSettings {
     /// line's width), so the wall an overhang is laid against is slowed
     /// and cooled as part of it. None when off.
     pub overhang_shadow: Option<(f64, f64)>,
+    /// What hangs over air but comes to lie on support material is laid as
+    /// the wall or the bottom it is part of (`over_support_surfaces`), with
+    /// its own share of the plastic (`over_support_flow`) and its own speed
+    /// (`over_support_speed`, 0 for the outer wall's).
+    pub over_support_surfaces: bool,
+    pub over_support_flow: f64,
+    pub over_support_speed: f64,
+    /// The supports leave out a straight wall over air no longer than this
+    /// between two that hold it up (`max_bridge_length` with tree supports);
+    /// 0 for none left out.
+    pub bridges_left_out: f64,
     /// The fan for bridges and overhangs; none when they get the layer's.
     pub overhang_fan: Option<OverhangFan>,
     /// A bridge's plastic as a share of a normal line's, and whether it
@@ -569,6 +580,10 @@ impl Default for PrintSettings {
             resonance_avoidance: None,
             slowdown_for_curled_perimeters: false,
             overhang_shadow: None,
+            over_support_surfaces: false,
+            over_support_flow: 1.0,
+            over_support_speed: 0.0,
+            bridges_left_out: 0.0,
             overhang_fan: Some(OverhangFan {
                 speed: 100.0,
                 at: Some(0.05),
@@ -1111,6 +1126,14 @@ impl PrintSettings {
                 listed_share("overhang_4_4_speed", defaults.overhang_speeds[3])?,
             ],
             slowdown_for_curled_perimeters: flag("slowdown_for_curled_perimeters", false)?,
+            over_support_surfaces: flag("over_support_surfaces", false)?,
+            over_support_flow: number("over_support_flow", 1.0)?,
+            over_support_speed: number("over_support_speed", 0.0)?,
+            bridges_left_out: if settings.text("support_type") == Some("tree(auto)") {
+                number("max_bridge_length", 10.0)?.max(0.0)
+            } else {
+                0.0
+            },
             overhang_shadow: if flag("overhang_shadow_inner_wall", false)? {
                 let percent = |key: &str, default: f64| -> Result<f64, ConfigError> {
                     Ok(match settings.float_or_percent(key)? {
@@ -2121,7 +2144,7 @@ impl Jerks {
         })
         .or_else(|| match role {
             BridgeInfill | InternalBridge | SparseInfill | SolidInfill | TopSolidInfill
-            | BottomSurface | Ironing => set(self.infill),
+            | BottomSurface | BottomOverSupport | Ironing => set(self.infill),
             _ => None,
         })
         .unwrap_or(self.default)

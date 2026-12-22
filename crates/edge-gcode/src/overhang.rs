@@ -27,6 +27,7 @@
 
 use std::cell::Cell;
 
+use edge_extrusion::Landing;
 use edge_geom::{ExPolygon, Point2, scaled, unscaled};
 
 /// The reference's `EPSILON` (libslic3r.h), in mm.
@@ -630,6 +631,83 @@ fn within(
     let middle = (middle, below.signed_distance(middle.0, middle.1));
     within(below, by, from, middle, length / 2.0, halvings - 1)
         && within(below, by, middle, to, length / 2.0, halvings - 1)
+}
+
+/// Where there is support material under a layer, for its walls
+/// ([`edge_extrusion::Landing`]).
+pub(crate) enum Ground {
+    Everywhere,
+    On(Below),
+    Off(Below),
+}
+
+impl Ground {
+    /// None where there is none.
+    pub(crate) fn new(landing: &Landing) -> Option<Self> {
+        match landing {
+            Landing::Nowhere => None,
+            Landing::Everywhere => Some(Self::Everywhere),
+            Landing::On(areas) => Below::new(areas, GROUND).map(Self::On),
+            Landing::Off(areas) => {
+                Some(Below::new(areas, GROUND).map_or(Self::Everywhere, Self::Off))
+            }
+        }
+    }
+
+    /// A stretch of wall that hangs clear of the layer beneath, cut into the
+    /// parts that lie on support material and those over air, in order: true
+    /// for the first (PerimeterGenerator.cpp `over_support_region`). A
+    /// straight stretch that has the layer beneath under both its ends,
+    /// `line` mm on, and is no longer than `bridgeable` mm with that, is over
+    /// air: the supports leave it out as a bridge.
+    pub(crate) fn split(
+        &self,
+        below: &Below,
+        points: &[Point2],
+        line: f64,
+        bridgeable: f64,
+    ) -> Vec<(Vec<Point2>, bool)> {
+        if bridgeable > 0.0 && bridged(below, points, line, bridgeable) {
+            return vec![(points.to_vec(), false)];
+        }
+        match self {
+            Self::Everywhere => vec![(points.to_vec(), true)],
+            Self::On(areas) | Self::Off(areas) => (stretches(areas, 0.0, points).into_iter())
+                .map(|part| {
+                    let within = !part.clear;
+                    (part.points, within == matches!(self, Self::On(_)))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// How far from the edge of the areas with support a point is told apart
+/// without counting edges, in mm.
+const GROUND: f64 = 1.0;
+
+/// Whether a stretch over air is a bridge the supports leave out
+/// (PrintObject.cpp `remove_bridges_from_contacts`).
+fn bridged(below: &Below, points: &[Point2], line: f64, bridgeable: f64) -> bool {
+    let mm = |point: &Point2| (unscaled(point.x), unscaled(point.y));
+    let (Some(first), Some(last)) = (points.first().map(mm), points.last().map(mm)) else {
+        return false;
+    };
+    let length = (last.0 - first.0).hypot(last.1 - first.1);
+    if length == 0.0 || length + 2.0 * line > bridgeable {
+        return false;
+    }
+    let way = ((last.0 - first.0) / length, (last.1 - first.1) / length);
+    // `Polyline::is_straight`: no piece turned by more than `EPSILON`.
+    let straight = points.windows(2).all(|pair| {
+        let (a, b) = (mm(&pair[0]), mm(&pair[1]));
+        let (x, y) = (b.0 - a.0, b.1 - a.1);
+        (way.0 * y - way.1 * x).abs() <= EPSILON * x.hypot(y)
+    });
+    straight
+        && [(first, -line), (last, line)]
+            .iter()
+            .all(|(end, on)| below.signed_distance(end.0 + on * way.0, end.1 + on * way.1) < 0.0)
 }
 
 /// The speed of a line by how far it is short of full support

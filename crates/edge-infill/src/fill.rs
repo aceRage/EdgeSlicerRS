@@ -588,9 +588,14 @@ pub fn fill_within(
                     .angle
                     .unwrap_or_else(|| params.internal_bridge_angle(layer_index))],
             ),
-            SurfaceKind::Bottom => (
+            // On support it is a bottom in all but its role.
+            SurfaceKind::Bottom | SurfaceKind::OverSupport => (
                 params.solid,
-                Role::BottomSurface,
+                if surface.kind == SurfaceKind::OverSupport {
+                    Role::BottomOverSupport
+                } else {
+                    Role::BottomSurface
+                },
                 params.solid.spacing,
                 Lay::Turned {
                     joined: params.bottom_joined,
@@ -1145,8 +1150,10 @@ pub fn fill_within(
             // (FillBase.cpp `_create_gap_fill`, `params.density >= 1`).
             (_, SurfaceKind::InternalSolid) if params.solid_density(layer_index) < 1.0 => false,
             (_, SurfaceKind::Top) if params.top_density < 1.0 => false,
-            (_, SurfaceKind::Bottom) if params.bottom_density < 1.0 => false,
-            (_, SurfaceKind::Top | SurfaceKind::Bottom) => true,
+            (_, SurfaceKind::Bottom | SurfaceKind::OverSupport) if params.bottom_density < 1.0 => {
+                false
+            }
+            (_, SurfaceKind::Top | SurfaceKind::Bottom | SurfaceKind::OverSupport) => true,
             (GapFillTarget::Everywhere, SurfaceKind::InternalSolid) => true,
             _ => false,
         };
