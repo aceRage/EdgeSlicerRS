@@ -136,39 +136,29 @@ pub(crate) fn object_notes<'a>(
     Ok(notes)
 }
 
-/// The vase's solid bottom: `bottom_shell_layers` layers, and more while
-/// the layers sliced are below `bottom_shell_thickness`; `slices` are the
-/// heights the layers are sliced at, from the object's bottom
-/// (PrintObjectSlice.cpp `slice_volumes`, `slicing_mode_normal_below_layer`).
-/// Above it each layer is sliced to its largest outline alone, its holes
-/// closed (`PositiveLargestContour`).
-pub(crate) fn sliced_from(settings: &Settings, slices: &[f64]) -> Result<usize, ConfigError> {
-    let (layers, thickness) = bottom(settings)?;
-    let mut from = layers;
-    while from < slices.len() && slices[from] < thickness - 1e-4 {
-        from += 1;
-    }
-    Ok(from)
-}
-
-/// `bottom_shell_layers` and `bottom_shell_thickness`.
-pub(crate) fn bottom(settings: &Settings) -> Result<(usize, f64), ConfigError> {
+/// How many layers the vase's solid bottom has: `bottom_shell_layers`, and
+/// more while they come to less than `bottom_shell_thickness`; none where
+/// no bottom layers are asked for, whatever the thickness. `bottom_of` is
+/// where one of the `count` layers starts, from the object's bottom.
+///
+/// The one count (PrintObject.cpp `spiral_vase_bottom_layers`) that says
+/// from where the vase is sliced to its largest outline alone, its holes
+/// closed; has a single wall round it; is filled with nothing; and is laid
+/// as a spiral.
+pub(crate) fn bottom_layers(
+    settings: &Settings,
+    count: usize,
+    bottom_of: impl Fn(usize) -> f64,
+) -> Result<usize, ConfigError> {
     let layers = settings.integer("bottom_shell_layers")?.unwrap_or(3).max(0) as usize;
     let thickness = settings.float("bottom_shell_thickness")?.unwrap_or(0.0);
-    Ok((layers, thickness))
-}
-
-/// Whether layer `index` of an object, whose top is `print_z` above its
-/// bottom, has its walls made as a vase's (LayerRegion.cpp
-/// `make_perimeters`, `spiral_mode`): above the bottom layers and
-/// `bottom_shell_thickness`.
-pub(crate) fn walls_spiral(
-    settings: &Settings,
-    index: usize,
-    print_z: f64,
-) -> Result<bool, ConfigError> {
-    let (layers, thickness) = bottom(settings)?;
-    Ok(index >= layers && print_z >= thickness - 1e-4)
+    if layers == 0 {
+        return Ok(0);
+    }
+    let least = layers.min(count);
+    Ok((least..count)
+        .find(|index| bottom_of(*index) >= thickness - 1e-4)
+        .unwrap_or(count))
 }
 
 /// What decides which layers are laid as a spiral, beside each layer's
@@ -322,16 +312,25 @@ mod tests {
         assert!(notes[0].contains("the object Vase uses other values"));
     }
 
+    /// PrintObject.cpp `spiral_vase_bottom_layers`.
     #[test]
-    fn the_bottom_is_its_layers_and_its_thickness() {
-        let settings =
-            Settings::from_json(r#"{"bottom_shell_layers": "2", "bottom_shell_thickness": "0.9"}"#)
-                .unwrap();
-        // Sliced at the middle of 0.2 mm layers over a first of 0.25.
-        let slices = [0.125, 0.35, 0.55, 0.75, 0.95, 1.15];
-        assert_eq!(sliced_from(&settings, &slices).unwrap(), 4);
-        assert!(!walls_spiral(&settings, 3, 0.85).unwrap());
-        assert!(walls_spiral(&settings, 4, 1.05).unwrap());
+    fn a_vases_bottom_is_as_thick_as_asked_and_none_where_none_is_asked() {
+        // Layers of 0.2 mm.
+        let count = |layers: u32, thickness: f64, of: usize| {
+            let json = format!(
+                r#"{{"bottom_shell_layers": "{layers}", "bottom_shell_thickness": "{thickness}"}}"#
+            );
+            let settings = Settings::from_json(&json).unwrap();
+            bottom_layers(&settings, of, |index| index as f64 * 0.2).unwrap()
+        };
+        assert_eq!(count(3, 0.0, 50), 3);
+        assert_eq!(count(3, 0.6, 50), 3);
+        // The fourth starts at 0.6, the fifth at 0.8.
+        assert_eq!(count(3, 0.7, 50), 4);
+        assert_eq!(count(3, 0.8, 50), 4);
+        assert_eq!(count(0, 1.0, 50), 0);
+        assert_eq!(count(3, 0.0, 2), 2);
+        assert_eq!(count(3, 9.0, 5), 5);
     }
 
     #[test]

@@ -166,6 +166,9 @@ pub struct InfillSettings {
     pub sparse_infill_line_width: FloatOrPercent,
     pub internal_solid_infill_line_width: FloatOrPercent,
     pub top_surface_line_width: FloatOrPercent,
+    /// In mm: what the first layer's fill takes in place of the first
+    /// layer's own width; 0 for that.
+    pub initial_layer_infill_line_width: f64,
     pub outer_wall_line_width: FloatOrPercent,
     pub inner_wall_line_width: FloatOrPercent,
     /// How many walls there are, which sets how far a surface reaches
@@ -373,6 +376,7 @@ impl Default for InfillSettings {
             sparse_infill_line_width: unset,
             internal_solid_infill_line_width: unset,
             top_surface_line_width: unset,
+            initial_layer_infill_line_width: 0.0,
             outer_wall_line_width: unset,
             inner_wall_line_width: unset,
             wall_loops: 2,
@@ -823,6 +827,9 @@ impl InfillSettings {
             sparse_infill_line_width: width("sparse_infill_line_width")?,
             internal_solid_infill_line_width: width("internal_solid_infill_line_width")?,
             top_surface_line_width: width("top_surface_line_width")?,
+            initial_layer_infill_line_width: edge_extrusion::initial_layer_infill_line_width(
+                settings,
+            )?,
             outer_wall_line_width: width("outer_wall_line_width")?,
             inner_wall_line_width: width("inner_wall_line_width")?,
             wall_loops: count("wall_loops", defaults.wall_loops)?,
@@ -1167,8 +1174,12 @@ impl InfillSettings {
     /// What filling a layer of this height needs.
     pub fn params(&self, layer_height: f64, first_layer: bool) -> Result<FillParams, FlowError> {
         let nozzle = self.widths.nozzle_diameter;
-        let flow =
-            |width, auto| Flow::from_widths(&self.widths, width, auto, layer_height, first_layer);
+        let mut widths = self.widths;
+        if self.initial_layer_infill_line_width > 0.0 {
+            widths.initial_layer_line_width =
+                FloatOrPercent::Value(self.initial_layer_infill_line_width);
+        }
+        let flow = |width, auto| Flow::from_widths(&widths, width, auto, layer_height, first_layer);
         let sparse = flow(self.sparse_infill_line_width, Flow::auto_width(nozzle))?;
         let solid = flow(
             self.internal_solid_infill_line_width,
@@ -1862,7 +1873,7 @@ mod tests {
         // round thread. The first layer, where nothing bridges, is not
         // judged and is left as it was.
         assert!(read(r#"{"bridge_line_width": "0.45"}"#).is_err());
-        let thin = read(r#"{"bridge_line_width": "0.2", "thick_bridges": "0"}"#).unwrap();
+        let thin = read(r#"{"bridge_line_width": "0.19", "thick_bridges": "0"}"#).unwrap();
         assert!(thin.params(0.2, false).is_err());
         assert_eq!(thin.params(0.25, true), unset_first(&thin));
         let threads = read(
@@ -2018,5 +2029,28 @@ mod tests {
             ..settings.clone()
         }
         .params(0.25, true)
+    }
+
+    /// PrintRegion.cpp `PrintRegion::flow`: the first layer's fill at a
+    /// width of its own, unless each nozzle's process has one.
+    #[test]
+    fn the_first_layers_fill_has_a_width_of_its_own() {
+        let widths = |more: &str, first: bool| {
+            let json = format!(
+                r#"{{"initial_layer_line_width": "0.5", "sparse_infill_line_width": "0.45",
+                "internal_solid_infill_line_width": "0.42", "top_surface_line_width": "0.4",
+                "nozzle_diameter": ["0.4"]{more}}}"#
+            );
+            let settings = Settings::from_json(&json).unwrap();
+            let fill = InfillSettings::from_settings(&settings).unwrap();
+            let params = fill.params(0.2, first).unwrap();
+            [params.sparse, params.solid, params.top].map(|flow| flow.width)
+        };
+        let own = r#", "initial_layer_infill_line_width": "0.62""#;
+        assert_eq!(widths("", true), [0.5; 3]);
+        assert_eq!(widths(own, true), [0.62; 3]);
+        assert_eq!(widths(own, false), [0.45, 0.42, 0.4]);
+        let nozzles = format!(r#"{own}, "nozzle_initial_layer_line_width": ["0.5", "0.62"]"#);
+        assert_eq!(widths(&nozzles, true), [0.5; 3]);
     }
 }
