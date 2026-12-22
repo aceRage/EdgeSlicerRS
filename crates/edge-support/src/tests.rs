@@ -1243,3 +1243,55 @@ fn supports_stand_on_a_raft_and_trees_go_through_it() {
         }
     }
 }
+
+/// The reference reads `support_type` for a raft whether supports are on
+/// or not: the same cube's contact layer is squared off to the grid with
+/// "normal(auto)" and not with "tree(auto)".
+#[test]
+fn a_raft_alone_is_laid_as_its_kind_of_supports_would_lay_it() {
+    let read =
+        |json: &str| SupportSettings::from_settings(&Settings::from_json(json).unwrap()).unwrap();
+    let tree = read(r#"{"enable_support": "0", "raft_layers": "2", "support_type": "tree(auto)"}"#);
+    assert!(!tree.enabled);
+    assert_eq!(tree.style, Style::Tree);
+    let normal =
+        read(r#"{"enable_support": "0", "raft_layers": "2", "support_type": "normal(auto)"}"#);
+    assert_eq!(normal.style, Style::Normal);
+}
+
+/// `tree_support_wall_count` edges normal supports' bodies too, with one
+/// wall whatever it says (SupportParameters.hpp `with_sheath`), and
+/// nothing changes at 0.
+#[test]
+fn walls_go_round_normal_supports_when_asked_for() {
+    let walled = |count: usize| {
+        supports(
+            &mushroom(),
+            &SupportSettings {
+                style: Style::Normal,
+                tree_wall_count: count,
+                ..on()
+            },
+        )
+    };
+    // How far apart a layer's first and last points of the closed lines
+    // are, over the first layer and under the dense ones.
+    let closed = |layers: &[Vec<ExtrusionPath>]| {
+        (layers[4].iter())
+            .filter(|path| path.points.len() > 3 && path.points.first() == path.points.last())
+            .count()
+    };
+    let (none, one, two) = (walled(0), walled(1), walled(2));
+    assert_eq!(closed(&none), 0);
+    assert!(closed(&one) > 0);
+    let body = |layers: &[Vec<ExtrusionPath>]| laid(&layers[4], Role::Support);
+    assert!(
+        body(&one) > body(&none) * 1.05,
+        "{} {}",
+        body(&one),
+        body(&none)
+    );
+    assert_eq!(body(&one), body(&two));
+    // The first layer has its edge either way.
+    assert_eq!(laid(&none[0], Role::Support), laid(&one[0], Role::Support));
+}
