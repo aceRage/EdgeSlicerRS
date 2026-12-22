@@ -188,6 +188,11 @@ pub struct Layer<'a> {
     pub around: &'a [ExtrusionLoop],
     /// Support lines, printed before the part so it has them to rest on.
     pub support: &'a [ExtrusionPath],
+    /// The settings each of `support`'s lines is laid with, where an
+    /// object sets speeds of its own for its supports: an index into the
+    /// regions' settings, as `region` is one, or none for the filament's
+    /// own. Empty for the filament's own throughout.
+    pub support_own: &'a [Option<usize>],
     pub loops: &'a [ExtrusionLoop],
     /// Which of `loops` make up each island.
     pub islands: &'a [Range<usize>],
@@ -3715,7 +3720,7 @@ impl Writer<'_> {
             if self.labelling().is_none() && !by_copy {
                 let around: Vec<&ExtrusionLoop> = layer.around.iter().collect();
                 self.around(&around)?;
-                self.support(&layer.support.iter().collect::<Vec<_>>())?;
+                self.support(layer, |_| true)?;
                 let islands: Vec<usize> = (0..layer.islands.len()).collect();
                 self.part_islands(layer, &homes, &islands, None, ironing_fan, picture)?;
                 continue;
@@ -3757,11 +3762,7 @@ impl Writer<'_> {
                     .map(|(around, _)| around)
                     .collect();
                 self.around(&own)?;
-                let support: Vec<&ExtrusionPath> = (layer.support.iter().zip(&support_of))
-                    .filter(|(_, owner)| **owner == copy)
-                    .map(|(line, _)| line)
-                    .collect();
-                self.support(&support)?;
+                self.support(layer, |line| support_of[line] == copy)?;
                 let islands: Vec<usize> = (0..layer.islands.len())
                     .filter(|island| island_of[*island] == copy)
                     .collect();
@@ -4294,12 +4295,35 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Support lines. Supports stand outside the part, and their moves
+    /// The support lines of a layer that `chosen` picks. Supports stand outside the part, and their moves
     /// are routed by its outline wherever they go (the reference's
-    /// `is_support_layer`).
-    fn support(&mut self, lines: &[&ExtrusionPath]) -> io::Result<()> {
+    /// `is_support_layer`). An object's own support speeds are its
+    /// supports' (GCode.cpp `extrude_support` reads `support_speed` and
+    /// the rest from the object's config).
+    fn support(&mut self, layer: &Layer<'_>, chosen: impl Fn(usize) -> bool) -> io::Result<()> {
+        let mut by: Vec<(Option<usize>, Vec<&ExtrusionPath>)> = Vec::new();
+        for (at, line) in layer
+            .support
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| chosen(*at))
+        {
+            let own = layer.support_own.get(at).copied().flatten();
+            match by.iter_mut().find(|(theirs, _)| *theirs == own) {
+                Some((_, lines)) => lines.push(line),
+                None => by.push((own, vec![line])),
+            }
+        }
         self.state.routing.kind = Kind::Support;
-        self.lines(lines, &[])?;
+        let tool = self.settings;
+        for (own, lines) in by {
+            if let Some(own) = own.and_then(|at| self.regions.get(at)) {
+                self.settings = own;
+            }
+            let laid = self.lines(&lines, &[]);
+            self.settings = tool;
+            laid?;
+        }
         self.state.routing.kind = Kind::Part;
         Ok(())
     }
