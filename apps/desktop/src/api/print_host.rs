@@ -395,6 +395,7 @@ impl Session {
         // `prepare_snapmaker`).
         let mapping = if start && snapmaker::is_u1(&connection.printer_model) {
             let file = self.file_filaments(&done.sliced.settings, &filaments);
+            let nozzles = snapmaker::unlike_nozzles(&done.sliced.settings);
             let heads = match host.toolheads() {
                 Some(Ok(heads)) => heads,
                 Some(Err(error)) => return Err(error),
@@ -405,10 +406,11 @@ impl Session {
                     .iter()
                     .map(|t| t.as_i64().map_or(-1, |t| t as i32))
                     .collect(),
-                None => snapmaker::auto_match(&file, &heads),
+                None => snapmaker::first_offer(&file, &heads, &nozzles),
             };
             if let Some(problem) =
                 snapmaker::mapping_problem(&file, &mapping, &heads, &printer.name, flag("force"))
+                    .or_else(|| snapmaker::nozzle_problem(&file, &mapping, &nozzles))
             {
                 return Err(problem);
             }
@@ -458,8 +460,9 @@ impl Session {
     /// What the U1's toolheads hold, set against the plate's filaments:
     /// `{ printer, state, toolheads [{ index, type, sub_type, vendor, color,
     /// loaded, nozzle }], filaments [{ index, color, type, used }], mapping,
-    /// warnings, problem }`. `mapping` given is checked; else the
-    /// reference's first offer is answered.
+    /// own_tools, warnings, problem }`. `mapping` given is checked; else the
+    /// first offer is answered: by colour, or, with nozzles that are not
+    /// alike (`own_tools`), each filament on the tool it was sliced for.
     fn printer_toolheads(&self, args: &Value) -> Result<Value, String> {
         let (done, plate) = self.done(args)?;
         let (host, _) = self.host(args)?;
@@ -475,12 +478,13 @@ impl Session {
         };
         let used = self.plate_filaments(args, plate)?;
         let file = self.file_filaments(&done.sliced.settings, &used);
+        let nozzles = snapmaker::unlike_nozzles(&done.sliced.settings);
         let mapping: Vec<i32> = match args.get("mapping").and_then(Value::as_array) {
             Some(chosen) => chosen
                 .iter()
                 .map(|t| t.as_i64().map_or(-1, |t| t as i32))
                 .collect(),
-            None => snapmaker::auto_match(&file, &heads),
+            None => snapmaker::first_offer(&file, &heads, &nozzles),
         };
         let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
         Ok(json!({
@@ -490,7 +494,9 @@ impl Session {
             "filaments": file.iter().map(|f| json!({ "index": f.index, "color": f.color, "type": f.filament_type, "used": f.used })).collect::<Vec<_>>(),
             "mapping": mapping,
             "warnings": snapmaker::mapping_warnings(&file, &mapping, &heads),
-            "problem": snapmaker::mapping_problem(&file, &mapping, &heads, &printer.name, force),
+            "own_tools": !nozzles.is_empty(),
+            "problem": snapmaker::mapping_problem(&file, &mapping, &heads, &printer.name, force)
+                .or_else(|| snapmaker::nozzle_problem(&file, &mapping, &nozzles)),
         }))
     }
 

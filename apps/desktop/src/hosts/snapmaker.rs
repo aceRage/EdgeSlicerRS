@@ -313,6 +313,67 @@ pub fn auto_match(filaments: &[FileFilament], heads: &[Toolhead]) -> Vec<i32> {
     out
 }
 
+/// The nozzle of each tool as the file is sliced for them ("0.6 mm", "0.4
+/// mm High Flow"), where they are not all alike; empty where they are.
+pub fn unlike_nozzles(settings: &edge_config::Settings) -> Vec<String> {
+    let flows = settings.texts("nozzle_volume_type").unwrap_or_default();
+    let nozzles: Vec<String> = (settings.texts("nozzle_diameter").unwrap_or_default())
+        .iter()
+        .enumerate()
+        .map(
+            |(tool, size)| match flows.get(tool).map(|flow| flow.trim()) {
+                None | Some("" | "Standard") => format!("{} mm", size.trim()),
+                Some(flow) => format!("{} mm {flow}", size.trim()),
+            },
+        )
+        .collect();
+    if nozzles.iter().all(|nozzle| Some(nozzle) == nozzles.first()) {
+        Vec::new()
+    } else {
+        nozzles
+    }
+}
+
+/// The toolheads first offered: with nozzles that are not alike each
+/// filament's own, which it was sliced for, else the nearest colours
+/// ([`auto_match`]).
+///
+/// Not as the reference, which goes by colour alone (SnapmakerLan.cpp
+/// `auto_match`) and so prints a filament sliced for a 0.6 mm nozzle from a
+/// 0.4 mm one that holds its colour.
+pub fn first_offer(filaments: &[FileFilament], heads: &[Toolhead], nozzles: &[String]) -> Vec<i32> {
+    if nozzles.is_empty() {
+        return auto_match(filaments, heads);
+    }
+    (filaments.iter())
+        .map(|filament| match filament.used {
+            true => i32::try_from(filament.index).unwrap_or(-1),
+            false => -1,
+        })
+        .collect()
+}
+
+/// Why a mapping cannot be sent to nozzles that are not alike: a filament
+/// on a toolhead with another nozzle than it was sliced for.
+pub fn nozzle_problem(
+    filaments: &[FileFilament],
+    mapping: &[i32],
+    nozzles: &[String],
+) -> Option<String> {
+    (filaments.iter()).filter(|f| f.used).find_map(|filament| {
+        let sliced = nozzles.get(filament.index)?;
+        let head = usize::try_from(*mapping.get(filament.index)?).ok()?;
+        let there = nozzles.get(head)?;
+        (sliced != there).then(|| {
+            format!(
+                "Filament {} is sliced for a {sliced} nozzle, and toolhead {} has a {there} one.",
+                filament.index + 1,
+                head + 1
+            )
+        })
+    })
+}
+
 /// Why a mapping cannot be sent, as the reference refuses it before the
 /// file goes up (RemoteSend.cpp `prepare_snapmaker` l.770–790): a used
 /// filament without a toolhead, a toolhead the printer has not got, and,

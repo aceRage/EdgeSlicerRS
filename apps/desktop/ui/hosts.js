@@ -364,7 +364,9 @@ function showToolheads() {
   if (answer.problem) lines.unshift(answer.problem);
   if (answer.state === 'printing' || answer.state === 'paused') lines.unshift(`${answer.printer} is ${answer.state === 'paused' ? 'paused mid-print' : 'printing'}.`);
   note.className = answer.problem ? 'warn' : 'quiet';
-  note.textContent = lines.join('\n') || 'Each filament on the toolhead nearest its colour; change any before "Upload and Print".';
+  note.textContent = lines.join('\n') || (answer.own_tools
+    ? 'The nozzles are not alike: each filament is on the toolhead it was sliced for.'
+    : 'Each filament on the toolhead nearest its colour; change any before "Upload and Print".');
 }
 
 // The reference's two questions about the name, asked before it is sent.
