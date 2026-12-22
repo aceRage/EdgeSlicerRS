@@ -328,6 +328,9 @@ pub struct PrintSettings {
 
     /// Accelerations in mm/s²; zero means "leave it as it is".
     pub default_acceleration: f64,
+    /// What the prime tower is laid at above the first layer
+    /// (`prime_tower_acceleration`), rounded; 0 for the default one.
+    pub prime_tower_acceleration: f64,
     pub outer_wall_acceleration: f64,
     pub inner_wall_acceleration: f64,
     pub initial_layer_acceleration: f64,
@@ -642,6 +645,7 @@ impl Default for PrintSettings {
             support_interface_speed: 80.0,
             wipe_tower_max_purge_speed: 90.0,
             default_acceleration: 0.0,
+            prime_tower_acceleration: 0.0,
             outer_wall_acceleration: 0.0,
             inner_wall_acceleration: 0.0,
             initial_layer_acceleration: 0.0,
@@ -991,6 +995,15 @@ impl PrintSettings {
             .filter(|model| !model.is_empty())
             .or(settings.text("printer_settings_id"))
             .is_some_and(|name| name.starts_with("Bambu Lab"));
+        // Idle tools kept cooler, on a printer with a nozzle for each
+        // filament: not on one nozzle, nor on any Bambu Lab printer, whose
+        // own firmware cools the nozzle it leaves (Print.hpp
+        // `ooze_prevention_unsupported`, aceRage/EdgeSlicer#1487).
+        let ooze_prevention = settings.flag("ooze_prevention")? == Some(true)
+            && !bambu
+            && !settings
+                .flag("single_extruder_multi_material")?
+                .unwrap_or(defaults.single_nozzle);
         Ok(Self {
             outer_wall_speed: number("outer_wall_speed", defaults.outer_wall_speed)?,
             inner_wall_speed: number("inner_wall_speed", defaults.inner_wall_speed)?,
@@ -1321,6 +1334,7 @@ impl PrintSettings {
                 defaults.wipe_tower_max_purge_speed,
             )?,
             default_acceleration: number("default_acceleration", 0.0)?,
+            prime_tower_acceleration: (number("prime_tower_acceleration", 0.0)? + 0.5).floor(),
             outer_wall_acceleration: number("outer_wall_acceleration", 0.0)?,
             inner_wall_acceleration: number("inner_wall_acceleration", 0.0)?,
             initial_layer_acceleration: number("initial_layer_acceleration", 0.0)?,
@@ -1403,14 +1417,14 @@ impl PrintSettings {
                 "retract_length_toolchange",
                 defaults.retract_length_toolchange,
             )?,
-            standby_temperature_delta: match settings.flag("ooze_prevention")? {
-                Some(true) => Some(settings.float("standby_temperature_delta")?.unwrap_or(-5.0))
+            standby_temperature_delta: match ooze_prevention {
+                true => Some(settings.float("standby_temperature_delta")?.unwrap_or(-5.0))
                     .filter(|delta| *delta != 0.0),
-                _ => None,
+                false => None,
             },
-            idle_temperature: match settings.flag("ooze_prevention")? {
-                Some(true) => first("idle_temperature")?.filter(|idle| *idle > 0.0),
-                _ => None,
+            idle_temperature: match ooze_prevention {
+                true => first("idle_temperature")?.filter(|idle| *idle > 0.0),
+                false => None,
             },
             preheat_time: settings
                 .float("preheat_time")?

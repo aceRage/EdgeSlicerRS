@@ -1172,6 +1172,7 @@ mod tests {
             filament,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,

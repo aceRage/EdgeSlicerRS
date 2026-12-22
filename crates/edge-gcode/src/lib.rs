@@ -129,6 +129,16 @@ pub struct Ram<'a> {
     pub park: Point2,
 }
 
+/// What the tool in use lays on the prime tower before it is put away,
+/// ahead of the change's own block.
+#[derive(Clone, Copy, Debug)]
+pub struct TowerBefore<'a> {
+    pub lines: &'a [ExtrusionPath],
+    /// Whether they are laid at the first layer's speed
+    /// ([`Layer::tower_first`]).
+    pub first_speed: bool,
+}
+
 /// A new nozzle's block on the prime tower, as the tower lays it out:
 /// every move with its own speed (WipeTower2.cpp `toolchange_Wipe`).
 #[derive(Clone, Copy, Debug)]
@@ -161,6 +171,12 @@ pub struct Layer<'a> {
     /// Where the nozzle goes on its way to the prime tower's lines: in
     /// through the gap left in the tower's wall.
     pub enter: &'a [Point2],
+    /// What the tool in use before this one lays on the prime tower
+    /// first of all, when this part starts with a tool change: its fill of
+    /// its own material's part of the tower, or the tower's wall
+    /// (WipeTower2.cpp `generate`, `merge_in_front`). `enter` is then its
+    /// way in.
+    pub before: Option<TowerBefore<'a>>,
     /// How a nozzle just brought into use lays its block on the prime
     /// tower, move by move, before the tower's other lines.
     pub wipe: Option<TowerWipe<'a>>,
@@ -1201,6 +1217,9 @@ struct TemplateMoves {
     /// rate in mm/min.
     end: [f64; 2],
     feedrate: f64,
+    /// The height they leave it at, a move after `G91` counted from where
+    /// it was (GCodeProcessor.cpp `get_last_z_from_gcode`).
+    height: f64,
 }
 
 /// [`TemplateMoves`] of a template. `from` is where the nozzle starts, at
@@ -1284,6 +1303,7 @@ fn template_seconds(text: &str, from: [f64; 2], height: f64, feedrate: f64) -> T
         seconds,
         end: [at[0], at[1]],
         feedrate: last_feedrate,
+        height: at[2],
     }
 }
 
@@ -1657,6 +1677,9 @@ struct State {
     /// the next travel's time is reckoned from, as the reference's
     /// cooling follows the template's moves (CoolingBuffer.cpp `parse`).
     left_at: Option<[f64; 2]>,
+    /// The height the last tool change's template left the head at, as far
+    /// as its moves say.
+    changed_at: Option<f64>,
     /// Where a change on Bambu's tower leaves the head for its template:
     /// where the purge starts (`tool_change_start_pos`).
     after_change: Option<Point2>,
@@ -2186,21 +2209,30 @@ impl Writer<'_> {
             self.announce(self.state.tool, true)?;
             return Ok(());
         }
-        if let Some(template) = &s.filament_start_gcode {
-            self.custom("filament_start_gcode", template)?;
-        }
-        self.advance()?;
         // Select the tool the print starts with, as the reference does
         // when the project has more than one filament to choose from
-        // (GCodeWriter.cpp `toolchange`).
-        if s.machine_start_gcode.is_some() && s.filaments > 1 {
+        // (GCodeWriter.cpp `toolchange`; never on a Bambu Lab printer), and
+        // before the filament's start G-code, as any other change of tool
+        // is made, so that a temperature the firmware sets on the command
+        // does not come after the profile's own (GCode.cpp `set_extruder`,
+        // aceRage/EdgeSlicer#1226). On one nozzle with no tower the
+        // temperature is set again after it, for the same reason.
+        if s.machine_start_gcode.is_some() && s.filaments > 1 && !s.bambu {
             let prefix = if s.manual_filament_change {
                 MANUAL_TOOL_CHANGE
             } else {
                 "T"
             };
             writeln!(self.out, "{prefix}0")?;
+            if s.single_nozzle {
+                let temperature = self.temperature(self.state.tool, true);
+                writeln!(self.out, "M104 S{temperature:.0} ; set nozzle temperature")?;
+            }
         }
+        if let Some(template) = &s.filament_start_gcode {
+            self.custom("filament_start_gcode", template)?;
+        }
+        self.advance()?;
         Ok(())
     }
 
@@ -2576,6 +2608,9 @@ impl Writer<'_> {
                     name: "change_filament_gcode",
                     source,
                 })?;
+                let height = (self.state.height).unwrap_or(self.state.z);
+                self.state.changed_at =
+                    Some(template_seconds(&text, [0.0, 0.0], height, 0.0).height);
                 writeln!(self.out, "; custom gcode start")?;
                 self.state.flushed.read(&text, self.all);
                 self.out.write_all(text.as_bytes())?;
@@ -2815,6 +2850,9 @@ impl Writer<'_> {
                 if unloads {
                     self.sync_planner()?;
                 }
+                // Up to the layer again, where the tower was laid on
+                // before the change.
+                self.leave_tower()?;
             }
         }
         // Pull the filament well back, wiping first as for any retraction.
@@ -3654,19 +3692,30 @@ impl Writer<'_> {
                         .and_then(|line| line.points.first().copied())
                 });
                 let before = self.state.position;
+                self.state.changed_at = None;
                 // The new filament starts at the layer's fan (CoolingBuffer.cpp
                 // closes the role fans at a tool change).
                 self.interface_fan(None)?;
+                let laid_before = layer.before.is_some_and(|before| !before.lines.is_empty());
+                let enter = match layer.before.filter(|_| laid_before) {
+                    Some(before) => {
+                        self.tower_before(before, layer.enter, layer.ram.is_some(), over, low)?;
+                        &[]
+                    }
+                    None => layer.enter,
+                };
                 let in_place = self.change_tool(
                     layer.filament,
                     index,
                     layer.z,
                     cursor + offset,
                     over,
-                    layer.enter,
+                    enter,
                     layer.ram,
                     low,
-                    offset == 0,
+                    // On the tower already, the change is made there
+                    // (`force_travel`).
+                    offset == 0 || laid_before,
                 )?;
                 // A tool changed where it was comes round the tower and in
                 // through the gap in its wall (GCode.cpp `append_tcr2`, in
@@ -3678,6 +3727,17 @@ impl Writer<'_> {
                 // in level with the block's first row, across the wall
                 // beside the gap.
                 if in_place {
+                    // At the height the change left it at, where that is
+                    // over the layer, until it is over the block
+                    // (aceRage/EdgeSlicer#1109). Not as the reference where
+                    // the template also puts `position[2]` up for its lift,
+                    // as the U1's does: that is the same lift told twice,
+                    // and the reference goes up by it once more.
+                    if let Some(height) = self.state.changed_at
+                        && height > self.state.z + self.settings.z_hop
+                    {
+                        self.state.height = Some(height);
+                    }
                     let first =
                         (layer.enter.first().copied()).or(layer.wipe.map(|wipe| wipe.start));
                     // From where the change was made, where the change
@@ -5149,6 +5209,48 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// What the tool in use lays on the tower before it is put away: in
+    /// through the gap in the wall (the first of `enter`, whose last is the
+    /// block's corner for a tool that is `rammed`), its lines, and on to
+    /// where the change starts (that corner, or `over`) at 120 mm/s
+    /// (WipeTower2.cpp `merge_in_front`, `merge_tcr`). Off the tower's
+    /// wall or brim the filament is pulled back on the way, which crosses
+    /// them.
+    fn tower_before(
+        &mut self,
+        before: TowerBefore<'_>,
+        enter: &[Point2],
+        rammed: bool,
+        over: Option<Point2>,
+        low: Option<f64>,
+    ) -> io::Result<()> {
+        if let Some(gap) = enter.first().filter(|_| enter.len() > usize::from(rammed)) {
+            self.tower_route(*gap, self.state.position)?;
+            self.travel(*gap, false, None)?;
+        }
+        self.state.tower_first = before.first_speed;
+        self.tower_lines(before.lines, low, false)?;
+        self.state.tower_first = false;
+        let start = if rammed { enter.last().copied() } else { over };
+        let (Some(start), Some(at)) = (start, self.state.position) else {
+            return Ok(());
+        };
+        let length = distance(at, start);
+        self.state.wipe_path.clear();
+        if length > 0.0 {
+            let walled = (before.lines.iter()).any(|line| line.part == ExtrusionPath::TOWER_WALL)
+                && self.settings.retraction_length > 0.0;
+            if walled {
+                self.tower_pull(true)?;
+            }
+            self.go(start, None, TOWER_MERGE_SPEED, length)?;
+            if walled {
+                self.tower_pull(false)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The move to the start of one of the tower's own lines, the way
     /// given (described at [`Self::tower_lines`]); onto the tower it goes
     /// down to it where it stands lower.
@@ -6008,6 +6110,13 @@ impl Writer<'_> {
             Role::SolidInfill | Role::BottomSurface | Role::BridgeInfill => s
                 .internal_solid_infill_acceleration
                 .resolve(s.default_acceleration),
+            // The tower's own where it is set, on this tower too, though its
+            // name is Bambu Studio's (GCode.cpp `append_tcr2`,
+            // `tower_acceleration`, aceRage/EdgeSlicer#1113); never where
+            // the printer's accelerations are left alone.
+            Role::PrimeTower | Role::PrimeLine if s.default_acceleration > 0.0 => {
+                s.prime_tower_acceleration
+            }
             Role::Skirt
             | Role::Brim
             | Role::GapFill
@@ -6335,7 +6444,8 @@ impl Writer<'_> {
         let lift = self.state.pending_lift.take();
         let z = self.state.z;
         let top = match (lift, self.state.height) {
-            (Some(_), _) => z + s.z_hop,
+            // A tool change may have left it higher than a lift goes.
+            (Some(_), height) => (z + s.z_hop).max(height.unwrap_or(z)),
             // Already up from an earlier lift: stay there. Never down
             // on the way: a contoured line that ends lower than the next
             // starts goes up to it as it travels, and one that ends

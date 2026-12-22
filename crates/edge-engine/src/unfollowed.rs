@@ -271,10 +271,9 @@ const SILENT: &[Silent] = &[
         &["flush_multiplier_fast"],
     )
     .many(Many::Printing),
-    // The prime tower: WipeTower2.cpp's bands of one material each, the
-    // flush laid in the tower and not dropped at the chute, a tower for
-    // each object printed by object, and the nozzle's run-in.
-    silent("wipe_tower_material_blocks", Is("0")).many(Many::Printing),
+    // The prime tower: the flush laid in the tower and not dropped at the
+    // chute, a tower for each object printed by object, and the nozzle's
+    // run-in.
     silent("flush_into_prime_tower", Is("0")).many(Many::Printing),
     gate(
         "prime_tower_per_object",

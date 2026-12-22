@@ -74,6 +74,7 @@ fn one_layer<'a>(
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -702,6 +703,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -723,6 +725,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -794,6 +797,7 @@ fn temperatures_change_after_the_first_layer() {
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -910,6 +914,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -1375,6 +1380,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -1453,11 +1459,33 @@ fn the_profiles_templates_replace_the_generic_preamble() {
     // starts with, even when it prints in the first alone.
     let two = PrintSettings {
         filaments: 2,
+        single_nozzle: false,
         ..settings.clone()
     };
     let text_for_two = printed(3, &two);
     let before_layers = text_for_two.split(";LAYER_CHANGE").next().unwrap();
     assert!(before_layers.lines().any(|line| line == "T0"));
+    // Before the filament's own start G-code, whose temperature then
+    // stands, and on one nozzle with the temperature set again between.
+    assert!(
+        before_layers.contains("\nT0\n; filament start\n"),
+        "{before_layers}"
+    );
+    let one_nozzle = PrintSettings {
+        single_nozzle: true,
+        ..two.clone()
+    };
+    let text_for_one = printed(3, &one_nozzle);
+    assert!(
+        text_for_one.contains(&format!(
+            "\nT0\nM104 S{:.0} ; set nozzle temperature\n; filament start\n",
+            one_nozzle.nozzle_temperature_initial_layer
+        )),
+        "{text_for_one}"
+    );
+    // A Bambu Lab printer is told of no tool.
+    let bambu = PrintSettings { bambu: true, ..two };
+    assert!(!printed(3, &bambu).lines().any(|line| line == "T0"));
     assert!(!text.contains("NOT PRINTER-READY") && !text.contains("G28"));
 
     // Each layer: the profile's own lines, a retraction between them, then the rise.
@@ -2557,6 +2585,7 @@ fn the_prime_tower_is_printed_first_and_its_first_line_slowly() {
             z,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &tower,
             ..one_layer(&part, &[0..1], &[])[0]
@@ -2581,6 +2610,47 @@ fn the_prime_tower_is_printed_first_and_its_first_line_slowly() {
         feed_of(&text, "Prime tower"),
         Some((0.33 * 30.0 * 60.0_f64).round())
     );
+}
+
+#[test]
+fn the_tower_is_laid_at_its_own_acceleration_above_the_first_layer() {
+    // GCode.cpp `append_tcr2`, `tower_acceleration`.
+    let part = [wall(0.0, 0.0, 10.0, 0)];
+    let tower = [line((60.0, 40.6), (40.0, 40.6), Role::PrimeTower)];
+    let layers: Vec<Layer<'_>> = [0.2, 0.4]
+        .into_iter()
+        .map(|z| Layer {
+            z,
+            tower: &tower,
+            ..one_layer(&part, &[0..1], &[])[0]
+        })
+        .collect();
+    let at = |own: f64, default: f64| -> Vec<Option<String>> {
+        let settings = PrintSettings {
+            acceleration_form: AccelerationForm::PrintTravel,
+            default_acceleration: default,
+            initial_layer_acceleration: 500.0,
+            outer_wall_acceleration: 5000.0,
+            travel_acceleration: 12000.0,
+            prime_tower_acceleration: own,
+            ..basic()
+        };
+        let (text, _) = print(&layers, &settings);
+        text.split(";LAYER_CHANGE")
+            .skip(1)
+            .map(|layer| {
+                let tower = layer.split(";TYPE:Prime tower").next().unwrap();
+                (tower.lines().rev())
+                    .find(|line| line.starts_with("M204 P"))
+                    .map(str::to_owned)
+            })
+            .collect()
+    };
+    let said = |value: &str| Some(format!("M204 P{value}"));
+    assert_eq!(at(7000.0, 10000.0)[1], said("7000"));
+    assert_eq!(at(0.0, 10000.0)[1], said("10000"));
+    // Never where the accelerations are the printer's own.
+    assert!(at(7000.0, 0.0)[1].as_deref() != Some("M204 P7000"));
 }
 
 #[test]
@@ -2616,6 +2686,7 @@ fn the_tower_s_own_lines_are_joined_without_pulling_the_filament_back() {
             z,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &tower,
             ..one_layer(&part, &[0..1], &[])[0]
@@ -2775,6 +2846,7 @@ fn a_tool_changed_where_it_is_goes_round_the_tower_to_its_gap() {
             z: 0.4,
             filament: 1,
             enter: &enter,
+            before: None,
             tower: &tower,
             loops: &[],
             islands: &[],
@@ -2804,6 +2876,95 @@ fn a_tool_changed_where_it_is_goes_round_the_tower_to_its_gap() {
         [(62.0, 38.0), (38.0, 38.0), (38.0, 50.0)],
         "{after:#?}"
     );
+
+    // As high as the change left it all the way in: up 1.5 mm from the
+    // layer's 0.4, which the move after G91 says and not a height of 1.5.
+    let lifting = format!("{CHANGE}\nG91\nG1 Z1.5 F1800\nG90");
+    let settings = settings.map(|tool| PrintSettings {
+        change_filament_gcode: Some(lifting.clone()),
+        ..tool
+    });
+    let mut out = Vec::new();
+    write_tools(&mut out, &plan, &settings).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let heights: Vec<f64> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("; Change Tool0 -> Tool1"))
+        .skip_while(|line| *line != "G90")
+        .take_while(|line| !line.starts_with("G1 X58.000 Y50.000 E"))
+        .filter_map(|line| word(line, 'Z'))
+        .collect();
+    let (down, held) = heights.split_last().unwrap();
+    assert_eq!(*down, 0.4, "{heights:?}");
+    assert!(
+        !held.is_empty() && held.iter().all(|z| (z - 1.9).abs() < 1e-9),
+        "{heights:?}"
+    );
+}
+
+#[test]
+fn what_the_tool_in_use_lays_on_the_tower_first_comes_before_its_change() {
+    let settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+        prime_tower: true,
+        retraction_length: 0.8,
+        retraction_speed: 30.0,
+        ..tool
+    });
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let part = |part: u32, from, to| ExtrusionPath {
+        part,
+        ..line(from, to, Role::PrimeTower)
+    };
+    let fill = part(ExtrusionPath::TOWER_FILL, (41.0, 45.0), (55.0, 45.0));
+    let wall_line = part(ExtrusionPath::TOWER_WALL, (40.0, 40.0), (60.0, 40.0));
+    let ram = [line((42.0, 50.0), (50.0, 50.0), Role::PrimeTower)];
+    let enter = [Point2::from_mm(41.5, 47.0), Point2::from_mm(41.0, 49.0)];
+    let text_of = |before: &[ExtrusionPath]| {
+        let plan = [
+            one_layer(&loops, &[0..1], &[])[0],
+            Layer {
+                filament: 1,
+                ram: Some(Ram {
+                    lines: &ram,
+                    speed: 50.0,
+                    park: Point2::from_mm(50.0, 51.0),
+                }),
+                enter: &enter,
+                before: Some(crate::TowerBefore {
+                    lines: before,
+                    first_speed: false,
+                }),
+                ..one_layer(&loops, &[0..1], &[])[0]
+            },
+        ];
+        let mut out = Vec::new();
+        write_tools(&mut out, &plan, &settings).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let at = |text: &str, wanted: &str| {
+        text.lines()
+            .position(|line| line.starts_with(wanted))
+            .unwrap_or_else(|| panic!("no line starting {wanted}"))
+    };
+    // In through the gap, the fill, on to the block's corner at 120 mm/s,
+    // the ram, and then the change.
+    let text = text_of(std::slice::from_ref(&fill));
+    let order = [
+        at(&text, "G1 X41.500 Y47.000"),
+        at(&text, "G1 X55.000 Y45.000 E"),
+        at(&text, "G1 X41.000 Y49.000 F7200"),
+        at(&text, "G1 X50.000 Y50.000 E"),
+        at(&text, "; Change Tool0 -> Tool1"),
+    ];
+    assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(order[2], order[1] + 1);
+    // Off the wall the filament is pulled back on the way to the block.
+    let text = text_of(&[fill, wall_line]);
+    let laid = at(&text, "G1 X60.000 Y40.000 E");
+    let after: Vec<&str> = text.lines().skip(laid + 1).take(3).collect();
+    assert!(after[0].starts_with("G1 E-0.8"), "{after:?}");
+    assert!(after[1].starts_with("G1 X41.000 Y49.000"), "{after:?}");
+    assert!(after[2].starts_with("G1 E0.8"), "{after:?}");
 }
 
 #[test]
@@ -2833,6 +2994,7 @@ fn a_rammed_filament_is_laid_by_the_tool_being_put_away() {
                 park: Point2::from_mm(43.35, 41.85),
             }),
             enter: &enter,
+            before: None,
             wipe: None,
             tower: &tower,
             ..one_layer(&loops, &[0..1], &[])[0]
@@ -3001,6 +3163,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -3750,6 +3913,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -3838,6 +4002,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,

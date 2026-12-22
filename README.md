@@ -859,9 +859,17 @@ Working:
   where it changes; what lies under an object's layer is its own layer
   below; sparse fill is spaced by the object's layer height
   (Fill.cpp `group_fills`). Refused with the reference's words
-  (`Print::validate`): a prime tower with objects of different layer
-  heights, of different raft layers or of different variable layer
-  heights, and organic tree supports with a variable layer height.
+  (`Print::validate`): a prime tower with objects of different raft
+  layers, and organic tree supports with a variable layer height.
+  Objects of different layer heights share one prime tower of the
+  reference's Type 2 (`edge-tower` `ladder.rs`, from
+  MixedLayeringTower.cpp): it follows the finest object, and a layer that
+  comes too soon above the tower's last is purged down there, at that
+  height. What the reference refuses of such a plate is refused in its
+  words (a raft, nozzles of two sizes, "No sparse layers", a smooth
+  timelapse, combined sparse layers, Local-Z, by object). Not done yet:
+  the same over a Bambu Lab printer's tower, which is refused, and the
+  shared tool pass (`mixed_layering_shared_pass`), said in a note.
   Not as the reference: `seam_slope_start_height` given in mm and the height a seam is placed
   at go by the step from the layer before where objects of their own
   heights share a layer. Parity (`edge-parity`, each object's layers and
@@ -1606,9 +1614,10 @@ Known gap: typed settings (values are text until a stage needs them).
     times `flush_multiplier` (at least `filament_minimal_purge_on_wipe_tower`)
     and each block is planned from its own volume; otherwise the tower
     takes `prime_volume`, the printer's own G-code purging the flush. The
-    tools on a layer are taken in the order that flushes least where the
-    reference orders them so (purging in the tower, or a Bambu Lab
-    printer). The new filament's temperature is set with `M104` and not
+    tools on a layer are taken in the order that flushes least on one
+    nozzle, whoever purges (as the reference orders them since
+    aceRage/EdgeSlicer#1477; before it, only where the tower does), and on
+    a Bambu Lab printer. The new filament's temperature is set with `M104` and not
     waited for: in the tower before the change, on the first layer and
     wherever it differs from the last (`toolchange_Unload`), or after the
     change with no tower; a Bambu Lab printer's tower heats the nozzle
@@ -1693,6 +1702,18 @@ Known gap: typed settings (values are text until a stage needs them).
     does. The brim follows the wall, and above the first layer steps in
     a loop a layer from at most `prime_tower_brim_chamfer_max_width`
     (WipeTower2.cpp `finish_layer`, `generate_rib_polygon`).
+    The wall and fill are laid by the first filament a layer changes to
+    that is neither soluble nor a support's (`first_toolchange_to_nonsoluble`),
+    and the fill lies close under a soluble one. With
+    `wipe_tower_material_blocks`, as the U1's processes have it, and
+    filaments of more than one kind (PLA and PETG, say) each kind has a
+    band of the tower's depth to itself, in the same place on every
+    layer, so nothing is purged onto another kind: a rammed change
+    between two kinds rams in the one's band and purges in the other's,
+    a band's own filament fills what it has left, one filament lays the
+    wall all the way up where it can, a band is laid only up to its last
+    use, and a purge that lands on another kind all the same starts
+    slowly (WipeTowerBands.hpp, WipeTower2.cpp `plan_material_blocks`).
     A filament set to be rammed (`filament_multitool_ramming`, as most
     of the U1's are) is, by the tool being put away and before the
     change: a line `ramming_line_width_ratio` tower lines wide holding
@@ -1713,7 +1734,9 @@ Known gap: typed settings (values are text until a stage needs them).
     (`toolchange_Wipe`); with `wipe_tower_stagger_toolchange_start` each
     change starts its rows somewhere else in its block, in turn. The
     tower's lines lay their own cross-section, no flow ratio applied, as
-    the reference's tower writes them. A tower whose saved place no
+    the reference's tower writes them, at `initial_layer_acceleration` on
+    the first layer and `prime_tower_acceleration` above it, or
+    `default_acceleration` where that is 0. A tower whose saved place no
     longer fits it is moved onto the bed as the reference's command line
     moves it (`estimate_wipe_tower_polygon`), and said in a note.
 - Printer profiles: the machine's start, end and layer-change G-code and the
@@ -1968,7 +1991,9 @@ routed. Not as the reference, on purpose: it goes in level with where the
 block starts, not through the gap, so it crosses the printed wall beside
 the gap (0.8 mm off it on `splitbands`' layer 15), and it takes the
 shorter way round by the sum of the squares of the stretches; here it
-goes in through the gap, the shorter way by length. A tool changed over
+goes in through the gap, the shorter way by length. A tool changed in
+place keeps the height its change G-code left it at until it is over the
+block (aceRage/EdgeSlicer#1109). A tool changed over
 the tower (`tool_change_on_wipe_tower`, the first change on a layer, one
 nozzle, a rammed filament) is changed where the reference changes it, in
 the corner of the space its block cleans and at the layer's height, the
