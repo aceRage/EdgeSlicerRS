@@ -83,6 +83,12 @@ pub struct FillParams {
     /// quarter cubic pattern turn back where they would cross
     /// (`sparse_infill_strategy` at `non_crossing`). False for any other.
     pub non_crossing: bool,
+    /// How many lines are laid beside one another where the sparse
+    /// pattern has one (`fill_multiline`).
+    pub side_by_side: usize,
+    /// Whether adaptive and support cubic are joined as the other patterns
+    /// are, not by hooks.
+    pub octree_crossing: bool,
     /// What adaptive or support cubic is laid from on this layer; None for
     /// any other pattern.
     pub octree: Option<crate::OctreeLayer>,
@@ -170,11 +176,15 @@ impl FillParams {
     /// each set's direction and how far it is moved sideways, in mm
     /// (FillRectilinear.cpp, the `SweepParams` each pattern hands to
     /// `fill_surface_by_multilines`). Empty for the patterns that are
-    /// one set of lines.
-    fn sweeps(&self) -> Vec<(f64, f64)> {
+    /// one set of lines; plain lines are such a set where several lie
+    /// beside one another, `turned` on from their direction on this layer.
+    fn sweeps(&self, turned: f64) -> Vec<(f64, f64)> {
         let along = self.sparse_angle;
+        let count = self.side_by_side as f64;
         let third = std::f64::consts::FRAC_PI_3;
         match self.pattern {
+            Pattern::Lines if self.side_by_side > 1 => vec![(along + turned, 0.0)],
+            Pattern::AlignedLines if self.side_by_side > 1 => vec![(along, 0.0)],
             Pattern::Lines
             | Pattern::AlignedLines
             | Pattern::ZigZag
@@ -232,7 +242,7 @@ impl FillParams {
                 (along + third, 0.0),
                 (
                     along + 2.0 * third,
-                    1.5 * self.sparse_spacing / self.density,
+                    1.5 * self.sparse_spacing * count / self.density,
                 ),
             ],
             Pattern::Cubic => {
@@ -246,7 +256,12 @@ impl FillParams {
             Pattern::QuarterCubic => {
                 // In scaled whole units, as the reference works it out.
                 let line = scaled(self.sparse_spacing);
-                let period = (scaled(self.sparse_spacing) as f64 / self.density) as i64 * 4;
+                // (Several lines side by side make a cell as many times as
+                // large; there it is left as it is, and the shifts are
+                // wrong.)
+                let period = (line as f64 * count / self.density) as i64 * 4;
+                // Two walls keep a wall's width between them.
+                let wall = line * self.side_by_side as i64;
                 let shift = |part: f64| {
                     let raw = (std::f64::consts::FRAC_1_SQRT_2
                         * (scaled(self.z) as f64 + part * period as f64 * 2.0))
@@ -254,8 +269,8 @@ impl FillParams {
                         % period.max(1);
                     let shift = raw
                         .min(period - raw)
-                        .min(period / 2 - line / 2)
-                        .max(line / 2);
+                        .min(period / 2 - wall / 2)
+                        .max(wall / 2);
                     shift as f64 / edge_geom::UNITS_PER_MM
                 };
                 let (first, second) = (shift(0.0), shift(0.5));
@@ -315,7 +330,7 @@ impl FillParams {
     /// singly: its cells are two thirds single wall and a third double,
     /// so it is laid a third further apart than its density says.
     fn lateral_pitch(&self) -> f64 {
-        (4.0 / 3.0) * self.sparse_spacing / self.density
+        (4.0 / 3.0) * self.sparse_spacing * self.side_by_side as f64 / self.density
     }
 }
 
@@ -481,6 +496,12 @@ pub fn fill_within(
             } else {
                 0
             },
+            // FillBase.cpp `connect_infill`.
+            min_link: if params.side_by_side > 1 {
+                line * params.side_by_side as Coord
+            } else {
+                0
+            },
             half_width: line / 2,
             // FillBase.cpp `create_boundary_infill_graph`.
             beside: (0.8 * line as f64) as i64,
@@ -488,7 +509,14 @@ pub fn fill_within(
             order: lines::Order::Nearest,
         }
     };
-    let sweeps = params.sweeps();
+    let sets = params.sweeps(turned);
+    // Each line of a set as many times as lie side by side.
+    let sweeps: Vec<(f64, f64)> = (sets.iter())
+        .flat_map(|&(angle, shift)| {
+            crate::side_by_side::offsets(params.side_by_side)
+                .map(move |by| (angle, shift + by * params.sparse_spacing))
+        })
+        .collect();
     let sweep_angles: Vec<f64> = sweeps.iter().map(|sweep| sweep.0).collect();
     for (number, surface) in surfaces.iter().enumerate() {
         // Each surface's lines are one part, laid together.
@@ -502,14 +530,14 @@ pub fn fill_within(
             SurfaceKind::Sparse if params.density <= 0.0 => continue,
             SurfaceKind::Top if params.top_density <= 0.0 => continue,
             SurfaceKind::Sparse => match params.pattern {
-                Pattern::Lines => (
+                Pattern::Lines if params.side_by_side == 1 => (
                     params.sparse,
                     Role::SparseInfill,
                     params.sparse_spacing / params.density,
                     Lay::Zigzag,
                     &[params.sparse_angle + turned],
                 ),
-                Pattern::AlignedLines => (
+                Pattern::AlignedLines if params.side_by_side == 1 => (
                     params.sparse,
                     Role::SparseInfill,
                     params.sparse_spacing / params.density,
@@ -547,7 +575,8 @@ pub fn fill_within(
                     if params.pattern == Pattern::LateralHoneycomb {
                         params.lateral_pitch()
                     } else {
-                        sweeps.len() as f64 * params.sparse_spacing / params.density
+                        (sets.len() * params.side_by_side) as f64 * params.sparse_spacing
+                            / params.density
                     },
                     Lay::Anchored,
                     &sweep_angles,
@@ -794,6 +823,24 @@ pub fn fill_within(
                                 | Pattern::Lightning
                         )
                     });
+                    let count = params.side_by_side as f64;
+                    // Room for the outer lines of a wall that itself lies
+                    // past the edge.
+                    let more = if params.side_by_side > 1 {
+                        line * params.side_by_side as Coord
+                    } else {
+                        0
+                    };
+                    let past = (
+                        Point2 {
+                            x: bounds.0.x - more,
+                            y: bounds.0.y - more,
+                        },
+                        Point2 {
+                            x: bounds.1.x + more,
+                            y: bounds.1.y + more,
+                        },
+                    );
                     let mut pattern = match params.pattern {
                         // Lines as the part's own cubes give them; turned
                         // with the part, not with the fill.
@@ -808,10 +855,10 @@ pub fn fill_within(
                             trees.lines(&frame, line / 2)
                         }
                         Pattern::Gyroid => {
-                            curves::gyroid(bounds, flow.spacing, params.density, params.z)
+                            curves::gyroid(past, flow.spacing, params.density / count, params.z)
                         }
                         Pattern::TpmsD => {
-                            curves::tpms_d(bounds, flow.spacing, params.density, params.z)
+                            curves::tpms_d(past, flow.spacing, params.density / count, params.z)
                         }
                         Pattern::Honeycomb3D => curves::honeycomb_3d(
                             bounds,
@@ -819,13 +866,14 @@ pub fn fill_within(
                             params.density,
                             params.z,
                             flow.height,
+                            params.side_by_side,
                         ),
                         // A third of a turn on from each layer to the
                         // next, and a quarter on from the fill's
                         // direction (`_layer_angle`, `_infill_direction`).
                         Pattern::Honeycomb => curves::honeycomb(
                             bounds,
-                            flow.spacing,
+                            flow.spacing * count,
                             params.density,
                             angles[0]
                                 + std::f64::consts::FRAC_PI_3 * (layer_index % 3) as f64
@@ -874,7 +922,13 @@ pub fn fill_within(
                             };
                             curves::plane_path(curve, over, flow.spacing, params.density, smoothing)
                         }
-                        _ => curves::crosshatch(bounds, flow.spacing, params.density, params.z),
+                        _ => curves::crosshatch(
+                            past,
+                            flow.spacing,
+                            params.side_by_side,
+                            params.density,
+                            params.z,
+                        ),
                     };
                     // The plane paths are rounded as they are made, in
                     // units of their pitch; the others here, in whole
@@ -885,14 +939,42 @@ pub fn fill_within(
                     {
                         // A branch is as long as the part, so its corners
                         // are cut by no more than half the way to the next.
-                        let most = (params.pattern == Pattern::Lightning)
-                            .then(|| 0.5 * line as f64 / params.density);
+                        // Nor by more than half a wall of several lines,
+                        // and no closer than its inner line can follow
+                        // (FillLightning.cpp).
+                        let most = (params.pattern == Pattern::Lightning).then(|| {
+                            if params.side_by_side > 1 {
+                                0.5 * line as f64 * count
+                            } else {
+                                0.5 * line as f64 / params.density
+                            }
+                        });
+                        let tightest = most.map_or(0.0, |_| 0.5 * (count - 1.0) * line as f64);
                         crate::smooth::smooth_lines_within(
                             &mut pattern,
                             factor,
                             resolution * edge_geom::UNITS_PER_MM,
                             most,
+                            tightest,
                         );
+                    }
+                    // 3D honeycomb has made its own.
+                    if params.pattern != Pattern::Honeycomb3D {
+                        let apart = match params.pattern {
+                            Pattern::Honeycomb => 1.1 * flow.spacing,
+                            _ => flow.spacing,
+                        };
+                        let copies =
+                            |lines| crate::side_by_side::copies(lines, params.side_by_side, apart);
+                        pattern = if params.octree_crossing {
+                            // Wall by wall, as the reference has them there
+                            // (FillAdaptive.cpp `crossing_copies`).
+                            (pattern.into_iter())
+                                .flat_map(|wall| copies(vec![wall]))
+                                .collect()
+                        } else {
+                            copies(pattern)
+                        };
                     }
                     // Honeycomb's pieces are all kept; the others drop
                     // the scraps.
@@ -914,7 +996,7 @@ pub fn fill_within(
                             .sum();
                         length >= scaled(least) as f64
                     });
-                    if params.octree.is_some() {
+                    if params.octree.is_some() && !params.octree_crossing {
                         let joining = sparse_joining(line);
                         pieces = crate::hooks::join(
                             pieces,
@@ -934,7 +1016,15 @@ pub fn fill_within(
                         }
                         _ => sparse_joining(line),
                     };
-                    for points in lines::paths_joined(&area, pieces, joining) {
+                    // Several lines wide, a wall has twice the ends and
+                    // which of them are joined matters more: the
+                    // reference's own way.
+                    let made = if params.side_by_side > 1 {
+                        lines::connected(pieces, std::slice::from_ref(&area), line as f64, joining)
+                    } else {
+                        lines::paths_joined(&area, pieces, joining)
+                    };
+                    for points in made {
                         paths.push(ExtrusionPath {
                             points: points.into_iter().map(back).collect(),
                             role,
@@ -1055,8 +1145,9 @@ pub fn fill_within(
                     None
                 } else {
                     let direction = params.sparse_angle as f32 + std::f32::consts::FRAC_PI_2;
-                    let density = ((params.density as f32) as f64 / sweeps.len() as f64) as f32;
-                    let line_spacing = (scale(ref_spacing) / f64::from(density)) as Coord;
+                    let density = ((params.density as f32) as f64 / sets.len() as f64) as f32;
+                    let line_spacing = (scale(ref_spacing) * params.side_by_side as f64
+                        / f64::from(density)) as Coord;
                     let ref_sweeps: Vec<rectilinear::Sweep> = sweeps
                         .iter()
                         .map(|(angle, shift)| rectilinear::Sweep {
@@ -1078,6 +1169,15 @@ pub fn fill_within(
                 let made = exact.unwrap_or_else(|| {
                     lines::rows_in_order(&inside, scaled(spacing) as f64, &rows, angles)
                 });
+                let made = if params.side_by_side > 1
+                    && matches!(
+                        params.pattern,
+                        Pattern::LateralLattice | Pattern::LateralHoneycomb
+                    ) {
+                    crate::side_by_side::apart(made, line_width)
+                } else {
+                    made
+                };
                 // A path shorter than half its own width is a blob, not a
                 // line, and is left out; the reference keeps them.
                 let least = flow.width / 2.0;
@@ -1311,7 +1411,7 @@ fn turned_back(
     let mut rows = crate::turning::rows(
         params.pattern,
         &area[0].contour.points,
-        width,
+        width * params.side_by_side as Coord,
         f64::from(params.density as f32),
         params.z * edge_geom::UNITS_PER_MM,
         layer,
@@ -1321,12 +1421,21 @@ fn turned_back(
     }
     // Cut twice, as there: to half a line past the area, then to where the
     // lines may end, or to the area itself where nothing is left of that.
-    let rows = edge_clip::clip_lines(&rows, &edge_clip::offset(&area, width / 2, Join::MITER)?)?;
+    let past = width * params.side_by_side as Coord / 2;
+    let rows = edge_clip::clip_lines(&rows, &edge_clip::offset(&area, past, Join::MITER)?)?;
+    let rows = crate::side_by_side::outlines(rows, params.side_by_side, spacing)?;
     let mut inside = edge_clip::offset(&area, inset, Join::MITER)?;
     if inside.is_empty() {
         inside = area.to_vec();
     }
     let mut pieces = edge_clip::clip_lines(&rows, &inside)?;
+    if params.side_by_side > 1 {
+        let starts: Vec<Point2> = (rows.iter())
+            .filter(|row| row.first() == row.last())
+            .filter_map(|row| row.first().copied())
+            .collect();
+        pieces = crate::side_by_side::rejoined(pieces, &starts);
+    }
     pieces.retain(|piece| {
         let length: f64 = (piece.windows(2))
             .map(|pair| ((pair[1].x - pair[0].x) as f64).hypot((pair[1].y - pair[0].y) as f64))
@@ -1996,6 +2105,79 @@ mod tests {
         }
     }
 
+    /// Where the straight runs along `y` lie across, each once.
+    fn upright(paths: &[ExtrusionPath], inside: (f64, f64)) -> Vec<Coord> {
+        let mut at: Vec<Coord> = (paths.iter())
+            .flat_map(|path| path.points.windows(2))
+            .filter(|pair| (pair[0].x - pair[1].x).abs() < 100)
+            .filter(|pair| (pair[0].y - pair[1].y).abs() > 10_000_000)
+            // To a tenth of a micron, for the rounding of the angle.
+            .map(|pair| (pair[0].x + 50).div_euclid(100) * 100)
+            .filter(|&x| (edge_geom::scaled(inside.0)..edge_geom::scaled(inside.1)).contains(&x))
+            .collect();
+        at.sort_unstable();
+        at.dedup();
+        at
+    }
+
+    #[test]
+    fn several_lines_side_by_side_lie_as_many_times_further_apart() {
+        // A fifth of full density in one direction: a line every five
+        // spacings, or two together every ten, or three every fifteen,
+        // about the same middle.
+        let spacing = scaled(0.45);
+        for count in 1..=3usize {
+            let mut plain = params(Pattern::AlignedLines, 0.2);
+            plain.sparse_spacing = 0.45;
+            plain.sparse_angle = std::f64::consts::FRAC_PI_2;
+            plain.origin = Point2::from_mm(20.0, 20.0);
+            plain.side_by_side = count;
+            let paths = fill(&[surface(SurfaceKind::Sparse, 40.0)], 2, &plain).unwrap();
+            let at = upright(&paths, (1.0, 39.0));
+            let gaps: Vec<i64> = at
+                .windows(2)
+                .map(|pair| ((pair[1] - pair[0]) as f64 / spacing as f64).round() as i64)
+                .collect();
+            let wide = 5 * count as i64 - (count as i64 - 1);
+            assert!(gaps.contains(&wide), "{count}: {gaps:?}");
+            assert!(gaps.iter().all(|gap| *gap == 1 || *gap == wide), "{gaps:?}");
+            assert_eq!(gaps.contains(&1), count > 1);
+        }
+    }
+
+    #[test]
+    fn every_pattern_keeps_its_density_with_several_lines_side_by_side() {
+        let square = [surface(SurfaceKind::Sparse, 60.0)];
+        let metres = |pattern, count| {
+            let mut asked = params(pattern, 0.2);
+            asked.side_by_side = count;
+            // Over a good many heights, for the patterns that change.
+            (0..40)
+                .map(|layer| {
+                    asked.z = 0.2 * f64::from(layer);
+                    let paths = fill(&square, layer as usize, &asked).unwrap();
+                    paths.iter().map(ExtrusionPath::length_mm).sum::<f64>()
+                })
+                .sum::<f64>()
+        };
+        for pattern in [
+            Pattern::Grid,
+            Pattern::Triangles,
+            Pattern::Stars,
+            Pattern::Cubic,
+            Pattern::QuarterCubic,
+            Pattern::Lines,
+            Pattern::Gyroid,
+            Pattern::TpmsD,
+            Pattern::CrossHatch,
+            Pattern::Honeycomb,
+            Pattern::Honeycomb3D,
+        ] {
+            let share = metres(pattern, 2) / metres(pattern, 1);
+            assert!((0.85..=1.15).contains(&share), "{pattern:?}: {share}");
+        }
+    }
+
     #[test]
     fn a_grid_is_laid_the_other_way_on_odd_layers_and_kept_that_way() {
         // The same lines on an even and an odd layer (a grid does not turn
@@ -2093,6 +2275,8 @@ mod tests {
             top,
             sparse: flow,
             sparse_spacing: flow.spacing,
+            side_by_side: 1,
+            octree_crossing: false,
             octree: None,
             lightning: None,
             density,
