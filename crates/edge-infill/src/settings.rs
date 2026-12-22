@@ -165,6 +165,9 @@ pub struct InfillSettings {
     /// Whether adaptive and support cubic laid so are joined as the other
     /// patterns are (`sparse_infill_strategy` at `crossing`), not by hooks.
     pub octree_crossing: bool,
+    /// Whether a gyroid comes round sooner with height the sparser it is
+    /// (`gyroid_optimized`).
+    pub gyroid_optimized: bool,
     pub resolution: f64,
     /// The most a group of layers whose sparse fill is laid once may
     /// come to, in mm, where that is done (`infill_combination`, with
@@ -411,6 +414,7 @@ impl Default for InfillSettings {
             smooth_factor: 0.0,
             side_by_side: 1,
             octree_crossing: false,
+            gyroid_optimized: false,
             resolution: 0.01,
             combination: None,
             steady_direction: false,
@@ -636,10 +640,6 @@ impl InfillSettings {
                 "sparse_infill_strategy \"non_crossing\": the lines of adaptive and support cubic cross"
                     .to_owned(),
             );
-        }
-        if pattern == Pattern::Gyroid && settings.flag("gyroid_optimized")? == Some(true) {
-            unsupported
-                .push("gyroid_optimized \"1\": the gyroid is laid as plain waves".to_owned());
         }
         if settings
             .text("sparse_infill_rotate_template")
@@ -974,6 +974,9 @@ impl InfillSettings {
             // what is outside (`sanitize_smooth_factor`).
             side_by_side,
             octree_crossing,
+            gyroid_optimized: settings
+                .flag("gyroid_optimized")?
+                .unwrap_or(defaults.gyroid_optimized),
             smooth_factor: match settings.float_or_percent("sparse_infill_smooth_factor")? {
                 Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => {
                     0.01 * percent
@@ -1543,6 +1546,9 @@ impl InfillSettings {
         Ok(FillParams {
             side_by_side: self.side_by_side,
             octree_crossing: self.octree_crossing,
+            // For a gyroid alone, so that two regions of another pattern
+            // that differ in it are still filled as one.
+            gyroid_optimized: self.gyroid_optimized && self.pattern == Pattern::Gyroid,
             octree: None,
             lightning: None,
             solid,
@@ -2099,19 +2105,19 @@ mod tests {
         }
         assert!(read(r#"{"fill_multiline": "0"}"#).is_err());
         assert!(read(r#"{"fill_multiline": "6"}"#).is_err());
-        // What is asked of a pattern and not done is said.
-        let asked = read(
-            r#"{"sparse_infill_pattern": "gyroid", "gyroid_optimized": "1",
-                "sparse_infill_rotate_template": "0,90"}"#,
-        )
-        .unwrap();
-        for key in ["gyroid_optimized", "sparse_infill_rotate_template"] {
-            assert!(
-                asked.unsupported.iter().any(|note| note.starts_with(key)),
-                "{key} is not noted"
-            );
+        // The stiffer gyroid is asked of a gyroid alone.
+        for (pattern, stiffer) in [("gyroid", true), ("tpmsd", false)] {
+            let asked =
+                format!(r#"{{"sparse_infill_pattern": "{pattern}", "gyroid_optimized": "1"}}"#);
+            let read = read(&asked).unwrap();
+            assert_eq!(read.params(0.2, false).unwrap().gyroid_optimized, stiffer);
         }
+        // What is asked of a pattern and not done is said.
         for (asked, key) in [
+            (
+                r#"{"sparse_infill_rotate_template": "0,90"}"#,
+                "sparse_infill_rotate_template",
+            ),
             (
                 r#"{"sparse_infill_pattern": "zigzag", "fill_multiline": "2"}"#,
                 "fill_multiline",

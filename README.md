@@ -3230,6 +3230,13 @@ purpose: the reference leaves the shifts of its four sets of lines as they
 are for one line, which spoils the cells. Lightning's branches fall
 elsewhere, as with one line (3.87 / 4.01, and 1.16 / 1.37 on `table`).
 
+`gyroid_optimized` brings the gyroid's waves round sooner with height, up
+to twice as fast, the sparser the fill (`compute_omega_factor`). The
+reference draws them on a raster of 0.4 mm, this engine as the plain
+gyroid's waves a quarter turn on, both to within 0.04 mm. Metres of sparse fill on `steps` at 10, 20 and 40%:
+5.39 / 5.42, 9.98 / 10.01, 18.25 / 18.38; 97 to 99% of ours lies within
+0.05 mm of the reference's.
+
 In metres, C++ slicer / this engine:
 
 | Part, set | Sparse infill | Bridge over infill |
@@ -4171,7 +4178,7 @@ small as a letter's the runs along the walls that join them are much of
 the plastic, and they are not always taken along the same wall.
 
 Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`,
-`concentric` and `spiralinset`. `gyroid_optimized`, `sparse_infill_rotate_template`,
+`concentric` and `spiralinset`. `sparse_infill_rotate_template`,
 `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and

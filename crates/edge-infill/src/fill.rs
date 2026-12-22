@@ -89,6 +89,9 @@ pub struct FillParams {
     /// Whether adaptive and support cubic are joined as the other patterns
     /// are, not by hooks.
     pub octree_crossing: bool,
+    /// Whether a gyroid comes round sooner with height the sparser it is
+    /// (`gyroid_optimized`).
+    pub gyroid_optimized: bool,
     /// What adaptive or support cubic is laid from on this layer; None for
     /// any other pattern.
     pub octree: Option<crate::OctreeLayer>,
@@ -855,7 +858,11 @@ pub fn fill_within(
                             trees.lines(&frame, line / 2)
                         }
                         Pattern::Gyroid => {
-                            curves::gyroid(past, flow.spacing, params.density / count, params.z)
+                            let density = params.density / count;
+                            let quicker = params.gyroid_optimized.then(|| {
+                                curves::gyroid_quicker(density, flow.spacing * count, flow.height)
+                            });
+                            curves::gyroid(past, flow.spacing, density, params.z, quicker)
                         }
                         Pattern::TpmsD => {
                             curves::tpms_d(past, flow.spacing, params.density / count, params.z)
@@ -2277,6 +2284,7 @@ mod tests {
             sparse_spacing: flow.spacing,
             side_by_side: 1,
             octree_crossing: false,
+            gyroid_optimized: false,
             octree: None,
             lightning: None,
             density,

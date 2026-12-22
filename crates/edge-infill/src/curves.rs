@@ -692,13 +692,39 @@ const GYROID_DENSITY: f64 = 2.44;
 /// How far a wave may be drawn from the true curve, in mm
 /// (`FillGyroid::PatternTolerance`).
 const GYROID_TOLERANCE: f64 = 0.2;
+/// The same for the waves of `gyroid_optimized`, which the reference
+/// draws that finely (`SPARSE_INFILL_RESOLUTION`).
+const QUICKER_TOLERANCE: f64 = 0.04;
+
+/// How much sooner with height the waves of a stiffer gyroid come round:
+/// the more the further apart they lie, for that is where a long strand
+/// buckles, and never slower nor more than twice as fast (FillGyroid.cpp
+/// `compute_omega_factor`). `wall` is the width of the lines that lie
+/// together, `density` the share of the area filled by one of them.
+pub(crate) fn gyroid_quicker(density: f64, wall: f64, height: f64) -> f64 {
+    let flat = if wall > 0.0 { height / wall } else { 0.5 };
+    let sparse = (1.0 / (density * GYROID_DENSITY).max(0.1)).sqrt();
+    (sparse / (1.0 + flat).sqrt()).clamp(1.0, 2.0)
+}
 
 /// Gyroid: waves that swing from running along x to running along y and
 /// back as the layers go up (FillGyroid.cpp `make_gyroid_waves`).
 /// `spacing` is the line's spacing in mm, `density` the share of the area
 /// filled, and `z` the layer's top. The area must already be turned by
 /// the reference's `CorrectionAngle`.
-pub(crate) fn gyroid(bounds: Bounds, spacing: f64, density: f64, z: f64) -> Vec<Vec<Point2>> {
+///
+/// With `quicker` the waves come round that many times sooner with height
+/// (`gyroid_optimized`, [`gyroid_quicker`]). The reference draws those
+/// from the surface's formula on a raster (`marchsq::GyroidField`), laid
+/// through the origin; the waves are the same surface a quarter turn on in
+/// x, y and height, so they are drawn as waves here too.
+pub(crate) fn gyroid(
+    bounds: Bounds,
+    spacing: f64,
+    density: f64,
+    z: f64,
+    quicker: Option<f64>,
+) -> Vec<Vec<Point2>> {
     let density = (density * GYROID_DENSITY).max(0.0);
     if density <= 0.0 {
         return Vec::new();
@@ -707,9 +733,11 @@ pub(crate) fn gyroid(bounds: Bounds, spacing: f64, density: f64, z: f64) -> Vec<
     let distance = (spacing * UNITS_PER_MM / density) as Coord;
     let shift = (10.0 * spacing * UNITS_PER_MM) as Coord;
     let cell = (2.0 * PI * distance as f64).round() as Coord;
+    let quarter = (PI / 2.0 * distance as f64).round() as Coord;
+    let shift = quicker.map_or(-shift, |_| quarter);
     let origin = Point2 {
-        x: align(low.x, cell) - shift,
-        y: align(low.y, cell) - shift,
+        x: align(low.x, cell) + shift,
+        y: align(low.y, cell) + shift,
     };
     // A line's spacing beyond the area all round.
     let margin = (spacing * UNITS_PER_MM) as Coord;
@@ -721,8 +749,12 @@ pub(crate) fn gyroid(bounds: Bounds, spacing: f64, density: f64, z: f64) -> Vec<
     );
 
     let scale = spacing * UNITS_PER_MM / density;
-    let tolerance = (spacing / 2.0).min(GYROID_TOLERANCE) / (scale / UNITS_PER_MM);
-    let turn = z * UNITS_PER_MM / scale;
+    let tolerance = (spacing / 2.0).min(quicker.map_or(GYROID_TOLERANCE, |_| QUICKER_TOLERANCE))
+        / (scale / UNITS_PER_MM);
+    let mut turn = z * UNITS_PER_MM / scale;
+    if let Some(quicker) = quicker {
+        turn = turn * quicker - PI / 2.0;
+    }
     let (z_sin, z_cos) = turn.sin_cos();
     let vertical = z_sin.abs() <= z_cos.abs();
     let mut lo = (
@@ -936,7 +968,7 @@ mod tests {
         let mut along_x = 0;
         let mut along_y = 0;
         for layer in 1..=60 {
-            let waves = gyroid(area, 0.45, 0.15, 0.2 * f64::from(layer));
+            let waves = gyroid(area, 0.45, 0.15, 0.2 * f64::from(layer), None);
             assert!(waves.len() > 3);
             for wave in &waves {
                 // Each wave goes right across, in steps no longer than a
@@ -953,8 +985,8 @@ mod tests {
         }
         assert!(along_x > 0 && along_y > 0);
         // Denser fill, more waves.
-        let few = gyroid(area, 0.45, 0.1, 1.0).len();
-        let many = gyroid(area, 0.45, 0.3, 1.0).len();
+        let few = gyroid(area, 0.45, 0.1, 1.0, None).len();
+        let many = gyroid(area, 0.45, 0.3, 1.0, None).len();
         assert!(many > 2 * few);
     }
 
@@ -1104,5 +1136,29 @@ mod tests {
         assert_eq!(align(-7, 5), -10);
         assert_eq!(align(-10, 5), -10);
         assert_eq!(align(0, 5), 0);
+    }
+
+    #[test]
+    fn a_stiffer_gyroid_is_the_surface_of_its_formula() {
+        // sin x cos y + sin y cos z + sin z cos x = 0 through the origin,
+        // z run through faster (`marchsq::GyroidField`).
+        let (spacing, density) = (0.45, 0.1);
+        let scale = spacing / (density * GYROID_DENSITY);
+        // sqrt(1 / 0.244) / sqrt(1 + 0.2 / 0.45)
+        let quicker = gyroid_quicker(density, spacing, 0.2);
+        assert!((quicker - 1.6844).abs() < 1e-3, "{quicker}");
+        for z in [0.2, 3.0, 5.4, 11.8] {
+            let waves = gyroid(bounds(40.0), spacing, density, z, Some(quicker));
+            assert!(!waves.is_empty());
+            for point in waves.iter().flatten() {
+                let at = |v: Coord| v as f64 / UNITS_PER_MM / scale;
+                let (x, y, z) = (at(point.x), at(point.y), z * quicker / scale);
+                let off = x.sin() * y.cos() + y.sin() * z.cos() + z.sin() * x.cos();
+                assert!(off.abs() < 1e-3, "{off}");
+            }
+        }
+        // Dense ones are not hurried, and none more than twofold.
+        assert_eq!(gyroid_quicker(0.5, 0.45, 0.2), 1.0);
+        assert_eq!(gyroid_quicker(0.01, 0.45, 0.05), 2.0);
     }
 }
