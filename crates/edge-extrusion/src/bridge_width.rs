@@ -41,8 +41,8 @@ pub fn bridge_line_width(settings: &Settings) -> Result<Option<f64>, ConfigError
 /// Refuses a bridge width no flattened line of this layer height can
 /// have (Print.cpp `Print::validate`, "Too small line width"): unless
 /// both bridges and bridges over infill are round threads, which have
-/// no height but their own, the width must be more than the layer's
-/// height. `layer_height` is the print's, not the first layer's: nothing
+/// no height but their own, the width must not be less than the layer's
+/// height; as wide as that it is a round thread. `layer_height` is the print's, not the first layer's: nothing
 /// bridges on the bed.
 pub fn check_bridge_line_width(
     width: Option<f64>,
@@ -51,7 +51,7 @@ pub fn check_bridge_line_width(
     thick_internal_bridges: bool,
 ) -> Result<(), FlowError> {
     match width {
-        Some(width) if !(thick_bridges && thick_internal_bridges) && width <= layer_height => {
+        Some(width) if !(thick_bridges && thick_internal_bridges) && width < layer_height => {
             Err(FlowError::TooNarrow {
                 width,
                 height: layer_height,
@@ -119,10 +119,10 @@ mod tests {
         assert!(read(r#"{"bridge_line_width": "0.5", "nozzle_diameter": ["0.6"]}"#).is_ok());
         assert!(read(r#"{"bridge_line_width": "-0.1"}"#).is_err());
         assert!(read(r#"{"bridge_line_width": "wide"}"#).is_err());
-        // No wider than the layer is tall, with either kind of bridge flat.
-        assert!(check_bridge_line_width(Some(0.2), 0.2, true, false).is_err());
-        assert!(check_bridge_line_width(Some(0.2), 0.2, false, true).is_err());
-        assert!(check_bridge_line_width(Some(0.21), 0.2, false, false).is_ok());
+        // Narrower than the layer is tall, with either kind of bridge flat.
+        assert!(check_bridge_line_width(Some(0.19), 0.2, true, false).is_err());
+        assert!(check_bridge_line_width(Some(0.19), 0.2, false, true).is_err());
+        assert!(check_bridge_line_width(Some(0.2), 0.2, false, false).is_ok());
         // Round threads have no layer height to be thinner than.
         assert!(check_bridge_line_width(Some(0.1), 0.2, true, true).is_ok());
         assert!(check_bridge_line_width(None, 0.2, false, false).is_ok());
