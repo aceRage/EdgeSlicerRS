@@ -90,6 +90,12 @@ impl LayerHeights {
         }
     }
 
+    /// Where layer `index` starts, from the first one's start.
+    pub(crate) fn bottom_of(&self, index: usize) -> f64 {
+        let start = |index: usize| self.top_of(index) - self.height_of(index);
+        start(index) - start(0)
+    }
+
     /// Every layer's height, from the bed up.
     pub(crate) fn all(&self) -> Vec<f64> {
         (0..self.count).map(|index| self.height_of(index)).collect()

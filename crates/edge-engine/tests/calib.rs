@@ -692,6 +692,8 @@ fn the_max_flowrate_tower_speeds_its_wall_up_with_the_height() {
         }
         // Nothing it sets goes unfollowed.
         assert!(notes.is_empty(), "{machine}: {notes:?}");
+        // Its object asks for no bottom, whatever the plate asks for.
+        assert!(!gcode.contains("Top surface") && !gcode.contains("Bottom surface"));
         // Cut at (20 - 5 + 1) / 0.5 = 32 mm: 100 layers of 0.32.
         let by_layer = wall_speeds(&gcode);
         let top = by_layer.last().unwrap().0;
