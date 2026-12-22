@@ -1403,8 +1403,10 @@ Known gap: typed settings (values are text until a stage needs them).
     little between their seams, from the nozzle, on purpose: the reference
     chains them from the middle of the object by the first point of each
     loop (PerimeterGenerator.cpp `traverse_loops`, `zero_point`); on the
-    U1's `holes` the walls and fill travel 14.1 m where the reference
-    travels 17.0 m.
+    U1's `holes` the nozzle travels 14.1 m where the reference's travels
+    17.0 m. A round part can still travel further here, 64 m against 43 on
+    a 78 mm cylinder with a grid: many joins between its fill lines are
+    equally long, and which of them are taken falls out differently.
     Islands are taken nearest first from the nozzle, on purpose:
     the reference takes an object's islands in the order of its layer's
     `lslices` (GCode.cpp `process_layer`, "FIXME order islands?"), a
