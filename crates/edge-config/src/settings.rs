@@ -123,6 +123,25 @@ impl Settings {
             }
             settings.insert(key, value);
         }
+        // The switch became a choice of three (`handle_legacy`): on is
+        // "Enabled", so an old project prints as it did.
+        if let Some(old) = settings.remove("reduce_infill_retraction")
+            && !settings.contains_key("reduce_infill_retraction_mode")
+        {
+            let one = match &old {
+                Value::One(text) => text.as_str(),
+                Value::Many(items) => items.first().map_or("", String::as_str),
+            };
+            let mode = match one.to_ascii_lowercase().as_str() {
+                "1" | "true" => "Enabled",
+                "0" | "false" => "Disabled",
+                _ => one,
+            };
+            settings.insert(
+                "reduce_infill_retraction_mode".to_owned(),
+                Value::One(mode.to_owned()),
+            );
+        }
         Ok(Self(settings, None))
     }
 

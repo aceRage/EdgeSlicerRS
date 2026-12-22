@@ -1,9 +1,8 @@
 //! The order of filaments within a layer on a printer of two extruders
 //! whose filaments the grouping places (a Bambu Lab H2D): extruder by
 //! extruder, each from the filament it last printed (Bambu Studio's
-//! `reorder_filaments_for_minimum_flush_volume`, as C++ fix PR
-//! aceRage/EdgeSlicer#1169 orders the layers; the pinned reference still
-//! takes one chain over the whole layer).
+//! `reorder_filaments_for_minimum_flush_volume`, as the reference orders
+//! the layers since aceRage/EdgeSlicer#1169).
 
 use std::path::{Path, PathBuf};
 

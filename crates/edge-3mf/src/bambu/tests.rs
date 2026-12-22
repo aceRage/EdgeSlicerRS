@@ -127,16 +127,16 @@ fn the_bambu_form_carries_the_converted_settings_under_bambus_tag() {
     // Bambu's tag, and its line in the settings and the slice information.
     let model = text(&all, "3D/3dmodel.model");
     assert!(
-        model.contains(r#"<metadata name="Application">BambuStudio-02.08.00.00</metadata>"#),
+        model.contains(r#"<metadata name="Application">BambuStudio-02.09.00.00</metadata>"#),
         "{model}"
     );
     assert!(
         text(&all, "Metadata/slice_info.config")
-            .contains(r#"key="X-BBL-Client-Version" value="02.08.00.00""#)
+            .contains(r#"key="X-BBL-Client-Version" value="02.09.00.00""#)
     );
     let settings: serde_json::Value =
         serde_json::from_str(text(&all, "Metadata/project_settings.config")).unwrap();
-    assert_eq!(settings["version"], "02.08.00.00");
+    assert_eq!(settings["version"], "02.09.00.00");
     assert_eq!(settings["name"], "project_settings");
     assert_eq!(settings["from"], "project");
     assert!(settings.get("print_compatible_printers").is_some());
@@ -170,14 +170,14 @@ fn the_bambu_form_carries_the_converted_settings_under_bambus_tag() {
     let all = entries(&own);
     assert!(
         text(&all, "3D/3dmodel.model")
-            .contains(r#"<metadata name="Application">EdgeSlicer-2.4.9.3</metadata>"#)
+            .contains(r#"<metadata name="Application">EdgeSlicer-2.4.9.14</metadata>"#)
     );
     let model_settings = text(&all, "Metadata/model_settings.config");
     assert!(
         model_settings.contains("layerling_design")
             && model_settings.contains("make_overhang_printable")
     );
-    assert!(text(&all, "Metadata/slice_info.config").contains(r#"value="02.04.09.03""#));
+    assert!(text(&all, "Metadata/slice_info.config").contains(r#"value="02.04.09.14""#));
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn presets_inside_are_converted_and_named_for_bambu() {
         serde_json::from_str(text(&all, "Metadata/process_settings_1.config")).unwrap();
     assert_eq!(process["name"], "Project process");
     assert_eq!(process["from"], "project");
-    assert_eq!(process["version"], "02.08.00.00");
+    assert_eq!(process["version"], "02.09.00.00");
     assert_eq!(process["inherits"], "0.20mm Standard @BBL A1M");
     assert_eq!(process["print_settings_id"], "Project process");
     assert_eq!(process["sparse_infill_pattern"], "zig-zag");
