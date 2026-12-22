@@ -205,6 +205,11 @@ pub struct Layer<'a> {
     pub around: &'a [ExtrusionLoop],
     /// Support lines, printed before the part so it has them to rest on.
     pub support: &'a [ExtrusionPath],
+    /// The settings each of `support`'s lines is laid with, where an
+    /// object sets speeds of its own for its supports: an index into the
+    /// regions' settings, as `region` is one, or none for the filament's
+    /// own. Empty for the filament's own throughout.
+    pub support_own: &'a [Option<usize>],
     pub loops: &'a [ExtrusionLoop],
     /// Which of `loops` make up each island.
     pub islands: &'a [Range<usize>],
@@ -849,7 +854,6 @@ pub fn write_timed(
         ways: HashMap::new(),
         shelters: HashMap::new(),
         contoured: HashMap::new(),
-        contour_speed: contours.speed_scaling,
         codes,
         layer_count: total_layers,
         laid_layers: groups.len(),
@@ -1778,10 +1782,8 @@ struct Writer<'a> {
     /// being written, by where they are kept.
     shelters: HashMap<(usize, usize), edge_avoid::Shelter>,
     /// The lines of the layer being written that are contoured in
-    /// height, by where they are kept, and whether a contoured move is
-    /// slowed for its height (`contour.rs`).
+    /// height, by where they are kept (`contour.rs`).
     contoured: HashMap<usize, std::sync::Arc<edge_contour::Profile>>,
-    contour_speed: bool,
     /// How many layers the print has, all filaments' together, which a
     /// calibration's per-layer values are spread over (GCode.cpp
     /// `m_layer_count`).
@@ -2022,6 +2024,10 @@ struct State {
     wipe_path: Vec<Point2>,
     /// Speed of the line just printed, before any slowdown, in mm/s.
     line_speed: f64,
+    /// The speed the region that line was laid for has its nozzle wiped
+    /// at, where it sets one ([`PrintSettings::wipe_speed`]): the wipe
+    /// comes once the region is done with.
+    wipe_speed: Option<f64>,
     /// The last feedrate written, in mm/min.
     feedrate: f64,
     /// The last acceleration written, in mm/s²: the printing one, and
@@ -4130,7 +4136,7 @@ impl Writer<'_> {
             if self.labelling().is_none() && !by_copy {
                 let around: Vec<&ExtrusionLoop> = layer.around.iter().collect();
                 self.around(&around)?;
-                self.support(&layer.support.iter().collect::<Vec<_>>())?;
+                self.support(layer, |_| true)?;
                 let islands: Vec<usize> = (0..layer.islands.len()).collect();
                 self.part_islands(layer, &homes, &islands, None, ironing_fan, picture)?;
                 continue;
@@ -4172,11 +4178,7 @@ impl Writer<'_> {
                     .map(|(around, _)| around)
                     .collect();
                 self.around(&own)?;
-                let support: Vec<&ExtrusionPath> = (layer.support.iter().zip(&support_of))
-                    .filter(|(_, owner)| **owner == copy)
-                    .map(|(line, _)| line)
-                    .collect();
-                self.support(&support)?;
+                self.support(layer, |line| support_of[line] == copy)?;
                 let islands: Vec<usize> = (0..layer.islands.len())
                     .filter(|island| island_of[*island] == copy)
                     .collect();
@@ -4709,12 +4711,35 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Support lines. Supports stand outside the part, and their moves
+    /// The support lines of a layer that `chosen` picks. Supports stand outside the part, and their moves
     /// are routed by its outline wherever they go (the reference's
-    /// `is_support_layer`).
-    fn support(&mut self, lines: &[&ExtrusionPath]) -> io::Result<()> {
+    /// `is_support_layer`). An object's own support speeds are its
+    /// supports' (GCode.cpp `extrude_support` reads `support_speed` and
+    /// the rest from the object's config).
+    fn support(&mut self, layer: &Layer<'_>, chosen: impl Fn(usize) -> bool) -> io::Result<()> {
+        let mut by: Vec<(Option<usize>, Vec<&ExtrusionPath>)> = Vec::new();
+        for (at, line) in layer
+            .support
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| chosen(*at))
+        {
+            let own = layer.support_own.get(at).copied().flatten();
+            match by.iter_mut().find(|(theirs, _)| *theirs == own) {
+                Some((_, lines)) => lines.push(line),
+                None => by.push((own, vec![line])),
+            }
+        }
         self.state.routing.kind = Kind::Support;
-        self.lines(lines, &[])?;
+        let tool = self.settings;
+        for (own, lines) in by {
+            if let Some(own) = own.and_then(|at| self.regions.get(at)) {
+                self.settings = own;
+            }
+            let laid = self.lines(&lines, &[]);
+            self.settings = tool;
+            laid?;
+        }
         self.state.routing.kind = Kind::Part;
         Ok(())
     }
@@ -7326,6 +7351,7 @@ impl Writer<'_> {
         }
         self.state.primed = true;
         self.state.line_speed = motion.speed;
+        self.state.wipe_speed = self.settings.wipe_speed;
         self.state.summary.filament_mm += feed;
         self.state.summary.filament_mm3 += volume;
         if let Some(used) = self.state.used.get_mut(self.state.tool) {
@@ -7423,7 +7449,9 @@ impl Writer<'_> {
             }
             _ => None,
         };
-        let wipe_speed = s.wipe_speed.unwrap_or(self.state.line_speed).max(10.0);
+        let wipe_speed = (self.state.wipe_speed)
+            .unwrap_or(self.state.line_speed)
+            .max(10.0);
         let reach: f64 = wipe
             .iter()
             .flat_map(|path| path.windows(2))

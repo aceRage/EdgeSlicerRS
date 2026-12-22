@@ -27,7 +27,7 @@ mod precise_z;
 mod printable;
 
 pub use precise_z::{ADJUSTED_LAYERS, Aligned, align_to_height};
-pub use printable::make_overhangs_printable;
+pub use printable::{make_overhangs_printable, make_overhangs_printable_where};
 
 #[derive(Clone, Debug)]
 pub struct Layer {

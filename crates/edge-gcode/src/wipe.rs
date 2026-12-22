@@ -352,6 +352,7 @@ impl Writer<'_> {
             self.gcode_y(to)
         )?;
         self.state.line_speed = wanted;
+        self.state.wipe_speed = self.settings.wipe_speed;
         self.state.summary.travel_mm += length;
         self.state.summary.seconds += length / speed;
         self.state.position = Some(to);
@@ -483,7 +484,9 @@ impl Writer<'_> {
         {
             // GCode.cpp `Wipe::wipe` with nothing to pull back: the
             // moves alone, at the wipe's speed.
-            let speed = s.wipe_speed.unwrap_or(self.state.line_speed).max(10.0);
+            let speed = (self.state.wipe_speed)
+                .unwrap_or(self.state.line_speed)
+                .max(10.0);
             self.state.feedrate = (speed * 60.0).round();
             writeln!(
                 self.out,

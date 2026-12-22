@@ -283,11 +283,12 @@ fn converted(
             vec![Share {
                 filament: filament_of(index),
                 nozzle_diameter: nozzle,
+                polyholes: Some(*of),
                 regions,
             }]
         })
         .collect();
-    let replaced = hole_to_polyholes(&mut shares, of);
+    let replaced = hole_to_polyholes(&mut shares);
     drop(shares);
     (layers, replaced)
 }
@@ -391,6 +392,43 @@ fn a_hole_on_one_layer_only_is_converted_on_the_first_layer_alone() {
             .iter()
             .all(|layer| layer[0].holes[0] == layers[0][0].holes[0])
     );
+}
+
+#[test]
+fn each_region_has_its_own_polyholes_or_none() {
+    // Two plates side by side on two layers, each a region: the first
+    // asks for no polyholes, the second for 6 sides at the most.
+    let mut layers: Vec<[Vec<ExPolygon>; 2]> = (0..2)
+        .map(|_| {
+            [100.0, 300.0].map(|x| {
+                let hole = round((x, 100.0), 2.5, 64);
+                vec![plate((x, 100.0), vec![hole])]
+            })
+        })
+        .collect();
+    let six = Polyholes {
+        max_edges: 6,
+        ..polyholes(false)
+    };
+    let mut shares: Vec<Vec<Share<'_>>> = (layers.iter_mut())
+        .map(|own| {
+            (own.iter_mut())
+                .zip([None, Some(six)])
+                .map(|(regions, polyholes)| Share {
+                    filament: 1,
+                    nozzle_diameter: 0.4,
+                    polyholes,
+                    regions,
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(hole_to_polyholes(&mut shares).len(), 2);
+    drop(shares);
+    for [plain, own] in &layers {
+        assert_eq!(plain[0].holes[0].points.len(), 64);
+        assert_eq!(own[0].holes[0].points.len(), 6);
+    }
 }
 
 #[test]
