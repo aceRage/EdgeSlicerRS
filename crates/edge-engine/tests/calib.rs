@@ -419,6 +419,7 @@ fn the_flow_rate_tiles_each_print_their_own_flow() {
     // 1.2 nozzles in single precision, as the reference sets it.
     assert_eq!(own(0, "top_surface_line_width"), "0.48000002");
     assert_eq!(own(0, "enable_extra_bridge_layer"), "disabled");
+    assert_eq!(own(0, "seam_slope_type"), "none");
     assert_eq!(own(0, "internal_bridge_density"), "100%");
     // Over the process: what is the same on every tile and not followed
     // on an object, and what the reference sets there itself.
@@ -430,7 +431,6 @@ fn the_flow_rate_tiles_each_print_their_own_flow() {
     for (key, value) in [
         ("layer_height", "0.2"),
         ("initial_layer_print_height", "0.25"),
-        ("seam_slope_type", "none"),
         ("spiral_mode", "0"),
         ("reduce_crossing_wall", "1"),
         ("max_volumetric_extrusion_rate_slope", "0"),
@@ -549,8 +549,7 @@ fn the_retraction_tower_lengthens_its_retraction_every_mm() {
         assert_eq!(process["wipe_inward"], "0");
         let own = made.model.objects()[0].settings();
         assert!(own.contains(&("seam_position".into(), "aligned".into())));
-        // Not followed on an object: over the process (one object).
-        assert_eq!(process["seam_slope_type"], "none");
+        assert!(own.contains(&("seam_slope_type".into(), "none".into())));
         assert!(
             made.printer
                 .contains(&("use_firmware_retraction".into(), "0".into()))

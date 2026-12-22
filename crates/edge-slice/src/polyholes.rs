@@ -72,6 +72,8 @@ pub struct Polyholes {
 pub struct Share<'a> {
     pub filament: usize,
     pub nozzle_diameter: f64,
+    /// What polyholes the region asks for; none where it asks for none.
+    pub polyholes: Option<Polyholes>,
     pub regions: &'a mut [ExPolygon],
 }
 
@@ -215,6 +217,7 @@ struct Found {
     hole: RoundHole,
     filament: usize,
     nozzle_diameter: f64,
+    polyholes: Polyholes,
     share: usize,
     region: usize,
     ring: usize,
@@ -227,13 +230,16 @@ struct Found {
 /// one filament is one share. Layers are taken to lie one on the next:
 /// the reference lets a run go on while a layer's underside is at the top
 /// of the last one that had the hole.
-pub fn hole_to_polyholes(layers: &mut [Vec<Share<'_>>], polyholes: &Polyholes) -> Vec<Replaced> {
+pub fn hole_to_polyholes(layers: &mut [Vec<Share<'_>>]) -> Vec<Replaced> {
     // "get all circular holes for each layer"
     let mut found: Vec<Vec<Found>> = layers
         .par_iter()
         .map(|shares| {
             let mut round = Vec::new();
             for (share, own) in shares.iter().enumerate() {
+                let Some(polyholes) = own.polyholes else {
+                    continue;
+                };
                 for (region, area) in own.regions.iter().enumerate() {
                     for (ring, hole) in area.holes.iter().enumerate() {
                         if let Some(hole) = round_hole(hole, polyholes.margin) {
@@ -241,6 +247,7 @@ pub fn hole_to_polyholes(layers: &mut [Vec<Share<'_>>], polyholes: &Polyholes) -
                                 hole,
                                 filament: own.filament,
                                 nozzle_diameter: own.nozzle_diameter,
+                                polyholes,
                                 share,
                                 region,
                                 ring,
@@ -261,6 +268,7 @@ pub fn hole_to_polyholes(layers: &mut [Vec<Share<'_>>], polyholes: &Polyholes) -
         let (upto, above) = found.split_at_mut(layer + 1);
         for first in &upto[layer] {
             let (id, filament, nozzle) = (first.hole, first.filament, first.nozzle_diameter);
+            let polyholes = first.polyholes;
             let mut run = vec![(layer, first.share, first.region, first.ring)];
             // The run ends at the first layer without the hole: the
             // reference goes on only while a layer's underside is at the

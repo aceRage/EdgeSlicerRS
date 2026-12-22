@@ -804,7 +804,6 @@ pub fn write_timed(
         ways: HashMap::new(),
         shelters: HashMap::new(),
         contoured: HashMap::new(),
-        contour_speed: contours.speed_scaling,
         codes,
         layer_count: total_layers,
         laid_layers: groups.len(),
@@ -1529,10 +1528,8 @@ struct Writer<'a> {
     /// being written, by where they are kept.
     shelters: HashMap<(usize, usize), edge_avoid::Shelter>,
     /// The lines of the layer being written that are contoured in
-    /// height, by where they are kept, and whether a contoured move is
-    /// slowed for its height (`contour.rs`).
+    /// height, by where they are kept (`contour.rs`).
     contoured: HashMap<usize, std::sync::Arc<edge_contour::Profile>>,
-    contour_speed: bool,
     /// How many layers the print has, all filaments' together, which a
     /// calibration's per-layer values are spread over (GCode.cpp
     /// `m_layer_count`).
@@ -1759,6 +1756,10 @@ struct State {
     wipe_path: Vec<Point2>,
     /// Speed of the line just printed, before any slowdown, in mm/s.
     line_speed: f64,
+    /// The speed the region that line was laid for has its nozzle wiped
+    /// at, where it sets one ([`PrintSettings::wipe_speed`]): the wipe
+    /// comes once the region is done with.
+    wipe_speed: Option<f64>,
     /// The last feedrate written, in mm/min.
     feedrate: f64,
     /// The last acceleration written, in mm/s²: the printing one, and
@@ -6762,6 +6763,7 @@ impl Writer<'_> {
         }
         self.state.primed = true;
         self.state.line_speed = motion.speed;
+        self.state.wipe_speed = self.settings.wipe_speed;
         self.state.summary.filament_mm += feed;
         self.state.summary.filament_mm3 += volume;
         if let Some(used) = self.state.used.get_mut(self.state.tool) {
@@ -6859,7 +6861,9 @@ impl Writer<'_> {
             }
             _ => None,
         };
-        let wipe_speed = s.wipe_speed.unwrap_or(self.state.line_speed).max(10.0);
+        let wipe_speed = (self.state.wipe_speed)
+            .unwrap_or(self.state.line_speed)
+            .max(10.0);
         let reach: f64 = wipe
             .iter()
             .flat_map(|path| path.windows(2))

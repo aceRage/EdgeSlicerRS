@@ -1651,7 +1651,7 @@ by the engine set on" that kind. The engine's answer, by family (README,
 | brim type, width, gap | followed | not offered | not offered |
 | supports on or off and their options, `seam_position`, elephant foot, XY compensation, closing radius, `interface_shells`, bridges over sparse fill | followed, as far as the engine does them on the plate (a raft on an object noted) | not offered (the part support keys: noted) | not offered |
 | wall, sparse and solid infill filaments | noted (each prints in the region's own filament) | noted | noted |
-| holes to polyholes, `make_overhang_printable`, Z contouring, scarf seams | noted | noted | noted |
+| holes to polyholes, `make_overhang_printable`, Z contouring, scarf seams, seam gap, wipes, wall direction, small area flow | followed | followed | followed |
 
 ### Calibration prints
 
@@ -1689,8 +1689,8 @@ the test's speed (`find_optimal_PA_speed`: the outer wall speed, at least
 process's width, 0 being 1.125 × the nozzle, and layer height; rounded
 down), `wall_loops` 2, `top_shell_layers` 0, `bottom_shell_layers` 0,
 `sparse_infill_density` 0%, `brim_type` brim_ears, `brim_object_gap` 0,
-`brim_width` 6, `seam_position` back; and `brim_ears_max_angle` 135 and
-`seam_slope_type` none, which go over the process (as above).
+`brim_width` 6, `seam_position` back, `seam_slope_type` none; and
+`brim_ears_max_angle` 135, which goes over the process (as above).
 `brim_ears_max_angle` is then said after the slice among the settings the
 engine does not read (its ear brim takes no angle). At each layer the pressure advance of its band
 (`calib_stepped_layer_value`: `lround(|end - start| / step) + 1` bands
@@ -1772,7 +1772,7 @@ bed); the project "Nozzle temperature test"; over the first filament
 `nozzle_temperature` and `nozzle_temperature_initial_layer` the start; over
 the printer `resonance_avoidance` 0; on the object `brim_type` outer_only,
 `brim_width` 5, `brim_object_gap` 0, `alternate_extra_wall` 0,
-`seam_slope_type` none (over the process, as above), `overhang_reverse` 0.
+`seam_slope_type` none, `overhang_reverse` 0.
 At every layer `M104 S<start - 5 × floor(top / 10.001)> ; set nozzle
 temperature` (RepRapFirmware `G10`, Mach3 and Machinekit `P`; the tool
 named as the second layer's temperature names it). As in the reference, a
@@ -1817,10 +1817,9 @@ nozzles (in single precision, as the reference sets them: 0.48000002 for a
 `top_surface_speed` held to what the filament's maximum volumetric speed
 allows a 1.2-nozzle line half a nozzle high at the greatest flow a tile
 prints (rounded down), `gap_fill_target` nowhere and
-`calib_flowrate_topinfill_special_order` 1. Of those, `enable_extra_bridge_layer`
-disabled, `internal_bridge_density` 100%, `undertop_surface_pattern`
-default, `center_of_surface_pattern` each_surface, `separated_infills` 0,
-`seam_slope_type` none and `top_surface_fill_order` default are not
+`calib_flowrate_topinfill_special_order` 1. Of those, `undertop_surface_pattern`
+default, `center_of_surface_pattern` each_surface, `separated_infills` 0
+and `top_surface_fill_order` default are not
 followed set on an object here, are the same on every tile, and go over
 the process (as above). Over the process too, as in the reference,
 `max_volumetric_extrusion_rate_slope` 0, `layer_height` half a nozzle,
@@ -1860,8 +1859,7 @@ the first layer's over the process, the printer's first
 `top_shell_layers` 0, `bottom_shell_layers` 3, `sparse_infill_density` 0%,
 `alternate_extra_wall` 0, `wall_sequence` inner wall/outer wall,
 `overhang_reverse` 0 and `seam_position` aligned. **Ahead of the pin**: OrcaSlicer `5302f703c0` (#15543),
-`seam_slope_type` none, so that a scarf seam does not hide the retraction
-(over the process, as above). At every layer, after the fan marker, `;
+`seam_slope_type` none, so that a scarf seam does not hide the retraction. At every layer, after the fan marker, `;
 Calib_Retraction_tower: Z_HEIGHT: <top>, length:<length>` (`%g`), and from
 then on every retraction, its wipe's share and the move up or down at a
 layer change, is that length: `start + floor(max(0, top - 0.4)) × step`
