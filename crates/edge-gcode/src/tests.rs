@@ -4370,6 +4370,50 @@ fn the_way_to_a_copy_of_a_pass_is_slowed_for_its_height() {
 }
 
 #[test]
+fn the_first_layers_without_a_fan_are_the_objects_own() {
+    // The fan is off for three layers. Those of the file are a raft's two,
+    // the gap over it with nothing of the object on it, and the object's.
+    let walls = [wall(0.0, 0.0, 10.0, 0)];
+    let support = [line((0.0, 5.0), (10.0, 5.0), Role::Support)];
+    let [on] = one_layer(&walls, &[0..1], &[]);
+    let raft = Layer {
+        support: &support,
+        ..one_layer(&[], &[], &[])[0]
+    };
+    let gap = Layer {
+        around: &walls,
+        ..one_layer(&[], &[], &[])[0]
+    };
+    let layers: Vec<Layer> = [raft, raft, gap, on, on, on]
+        .into_iter()
+        .zip(1..)
+        .map(|(layer, number)| Layer {
+            z: 0.2 * f64::from(number),
+            ..layer
+        })
+        .collect();
+    let fan_from = |own_layers: Vec<OwnLayers>| {
+        let settings = PrintSettings {
+            close_fan_the_first_x_layers: 3,
+            fan_min_speed: 40.0,
+            fan_max_speed: 40.0,
+            own_layers,
+            ..basic()
+        };
+        let (text, _) = print(&layers, &settings);
+        // Set just ahead of the layer it is for.
+        let before = text.split("M106 S102").next().unwrap();
+        before.matches(";LAYER_CHANGE").count()
+    };
+    assert_eq!(fan_from(Vec::new()), 3);
+    let own = OwnLayers {
+        raft: 2,
+        tops: [0.8, 1.0, 1.2].into(),
+    };
+    assert_eq!(fan_from(vec![own]), 4);
+}
+
+#[test]
 fn each_copy_of_a_pass_has_its_own_supports_beneath() {
     // Two copies printed in one pass, over nothing but supports: the lower
     // one with none noted, so that its wall is a bridge, and the upper one

@@ -85,8 +85,8 @@ pub use seam::Seam;
 pub use seam_plan::{SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, measure_seams};
 pub use settings::{
     AccelerationForm, FinalPurge, Labelling, Lift, NozzleMap, ObjectLabel, ObjectRun, OverhangFan,
-    Plate, PrintSettings, PurgeDrop, Timelapse, TowerInterface, WallDirection, WallOrder,
-    gcode_template,
+    OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse, TowerInterface, WallDirection,
+    WallOrder, gcode_template,
 };
 pub use shared_pass::Pass;
 pub use smoothing::RateSmoothing;
@@ -1067,7 +1067,7 @@ pub fn write_timed(
         let mut text = std::mem::take(&mut writer.out);
         let mut layer = Some(LaidLayer {
             index,
-            own: writer.object_layer.map_or(index, |(number, _)| number),
+            own: writer.number(writer.object_layer.map_or(index, |(number, _)| number)),
             slowed: writer.slowdown != Slowdown::None,
             joins: !parts.iter().any(|part| part.has_object()) && !writer.of_a_raft(&parts),
         });
@@ -3968,7 +3968,8 @@ impl Writer<'_> {
         } else {
             Vec::new()
         };
-        let speeds = |tool: usize| fans::Speeds::of(&all[tool], own, seconds);
+        let number = self.number(own);
+        let speeds = |tool: usize| fans::Speeds::of(&all[tool], number, seconds);
         let prefix = if s.manual_filament_change {
             MANUAL_TOOL_CHANGE
         } else {
@@ -6539,10 +6540,35 @@ impl Writer<'_> {
     /// Whether the layer is one of a raft's: supports below an object's
     /// first layer.
     fn of_a_raft(&self, parts: &[Layer<'_>]) -> bool {
-        let rafts = &self.settings.over_raft;
         parts.iter().any(|part| !part.support.is_empty())
-            && (rafts.iter())
-                .any(|tops| (tops.first()).is_some_and(|first| self.state.top < first - 1.5e-4))
+            && (self.settings.own_layers.iter()).any(|own| {
+                own.raft > 0 && (own.tops.first()).is_some_and(|top| self.state.top < top - 1.5e-4)
+            })
+    }
+
+    /// What number the layer has among its first object's own, from 0 and
+    /// the raft's counted: the fans and layer times go by it (GCode.cpp
+    /// `process_layer`, `layer.id()`). `index` is the one in the file, or
+    /// of its copy, which has the prime tower's layer in the gap over a
+    /// raft and those of the other objects besides.
+    fn number(&self, index: usize) -> usize {
+        let numbers = (self.settings.own_layers.iter()).filter_map(|own| {
+            let at = own
+                .tops
+                .partition_point(|top| *top < self.state.top - 1.5e-4);
+            let on = (own.tops.get(at)? - self.state.top).abs() <= 1.5e-4;
+            // Below the first of its own the object has its raft's.
+            Some((
+                !on,
+                if at == 0 {
+                    index.min(own.raft)
+                } else {
+                    own.raft + at
+                },
+            ))
+        });
+        // An object that has the layer goes before one that has not.
+        (numbers.min_by_key(|(off, _)| *off)).map_or(index, |(_, number)| number)
     }
 
     /// The number of the layer among its object's own, from 0, where the

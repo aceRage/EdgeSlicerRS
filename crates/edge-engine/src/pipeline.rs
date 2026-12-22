@@ -219,6 +219,8 @@ pub struct Sliced {
     pub(crate) group_settings: Vec<Arc<Settings>>,
     /// The groups of objects that stand on a raft.
     pub(crate) rafts: Vec<OverRaft>,
+    /// The layers of its objects, where they are not simply the plate's.
+    pub(crate) own_layers: Vec<edge_gcode::OwnLayers>,
     /// Whether any object on the plate asks for supports (PrintApply.cpp
     /// `m_support_used`).
     pub(crate) support_used: bool,
@@ -2509,6 +2511,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             heights,
             first_layers: vec![first_layer],
             rafts: Vec::new(),
+            own_layers: Vec::new(),
             layers,
             modelled,
             keys,
@@ -2554,6 +2557,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         heights,
         first_layers,
         rafts,
+        own_layers,
         layers,
         modelled,
         mut keys,
@@ -2932,13 +2936,24 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // done): its region's share of the layer after XY size and elephant
     // foot compensation, circle compensation and polyholes. Elephant foot
     // compensation shrinks a share along the outline of the part only, so
-    // of blocks side by side the ones at the ends come out smaller.
+    // of blocks side by side the ones at the ends come out smaller. An
+    // object on a raft counts with the layer it stands on it with, which is
+    // its first as well (`object->get_layer(0)`).
     let mut on_bed = if layers.is_empty() {
         Vec::new()
     } else {
         tools_on(0)
     };
-    if on_bed.len() > 1 {
+    let mut ranked = Vec::new();
+    if on_bed.len() > 1 || (!rafts.is_empty() && tools.len() > 1) {
+        let starts: Vec<(&OverRaft, usize)> = (rafts.iter())
+            .filter_map(|raft| {
+                let first = *raft.tops.first()?;
+                let at = (0..layers.len())
+                    .find(|index| (heights.top_of(*index) - first).abs() < 1e-6)?;
+                Some((raft, at))
+            })
+            .collect();
         let nozzle = settings
             .floats("nozzle_diameter")?
             .and_then(|nozzles| nozzles.first().copied().flatten())
@@ -2948,13 +2963,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             Some(FloatOrPercent::Percent(percent)) => percent / 100.0 * nozzle,
             None => 0.0,
         };
-        let mut pieces = Vec::with_capacity(on_bed.len());
-        for tool in &on_bed {
+        let mut pieces = Vec::with_capacity(tools.len());
+        for tool in 0..tools.len() {
             let kept = (0..used.len())
-                .filter(|slot| tool_of[*slot] == *tool && regions.whole(keys[*slot]))
-                .flat_map(|slot| match shares.get(slot) {
-                    Some(own) => own[0].as_slice(),
-                    None => layers[0].regions.as_slice(),
+                .filter(|slot| tool_of[*slot] == tool && regions.whole(keys[*slot]))
+                .flat_map(|slot| {
+                    let key = keys[slot];
+                    let raised = (starts.iter())
+                        .filter(move |(raft, _)| raft.keys.contains(&key))
+                        .map(|(_, at)| *at);
+                    std::iter::once(0).chain(raised).map(move |at| (slot, at))
+                })
+                .flat_map(|(slot, at)| match shares.get(slot) {
+                    Some(own) => own[at].as_slice(),
+                    None => layers[at].regions.as_slice(),
                 });
             let mut smallest = f64::INFINITY;
             for region in kept {
@@ -2967,25 +2989,29 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     smallest = smallest.min(region.contour.signed_area_mm2().abs());
                 }
             }
-            pieces.push((*tool, smallest));
+            pieces.push((tool, smallest));
         }
         // By what each prints the walls of; a tool that prints none there
         // has no piece, and comes after those that do, the lowest first
         // (`reorder_extruders`).
-        let (with, without): (Vec<_>, Vec<_>) =
-            (pieces.into_iter()).partition(|(_, smallest)| smallest.is_finite());
-        on_bed = crate::order::first_layer(&with, &first_layer_sequence, |tool| tools[tool] as u32);
-        on_bed.extend(without.into_iter().map(|(tool, _)| tool));
+        pieces.retain(|(_, smallest)| smallest.is_finite());
+        ranked =
+            crate::order::first_layer(&pieces, &first_layer_sequence, |tool| tools[tool] as u32);
+        let without = (on_bed.iter().copied()).filter(|tool| !ranked.contains(tool));
+        on_bed = (ranked.iter().copied())
+            .filter(|tool| on_bed.contains(tool))
+            .chain(without)
+            .collect();
     }
     let mut later: Vec<Vec<usize>> = (1..layers.len()).map(tools_on).collect();
-    // A raft under everything is laid in the first tool that prints on it,
-    // which then goes first there (ToolOrdering.cpp `reorder_extruders`:
-    // "The initial print extruder has not been decided yet").
+    // A raft under everything is laid in the tool that would go first on
+    // the bed (ToolOrdering.cpp `reorder_extruders`: "all extruders are
+    // zero").
     if !rafts.is_empty()
         && on_bed.is_empty()
         && let Some(first) = later.iter().position(|tools| !tools.is_empty())
     {
-        let tool = later[first][0];
+        let tool = ranked.first().copied().unwrap_or(later[first][0]);
         on_bed.push(tool);
         for under in &mut later[..first] {
             under.push(tool);
@@ -4071,6 +4097,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         infill,
         support_used,
         rafts,
+        own_layers,
         support_group,
         group_settings: (layering.groups.iter())
             .map(|group| Arc::clone(&group.settings))
@@ -4170,6 +4197,8 @@ pub(crate) struct ObjectStage {
     pub(crate) first_layers: Vec<FirstLayerMade>,
     /// The groups that stand on a raft.
     pub(crate) rafts: Vec<OverRaft>,
+    /// The layers of its objects, where they are not simply the plate's.
+    pub(crate) own_layers: Vec<edge_gcode::OwnLayers>,
     pub(crate) layers: Vec<edge_slice::LayerRegions>,
     pub(crate) modelled: Vec<Vec<ExPolygon>>,
     pub(crate) keys: Vec<usize>,
@@ -4226,6 +4255,10 @@ impl ObjectStage {
                 .map(|index| self.heights.top_of(index))
                 .collect(),
             layers: raft.layers.len(),
+        }];
+        self.own_layers = vec![edge_gcode::OwnLayers {
+            raft: raft.layers.len(),
+            tops: Arc::clone(&self.rafts[0].tops),
         }];
         let bottom = self.planes.first().copied().unwrap_or(0.0);
         self.planes.splice(0..0, vec![bottom; under]);
@@ -4798,6 +4831,7 @@ impl Sliced {
             print.tower_footprint = self.tower.footprint;
             print.tower_mesh_bottom = self.tower.mesh_bottom;
             print.own_heights = self.below.is_some();
+            print.own_layers.clone_from(&self.own_layers);
             print.over_raft = over_raft(&|raft| raft.group == 0);
             if let Some((plate, x, y)) = self.tower_moved_to {
                 state_tower_place(&mut print.config, plate, x, y);
@@ -4838,6 +4872,7 @@ impl Sliced {
                     let mut print = PrintSettings::for_filament(&region.settings, filament - 1)?;
                     print.produced_at = Some(produced_at.to_owned());
                     print.own_heights = self.below.is_some();
+                    print.own_layers.clone_from(&self.own_layers);
                     print.over_raft = over_raft(&|raft| raft.keys.contains(key));
                     print.calibration = prints.first().and_then(|first| first.calibration.clone());
                     region_prints.push(print);
@@ -4876,6 +4911,7 @@ impl Sliced {
                             let mut print = PrintSettings::for_filament(settings, filament - 1)?;
                             print.produced_at = Some(produced_at.to_owned());
                             print.own_heights = self.below.is_some();
+                            print.own_layers.clone_from(&self.own_layers);
                             print.over_raft = over_raft(&|raft| raft.group == *group);
                             print.calibration =
                                 prints.first().and_then(|first| first.calibration.clone());

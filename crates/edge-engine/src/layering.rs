@@ -1167,6 +1167,21 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
                         <= 0.5 * EPSILON
             })
         });
+    let own_layers = if alike && stages.iter().all(|stage| stage.own_layers.is_empty()) {
+        Vec::new()
+    } else {
+        (stages.iter_mut())
+            .flat_map(|stage| match std::mem::take(&mut stage.own_layers) {
+                own if own.is_empty() => vec![edge_gcode::OwnLayers {
+                    raft: 0,
+                    tops: (0..stage.layers.len())
+                        .map(|index| stage.heights.top_of(index))
+                        .collect(),
+                }],
+                own => own,
+            })
+            .collect()
+    };
     // What is said of supports not done: each group's own.
     let mut unsupported: Vec<String> = Vec::new();
     for stage in &stages {
@@ -1190,6 +1205,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         planes,
         first_layers,
         rafts,
+        own_layers,
         layers,
         modelled,
         keys,

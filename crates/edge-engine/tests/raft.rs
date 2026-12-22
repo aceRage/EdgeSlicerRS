@@ -21,9 +21,14 @@ const U1: Bed = Bed {
 
 /// Two cubes 12 mm wide and 4 mm tall, 60 mm apart, as two objects.
 fn two_cubes(dir: &Path) -> Model {
-    let soup = [100.0, 160.0]
+    two_blocks(dir, 12.0)
+}
+
+/// The same with the second `long` mm in y.
+fn two_blocks(dir: &Path, long: f32) -> Model {
+    let soup = [(100.0, 12.0), (160.0, long)]
         .into_iter()
-        .flat_map(|x| cuboid([x, 130.0, 0.0], [x + 12.0, 142.0, 4.0]));
+        .flat_map(|(x, long)| cuboid([x, 130.0, 0.0], [x + 12.0, 130.0 + long, 4.0]));
     let path = dir.join("cubes.stl");
     let mesh = Mesh::from_triangle_soup(soup);
     std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
@@ -272,4 +277,25 @@ fn the_prime_tower_is_on_the_layers_of_a_raft() {
     let tower = |height: &str| tower_heights(&slice_on(x1c, &model, 2, &set(height)));
     assert_eq!(tower("0.2")[..6], [0.2, 0.5, 0.8, 1.0, 1.2, 1.4]);
     assert_eq!(tower("0.06")[..6], [0.2, 0.5, 0.8, 0.98, 1.1, 1.22]);
+}
+
+/// Nothing but the raft is on the bed, and it is laid in the filament that
+/// would go first there without one: that of the larger object, which is
+/// not always the lowest on the first layer over the raft.
+#[test]
+fn a_raft_is_laid_in_the_filament_that_would_go_first() {
+    let first = |long: f32| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = two_blocks(dir.path(), long);
+        let other = model.objects()[1].id();
+        model.set_filament(Some(&U1), other, 2).unwrap();
+        let set = r#"{"raft_layers": "2", "enable_prime_tower": "0"}"#;
+        let text = slice_in(&model, 2, set);
+        let layers = text.split_once(";LAYER_CHANGE").unwrap().1;
+        // The other one is what the first tool change is to.
+        let change = layers.lines().find(|line| matches!(*line, "T0" | "T1"));
+        change.unwrap().to_owned()
+    };
+    assert_eq!(first(12.0), "T1");
+    assert_eq!(first(20.0), "T0");
 }

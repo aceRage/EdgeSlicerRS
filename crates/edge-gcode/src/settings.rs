@@ -60,6 +60,16 @@ pub struct OverhangFan {
     pub at: Option<f64>,
 }
 
+/// The layers of objects cut at the same heights.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnLayers {
+    /// How many layers the raft under them has, 0 without one. What is laid
+    /// in the gap over it is none.
+    pub raft: usize,
+    /// The tops of the layers above, in mm over the bed.
+    pub tops: std::sync::Arc<[f64]>,
+}
+
 /// The settings G-code export depends on, read once per print. Defaults
 /// are the reference's (PrintConfig.cpp). Speeds are in mm/s, lengths in mm,
 /// temperatures in °C.
@@ -164,6 +174,10 @@ pub struct PrintSettings {
     /// these there, and the layers below them are the raft's. One list for
     /// each cut of layers among the objects printed by these settings.
     pub over_raft: Vec<std::sync::Arc<[f64]>>,
+    /// The layers of the plate's objects, by the heights they are cut at,
+    /// where they are not simply the file's: over a raft, or with objects
+    /// of different layer heights.
+    pub own_layers: Vec<OwnLayers>,
     pub travel_speed: f64,
     /// Speed of moves that only change height: `travel_speed_z` or else the
     /// travel speed, held to the machine's Z limit.
@@ -632,6 +646,7 @@ impl Default for PrintSettings {
             initial_layer_infill_speed: 60.0,
             slow_down_layers: 0,
             over_raft: Vec::new(),
+            own_layers: Vec::new(),
             travel_speed: 120.0,
             z_speed: 120.0,
             filament_max_volumetric_speed: 0.0,
@@ -1414,6 +1429,7 @@ impl PrintSettings {
             initial_layer_speed: number("initial_layer_speed", defaults.initial_layer_speed)?,
             slow_down_layers: number("slow_down_layers", 0.0)?.max(0.0) as usize,
             over_raft: Vec::new(),
+            own_layers: Vec::new(),
             initial_layer_infill_speed: number(
                 "initial_layer_infill_speed",
                 defaults.initial_layer_infill_speed,
