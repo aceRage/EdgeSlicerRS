@@ -256,6 +256,50 @@ fn the_tower_stands_as_tall_as_the_layers_it_is_laid_on() {
     );
 }
 
+/// Bambu's tower is planned on every layer, and those with no change are
+/// not written: laid at their own heights they would stand where the next
+/// change goes down to.
+#[test]
+fn bambus_tower_stands_as_tall_as_the_layers_it_is_laid_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let x1c = printer(
+        "BBL",
+        "Bambu Lab X1 Carbon 0.4 nozzle",
+        "0.20mm Standard @BBL X1C",
+        "Bambu PLA Basic @BBL X1C",
+    );
+    let gcode = slice_on(&bands(dir.path()), &x1c, ON).unwrap();
+    // The heights the tower's lines are laid at, in the order they are.
+    let (mut z, mut relative, mut tower, mut laid) = (0.0, false, false, Vec::new());
+    for line in gcode.lines() {
+        if let Some(feature) = line.strip_prefix("; FEATURE: ") {
+            tower = feature == "Prime tower";
+        }
+        let code = line.split(';').next().unwrap_or("");
+        let word = |letter: char| {
+            code.split_whitespace()
+                .skip(1)
+                .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+        };
+        match code.split_whitespace().next() {
+            Some("G90") => relative = false,
+            Some("G91") => relative = true,
+            Some("G0" | "G1" | "G2" | "G3") => {
+                z = word('Z').filter(|_| !relative).unwrap_or(z);
+                if tower
+                    && word('X').is_some()
+                    && word('E').is_some_and(|e| e > 0.0)
+                    && laid.last() != Some(&z)
+                {
+                    laid.push(z);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(laid, [0.2, 0.4, 0.6, 0.8]);
+}
+
 #[test]
 fn down_on_the_tower_the_nozzle_keeps_out_of_the_print() {
     let dir = tempfile::tempdir().unwrap();
@@ -597,7 +641,7 @@ fn the_nozzle_is_below_the_layer_only_over_the_tower() {
         (
             "one nozzle",
             &u1,
-            r#""single_extruder_multi_material": "1", "enable_filament_ramming": "0""#,
+            r#""single_extruder_multi_material": "1", "enable_filament_ramming": "0", "ooze_prevention": "0""#,
         ),
         // A printer of one nozzle as shipped, the reference's WipeTower2.
         // Its tower, as shipped, stands too near the post to go down to;
@@ -746,7 +790,7 @@ fn tool_change_on_wipe_tower_says_where_an_unrammed_tool_is_changed() {
     };
     for extra in [
         "",
-        r#", "single_extruder_multi_material": "1", "enable_filament_ramming": "0""#,
+        r#", "single_extruder_multi_material": "1", "enable_filament_ramming": "0", "ooze_prevention": "0""#,
     ] {
         let off = slice(&model, &set(extra, false)).unwrap();
         let on = slice(&model, &set(extra, true)).unwrap();

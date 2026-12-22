@@ -22,13 +22,12 @@
 //! mitred). [`stretches`] makes that cut here, and each stretch is
 //! measured by itself.
 //!
-//! Not ported: the slowing over lines of the layer beneath that are
-//! expected to curl (`slowdown_for_curled_perimeters`, the reference's
-//! `curled_lines`), which this engine does not estimate; that setting
-//! only changes the speed of a line with nothing under it.
+//! A line that goes over edges of the layer beneath that are expected to
+//! have curled up (`curled.rs`) counts as further out than it is.
 
 use std::cell::Cell;
 
+use edge_extrusion::Landing;
 use edge_geom::{ExPolygon, Point2, scaled, unscaled};
 
 /// The reference's `EPSILON` (libslic3r.h), in mm.
@@ -634,6 +633,83 @@ fn within(
         && within(below, by, middle, to, length / 2.0, halvings - 1)
 }
 
+/// Where there is support material under a layer, for its walls
+/// ([`edge_extrusion::Landing`]).
+pub(crate) enum Ground {
+    Everywhere,
+    On(Below),
+    Off(Below),
+}
+
+impl Ground {
+    /// None where there is none.
+    pub(crate) fn new(landing: &Landing) -> Option<Self> {
+        match landing {
+            Landing::Nowhere => None,
+            Landing::Everywhere => Some(Self::Everywhere),
+            Landing::On(areas) => Below::new(areas, GROUND).map(Self::On),
+            Landing::Off(areas) => {
+                Some(Below::new(areas, GROUND).map_or(Self::Everywhere, Self::Off))
+            }
+        }
+    }
+
+    /// A stretch of wall that hangs clear of the layer beneath, cut into the
+    /// parts that lie on support material and those over air, in order: true
+    /// for the first (PerimeterGenerator.cpp `over_support_region`). A
+    /// straight stretch that has the layer beneath under both its ends,
+    /// `line` mm on, and is no longer than `bridgeable` mm with that, is over
+    /// air: the supports leave it out as a bridge.
+    pub(crate) fn split(
+        &self,
+        below: &Below,
+        points: &[Point2],
+        line: f64,
+        bridgeable: f64,
+    ) -> Vec<(Vec<Point2>, bool)> {
+        if bridgeable > 0.0 && bridged(below, points, line, bridgeable) {
+            return vec![(points.to_vec(), false)];
+        }
+        match self {
+            Self::Everywhere => vec![(points.to_vec(), true)],
+            Self::On(areas) | Self::Off(areas) => (stretches(areas, 0.0, points).into_iter())
+                .map(|part| {
+                    let within = !part.clear;
+                    (part.points, within == matches!(self, Self::On(_)))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// How far from the edge of the areas with support a point is told apart
+/// without counting edges, in mm.
+const GROUND: f64 = 1.0;
+
+/// Whether a stretch over air is a bridge the supports leave out
+/// (PrintObject.cpp `remove_bridges_from_contacts`).
+fn bridged(below: &Below, points: &[Point2], line: f64, bridgeable: f64) -> bool {
+    let mm = |point: &Point2| (unscaled(point.x), unscaled(point.y));
+    let (Some(first), Some(last)) = (points.first().map(mm), points.last().map(mm)) else {
+        return false;
+    };
+    let length = (last.0 - first.0).hypot(last.1 - first.1);
+    if length == 0.0 || length + 2.0 * line > bridgeable {
+        return false;
+    }
+    let way = ((last.0 - first.0) / length, (last.1 - first.1) / length);
+    // `Polyline::is_straight`: no piece turned by more than `EPSILON`.
+    let straight = points.windows(2).all(|pair| {
+        let (a, b) = (mm(&pair[0]), mm(&pair[1]));
+        let (x, y) = (b.0 - a.0, b.1 - a.1);
+        (way.0 * y - way.1 * x).abs() <= EPSILON * x.hypot(y)
+    });
+    straight
+        && [(first, -line), (last, line)]
+            .iter()
+            .all(|(end, on)| below.signed_distance(end.0 + on * way.0, end.1 + on * way.1) < 0.0)
+}
+
 /// The speed of a line by how far it is short of full support
 /// (ExtrusionProcessor.hpp `estimate_extrusion_quality`: `speed_sections`
 /// and `calculate_speed`).
@@ -743,6 +819,15 @@ pub(crate) struct Gauge<'a> {
     /// an overhang's shadow (`overhang_shadow_shift`); 0 for none. The
     /// points it is measured at are the wall's own either way.
     pub(crate) shadow: f32,
+    /// Whether the inside of a long line is looked at as well as its ends:
+    /// for walls. A bridge is meant to cross open air between its anchors
+    /// (`sample_interior`).
+    pub(crate) inside: bool,
+    /// The edges beneath that are expected to have curled up, where lines
+    /// are slowed over them.
+    pub(crate) curled: Option<&'a crate::curled::Pieces>,
+    /// Height of the line in mm.
+    pub(crate) height: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -869,7 +954,9 @@ impl Gauge<'_> {
         // and the probes kept that print differently from what is
         // either side of them. Skipped where nothing can be found: no
         // speed step slows this wall and the fan does not go by cover.
-        if self.speeds.slows_from().is_some_and(|from| from > 0.0) || self.fan_at.is_some() {
+        if self.inside
+            && (self.speeds.slows_from().is_some_and(|from| from > 0.0) || self.fan_at.is_some())
+        {
             let probe = 2f64.max(4.0 * spacing);
             let mut sampled: Vec<Sample> = Vec::new();
             let mut inside: Vec<(f64, f32)> = Vec::new();
@@ -1016,6 +1103,13 @@ impl Gauge<'_> {
                     .at(here.short)
                     .min(self.speeds.at(next.short))
                     .min(self.speeds.original);
+                let curl = self.curled.map_or(0.0, |curled| {
+                    curled.shift((here.x, here.y), (next.x, next.y), self.width, self.height)
+                });
+                if self.curled.is_some() {
+                    speed = speed.min(self.speeds.at(curl));
+                }
+                let further = curl.max(shadow);
                 if shadow > 0.0 {
                     speed = speed.min(
                         (self.speeds.at(here.short + shadow))
@@ -1028,8 +1122,8 @@ impl Gauge<'_> {
                         y: scaled(here.y),
                     }),
                     speed,
-                    cover: (1.0 - (here.short + shadow) * width_inv)
-                        .min(1.0 - (next.short + shadow) * width_inv),
+                    cover: (1.0 - (here.short + further) * width_inv)
+                        .min(1.0 - (next.short + further) * width_inv),
                 }
             })
             .collect()
@@ -1214,6 +1308,9 @@ mod tests {
             speeds: &speeds,
             fan_at: None,
             shadow,
+            inside: true,
+            curled: None,
+            height: 0.2,
         };
         let plain = gauge(0.0).readings(&path, None);
         let shaded = gauge(0.12).readings(&path, None);
@@ -1253,6 +1350,9 @@ mod tests {
             speeds: &speeds,
             fan_at: None,
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         };
         let path = [Point2::from_mm(5.0, 5.0), Point2::from_mm(15.0, 5.0)];
         let readings = gauge.readings(&path, None);
@@ -1312,6 +1412,9 @@ mod tests {
             speeds: &speeds,
             fan_at: None,
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         };
         let path = [Point2::from_mm(4.5, 0.2), Point2::from_mm(36.5, 0.2)];
         assert_eq!(
@@ -1348,6 +1451,9 @@ mod tests {
             speeds: &speeds,
             fan_at: None,
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         };
         let short = [Point2::from_mm(17.6, 0.2), Point2::from_mm(19.5, 0.2)];
         assert_eq!(
@@ -1373,6 +1479,9 @@ mod tests {
             speeds: &speeds,
             fan_at: Some(0.5),
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         };
         let path: Vec<Point2> = (0..=40)
             .map(|step| Point2::from_mm(29.75 + 0.006 * step as f64, 5.0 + 0.5 * step as f64))
@@ -1417,6 +1526,9 @@ mod tests {
             speeds: &speeds,
             fan_at: Some(0.5),
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         }
         .readings(&path, None);
         assert!(cooled.iter().all(|reading| reading.speed == 5.0));
@@ -1434,6 +1546,9 @@ mod tests {
             speeds: &speeds,
             fan_at: None,
             shadow: 0.0,
+            inside: true,
+            curled: None,
+            height: 0.2,
         }
         .readings(&path, None);
         let ends: Vec<f64> = plain.iter().map(|reading| unscaled(reading.at.x)).collect();

@@ -193,19 +193,88 @@ struct Split {
     clip: Vec<ExPolygon>,
 }
 
+/// The layer above as [`split_top_surfaces`] sees it, the same for every
+/// island of the layer: worked out by the first that needs it.
+struct Above {
+    /// Grown by the narrowest strip worth a top surface.
+    covered: Vec<ExPolygon>,
+    /// The bounds of each piece, and whether it is too narrow for two
+    /// walls a side, once that was asked.
+    pieces: Vec<([Coord; 4], Option<bool>)>,
+}
+
+/// The bounds of some areas: least x and y, most x and y.
+fn bounds(areas: &[ExPolygon]) -> [Coord; 4] {
+    let mut bounds = [Coord::MAX, Coord::MAX, Coord::MIN, Coord::MIN];
+    for point in areas.iter().flat_map(|area| &area.contour.points) {
+        bounds[0] = bounds[0].min(point.x);
+        bounds[1] = bounds[1].min(point.y);
+        bounds[2] = bounds[2].max(point.x);
+        bounds[3] = bounds[3].max(point.y);
+    }
+    bounds
+}
+
+impl Above {
+    fn new(upper: &[ExPolygon], min_width: Coord) -> Result<Self, Error> {
+        Ok(Self {
+            covered: edge_clip::offset(upper, min_width, Join::MITER)?,
+            pieces: upper
+                .iter()
+                .map(|piece| (bounds(std::slice::from_ref(piece)), None))
+                .collect(),
+        })
+    }
+
+    /// What `covered` is without the pieces that stand wholly on the
+    /// island `inside` is of and are gone once taken in by `two_walls`;
+    /// none where there is no such piece.
+    fn without_narrow(
+        &mut self,
+        upper: &[ExPolygon],
+        inside: &[ExPolygon],
+        min_width: Coord,
+        two_walls: Coord,
+    ) -> Result<Option<Vec<ExPolygon>>, Error> {
+        // libslic3r.h `SCALED_EPSILON`.
+        const EPSILON: Coord = 100;
+        let [x0, y0, x1, y1] = bounds(inside);
+        let mut wide = Vec::with_capacity(upper.len());
+        for (area, (piece, narrow)) in upper.iter().zip(&mut self.pieces) {
+            let within = piece[0] >= x0 - EPSILON
+                && piece[1] >= y0 - EPSILON
+                && piece[2] <= x1 + EPSILON
+                && piece[3] <= y1 + EPSILON;
+            let left_out = within
+                && match *narrow {
+                    Some(narrow) => narrow,
+                    None => *narrow.insert(
+                        edge_clip::offset(std::slice::from_ref(area), -two_walls, Join::MITER)?
+                            .is_empty(),
+                    ),
+                };
+            if !left_out {
+                wide.push(area.clone());
+            }
+        }
+        if wide.len() == upper.len() {
+            return Ok(None);
+        }
+        Ok(Some(edge_clip::offset(&wide, min_width, Join::MITER)?))
+    }
+}
+
 /// Divides the area inside the outer wall into what has nothing above it
 /// and the rest (PerimeterGenerator.cpp `split_top_surfaces`). None when
 /// nothing of it is exposed, which leaves the layer as it was.
 ///
-/// `covered` holds the layer above grown by the narrowest strip worth a
-/// top surface, which is the same for every island of the layer: it is
-/// worked out by the first island that needs it and kept for the rest.
+/// `above` is kept from island to island.
 fn split_top_surfaces(
     inside: &[ExPolygon],
     around: &Around<'_>,
     params: &Params,
     top: &OneWallTop,
-    covered: &mut Option<Vec<ExPolygon>>,
+    above: &mut Option<Above>,
 ) -> Result<Option<Split>, Error> {
     let ext_width = params.outer.scaled_width();
     let ext_spacing = params.outer.scaled_spacing();
@@ -225,9 +294,9 @@ fn split_top_surfaces(
     };
     // Too thin an exposed strip is not worth a top surface.
     let min_width = top.min_width.max(ext_spacing / 2 + 10);
-    let covered = match covered {
-        Some(covered) => covered,
-        None => covered.insert(edge_clip::offset(around.upper, min_width, Join::MITER)?),
+    let above = match above {
+        Some(above) => above,
+        None => above.insert(Above::new(around.upper, min_width)?),
     };
     // No nearer the outline than a second wall would be.
     let second_wall = edge_clip::offset(inside, -ext_spacing, Join::MITER)?;
@@ -240,7 +309,18 @@ fn split_top_surfaces(
         }
         None => inside.to_vec(),
     };
-    let exposed = edge_clip::difference(&supported, covered)?;
+    let mut exposed = edge_clip::difference(&supported, &above.covered)?;
+    // "No walls are rerouted round features too narrow for two walls a
+    // side, such as lettering": where some of the island is exposed, what
+    // stands on it and is that narrow is no reason to keep walls. Only
+    // what lies wholly on the island: the end of something larger is not
+    // told by its width here.
+    if !exposed.is_empty()
+        && let Some(wide) =
+            above.without_narrow(around.upper, inside, min_width, ext_spacing + spacing)?
+    {
+        exposed = edge_clip::difference(&supported, &wide)?;
+    }
     if exposed.is_empty() {
         return Ok(None);
     }
@@ -420,7 +500,7 @@ pub fn classic_between(
     let fuzzed = Fuzzed::new(params, around.as_ref())?;
     let mut result = Perimeters::default();
     // The layer above as top surfaces are told by, for all the islands.
-    let mut covered_above = None;
+    let mut above = None;
     for island in regions {
         let first_loop = result.loops.len();
         // Index of the innermost wall, or -1 for none.
@@ -547,8 +627,7 @@ pub fn classic_between(
             if depth == 0
                 && loop_number != 0
                 && let (Some(top), Some(around)) = (&params.one_wall_top, &around)
-                && let Some(split) =
-                    split_top_surfaces(&last, around, params, top, &mut covered_above)?
+                && let Some(split) = split_top_surfaces(&last, around, params, top, &mut above)?
             {
                 (top_fills, fill_clip, last) = (split.top, split.clip, split.rest);
             }
@@ -750,29 +829,36 @@ pub fn arachne(
     } else {
         0
     };
-    let walled =
-        |outline: &[ExPolygon], bead_width_0: Coord, inset_count: usize, wall_0_inset: Coord| {
-            edge_arachne::generate(
-                outline,
-                &edge_arachne::Params {
-                    bead_width_0,
-                    bead_width_x: spacing,
-                    inset_count,
-                    wall_0_inset,
-                    layer_height: height,
-                    min_bead_width: tuning.min_bead_width,
-                    min_feature_size: tuning.min_feature_size,
-                    min_length_factor: tuning.min_length_factor,
-                    wall_transition_length: tuning.wall_transition_length,
-                    wall_transition_angle: tuning.wall_transition_angle,
-                    wall_transition_filter_deviation: tuning.wall_transition_filter_deviation,
-                    wall_distribution_count: tuning.wall_distribution_count,
-                    is_top_or_bottom_layer: tuning.is_top_or_bottom_layer,
-                    wall_maximum_resolution: tuning.wall_maximum_resolution,
-                    wall_maximum_deviation: tuning.wall_maximum_deviation,
-                },
-            )
-        };
+    // An island's own walls are all it prints, so their last line is
+    // kept however short; those made in a second pass lie inside an outer
+    // wall that is there already (`keep_last_printed_line`).
+    let walled = |outline: &[ExPolygon],
+                  bead_width_0: Coord,
+                  inset_count: usize,
+                  wall_0_inset: Coord,
+                  second_pass: bool| {
+        edge_arachne::generate(
+            outline,
+            &edge_arachne::Params {
+                bead_width_0,
+                bead_width_x: spacing,
+                inset_count,
+                wall_0_inset,
+                layer_height: height,
+                min_bead_width: tuning.min_bead_width,
+                min_feature_size: tuning.min_feature_size,
+                min_length_factor: tuning.min_length_factor,
+                wall_transition_length: tuning.wall_transition_length,
+                wall_transition_angle: tuning.wall_transition_angle,
+                wall_transition_filter_deviation: tuning.wall_transition_filter_deviation,
+                wall_distribution_count: tuning.wall_distribution_count,
+                is_top_or_bottom_layer: tuning.is_top_or_bottom_layer,
+                keep_last_printed_line: !second_pass,
+                wall_maximum_resolution: tuning.wall_maximum_resolution,
+                wall_maximum_deviation: tuning.wall_maximum_deviation,
+            },
+        )
+    };
     // One wall over top surfaces needs a wall to give up and the layers
     // next to this one to tell a top surface by.
     let one_wall_top = params
@@ -806,6 +892,7 @@ pub fn arachne(
                 params.wall_loops
             },
             wall_0_inset,
+            false,
         )?;
         let (mut perimeters, mut infill_contour) = (first_pass.toolpaths, first_pass.inner_contour);
         let mut top_fills: Vec<ExPolygon> = Vec::new();
@@ -846,7 +933,13 @@ pub fn arachne(
             let mut full: Option<edge_arachne::Walls> = None;
             let mut full_pass = || -> Result<edge_arachne::Walls, Error> {
                 if full.is_none() {
-                    full = Some(walled(&last, ext_spacing, inner_walls + 1, wall_0_inset)?);
+                    full = Some(walled(
+                        &last,
+                        ext_spacing,
+                        inner_walls + 1,
+                        wall_0_inset,
+                        false,
+                    )?);
                 }
                 Ok(full.clone().unwrap_or_default())
             };
@@ -884,9 +977,15 @@ pub fn arachne(
 
             let (tops, uncovered) = tops_of(&infill_contour)?;
             if uncovered {
-                // The inner walls go round what is not a top surface.
+                // The inner walls go round what is not a top surface. Not
+                // as the reference with a precise outer wall: it takes
+                // this region in by half of what the outer wall is wider
+                // than its spacing (`offset_ex(.., wall_0_inset)`, 0.02 mm
+                // on a 0.4 mm nozzle), which moves every inner wall on a
+                // layer with a top surface that much away from the outer
+                // wall and from the walls below and above it.
                 let inner_region = edge_clip::difference(&infill_contour, &tops)?;
-                let inner = walled(&inner_region, spacing, inner_walls, 0)?;
+                let inner = walled(&inner_region, spacing, inner_walls, 0, true)?;
                 let mut inner_paths = inner.toolpaths;
                 if !perimeters.is_empty() {
                     for line in inner_paths.iter_mut().flatten() {
@@ -1503,6 +1602,42 @@ mod tests {
     fn side(wall: &ExtrusionLoop) -> f64 {
         assert_eq!(wall.polygon.points.len(), 4);
         wall.length_mm() / 4.0
+    }
+
+    #[test]
+    fn lettering_on_a_top_surface_gets_no_walls_round_it() {
+        // A 40 x 20 mm plate with one thing standing on it.
+        let layer = [block(0.0, 0.0, 40.0, 20.0)];
+        let with = Params {
+            one_wall_top: Some(OneWallTop {
+                min_width: scaled(0.9),
+                infill_width: scaled(0.45),
+                bridge_margin: scaled(1.0),
+                wall_loops: 3,
+                overlap_percent: 25.0,
+            }),
+            ..params(3)
+        };
+        let inner = |upper: &[ExPolygon]| -> usize {
+            let around = Around {
+                upper,
+                lower: Some(&layer),
+            };
+            let walls = classic_between(&layer, &with, Some(around)).unwrap();
+            walls.loops.iter().filter(|wall| wall.depth > 0).count()
+        };
+        // Two walls a side want four spacings of 0.407 mm, 1.63 mm.
+        assert!(inner(&[block(10.0, 5.0, 11.7, 15.0)]) > 0);
+        // A stroke narrower than that has none laid round it.
+        assert_eq!(inner(&[block(10.0, 5.0, 11.5, 15.0)]), 0);
+        // Beside a post the post alone has its walls.
+        let post = block(20.0, 5.0, 30.0, 15.0);
+        assert_eq!(
+            inner(&[block(10.0, 5.0, 11.5, 15.0), post.clone()]),
+            inner(&[post])
+        );
+        // One that runs out over the plate's edge is not lettering.
+        assert!(inner(&[block(10.0, 5.0, 11.5, 21.0)]) > 0);
     }
 
     #[test]

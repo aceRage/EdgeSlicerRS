@@ -608,28 +608,9 @@ impl Skeleton<'_> {
                 toolpaths.resize(inset_index + 1, Vec::new());
             }
             let width = beading.bead_widths[inset_index];
-            // A ring of radius w/8 is as long as a blob of width w needs.
-            let r = (width / 8) as f32;
-            let p = self.graph.node[node].p;
-            let junctions = (0..6)
-                .map(|segment| {
-                    let a = (2.0 * std::f64::consts::PI / 6.0 * f64::from(segment)) as f32;
-                    Junction {
-                        p: Point2 {
-                            x: p.x + (r * a.cos()) as Coord,
-                            y: p.y + (r * a.sin()) as Coord,
-                        },
-                        w: width,
-                        perimeter_index: inset_index,
-                    }
-                })
-                .collect();
-            toolpaths[inset_index].push(ExtrusionLine {
-                inset_idx: inset_index,
-                is_odd: true,
-                is_closed: false,
-                junctions,
-            });
+            let mut dot = ExtrusionLine::new(inset_index, true);
+            dot.make_dot(self.graph.node[node].p, width);
+            toolpaths[inset_index].push(dot);
         }
     }
 }

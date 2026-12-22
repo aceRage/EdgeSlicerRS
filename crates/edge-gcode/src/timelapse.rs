@@ -60,7 +60,7 @@ fn region(contour: Polygon) -> ExPolygon {
 }
 
 /// A copy's box on the plate, in mm (`get_real_instance_bbox`: the
-/// instance's box; no raft is printed here, so nothing is added for one).
+/// instance's box, as high as it stands on its raft where it has one).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Box3 {
     pub min: [f64; 3],
@@ -1167,11 +1167,13 @@ mod tests {
         };
         let part = |filament: usize| Layer {
             region: None,
+            pass: None,
             z: 0.2,
             height: 0.2,
             filament,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -1185,6 +1187,7 @@ mod tests {
             paths: &[],
             shelter: &[],
             below: &[],
+            landing: None,
         };
         let a = [part(0), part(2)];
         let b = [part(0), part(1)];

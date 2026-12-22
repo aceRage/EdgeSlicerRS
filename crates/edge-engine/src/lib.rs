@@ -46,6 +46,7 @@ mod rack;
 mod regions;
 mod scene;
 mod sequential;
+mod shared_pass;
 pub mod sliced_file;
 mod spiral;
 pub mod tac;

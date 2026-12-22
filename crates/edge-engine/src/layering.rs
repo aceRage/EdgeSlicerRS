@@ -27,6 +27,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use edge_config::{Settings, Value};
 use edge_slice::layering::{self, HeightRange, SlicingParams, Span};
 
+use edge_extrusion::Landing;
 use edge_geom::ExPolygon;
 use edge_perimeter::Perimeters;
 
@@ -48,6 +49,8 @@ pub(crate) struct Layering {
     /// Whether any object has layers of its own (a range or a profile,
     /// or its own `layer_height`).
     pub(crate) any_own: bool,
+    /// Set where objects whose layers differ share a prime tower.
+    pub(crate) mixed: Option<Mixed>,
 }
 
 /// Objects sliced together, apart from the plate's.
@@ -113,6 +116,8 @@ struct Object {
     /// `has_custom_layering`).
     custom: bool,
     raft_layers: i64,
+    /// The height of the first layer on the bed, its own or its raft's.
+    first_print: f64,
     /// Supports that the organic tree generator lays.
     organic: bool,
 }
@@ -196,15 +201,21 @@ fn object_of(
             .map_err(|_| format!("layer_height \"{value}\": not a number"))?,
         None => plate_layer_height,
     };
-    let first = if plate_first_layer_height <= 0.0 {
+    let raft_layers = settings.integer("raft_layers")?.unwrap_or(0);
+    // On a raft the first layer is one like the others (Slicing.cpp:
+    // `first_object_layer_height = layer_height`).
+    let on_raft = raft_layers > 0;
+    let first_print = if plate_first_layer_height <= 0.0 {
         layer_height
     } else {
         plate_first_layer_height
     };
+    let first = if on_raft { layer_height } else { first_print };
     let (min, max) = crate::layer_heights::limits(settings, layer_height, filaments)?;
     let params = SlicingParams {
         layer_height,
         first_layer_height: first,
+        on_raft,
         min_layer_height: min,
         max_layer_height: max,
         height,
@@ -231,7 +242,7 @@ fn object_of(
         _ => layering::profile_from_ranges(&params, &ranges),
     };
     let supported = settings.flag("enable_support")? == Some(true)
-        || settings.integer("raft_layers")?.unwrap_or(0) > 0
+        || on_raft
         || settings.integer("enforce_support_layers")?.unwrap_or(0) > 0;
     let tree = settings
         .text("support_type")
@@ -248,7 +259,8 @@ fn object_of(
         ranges,
         precise_z: settings.flag("precise_z_height")? == Some(true),
         custom,
-        raft_layers: settings.integer("raft_layers")?.unwrap_or(0),
+        raft_layers,
+        first_print,
         organic,
     })
 }
@@ -467,6 +479,7 @@ pub(crate) fn settle(
     }
     refuse(plate.settings, &objects)?;
     let mut layering = Layering {
+        mixed: mixed(plate.settings, &objects)?,
         group_of: vec![0; count],
         ..Layering::default()
     };
@@ -530,10 +543,67 @@ pub(crate) fn settle(
     Ok(layering)
 }
 
+/// Whether the plate has a prime tower, going by its settings (Print.cpp
+/// `has_wipe_tower`).
+fn has_tower(settings: &Settings) -> Result<bool, Failure> {
+    Ok(settings.flag("enable_prime_tower")? == Some(true)
+        && (settings.text("timelapse_type") == Some("1")
+            || (settings.flag("spiral_mode")? != Some(true)
+                && settings
+                    .texts("filament_diameter")
+                    .map_or(0, <[String]>::len)
+                    > 1)))
+}
+
+/// The raft that objects sliced by `settings` stand on, if any, their
+/// layers `layer_height` thick and the plate's first `first_layer_height`;
+/// `filaments` are those the objects print in, from 1.
+pub(crate) fn raft_of(
+    settings: &Settings,
+    support: &edge_support::SupportSettings,
+    layer_height: f64,
+    first_layer_height: f64,
+    filaments: &[usize],
+) -> Result<Option<edge_support::Raft>, edge_config::ConfigError> {
+    if support.raft_layers == 0 {
+        return Ok(None);
+    }
+    let first = if first_layer_height <= 0.0 {
+        layer_height
+    } else {
+        first_layer_height
+    };
+    let (_, max) = crate::layer_heights::limits(settings, layer_height, filaments)?;
+    Ok(edge_support::Raft::plan(support, layer_height, first, max))
+}
+
+/// How far an object is lifted off the bed by the raft it stands on, in
+/// mm: 0 without one (`object_print_z_min`).
+pub(crate) fn lift_of(
+    plate: &Settings,
+    own: Option<&crate::OwnObject>,
+    layer_height: f64,
+    first_layer_height: f64,
+) -> Result<f64, Failure> {
+    let set = own.map_or(&[][..], |own| own.settings.as_slice());
+    if plate.integer("raft_layers")?.unwrap_or(0) <= 0
+        && !set.iter().any(|(key, _)| key == "raft_layers")
+    {
+        return Ok(0.0);
+    }
+    let settings = object_settings(plate, set);
+    let layer_height = match set.iter().find(|(key, _)| key == "layer_height") {
+        Some((_, value)) => value.trim().parse().unwrap_or(layer_height),
+        None => layer_height,
+    };
+    let support = edge_support::SupportSettings::from_settings(&settings)?;
+    let raft = raft_of(&settings, &support, layer_height, first_layer_height, &[])?;
+    Ok(raft.map_or(0.0, |raft| raft.top()))
+}
+
 /// What the reference refuses before slicing of objects of their own
 /// layers (Print.cpp `Print::validate`).
 fn refuse(settings: &Settings, objects: &[Object]) -> Result<(), Failure> {
-    let any_custom = objects.iter().any(|object| object.custom);
     // "Custom layering is not allowed for tree supports as of now."
     for object in objects {
         if object.organic
@@ -543,68 +613,192 @@ fn refuse(settings: &Settings, objects: &[Object]) -> Result<(), Failure> {
             return Err("Variable layer height is not supported with Organic supports.".into());
         }
     }
-    // Print.cpp `has_wipe_tower`.
-    let tower = settings.flag("enable_prime_tower")? == Some(true)
-        && (settings.text("timelapse_type") == Some("1")
-            || (settings.flag("spiral_mode")? != Some(true)
-                && settings
-                    .texts("filament_diameter")
-                    .map_or(0, <[String]>::len)
-                    > 1));
-    if !tower || objects.len() < 2 {
+    if !has_tower(settings)? || objects.len() < 2 {
         return Ok(());
     }
-    let first = &objects[0];
-    let mut tallest = 0;
-    for (index, object) in objects.iter().enumerate().skip(1) {
-        if (object.params.first_layer_height - first.params.first_layer_height).abs() > EPSILON
-            || (object.params.layer_height - first.params.layer_height).abs() > EPSILON
-        {
-            return Err(
-                "The prime tower requires that all objects have the same layer heights.".into(),
-            );
-        }
-        if object.raft_layers != first.raft_layers {
+    for object in objects {
+        if object.raft_layers != objects[0].raft_layers {
             return Err(
                 "The prime tower requires that all objects are printed over the same number of raft layers."
                     .into(),
             );
         }
-        // `equal_layering`: without a raft, the same layer heights.
-        if object.params.layer_height != first.params.layer_height
-            || object.params.first_layer_height != first.params.first_layer_height
-        {
-            return Err(
-                "The prime tower requires that all objects are sliced with the same layer heights."
-                    .into(),
-            );
-        }
-        if any_custom {
-            let end = |profile: &[f64]| profile[profile.len() - 2];
-            if end(&object.profile) > end(&objects[tallest].profile) {
-                tallest = index;
-            }
-        }
-    }
-    if any_custom {
-        let eps = 0.5 * EPSILON;
-        for (index, object) in objects.iter().enumerate() {
-            if index == tallest {
-                continue;
-            }
-            // Element by element, as far as the shorter goes.
-            let differs = (object.profile.iter())
-                .zip(&objects[tallest].profile)
-                .any(|(a, b)| (a - b).abs() > eps);
-            if differs {
-                return Err(
-                    "The prime tower is only supported if all objects have the same variable layer height."
-                        .into(),
-                );
-            }
-        }
     }
     Ok(())
+}
+
+/// Objects of different layers over one prime tower (Print.cpp
+/// `wipe_tower_mixed_layering`): what the tower's layers and its size go
+/// by.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Mixed {
+    /// The finest and the coarsest object's layer height.
+    pub(crate) finest: f64,
+    pub(crate) coarsest: f64,
+    /// Each object, in the plate's order; its filaments are for the
+    /// pipeline to say.
+    pub(crate) objects: Vec<edge_tower::PlateObject>,
+    /// Whether an object's layers vary, so that the finest layer is looked
+    /// for height by height.
+    pub(crate) local: bool,
+    /// Whether they are over a prime tower; without one they may still
+    /// share their tool passes (`crate::shared_pass`).
+    pub(crate) tower: bool,
+}
+
+/// Whether the objects' layers differ (MixedLayeringTower.cpp
+/// `mixed_layering_differs`): by layer height, or where one has layers of
+/// its own by their profiles, each against the tallest's as far as the
+/// shorter goes.
+fn differ(objects: &[Object]) -> bool {
+    let first = &objects[0];
+    if (objects.iter())
+        .any(|object| (object.params.layer_height - first.params.layer_height).abs() > EPSILON)
+    {
+        return true;
+    }
+    if !objects.iter().any(|object| object.custom) {
+        return false;
+    }
+    let end = |profile: &[f64]| profile[profile.len() - 2];
+    let mut tallest = 0;
+    for (index, object) in objects.iter().enumerate() {
+        if end(&object.profile) > end(&objects[tallest].profile) {
+            tallest = index;
+        }
+    }
+    // A profile is pairs of a height above the bed and a layer height. Its
+    // last height is the object's own top, which says nothing of its
+    // layers: the reference compares that too, and takes a short and a
+    // tall object of the same layers for different ones.
+    let eps = 0.5 * EPSILON;
+    let tallest = &objects[tallest].profile;
+    objects.iter().any(|object| {
+        let top = object.profile.len() - 2;
+        (object.profile.iter().zip(tallest).enumerate()).any(|(at, (own, other))| {
+            if at == top {
+                own - other > eps
+            } else {
+                (own - other).abs() > eps
+            }
+        })
+    })
+}
+
+/// The objects whose layers differ over a prime tower, or what the
+/// reference refuses of such a plate (Print.cpp
+/// `mixed_layering_tower_exclusion`). None where they do not differ, and
+/// without a tower where what is refused over one is so
+/// (`shared_pass_layering_without_tower`).
+fn mixed(settings: &Settings, objects: &[Object]) -> Result<Option<Mixed>, Failure> {
+    if objects.len() < 2 || !differ(objects) {
+        return Ok(None);
+    }
+    let tower = has_tower(settings)?;
+    match excluded(settings, objects, tower)? {
+        Some(refused) if tower => return Err(refused.into()),
+        Some(_) => return Ok(None),
+        None => {}
+    }
+    let first = objects[0].first_print;
+    let heights = objects.iter().map(|object| object.params.layer_height);
+    let finest = heights.clone().fold(f64::INFINITY, f64::min);
+    let coarsest = heights.fold(0.0, f64::max);
+    Ok(Some(Mixed {
+        finest,
+        coarsest,
+        local: objects.iter().any(|object| object.custom),
+        tower,
+        objects: (objects.iter())
+            .map(|object| edge_tower::PlateObject {
+                tops: layering::object_layers(&object.params, &object.profile, object.precise_z)
+                    .into_iter()
+                    .map(|(_, top)| top)
+                    .collect(),
+                // `mixed_layering_object_zs`: another layer while its
+                // middle stays under the top.
+                at_finest: std::iter::once(first)
+                    .chain(
+                        (1u32..30_000)
+                            .take_while(|k| {
+                                first + (f64::from(*k) - 0.5) * finest < object.params.height
+                            })
+                            .map(|k| first + f64::from(k) * finest),
+                    )
+                    .collect(),
+                filaments: Vec::new(),
+            })
+            .collect(),
+    }))
+}
+
+/// What stands in the way of objects of different layers sharing a prime
+/// tower's layers, or their tool passes: with a `tower`, its own limits
+/// too.
+fn excluded(
+    settings: &Settings,
+    objects: &[Object],
+    tower: bool,
+) -> Result<Option<&'static str>, Failure> {
+    let first = objects[0].first_print;
+    if (objects.iter()).any(|object| (object.first_print - first).abs() > EPSILON) {
+        return Ok(Some(
+            "The prime tower can print objects with different layer heights only when they share \
+             the first layer height. Set an initial layer height above 0, or give all objects the \
+             same layer height.",
+        ));
+    }
+    if objects.iter().any(|object| object.raft_layers > 0) {
+        return Ok(Some(
+            "The prime tower cannot yet print objects with different layer heights over a raft. \
+             Remove the raft, or give all objects the same layer height.",
+        ));
+    }
+    let nozzles: Vec<f64> = (settings.floats("nozzle_diameter")?.unwrap_or_default())
+        .into_iter()
+        .flatten()
+        .collect();
+    if nozzles.iter().any(|nozzle| *nozzle != nozzles[0])
+        || crate::rack::physical_nozzles(settings).is_some()
+    {
+        return Ok(Some(
+            "The prime tower cannot print objects with different layer heights on a printer with \
+             nozzles of different sizes. Give all objects the same layer height.",
+        ));
+    }
+    let on = |key: &str| -> Result<bool, Failure> { Ok(settings.flag(key)? == Some(true)) };
+    if tower && on("wipe_tower_no_sparse_layers")? {
+        return Ok(Some(
+            "The prime tower cannot yet print objects with different layer heights with \
+             \"No sparse layers\" on. Turn it off, or give all objects the same layer height.",
+        ));
+    }
+    if settings.text("timelapse_type") == Some("1") {
+        return Ok(Some(
+            "The prime tower cannot yet print objects with different layer heights with a smooth \
+             timelapse. Use the traditional timelapse, or give all objects the same layer height.",
+        ));
+    }
+    if tower && on("wipe_tower_sparse_layers_combination")? {
+        return Ok(Some(
+            "The prime tower cannot yet print objects with different layer heights with \
+             \"Combine sparse layers\" on. Turn it off, or give all objects the same layer height.",
+        ));
+    }
+    if on("dithering_local_z_mode")? {
+        return Ok(Some(
+            "The prime tower cannot yet print objects with different layer heights when the plate \
+             uses a mixed filament (Local-Z or mixed color sublayers). Give all objects the same \
+             layer height.",
+        ));
+    }
+    if settings.text("print_sequence") == Some("by object") {
+        return Ok(Some(
+            "The prime tower cannot print objects with different layer heights by object. Print by \
+             layer, or give all objects the same layer height.",
+        ));
+    }
+    Ok(None)
 }
 
 /// The group a body is sliced in.
@@ -683,6 +877,9 @@ pub(crate) fn slice_groups(
             .collect();
         for first in &mut made.first_layers {
             first.group = group;
+        }
+        for raft in &mut made.rafts {
+            raft.group = group;
         }
         stages.push(made);
     }
@@ -775,6 +972,10 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut layers = Vec::with_capacity(count);
     let mut modelled = Vec::with_capacity(count);
     let mut below = Vec::with_capacity(count);
+    // Where the groups' overhangs lie on support, for each of its own layer:
+    // all of a group's is all there is about its outline.
+    let landed = stages.iter().any(|stage| !stage.landings.is_empty());
+    let mut landings = Vec::new();
     let mut planes = Vec::with_capacity(count);
     let mut shelter = Vec::with_capacity(count);
     let mut supports = Vec::with_capacity(count);
@@ -808,10 +1009,20 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         };
         let (mut model, mut under, mut shelters, mut support) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut on_support: Vec<ExPolygon> = Vec::new();
         let mut support_by = Vec::new();
         for &(group, index) in members {
             let stage = &stages[group];
             let own = &stage.layers[index];
+            match stage.landings.get(index) {
+                None | Some(Landing::Nowhere) => {}
+                Some(Landing::Everywhere) => on_support.extend(about(&own.regions)),
+                Some(Landing::On(areas)) => on_support.extend(areas.iter().cloned()),
+                Some(Landing::Off(areas)) => {
+                    let all = about(&own.regions);
+                    on_support.extend(edge_clip::difference(&all, areas).unwrap_or(all));
+                }
+            }
             layer.regions.extend(own.regions.iter().cloned());
             layer.open_chains += own.open_chains;
             let merge = |into: &mut Vec<(usize, Vec<ExPolygon>)>,
@@ -888,6 +1099,13 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         modelled.push(model);
         below.push(under);
         shelter.push(shelters);
+        if landed {
+            landings.push(if on_support.is_empty() {
+                Landing::Nowhere
+            } else {
+                Landing::On(on_support)
+            });
+        }
         supports.push(support);
         support_group.push(support_by);
     }
@@ -929,6 +1147,9 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let first_layers = (stages.iter_mut())
         .flat_map(|stage| std::mem::take(&mut stage.first_layers))
         .collect();
+    let rafts = (stages.iter_mut())
+        .flat_map(|stage| std::mem::take(&mut stage.rafts))
+        .collect();
     // Groups cut at the same heights lie on the layers of the tallest,
     // each on the layer below; only heights of their own make layers of
     // the plate's.
@@ -946,6 +1167,21 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
                         <= 0.5 * EPSILON
             })
         });
+    let own_layers = if alike && stages.iter().all(|stage| stage.own_layers.is_empty()) {
+        Vec::new()
+    } else {
+        (stages.iter_mut())
+            .flat_map(|stage| match std::mem::take(&mut stage.own_layers) {
+                own if own.is_empty() => vec![edge_gcode::OwnLayers {
+                    raft: 0,
+                    tops: (0..stage.layers.len())
+                        .map(|index| stage.heights.top_of(index))
+                        .collect(),
+                }],
+                own => own,
+            })
+            .collect()
+    };
     // What is said of supports not done: each group's own.
     let mut unsupported: Vec<String> = Vec::new();
     for stage in &stages {
@@ -968,6 +1204,8 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         }),
         planes,
         first_layers,
+        rafts,
+        own_layers,
         layers,
         modelled,
         keys,
@@ -993,7 +1231,36 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         times,
         body_keys,
         below: (!alike).then_some(below),
+        landings,
     }
+}
+
+/// A box round a layer's outline with room for its walls: where all that
+/// hangs over air on it lies.
+fn about(regions: &[ExPolygon]) -> Vec<ExPolygon> {
+    let points = || regions.iter().flat_map(|region| &region.contour.points);
+    let room = edge_geom::scaled(1.0);
+    let (Some(left), Some(right), Some(low), Some(high)) = (
+        points().map(|point| point.x).min(),
+        points().map(|point| point.x).max(),
+        points().map(|point| point.y).min(),
+        points().map(|point| point.y).max(),
+    ) else {
+        return Vec::new();
+    };
+    let corner = |x, y| edge_geom::Point2 { x, y };
+    let (left, right, low, high) = (left - room, right + room, low - room, high + room);
+    vec![ExPolygon {
+        contour: edge_geom::Polygon {
+            points: vec![
+                corner(left, low),
+                corner(right, low),
+                corner(right, high),
+                corner(left, high),
+            ],
+        },
+        holes: Vec::new(),
+    }]
 }
 
 #[cfg(test)]
@@ -1101,43 +1368,85 @@ mod tests {
     }
 
     #[test]
-    fn the_prime_tower_refuses_objects_of_different_heights_as_the_reference_does() {
+    fn the_prime_tower_follows_the_finest_of_objects_of_different_heights() {
         let settings = Settings::from_json(
             r#"{"enable_prime_tower": "1", "filament_diameter": ["1.75", "1.75"]}"#,
         )
         .unwrap();
         let heights = [10.0, 5.0];
-        let error = settle(
-            &plate(&settings, &heights),
-            &[own(1, &[("layer_height", "0.12")], Vec::new())],
-        )
-        .unwrap_err();
+        let mixed = |own: &[_]| settle(&plate(&settings, &heights), own).unwrap().mixed;
+        assert_eq!(mixed(&[]), None);
+        let finer = mixed(&[own(1, &[("layer_height", "0.12")], Vec::new())]).unwrap();
         assert_eq!(
-            error.to_string(),
-            "The prime tower requires that all objects have the same layer heights."
+            (finer.finest, finer.coarsest, finer.local),
+            (0.12, 0.2, false)
         );
-        // A range on one object of two of different heights.
+        // 0.2 mm, then the 9.8 mm left in layers of 0.12 mm: 81.7 of them.
+        assert_eq!(finer.objects[0].tops.len(), 50);
+        assert_eq!(finer.objects[0].at_finest.len(), 83);
+        // A range on one object of two of the same height.
         let range = edge_3mf::LayerRange {
             min_z: 1.0,
             max_z: 2.0,
             settings: vec![("layer_height".into(), "0.1".into())],
         };
-        let error = settle(&plate(&settings, &heights), &[own(1, &[], vec![range])]).unwrap_err();
+        let local = mixed(&[own(1, &[], vec![range.clone()])]).unwrap();
+        assert_eq!((local.finest, local.local), (0.2, true));
+        // The same range on both: their layers do not differ.
         assert_eq!(
-            error.to_string(),
-            "The prime tower is only supported if all objects have the same variable layer height."
+            mixed(&[own(0, &[], vec![range.clone()]), own(1, &[], vec![range])]),
+            None
         );
-        // One filament: no tower, nothing refused.
-        let one =
-            Settings::from_json(r#"{"enable_prime_tower": "1", "filament_diameter": ["1.75"]}"#)
-                .unwrap();
-        assert!(
+    }
+
+    #[test]
+    fn the_prime_tower_refuses_what_the_reference_does_of_different_heights() {
+        let heights = [10.0, 5.0];
+        let told = |extra: &str| {
+            let settings = Settings::from_json(&format!(
+                r#"{{"enable_prime_tower": "1", "filament_diameter": ["1.75", "1.75"]{extra}}}"#
+            ))
+            .unwrap();
             settle(
-                &plate(&one, &heights),
-                &[own(1, &[("layer_height", "0.12")], Vec::new())]
+                &plate(&settings, &heights),
+                &[own(1, &[("layer_height", "0.12")], Vec::new())],
             )
-            .is_ok()
-        );
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        };
+        assert_eq!(told(""), Ok(()));
+        for (extra, says) in [
+            (
+                r#", "nozzle_diameter": ["0.4", "0.6"]"#,
+                "nozzles of different sizes",
+            ),
+            (
+                r#", "wipe_tower_no_sparse_layers": "1""#,
+                "No sparse layers",
+            ),
+            (r#", "timelapse_type": "1""#, "smooth timelapse"),
+            (
+                r#", "wipe_tower_sparse_layers_combination": "1""#,
+                "Combine sparse layers",
+            ),
+            (r#", "dithering_local_z_mode": "1""#, "mixed filament"),
+            (r#", "print_sequence": "by object""#, "by object"),
+            (r#", "raft_layers": "2""#, "over a raft"),
+        ] {
+            let error = told(extra).unwrap_err();
+            assert!(error.contains(says), "{extra}: {error}");
+        }
+        // One filament: no tower, nothing refused.
+        let one = Settings::from_json(
+            r#"{"enable_prime_tower": "1", "filament_diameter": ["1.75"], "raft_layers": "2"}"#,
+        )
+        .unwrap();
+        let layering = settle(
+            &plate(&one, &heights),
+            &[own(1, &[("layer_height", "0.12")], Vec::new())],
+        )
+        .unwrap();
+        assert_eq!(layering.mixed, None);
     }
 
     #[test]

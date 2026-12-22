@@ -274,7 +274,9 @@ impl Features {
             Role::ExternalPerimeter => self.outer_wall(),
             Role::Perimeter | Role::OverhangPerimeter | Role::GapFill => self.wall,
             Role::TopSolidInfill => self.top_surface(),
-            Role::BottomSurface | Role::BridgeInfill => self.bottom_surface(),
+            Role::BottomSurface | Role::BottomOverSupport | Role::BridgeInfill => {
+                self.bottom_surface()
+            }
             Role::SolidInfill | Role::InternalBridge => self.solid,
             _ => self.sparse,
         }
@@ -636,6 +638,7 @@ mod tests {
             (Role::InternalBridge, 4),
             (Role::TopSolidInfill, 5),
             (Role::BottomSurface, 6),
+            (Role::BottomOverSupport, 6),
             (Role::BridgeInfill, 6),
         ] {
             assert_eq!(features.line(role), filament, "{role:?}");

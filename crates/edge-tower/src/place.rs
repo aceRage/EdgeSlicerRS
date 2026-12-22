@@ -38,6 +38,10 @@ pub struct Ground {
     pub first_layer_height: f64,
     /// The tallest object, in mm.
     pub height: f64,
+    /// How many times as much the tower's worst layer holds as one layer
+    /// of the finest object's ([`crate::purge_factor`]); 1 where the
+    /// objects' layers do not differ.
+    pub purge_factor: f64,
 }
 
 /// A tower moved.
@@ -101,10 +105,41 @@ fn footprint(
     } else {
         nozzle * 1.25
     };
-    let mut volume = tower.prime_volume as f32 * (count - 1) as f32;
+    // One volume for each change, on a printer of two nozzles for each
+    // filament, and no less than the largest of the filaments' least purges
+    // (WipeTowerEstimate.cpp, aceRage/EdgeSlicer#1265). The tower itself
+    // lays `prime_volume` whatever they are, there as here, so a
+    // `prime_volume` below them is given more ground than it needs; the
+    // estimate is kept the reference's, which decides where the tower goes.
+    let least = |filament: usize| {
+        (tower.minimal_purge.get(filament))
+            .or(tower.minimal_purge.first())
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let purge = (ground.filaments.iter())
+        .map(|filament| least(*filament))
+        .fold(tower.prime_volume, f64::max);
+    let two_nozzles = settings.texts("nozzle_diameter").map_or(0, <[String]>::len) == 2;
+    let purges = if two_nozzles { count } else { count - 1 };
+    let mut volume = (purge * purges as f64) as f32;
     let semm_flush = tower.purge_in_tower;
     if semm_flush {
         volume = semm_flush_volume(tower, count);
+    }
+    // Objects of different layer heights: each purge grows by what the
+    // worst layer holds more, and a row is added for each change beyond one
+    // layer's, which the tower rounds up on its own (`mixed_rows`).
+    let factor = ground.purge_factor;
+    let mixed = factor > 1.0 + 1e-9;
+    let mut mixed_rows = 0.0f32;
+    if mixed {
+        if semm_flush && count > 2 {
+            volume *= 2.0 * (count - 1) as f32 / count as f32;
+        }
+        volume = (f64::from(volume) * factor) as f32;
+        mixed_rows =
+            ((factor - 1.0) * purges.max(1) as f64 - 1e-6).ceil() as f32 * pw * spacing.max(1.0);
     }
     let min_depth = least_depth(f64::from(height)) as f32;
     let (w, depth) = if type1 {
@@ -214,6 +249,19 @@ fn footprint(
                 None => (width, blocks(width).max(min_depth + pw)),
             }
         }
+    } else if let Some(bands) = Bands::of(settings, tower, ground)? {
+        match rib {
+            Some((rib_width, extra)) => {
+                let square = align_ceil((bands.depth(width, layer, spacing) * width).sqrt(), pw);
+                let depth = bands.depth(square, layer, spacing);
+                let side = rib_side(square, depth, rib_width, extra, height);
+                (side, side)
+            }
+            None => (
+                width,
+                (bands.depth(width, layer, spacing) + mixed_rows).max(min_depth),
+            ),
+        }
     } else {
         match rib {
             Some((rib_width, extra)) => {
@@ -231,7 +279,7 @@ fn footprint(
                 if !semm_flush {
                     depth *= spacing;
                 }
-                (width, depth.max(min_depth))
+                (width, (depth + mixed_rows).max(min_depth))
             }
         }
     };
@@ -335,6 +383,151 @@ fn blocks_depth(
         };
     }
     depth
+}
+
+/// What one filament takes of its band of the printer's own tower, as
+/// estimated before slicing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Share {
+    category: i32,
+    /// What it lays down when it is taken up, and what its ram lays when
+    /// it is put away, in mm³; 0 for no ram.
+    purge: f32,
+    ram: f32,
+    /// How wide its ramming lines are, in mm, and how far apart over that.
+    ram_line: f32,
+    ram_step: f32,
+}
+
+/// The bands of a tower with one to each kind of material, as estimated
+/// before slicing (WipeTowerEstimate.cpp, its `type2_bands`).
+#[derive(Clone, Debug, PartialEq)]
+struct Bands {
+    shares: Vec<Share>,
+    line: f32,
+    extra_flow: f32,
+}
+
+impl Bands {
+    /// None where the tower has no bands.
+    fn of(
+        settings: &Settings,
+        tower: &TowerSettings,
+        ground: &Ground,
+    ) -> Result<Option<Self>, ConfigError> {
+        if !tower.material_blocks {
+            return Ok(None);
+        }
+        let line = tower.nozzle_diameter as f32 * 1.25;
+        let filaments = &ground.filaments;
+        let rams = settings
+            .texts("filament_ramming_parameters")
+            .unwrap_or_default();
+        let mut shares = Vec::with_capacity(filaments.len());
+        for new in filaments {
+            let mut share = Share {
+                category: tower.kind(*new).category,
+                purge: tower.prime_volume as f32,
+                ram: 0.0,
+                ram_line: line * tower.ram_width as f32,
+                ram_step: 1.0,
+            };
+            if tower.purge_in_tower {
+                // The largest flush into it from any other of them.
+                let least = (tower.minimal_purge.get(*new))
+                    .or(tower.minimal_purge.first())
+                    .map_or(0.0, |least| *least as f32);
+                share.purge = (filaments.iter())
+                    .filter(|old| *old != new)
+                    .filter_map(|old| tower.flush_in(*old, *new, 0, tower.filaments))
+                    .map(|volume| (volume * tower.flush_multiplier) as f32)
+                    .fold(least, f32::max);
+            }
+            if tower.single_nozzle {
+                // "<width %> <step %> <speed for each quarter second>...".
+                let own = rams.get(*new).or(rams.first());
+                if let Some(own) = own.filter(|_| tower.printer_ramming) {
+                    let mut numbers = Vec::new();
+                    let plain = own.trim_matches('"');
+                    let plain = plain.split('|').next().unwrap_or_default();
+                    for word in plain.split_whitespace() {
+                        numbers.push(word.parse::<f32>().map_err(|_| ConfigError::BadValue {
+                            key: "filament_ramming_parameters".to_owned(),
+                            found: own.clone(),
+                            expected: "numbers",
+                        })?);
+                    }
+                    share.ram_line = line * numbers.first().copied().unwrap_or(100.0) / 100.0;
+                    share.ram_step = numbers.get(1).copied().unwrap_or(100.0) / 100.0;
+                    share.ram = 0.25 * numbers.iter().skip(2).sum::<f32>();
+                }
+            } else {
+                let own = tower.ramming.get(*new).or(tower.ramming.last());
+                share.ram = own.copied().flatten().map_or(0.0, |ram| ram.volume as f32);
+            }
+            if ground.purge_factor > 1.0 + 1e-9 {
+                let grown = |volume: f32| (f64::from(volume) * ground.purge_factor) as f32;
+                (share.purge, share.ram) = (grown(share.purge), grown(share.ram));
+            }
+            shares.push(share);
+        }
+        let kinds = |share: &Share| share.category != shares[0].category;
+        Ok(shares.iter().any(kinds).then_some(Self {
+            line,
+            extra_flow: tower.extra_flow as f32,
+            shares,
+        }))
+    }
+
+    /// How deep the tower is at `width` (WipeTower.cpp
+    /// `estimate_tower_blocks_depth` with `type2`): each band its
+    /// filaments' purges on rows of their own and their rams, once each,
+    /// with a row to spare.
+    fn depth(&self, width: f32, layer: f32, spacing: f32) -> f32 {
+        let line = self.line;
+        let area = |w: f32| layer * (w - layer * (1.0 - std::f32::consts::FRAC_PI_4));
+        // By category: its depth, how many filaments, and the least any
+        // of them takes twice.
+        let mut bands: std::collections::BTreeMap<i32, (f32, usize, f32)> =
+            std::collections::BTreeMap::new();
+        for share in &self.shares {
+            let row = width - line - 2.0 * share.ram_line;
+            if row <= 1e-4 || area(line) <= 1e-4 || area(share.ram_line) <= 1e-4 {
+                return 0.0;
+            }
+            let length = (share.purge / area(line) / self.extra_flow).max(0.0);
+            let purge = ((length / row).floor() + 1.0) * line * self.extra_flow * spacing.max(1.0);
+            let ram = if share.ram > 1e-4 {
+                (share.ram / area(share.ram_line) / row).ceil().max(1.0)
+                    * share.ram_line
+                    * share.ram_step
+                    * spacing
+            } else {
+                0.0
+            };
+            let band = bands
+                .entry(share.category)
+                .or_insert((0.0, 0, f32::INFINITY));
+            band.0 += purge + ram;
+            band.1 += 1;
+            band.2 = band.2.min(purge.min(ram));
+        }
+        // The guard at the back of each band, and a row.
+        let flow = self.extra_flow.max(1.0);
+        let spare = (line * flow - 0.5 * line).max(0.0) + line * flow * spacing.max(1.0);
+        bands
+            .values()
+            .fold(line, |depth, (band, filaments, least)| {
+                // One that holds every filament but one never has every
+                // purge and every ram on one layer.
+                let twice = if filaments + 1 == self.shares.len() {
+                    *least
+                } else {
+                    0.0
+                };
+                depth + band - twice + spare
+            })
+    }
 }
 
 /// What one nozzle's tower purges at most in a layer, as estimated
@@ -700,6 +893,7 @@ mod tests {
             layer_height: 0.2,
             first_layer_height: 0.2,
             height: 6.0,
+            purge_factor: 1.0,
         }
     }
 
@@ -728,6 +922,62 @@ mod tests {
             relocate(&settings, &tower, &ground(), || Ok(Vec::new())).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn the_estimate_has_a_band_for_each_kind() {
+        // What the reference reserves for a U1 plate of PLA and PETG by
+        // turns on tools that ram, with material blocks and without: "wipe
+        // tower clamped to ..., size {30, 50.2}" and "{30, 27}".
+        let depth = |blocks: &str| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_width": "30", "prime_volume": "45",
+                    "single_extruder_multi_material": "0", "purge_in_prime_tower": "0",
+                    "nozzle_diameter": ["0.4", "0.4", "0.4", "0.4"],
+                    "filament_diameter": ["1.75", "1.75", "1.75", "1.75"],
+                    "filament_type": ["PLA", "PETG", "PLA", "PETG"],
+                    "filament_multitool_ramming": ["1", "1", "1", "1"],
+                    "filament_multitool_ramming_volume": ["0.5", "0.5", "0.5", "0.5"],
+                    "filament_multitool_ramming_flow": ["20", "20", "20", "20"],
+                    "wipe_tower_extra_spacing": "120%",
+                    "wipe_tower_material_blocks": "{blocks}",
+                    "wipe_tower_wall_type": "rectangle"}}"#
+            ));
+            let ground = Ground {
+                filaments: vec![0, 1, 2, 3],
+                height: 8.0,
+                ..ground()
+            };
+            estimated_size(&settings, &tower, &ground)
+                .unwrap()
+                .unwrap()
+                .1
+        };
+        assert!((depth("1") - 50.2).abs() < 1e-3, "{}", depth("1"));
+        assert!((depth("0") - 27.0).abs() < 1e-3, "{}", depth("0"));
+    }
+
+    #[test]
+    fn the_estimate_holds_a_least_purge_for_each_change() {
+        // WipeTowerEstimate.cpp: one filament fewer than the plate prints
+        // in, each purging the larger of prime_volume and the largest of
+        // their least purges, 200 mm³ over 35 mm at 0.2 mm; on a printer of
+        // two nozzles as many as there are filaments.
+        let depth = |nozzles: &str| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_width": "35", "prime_volume": "45",
+                    "single_extruder_multi_material": "0", "nozzle_diameter": [{nozzles}],
+                    "wipe_tower_wall_type": "rectangle",
+                    "filament_minimal_purge_on_wipe_tower": ["15", "200"]}}"#
+            ));
+            estimated_size(&settings, &tower, &ground())
+                .unwrap()
+                .unwrap()
+                .1
+        };
+        assert!((depth(r#""0.4""#) - 200.0 / 7.0).abs() < 1e-4);
+        assert!((depth(r#""0.4", "0.4""#) - 400.0 / 7.0).abs() < 1e-4);
+        assert!((depth(r#""0.4", "0.4", "0.4", "0.4""#) - 200.0 / 7.0).abs() < 1e-4);
     }
 
     #[test]

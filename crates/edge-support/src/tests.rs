@@ -74,29 +74,29 @@ fn a_cap_is_held_up_with_a_gap_and_a_dense_top() {
         let mut rows: Vec<f64> = found[layer]
             .iter()
             .flat_map(|path| path.points.windows(2))
-            .filter(|pair| (pair[0].y == pair[1].y) == along_x && pair[0] != pair[1])
-            .filter(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y)
+            // Lines are turned to their angle in single precision, which
+            // leaves a long one a unit or two off straight.
+            .filter(|pair| {
+                let (dx, dy) = ((pair[0].x - pair[1].x).abs(), (pair[0].y - pair[1].y).abs());
+                let (along, across) = if along_x { (dx, dy) } else { (dy, dx) };
+                along > 100 && across < 10
+            })
             .map(|pair| unscaled(if along_x { pair[0].y } else { pair[0].x }))
             .collect();
         rows.sort_by(f64::total_cmp);
-        rows.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        rows.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
         rows
     };
+    // Besides the rows there are stretches of the outline, which lie on it.
+    let pitch = |rows: &[f64], gap: f64| {
+        rows.windows(2)
+            .filter(|pair| ((pair[1] - pair[0]) - (flow.spacing + gap)).abs() < 1e-3)
+            .count()
+    };
     let sparse = rows(3, true);
-    assert!(sparse.len() > 5, "{} sparse rows", sparse.len());
-    assert!(
-        sparse
-            .windows(2)
-            .all(|pair| ((pair[1] - pair[0]) - (flow.spacing + 2.5)).abs() < 1e-3),
-        "{sparse:?}"
-    );
+    assert!(pitch(&sparse, 2.5) > 5, "{sparse:?}");
     let dense = rows(7, false);
-    assert!(
-        dense
-            .windows(2)
-            .all(|pair| ((pair[1] - pair[0]) - (flow.spacing + 0.5)).abs() < 1e-3),
-        "{dense:?}"
-    );
+    assert!(pitch(&dense, 0.5) > 25, "{dense:?}");
 
     // Nothing comes nearer the stem than the distance set. The support is
     // squared off to its grid, so it stands a little proud of the cap's
@@ -388,10 +388,11 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     assert_eq!(normal.style, Style::Normal);
     let tree = read(r#"{"enable_support": "1", "support_type": "tree(auto)", "raft_layers": "2"}"#);
     assert!(tree.enabled);
-    // The raft, and the support left under short bridges (the reference's
-    // max_bridge_length, 10 mm unless set), are noted.
-    assert_eq!((tree.style, tree.unsupported.len()), (Style::Tree, 2));
-    assert!(tree.unsupported[1].starts_with("max_bridge_length \"10\""));
+    // The support left under short bridges (the reference's
+    // max_bridge_length, 10 mm unless set) is noted; the raft is printed.
+    assert_eq!((tree.style, tree.raft_layers), (Style::Tree, 2));
+    assert_eq!(tree.unsupported.len(), 1, "{:?}", tree.unsupported);
+    assert!(tree.unsupported[0].starts_with("max_bridge_length \"10\""));
     // Organic trees stand on the part's layers in the reference as well,
     // so independent support layers are not noted for them.
     let tree = read(
@@ -412,10 +413,17 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     // With supports off nothing is noted of them.
     let off = read(r#"{"enable_support": "0", "support_type": "tree(auto)", "raft_layers": "0"}"#);
     assert!(!off.enabled && off.unsupported.is_empty());
-    // A raft is laid without supports too, so it is noted all the same.
-    let off = read(r#"{"enable_support": "0", "support_type": "tree(auto)", "raft_layers": "2"}"#);
-    assert!(!off.enabled);
-    assert_eq!(off.unsupported, ["raft_layers \"2\": no raft is printed"]);
+    // A raft is laid without supports too.
+    let off = read(
+        r#"{"enable_support": "0", "raft_layers": "2", "raft_contact_distance": "0.15",
+            "raft_expansion": "3", "independent_support_layer_height": "0"}"#,
+    );
+    assert!(!off.enabled && off.unsupported.is_empty());
+    assert_eq!((off.raft_layers, off.raft_contact_distance), (2, 0.15));
+    assert_eq!(
+        (off.raft_expansion, off.independent_layer_height),
+        (3.0, false)
+    );
 }
 
 #[test]
@@ -490,13 +498,14 @@ fn a_tree_holds_up_a_cap_on_branches_that_join_into_trunks() {
             "layer {layer} is not all roof"
         );
     }
-    // Under the roof, hollow branches all the way to the bed.
+    // Under the roof, hollow branches all the way to the bed; a sliver of
+    // one, where the stem cuts it, is too small for a hook.
     for (layer, paths) in found.iter().enumerate().take(56).skip(1) {
         assert!(!paths.is_empty(), "nothing on layer {layer}");
         assert!(
             paths
                 .iter()
-                .all(|path| path.role == Role::Support && is_loop(path)),
+                .all(|path| path.role == Role::Support && (is_loop(path) || path.length_mm() < 1.0)),
             "layer {layer} is not all branches"
         );
     }
@@ -864,6 +873,7 @@ fn annotated(
         0.2,
         settings,
         annotations,
+        None,
     )
     .unwrap()
 }
@@ -977,4 +987,378 @@ fn the_contact_loop_is_laid_only_when_asked() {
     for layer in (0..15).filter(|layer| *layer != 8) {
         assert_eq!(plain[layer], looped[layer], "layer {layer}");
     }
+}
+
+#[test]
+fn a_support_grown_sideways_stays_on_its_side_of_a_thin_wall() {
+    // A shelf on the left of a 0.4 mm wall: 3 mm of expansion would reach
+    // 2.6 mm past the wall, where nothing hangs.
+    let lower = [rect(0.0, 0.0, 0.4, 20.0)];
+    let grown = expand_inside_walls(vec![rect(-5.0, 5.0, 0.0, 15.0)], scaled(3.0), &lower).unwrap();
+    let across = grown
+        .iter()
+        .flat_map(|region| &region.contour.points)
+        .map(|p| unscaled(p.x))
+        .fold(f64::MIN, f64::max);
+    assert!(across <= 1e-6, "{across}");
+    let back = grown
+        .iter()
+        .flat_map(|region| &region.contour.points)
+        .map(|p| unscaled(p.x))
+        .fold(f64::MAX, f64::min);
+    assert!((back + 8.0).abs() < 1e-3, "{back}");
+}
+
+#[test]
+fn an_enforcer_over_the_part_is_left_out_on_the_build_plate_only() {
+    // A cap over a foot of the same width: everything under it is over
+    // the part.
+    let mut layers = vec![vec![rect(-10.0, -10.0, 20.0, 20.0)]; 3];
+    layers.extend(vec![vec![rect(0.0, 0.0, 10.0, 10.0)]; 10]);
+    layers.extend(vec![vec![rect(-10.0, -10.0, 20.0, 20.0)]; 3]);
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    let mut enforcers = vec![Vec::new(); layers.len()];
+    enforcers[13] = vec![rect(-10.0, -10.0, 20.0, 20.0)];
+    let annotations = Annotations {
+        enforcers,
+        ..Annotations::default()
+    };
+    let laid = |on_build_plate_only: bool| {
+        let settings = SupportSettings {
+            auto: false,
+            on_build_plate_only,
+            ..on()
+        };
+        generate_with(
+            &slices,
+            Point2::from_mm(5.0, 5.0),
+            0.2,
+            0.2,
+            &settings,
+            &annotations,
+            None,
+        )
+        .unwrap()
+        .iter()
+        .map(Vec::len)
+        .sum::<usize>()
+    };
+    assert!(laid(false) > 0);
+    assert_eq!(laid(true), 0);
+}
+
+/// Settings with a raft of `layers` layers.
+fn rafted(layers: usize) -> SupportSettings {
+    SupportSettings {
+        raft_layers: layers,
+        independent_layer_height: false,
+        ..SupportSettings::default()
+    }
+}
+
+fn plan(settings: &SupportSettings) -> Raft {
+    Raft::plan(settings, 0.2, 0.25, 0.32).unwrap()
+}
+
+fn on_raft(layers: &[Vec<ExPolygon>], settings: &SupportSettings) -> Vec<Vec<ExtrusionPath>> {
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    generate_with(
+        &slices,
+        Point2::from_mm(0.0, 0.0),
+        0.25,
+        0.2,
+        settings,
+        &Annotations::default(),
+        Some(&plan(settings)),
+    )
+    .unwrap()
+}
+
+/// How much line of a role a layer has, in mm.
+fn laid(layer: &[ExtrusionPath], role: Role) -> f64 {
+    (layer.iter().filter(|path| path.role == role))
+        .flat_map(|path| path.points.windows(2))
+        .map(|pair| unscaled(pair[1].x - pair[0].x).hypot(unscaled(pair[1].y - pair[0].y)))
+        .sum()
+}
+
+/// The heights the reference's G-code has for the same settings: a first
+/// layer of 0.25 mm, layers of 0.3 (three quarters of the nozzle), and the
+/// part's first layer ending at 1.25 on three layers of raft.
+#[test]
+fn a_raft_is_as_high_as_the_reference_makes_it() {
+    let close = |found: &[f64], wanted: &[f64]| {
+        assert_eq!(found.len(), wanted.len(), "{found:?}");
+        for (a, b) in found.iter().zip(wanted) {
+            assert!((a - b).abs() < 1e-9, "{found:?}, not {wanted:?}");
+        }
+    };
+    assert!(Raft::plan(&rafted(0), 0.2, 0.25, 0.32).is_none());
+    let three = plan(&rafted(3));
+    // A gap of 0.1 mm is half a layer, which makes one whole layer.
+    close(&three.tops(), &[0.25, 0.55, 0.85, 1.05]);
+    assert_eq!((three.layers.len(), three.count()), (3, 4));
+    close(&plan(&rafted(1)).tops(), &[0.25, 0.45]);
+    // Kept as it is where support layers may have heights of their own.
+    let mut own = rafted(2);
+    own.independent_layer_height = true;
+    close(&plan(&own).tops(), &[0.25, 0.55, 0.65]);
+    // None over a support that touches what it holds up.
+    own.top_z_distance = 0.0;
+    close(&plan(&own).tops(), &[0.25, 0.55]);
+    // One too thick for a layer is split evenly.
+    own.top_z_distance = 0.2;
+    own.raft_contact_distance = 0.5;
+    close(&plan(&own).tops(), &[0.25, 0.55, 0.8, 1.05]);
+    // Thick layers stay thick in the raft.
+    let thick = Raft::plan(&rafted(2), 0.32, 0.25, 0.32).unwrap();
+    close(&thick.layers, &[0.25, 0.32]);
+}
+
+/// Each dense layer crosses the one under it, and the first of the part
+/// crosses the contact layer (SupportParameters.hpp `raft_angle_*`).
+#[test]
+fn dense_layers_of_a_raft_cross_each_other() {
+    let of = |layers: usize| {
+        let raft = plan(&rafted(layers));
+        let first = layers - layers.div_ceil(2);
+        (first..layers)
+            .map(|index| raft.dense_angle(index, 0.0).rem_euclid(180.0))
+            .collect::<Vec<f64>>()
+    };
+    assert_eq!(of(1), [135.0]);
+    assert_eq!(of(2), [135.0]);
+    assert_eq!(of(3), [45.0, 135.0]);
+    // Two dense layers of four, three of five.
+    assert_eq!(of(4), [45.0, 135.0]);
+    assert_eq!(of(5), [135.0, 45.0, 135.0]);
+}
+
+#[test]
+fn a_raft_is_wide_and_solid_at_the_bed_and_dense_at_the_top() {
+    let cube = vec![vec![rect(-10.0, -10.0, 10.0, 10.0)]; 10];
+    let rafted = |layers| SupportSettings {
+        style: Style::Tree,
+        ..rafted(layers)
+    };
+    let found = on_raft(&cube, &rafted(3));
+    // Three layers of raft, the gap, and the part's ten, bare.
+    assert_eq!(found.len(), 14);
+    assert!(found[3..].iter().all(Vec::is_empty));
+    let reach = |layer: usize| {
+        points(&found[layer])
+            .map(|(x, y)| x.abs().max(y.abs()))
+            .fold(0.0, f64::max)
+    };
+    // The part and 1.5 mm; half a millimetre more under it; and 2 mm in
+    // all beyond the contact layer on the bed. Lines end half a width in.
+    for (layer, edge) in [(0, 13.5), (1, 12.0), (2, 11.5)] {
+        assert!(
+            reach(layer) < edge && reach(layer) > edge - 0.35,
+            "layer {layer} reaches {}",
+            reach(layer)
+        );
+    }
+    let all = |layer: usize, role| (found[layer].iter()).all(|path| path.role == role);
+    assert!(all(0, Role::Support) && all(1, Role::SupportInterface));
+    assert!(all(2, Role::SupportInterface));
+    // Lines at the densities set: 90% on the bed, and 0.5 mm apart.
+    let line = |area: f64, spacing: f64| area / spacing;
+    let first = rafted(3).flow(0.25, true).unwrap().spacing / 0.9;
+    let dense = rafted(3).flow(0.3, false).unwrap().spacing + 0.5;
+    for (layer, role, wanted) in [
+        (0, Role::Support, line(27.0 * 27.0, first)),
+        (1, Role::SupportInterface, line(24.0 * 24.0, dense)),
+        (2, Role::SupportInterface, line(23.0 * 23.0, dense)),
+    ] {
+        let found = laid(&found[layer], role);
+        assert!(
+            (found / wanted - 1.0).abs() < 0.1,
+            "layer {layer}: {found} mm, about {wanted} wanted"
+        );
+    }
+    // One layer of raft is the contact layer alone.
+    let one = on_raft(&cube, &rafted(1));
+    assert_eq!(one.len(), 12);
+    assert!((one[0].iter()).all(|path| path.role == Role::SupportInterface));
+    assert!(one[1..].iter().all(Vec::is_empty));
+    // Four have a base layer over the first, as open as a support's body.
+    let four = on_raft(&cube, &rafted(4));
+    assert!((four[1].iter()).all(|path| path.role == Role::Support));
+    assert!(laid(&four[1], Role::Support) < 0.5 * laid(&four[2], Role::SupportInterface));
+    // With normal supports it is squared off to their grid: five squares
+    // each way hold the part and its 1.5 mm.
+    let normal = SupportSettings {
+        style: Style::Normal,
+        ..rafted(3)
+    };
+    let cell = normal.flow(0.2, false).unwrap().spacing + normal.base_spacing;
+    let edge = (11.5 / cell).ceil() * cell;
+    assert!(edge > 11.9, "{edge}");
+    let widest = points(&on_raft(&cube, &normal)[2])
+        .map(|(x, y)| x.abs().max(y.abs()))
+        .fold(0.0, f64::max);
+    assert!((widest - edge).abs() < 0.1, "{widest}, not {edge}");
+}
+
+#[test]
+fn supports_stand_on_a_raft_and_trees_go_through_it() {
+    // The mushroom about the origin: a stem 10 mm wide under a cap of 30.
+    let mut layers = vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 30];
+    layers.extend(vec![vec![rect(-15.0, -15.0, 15.0, 15.0)]; 5]);
+    for style in [Style::Normal, Style::Tree] {
+        let settings = SupportSettings {
+            enabled: true,
+            style,
+            ..rafted(3)
+        };
+        let found = on_raft(&layers, &settings);
+        assert_eq!(found.len(), 39);
+        // From the bed to the contact under the cap, one layer of air
+        // below it, nothing is missing, the gap over the raft included.
+        for (layer, paths) in found.iter().enumerate() {
+            let under = layer < 4 + 30 - 1;
+            assert_eq!(!paths.is_empty(), under, "{style:?}, layer {layer}");
+        }
+        // The first layer reaches out under the supports; the contact
+        // layer is dense under the stem and open beside it.
+        assert!(points(&found[0]).any(|(x, _)| x.abs() > 12.0));
+        assert!(laid(&found[2], Role::SupportInterface) > 0.0);
+        assert!(laid(&found[2], Role::Support) > 0.0);
+        let own = |(x, y): (f64, f64)| x.abs() < 6.0 && y.abs() < 6.0;
+        let body = found[2].iter().filter(|path| path.role == Role::Support);
+        for path in body {
+            assert!(!points(std::slice::from_ref(path)).any(own), "{style:?}");
+        }
+        // Supports beside the part keep off it on its own first layer.
+        assert!(!points(&found[4]).any(|(x, y)| x.abs() < 5.3 && y.abs() < 5.3));
+        // The same supports as without the raft, but for where it is.
+        let bare = SupportSettings {
+            raft_layers: 0,
+            ..settings.clone()
+        };
+        let without = supports(&layers, &bare);
+        if style == Style::Normal {
+            assert_eq!(found[14..], without[10..]);
+        }
+    }
+}
+
+/// The reference reads `support_type` for a raft whether supports are on
+/// or not: the same cube's contact layer is squared off to the grid with
+/// "normal(auto)" and not with "tree(auto)".
+#[test]
+fn a_raft_alone_is_laid_as_its_kind_of_supports_would_lay_it() {
+    let read =
+        |json: &str| SupportSettings::from_settings(&Settings::from_json(json).unwrap()).unwrap();
+    let tree = read(r#"{"enable_support": "0", "raft_layers": "2", "support_type": "tree(auto)"}"#);
+    assert!(!tree.enabled);
+    assert_eq!(tree.style, Style::Tree);
+    let normal =
+        read(r#"{"enable_support": "0", "raft_layers": "2", "support_type": "normal(auto)"}"#);
+    assert_eq!(normal.style, Style::Normal);
+}
+
+/// `tree_support_wall_count` edges normal supports' bodies too, with one
+/// wall whatever it says (SupportParameters.hpp `with_sheath`), and
+/// nothing changes at 0.
+#[test]
+fn walls_go_round_normal_supports_when_asked_for() {
+    let walled = |count: usize| {
+        supports(
+            &mushroom(),
+            &SupportSettings {
+                style: Style::Normal,
+                tree_wall_count: count,
+                ..on()
+            },
+        )
+    };
+    // How far apart a layer's first and last points of the closed lines
+    // are, over the first layer and under the dense ones.
+    let closed = |layers: &[Vec<ExtrusionPath>]| {
+        (layers[4].iter())
+            .filter(|path| path.points.len() > 3 && path.points.first() == path.points.last())
+            .count()
+    };
+    let (none, one, two) = (walled(0), walled(1), walled(2));
+    assert_eq!(closed(&none), 0);
+    assert!(closed(&one) > 0);
+    let body = |layers: &[Vec<ExtrusionPath>]| laid(&layers[4], Role::Support);
+    assert!(
+        body(&one) > body(&none) * 1.05,
+        "{} {}",
+        body(&one),
+        body(&none)
+    );
+    assert_eq!(body(&one), body(&two));
+    // The first layer has its edge either way.
+    assert_eq!(laid(&none[0], Role::Support), laid(&one[0], Role::Support));
+}
+
+/// A wall leaning out under enforcers (or paint) all along it, 20 mm long:
+/// past 0.6 of a line a layer (0.25 mm) its supports are dense at the top
+/// from end to end; just short of that only at the two ends, where the
+/// reference's squared-off corners leave a little past the line (its
+/// G-code of `painted`, 50 degrees from upright, has two squares of it on
+/// every layer); well short of it nowhere.
+#[test]
+fn enforced_slopes_are_dense_where_the_reference_makes_them_so() {
+    let dense_along = |step: f64| -> Vec<(f64, f64)> {
+        let layers: Vec<Vec<ExPolygon>> = (0..30)
+            .map(|at| vec![rect(-5.0, -10.0, 5.0 + step * f64::from(at), 10.0)])
+            .collect();
+        let annotations = Annotations {
+            enforcers: vec![vec![rect(-30.0, -30.0, 30.0, 30.0)]; 30],
+            ..Annotations::default()
+        };
+        let settings = SupportSettings {
+            style: Style::Normal,
+            auto: false,
+            ..on()
+        };
+        let found = annotated(&layers, &settings, &annotations);
+        assert!(laid(&found[12], Role::Support) > 0.0, "{step}");
+        (found[12].iter())
+            .filter(|path| path.role == Role::SupportInterface)
+            .flat_map(|path| path.points.windows(2))
+            .map(|pair| (unscaled(pair[0].y), unscaled(pair[1].y)))
+            .collect()
+    };
+    // Lines that reach the middle 6 mm of the wall.
+    let middle =
+        |lines: &[(f64, f64)]| (lines.iter()).any(|(a, b)| a.min(*b) < 3.0 && a.max(*b) > -3.0);
+    let steep = dense_along(0.1);
+    assert!(steep.is_empty(), "{steep:?}");
+    let near = dense_along(0.2384);
+    assert!(near.iter().any(|(y, _)| *y > 7.0) && near.iter().any(|(y, _)| *y < -7.0));
+    assert!(!middle(&near), "{near:?}");
+    assert!(middle(&dense_along(0.35)));
+}
+
+/// Where branches pass right by the part's footing on a raft they are
+/// dense as well, a line's spacing out from it (0.877 mm), as under any
+/// roof (SupportCommon.cpp `generate_interface_layers`).
+#[test]
+fn branches_right_by_a_rafts_contact_are_dense_too() {
+    let mut layers = vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 50];
+    layers.extend(vec![vec![rect(-15.0, -15.0, 15.0, 15.0)]; 5]);
+    let settings = SupportSettings {
+        enabled: true,
+        style: Style::Tree,
+        ..rafted(3)
+    };
+    let reach = |layers: &[Vec<ExPolygon>]| {
+        (on_raft(layers, &settings)[2].iter())
+            .filter(|path| path.role == Role::SupportInterface)
+            .flat_map(|path| &path.points)
+            .map(|p| unscaled(p.x).abs().max(unscaled(p.y).abs()))
+            .fold(0.0, f64::max)
+    };
+    let alone = reach(&vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 55]);
+    let beside = reach(&layers);
+    assert!(
+        beside > alone + 0.6 && beside < alone + 0.9,
+        "{beside} beside branches, {alone} without"
+    );
 }

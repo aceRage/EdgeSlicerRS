@@ -100,18 +100,6 @@ use Off::{Blank, Is, Unless};
 /// numbers in the pinned reference's `src/libslic3r`).
 const SILENT: &[Silent] = &[
     // Speed and motion.
-    // LayerTimeSpeedSmoothingFilter.
-    gate(
-        "layer_time_speed_smoothing",
-        Is("off"),
-        &[
-            "layer_time_speed_max_slowdown",
-            "layer_time_speed_max_speedup",
-            "layer_time_speed_max_time_increase",
-            "layer_time_speed_max_variation",
-            "layer_time_speed_slowdown_scope",
-        ],
-    ),
     // CoolingBuffer.cpp, ConsistentLayerTime.cpp: every layer brought
     // towards one time.
     gate(
@@ -132,73 +120,6 @@ const SILENT: &[Silent] = &[
             "consistent_layer_time_wait_retract",
         ],
     ),
-    // GCode.cpp l.13030 `height_slowdown_limits`.
-    gate(
-        "enable_height_slowdown",
-        Is("0"),
-        &[
-            "slowdown_end_acc",
-            "slowdown_end_height",
-            "slowdown_end_speed",
-            "slowdown_start_acc",
-            "slowdown_start_height",
-            "slowdown_start_speed",
-        ],
-    ),
-    // GCode.cpp l.13306 `filament_overhang_override`: the filament's
-    // overhang and bridge speeds in place of the process's.
-    gate(
-        "override_process_overhang_speed",
-        Is("0"),
-        &[
-            "filament_bridge_speed",
-            "filament_enable_overhang_speed",
-            "filament_overhang_1_4_speed",
-            "filament_overhang_2_4_speed",
-            "filament_overhang_3_4_speed",
-            "filament_overhang_4_4_speed",
-            "filament_overhang_totally_speed",
-        ],
-    ),
-    // PrintConfig.cpp l.14244: the volumetric limit fitted to a line's
-    // width and height.
-    gate(
-        "filament_adaptive_volumetric_speed",
-        Is("0"),
-        &["volumetric_speed_coefficients"],
-    ),
-    // Fans: CoolingBuffer.cpp l.1689, l.1831.
-    with(
-        "close_additional_fan_first_x_layers",
-        Is("-1"),
-        "auxiliary_fan",
-        Is("0"),
-    ),
-    with("first_x_layer_fan_speed", Is("0"), "auxiliary_fan", Is("0")),
-    with(
-        "additional_fan_full_speed_layer",
-        Is("0"),
-        "auxiliary_fan",
-        Is("0"),
-    ),
-    // The second auxiliary fan (P10), of its own or in step with the first.
-    gate(
-        "aux_fan_independent_control",
-        Is("0"),
-        &[
-            "close_optional_fan_first_x_layers",
-            "first_x_layer_optional_fan_speed",
-            "optional_cooling_fan_speed",
-            "optional_fan_full_speed_layer",
-        ],
-    ),
-    silent("sync_auxiliary_fan_to_second_fan", Is("0")),
-    with(
-        "pre_start_fan_time",
-        Is("0"),
-        "enable_overhang_bridge_fan",
-        Is("0"),
-    ),
     // CoolingBuffer.cpp l.84: a part fan for each tool, on Klipper.
     silent("tool_part_fan_name", Blank),
     // PrintMode.cpp: one of two nozzles, or both at once.
@@ -215,36 +136,6 @@ const SILENT: &[Silent] = &[
         many: Many::One,
     },
     // Extrusion.
-    // PerimeterGenerator.hpp l.149: surfaces and walls over support,
-    // printed with their own speed and flow (GCode.cpp l.11261, l.11371).
-    gate(
-        "over_support_surfaces",
-        Is("0"),
-        &["over_support_speed", "over_support_flow"],
-    ),
-    // Absolute E (M82) when off.
-    silent("use_relative_e_distances", Is("1")),
-    // GCode.cpp l.11720: with pressure advance on.
-    Silent {
-        key: "adaptive_pressure_advance",
-        off: Is("0"),
-        with: Some(("enable_pressure_advance", Is("0"))),
-        covers: &[
-            "adaptive_pressure_advance_model",
-            "adaptive_pressure_advance_bridges",
-            "adaptive_pressure_advance_overhangs",
-        ],
-        many: Many::One,
-    },
-    // PressureEqualizer.
-    gate(
-        "max_volumetric_extrusion_rate_slope",
-        Is("0"),
-        &[
-            "max_volumetric_extrusion_rate_slope_segment_length",
-            "extrusion_rate_smoothing_external_perimeter_only",
-        ],
-    ),
     // Geometry.
     // PrintObjectSlice.cpp l.319.
     silent("enable_order_independent_overlap_carving", Is("0")),
@@ -271,10 +162,9 @@ const SILENT: &[Silent] = &[
         &["flush_multiplier_fast"],
     )
     .many(Many::Printing),
-    // The prime tower: WipeTower2.cpp's bands of one material each, the
-    // flush laid in the tower and not dropped at the chute, a tower for
-    // each object printed by object, and the nozzle's run-in.
-    silent("wipe_tower_material_blocks", Is("0")).many(Many::Printing),
+    // The prime tower: the flush laid in the tower and not dropped at the
+    // chute, a tower for each object printed by object, and the nozzle's
+    // run-in.
     silent("flush_into_prime_tower", Is("0")).many(Many::Printing),
     gate(
         "prime_tower_per_object",
@@ -547,20 +437,6 @@ const SILENT: &[Silent] = &[
     silent("min_odd_wall_line_width", Is("0%")),
     // PerimeterGenerator.cpp l.346.
     silent("offset_layers", Is("0")),
-    // Travel: GCode.cpp l.13362, a retraction on leaving an outer wall
-    // however short the travel.
-    silent("retract_after_outer_wall", Is("0")),
-    // Order of objects: GCode.cpp l.3711.
-    silent("print_order", Is("default")),
-    // G-code of the profile's own: GCode.cpp l.11741, l.4345.
-    silent("change_extrusion_role_gcode", Blank),
-    silent("filament_change_extrusion_role_gcode", Blank),
-    silent("process_change_extrusion_role_gcode", Blank),
-    silent("file_start_gcode", Blank),
-    // What the file carries besides moves: GCodeWriter l.688, GCode.cpp
-    // l.3429.
-    silent("disable_m73", Is("0")),
-    silent("gcode_skip_config_block", Is("0")),
 ];
 
 /// Two numbers or two texts alike, as the reference would read them.
@@ -691,25 +567,6 @@ fn leveling_note(settings: &Settings) -> Option<String> {
     ))
 }
 
-/// Objects of different layers share their tool changes in the reference
-/// (`mixed_layering_shared_pass`, on by default; ToolOrdering.cpp,
-/// MixedLayeringTower.cpp `plan_shared_pass`): layers less than the finest
-/// height apart are printed in one pass of each filament. Not done here.
-pub(crate) fn shared_pass_note(settings: &Settings, printing: usize) -> Option<String> {
-    let on = match settings.unnoted("mixed_layering_shared_pass") {
-        None => true,
-        Some(value) => Is("0").first_on(value).is_some(),
-    };
-    let by_object = matches!(
-        settings.unnoted("print_sequence"), Some(Value::One(text)) if text == "by object"
-    );
-    (on && printing > 1 && !by_object).then(|| {
-        "mixed_layering_shared_pass \"1\": not followed; objects of different layer heights \
-         each make their own tool changes"
-            .to_owned()
-    })
-}
-
 /// The table's entry that heads `key`'s note, if it has one.
 fn heading(key: &str) -> Option<&'static Silent> {
     SILENT.iter().find(|silent| silent.key == key)
@@ -762,9 +619,8 @@ mod tests {
         // Turned off in other words, nothing either.
         let off = Settings::from_json(
             r#"{"z_offset": "0.0", "filament_shrink": ["100", "100%"],
-                "bottom_layer_direction": "-3", "use_relative_e_distances": "true",
-                "file_start_gcode": "", "mixed_filament_definitions": "\"\"",
-                "adaptive_pressure_advance": ["1"], "enable_pressure_advance": ["0"],
+                "bottom_layer_direction": "-3", "curved_tops_enabled": "false",
+                "mixed_filament_definitions": "\"\"",
                 "prime_volume_mode": "Saving"}"#,
         )
         .unwrap();
@@ -788,20 +644,18 @@ mod tests {
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
             r#"{"filament_shrink": ["100%", "98%"],
-                "adaptive_pressure_advance": ["1"], "enable_pressure_advance": ["1"],
                 "prime_volume_mode": "Fast", "stabilizer_supports": "auto",
-                "file_start_gcode": "M117 first line\nM117 second line"}"#,
+                "mixed_filament_definitions": "1,2 first\nline and second"}"#,
         )
         .unwrap();
         let said = notes(&on, 2);
         assert_eq!(
             said,
             [
-                "adaptive_pressure_advance \"1\": not followed; the print is made as if it were \"0\"",
                 "filament_shrink \"98%\": not followed; the print is made as if it were \"100%\"",
                 "prime_volume_mode \"Fast\": not followed; the print is made as if it were \"Default\"",
+                "mixed_filament_definitions \"1,2 first…\": not followed; the print is made as if it were \"\"",
                 "stabilizer_supports \"auto\": not followed; the print is made as if it were \"off\"",
-                "file_start_gcode \"M117 first line…\": not followed; the print is made as if it were \"\"",
             ]
             .map(String::from),
         );
@@ -861,25 +715,18 @@ mod tests {
                  bed is leveled with the first tool that prints"
             ]
         );
-        let shared = |json: &str, printing: usize| {
-            shared_pass_note(&Settings::from_json(json).unwrap(), printing).is_some()
-        };
-        assert!(shared("{}", 2));
-        assert!(!shared("{}", 1));
-        assert!(!shared(r#"{"mixed_layering_shared_pass": "0"}"#, 2));
-        assert!(!shared(r#"{"print_sequence": "by object"}"#, 2));
     }
 
     #[test]
     fn where_set_on_an_object_the_value_that_does_nothing_is_not_said() {
-        assert!(off_where_set("over_support_surfaces", "0"));
-        assert!(!off_where_set("over_support_surfaces", "1"));
+        assert!(off_where_set("hollow_interior", "0"));
+        assert!(!off_where_set("hollow_interior", "1"));
         // What is said with another setting is not the table's to weigh.
-        assert!(!off_where_set("over_support_speed", "0"));
+        assert!(!off_where_set("hollow_shell_thickness", "0"));
         assert_eq!(
-            note_where_set("over_support_surfaces", "an object").as_deref(),
+            note_where_set("hollow_interior", "an object").as_deref(),
             Some(
-                "over_support_surfaces: set on an object, not followed; the print is made as if it were \"0\""
+                "hollow_interior: set on an object, not followed; the print is made as if it were \"0\""
             )
         );
         assert_eq!(note_where_set("wall_loops", "an object"), None);
@@ -890,7 +737,7 @@ mod tests {
     /// audit of 2026-11-16 (each judged from the reference's code).
     mod allowed {
         /// Said by another setting's note, or refused: lightning, lockedzag, brim ears,
-        /// raft, older tree styles, support filaments, interlocking beams, two-nozzle
+        /// older tree styles, support filaments, interlocking beams, two-nozzle
         /// Bambu printers, adaptive bed mesh.
         pub const NOTED: &[&str] = &[
             "adaptive_bed_mesh_margin",
@@ -944,14 +791,12 @@ mod tests {
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
             "master_extruder_id",
-            // Where it acts, on objects of different layers
-            // (`shared_pass_note`).
+            // Where it is not done, on printers of two nozzles
+            // (`crate::shared_pass::not_done`).
             "mixed_layering_shared_pass",
             "nozzle_temperature_range_high",
             "override_paint",
             "physical_extruder_map",
-            "raft_contact_distance",
-            "raft_expansion",
             "retraction_distances_when_ec",
             "skeleton_infill_density",
             "skeleton_infill_line_width",
@@ -1132,27 +977,7 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 34] = [
-        // Bambu's templates read them; the fan commands written here do not.
-        "additional_fan_full_speed_layer",
-        "close_additional_fan_first_x_layers",
-        "first_x_layer_fan_speed",
-        // Carried nozzle by nozzle, with the process.
-        "enable_height_slowdown",
-        "slowdown_end_acc",
-        "slowdown_end_height",
-        "slowdown_end_speed",
-        "slowdown_start_acc",
-        "slowdown_start_height",
-        "slowdown_start_speed",
-        // The writer reads the process's settings of these names, without
-        // "filament_"; not these.
-        "filament_bridge_speed",
-        "filament_enable_overhang_speed",
-        "filament_overhang_1_4_speed",
-        "filament_overhang_2_4_speed",
-        "filament_overhang_3_4_speed",
-        "filament_overhang_4_4_speed",
+    const PARTLY: [&str; 18] = [
         // Read for Bambu printers of two nozzles alone.
         "enable_pre_heating",
         "stabilizer_supports",

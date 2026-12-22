@@ -91,6 +91,44 @@ impl Skeleton<'_> {
         }
     }
 
+    /// Takes the short tips off the middles: a central stretch that ends
+    /// on a local maximum no further than `max_length` in, with no other
+    /// maximum on the way, is none (`filterCentral`).
+    pub(crate) fn filter_central(&mut self, max_length: Coord) {
+        for edge in self.graph.edges() {
+            let (from, to) = (self.graph.edge[edge].from, self.graph.edge[edge].to);
+            if self.is_end_of_central(edge)
+                && self.graph.is_local_maximum(to, false)
+                && !self.graph.is_local_maximum(from, false)
+                && let Some(twin) = self.graph.edge[edge].twin
+            {
+                self.filter_central_from(twin, 0, max_length);
+            }
+        }
+    }
+
+    fn filter_central_from(&mut self, start: EdgeId, traveled: Coord, max_length: Coord) -> bool {
+        let (from, to) = (self.graph.edge[start].from, self.graph.edge[start].to);
+        let reached = traveled + length(self.graph.node[from].p, self.graph.node[to].p);
+        if reached > max_length {
+            return false;
+        }
+        let mut dissolve = true;
+        for next in self.onward(start) {
+            if self.graph.edge[next].is_central() {
+                dissolve &= self.filter_central_from(next, reached, max_length);
+            }
+        }
+        dissolve &= !self.graph.is_local_maximum(to, false);
+        if dissolve {
+            self.graph.edge[start].central = Some(false);
+            if let Some(twin) = self.graph.edge[start].twin {
+                self.graph.edge[twin].central = Some(false);
+            }
+        }
+        dissolve
+    }
+
     /// Whether the central edges stop at the end of `edge`
     /// (`isEndOfCentral`).
     pub(crate) fn is_end_of_central(&self, edge: EdgeId) -> bool {
@@ -159,5 +197,61 @@ impl Skeleton<'_> {
             self.graph.node[to].transition_ratio = 0.0;
         }
         dissolve
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use edge_geom::{Point2, Polygon};
+
+    use super::*;
+
+    /// How many edges of the outline's skeleton are central, before and
+    /// after its short tips are taken off.
+    fn central(points: &[(f64, f64)]) -> (usize, usize) {
+        let strategy = crate::beading::make_strategy(
+            420_000, 450_000, 400_000, 0.174_53, true, 340_000, 100_000, 0.6, 0.75, 4, 0, 1, 0.5,
+        );
+        let outline = Polygon {
+            points: points.iter().map(|&(x, y)| Point2::from_mm(x, y)).collect(),
+        };
+        let mut skeleton = Skeleton::new(
+            &[outline],
+            strategy.as_ref(),
+            strategy.get_transitioning_angle(),
+            scaled(0.8),
+            scaled(100.0),
+            scaled(0.1),
+            scaled(0.4),
+        )
+        .unwrap();
+        let count = |skeleton: &Skeleton<'_>| {
+            let edges = skeleton.graph.edges().into_iter();
+            edges
+                .filter(|&edge| skeleton.graph.edge[edge].is_central())
+                .count()
+        };
+        skeleton.update_is_central();
+        let before = count(&skeleton);
+        skeleton.filter_central(20_000);
+        (before, count(&skeleton))
+    }
+
+    #[test]
+    fn a_middle_that_is_only_a_short_tip_is_none() {
+        // A hexagon 0.5 mm in radius with one corner 0.01 mm too far
+        // out: its middle is a few microns long and rises to one end.
+        let hexagon: Vec<(f64, f64)> = (0..6)
+            .map(|corner| {
+                let angle = std::f64::consts::TAU * f64::from(corner) / 6.0;
+                let radius = if corner == 0 { 0.51 } else { 0.5 };
+                (1.0 + radius * angle.cos(), 1.0 + radius * angle.sin())
+            })
+            .collect();
+        assert_eq!(central(&hexagon), (2, 0));
+        // The middle of a wedge is long, and stays whole.
+        let (before, after) = central(&[(0.0, 0.0), (10.0, 0.0), (10.0, 0.6), (0.0, 0.8)]);
+        assert!(before > 0);
+        assert_eq!(before, after);
     }
 }

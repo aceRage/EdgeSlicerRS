@@ -83,12 +83,14 @@ fn written(settings: &PrintSettings, speed_scaling: bool) -> String {
     let loops = [wall];
     let islands = [0..1];
     let layer = |z: f64| Layer {
+        pass: None,
         region: None,
         z,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -102,6 +104,7 @@ fn written(settings: &PrintSettings, speed_scaling: bool) -> String {
         paths: &paths,
         shelter: &[],
         below: &[],
+        landing: None,
     };
     let flat = LayerProfiles::default();
     let profiles = LayerProfiles {
@@ -262,12 +265,14 @@ fn without_contours_the_writer_lays_what_it_always_has() {
     let loops = [wall];
     let islands = [0..1];
     let layer = |z: f64| Layer {
+        pass: None,
         region: None,
         z,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -281,6 +286,7 @@ fn without_contours_the_writer_lays_what_it_always_has() {
         paths: &paths,
         shelter: &[],
         below: &[],
+        landing: None,
     };
     let settings = settings();
     let mut plain = Vec::new();
@@ -299,4 +305,26 @@ fn without_contours_the_writer_lays_what_it_always_has() {
     )
     .unwrap();
     assert_eq!(plain, empty);
+}
+
+#[test]
+fn a_contoured_line_keeps_to_the_flow_fitted_to_it() {
+    // The most the filament melts, given for every line or by the line's
+    // height and width, holds a line sped up where it is thinner alike.
+    let capped = written(
+        &PrintSettings {
+            filament_max_volumetric_speed: 3.0,
+            ..settings()
+        },
+        true,
+    );
+    let fitted = written(
+        &PrintSettings {
+            volumetric_fit: Some([0.0, 0.0, 0.0, 0.0, 0.0, 3.0]),
+            ..settings()
+        },
+        true,
+    );
+    assert_ne!(capped, written(&settings(), true));
+    assert_eq!(fitted, capped);
 }

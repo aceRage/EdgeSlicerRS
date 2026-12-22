@@ -51,23 +51,53 @@ fn normalized(a: V3) -> V3 {
 /// Heights of the layers, in mm: the top of each and the bottom of the
 /// first (`layer_z`).
 struct Heights {
-    first: f64,
+    /// The tops of the layers that are not of the part's layer height: the
+    /// first layer, or all those under a part on a raft.
+    under: Vec<f64>,
+    /// The height of all the layers over them.
     layer: f64,
 }
 
 impl Heights {
+    /// The last of the layers `under`, and its top.
+    fn last(&self) -> (usize, f64) {
+        let last = self.under.len() - 1;
+        (last, self.under[last])
+    }
     fn top(&self, layer: usize) -> f64 {
-        self.first + layer as f64 * self.layer
+        let (last, top) = self.last();
+        match self.under.get(layer) {
+            Some(top) => *top,
+            None => top + (layer - last) as f64 * self.layer,
+        }
     }
     fn bottom(&self, layer: usize) -> f64 {
         if layer == 0 { 0.0 } else { self.top(layer - 1) }
     }
+    /// From the top of layer `from` up to that of `to`.
+    fn between(&self, from: usize, to: usize) -> f64 {
+        let (last, _) = self.last();
+        if from >= last && to >= last {
+            (to as f64 - from as f64) * self.layer
+        } else {
+            self.top(to) - self.top(from)
+        }
+    }
     /// `layer_idx_ceil` and `layer_idx_floor`.
     fn ceil(&self, z: f64) -> usize {
-        ((z - self.first) / self.layer).ceil().max(0.0) as usize
+        let (last, top) = self.last();
+        if z <= top {
+            return self.under.partition_point(|under| *under < z);
+        }
+        last + ((z - top) / self.layer).ceil() as usize
     }
     fn floor(&self, z: f64) -> usize {
-        ((z - self.first) / self.layer).floor().max(0.0) as usize
+        let (last, top) = self.last();
+        if z < top {
+            let over = self.under.partition_point(|under| *under <= z);
+            return over.saturating_sub(1);
+        }
+        last + ((z - top) / self.layer).floor() as usize
     }
 }
 
@@ -278,7 +308,6 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
         .map(|layer| collision_layers[layer].then(|| Lines::new(volumes.collision(0, layer, true))))
         .collect();
     let slow = unscaled(config.max_move_slow);
-    let layer_height = heights.layer;
     const COLLISION_EXTRA_GAP: f64 = 0.1;
     const MAX_NUDGE_COLLISION_AVOIDANCE: f64 = 0.5;
     const MAX_NUDGE_SMOOTHING: f64 = 0.2;
@@ -360,7 +389,7 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
                         .collect();
                 }
                 for layer in sphere.layer_begin..sphere.layer_end {
-                    let dz = (layer as f64 - sphere.layer as f64) * layer_height;
+                    let dz = heights.between(sphere.layer, layer);
                     let r2 = sphere.radius * sphere.radius - dz * dz;
                     if r2 <= 0.0 {
                         continue;
@@ -863,7 +892,10 @@ pub(crate) fn draw(
     layers: &mut [Vec<Element>],
 ) -> Result<Drawn, SupportError> {
     let heights = Heights {
-        first: job.first_layer_height,
+        under: match job.raft {
+            Some(raft) => raft.tops(),
+            None => vec![job.first_layer_height],
+        },
         layer: job.layer_height,
     };
     smooth(volumes, config, &heights, layers);
@@ -999,24 +1031,10 @@ pub(crate) fn draw(
                                 // layer comes nearer the part than the bottom
                                 // gap; and the foot this leaves is printed
                                 // (`finish` in mod.rs), so none is further
-                                // either. The reference (TreeSupport3D.cpp
-                                // `organic_draw_branches`, l.4178) cuts the
-                                // first layer down by the collision of the
-                                // layer above, so it may sit right on the
-                                // part, and does not print an organic foot
-                                // (SupportCommon.cpp `generate_interface_layers`:
-                                // "projection seeds"): the two together keep
-                                // the gap where there are dense bottom layers,
-                                // and fuse the foot to the part where there
-                                // are none. Cutting by the layer's own
-                                // collision there, without printing the foot,
-                                // doubles the gap (EdgeSlicer PR #984, item 2,
-                                // reverted for it). Measured 2026-11-12 on the
-                                // U1's 3DBenchy with tree supports: the
-                                // reference's feet 25.2 mm of line at 0.2 mm
-                                // over the part with two dense bottom layers,
-                                // 15.5 mm at 0 (fused) with none; here 25.3
-                                // and 30.7 mm, all at 0.2 mm.
+                                // either. The reference does the same since
+                                // EdgeSlicer #1003 and #1431: it puts the
+                                // seed of the dense layers one layer under
+                                // the foot.
                                 let collision = volumes.collision(0, l, false);
                                 rest = diff_safe(
                                     if rest.is_empty() {
@@ -1114,9 +1132,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn heights_are_found_over_and_in_a_raft() {
+        let plain = Heights {
+            under: vec![0.25],
+            layer: 0.2,
+        };
+        assert_eq!((plain.ceil(0.1), plain.floor(0.1)), (0, 0));
+        assert_eq!((plain.ceil(0.5), plain.floor(0.5)), (2, 1));
+        assert!((plain.top(3) - 0.85).abs() < 1e-9);
+        assert!((plain.between(1, 3) - 0.4).abs() < 1e-9);
+        // Three layers of raft, a gap layer, and the part from 1.05.
+        let raft = Heights {
+            under: vec![0.25, 0.55, 0.85, 1.05],
+            layer: 0.2,
+        };
+        assert!((raft.bottom(4) - 1.05).abs() < 1e-9);
+        assert!((raft.top(5) - 1.45).abs() < 1e-9);
+        assert_eq!((raft.ceil(0.6), raft.floor(0.6)), (2, 1));
+        assert_eq!((raft.ceil(1.1), raft.floor(1.1)), (4, 3));
+        assert_eq!((raft.ceil(1.3), raft.floor(1.3)), (5, 4));
+        assert!((raft.between(1, 4) - 0.7).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_tube_slices_into_its_circles() {
         let config_heights = Heights {
-            first: 0.2,
+            under: vec![0.2],
             layer: 0.2,
         };
         // A straight upright tube of radius 1 mm from layer 5 to layer 15.

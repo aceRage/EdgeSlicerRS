@@ -8,7 +8,7 @@ use edge_config::Settings;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_gcode::TowerVisit;
 use edge_geom::Point2;
-use edge_tower::{Block, Change, Tower, TowerLayer, TowerSettings, type1};
+use edge_tower::{Block, Change, Stand, Tower, TowerLayer, TowerSettings, type1};
 
 use crate::Failure;
 
@@ -75,8 +75,9 @@ fn lines_of(gcode: &str, origin: [f64; 2], flow: Flow) -> Vec<ExtrusionPath> {
 }
 
 /// Plans and lays Bambu's tower for the print's tool changes, `changes`
-/// on each layer (the pipeline's), its layers `heights` thick and their
-/// tops `tops`. `start_tool` is the filament the print starts with.
+/// on each layer (the pipeline's), whose tops are `tops`; `stands` says
+/// which of them the tower has layers of its own for, and which join the
+/// one below ([`Stand`]). `start_tool` is the filament the print starts with.
 /// `nozzles` is the plate's filament grouping on a printer of two nozzles
 /// (the H2D): which nozzle each filament prints from, so that a change
 /// onto the other one rams the outgoing filament on the tower first.
@@ -86,8 +87,8 @@ pub(crate) fn plan(
     plate: usize,
     tower_settings: &TowerSettings,
     changes: &[Vec<Change>],
-    heights: &[f64],
     tops: &[f64],
+    stands: &[Stand],
     start_tool: usize,
     nozzles: Option<&edge_gcode::NozzleMap>,
 ) -> Result<Laid, Failure> {
@@ -99,9 +100,9 @@ pub(crate) fn plan(
         mesh_bottom: None,
     };
     let mut visits = vec![Vec::new(); count];
-    let Some(mut last) = changes.iter().rposition(|layer| !layer.is_empty()) else {
+    if changes.iter().all(Vec::is_empty) {
         return Ok(Laid { tower, visits });
-    };
+    }
     let mut t1 = type1::Settings::from_settings(settings, plate)?;
     // Laid as the tower laid them before this module, each said in a note
     // by `TowerSettings::from_settings`: the layers with no tool change
@@ -109,10 +110,6 @@ pub(crate) fn plan(
     // interface options left out.
     t1.combine_sparse = false;
     t1.edge_interface = false;
-    // A smooth timelapse photographs the tower on every layer.
-    if t1.smooth_timelapse {
-        last = count - 1;
-    }
     // Where the pipeline put the tower (moved onto the bed when its
     // place no longer fits it).
     t1.x = tower_settings.x as f32;
@@ -153,12 +150,23 @@ pub(crate) fn plan(
             old_extruder: map.extruder(old),
         })
     };
-    let input: Vec<type1::LayerIn> = (0..=last)
-        .map(|index| type1::LayerIn {
-            z: tops[index] as f32,
-            height: heights[index] as f32,
-            changes: changes[index]
-                .iter()
+    // The tower's layers: the print's that make each up, the first of them
+    // at its height.
+    let members = edge_tower::members(stands);
+    let mut below = 0.0;
+    let heights: Vec<f64> = (members.iter())
+        .map(|on| {
+            let height = tops[on[0]] - below;
+            below = tops[on[0]];
+            height
+        })
+        .collect();
+    let input: Vec<type1::LayerIn> = (members.iter().zip(&heights))
+        .map(|(on, height)| type1::LayerIn {
+            z: tops[on[0]] as f32,
+            height: *height as f32,
+            changes: (on.iter())
+                .flat_map(|index| &changes[*index])
                 .filter_map(|change| {
                     change.old.map(|old| type1::ChangeIn {
                         old,
@@ -212,14 +220,41 @@ pub(crate) fn plan(
     };
     let mut stacked = 0.0;
     for (index, layer) in laid.iter().enumerate() {
-        let out = &mut tower.layers[index];
+        let on = &members[index];
         if planned.laid(index) || !planned.skip_sparse {
             stacked += heights[index];
         }
-        if planned.laid(index) {
-            out.z = planned.skip_sparse.then_some(stacked);
-            out.first_speed = index == planned.first_layer;
+        // It is planned whole all the same, and what is left out is not
+        // written (GCode.cpp `wipe_tower_layer_is_sparse`).
+        if !planned.laid(index) {
+            continue;
         }
+        for (nth, member) in on.iter().enumerate() {
+            let out = &mut tower.layers[*member];
+            out.z = if planned.skip_sparse {
+                Some(stacked)
+            } else {
+                (nth > 0).then_some(tops[on[0]])
+            };
+            out.first_speed = if index == planned.first_layer {
+                usize::MAX
+            } else {
+                0
+            };
+        }
+        // Whose each change is; with none, the last lays what there is
+        // (`wipe_tower_layer_ends`).
+        let mut changing = (on.iter()).flat_map(|member| {
+            let own = changes[*member]
+                .iter()
+                .filter(|change| change.old.is_some());
+            own.map(move |_| *member)
+        });
+        let rest = if (on.iter()).all(|member| changes[*member].is_empty()) {
+            on[on.len() - 1]
+        } else {
+            on[0]
+        };
         let height = heights[index];
         let flow = Flow::new(
             f64::from(planned.line_width),
@@ -234,6 +269,12 @@ pub(crate) fn plan(
             f64::from(t1.nozzle_diameter),
         )?;
         for visit in layer {
+            let member = if visit.is_tool_change {
+                changing.next().unwrap_or(rest)
+            } else {
+                rest
+            };
+            let out = &mut tower.layers[member];
             let mut lines = visit
                 .nozzle_change
                 .as_ref()
@@ -255,7 +296,7 @@ pub(crate) fn plan(
             } else {
                 out.finish.extend(lines);
             }
-            visits[index].push(TowerVisit {
+            visits[member].push(TowerVisit {
                 gcode: visit.gcode.clone(),
                 origin,
                 start: bed(visit.start_pos),
@@ -284,11 +325,12 @@ pub(crate) fn plan(
     }
     // The ground it takes: its first layer's lines, out to their edges.
     let half = f64::from(planned.line_width) / 2.0;
-    let first = &tower.layers[planned.first_layer.min(count - 1)];
+    let first = (members.get(planned.first_layer).into_iter().flatten())
+        .map(|member| &tower.layers[*member]);
     tower.footprint = first
-        .finish
-        .iter()
-        .chain(first.changes.iter().flat_map(|block| &block.lines))
+        .flat_map(|layer| {
+            (layer.finish.iter()).chain(layer.changes.iter().flat_map(|block| &block.lines))
+        })
         .flat_map(|path| &path.points)
         .map(|p| (edge_geom::unscaled(p.x), edge_geom::unscaled(p.y)))
         .fold(None, |ground: Option<[f64; 4]>, (x, y)| {

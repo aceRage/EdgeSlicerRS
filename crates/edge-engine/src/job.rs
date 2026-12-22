@@ -259,6 +259,14 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         .and_then(crate::flush::colours_without_matrix);
     // Later sources replace earlier ones: project, then the presets named.
     let mut settings = project_settings.unwrap_or_default();
+    // A preset in the reference holds every setting of its kind, a default
+    // where its file names none, so nothing of the project's shows through
+    // it. Here a setting the preset leaves out keeps the project's value;
+    // `ooze_prevention` may not, for a Bambu printer is refused with it on
+    // and its processes never name it: a U1's project moved to a P1S.
+    if chosen.process.is_some() && settings.get("ooze_prevention").is_some() {
+        settings.insert("ooze_prevention", Value::One("0".to_owned()));
+    }
     for preset in [
         chosen.machine.as_ref().map(|(_, preset)| preset),
         filament.as_ref(),
@@ -490,6 +498,27 @@ mod tests {
         };
         assert_eq!(said(loaded(false)), 0);
         assert_eq!(said(loaded(true)), 1);
+    }
+
+    #[test]
+    fn a_process_that_names_no_ooze_prevention_has_it_off() {
+        let ooze = |process: Option<&str>| {
+            let cube = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
+                [0.0; 3], [10.0; 3],
+            ));
+            let mut loaded = crate::load::lone(std::path::Path::new("cube.3mf"), cube).unwrap();
+            loaded.settings = Some(Settings::from_json(r#"{"ooze_prevention": "1"}"#).unwrap());
+            let chosen = Chosen {
+                process: process
+                    .map(|json| ("a process".to_owned(), Settings::from_json(json).unwrap())),
+                ..Chosen::default()
+            };
+            let job = prepare(loaded, &chosen, &Overrides::default()).unwrap();
+            job.settings.flag("ooze_prevention").unwrap()
+        };
+        assert_eq!(ooze(None), Some(true));
+        assert_eq!(ooze(Some(r#"{"wall_loops": "2"}"#)), Some(false));
+        assert_eq!(ooze(Some(r#"{"ooze_prevention": "1"}"#)), Some(true));
     }
 
     #[test]
