@@ -18,6 +18,9 @@ pub struct WallSettings {
     pub line_width: FloatOrPercent,
     /// Replaces every width on the first layer when set.
     pub initial_layer_line_width: FloatOrPercent,
+    /// In mm: what the first layer's fill takes in its place; 0 for the same
+    /// (`edge_extrusion::initial_layer_infill_line_width`).
+    pub initial_layer_infill_line_width: f64,
     pub nozzle_diameter: f64,
     pub infill_wall_overlap_percent: f64,
     /// The same on the first layer and the last, where the fill is a
@@ -194,6 +197,7 @@ impl Default for WallSettings {
             internal_solid_infill_line_width: unset,
             line_width: unset,
             initial_layer_line_width: unset,
+            initial_layer_infill_line_width: 0.0,
             nozzle_diameter: 0.4,
             infill_wall_overlap_percent: 15.0,
             top_bottom_infill_wall_overlap_percent: 25.0,
@@ -477,6 +481,9 @@ impl WallSettings {
                 "initial_layer_line_width",
                 defaults.initial_layer_line_width,
             )?,
+            initial_layer_infill_line_width: edge_extrusion::initial_layer_infill_line_width(
+                settings,
+            )?,
             nozzle_diameter: settings
                 .floats("nozzle_diameter")?
                 .and_then(|nozzles| nozzles.first().copied().flatten())
@@ -654,11 +661,16 @@ impl WallSettings {
     pub fn params(&self, layer_height: f64, first_layer: bool) -> Result<Params, FlowError> {
         let outer = self.flow(self.outer_wall_line_width, layer_height, first_layer)?;
         let inner = self.flow(self.inner_wall_line_width, layer_height, first_layer)?;
-        let solid_infill = self.flow(
-            self.internal_solid_infill_line_width,
-            layer_height,
-            first_layer,
-        )?;
+        let solid_infill = if first_layer && self.initial_layer_infill_line_width > 0.0 {
+            let width = FloatOrPercent::Value(self.initial_layer_infill_line_width);
+            self.flow(width, layer_height, false)?
+        } else {
+            self.flow(
+                self.internal_solid_infill_line_width,
+                layer_height,
+                first_layer,
+            )?
+        };
         // Arc fitting needs the detail that simplifying would remove.
         let resolution =
             self.resolution.max(1e-4) * if self.enable_arc_fitting { 0.2 } else { 1.0 };
@@ -1248,6 +1260,25 @@ mod tests {
         // A top surface is only widened where it has one wall.
         let fewer = notes(r#"{"top_surface_expansion": "0.5"}"#);
         assert!(fewer.is_empty(), "{fewer:?}");
+    }
+
+    /// LayerRegion.cpp `LayerRegion::flow`: the fill's overlap with the
+    /// walls goes by the width the first layer's fill is laid at.
+    #[test]
+    fn the_first_layers_fill_can_be_wider_than_its_walls() {
+        let params = |first: bool| {
+            let settings = Settings::from_json(
+                r#"{"initial_layer_line_width": "0.5", "initial_layer_infill_line_width": "0.62",
+                    "internal_solid_infill_line_width": "0.42", "nozzle_diameter": ["0.4"]}"#,
+            )
+            .unwrap();
+            let walls = WallSettings::from_settings(&settings).unwrap();
+            walls.params(0.2, first).unwrap()
+        };
+        let spacing = |width: f64| Flow::new(width, 0.2, 0.4).unwrap().scaled_spacing();
+        assert_eq!(params(true).solid_infill_spacing, spacing(0.62));
+        assert_eq!(params(true).inner.width, 0.5);
+        assert_eq!(params(false).solid_infill_spacing, spacing(0.42));
     }
 
     #[test]
