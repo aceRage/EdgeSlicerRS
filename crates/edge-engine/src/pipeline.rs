@@ -4934,7 +4934,7 @@ mod tests {
                 blockers: layers(blocked, 5.0),
                 ..Default::default()
             };
-            landings_of(settings, &support, &annotations, 3).unwrap()
+            landings_of(&settings, &support, &annotations, 3).unwrap()
         };
         use Landing::{Everywhere, Nowhere};
         let normal = r#"{"enable_support": "1", "support_type": "normal(auto)"}"#;
