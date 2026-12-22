@@ -1046,8 +1046,17 @@ fn a_seam_goes_where_two_parts_meet() {
         joints: bool,
         parts: &[SeamPart<'_>],
     ) -> (Plan, Vec<(f64, f64)>) {
+        lifted(layers, seam, joints, parts, 0.0)
+    }
+    fn lifted(
+        layers: &[Layer<'_>],
+        seam: Seam,
+        joints: bool,
+        parts: &[SeamPart<'_>],
+        lift: f64,
+    ) -> (Plan, Vec<(f64, f64)>) {
         let objects = [SeamObject {
-            lift: 0.0,
+            lift,
             min: Point2::from_mm(0.0, 0.0),
             max: Point2::from_mm(20.0, 10.0),
             centre: Point2::from_mm(10.0, 5.0),
@@ -1108,6 +1117,14 @@ fn a_seam_goes_where_two_parts_meet() {
     // With one part there is no joint.
     let (_, starts) = placed(&layers, Seam::Aligned, true, &parts[..1]);
     assert!(starts.iter().all(corner), "{starts:?}");
+    // On a raft as high as the parts are tall, it is where it was: the
+    // parts are lifted with their layers.
+    let raised: Vec<Layer<'_>> = (0..8)
+        .map(|at| layer(10.2 + 0.2 * at as f64, &loops, &[]))
+        .collect();
+    let on_bed = placed(&layers, Seam::Aligned, true, &parts).1;
+    assert_eq!(lifted(&raised, Seam::Aligned, true, &parts, 10.0).1, on_bed);
+    assert_ne!(lifted(&raised, Seam::Aligned, true, &parts, 0.0).1, on_bed);
 }
 
 #[test]

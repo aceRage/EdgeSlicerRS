@@ -162,8 +162,8 @@ fn an_object_on_a_raft_prints_as_on_the_bed_and_the_one_beside_it_stays_there() 
     assert!(speed(1.45) > 60.0, "{}", speed(1.45));
 }
 
-/// The reference draws no brim for an object on a raft (Brim.cpp
-/// `make_brim`), and does for the one beside it.
+/// The reference draws no brim round an object on a raft (Print.hpp
+/// `has_brim`), and does round the one beside it.
 #[test]
 fn an_object_on_a_raft_has_no_brim() {
     let dir = tempfile::tempdir().unwrap();

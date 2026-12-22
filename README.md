@@ -1504,7 +1504,10 @@ Known gap: typed settings (values are text until a stage needs them).
   air gap above, its gaps beside and below the part, and dense layers at
   the top and at a foot that stands on the part.
   - Normal (`normal(auto)`): a column down to the bed or to the part,
-    squared off to the reference's grid, with a wider, denser first layer.
+    squared off to the reference's grid, with a wider, denser first layer
+    that has an edge round it. `tree_support_wall_count` over 0 puts a
+    wall round the rest of the column too, one whatever the number, as
+    the reference does.
     `support_expansion` grows it in steps that stop at the part's walls,
     and with `support_on_build_plate_only` an enforcer over the part
     holds nothing up.
@@ -1531,6 +1534,19 @@ Known gap: typed settings (values are text until a stage needs them).
     part is dense; on the bed the trunks spread out in steps by
     `raft_first_layer_expansion`. The code is in
     `crates/edge-support/src/tree/`, one module a step.
+  - Rafts (`raft_layers`), with supports or without, on the whole plate
+    or under one object while another stands on the bed beside it
+    (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
+    A solid first layer, open base layers and dense layers under the
+    object, each crossing the one below, then `raft_contact_distance` of
+    air. The object's first layer is as thick as the others and prints at
+    the first layer's speeds; it has no elephant foot and no brim. Normal
+    supports stand on the raft, trees go through it. Every layer has its
+    own height here: the reference lays the columns beside the raft's gap
+    in one layer with the contact's (0.5 mm from a 0.4 mm nozzle).
+    `support_angle` turns every layer; there a raft of one layer, and the
+    columns through one of two or three, keep their angle. `first_layer_acceleration_over_raft` does nothing in
+    either.
 - Placement: each plate of a 3MF is moved to bed coordinates, and a bare
   model is centred on the bed of the machine preset. Export refuses
   toolpaths that leave the bed, and writes the file whole or not at all.
@@ -2437,7 +2453,7 @@ and paint made with the desktop app's painting tools goes into the model
 
 Not done in G-code: the older tree styles (`tree_slim`,
 `tree_strong`, `tree_hybrid`: organic-style trees are built, with a note),
-rafts, brims inside holes, draft shields, seams put by Precise Seam
+brims inside holes, draft shields, seams put by Precise Seam
 parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, walls
 slowed over curled edges, preview pictures in the file
 (thumbnails). Bridge fill keeps its own speed along its whole
@@ -3822,6 +3838,27 @@ build plate, and the support pattern's own way of joining lines):
 | `bridge`, normal | 7.17 / 7.27 / 7.14 (-0.4%) | 0.89 / 0.84 / 0.90 |
 | `ledge`, normal | 4.17 / 2.93 / 4.10 (-1.7%) | 0.58 / 0.53 / 0.57 |
 | `funnel`, normal, 60 degrees | 13.10 / 11.28 / 12.60 (-3.8%) | none |
+
+Rafts, 2026-12-22, the same way (`raft_layers` in the name; "base" is
+every open line, the supports standing on the raft with it):
+
+| Part | Layers, ref / here | Base, ref / here | Dense, ref / here |
+| --- | --- | --- | --- |
+| `cube`, 1 | 101 / 101 | none | 0.63 / 0.63 |
+| `cube`, 3 | 103 / 103 | 1.49 / 1.49 | 1.31 / 1.32 |
+| `cube`, 5 | 105 / 105 | 1.82 / 1.77 (-2.5%) | 2.00 / 2.00 |
+| two filaments with a tower, 3 | 34 / 34 | 2.50 / 2.50 | 2.41 / 2.41 |
+| `mushroom`, normal supports, 1 | 71 / 72 | 24.19 / 24.61 (+1.7%) | 3.06 / 3.06 |
+| `mushroom`, normal supports, 3 | 74 / 74 | 25.62 / 25.92 (+1.2%) | 3.47 / 3.48 |
+| `mushroom`, tree, 3 | 74 / 74 | 22.31 / 22.78 (+2.1%) | 2.43 / 2.31 (-4.9%) |
+
+What is on the raft has the reference's own length feature for feature,
+and the tower its 21.45 m. Of two cubes with one on a raft each is as it
+is alone, at the reference's heights; the reference has to be told not
+to check for crossing paths to print that plate, though the two are far
+apart. Beside a tree the contact layer reaches 0.9 mm less far here. In 24
+random cases of the raft's and the supports' settings on three of these,
+14 came out the same but for what the projects differ in already.
 
 What the trees still have over the reference is low down, where the
 branches here join into trunks a little later (24 against 18 of them
