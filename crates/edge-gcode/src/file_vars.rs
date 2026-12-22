@@ -393,7 +393,7 @@ mod tests {
         assert!(edge_template::expand("[input_filename_base]", &none).is_err());
     }
 
-    /// The reference's own figures for a Wondermaker ZR Ultra (the margin
+    /// The reference's own figures for a WonderMaker ZR (the margin
     /// 5 mm, points 40 mm apart) and a Centauri Carbon 2 (none, 22 mm).
     #[test]
     fn the_bed_mesh_is_the_first_layers_part_of_the_bed() {
