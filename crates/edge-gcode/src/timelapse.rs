@@ -1164,6 +1164,7 @@ mod tests {
             extruders: vec![1, 2, 1],
             nozzles: vec![0, 1, 0],
             volumes: vec![0, 0, 0],
+            rack: Vec::new(),
         };
         let part = |filament: usize| Layer {
             region: None,

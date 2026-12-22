@@ -2195,8 +2195,20 @@ its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
 PreCoolingInjector, placed by the file's time); copies printed one after
 another take the plate's own `filament_map` (GCode.cpp `_do_export`,
-`group_by_plate_map`); a matrix to each nozzle (2 × n × n) is read per
-nozzle everywhere, where the reference reads it as one square. Nozzles
+`group_by_plate_map`); a flush matrix to each nozzle (2 × n × n) is read
+per nozzle everywhere, and a matrix whose diagonal is not nought, as one
+saved out of place by an earlier EdgeSlicer, is reported on the
+command line, with the advice to have the flushing volumes worked out
+again (2026-12-22; the reference's desktop app does that on loading). What
+the firmware flushes on a two-nozzle printer (`;VG1 E` between
+`; VFLUSH_START` and `; VFLUSH_END`) is counted in the time, for the file's
+total and not for when to pre-heat, and in the filament used; each extruder's
+hotend cools and heats at the rate of its own nozzle variant
+(`hotend_cooling_rate`, `hotend_heating_rate`: on the H2C the right
+one's 3.4 and 13.3 °C/s), in the change G-code's waits (`SYNC T`), in the
+pre-heating and on the tower. On the H2C the templates read each rack
+nozzle's own diameter and kind (`nozzle_diameter_at_nozzle_id`), and the
+start G-code those of the nozzle the first filament prints from. Nozzles
 of two sizes (0.4 + 0.6) print each filament with a system process of its
 nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle

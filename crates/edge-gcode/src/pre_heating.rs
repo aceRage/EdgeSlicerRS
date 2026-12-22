@@ -949,6 +949,7 @@ mod tests {
             extruders: vec![1, 2, 2],
             nozzles: vec![0, 3, 5],
             volumes: vec![0, 0, 0],
+            rack: Vec::new(),
         };
         let group = Group { map: &map };
         assert_eq!(group.extruder_of_nozzle(0), Some(0));
@@ -977,6 +978,7 @@ mod tests {
             extruders: vec![2, 1],
             nozzles: vec![1, 0],
             volumes: vec![0, 0],
+            rack: Vec::new(),
         };
         let mut text =
             String::from("; MACHINE_START_GCODE_END\nT0 H-1\nG1 X1 E1\n; CHANGE_LAYER\n");

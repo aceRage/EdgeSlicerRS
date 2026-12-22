@@ -700,10 +700,7 @@ impl TowerSettings {
     /// where the project carries one to each nozzle of its `filaments`
     /// filaments (the last for a nozzle past them); none where the matrix
     /// does not reach. A matrix not sized by the filaments is read as one
-    /// square. The reference reads a matrix to each nozzle as one square
-    /// of floor(sqrt(2 n²)) filaments too, rows out of place
-    /// (ToolOrdering.cpp `reorder_extruders_for_minimum_flush_volume`):
-    /// a flaw, not followed.
+    /// square, as in the reference (`flush_matrix_layout`).
     fn flush_in(&self, old: usize, new: usize, nozzle: usize, filaments: usize) -> Option<f64> {
         let square = filaments * filaments;
         if square > 0

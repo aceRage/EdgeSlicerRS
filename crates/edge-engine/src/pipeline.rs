@@ -2900,12 +2900,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
     // On two nozzles a project may carry a flush matrix to each (2 × n × n
     // values, as Bambu Studio writes an H2D project): a change is priced
-    // at the matrix of the nozzle the new filament prints from. The
-    // reference reads those values as one square of floor(sqrt(2 n²))
-    // filaments (ToolOrdering.cpp `reorder_extruders_for_minimum_flush_volume`:
-    // `number_of_extruders = sqrt(flush_matrix.size())`), rows out of
-    // place; that is a flaw and is not followed. With one matrix for
-    // both the two read the same.
+    // at the matrix of the nozzle the new filament prints from, as the
+    // reference does (`flush_matrix_for_changes`).
     //
     // Where the grouping placed the filaments on two extruders and the
     // order goes by the matrix (a Bambu tower, on or off, or purging in

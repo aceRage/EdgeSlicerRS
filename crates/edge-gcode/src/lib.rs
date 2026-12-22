@@ -715,7 +715,7 @@ pub fn write_timed(
     }
     // Two nozzles: which each filament prints from (GCode.cpp `_do_export`).
     if let Some(map) = &plate.nozzles {
-        two_nozzles::start(&mut variables, map, layers);
+        two_nozzles::start(&mut variables, map, layers, first);
     }
     // The first filament's extruder-change retraction (GCode.cpp
     // `_do_export`, `set_ec_retraction_placeholders`).
@@ -2480,12 +2480,7 @@ impl Writer<'_> {
         // Two nozzles (the H2D): a change within one nozzle flushes as on
         // a printer of one; onto the other, what that nozzle still holds
         // is flushed into it (GCode.cpp `set_extruder`,
-        // `cross_extruder_flush_volume`; Bambu Studio's `_make_wipe_tower`
-        // and `set_extruder` both). On Bambu's tower too: the reference
-        // flushes nothing there onto the other nozzle (`append_tcr`, its
-        // "Phase 7" rule, which its own `set_extruder` dropped as wrong:
-        // it tells the printer `M620.10 ... L0` going back to a nozzle that
-        // holds another colour), which is not followed.
+        // `cross_extruder_flush_volume`), on Bambu's tower too.
         let flushed = match (nozzles, old) {
             (Some(map), Some(old)) => self
                 .state
