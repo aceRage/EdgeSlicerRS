@@ -136,15 +136,6 @@ const SILENT: &[Silent] = &[
         ],
         many: Many::One,
     },
-    // PressureEqualizer.
-    gate(
-        "max_volumetric_extrusion_rate_slope",
-        Is("0"),
-        &[
-            "max_volumetric_extrusion_rate_slope_segment_length",
-            "extrusion_rate_smoothing_external_perimeter_only",
-        ],
-    ),
     // Geometry.
     // PrintObjectSlice.cpp l.319.
     silent("enable_order_independent_overlap_carving", Is("0")),

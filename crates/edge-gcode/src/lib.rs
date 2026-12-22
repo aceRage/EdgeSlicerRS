@@ -38,6 +38,7 @@ mod seam_plan;
 mod settings;
 mod simplify;
 mod small_area;
+mod smoothing;
 mod spiral_vase;
 mod timelapse;
 mod two_nozzles;
@@ -78,6 +79,7 @@ pub use settings::{
     Plate, PrintSettings, PurgeDrop, Timelapse, TowerInterface, WallDirection, WallOrder,
     gcode_template,
 };
+pub use smoothing::RateSmoothing;
 pub use spiral_vase::Spiral;
 
 #[derive(Debug, thiserror::Error)]
@@ -702,6 +704,10 @@ pub fn write_timed(
             ..State::default()
         },
         timing: Timing::default(),
+        smoother: settings[first].rate_smoothing.map(|asked| {
+            let area = |own: &PrintSettings| PI * (own.filament_diameter / 2.0).powi(2);
+            smoothing::Smoother::new(asked, settings.iter().map(area).collect())
+        }),
         extruding: false,
         slowdown: Slowdown::None,
         last_use,
@@ -863,7 +869,14 @@ pub fn write_timed(
             // layer's temperatures and the printer's own G-code for it
             // (GCode.cpp `_do_export`, `finished_objects > 0`).
             if number == 0 && index > 0 {
+                if let Some(smoother) = &mut writer.smoother {
+                    let held = smoother.rest();
+                    let_out(held, &mut fan_mover, &mut count, &mut whole, &mut changes);
+                }
                 writer.next_object(run, &layers[group.start])?;
+                if let Some(smoother) = &mut writer.smoother {
+                    smoother.pass(&writer.out);
+                }
                 drain(&writer.out, &mut count, &mut whole, &mut changes);
                 writer.out.clear();
             }
@@ -913,10 +926,6 @@ pub fn write_timed(
             writer.out = text.into_bytes();
             writer.fed(more);
         }
-        if let Some(mover) = &mut fan_mover {
-            let text = String::from_utf8_lossy(&writer.out);
-            writer.out = mover.process_layer(&text).into_bytes();
-        }
         // Whole or not at all, and never off the bed: an arc counts by
         // its bulge, which the points it was fitted to do not show.
         if let (Some(reach), Some(bed)) = (writer.off_bed, writer.settings.bed) {
@@ -925,7 +934,29 @@ pub fn write_timed(
         if index == 0 {
             writer.file.first_layer_seconds = writer.state.summary.seconds;
         }
-        drain(&writer.out, &mut count, &mut whole, &mut changes);
+        let mut text = std::mem::take(&mut writer.out);
+        // Extrusion rate smoothing holds each layer until it has seen the
+        // next (GCode.cpp `process_layers`, the `pressure_equalizer`
+        // filter): what is let out now is the layer before, and this one
+        // starts after it.
+        let smoothed = writer.smoother.is_some();
+        if let Some(smoother) = &mut writer.smoother {
+            text = smoother.layer(&text);
+        }
+        let_out(text, &mut fan_mover, &mut count, &mut whole, &mut changes);
+        if smoothed {
+            if let Some(reached) = reached.last_mut() {
+                reached.0 = whole.len();
+            }
+            if index == 1 {
+                second_layer = Some(whole.len());
+            }
+        }
+    }
+    if let Some(smoother) = &mut writer.smoother {
+        let held = smoother.rest();
+        writer.state.summary.seconds += smoother.longer;
+        let_out(held, &mut fan_mover, &mut count, &mut whole, &mut changes);
     }
     timings.layers = started.elapsed();
     let started = Instant::now();
@@ -1176,6 +1207,23 @@ pub fn write_timed(
 /// Adds a layer's text to the file, less the notes of where a tool was
 /// changed, which go to `changes` with where in the file they were; in
 /// absolute extrusion, counted up (`count`).
+/// The last a layer's text goes through before [`drain`]: the part fan told
+/// early.
+fn let_out(
+    mut text: Vec<u8>,
+    fan_mover: &mut Option<fan_mover::FanMover>,
+    count: &mut Option<absolute::Absolute>,
+    whole: &mut Vec<u8>,
+    changes: &mut Vec<(usize, usize, f64)>,
+) {
+    if let Some(mover) = fan_mover {
+        text = mover
+            .process_layer(&String::from_utf8_lossy(&text))
+            .into_bytes();
+    }
+    drain(&text, count, whole, changes);
+}
+
 fn drain(
     out: &[u8],
     count: &mut Option<absolute::Absolute>,
@@ -1514,6 +1562,8 @@ struct Writer<'a> {
     state: State,
     /// How the layer being written spends its time.
     timing: Timing,
+    /// Extrusion rate smoothing, where asked (`smoothing.rs`).
+    smoother: Option<smoothing::Smoother>,
     /// Whether the layer has started extruding; time before that is not the layer's.
     extruding: bool,
     /// What the layer's extrusion speeds are held to.
@@ -3594,6 +3644,14 @@ impl Writer<'_> {
                 Some((number, count)) => number + 1 == count,
                 None => index + 1 == self.laid_layers,
             };
+        // The smoothing's share of the layer's time counts before it is
+        // slowed, as in the reference.
+        if let Some(smoother) = &self.smoother {
+            let (lines, longer) = smoother.measured(&self.out[head..]);
+            self.timing.lines = lines;
+            self.timing.fixed += longer;
+        }
+        let smoothed = self.smoother.is_some().then(|| self.timing.clone());
         if doubled {
             self.timing.lines.extend_from_within(..);
         }
@@ -3609,6 +3667,9 @@ impl Writer<'_> {
                 self.slowdown = slowdown;
                 self.measured_used = 0;
                 self.body(own, parts, cursor)?;
+                if let Some(smoothed) = smoothed {
+                    self.timing = smoothed;
+                }
                 if doubled {
                     self.timing.lines.extend_from_within(..);
                 }
@@ -6839,7 +6900,10 @@ impl Writer<'_> {
         let volume = length * flow.mm3_per_mm() * ratios * share;
         let feed = volume / self.filament_area;
         self.feed(speed);
-        let feed_word = self.feed_word();
+        let mut feed_word = self.feed_word();
+        if self.smoother.is_some() && !matches!(role, Role::PrimeTower | Role::PrimeLine) {
+            feed_word.push_str(&smoothing::mark(role, self.state.tool, held));
+        }
         match (turn, &sloping) {
             // GCodeWriter.cpp `extrude_to_xyz`: every move of a scarf
             // says its height, the way down too, which stays level.

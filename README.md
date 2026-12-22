@@ -2425,6 +2425,18 @@ provided stops the export with the variable's name.
   `print_order` `as_obj_list` prints the copies on each layer as the
   project lists them: on `mcbrim_test.3mf` plate 1 the same 288 copies in
   the same order; the reference also labels 56 that lay nothing there.
+- Extrusion rate smoothing (`max_volumetric_extrusion_rate_slope`, its
+  piece length and "only on external features";
+  `crates/edge-gcode/src/smoothing.rs`): lines laid within 3 mm of each
+  other speed up and slow down so that the volume laid a second changes no
+  faster than asked, over the layer change too. On `steps` with the outer
+  wall at 40 mm/s and 20 mm³/s² a layer's three kinds of line come out in
+  the same pieces at the same mean speeds (inner wall 52 pieces at 123.7
+  mm/s, sparse infill 90 at 179.6), except where the travel between them is
+  another; the largest step in rate goes from 21.0 to 0.96 mm³/s in both.
+  It is worked out after the layer has been slowed to cool, not before, its
+  time counted in, so a layer slowed much has fewer pieces than the
+  reference's. Arcs are off with it, as the setting's own text says.
 - Acceleration limits for Klipper are written with both `ACCEL_TO_DECEL`
   and `MINIMUM_CRUISE_RATIO`, as the reference writes them: current
   Klipper reads only the second.

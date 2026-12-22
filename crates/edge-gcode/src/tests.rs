@@ -1515,6 +1515,57 @@ fn figures_known_only_at_the_end_are_filled_in() {
     assert!(refused.unwrap_err().to_string().contains("total_cost"));
 }
 
+#[test]
+fn a_change_of_rate_is_smoothed_and_its_time_counts_towards_the_cooling() {
+    // A slow outer wall and a fast inner one beside it, three layers.
+    let loops = [wall(0.0, 0.0, 30.0, 0), wall(0.5, 0.5, 29.0, 1)];
+    let islands: [Range<usize>; 1] = [0..2];
+    let layer = |z: f64| {
+        let [mut layer] = one_layer(&loops, &islands, &[]);
+        layer.z = z;
+        layer
+    };
+    let layers = [layer(0.2), layer(0.4), layer(0.6)];
+    let plain = PrintSettings {
+        outer_wall_speed: 30.0,
+        inner_wall_speed: 200.0,
+        ..basic()
+    };
+    let smooth = PrintSettings {
+        rate_smoothing: Some(RateSmoothing {
+            slope: 20.0,
+            piece: 2.0,
+            outer_only: false,
+        }),
+        ..plain.clone()
+    };
+    let (rough, before) = print(&layers, &plain);
+    let (text, after) = print(&layers, &smooth);
+    assert!(!text.contains("_RATE"), "a mark was left in the file");
+    let moves = |text: &str| text.lines().filter(|line| line.starts_with("G1 X")).count();
+    assert!(moves(&text) > moves(&rough) + 20);
+    // As much plastic, and longer about it.
+    let total = |text: &str| -> f64 { fed(text).iter().map(|(_, by)| by).sum() };
+    assert!((total(&rough) - total(&text)).abs() < 1e-9);
+    assert!(after.seconds > before.seconds + 0.5);
+
+    // Layers slowed to 12 s take 12 s, the smoothing included: speeds are
+    // whole mm/s once smoothed, which moves it by a little.
+    let cooled = PrintSettings {
+        slow_down_for_layer_cooling: true,
+        slow_down_layer_time: 12.0,
+        slow_down_min_speed: 5.0,
+        ..smooth
+    };
+    let (_, summary) = print(&layers, &cooled);
+    assert_eq!(summary.slowed_layers, 3);
+    assert!(
+        (summary.seconds - 36.0).abs() < 1.0,
+        "{} s",
+        summary.seconds
+    );
+}
+
 fn profile(templates: &[(&str, &str)]) -> PrintSettings {
     let mut settings = PrintSettings {
         retract_when_changing_layer: true,

@@ -4,7 +4,9 @@ use edge_extrusion::{ExtrusionPath, Flow};
 use edge_geom::Point2;
 use edge_template::{Value, Variables};
 
-use crate::{fan_mover::FanTiming, scarf::Scarf, seam::Seam, small_area::SmallArea};
+use crate::{
+    fan_mover::FanTiming, scarf::Scarf, seam::Seam, small_area::SmallArea, smoothing::RateSmoothing,
+};
 
 /// How the nozzle rises before a travel (`z_hop_types`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,6 +313,10 @@ pub struct PrintSettings {
     /// The part fan told early and kick-started (`fan_speedup_time`,
     /// `fan_speedup_overhangs`, `fan_kickstart`), where asked.
     pub fan_timing: Option<FanTiming>,
+    /// How quickly the volume laid a second may change
+    /// (`max_volumetric_extrusion_rate_slope`), where asked; without arcs
+    /// then, which could not be cut up.
+    pub rate_smoothing: Option<RateSmoothing>,
     /// Speed of the skirt; zero for the usual speeds.
     pub skirt_speed: f64,
     /// Speeds of a support's sparse body and of its dense top.
@@ -648,6 +654,7 @@ impl Default for PrintSettings {
             activate_chamber_temp_control: false,
             chamber_temperature: 0.0,
             fan_timing: None,
+            rate_smoothing: None,
             additional_cooling_fan_speed: 0.0,
             skirt_speed: 50.0,
             support_speed: 80.0,
@@ -1017,6 +1024,17 @@ impl PrintSettings {
             .filter(|model| !model.is_empty())
             .or(settings.text("printer_settings_id"))
             .is_some_and(|name| name.starts_with("Bambu Lab"));
+        // PressureEqualizer.cpp, its constructor.
+        let slope = number("max_volumetric_extrusion_rate_slope", 0.0)?;
+        let rate_smoothing = if slope > 0.0 {
+            Some(RateSmoothing {
+                slope,
+                piece: number("max_volumetric_extrusion_rate_slope_segment_length", 3.0)?.max(0.1),
+                outer_only: flag("extrusion_rate_smoothing_external_perimeter_only", false)?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             outer_wall_speed: number("outer_wall_speed", defaults.outer_wall_speed)?,
             inner_wall_speed: number("inner_wall_speed", defaults.inner_wall_speed)?,
@@ -1211,7 +1229,8 @@ impl PrintSettings {
             scarf,
             resolution: number("resolution", defaults.resolution)?,
             arc_fitting: flag("enable_arc_fitting", defaults.arc_fitting)?
-                && !flag("spiral_mode", false)?,
+                && !flag("spiral_mode", false)?
+                && rate_smoothing.is_none(),
             // GCode.cpp `_do_export` (`SpiralVase`, `set_max_xy_smoothing`
             // over the nozzle's diameter) and PrintConfig.cpp.
             spiral: if flag("spiral_mode", false)? {
@@ -1314,6 +1333,7 @@ impl PrintSettings {
                 number("fan_kickstart", 0.0)?,
             )
             .map(|timing| timing.with_floor(part_fan_floor)),
+            rate_smoothing,
             skirt_speed: number("skirt_speed", defaults.skirt_speed)?,
             support_speed: number("support_speed", defaults.support_speed)?,
             support_interface_speed: number(
