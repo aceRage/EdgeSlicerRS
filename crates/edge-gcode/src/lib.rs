@@ -988,7 +988,7 @@ pub fn write_timed(
     let timed = limits.zip(text).map(|(limits, text)| {
         let model = limits.own_model();
         let estimate = edge_time::estimate(text, &limits, model);
-        timed_by_line = Some(estimate.by_line.clone());
+        timed_by_line = Some(estimate.without_firmware());
         let mut at = 0;
         let ends: Vec<usize> = text
             .split_inclusive('\n')

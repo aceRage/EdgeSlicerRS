@@ -297,6 +297,25 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     }
     // What was set by hand comes over all of them.
     settings.overlay(&overrides.settings);
+    let volumes = |key: &str| -> Vec<f64> {
+        (settings
+            .floats(key)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .into_iter())
+        .map(|value| value.unwrap_or(0.0))
+        .collect()
+    };
+    if crate::flush::out_of_place(
+        &volumes("flush_volumes_matrix"),
+        volumes("nozzle_diameter").len(),
+    ) {
+        remarks.push(
+            "the project's flushing volumes flush a filament into itself, so they were saved out of place (a Bambu Studio project for two nozzles, opened in an earlier EdgeSlicer) and some changes may flush too little: recalculate the flushing volumes"
+                .to_owned(),
+        );
+    }
     // A printer laid out per extruder and nozzle variant: each extruder's
     // own variant's values.
     remarks.extend(variants::for_extruders(&mut settings));

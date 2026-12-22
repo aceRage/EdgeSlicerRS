@@ -30,12 +30,6 @@ use crate::Failure;
 pub struct Grouped {
     pub machine: Machine,
     pub input: Input,
-    /// `flush_volumes_matrix`, `flush_multiplier` and, where
-    /// `prime_volume_mode` is "Fast", `flush_multiplier_fast`, as read, so
-    /// the matrices can be made again the reference's way.
-    pub flush_values: Vec<f64>,
-    pub flush_multiplier: f64,
-    pub flush_fast: Option<Vec<f64>>,
     /// The answer: none where there was nothing to group.
     pub grouping: Option<edge_group::Grouping>,
     /// Each layer's filaments, from 0, in the order the layer prints them;
@@ -525,7 +519,6 @@ pub(crate) fn group(
         filament_count,
         flush_multiplier,
         flush_fast.as_deref(),
-        false,
     )?;
     let whole = |key: &str| -> Result<Vec<i64>, Failure> {
         Ok(numbers(settings, key)?
@@ -617,9 +610,6 @@ pub(crate) fn group(
     Ok(Grouped {
         machine,
         input,
-        flush_values,
-        flush_multiplier,
-        flush_fast,
         grouping,
         orders: Vec::new(),
     })

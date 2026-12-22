@@ -99,6 +99,45 @@ pub(crate) fn start(variables: &mut Variables, map: &NozzleMap, layers: &[Layer<
     variables.set_list("first_filaments", to_physical(&first));
     variables.set_list("first_non_support_filaments", to_physical(&first_model));
     by_nozzle_id(variables, map);
+    hotend_rates(variables, nozzles);
+}
+
+/// How fast each extruder's hotend cools and heats, which the change G-code
+/// asks for by extruder (`hotend_cooling_rate[filament_map[..] - 1]`, its
+/// `SYNC T` waits). A printer preset holds a value to each nozzle variant,
+/// so each extruder is given its own variant's (GCode.cpp `_do_export`).
+fn hotend_rates(variables: &mut Variables, extruders: usize) {
+    let texts: std::collections::HashMap<&str, Vec<String>> = [
+        "printer_extruder_id",
+        "printer_extruder_variant",
+        "extruder_type",
+        "extruder_variant_list",
+        "nozzle_volume_type",
+    ]
+    .into_iter()
+    .map(|key| {
+        let list = variables.list(key).unwrap_or(&[]);
+        (key, list.iter().map(ToString::to_string).collect())
+    })
+    .collect();
+    for key in ["hotend_cooling_rate", "hotend_heating_rate"] {
+        let Some(list) = variables.list(key).filter(|list| {
+            list.len() > extruders && list.len() == texts["printer_extruder_id"].len()
+        }) else {
+            continue;
+        };
+        let own = (0..extruders)
+            .map(|extruder| {
+                let entry = edge_config::variants::extruder_entry(
+                    |key| texts.get(key).map_or(&[][..], Vec::as_slice),
+                    list.len(),
+                    extruder,
+                );
+                list[entry].clone()
+            })
+            .collect();
+        variables.set_list(key, own);
+    }
 }
 
 /// On a nozzle rack the templates index each nozzle's diameter and kind by

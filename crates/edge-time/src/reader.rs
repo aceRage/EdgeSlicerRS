@@ -368,7 +368,7 @@ pub(crate) fn read<P: Planner>(
     limits: &Limits,
     model: Model,
     mut planner: P,
-) -> Vec<f64> {
+) -> (Vec<f64>, Vec<(usize, f64)>) {
     let klipper = model == Model::Klipper;
     let mut position = [0.0f64; 4];
     let (mut absolute, mut absolute_e) = (true, true);
@@ -381,6 +381,9 @@ pub(crate) fn read<P: Planner>(
     // Whether a Bambu Lab printer's bed levelling has been counted.
     let mut levelled = false;
     let mut lines = 0;
+    // The firmware's own flush (below), and whether the file is inside one.
+    let mut firmware: Vec<(usize, f64)> = Vec::new();
+    let mut flushing = false;
     // On a Bambu Lab printer the waits of the end G-code, from the last
     // custom tag on, are after the print (GCode.cpp `_do_export`,
     // `start_machine_end_gcode`).
@@ -405,6 +408,28 @@ pub(crate) fn read<P: Planner>(
             // printer's file: `simulate_st_synchronize`).
             if matches!(raw.trim_end(), ";PAUSE_PRINT" | "; PAUSE_PRINTING") {
                 planner.rest(line, 0.0);
+            }
+            // What a Bambu Lab printer of the H2 kind (H2D, H2C, H2S, X2D,
+            // P2S, A2L) flushes by itself, which its change G-code only
+            // tells of: `;VG1 E<mm> F<mm/min>`, a push of the new filament
+            // in the firmware, and between `; VFLUSH_START` and
+            // `; VFLUSH_END` the waits `SYNC T<s>` (GCodeProcessor.cpp
+            // `process_virtual_flush_move`, `process_SYNC`). The moves of
+            // the file are planned as if it were not there.
+            let comment = raw.trim().trim_start_matches(';').trim_end();
+            if comment.starts_with(" VFLUSH_START") {
+                flushing = true;
+            } else if comment.starts_with(" VFLUSH_END") {
+                flushing = false;
+            } else if let Some(push) = comment.strip_prefix("VG1 ") {
+                let words: Vec<&str> = push.split_whitespace().collect();
+                let (length, feed) = (word(&words, 'E'), word(&words, 'F'));
+                if let (Some(length), Some(feed)) = (length, feed)
+                    && length > 0.0
+                    && feed > 0.0
+                {
+                    firmware.push((line, length / feed * 60.0));
+                }
             }
             continue;
         }
@@ -613,6 +638,11 @@ pub(crate) fn read<P: Planner>(
             // Klipper finishes its moves before it waits on a temperature
             // or homes. How long the wait is, no file says.
             "M109" | "M190" | "G28" | "M1" | "M01" if klipper => planner.rest(line, 0.0),
+            "SYNC" if flushing => {
+                if let Some(seconds) = word(&words, 'T').filter(|seconds| *seconds > 0.0) {
+                    firmware.push((line, seconds));
+                }
+            }
             "M6211" if limits.elegoo.is_some() => {
                 let length = word(&words, 'L').filter(|length| *length > 0.0);
                 let filament = word(&words, 'T').filter(|filament| *filament >= 0.0);
@@ -687,5 +717,5 @@ pub(crate) fn read<P: Planner>(
             }
         }
     }
-    planner.finish(lines)
+    (planner.finish(lines), firmware)
 }

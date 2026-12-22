@@ -547,6 +547,16 @@ impl Settings {
             .into_iter()
             .map(|rate| rate.filter(|r| r.is_finite()).unwrap_or(0.0) as f32)
             .collect();
+        // A value to each extruder's own nozzle variant (WipeTower.cpp's
+        // constructor, `extruder_variant_value`).
+        let cooling_rate = |extruder: usize| {
+            let entry = edge_config::variants::extruder_entry(
+                |key| config.texts(key).unwrap_or_default(),
+                cooling_rates.len(),
+                extruder,
+            );
+            cooling_rates.get(entry).copied().unwrap_or(0.0)
+        };
         let range_high = list("nozzle_temperature_range_high")?;
         let interface_temps = list("filament_tower_interface_print_temp")?;
         let run_in = list("filament_tower_interface_pre_extrusion_dist")?;
@@ -598,7 +608,7 @@ impl Settings {
             let seconds = |target: i32, from: i32| -> Vec<f32> {
                 (0..extruders)
                     .map(|e| {
-                        let rate = cooling_rates.get(e).copied().unwrap_or(0.0);
+                        let rate = cooling_rate(e);
                         if !pre_heating || target == 0 || rate <= 0.0 {
                             0.0
                         } else {

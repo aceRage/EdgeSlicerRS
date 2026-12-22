@@ -374,6 +374,55 @@ pub fn unpack_flow_variants(settings: &mut Settings, flows: &[Flow]) {
     settings.remove("filament_flow_step_size");
 }
 
+/// The variant extruder `extruder` (from 0) prints with, as printer presets
+/// name it: "Direct Drive Standard". Its drive is Bowden where `extruder_type`
+/// or the first of its `extruder_variant_list` says so (PrintConfig.cpp
+/// `resolved_extruder_types`), and a hybrid nozzle is no variant of its own.
+fn extruder_variant<'a>(texts: impl Fn(&str) -> &'a [String], extruder: usize) -> String {
+    let word = |key: &str| texts(key).get(extruder).map(|word| word.trim());
+    let bowden = word("extruder_type") == Some("Bowden")
+        || word("extruder_variant_list").is_some_and(|list| list.starts_with("Bowden"));
+    let kind = if bowden { "Bowden" } else { "Direct Drive" };
+    let volume = match word("nozzle_volume_type") {
+        None | Some("Hybrid") | Some("") => "Standard",
+        Some(volume) => volume,
+    };
+    format!("{kind} {volume}")
+}
+
+/// Where in a printer list of `count` entries laid out per (extruder,
+/// nozzle variant) the value of `extruder` (from 0) is: at its own
+/// variant's, else at its first (PreCoolingInjector.cpp
+/// `extruder_variant_value`, PrintConfig.cpp
+/// `printer_extruder_variant_slot`). A list of another length is laid out
+/// per extruder; past its end the last entry goes on. `texts` gives a
+/// setting's entries, none where it is not set.
+///
+/// The H2C's `hotend_cooling_rate` is 1.6, 1.6, 1.6, 3.4, 3.4: the right
+/// extruder's is 3.4, not the second entry.
+pub fn extruder_entry<'a>(
+    texts: impl Fn(&str) -> &'a [String],
+    count: usize,
+    extruder: usize,
+) -> usize {
+    let (ids, variants) = (
+        texts("printer_extruder_id"),
+        texts("printer_extruder_variant"),
+    );
+    if ids.len() == count && variants.len() == count {
+        let wanted = extruder_variant(&texts, extruder);
+        let own = |slot: &usize| ids[*slot].trim().parse() == Ok(extruder + 1);
+        let found = (0..count)
+            .filter(own)
+            .find(|slot| variants[*slot].trim() == wanted)
+            .or_else(|| (0..count).find(own));
+        if let Some(slot) = found {
+            return slot;
+        }
+    }
+    extruder.min(count.saturating_sub(1))
+}
+
 /// Makes a printer's lists laid out per (extruder, nozzle variant) one
 /// entry per extruder, each extruder's own variant's (PrintConfig.cpp
 /// `resolve_printer_extruder_variants`, `printer_extruder_variant_slot`).
@@ -430,19 +479,7 @@ pub fn for_extruders(settings: &mut Settings) -> Vec<String> {
         .iter()
         .enumerate()
         .map(|(extruder, own)| {
-            let kind = match texts("extruder_type").get(extruder).map(|kind| kind.trim()) {
-                Some("Bowden") => "Bowden",
-                _ => "Direct Drive",
-            };
-            let volume = match texts("nozzle_volume_type")
-                .get(extruder)
-                .map(|volume| volume.trim())
-            {
-                // Bambu: a hybrid nozzle is not a variant of its own.
-                None | Some("Hybrid") | Some("") => "Standard",
-                Some(volume) => volume,
-            };
-            let wanted = format!("{kind} {volume}");
+            let wanted = extruder_variant(texts, extruder);
             own.iter()
                 .copied()
                 .find(|slot| variants[*slot] == wanted)

@@ -83,12 +83,7 @@ impl PreHeating {
         let temperature = floats("nozzle_temperature")?;
         let cooling = floats("filament_pre_cooling_temperature")?;
         let delta = floats("filament_preheat_temperature_delta")?;
-        let ids = floats("printer_extruder_id")?;
-        let variants = settings
-            .texts("printer_extruder_variant")
-            .unwrap_or_default();
         let types = settings.texts("extruder_type").unwrap_or_default();
-        let volumes = settings.texts("nozzle_volume_type").unwrap_or_default();
         // The entry of a per-variant printer list for extruder `e`
         // (PreCoolingInjector.cpp `extruder_variant_value`,
         // PrintConfig.cpp `printer_extruder_variant_slot`).
@@ -97,27 +92,12 @@ impl PreHeating {
             if values.is_empty() {
                 return fallback;
             }
-            if ids.len() == values.len() && variants.len() == ids.len() {
-                let kind = if types.get(e).is_some_and(|t| t == "Bowden") {
-                    "Bowden"
-                } else {
-                    "Direct Drive"
-                };
-                let volume = match volumes.get(e).map(String::as_str) {
-                    None | Some("Hybrid") => "Standard",
-                    Some(volume) => volume,
-                };
-                let wanted = format!("{kind} {volume}");
-                let own = |i: &usize| ids[*i].is_some_and(|id| id as usize == e + 1);
-                let slot = (0..ids.len())
-                    .filter(own)
-                    .find(|i| variants[*i] == wanted)
-                    .or_else(|| (0..ids.len()).find(own));
-                if let Some(slot) = slot {
-                    return values[slot].unwrap_or(fallback);
-                }
-            }
-            values[e.min(values.len() - 1)].unwrap_or(fallback)
+            values[edge_config::variants::extruder_entry(
+                |key| settings.texts(key).unwrap_or_default(),
+                values.len(),
+                e,
+            )]
+            .unwrap_or(fallback)
         };
         let cooling_rates = floats("hotend_cooling_rate")?;
         let heating_rates = floats("hotend_heating_rate")?;
