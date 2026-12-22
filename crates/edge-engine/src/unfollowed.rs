@@ -247,15 +247,6 @@ const SILENT: &[Silent] = &[
     // settings.
     silent("handle_hotend_as_extruder", Is("0")),
     // Support.
-    // SupportParameters.hpp l.237: woven interface layers.
-    gate(
-        "support_interface_interlock",
-        Is("0"),
-        &[
-            "support_interface_interlock_beam_lines",
-            "support_interface_interlock_layers",
-        ],
-    ),
     // Stabilizers.cpp: read here only to keep vase mode and arranging
     // right; no stabilizer is built.
     gate(

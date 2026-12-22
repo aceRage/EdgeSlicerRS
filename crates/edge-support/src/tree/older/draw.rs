@@ -22,6 +22,11 @@ pub(super) struct Drawn {
     pub lowest_roofs: Polys,
     /// Dense layers over the part.
     pub floors: Polys,
+    /// The dense areas by how many layers they are under the topmost, the
+    /// next one's first, and what may not be woven
+    /// ([`crate::interlock`]). Empty where nothing is.
+    pub under: Vec<Polys>,
+    pub not_woven: Polys,
 }
 
 /// One island of a support's body.
@@ -131,6 +136,13 @@ impl Layer<'_> {
         let (mut base, mut roofs, mut lowest, mut gaps) =
             (Polys::new(), Polys::new(), Polys::new(), Polys::new());
         let (mut wide, mut leaning) = (Polys::new(), Polys::new());
+        let woven = (self.claims.settings.iter())
+            .filter_map(|own| own.interlock)
+            .map(|interlock| interlock.layers)
+            .max()
+            .filter(|_| !on_bed);
+        let mut under_top = vec![Polys::new(); woven.unwrap_or(0)];
+        let mut not_woven = Polys::new();
         for node in nodes {
             let off = if node.sharp_tail && node.over <= 0 {
                 &near_tail
@@ -156,6 +168,16 @@ impl Layer<'_> {
                 edge_geom::unscaled(node.movement.x).hypot(edge_geom::unscaled(node.movement.y));
             if node.done && moved > self.rules.line_width / 2.0 {
                 leaning.extend(area.iter().cloned());
+            }
+            if woven.is_some() {
+                // A deeper one's area can reach over a neighbour's topmost.
+                if node.sharp_tail || node.over < 0 || (node.roofs > 0 && node.over == 0) {
+                    not_woven.extend(area.iter().cloned());
+                } else if node.roofs > 0
+                    && let Some(own) = under_top.get_mut(node.over as usize - 1)
+                {
+                    own.extend(area.iter().cloned());
+                }
             }
             let into = if on_bed {
                 &mut base
@@ -230,6 +252,21 @@ impl Layer<'_> {
                 });
             }
         }
+        if woven.is_some() {
+            // Nor what is right under the part itself.
+            let top = self.rules.tops[self.layer];
+            let gap = settings.top_z_distance + EPSILON;
+            for (slice, (over, height)) in
+                (self.slices.iter()).zip(self.rules.tops.iter().zip(&self.rules.heights))
+            {
+                let bottom = over - height;
+                if bottom >= top - EPSILON && bottom <= top + gap {
+                    let by = scaled(settings.xy_distance) + width;
+                    not_woven.extend(offset(slice, by, Join::MITER)?);
+                }
+            }
+            not_woven = union(&not_woven)?;
+        }
         let meets = |own: &ExPolygon, areas: &Polys| -> Result<bool, SupportError> {
             Ok(!intersection(std::slice::from_ref(own), areas)?.is_empty())
         };
@@ -248,6 +285,8 @@ impl Layer<'_> {
             roofs,
             lowest_roofs: lowest,
             floors,
+            under: under_top,
+            not_woven,
         })
     }
 

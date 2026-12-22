@@ -178,10 +178,29 @@ fn toolpaths(
     let under = whole.saturating_sub(1 + job.gap_below);
     let angle = settings.angle + 90.0;
     for (group, own) in claims.settings.iter().enumerate() {
-        let from = out.len();
         let dense = flow.spacing + own.interface_spacing;
+        let mut roofs = claims.piece(&drawn.roofs, over, group)?;
+        let mut lowest = claims.piece(&drawn.lowest_roofs, over, group)?;
+        if own.interlock.is_some() {
+            let stripe_line = settings.flow(job.layer_height, false)?.scaled_spacing();
+            let mut both: Vec<ExPolygon> = roofs.iter().chain(&lowest).cloned().collect();
+            let woven = crate::interlock::weave(
+                &mut both,
+                &crate::interlock::over(&drawn.under, 0, own),
+                &drawn.not_woven,
+                0,
+                own,
+                stripe_line,
+            )?;
+            if !woven.is_empty() {
+                roofs = crate::tree::intersection(&roofs, &both)?;
+                lowest = crate::tree::intersection(&lowest, &both)?;
+                woven.lay(own, stripe_line, &flow, &mut out)?;
+            }
+        }
+        let from_dense = out.len();
         fill(
-            &claims.piece(&drawn.roofs, over, group)?,
+            &roofs,
             dense,
             angle,
             Role::SupportInterface,
@@ -199,7 +218,7 @@ fn toolpaths(
             &mut out,
         )?;
         // The lowest dense layer lies on open walls: an edge first.
-        for area in union(&claims.piece(&drawn.lowest_roofs, over, group)?)? {
+        for area in union(&lowest)? {
             let area = [area];
             let edge = offset(&area, -flow.scaled_spacing() / 2, Join::Square)?;
             outlines(&edge, &flow, Role::SupportInterface, &mut out);
@@ -213,7 +232,7 @@ fn toolpaths(
                 &mut out,
             )?;
         }
-        own.asks_for(&mut out[from..]);
+        own.asks_for(&mut out[from_dense..]);
     }
     Ok(out)
 }

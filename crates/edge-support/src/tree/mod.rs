@@ -383,6 +383,7 @@ fn toolpaths(
 ) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
     let settings = job.settings;
     let count = layers.base.len();
+    let stripe_line = settings.flow(job.layer_height, false)?.scaled_spacing();
     (0..count)
         .into_par_iter()
         .map(|layer| -> Result<Vec<ExtrusionPath>, SupportError> {
@@ -445,6 +446,15 @@ fn toolpaths(
                     Laid::Base,
                     &mut paths,
                 )?;
+                let woven = crate::interlock::weave(
+                    &mut interfaces,
+                    &crate::interlock::over(&dense.contacts, layer + 1, own),
+                    &contacts,
+                    crate::interlock::margin(own, stripe_line),
+                    own,
+                    stripe_line,
+                )?;
+                woven.lay(own, stripe_line, &flow, &mut paths)?;
                 let dense = geometry::union2(&contacts, &interfaces)?;
                 fill(
                     &dense,

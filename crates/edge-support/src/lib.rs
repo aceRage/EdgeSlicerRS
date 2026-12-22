@@ -29,6 +29,7 @@
 //! Not done: the "snug" style, and bridges left unsupported.
 
 mod groups;
+mod interlock;
 mod loops;
 mod raft;
 mod settings;
@@ -42,6 +43,7 @@ use raft::Reaching;
 use rayon::prelude::*;
 
 pub use groups::PartGroup;
+pub use interlock::Interlock;
 pub use raft::Raft;
 pub use settings::{OlderTree, Pattern, Style, SupportSettings};
 
@@ -868,6 +870,7 @@ fn normal(
         },
     };
 
+    let stripe_line = settings.flow(layer_height, false)?.scaled_spacing();
     let lines = (0..count)
         .into_par_iter()
         .map(|index| -> Result<Vec<ExtrusionPath>, SupportError> {
@@ -1012,10 +1015,31 @@ fn normal(
                     &mut paths,
                 )?;
             }
-            for (interface, own) in interfaces.iter().zip(&claims.settings) {
+            for ((mut interface, own), dense) in
+                interfaces.into_iter().zip(&claims.settings).zip(&dense)
+            {
+                let woven = if own.interlock.is_some() {
+                    // The topmost of this layer itself is let be.
+                    let keep = edge_clip::offset(
+                        &edge_clip::union_ex(&dense[index])?,
+                        reach,
+                        Join::MITER,
+                    )?;
+                    interlock::weave(
+                        &mut interface,
+                        &interlock::over(dense, index + 1, own),
+                        &keep,
+                        interlock::margin(own, stripe_line),
+                        own,
+                        stripe_line,
+                    )?
+                } else {
+                    interlock::Woven::default()
+                };
+                woven.lay(own, stripe_line, &flow, &mut paths)?;
                 let from = paths.len();
                 fill(
-                    interface,
+                    &interface,
                     flow.spacing + own.interface_spacing,
                     settings.angle + 90.0,
                     Role::SupportInterface,

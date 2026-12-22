@@ -85,6 +85,9 @@ pub struct SupportSettings {
     /// `support_interface_filament`).
     pub filament: usize,
     pub interface_filament: usize,
+    /// The dense layers under the topmost woven into the body
+    /// (`support_interface_interlock`).
+    pub interlock: Option<crate::Interlock>,
     /// How many layers at the foot of a support that stands on the part
     /// are dense, and the gap between their lines.
     pub interface_bottom_layers: usize,
@@ -170,6 +173,7 @@ impl Default for SupportSettings {
             interface_loops: false,
             filament: 0,
             interface_filament: 0,
+            interlock: None,
             interface_bottom_layers: 0,
             bottom_interface_spacing: 0.5,
             expansion: 0.0,
@@ -390,6 +394,13 @@ impl SupportSettings {
             interface_loops: flag("support_interface_loop_pattern", defaults.interface_loops)?,
             filament: count("support_filament", defaults.filament)?,
             interface_filament: count("support_interface_filament", defaults.interface_filament)?,
+            interlock: crate::Interlock::from_settings(
+                settings,
+                count(
+                    "support_interface_top_layers",
+                    defaults.interface_top_layers,
+                )?,
+            )?,
             // -1 stands for "as many as at the top".
             interface_bottom_layers: match settings.integer("support_interface_bottom_layers")? {
                 Some(-1) => count(
