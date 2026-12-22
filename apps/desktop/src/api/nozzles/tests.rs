@@ -390,7 +390,10 @@ fn a_filament_is_kept_on_a_side_of_an_h2d() {
     assert_eq!(shown(&session, id)["automatic"], true);
     // The same printer with other nozzles keeps it; one with others, or
     // coming back from it, does not.
-    select(&session, id, "Bambu Lab H2D 0.6 nozzle");
+    set(&session, id, 1, "0.6", "Standard");
+    set(&session, id, 2, "0.6", "Standard");
+    let settled = ask(&session, "settled", json!({ "project": id }));
+    assert_eq!(settled["printer"]["name"], "Bambu Lab H2D 0.6 nozzle");
     assert_eq!(shown(&session, id)["by_hand"], json!([0, 1]));
     select(&session, id, U1);
     assert_eq!(shown(&session, id)["by_hand"], json!([0, 0]));
