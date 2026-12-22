@@ -1961,6 +1961,19 @@ plate's corner). With labels off
 (`exclude_object` off, not a Bambu Lab printer) and `gcode_label_objects`
 off, nothing changes.
 
+**A prime tower with its sparse layers combined**
+(`wipe_tower_sparse_layers_combination`, off in the shipped profiles): on
+the Type2 tower a run of layers without a tool change is laid by the last of
+them, as high as the run, up to the `max_layer_height` of the nozzle in hand;
+the tower's first layer and those with a change stay as they are, and each
+line's height is said (`;HEIGHT:`). Not with a smooth timelapse, nor where
+sparse layers are left out, as there. On six plates of 79 and 98 layers (U1
+and Centauri Carbon, 0.1 and 0.08 mm, ribbed and plain walls, with and
+without material blocks and ramming) the same layers are laid at the same
+heights with the reference's lines; the few lines that differ on three of
+them (a straight wall written as two halves, a speed after a wait) differ
+the same way without the setting.
+
 **A prime tower without sparse layers** (`wipe_tower_no_sparse_layers`,
 2026-11-12). Both towers leave out the layers with no tool change and
 stand only as tall as the layers they lay, each layer's top the sum of
