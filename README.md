@@ -1345,7 +1345,7 @@ feature filaments (`wall_filament`, `sparse_infill_filament`,
     earlier wins, so equal hops can be taken in a different order.
   - Travel: retraction with wipe, and straight, ramped or spiral lifts
     (`z_hop_types`), at feedrates the Z axis can follow. With
-    `reduce_infill_retraction` a move to a fill line goes unretracted
+    `reduce_infill_retraction_mode` a move to a fill line goes unretracted
     when it stays inside one piece of the layer that is neither a top
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
@@ -1367,7 +1367,7 @@ feature filaments (`wall_filament`, `sparse_infill_filament`,
     `max_travel_detour_distance` allows, a length or a share of the
     straight move, is not taken. A move is as long as its way round
     when it is asked whether it retracts; with
-    `reduce_infill_retraction` a way round that stays inside the part
+    `reduce_infill_retraction_mode` a way round that stays inside the part
     goes unretracted; and the lift is made over the first stretch of
     the way. Everything on a plate is sliced as one, so a move from one
     object to another is routed as one between two pieces of an object,
@@ -2308,9 +2308,8 @@ speeds, fans and the second layer's temperatures go by each copy's own.
 The skirt goes with the first copy, each brim with its own. Vase mode
 prints several copies this way, each a vase. Several copies have no prime
 tower: the setting is turned off for the plate, as the reference turns it
-off (PrintConfig.cpp `normalize_fdm_2`; the pinned reference counts objects
-there, so copies of one object keep the tower and are printed layer by
-layer, EdgeSlicer #1075, which is not copied). Refused with it: smooth
+off (PrintConfig.cpp `normalize_fdm_2`, for copies of one object too since
+aceRage/EdgeSlicer#1075). Refused with it: smooth
 timelapse, calibration prints and per-object skirts; G-code set at layers is
 left out with a note, as the reference leaves it out. Compared with the
 reference on two objects and three copies on a U1, a tall and a short
@@ -2621,9 +2620,6 @@ Different on purpose:
   last edge, so a bridge over a plain rectangle runs the long way or the
   short by where its outline starts. On one layer of `steps` it lays 2374
   mm of bridge along the 39 mm where 981 mm across the 28 do.
-- `preload_all_filaments` in one filament: refused by the reference at the
-  pin, which turns the tower off itself and then asks for it (mended there
-  since, aceRage/EdgeSlicer#1095); sliced here.
 
 Not mended:
 
@@ -4190,7 +4186,7 @@ direction with the model, whose turn on the bed is not known here.
 Travel round the walls (`reduce_crossing_wall`), against the C++
 slicer with the same settings (C++ slicer / this engine). The parts are
 `tools/make_fixture.py`'s with the Snapmaker U1's presets (0.4 mm z-hop,
-wipe, `reduce_infill_retraction` on): `frame` and the same with two
+wipe, `reduce_infill_retraction_mode` on): `frame` and the same with two
 skirt loops and a brim, `holes`, `tube`, `steps` and `comb`; then
 3DBenchy with those presets and the three plates of `mcbrim_test.3mf`
 (plate 1 painted, plates 2 and 3 four objects each in three filaments,

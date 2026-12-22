@@ -40,6 +40,7 @@ pub struct Setup {
     /// The bridge echoes the access code in its texts (a bad bridge).
     pub echo_code: bool,
     pub nozzle_diameter: f64,
+    pub nozzle_type: &'static str,
     /// `hello`'s minor: 1 offers section 15's proposed methods too (see
     /// `Setup::later`).
     pub minor: i64,
@@ -96,6 +97,7 @@ impl Default for Setup {
             die_in_upload: false,
             echo_code: false,
             nozzle_diameter: 0.4,
+            nozzle_type: "stainless_steel",
             minor: 0,
         }
     }
@@ -281,7 +283,7 @@ impl Mock {
             "sdcard": setup.sdcard,
             "fun": if setup.secured { "20000000" } else { "0" },
             "nozzle_diameter": setup.nozzle_diameter.to_string(),
-            "nozzle_type": "stainless_steel",
+            "nozzle_type": setup.nozzle_type,
             "ams": {
                 "ams_exist_bits": if trays.is_empty() { "0" } else { "1" },
                 "tray_exist_bits": format!("{tray_bits:x}"),
