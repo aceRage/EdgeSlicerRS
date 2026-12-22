@@ -116,6 +116,8 @@ struct Object {
     /// `has_custom_layering`).
     custom: bool,
     raft_layers: i64,
+    /// The height of the first layer on the bed, its own or its raft's.
+    first_print: f64,
     /// Supports that the organic tree generator lays.
     organic: bool,
 }
@@ -258,6 +260,7 @@ fn object_of(
         precise_z: settings.flag("precise_z_height")? == Some(true),
         custom,
         raft_layers,
+        first_print,
         organic,
     })
 }
@@ -687,8 +690,8 @@ fn mixed(settings: &Settings, objects: &[Object]) -> Result<Option<Mixed>, Failu
     if objects.len() < 2 || !has_tower(settings)? || !differ(objects) {
         return Ok(None);
     }
-    let first = objects[0].params.first_layer_height;
-    if (objects.iter()).any(|object| (object.params.first_layer_height - first).abs() > EPSILON) {
+    let first = objects[0].first_print;
+    if (objects.iter()).any(|object| (object.first_print - first).abs() > EPSILON) {
         return Err(
             "The prime tower can print objects with different layer heights only when they share \
              the first layer height. Set an initial layer height above 0, or give all objects the \
