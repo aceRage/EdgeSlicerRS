@@ -298,6 +298,14 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
+    /// The size a filament (from 1) prints with.
+    fn size_of(&self, filament: usize) -> f64 {
+        (self.sizes)
+            .get(filament.wrapping_sub(1))
+            .copied()
+            .unwrap_or(self.extruder_sizes[0])
+    }
+
     /// "T2" or "T2:0.6" (`nozzle_tool_id`, `nozzle_size_group_id`).
     fn id(&self, tool: usize) -> String {
         match tool.checked_sub(self.extruder_sizes.len()) {
@@ -1522,6 +1530,18 @@ fn band_size(diameter: f64, finest: f64, base: f64, min: f64, max: f64) -> usize
     }
 }
 
+/// Whether a plate prints from nozzles of two sizes at all, `used` being
+/// the filaments (from 1) that print (Print.cpp
+/// `uses_multiple_nozzle_diameters`).
+pub(crate) fn two_sizes(settings: &Settings, used: &[usize]) -> Result<bool, Failure> {
+    let Some(tools) = mixed(settings)? else {
+        return Ok(false);
+    };
+    let mut sizes = used.iter().map(|filament| tools.size_of(*filament));
+    let first = sizes.next().unwrap_or(0.0);
+    Ok(sizes.any(|size| (size - first).abs() > EPSILON))
+}
+
 /// Refuses a plate whose filaments print from nozzles of two sizes where
 /// the reference would lay the larger nozzle's walls as slabs of several
 /// layers (PrintObject.cpp `compute_adaptive_merge_groups`), which is not
@@ -1537,16 +1557,8 @@ pub(crate) fn check_merging(
         return Ok(());
     };
     let extruders = &tools.extruders;
-    let size_of = |filament: usize| {
-        (tools.sizes)
-            .get(filament.wrapping_sub(1))
-            .copied()
-            .unwrap_or(tools.extruder_sizes[0])
-    };
-    // Print.cpp `uses_multiple_nozzle_diameters`: the plate prints from
-    // nozzles of two sizes at all.
-    let sizes: Vec<f64> = used.iter().map(|filament| size_of(*filament)).collect();
-    if sizes.iter().all(|size| (size - sizes[0]).abs() <= EPSILON) {
+    let size_of = |filament: usize| tools.size_of(filament);
+    if !two_sizes(settings, used)? {
         return Ok(());
     }
     let finest = walls

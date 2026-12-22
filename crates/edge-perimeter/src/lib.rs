@@ -14,6 +14,7 @@
 
 mod bridge_detector;
 mod counterbore;
+mod cut;
 mod extra;
 mod settings;
 

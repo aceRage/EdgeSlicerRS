@@ -39,7 +39,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
-| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -449,6 +449,20 @@ Working:
   lines that start from what holds it up and work inward, each against
   the one before, laid as overhang walls ahead of the island's loops. A
   port of the reference's `generate_extra_perimeters_over_overhangs`.
+- Bridges beside another region (`edge_engine`'s `neighbours`): a bridge
+  that is a colour or a part of its own takes a strip of each region it
+  hangs from, as wide as that one's outer wall, to hold on to, and is
+  turned with those regions counted as holding it. It has no walls along
+  them: its walls are laid round it and them together and then taken off
+  them, and the same is done with the walls of a region that gave a
+  strip. No strip is taken from a top surface, which would show it, nor
+  on the last layer or on a plate that prints from nozzles of two sizes.
+  A port of the reference's `anchor_bridges_in_neighbours` and
+  `neighbours_along_overhangs`. Where bridges of two regions overlap the
+  one over air has the ground; in the reference the one of the greater
+  angle, which can take the strip away again (0.51 m of bridge there
+  against 0.53 on `span` with the deck in the posts' filament and a
+  sparse density of its own).
 - Fuzzy skin (`fuzzy_skin` at `external`, `hole`, `all` or `allwalls`):
   a point every `fuzzy_skin_point_distance` or so along a wall, moved up
   to `fuzzy_skin_thickness` to one side (`displacement`), or the wall
@@ -913,15 +927,22 @@ Working:
   2: 1708.5 and 1708.3 mm; two objects' brims in filaments 2 and 3:
   2602.1 and 2601.9 mm. With one wall on top surfaces, outer walls 2:
   4796.3 mm there and 4230.1 here, for the reason above.
-  Not explained yet, and not of the filaments: the internal bridge under
-  a sloped top (the `wedge` of `tools/make_fixture.py`) is 1.56 m here
-  against 1.52, 1.61 against 1.57 with Z contouring.
+  A deck in filament 2 between two posts in filament 1 (`span`): every
+  feature's length as the reference's to 10 mm, with walls of either
+  kind (the bridge was 27% short before it was anchored on the posts).
+  The internal bridge under a sloped top (the `wedge` of
+  `tools/make_fixture.py`) is 1.63 m here against 1.66: the same to
+  0.1 mm on the first three bridged layers, then up to a tenth longer or
+  shorter from layer to layer, each bridge being cut from the lines
+  beneath it. Not explained yet: the first layer where that starts.
 
 Known gap: typed settings (values are text until a stage needs them).
 
 - Infill: each layer's inside is split into top, bottom, bridge, solid
   shell and sparse areas (`top_shell_layers`, `bottom_shell_layers`,
-  `sparse_infill_density`, `minimum_sparse_infill_area`) and filled with
+  `sparse_infill_density`, `minimum_sparse_infill_area`; a sparse patch
+  too small to keep becomes one with the solid fill it touches, so a
+  bridge over it is judged whole) and filled with
   lines, or for sparse areas one of nineteen patterns (below). Solid lines run to the edge of their
   area and, where one is joined to the next, turn half a line spacing
   inside it, as the reference's do. A row that a hole parts in two is
@@ -956,7 +977,10 @@ Known gap: typed settings (values are text until a stage needs them).
   shows on a surface: the area falls into regions that can each be
   zigzagged in one go, and a region waits for everything beside its
   first row on the side already swept (FillRectilinear.cpp
-  `generate_montonous_regions`). The writer lays such lines in the
+  `generate_montonous_regions`). Of the two ends of its first row a
+  region begins at the one from which the turns between its rows come
+  out shorter, as the reference's order by length does; plain joined
+  lines begin at the first row's far end. The writer lays such lines in the
   order given and never turns one round. Top and bottom surfaces and solid fill inside the part are fitted to their area: the lines are
   spread, by up to a fifth, so that a whole number of them fills the
   width, and each is made as wide as its share. They overlap their walls
@@ -1064,7 +1088,8 @@ Known gap: typed settings (values are text until a stage needs them).
   `bridge_line_width` gives bridges, bridges over infill and
   walls over air a width of their own: a round thread is that thick in
   place of the nozzle's bore, a flattened line that wide before
-  `bridge_flow` thins it; wider than the nozzle, or no wider than the
+  `bridge_flow` thins it (a flat wall of changing width keeps its own);
+  wider than the nozzle, or no wider than the
   layer is tall while either kind of bridge is flat, is an error, as in
   the reference (`LayerRegion::bridging_flow`, `Print::validate`).
   `bridge_expansion_extra` carries a bridge that many millimetres
@@ -2781,6 +2806,10 @@ first of the two purposely different below:
 - `raft_layers` with supports off, and `timelapse_type` 1 (smooth) in one
   filament: the reference lays the raft, and a prime tower for the photos.
   Rafts are printed since; the tower is not, and a note says so.
+- A wall over air was as wide as the inner walls, whatever laid it. With
+  walls of changing width it now keeps its own, less what `bridge_flow`
+  takes off, and a vase's is as wide as an inner wall would be, though it
+  has none (0.013 to 0.024 mm on `mushroom`).
 
 The prime tower on the first layer with `first_layer_travel_acceleration`
 set went at that in the reference and at the first layer's own here; since
@@ -2801,10 +2830,8 @@ Not mended:
 - `flush_into_objects` on `bands`: the reference lays no prime tower at
   all, here it is laid as before, with no note. Not looked into.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
-  height of 0.23 mm on `twotone`, overhang walls 0.013 to 0.024 mm apart
-  in width on `mushroom` with `wall_generator` arachne and with
-  `spiral_mode`, longer travel in the reference in three cases, and the
-  print time (4%) at a `travel_speed` of 1 mm/s.
+  height of 0.23 mm on `twotone`, longer travel in the reference in three
+  cases, and the print time (4%) at a `travel_speed` of 1 mm/s.
 - With its own settings `bands` has walls at 42 mm/s in the reference and
   68 here, above the first layer. Not looked into.
 

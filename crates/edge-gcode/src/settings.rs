@@ -1,6 +1,6 @@
 use edge_avoid::Detour;
 use edge_config::{ConfigError, FloatOrPercent, Settings, Value as Setting};
-use edge_extrusion::{ExtrusionPath, Flow};
+use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
 use edge_geom::Point2;
 use edge_template::{Value, Variables};
 
@@ -146,6 +146,9 @@ pub struct PrintSettings {
     /// (`bridge_line_width`); none leaves a wall over air as wide as the
     /// inner walls.
     pub bridge_line_width: Option<f64>,
+    /// How wide a wall over air is before the bridge's share of plastic
+    /// thins it.
+    pub over_air: OverAirWidth,
     /// May be a percentage of the outer wall's acceleration.
     pub bridge_acceleration: FloatOrPercent,
     /// Solid fill laid over sparse fill; a percentage is of the bridge's speed.
@@ -604,6 +607,83 @@ pub struct PrintSettings {
     pub unsupported: Vec<String>,
 }
 
+/// What a wall over air is as wide as, before the bridge's share of
+/// plastic thins it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverAirWidth {
+    /// Walls of changing width (`wall_generator` arachne): each keeps the
+    /// width it has there (PerimeterGenerator.cpp `traverse_extrusions`,
+    /// `append_overhang`). Classic walls are all as wide as the inner ones
+    /// (LayerRegion.cpp `make_perimeters`, `overhang_flow`), and so are a
+    /// vase's, which are classic whatever is set.
+    pub own: bool,
+    /// `inner_wall_line_width` and `line_width`, for a layer with no inner
+    /// wall to go by, as every layer of a vase.
+    pub inner_wall: FloatOrPercent,
+    pub general: FloatOrPercent,
+}
+
+impl Default for OverAirWidth {
+    fn default() -> Self {
+        Self {
+            own: true,
+            inner_wall: FloatOrPercent::Value(0.0),
+            general: FloatOrPercent::Value(0.0),
+        }
+    }
+}
+
+impl OverAirWidth {
+    fn from_settings(settings: &Settings) -> Result<Self, ConfigError> {
+        let width = |key: &str| -> Result<FloatOrPercent, ConfigError> {
+            Ok(settings
+                .float_or_percent(key)?
+                .unwrap_or(FloatOrPercent::Value(0.0)))
+        };
+        Ok(Self {
+            own: settings.text("wall_generator") != Some("classic"),
+            inner_wall: width("inner_wall_line_width")?,
+            general: width("line_width")?,
+        })
+    }
+}
+
+impl PrintSettings {
+    /// What a wall laid with `flow` is laid with over air, given the inner
+    /// walls' flow on the layer, if it has any, and whether it is a vase's.
+    pub(crate) fn over_air_flow(
+        &self,
+        flow: &Flow,
+        inner: Option<Flow>,
+        vase: bool,
+    ) -> Result<Flow, FlowError> {
+        let widths = self.over_air;
+        if widths.own && !vase && !self.thick_bridges {
+            // A line no wider than it is tall is left as it is.
+            return Ok(if flow.width > flow.height {
+                flow.bridging(self.bridge_flow, false)
+            } else {
+                *flow
+            });
+        }
+        let base = match inner {
+            Some(inner) => inner,
+            None => Flow::from_widths(
+                &LineWidths {
+                    line_width: widths.general,
+                    initial_layer_line_width: FloatOrPercent::Value(0.0),
+                    nozzle_diameter: flow.nozzle_diameter,
+                },
+                widths.inner_wall,
+                Flow::auto_width(flow.nozzle_diameter),
+                flow.height,
+                false,
+            )?,
+        };
+        base.bridging_sized(self.bridge_flow, self.thick_bridges, self.bridge_line_width)
+    }
+}
+
 impl Default for PrintSettings {
     fn default() -> Self {
         Self {
@@ -636,6 +716,7 @@ impl Default for PrintSettings {
             bridge_flow: 1.0,
             thick_bridges: false,
             bridge_line_width: None,
+            over_air: OverAirWidth::default(),
             bridge_acceleration: FloatOrPercent::Percent(50.0),
             internal_bridge_speed: FloatOrPercent::Percent(150.0),
             small_perimeter_threshold: 0.0,
@@ -1408,6 +1489,7 @@ impl PrintSettings {
             bridge_flow: number("bridge_flow", defaults.bridge_flow)?,
             thick_bridges: flag("thick_bridges", defaults.thick_bridges)?,
             bridge_line_width: edge_extrusion::bridge_line_width(settings)?,
+            over_air: OverAirWidth::from_settings(settings)?,
             bridge_acceleration: listed_share("bridge_acceleration", defaults.bridge_acceleration)?,
             internal_bridge_speed: listed_share(
                 "internal_bridge_speed",

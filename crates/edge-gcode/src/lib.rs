@@ -84,9 +84,9 @@ pub use scarf::{Scarf, ScarfSeam};
 pub use seam::Seam;
 pub use seam_plan::{SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, measure_seams};
 pub use settings::{
-    AccelerationForm, FinalPurge, Labelling, Lift, NozzleMap, ObjectLabel, ObjectRun, OverhangFan,
-    OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse, TowerInterface, WallDirection,
-    WallOrder, gcode_template,
+    AccelerationForm, FinalPurge, Labelling, Lift, NozzleMap, ObjectLabel, ObjectRun, OverAirWidth,
+    OverhangFan, OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse, TowerInterface,
+    WallDirection, WallOrder, gcode_template,
 };
 pub use shared_pass::Pass;
 pub use smoothing::RateSmoothing;
@@ -6080,13 +6080,9 @@ impl Writer<'_> {
                 }
             }
         } else {
-            // A wall over air is a bridge of the inner walls' width,
-            // whichever wall it is (`PerimeterGenerator` `overhang_flow`).
-            // At `bridge_line_width` where that is set.
-            let bridge = self
-                .inner_wall
-                .unwrap_or(*flow)
-                .bridging_sized(s.bridge_flow, s.thick_bridges, s.bridge_line_width)
+            // A wall over air is a bridge.
+            let bridge = s
+                .over_air_flow(flow, self.inner_wall, self.spiral_layer)
                 .map_err(|e| io::Error::other(e.to_string()))?;
             let laid = Laid {
                 role,
