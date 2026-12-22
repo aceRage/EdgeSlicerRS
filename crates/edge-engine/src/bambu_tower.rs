@@ -224,6 +224,11 @@ pub(crate) fn plan(
         if planned.laid(index) || !planned.skip_sparse {
             stacked += heights[index];
         }
+        // It is planned whole all the same, and what is left out is not
+        // written (GCode.cpp `wipe_tower_layer_is_sparse`).
+        if !planned.laid(index) {
+            continue;
+        }
         for (nth, member) in on.iter().enumerate() {
             let out = &mut tower.layers[*member];
             out.z = if planned.skip_sparse {
