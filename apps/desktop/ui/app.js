@@ -2337,7 +2337,7 @@ function editApplied(project) {
   $('empty').textContent = emptyText(project, state.tab === 'preview');
   // More or fewer filaments, or a project that is no longer empty: the
   // sidebar lists them.
-  const listed = (shown) => (shown ? JSON.stringify([shown.empty, shown.filament_count, shown.used, shown.colours, shown.choices.filaments]) : '');
+  const listed = (shown) => (shown ? JSON.stringify([shown.empty, shown.filament_count, shown.used, shown.colours, shown.placed, shown.choices.filaments]) : '');
   if (listed(before) !== listed(project)) {
     attempt(showSidebar);
     // The object list's lists of filaments, drawn before the project came.

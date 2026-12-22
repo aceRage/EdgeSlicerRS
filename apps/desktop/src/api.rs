@@ -790,6 +790,12 @@ impl Project {
             "colours": file.and_then(|file| {
                 file.model.underlying().map(|_| file.model.filament_colours())
             }),
+            // The nozzle each was put on by hand, and the map made of it: when
+            // it changes, the nozzles' tiles do.
+            "placed": file.and_then(|file| file.model.underlying()).map(|held| {
+                ["filament_nozzle_assignment", "filament_side_pin", "filament_map_mode", "filament_map"]
+                    .map(|key| held.get(key).map(|value| edge_config::serialized(key, value)))
+            }),
             // The presets the file names itself as saved with.
             "saved": {
                 "printer": named("printer_settings_id"),

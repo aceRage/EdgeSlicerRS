@@ -508,7 +508,22 @@ pub(crate) fn group(
     let mode = Mode::from_name(mode_name).ok_or_else(|| {
         format!("filament_map_mode \"{mode_name}\": not a grouping mode the reference knows")
     })?;
-    let flush_values = numbers(settings, "flush_volumes_matrix")?;
+    // Volumes nobody gave are the reference's default, a matrix for four
+    // filaments that says 280 mm³ for every change, however many there are.
+    let given = settings.get("flush_volumes_matrix");
+    let flush_values = if given == edge_config::reference_defaults().get("flush_volumes_matrix") {
+        (0..filament_count * filament_count)
+            .map(|at| {
+                if at % (filament_count + 1) == 0 {
+                    0.0
+                } else {
+                    280.0
+                }
+            })
+            .collect()
+    } else {
+        numbers(settings, "flush_volumes_matrix")?
+    };
     let flush_multiplier = numbers(settings, "flush_multiplier")?
         .first()
         .copied()
@@ -823,6 +838,22 @@ mod tests {
         // matrix as half a matrix to each nozzle, gives [1, 2]
         // (work/bambu/h2d_two.3mf).
         assert_eq!(grouped.grouping.unwrap().filament_map, [2, 1]);
+    }
+
+    /// A model on the printer's presets, with no volumes of its own: the
+    /// reference's default is for four filaments.
+    #[test]
+    fn default_flushing_volumes_are_for_any_number_of_filaments() {
+        let mut settings = h2d();
+        let default = edge_config::reference_defaults().get("flush_volumes_matrix");
+        settings.insert("flush_volumes_matrix", default.unwrap().clone());
+        let grouped = group(&settings, vec![vec![0, 1]; 3], &[], None, false, &[]).unwrap();
+        assert_eq!(grouped.grouping.unwrap().filament_map, [2, 1]);
+        settings.insert("filament_colour", many(&["#FFFFFF"]));
+        group(&settings, vec![vec![0]; 3], &[], None, false, &[]).unwrap();
+        // A project's own of the wrong size is still refused.
+        settings.insert("flush_volumes_matrix", many(&["0", "1", "0"]));
+        assert!(group(&settings, vec![vec![0]; 3], &[], None, false, &[]).is_err());
     }
 
     fn many(values: &[&str]) -> edge_config::Value {
