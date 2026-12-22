@@ -388,10 +388,11 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     assert_eq!(normal.style, Style::Normal);
     let tree = read(r#"{"enable_support": "1", "support_type": "tree(auto)", "raft_layers": "2"}"#);
     assert!(tree.enabled);
-    // The raft, and the support left under short bridges (the reference's
-    // max_bridge_length, 10 mm unless set), are noted.
-    assert_eq!((tree.style, tree.unsupported.len()), (Style::Tree, 2));
-    assert!(tree.unsupported[1].starts_with("max_bridge_length \"10\""));
+    // The support left under short bridges (the reference's
+    // max_bridge_length, 10 mm unless set) is noted; the raft is printed.
+    assert_eq!((tree.style, tree.raft_layers), (Style::Tree, 2));
+    assert_eq!(tree.unsupported.len(), 1, "{:?}", tree.unsupported);
+    assert!(tree.unsupported[0].starts_with("max_bridge_length \"10\""));
     // Organic trees stand on the part's layers in the reference as well,
     // so independent support layers are not noted for them.
     let tree = read(
@@ -412,10 +413,17 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     // With supports off nothing is noted of them.
     let off = read(r#"{"enable_support": "0", "support_type": "tree(auto)", "raft_layers": "0"}"#);
     assert!(!off.enabled && off.unsupported.is_empty());
-    // A raft is laid without supports too, so it is noted all the same.
-    let off = read(r#"{"enable_support": "0", "support_type": "tree(auto)", "raft_layers": "2"}"#);
-    assert!(!off.enabled);
-    assert_eq!(off.unsupported, ["raft_layers \"2\": no raft is printed"]);
+    // A raft is laid without supports too.
+    let off = read(
+        r#"{"enable_support": "0", "raft_layers": "2", "raft_contact_distance": "0.15",
+            "raft_expansion": "3", "independent_support_layer_height": "0"}"#,
+    );
+    assert!(!off.enabled && off.unsupported.is_empty());
+    assert_eq!((off.raft_layers, off.raft_contact_distance), (2, 0.15));
+    assert_eq!(
+        (off.raft_expansion, off.independent_layer_height),
+        (3.0, false)
+    );
 }
 
 #[test]
@@ -865,6 +873,7 @@ fn annotated(
         0.2,
         settings,
         annotations,
+        None,
     )
     .unwrap()
 }
@@ -1027,6 +1036,7 @@ fn an_enforcer_over_the_part_is_left_out_on_the_build_plate_only() {
             0.2,
             &settings,
             &annotations,
+            None,
         )
         .unwrap()
         .iter()
@@ -1035,4 +1045,184 @@ fn an_enforcer_over_the_part_is_left_out_on_the_build_plate_only() {
     };
     assert!(laid(false) > 0);
     assert_eq!(laid(true), 0);
+}
+
+/// Settings with a raft of `layers` layers.
+fn rafted(layers: usize) -> SupportSettings {
+    SupportSettings {
+        raft_layers: layers,
+        independent_layer_height: false,
+        ..SupportSettings::default()
+    }
+}
+
+fn plan(settings: &SupportSettings) -> Raft {
+    Raft::plan(settings, 0.2, 0.25, 0.32).unwrap()
+}
+
+fn on_raft(layers: &[Vec<ExPolygon>], settings: &SupportSettings) -> Vec<Vec<ExtrusionPath>> {
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    generate_with(
+        &slices,
+        Point2::from_mm(0.0, 0.0),
+        0.25,
+        0.2,
+        settings,
+        &Annotations::default(),
+        Some(&plan(settings)),
+    )
+    .unwrap()
+}
+
+/// How much line of a role a layer has, in mm.
+fn laid(layer: &[ExtrusionPath], role: Role) -> f64 {
+    (layer.iter().filter(|path| path.role == role))
+        .flat_map(|path| path.points.windows(2))
+        .map(|pair| unscaled(pair[1].x - pair[0].x).hypot(unscaled(pair[1].y - pair[0].y)))
+        .sum()
+}
+
+/// The heights the reference's G-code has for the same settings: a first
+/// layer of 0.25 mm, layers of 0.3 (three quarters of the nozzle), and the
+/// part's first layer ending at 1.25 on three layers of raft.
+#[test]
+fn a_raft_is_as_high_as_the_reference_makes_it() {
+    let close = |found: &[f64], wanted: &[f64]| {
+        assert_eq!(found.len(), wanted.len(), "{found:?}");
+        for (a, b) in found.iter().zip(wanted) {
+            assert!((a - b).abs() < 1e-9, "{found:?}, not {wanted:?}");
+        }
+    };
+    assert!(Raft::plan(&rafted(0), 0.2, 0.25, 0.32).is_none());
+    let three = plan(&rafted(3));
+    // A gap of 0.1 mm is half a layer, which makes one whole layer.
+    close(&three.tops(), &[0.25, 0.55, 0.85, 1.05]);
+    assert_eq!((three.layers.len(), three.count()), (3, 4));
+    close(&plan(&rafted(1)).tops(), &[0.25, 0.45]);
+    // Kept as it is where support layers may have heights of their own.
+    let mut own = rafted(2);
+    own.independent_layer_height = true;
+    close(&plan(&own).tops(), &[0.25, 0.55, 0.65]);
+    // None over a support that touches what it holds up.
+    own.top_z_distance = 0.0;
+    close(&plan(&own).tops(), &[0.25, 0.55]);
+    // One too thick for a layer is split evenly.
+    own.top_z_distance = 0.2;
+    own.raft_contact_distance = 0.5;
+    close(&plan(&own).tops(), &[0.25, 0.55, 0.8, 1.05]);
+    // Thick layers stay thick in the raft.
+    let thick = Raft::plan(&rafted(2), 0.32, 0.25, 0.32).unwrap();
+    close(&thick.layers, &[0.25, 0.32]);
+}
+
+/// Each dense layer crosses the one under it, and the first of the part
+/// crosses the contact layer (SupportParameters.hpp `raft_angle_*`).
+#[test]
+fn dense_layers_of_a_raft_cross_each_other() {
+    let of = |layers: usize| {
+        let raft = plan(&rafted(layers));
+        let first = layers - layers.div_ceil(2);
+        (first..layers)
+            .map(|index| raft.dense_angle(index, 0.0).rem_euclid(180.0))
+            .collect::<Vec<f64>>()
+    };
+    assert_eq!(of(1), [135.0]);
+    assert_eq!(of(2), [135.0]);
+    assert_eq!(of(3), [45.0, 135.0]);
+    // Two dense layers of four, three of five.
+    assert_eq!(of(4), [45.0, 135.0]);
+    assert_eq!(of(5), [135.0, 45.0, 135.0]);
+}
+
+#[test]
+fn a_raft_is_wide_and_solid_at_the_bed_and_dense_at_the_top() {
+    let cube = vec![vec![rect(-10.0, -10.0, 10.0, 10.0)]; 10];
+    let found = on_raft(&cube, &rafted(3));
+    // Three layers of raft, the gap, and the part's ten, bare.
+    assert_eq!(found.len(), 14);
+    assert!(found[3..].iter().all(Vec::is_empty));
+    let reach = |layer: usize| {
+        points(&found[layer])
+            .map(|(x, y)| x.abs().max(y.abs()))
+            .fold(0.0, f64::max)
+    };
+    // The part and 1.5 mm; half a millimetre more under it; and 2 mm in
+    // all beyond the contact layer on the bed. Lines end half a width in.
+    for (layer, edge) in [(0, 13.5), (1, 12.0), (2, 11.5)] {
+        assert!(
+            reach(layer) < edge && reach(layer) > edge - 0.35,
+            "layer {layer} reaches {}",
+            reach(layer)
+        );
+    }
+    let all = |layer: usize, role| (found[layer].iter()).all(|path| path.role == role);
+    assert!(all(0, Role::Support) && all(1, Role::SupportInterface));
+    assert!(all(2, Role::SupportInterface));
+    // Lines at the densities set: 90% on the bed, and 0.5 mm apart.
+    let line = |area: f64, spacing: f64| area / spacing;
+    let first = rafted(3).flow(0.25, true).unwrap().spacing / 0.9;
+    let dense = rafted(3).flow(0.3, false).unwrap().spacing + 0.5;
+    for (layer, role, wanted) in [
+        (0, Role::Support, line(27.0 * 27.0, first)),
+        (1, Role::SupportInterface, line(24.0 * 24.0, dense)),
+        (2, Role::SupportInterface, line(23.0 * 23.0, dense)),
+    ] {
+        let found = laid(&found[layer], role);
+        assert!(
+            (found / wanted - 1.0).abs() < 0.1,
+            "layer {layer}: {found} mm, about {wanted} wanted"
+        );
+    }
+    // One layer of raft is the contact layer alone.
+    let one = on_raft(&cube, &rafted(1));
+    assert_eq!(one.len(), 12);
+    assert!((one[0].iter()).all(|path| path.role == Role::SupportInterface));
+    assert!(one[1..].iter().all(Vec::is_empty));
+    // Four have a base layer over the first, as open as a support's body.
+    let four = on_raft(&cube, &rafted(4));
+    assert!((four[1].iter()).all(|path| path.role == Role::Support));
+    assert!(laid(&four[1], Role::Support) < 0.5 * laid(&four[2], Role::SupportInterface));
+}
+
+#[test]
+fn supports_stand_on_a_raft_and_trees_go_through_it() {
+    // The mushroom about the origin: a stem 10 mm wide under a cap of 30.
+    let mut layers = vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 30];
+    layers.extend(vec![vec![rect(-15.0, -15.0, 15.0, 15.0)]; 5]);
+    for style in [Style::Normal, Style::Tree] {
+        let settings = SupportSettings {
+            enabled: true,
+            style,
+            ..rafted(3)
+        };
+        let found = on_raft(&layers, &settings);
+        assert_eq!(found.len(), 39);
+        // From the bed to the contact under the cap, one layer of air
+        // below it, nothing is missing, the gap over the raft included.
+        for (layer, paths) in found.iter().enumerate() {
+            let under = layer < 4 + 30 - 1;
+            assert_eq!(!paths.is_empty(), under, "{style:?}, layer {layer}");
+        }
+        // The first layer reaches out under the supports; the contact
+        // layer is dense under the stem and open beside it.
+        assert!(points(&found[0]).any(|(x, _)| x.abs() > 12.0));
+        assert!(laid(&found[2], Role::SupportInterface) > 0.0);
+        assert!(laid(&found[2], Role::Support) > 0.0);
+        let own = |(x, y): (f64, f64)| x.abs() < 6.0 && y.abs() < 6.0;
+        let body = found[2].iter().filter(|path| path.role == Role::Support);
+        for path in body {
+            assert!(!points(std::slice::from_ref(path)).any(own), "{style:?}");
+        }
+        // Supports beside the part keep off it on its own first layer.
+        assert!(!points(&found[4]).any(|(x, y)| x.abs() < 5.3 && y.abs() < 5.3));
+        // The same supports as without the raft, but for where it is.
+        let bare = SupportSettings {
+            raft_layers: 0,
+            ..settings.clone()
+        };
+        let without = supports(&layers, &bare);
+        if style == Style::Normal {
+            assert_eq!(found[14..], without[10..]);
+        }
+    }
 }

@@ -299,7 +299,7 @@ mod tests {
             walls(
                 &[square(0.0, 0.0, size, size)],
                 &flow,
-                super::super::DOUBLE_WALL_AREA,
+                crate::settings::DOUBLE_WALL_AREA,
                 true,
                 &mut paths,
             )

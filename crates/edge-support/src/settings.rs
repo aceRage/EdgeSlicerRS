@@ -1,6 +1,11 @@
 use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_extrusion::{Flow, FlowError, LineWidths};
 
+/// Branches whose wall's line goes round more than this, in mm², get a
+/// second wall inside it
+/// (SupportParameters.hpp `tree_branch_diameter_double_wall_area_scaled`).
+pub(crate) const DOUBLE_WALL_AREA: f64 = 0.25 * std::f64::consts::PI * 25.0;
+
 /// How supports are built (`support_type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
@@ -54,6 +59,14 @@ pub struct SupportSettings {
     /// On the first layer a support is this dense and this much wider.
     pub first_layer_density: f64,
     pub first_layer_expansion: f64,
+    /// How many layers of raft the part stands on, supports or none; the
+    /// air left between the two, and how much wider than the part it is.
+    pub raft_layers: usize,
+    pub raft_contact_distance: f64,
+    pub raft_expansion: f64,
+    /// Whether support layers may keep other heights than the part's.
+    /// Here only the gap over a raft goes by it.
+    pub independent_layer_height: bool,
     /// Tree supports: how thick a branch is at its tip and once grown, how
     /// much thicker it gets on the way down (an angle), how far it may
     /// lean from upright (usually, and at most), how thickly tips are set
@@ -118,6 +131,10 @@ impl Default for SupportSettings {
             expansion: 0.0,
             first_layer_density: 0.9,
             first_layer_expansion: 2.0,
+            raft_layers: 0,
+            raft_contact_distance: 0.1,
+            raft_expansion: 1.5,
+            independent_layer_height: true,
             tree_tip_diameter: 0.8,
             tree_branch_diameter: 2.0,
             tree_branch_diameter_angle: 5.0,
@@ -163,14 +180,6 @@ impl SupportSettings {
                 .integer(key)?
                 .map_or(default, |found| usize::try_from(found).unwrap_or(0)))
         };
-
-        // A raft is laid under the part whether or not it has supports
-        // (Slicing.cpp `create_from_config`), so it is said here for both.
-        if settings.integer("raft_layers")?.unwrap_or(0) > 0
-            && let Some(layers) = settings.text("raft_layers")
-        {
-            unsupported.push(format!("raft_layers \"{layers}\": no raft is printed"));
-        }
 
         let wanted = flag("enable_support", defaults.enabled)?;
         let mut enabled = wanted;
@@ -334,6 +343,15 @@ impl SupportSettings {
                 "raft_first_layer_expansion",
                 defaults.first_layer_expansion,
             )?,
+            // A raft is laid under the part whether or not it has supports
+            // (Slicing.cpp `create_from_config`).
+            raft_layers: count("raft_layers", defaults.raft_layers)?,
+            raft_contact_distance: number("raft_contact_distance", defaults.raft_contact_distance)?,
+            raft_expansion: number("raft_expansion", defaults.raft_expansion)?,
+            independent_layer_height: flag(
+                "independent_support_layer_height",
+                defaults.independent_layer_height,
+            )?,
             tree_tip_diameter: number("tree_support_tip_diameter", defaults.tree_tip_diameter)?,
             tree_branch_diameter: number(
                 "tree_support_branch_diameter_organic",
@@ -413,6 +431,15 @@ impl SupportSettings {
             height,
             first_layer,
         )
+    }
+
+    /// The area, in mm², over which a branch gets a second wall.
+    pub(crate) fn double_wall_over(&self) -> f64 {
+        match self.tree_wall_count {
+            0 => DOUBLE_WALL_AREA,
+            1 => f64::MAX,
+            _ => 0.0,
+        }
     }
 
     /// Width of the part's outer wall, which overhangs are measured against.

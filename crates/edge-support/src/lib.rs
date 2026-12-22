@@ -1,5 +1,7 @@
 //! Supports: scaffolding under whatever would otherwise be printed over air.
 //!
+//! With them the raft a part may stand on, supports or none (`raft.rs`).
+//!
 //! Two styles: normal supports, here, a first working version of the
 //! reference's rather than a port of it; and tree supports, in `tree/`, a
 //! port of the reference's organic trees.
@@ -24,18 +26,21 @@
 //! `support_angle`.
 //!
 //! Not done: the "snug" and the older tree
-//! styles, bridges left unsupported, rafts, an outline round each normal
+//! styles, bridges left unsupported, an outline round each normal
 //! support, and support in a filament of its own.
 
 mod loops;
+mod raft;
 mod settings;
 mod tree;
 
 use edge_clip::{ClipError, Join};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, Role};
 use edge_geom::{ExPolygon, Point2, Polygon, scaled, unscaled};
+use raft::Reaching;
 use rayon::prelude::*;
 
+pub use raft::Raft;
 pub use settings::{Style, SupportSettings};
 
 #[derive(Debug, thiserror::Error)]
@@ -361,6 +366,7 @@ pub fn generate(
         layer_height,
         settings,
         &Annotations::default(),
+        None,
     )
 }
 
@@ -410,7 +416,11 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     blocking_volumes: Vec::new(),
 };
 
-/// [`generate`], with support enforcers and blockers.
+/// [`generate`], with support enforcers and blockers, and with the raft
+/// the part stands on: the result then has the lines of the raft's layers
+/// and of those in the gap over it ([`Raft::count`]) before those of the
+/// part's own, all of which are `layer_height` thick.
+#[allow(clippy::too_many_arguments)]
 pub fn generate_with(
     slices: &[&[ExPolygon]],
     centre: Point2,
@@ -418,9 +428,12 @@ pub fn generate_with(
     layer_height: f64,
     settings: &SupportSettings,
     annotations: &Annotations,
+    raft: Option<&Raft>,
 ) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
-    if !settings.enabled || slices.len() < 2 {
-        return Ok(vec![Vec::new(); slices.len()]);
+    let supported = settings.enabled && slices.len() >= 2;
+    let under = raft.map_or(0, Raft::count);
+    if !supported && raft.is_none() || slices.is_empty() {
+        return Ok(vec![Vec::new(); under + slices.len()]);
     }
     let moved = |polygon: &Polygon| Polygon {
         points: polygon
@@ -432,8 +445,9 @@ pub fn generate_with(
             })
             .collect(),
     };
-    let local: Vec<Vec<ExPolygon>> = slices
-        .iter()
+    // Layers under a part on a raft have nothing of it on them.
+    let local: Vec<Vec<ExPolygon>> = std::iter::repeat_n(&[][..], under)
+        .chain(slices.iter().copied())
         .map(|layer| {
             layer
                 .iter()
@@ -446,8 +460,12 @@ pub fn generate_with(
         .collect();
     let local: Vec<&[ExPolygon]> = local.iter().map(Vec::as_slice).collect();
     let shift = |layers: &Vec<Vec<ExPolygon>>| -> Vec<Vec<ExPolygon>> {
-        layers
-            .iter()
+        if layers.is_empty() {
+            return Vec::new();
+        }
+        let none = Vec::new();
+        std::iter::repeat_n(&none, under)
+            .chain(layers)
             .map(|layer| {
                 layer
                     .iter()
@@ -485,6 +503,7 @@ pub fn generate_with(
         settings,
         bed,
         &annotations,
+        raft,
     )?;
     for point in supports
         .iter_mut()
@@ -499,6 +518,8 @@ pub fn generate_with(
 
 /// A part to be supported, its middle at the origin, and how.
 pub(crate) struct Job<'a> {
+    /// The part's layers from the bed up, after an empty one for each layer
+    /// under it where it stands on a raft.
     pub slices: &'a [&'a [ExPolygon]],
     pub first_layer_height: f64,
     pub layer_height: f64,
@@ -511,15 +532,28 @@ pub(crate) struct Job<'a> {
     pub bed: Option<ExPolygon>,
     /// Where supports are asked for and kept off.
     pub annotations: &'a Annotations,
+    pub raft: Option<&'a Raft>,
 }
 
 impl Job<'_> {
     pub fn height_of(&self, index: usize) -> f64 {
-        if index == 0 {
+        if let Some(raft) = self.raft {
+            raft.heights().nth(index).unwrap_or(self.layer_height)
+        } else if index == 0 {
             self.first_layer_height
         } else {
             self.layer_height
         }
+    }
+
+    /// The index of the part's own first layer.
+    pub fn ground(&self) -> usize {
+        self.raft.map_or(0, Raft::count)
+    }
+
+    /// How many layers the raft has, those in the gap over it left out.
+    pub fn raft_layers(&self) -> usize {
+        self.raft.map_or(0, |raft| raft.layers.len())
     }
 
     /// Where no support may be on a layer: within the set distance of the
@@ -552,6 +586,7 @@ fn about_origin(
     settings: &SupportSettings,
     bed: Option<ExPolygon>,
     annotations: &Annotations,
+    raft: Option<&Raft>,
 ) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
     // A support's top sits a whole number of layers under what it holds
     // up, leaving `top_z_distance` of air: an overhang on layer L is met by
@@ -566,22 +601,36 @@ fn about_origin(
         gap_below: layers_in(settings.bottom_z_distance),
         bed,
         annotations,
+        raft,
     };
-    match settings.style {
-        Style::Normal => normal(&job, overhangs(&job)?),
-        Style::Tree => tree::build(&job),
+    let (mut lines, reaching) = if !settings.enabled || slices.len() < job.ground() + 2 {
+        (vec![Vec::new(); slices.len()], Reaching::default())
+    } else {
+        match settings.style {
+            Style::Normal => normal(&job, overhangs(&job)?)?,
+            Style::Tree => tree::build(&job)?,
+        }
+    };
+    if let Some(raft) = raft {
+        for (layer, paths) in
+            (lines.iter_mut()).zip(raft::lay(raft, slices[job.ground()], &reaching, settings)?)
+        {
+            *layer = paths;
+        }
     }
+    Ok(lines)
 }
 
 /// What every layer of the part needs holding up.
 fn overhangs(job: &Job<'_>) -> Result<Vec<Overhang>, SupportError> {
     let (slices, settings) = (job.slices, job.settings);
     let count = slices.len();
+    let ground = job.ground();
     let wall_width = settings.wall_width(job.layer_height)?;
 
     let detect = |index: usize, covered: Option<&[ExPolygon]>| {
         // With "(manual)" supports, only what is enforced.
-        if index == 0 || !settings.auto {
+        if index <= ground || !settings.auto {
             return Ok(Overhang::default());
         }
         overhang(
@@ -603,7 +652,7 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Overhang>, SupportError> {
     // layers that have an overhang at all.
     // Enforcers are held to it as well (SupportMaterial.cpp
     // `detect_overhangs`, EdgeSlicer #1478).
-    let enforces = |index: usize| index > 0 && !job.annotations.enforcer(index).is_empty();
+    let enforces = |index: usize| index > ground && !job.annotations.enforcer(index).is_empty();
     let highest = (0..count).rfind(|&index| !overhangs[index].whole.is_empty() || enforces(index));
     let mut under_enforcers: Vec<Vec<ExPolygon>> = Vec::new();
     if let (true, Some(highest)) = (settings.on_build_plate_only, highest) {
@@ -651,7 +700,7 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Overhang>, SupportError> {
                 overhang.dense = edge_clip::difference(&overhang.dense, &blocker)?;
             }
             let enforcer = annotations.enforcer(index);
-            if index > 0 && !enforcer.is_empty() {
+            if index > ground && !enforcer.is_empty() {
                 let lower = edge_clip::offset(slices[index - 1], scaled(0.01), Join::MITER)?;
                 let mut enforced = edge_clip::difference(
                     &edge_clip::intersection(slices[index], enforcer)?,
@@ -693,7 +742,7 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Overhang>, SupportError> {
 fn normal(
     job: &Job<'_>,
     overhangs: Vec<Overhang>,
-) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
+) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching), SupportError> {
     let (slices, settings, layer_height) = (job.slices, job.settings, job.layer_height);
     let (gap_above, gap_below) = (job.gap_above, job.gap_below);
     let count = slices.len();
@@ -708,8 +757,12 @@ fn normal(
     let mut held: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
     for (layer, overhang) in overhangs.into_iter().enumerate() {
         // An overhang too near the bed for a support to fit under is left.
-        let Some(at) = layer.checked_sub(1 + gap_above) else {
-            continue;
+        // Over a raft one too near it is held up by its contact layer
+        // (SupportMaterial.cpp `new_contact_layer`).
+        let at = match (layer.checked_sub(1 + gap_above), job.raft_layers()) {
+            (None, 0) => continue,
+            (Some(at), 0) => at,
+            (at, raft) => at.unwrap_or(0).max(raft - 1),
         };
         if settings.interface_loops {
             held[at].extend(overhang.whole.iter().cloned());
@@ -753,10 +806,25 @@ fn normal(
         }
     }
 
-    (0..count)
+    // What of it lies in the raft is drawn with the raft.
+    let in_raft = job.raft_layers();
+    let reaching = match in_raft.checked_sub(1) {
+        None => Reaching::default(),
+        Some(last) => Reaching {
+            contacts: contacts[last].clone(),
+            dense: (dense[last..].iter().take(settings.interface_top_layers))
+                .flatten()
+                .cloned()
+                .collect(),
+            bodies: columns[..in_raft].to_vec(),
+            trees: false,
+        },
+    };
+
+    let lines = (0..count)
         .into_par_iter()
-        .map(|index| {
-            if columns[index].is_empty() {
+        .map(|index| -> Result<Vec<ExtrusionPath>, SupportError> {
+            if index < in_raft || columns[index].is_empty() {
                 return Ok(Vec::new());
             }
             let keep_off = job.keep_off(index)?;
@@ -873,7 +941,8 @@ fn normal(
             )?;
             Ok(paths)
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok((lines, reaching))
 }
 
 /// How a support's lines are laid.
