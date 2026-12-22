@@ -867,9 +867,16 @@ Working:
   comes too soon above the tower's last is purged down there, at that
   height. What the reference refuses of such a plate is refused in its
   words (a raft, nozzles of two sizes, "No sparse layers", a smooth
-  timelapse, combined sparse layers, Local-Z, by object). Not done yet:
-  the same over a Bambu Lab printer's tower, which is refused, and the
-  shared tool pass (`mixed_layering_shared_pass`), said in a note.
+  timelapse, combined sparse layers, Local-Z, by object). Layers of
+  different objects less than the finest layer height apart print in one
+  pass of each filament and share their tool changes
+  (`mixed_layering_shared_pass`, with a tower or without; `edge-tower`
+  `shared.rs`, `shared_pass.rs` in `edge-engine` and `edge-gcode`): where
+  the objects have a filament in common and stand clear of each other and
+  of the tower, and only if the print makes fewer changes for it. The
+  nozzle goes from one to the next over the top of the pass. Not done yet:
+  mixed heights over a Bambu Lab printer's tower, which is refused, and
+  the shared pass on its printers of two nozzles, said in a note.
   Not as the reference: `seam_slope_start_height` given in mm and the height a seam is placed
   at go by the step from the layer before where objects of their own
   heights share a layer. Parity (`edge-parity`, each object's layers and

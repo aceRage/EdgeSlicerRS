@@ -344,6 +344,7 @@ mod tests {
         paths: &'a [ExtrusionPath],
     ) -> Layer<'a> {
         Layer {
+            pass: None,
             region: None,
             z: 0.2,
             height: 0.2,

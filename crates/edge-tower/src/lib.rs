@@ -67,6 +67,7 @@ mod blocks;
 mod clearance;
 mod ladder;
 mod place;
+mod shared;
 pub mod type1;
 
 use std::f64::consts::PI;
@@ -82,6 +83,7 @@ pub use clearance::{
 };
 pub use ladder::{Ladder, ObjectTops, PlateObject, Stand, plan_standing, purge_factor};
 pub use place::{Ground, Moved, PlaceError, estimated_size, placement_box, relocate};
+pub use shared::{SharedLayer, hulls_clear, shared_clearance, shared_groups, shared_tool_changes};
 
 /// The tower's lines are this many nozzle diameters wide
 /// (WipeTower2.hpp `Width_To_Nozzle_Ratio`).

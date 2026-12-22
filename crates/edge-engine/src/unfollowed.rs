@@ -690,25 +690,6 @@ fn leveling_note(settings: &Settings) -> Option<String> {
     ))
 }
 
-/// Objects of different layers share their tool changes in the reference
-/// (`mixed_layering_shared_pass`, on by default; ToolOrdering.cpp,
-/// MixedLayeringTower.cpp `plan_shared_pass`): layers less than the finest
-/// height apart are printed in one pass of each filament. Not done here.
-pub(crate) fn shared_pass_note(settings: &Settings, printing: usize) -> Option<String> {
-    let on = match settings.unnoted("mixed_layering_shared_pass") {
-        None => true,
-        Some(value) => Is("0").first_on(value).is_some(),
-    };
-    let by_object = matches!(
-        settings.unnoted("print_sequence"), Some(Value::One(text)) if text == "by object"
-    );
-    (on && printing > 1 && !by_object).then(|| {
-        "mixed_layering_shared_pass \"1\": not followed; objects of different layer heights \
-         each make their own tool changes"
-            .to_owned()
-    })
-}
-
 /// The table's entry that heads `key`'s note, if it has one.
 fn heading(key: &str) -> Option<&'static Silent> {
     SILENT.iter().find(|silent| silent.key == key)
@@ -860,13 +841,6 @@ mod tests {
                  bed is leveled with the first tool that prints"
             ]
         );
-        let shared = |json: &str, printing: usize| {
-            shared_pass_note(&Settings::from_json(json).unwrap(), printing).is_some()
-        };
-        assert!(shared("{}", 2));
-        assert!(!shared("{}", 1));
-        assert!(!shared(r#"{"mixed_layering_shared_pass": "0"}"#, 2));
-        assert!(!shared(r#"{"print_sequence": "by object"}"#, 2));
     }
 
     #[test]
@@ -943,8 +917,8 @@ mod tests {
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
             "master_extruder_id",
-            // Where it acts, on objects of different layers
-            // (`shared_pass_note`).
+            // Where it is not done, on printers of two nozzles
+            // (`crate::shared_pass::not_done`).
             "mixed_layering_shared_pass",
             "nozzle_temperature_range_high",
             "override_paint",

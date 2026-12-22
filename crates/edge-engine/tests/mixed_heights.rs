@@ -40,9 +40,14 @@ fn u1() -> Chosen {
 /// Two blocks 20 mm apart, the second in filament 2 and in layers of
 /// `height`.
 fn blocks(height: &str) -> Model {
+    two(height, 152.0, 2)
+}
+
+/// The same with the second from `x` on, in `filament`.
+fn two(height: &str, x: f32, filament: usize) -> Model {
     let dir = tempfile::tempdir().unwrap();
     let mut soup = cuboid([120.0, 120.0, 0.0], [132.0, 135.0, 1.4]).to_vec();
-    soup.extend(cuboid([152.0, 120.0, 0.0], [164.0, 135.0, 1.4]));
+    soup.extend(cuboid([x, 120.0, 0.0], [x + 12.0, 135.0, 1.4]));
     let path = dir.path().join("blocks.stl");
     std::fs::write(
         &path,
@@ -53,7 +58,7 @@ fn blocks(height: &str) -> Model {
     let object = model.objects()[0].id();
     model.split_to_objects(Some(&U1), object).unwrap();
     let second = model.objects()[1].id();
-    model.set_filament(Some(&U1), second, 2).unwrap();
+    model.set_filament(Some(&U1), second, filament).unwrap();
     model
         .set_object_settings(
             Some(&U1),
@@ -64,18 +69,25 @@ fn blocks(height: &str) -> Model {
     model
 }
 
-/// The heights the file lays the tower at, and all its layers' tops, in
-/// µm; and what is said of the plate.
-fn heights(model: &Model) -> (BTreeSet<i64>, BTreeSet<i64>, Vec<String>) {
+/// The plate sliced with `more` settings: its file, and what is said of it.
+fn sliced(model: &Model, more: &str) -> (String, Vec<String>) {
+    let height = more.replacen('{', r#"{"initial_layer_print_height": "0.2", "#, 1);
+    let settings = Settings::from_json(&height.replace(", }", "}")).unwrap();
     let overrides = Overrides {
-        settings: Settings::from_json(r#"{"initial_layer_print_height": "0.2"}"#).unwrap(),
+        settings,
         ..Overrides::default()
     };
     let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     let notes = sliced.notes().cloned().collect();
     let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
-    let text = String::from_utf8(gcode.text).unwrap();
+    (String::from_utf8(gcode.text).unwrap(), notes)
+}
+
+/// The heights the file lays the tower at, and all its layers' tops, in
+/// µm; and what is said of the plate.
+fn heights(model: &Model) -> (BTreeSet<i64>, BTreeSet<i64>, Vec<String>) {
+    let (text, notes) = sliced(model, "{}");
     let um = |text: &str| (text.trim().parse::<f64>().unwrap() * 1000.0).round() as i64;
     let (mut tower, mut layers) = (BTreeSet::new(), BTreeSet::new());
     let (mut on_tower, mut z, mut relative) = (false, 0, false);
@@ -134,4 +146,126 @@ fn objects_of_one_height_have_a_tower_layer_each() {
     assert!(!(notes.iter()).any(|note| note.contains("extra tool changes")));
     assert_eq!(layers.len(), 7);
     assert_eq!(tower, layers);
+}
+
+/// Both blocks walled in one filament and filled in the other.
+const FILLED: &str = r#"{"sparse_infill_filament": "2", "solid_infill_filament": "2"}"#;
+
+/// The tops the file reports, in µm, and how many tools it takes up.
+fn tops_and_changes(text: &str) -> (Vec<i64>, usize) {
+    let tops = (text.lines())
+        .filter_map(|line| line.strip_prefix(";Z:"))
+        .map(|top| (top.parse::<f64>().unwrap() * 1000.0).round() as i64)
+        .collect();
+    let tools = text.lines().filter(|line| matches!(*line, "T0" | "T1"));
+    (tops, tools.count())
+}
+
+/// Every way across the bed while a block is under the nozzle or on the
+/// way, against what was printed by then: the nozzle must not go lower.
+fn assert_goes_over(text: &str) {
+    let blocks = [(120.0, 132.0), (152.0, 164.0)];
+    let mut printed = [0.0_f64; 2];
+    let (mut x, mut y, mut z, mut relative) = (0.0_f64, 0.0_f64, 0.0_f64, false);
+    let mut crossings = 0;
+    for line in text.lines() {
+        match line {
+            "G91" => relative = true,
+            "G90" => relative = false,
+            _ => {}
+        }
+        if relative || !(line.starts_with("G1 ") || line.starts_with("G0 ")) {
+            continue;
+        }
+        let word = |letter: char| {
+            (line.split(';').next().unwrap().split_whitespace())
+                .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+        };
+        let to = (word('X').unwrap_or(x), word('Y').unwrap_or(y));
+        z = word('Z').unwrap_or(z);
+        let laid = word('E').is_some_and(|e| e > 0.0) && to != (x, y);
+        for ((left, right), top) in blocks.iter().zip(&mut printed) {
+            let (low, high) = (x.min(to.0), x.max(to.0));
+            let inside = high > left - 0.1
+                && low < right + 0.1
+                && y.max(to.1) > 119.9
+                && y.min(to.1) < 135.1;
+            if inside && laid {
+                *top = top.max(z);
+            } else if inside && to != (x, y) {
+                assert!(z > *top - 0.0011, "{line}: at {z}, over {top}");
+                crossings += 1;
+            }
+        }
+        (x, y) = to;
+    }
+    assert!(crossings > 100, "{crossings}");
+}
+
+/// 0.2 and every 0.2, with 0.2 and every 0.12, less than 0.12 apart: 0.32
+/// with 0.40, 0.56 with 0.60, 0.92 with 1.00 and 1.16 with 1.20. The file
+/// reports a pass by its top.
+#[test]
+fn layers_of_two_objects_print_in_one_pass_of_each_filament() {
+    let plate = two("0.12", 152.0, 1);
+    let off = FILLED.replace('{', r#"{"mixed_layering_shared_pass": "0", "#);
+    let (apart, notes) = sliced(&plate, &off);
+    let (tops, changes) = tops_and_changes(&apart);
+    assert_eq!(
+        tops,
+        [
+            200, 320, 400, 440, 560, 600, 680, 800, 920, 1000, 1040, 1160, 1200, 1280, 1400
+        ]
+    );
+    assert!(notes.iter().any(|note| note.contains("cannot share")));
+
+    let (together, notes) = sliced(&plate, FILLED);
+    let (shared, fewer) = tops_and_changes(&together);
+    assert_eq!(
+        shared,
+        [200, 400, 440, 600, 680, 800, 1000, 1040, 1200, 1280, 1400]
+    );
+    assert!(fewer < changes, "{fewer} of {changes}");
+    assert!(
+        (notes.iter()).any(|note| note.contains("8 of 15 layers share")),
+        "{notes:#?}"
+    );
+    assert_goes_over(&together);
+
+    // The same without a tower, where the change itself is over the pass.
+    let bare = FILLED.replace('{', r#"{"enable_prime_tower": "0", "#);
+    let (text, _) = sliced(&plate, &bare);
+    assert_eq!(tops_and_changes(&text).0, shared);
+    assert_goes_over(&text);
+}
+
+/// 1.5 mm apart the nozzle at one would touch the other: 2 mm is asked for.
+#[test]
+fn objects_too_close_to_each_other_share_no_pass() {
+    for (x, share) in [(133.5, false), (134.5, true)] {
+        let (text, notes) = sliced(&two("0.12", x, 1), FILLED);
+        assert_eq!(tops_and_changes(&text).0.len() < 15, share, "{x}");
+        assert_eq!(
+            (notes.iter()).any(|note| note.contains("Objects at least 2 mm apart")),
+            !share,
+            "{notes:#?}"
+        );
+    }
+}
+
+/// The settings the file lists say where the tower is, not where the
+/// project had it.
+#[test]
+fn a_moved_tower_is_listed_where_it_stands() {
+    let (text, notes) = sliced(
+        &blocks("0.12"),
+        r#"{"wipe_tower_x": "15", "wipe_tower_y": "250"}"#,
+    );
+    let moved = (notes.iter())
+        .find(|note| note.contains("is moved to"))
+        .unwrap_or_else(|| panic!("{notes:#?}"));
+    let to = moved.split("moved to 15.000 x ").nth(1).unwrap();
+    let y: f64 = to.split(',').next().unwrap().parse().unwrap();
+    assert!(y < 250.0);
+    assert!(text.contains(&format!("\n; wipe_tower_y = {y}\n")), "{y}");
 }
