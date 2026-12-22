@@ -266,6 +266,11 @@ pub struct Layer<'a> {
 }
 
 impl Layer<'_> {
+    /// Whether any of an object's walls, fill or surfaces are on it.
+    fn has_object(&self) -> bool {
+        !self.loops.is_empty() || !self.paths.is_empty()
+    }
+
     /// Whether the entry lays nothing at all: no prime tower, skirt,
     /// brim, support, wall or fill.
     fn lays_nothing(&self) -> bool {
@@ -1064,6 +1069,7 @@ pub fn write_timed(
             index,
             own: writer.object_layer.map_or(index, |(number, _)| number),
             slowed: writer.slowdown != Slowdown::None,
+            joins: !parts.iter().any(|part| part.has_object()) && !writer.of_a_raft(&parts),
         });
         // Extrusion rate smoothing holds each layer until it has seen the
         // next (GCode.cpp `process_layers`, the `pressure_equalizer`
@@ -1343,6 +1349,11 @@ struct LaidLayer {
     index: usize,
     own: usize,
     slowed: bool,
+    /// Whether nothing of an object is on it, nor a raft: supports alone, or
+    /// the prime tower over a raft's gap. An object cools through it, and
+    /// its time is counted with the next layer's (GCode.cpp
+    /// `cooling_buffer_flush`).
+    joins: bool,
 }
 
 /// The file as it is put together, and what the text of the layers goes
@@ -1372,7 +1383,7 @@ impl Output {
     /// Adds a layer's text.
     fn layer(&mut self, layer: LaidLayer, text: Vec<u8>) {
         match &mut self.timer {
-            Some(timer) => timer.hold(layer.index, layer.own, text, layer.slowed),
+            Some(timer) => timer.hold(layer, text),
             None => self.let_out(layer.index, text),
         }
     }
@@ -6523,6 +6534,15 @@ impl Writer<'_> {
             .enumerate()
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(0, |(index, _)| index)
+    }
+
+    /// Whether the layer is one of a raft's: supports below an object's
+    /// first layer.
+    fn of_a_raft(&self, parts: &[Layer<'_>]) -> bool {
+        let rafts = &self.settings.over_raft;
+        parts.iter().any(|part| !part.support.is_empty())
+            && (rafts.iter())
+                .any(|tops| (tops.first()).is_some_and(|first| self.state.top < first - 1.5e-4))
     }
 
     /// The number of the layer among its object's own, from 0, where the

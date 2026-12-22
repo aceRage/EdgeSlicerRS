@@ -13,6 +13,7 @@
 //! change, a layer change) is left at the speeds it was written with, where
 //! the reference retimes what it extrudes as if it were the line before it.
 
+use crate::LaidLayer;
 use crate::absolute::{TEMPLATE_END, TEMPLATE_START};
 use edge_extrusion::Role;
 
@@ -204,6 +205,8 @@ struct Held {
     text: Vec<u8>,
     /// Whether the cooling has slowed it.
     slowed: bool,
+    /// Whether its time is counted with the next layer's (`LaidLayer`).
+    joins: bool,
 }
 
 /// A layer retimed: its place in the print, its text, and how much longer it
@@ -259,12 +262,13 @@ impl LayerTimer {
         self.tool = tool;
     }
 
-    pub(crate) fn hold(&mut self, index: usize, own: usize, text: Vec<u8>, slowed: bool) {
+    pub(crate) fn hold(&mut self, layer: LaidLayer, text: Vec<u8>) {
         self.held.push(Held {
-            index,
-            own,
+            index: layer.index,
+            own: layer.own,
             text,
-            slowed,
+            slowed: layer.slowed,
+            joins: layer.joins,
         });
     }
 
@@ -291,40 +295,64 @@ impl LayerTimer {
         let layers: Vec<Vec<Line>> = (held.iter())
             .map(|layer| self.read(&mut reader, &layer.text))
             .collect();
-        let times: Vec<f64> = (layers.iter())
-            .map(|lines| lines.iter().map(|line| line.seconds).sum())
+        // Those that count as one: each with nothing of an object on it, and
+        // the next that has.
+        let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut start = 0;
+        for (at, layer) in held.iter().enumerate() {
+            if !layer.joins || at + 1 == held.len() {
+                groups.push(start..at + 1);
+                start = at + 1;
+            }
+        }
+        let times: Vec<f64> = (groups.iter())
+            .map(|group| {
+                (layers[group.clone()]
+                    .iter()
+                    .flatten()
+                    .map(|line| line.seconds))
+                .sum()
+            })
             .collect();
-        let frozen: Vec<bool> = held.iter().map(|layer| layer.slowed).collect();
-        let first = (held.iter())
-            .position(|layer| layer.own >= self.skipped)
-            .unwrap_or(held.len());
+        let frozen: Vec<bool> = (groups.iter())
+            .map(|group| held[group.clone()].iter().any(|layer| layer.slowed))
+            .collect();
+        let first = (groups.iter())
+            .position(|group| held[group.end - 1].own >= self.skipped)
+            .unwrap_or(groups.len());
         let solved = solve(&times, &self.asked, first, &frozen);
         let mut said = self.travel_speed;
         let mut out = Vec::with_capacity(held.len());
-        for (at, (layer, lines)) in held.iter().zip(&layers).enumerate() {
-            let target = self.cooled(solved[at], times[at], layer.slowed);
+        for (at, group) in groups.into_iter().enumerate() {
+            let target = self.cooled(solved[at], times[at], frozen[at]);
             let factor = if (target - times[at]).abs() > MET {
-                self.factor(lines, target)
+                self.factor(&layers[group.clone()].concat(), target)
             } else {
                 1.0
             };
-            let seconds = self.seconds(lines, factor);
+            let taken: Vec<f64> = (layers[group.clone()].iter())
+                .map(|lines| self.seconds(lines, factor))
+                .collect();
             let mut text = format!(
-                "; LAYER_TIME_SPEED_SMOOTH mode={} factor={factor:.3} t_raw={:.2} t_out={seconds:.2} t_target={target:.2}\n",
+                "; LAYER_TIME_SPEED_SMOOTH mode={} factor={factor:.3} t_raw={:.2} t_out={:.2} t_target={target:.2}\n",
                 match self.asked.mode {
                     LayerTimeMode::SpeedUpExcludeOuter => "speed_up_exclude_outer",
                     LayerTimeMode::SpeedUpAll => "speed_up_all",
                     LayerTimeMode::SlowDown { .. } => "slow_down",
                 },
                 times[at],
+                taken.iter().sum::<f64>(),
             )
             .into_bytes();
-            self.write(&mut text, &layer.text, lines, factor, &mut said);
-            out.push(Retimed {
-                index: layer.index,
-                text,
-                longer: seconds - times[at],
-            });
+            for (at, taken) in group.zip(taken) {
+                let (layer, lines) = (&held[at], &layers[at]);
+                self.write(&mut text, &layer.text, lines, factor, &mut said);
+                out.push(Retimed {
+                    index: layer.index,
+                    text: std::mem::take(&mut text),
+                    longer: taken - lines.iter().map(|line| line.seconds).sum::<f64>(),
+                });
+            }
         }
         out
     }
@@ -669,6 +697,33 @@ mod tests {
         LayerTimer::new(asked(mode), vec![filament], cooling, 0, 100.0)
     }
 
+    fn laid(index: usize, slowed: bool) -> LaidLayer {
+        LaidLayer {
+            index,
+            own: index,
+            slowed,
+            joins: false,
+        }
+    }
+
+    #[test]
+    fn a_layer_with_nothing_of_an_object_counts_with_the_next() {
+        let mut timer = timer(LayerTimeMode::SlowDown { outer: true }, 2.0);
+        // 3 s, and 1.5 s twice, which only together are as long.
+        for (index, length) in [100.0, 100.0, 50.0, 50.0, 100.0].into_iter().enumerate() {
+            let joins = index == 2;
+            let laid = LaidLayer {
+                joins,
+                ..laid(index, false)
+            };
+            timer.hold(laid, layer(length));
+        }
+        let out = timer.rest();
+        assert_eq!(out.len(), 5);
+        assert!(out.iter().all(|layer| layer.longer.abs() < 1e-9));
+        assert_eq!(out[3].text, layer(50.0));
+    }
+
     /// A layer of an outer wall and an inner one, `length` mm each at 50
     /// and 100 mm/s.
     fn layer(length: f64) -> Vec<u8> {
@@ -686,7 +741,7 @@ mod tests {
         // long, which its outer wall does not leave it. Its inner wall goes
         // twice as fast, the most allowed.
         for (index, length) in [100.0, 100.0, 1000.0].into_iter().enumerate() {
-            timer.hold(index, index, layer(length), false);
+            timer.hold(laid(index, false), layer(length));
         }
         let out = timer.rest();
         assert_eq!(out.len(), 3);
@@ -709,7 +764,7 @@ mod tests {
         let sped = |cooling: f64| {
             let mut timer = timer(LayerTimeMode::SpeedUpAll, cooling);
             for (index, length) in [100.0, 100.0, 200.0].into_iter().enumerate() {
-                timer.hold(index, index, layer(length), false);
+                timer.hold(laid(index, false), layer(length));
             }
             timer.rest()[2].longer
         };
@@ -723,7 +778,7 @@ mod tests {
         let mut timer = timer(LayerTimeMode::SlowDown { outer: true }, 2.0);
         timer.filaments[0].slowest = 40.0;
         for (index, length) in [100.0, 900.0, 100.0, 900.0].into_iter().enumerate() {
-            timer.hold(index, index, layer(length), index == 1);
+            timer.hold(laid(index, index == 1), layer(length));
         }
         let text = String::from_utf8(timer.rest()[2].text.clone()).unwrap();
         assert!(text.contains("G1 X100 E1 F2400\n"), "{text}");
