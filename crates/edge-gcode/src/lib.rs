@@ -2511,6 +2511,10 @@ impl Writer<'_> {
         let text = edge_template::expand(template, &self.variables)
             .map_err(|source| GcodeError::Template { name, source })?;
         self.state.flushed.read(&text, self.all);
+        if sets_acceleration(&text) {
+            self.state.acceleration = 0.0;
+            self.state.travel_acceleration = 0.0;
+        }
         if sets_jerk(&text) {
             self.state.jerk = 0.0;
         }
