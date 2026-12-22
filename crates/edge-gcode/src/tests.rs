@@ -1453,11 +1453,33 @@ fn the_profiles_templates_replace_the_generic_preamble() {
     // starts with, even when it prints in the first alone.
     let two = PrintSettings {
         filaments: 2,
+        single_nozzle: false,
         ..settings.clone()
     };
     let text_for_two = printed(3, &two);
     let before_layers = text_for_two.split(";LAYER_CHANGE").next().unwrap();
     assert!(before_layers.lines().any(|line| line == "T0"));
+    // Before the filament's own start G-code, whose temperature then
+    // stands, and on one nozzle with the temperature set again between.
+    assert!(
+        before_layers.contains("\nT0\n; filament start\n"),
+        "{before_layers}"
+    );
+    let one_nozzle = PrintSettings {
+        single_nozzle: true,
+        ..two.clone()
+    };
+    let text_for_one = printed(3, &one_nozzle);
+    assert!(
+        text_for_one.contains(&format!(
+            "\nT0\nM104 S{:.0} ; set nozzle temperature\n; filament start\n",
+            one_nozzle.nozzle_temperature_initial_layer
+        )),
+        "{text_for_one}"
+    );
+    // A Bambu Lab printer is told of no tool.
+    let bambu = PrintSettings { bambu: true, ..two };
+    assert!(!printed(3, &bambu).lines().any(|line| line == "T0"));
     assert!(!text.contains("NOT PRINTER-READY") && !text.contains("G28"));
 
     // Each layer: the profile's own lines, a retraction between them, then the rise.
@@ -2581,6 +2603,47 @@ fn the_prime_tower_is_printed_first_and_its_first_line_slowly() {
         feed_of(&text, "Prime tower"),
         Some((0.33 * 30.0 * 60.0_f64).round())
     );
+}
+
+#[test]
+fn the_tower_is_laid_at_its_own_acceleration_above_the_first_layer() {
+    // GCode.cpp `append_tcr2`, `tower_acceleration`.
+    let part = [wall(0.0, 0.0, 10.0, 0)];
+    let tower = [line((60.0, 40.6), (40.0, 40.6), Role::PrimeTower)];
+    let layers: Vec<Layer<'_>> = [0.2, 0.4]
+        .into_iter()
+        .map(|z| Layer {
+            z,
+            tower: &tower,
+            ..one_layer(&part, &[0..1], &[])[0]
+        })
+        .collect();
+    let at = |own: f64, default: f64| -> Vec<Option<String>> {
+        let settings = PrintSettings {
+            acceleration_form: AccelerationForm::PrintTravel,
+            default_acceleration: default,
+            initial_layer_acceleration: 500.0,
+            outer_wall_acceleration: 5000.0,
+            travel_acceleration: 12000.0,
+            prime_tower_acceleration: own,
+            ..basic()
+        };
+        let (text, _) = print(&layers, &settings);
+        text.split(";LAYER_CHANGE")
+            .skip(1)
+            .map(|layer| {
+                let tower = layer.split(";TYPE:Prime tower").next().unwrap();
+                (tower.lines().rev())
+                    .find(|line| line.starts_with("M204 P"))
+                    .map(str::to_owned)
+            })
+            .collect()
+    };
+    let said = |value: &str| Some(format!("M204 P{value}"));
+    assert_eq!(at(7000.0, 10000.0)[1], said("7000"));
+    assert_eq!(at(0.0, 10000.0)[1], said("10000"));
+    // Never where the accelerations are the printer's own.
+    assert!(at(7000.0, 0.0)[1].as_deref() != Some("M204 P7000"));
 }
 
 #[test]

@@ -576,13 +576,18 @@ fn step(watch: &dyn Watcher, stage: Stage) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Slices a model: layers, walls, supports, fill, tool order, prime tower,
-/// skirt and brim. `watch` is told as each stage starts and may stop the
-/// work between stages.
 /// The reference's refusal of `preload_all_filaments` without a prime
 /// tower (Print.cpp `validate`).
 pub(crate) const PRELOAD_WITHOUT_TOWER: &str = "\"Preload all filaments\" requires the prime tower: every filament is loaded and purged into it on the first layer. Enable the prime tower, or turn \"Preload all filaments\" off.";
 
+/// The reference's refusal of `ooze_prevention` where nothing follows it
+/// (Print.cpp `validate`): on a Bambu Lab printer, and on one nozzle with a
+/// prime tower.
+pub(crate) const OOZE_PREVENTION_UNSUPPORTED: &str = "Ooze prevention is not supported on this printer (single-extruder multi-material or Bambu Lab). Turn off Process > Multimaterial > Ooze prevention > Enable.";
+
+/// Slices a model: layers, walls, supports, fill, tool order, prime tower,
+/// skirt and brim. `watch` is told as each stage starts and may stop the
+/// work between stages.
 pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let Job {
         loaded,
@@ -2523,6 +2528,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let tower_view = crate::nozzle_process::tower_view(&settings)?;
     let tower_source: &Settings = tower_view.as_ref().unwrap_or(&settings);
     let mut tower_settings = TowerSettings::from_settings(&settings, plate)?;
+    if settings.flag("ooze_prevention")? == Some(true)
+        && (print.bambu || (print.single_nozzle && tower_settings.enabled && used.len() > 1))
+    {
+        return Err(OOZE_PREVENTION_UNSUPPORTED.into());
+    }
     let mut tower_moved: Option<String> = None;
     // A tower whose saved place no longer fits it is moved onto the bed
     // as the reference's command line moves it before slicing

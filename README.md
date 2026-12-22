@@ -1606,9 +1606,10 @@ Known gap: typed settings (values are text until a stage needs them).
     times `flush_multiplier` (at least `filament_minimal_purge_on_wipe_tower`)
     and each block is planned from its own volume; otherwise the tower
     takes `prime_volume`, the printer's own G-code purging the flush. The
-    tools on a layer are taken in the order that flushes least where the
-    reference orders them so (purging in the tower, or a Bambu Lab
-    printer). The new filament's temperature is set with `M104` and not
+    tools on a layer are taken in the order that flushes least on one
+    nozzle, whoever purges (as the reference orders them since
+    aceRage/EdgeSlicer#1477; before it, only where the tower does), and on
+    a Bambu Lab printer. The new filament's temperature is set with `M104` and not
     waited for: in the tower before the change, on the first layer and
     wherever it differs from the last (`toolchange_Unload`), or after the
     change with no tower; a Bambu Lab printer's tower heats the nozzle
@@ -1713,7 +1714,9 @@ Known gap: typed settings (values are text until a stage needs them).
     (`toolchange_Wipe`); with `wipe_tower_stagger_toolchange_start` each
     change starts its rows somewhere else in its block, in turn. The
     tower's lines lay their own cross-section, no flow ratio applied, as
-    the reference's tower writes them. A tower whose saved place no
+    the reference's tower writes them, at `initial_layer_acceleration` on
+    the first layer and `prime_tower_acceleration` above it, or
+    `default_acceleration` where that is 0. A tower whose saved place no
     longer fits it is moved onto the bed as the reference's command line
     moves it (`estimate_wipe_tower_polygon`), and said in a note.
 - Printer profiles: the machine's start, end and layer-change G-code and the

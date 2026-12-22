@@ -2186,21 +2186,30 @@ impl Writer<'_> {
             self.announce(self.state.tool, true)?;
             return Ok(());
         }
-        if let Some(template) = &s.filament_start_gcode {
-            self.custom("filament_start_gcode", template)?;
-        }
-        self.advance()?;
         // Select the tool the print starts with, as the reference does
         // when the project has more than one filament to choose from
-        // (GCodeWriter.cpp `toolchange`).
-        if s.machine_start_gcode.is_some() && s.filaments > 1 {
+        // (GCodeWriter.cpp `toolchange`; never on a Bambu Lab printer), and
+        // before the filament's start G-code, as any other change of tool
+        // is made, so that a temperature the firmware sets on the command
+        // does not come after the profile's own (GCode.cpp `set_extruder`,
+        // aceRage/EdgeSlicer#1226). On one nozzle with no tower the
+        // temperature is set again after it, for the same reason.
+        if s.machine_start_gcode.is_some() && s.filaments > 1 && !s.bambu {
             let prefix = if s.manual_filament_change {
                 MANUAL_TOOL_CHANGE
             } else {
                 "T"
             };
             writeln!(self.out, "{prefix}0")?;
+            if s.single_nozzle {
+                let temperature = self.temperature(self.state.tool, true);
+                writeln!(self.out, "M104 S{temperature:.0} ; set nozzle temperature")?;
+            }
         }
+        if let Some(template) = &s.filament_start_gcode {
+            self.custom("filament_start_gcode", template)?;
+        }
+        self.advance()?;
         Ok(())
     }
 
@@ -6008,6 +6017,13 @@ impl Writer<'_> {
             Role::SolidInfill | Role::BottomSurface | Role::BridgeInfill => s
                 .internal_solid_infill_acceleration
                 .resolve(s.default_acceleration),
+            // The tower's own where it is set, on this tower too, though its
+            // name is Bambu Studio's (GCode.cpp `append_tcr2`,
+            // `tower_acceleration`, aceRage/EdgeSlicer#1113); never where
+            // the printer's accelerations are left alone.
+            Role::PrimeTower | Role::PrimeLine if s.default_acceleration > 0.0 => {
+                s.prime_tower_acceleration
+            }
             Role::Skirt
             | Role::Brim
             | Role::GapFill

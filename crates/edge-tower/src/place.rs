@@ -101,7 +101,24 @@ fn footprint(
     } else {
         nozzle * 1.25
     };
-    let mut volume = tower.prime_volume as f32 * (count - 1) as f32;
+    // One volume for each change, on a printer of two nozzles for each
+    // filament, and no less than the largest of the filaments' least purges
+    // (WipeTowerEstimate.cpp, aceRage/EdgeSlicer#1265). The tower itself
+    // lays `prime_volume` whatever they are, there as here, so a
+    // `prime_volume` below them is given more ground than it needs; the
+    // estimate is kept the reference's, which decides where the tower goes.
+    let least = |filament: usize| {
+        (tower.minimal_purge.get(filament))
+            .or(tower.minimal_purge.first())
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let purge = (ground.filaments.iter())
+        .map(|filament| least(*filament))
+        .fold(tower.prime_volume, f64::max);
+    let two_nozzles = settings.texts("nozzle_diameter").map_or(0, <[String]>::len) == 2;
+    let purges = if two_nozzles { count } else { count - 1 };
+    let mut volume = (purge * purges as f64) as f32;
     let semm_flush = tower.purge_in_tower;
     if semm_flush {
         volume = semm_flush_volume(tower, count);
@@ -728,6 +745,29 @@ mod tests {
             relocate(&settings, &tower, &ground(), || Ok(Vec::new())).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn the_estimate_holds_a_least_purge_for_each_change() {
+        // WipeTowerEstimate.cpp: one filament fewer than the plate prints
+        // in, each purging the larger of prime_volume and the largest of
+        // their least purges, 200 mm³ over 35 mm at 0.2 mm; on a printer of
+        // two nozzles as many as there are filaments.
+        let depth = |nozzles: &str| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_width": "35", "prime_volume": "45",
+                    "single_extruder_multi_material": "0", "nozzle_diameter": [{nozzles}],
+                    "wipe_tower_wall_type": "rectangle",
+                    "filament_minimal_purge_on_wipe_tower": ["15", "200"]}}"#
+            ));
+            estimated_size(&settings, &tower, &ground())
+                .unwrap()
+                .unwrap()
+                .1
+        };
+        assert!((depth(r#""0.4""#) - 200.0 / 7.0).abs() < 1e-4);
+        assert!((depth(r#""0.4", "0.4""#) - 400.0 / 7.0).abs() < 1e-4);
+        assert!((depth(r#""0.4", "0.4", "0.4", "0.4""#) - 200.0 / 7.0).abs() < 1e-4);
     }
 
     #[test]

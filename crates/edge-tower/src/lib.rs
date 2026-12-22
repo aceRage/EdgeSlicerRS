@@ -201,8 +201,10 @@ pub struct TowerSettings {
     pub purge_in_tower: bool,
     /// The tools on a layer are taken in the order that flushes least,
     /// by `flush_volumes_matrix`, and not as if every change cost
-    /// `prime_volume` (ToolOrdering.cpp
-    /// `reorder_extruders_for_minimum_flush_volume`).
+    /// `prime_volume`: on one nozzle, whether the flush goes into the
+    /// tower or is purged by the printer's own G-code (as the reference
+    /// orders them since aceRage/EdgeSlicer#1477), and with Bambu's tower
+    /// (ToolOrdering.cpp `reorder_extruders_for_minimum_flush_volume`).
     pub order_by_flush: bool,
     /// `flush_volumes_matrix` as given: mm³ from filament i to filament
     /// j at `i * n + j`; on a printer of two nozzles maybe a matrix to
@@ -580,7 +582,7 @@ impl TowerSettings {
                 .unwrap_or(defaults.printer_ramming),
             bambu_tower,
             purge_in_tower,
-            order_by_flush: (single_nozzle && purge_in) || bambu_tower,
+            order_by_flush: single_nozzle || bambu_tower,
             flush_matrix,
             filaments: settings
                 .texts("filament_colour")
@@ -4301,14 +4303,14 @@ mod tests {
             "flush_into_support": "0""#;
         // The Centauri Carbon's own setting: its change G-code flushes, and
         // the tower takes prime_volume, whatever the pair; the order of
-        // tools goes by that too.
+        // tools goes by what that G-code flushes.
         let printer = read(&format!(r#"{{{base}, "purge_in_prime_tower": "0"}}"#));
-        assert!(!printer.purge_in_tower && !printer.order_by_flush);
+        assert!(!printer.purge_in_tower && printer.order_by_flush);
         assert_eq!(
             (printer.wipe_volume(0, 1), printer.wipe_volume(1, 0)),
             (45.0, 45.0)
         );
-        assert_eq!(printer.change_cost(0, 1), 45.0);
+        assert_eq!(printer.change_cost(0, 1), 418.0);
         assert!(printer.unsupported.is_empty(), "{:?}", printer.unsupported);
         // Purging in the tower: the flushing volume times the multiplier,
         // and never less than the new filament's least.
