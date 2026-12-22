@@ -2939,6 +2939,41 @@ all by the first one's setting; and where a bottom grown over a post meets
 a bridge over that post's infill, the one over air has the ground (see the
 overlapping bridges above), which is the whole of the 0.02 m in the table.
 
+### Denser sparse fill below tops, and lines that turn back
+
+`under_top_infill_layers` makes that many layers of sparse fill right
+below each top shell as dense as `under_top_infill_density` asks, below
+every exposed top or an object's highest alone (`under_top_infill_scope`),
+passing over tops narrower than `under_top_infill_min_width`
+(UnderTopInfill.hpp, `prepare_under_top_infill`; `reinforce.rs` in
+`edge-infill`). Bridges over infill run out to the denser lines, and
+`infill_combination` leaves those layers alone there. A pattern that sets
+its own density gets none, as in the reference.
+
+`sparse_infill_strategy` at `non_crossing` lays grid, triangles,
+tri-hexagon, cubic and quarter cubic with lines that turn back where they
+would cross (`fill_surface_trapezoidal`; `turning.rs`), their corners
+rounded by `sparse_infill_smooth_factor`. The octree patterns are not made
+here, and `fill_multiline` is not done, either of which is noted.
+
+In metres, C++ slicer / this engine:
+
+| Part, set | Sparse infill | Bridge over infill |
+|---|---|---|
+| `table`, 3 layers at 60% | 7.99 / 7.99 | 6.04 / 6.04 |
+| `table`, 3 layers below the topmost, gyroid | 3.35 / 3.35 | 5.98 / 5.98 |
+| `table`, 5 layers below tops over 9 mm, combined infill | 4.86 / 4.86 | 6.04 / 6.03 |
+| `steps` twice, 3 layers below the topmost, the second at 75% | 15.57 / 15.57 | 5.48 / 5.49 |
+| `steps`, `non_crossing`: grid | 7.59 / 7.59 | 2.74 / 2.75 |
+| triangles | 7.86 / 7.86 | 2.66 / 2.66 |
+| tri-hexagon | 7.62 / 7.64 | 2.79 / 2.69 |
+| cubic | 7.63 / 7.63 | 2.60 / 2.60 |
+| quarter cubic | 7.72 / 7.73 | 2.75 / 2.76 |
+
+Of the lines that turn back, 99.3% or more by length lie within 0.01 mm of
+the reference's. Not explained: on tri-hexagon the bridge over infill is
+shorter than the reference's, more so with crossing lines (2.73 / 2.58).
+
 Wall options, with the U1's presets, C++ slicer against this engine:
 
 | Option, part | Feature | C++ slicer | This engine |

@@ -2608,6 +2608,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn each_object_has_its_own_denser_fill_below_its_own_tops() {
+        // The first cube half as high as the second: each has a highest top.
+        let cube = |x: f32| {
+            let high = if x < 5.0 { 5.0 } else { 10.0 };
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, high]))
+        };
+        let lines = |second: &[(&str, &str)], process: &str| -> Vec<(f64, f64)> {
+            let sliced = two_of(&cube, second, &[], Vec::new(), Vec::new(), process);
+            let at = |layer: usize, low: f64| -> f64 {
+                (sliced.fills_by.iter().flat_map(|fills| &fills[layer]))
+                    .filter(|path| path.role == edge_extrusion::Role::SparseInfill)
+                    .filter(|path| {
+                        let x = edge_geom::unscaled(path.points[0].x);
+                        (low..low + 12.0).contains(&x)
+                    })
+                    .map(edge_extrusion::ExtrusionPath::length_mm)
+                    .sum()
+            };
+            (0..50)
+                .map(|layer| (at(layer, -1.0), at(layer, 14.0)))
+                .collect()
+        };
+        let base = r#""top_shell_layers": "3", "top_shell_thickness": "0",
+            "sparse_infill_density": "15%""#;
+        let plain = lines(&[], &format!("{{{base}}}"));
+        let on = format!(
+            r#"{{{base}, "under_top_infill_layers": "2", "under_top_infill_density": "60%",
+                "under_top_infill_scope": "topmost"}}"#
+        );
+        // Layers 0 to 24 and 0 to 49, the top three solid.
+        let changed = |found: &[(f64, f64)]| -> (Vec<usize>, Vec<usize>) {
+            let more = |one: fn(&(f64, f64)) -> f64| -> Vec<usize> {
+                (0..50)
+                    .filter(|&at| one(&found[at]) > 2.0 * one(&plain[at]))
+                    .collect()
+            };
+            (more(|pair| pair.0), more(|pair| pair.1))
+        };
+        assert_eq!(changed(&lines(&[], &on)), (vec![20, 21], vec![45, 46]));
+        // The second one's own, and none of its own.
+        let own = [("under_top_infill_layers", "4")];
+        assert_eq!(
+            changed(&lines(&own, &on)),
+            (vec![20, 21], vec![43, 44, 45, 46])
+        );
+        let none = [("under_top_infill_layers", "0")];
+        assert_eq!(changed(&lines(&none, &on)), (vec![20, 21], vec![]));
+    }
+
+    #[test]
     fn walls_cut_over_a_top_are_not_laid_with_those_that_go_round_it() {
         // One wall on tops for both cubes, the second one's grown: its
         // inner walls are cut there, and the first one's are not. Were

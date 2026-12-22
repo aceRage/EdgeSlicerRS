@@ -452,18 +452,6 @@ const SILENT: &[Silent] = &[
     // Fill.cpp l.1526: one pattern over a layer's whole surface.
     silent("top_surface_global_fill", Is("0")),
     silent("bottom_surface_global_fill", Is("0")),
-    // Fill.cpp l.1541: sparse fill that doesn't cross itself.
-    silent("sparse_infill_strategy", Is("default")),
-    // PrintObject.cpp: sparse fill made denser right below top shells.
-    gate(
-        "under_top_infill_layers",
-        Is("0"),
-        &[
-            "under_top_infill_density",
-            "under_top_infill_min_width",
-            "under_top_infill_scope",
-        ],
-    ),
     // PrintObject.cpp l.554.
     silent("separated_infills", Is("0")),
     // CurvedTops.cpp: top surfaces bent to follow the model's slope.

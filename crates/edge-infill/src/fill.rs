@@ -69,12 +69,21 @@ pub struct FillParams {
     /// fill. None lays it as all solid fill inside the part is. See
     /// [`fill_under_tops`].
     pub under_top: Option<(bool, bool)>,
+    /// The density sparse fill right below top shells gets, where the
+    /// object asks for more than it has there and its pattern can be laid
+    /// so ([`crate::Reinforcement`]).
+    pub reinforced: Option<f64>,
+    /// Whether the lines of a grid, triangles, tri-hexagon, cubic or
+    /// quarter cubic pattern turn back where they would cross
+    /// (`sparse_infill_strategy` at `non_crossing`). False for any other.
+    pub non_crossing: bool,
     /// How much the corners of a sparse pattern are rounded, from 0 to
     /// 1, and the G-code resolution in mm the rounded corners keep to
     /// (`sparse_infill_smooth_factor`, `resolution`): only for the
     /// patterns the reference rounds (PrintConfig.hpp
     /// `is_smoothable_infill_pattern`: Hilbert curve, octagram spiral,
-    /// honeycomb, 3D honeycomb and cross hatch). None leaves them sharp.
+    /// honeycomb, 3D honeycomb and cross hatch, and those whose lines
+    /// turn back at their crossings). None leaves them sharp.
     pub smooth: Option<(f64, f64)>,
     /// Whether lines laid in the fill's own direction turn a quarter on
     /// odd layers, as they do unless Z contouring keeps them steady
@@ -935,6 +944,30 @@ pub fn fill_within(
                     edge_clip::offset(std::slice::from_ref(&surface.area), inset, Join::MITER)?;
                 let line = flow.scaled_spacing();
                 let joining = sparse_joining(line);
+                if params.non_crossing {
+                    let made = turned_back(
+                        &surface.area,
+                        params,
+                        (origin, layer_index),
+                        (line_width, inset),
+                        scale(ref_spacing),
+                        joining,
+                    )?;
+                    // A grid's paths are not turned when they are ordered.
+                    let part = if params.pattern == Pattern::Grid {
+                        part | ExtrusionPath::KEPT_WAY
+                    } else {
+                        part
+                    };
+                    paths.extend(made.into_iter().map(|points| ExtrusionPath {
+                        points,
+                        role,
+                        flow,
+                        in_turn: false,
+                        part,
+                    }));
+                    continue;
+                }
                 // Each direction's lines pass through the origin. None
                 // lies within a line's spacing of the area's own edge,
                 // where it would only retrace the wall (`make_fill_lines`).
@@ -1189,6 +1222,71 @@ pub fn fill_within(
     Ok(paths)
 }
 
+/// An area's sparse lines where they turn back at their crossings
+/// (FillRectilinear.cpp `fill_surface_trapezoidal`), about the object's
+/// middle and on this layer: `width` a line's in whole units, `inset` what
+/// their ends keep off the area's edge, `spacing` the one they are joined
+/// by.
+fn turned_back(
+    area: &ExPolygon,
+    params: &FillParams,
+    (origin, layer): (Point2, usize),
+    (width, inset): (Coord, Coord),
+    spacing: f64,
+    joining: lines::Joining,
+) -> Result<Vec<Vec<Point2>>, FillError> {
+    let angle = params.sparse_angle + FRAC_PI_2 + crate::turning::frame_turn(params.pattern);
+    let (sin, cos) = angle.sin_cos();
+    let turned = |p: &Point2| {
+        let (x, y) = ((p.x - origin.x) as f64, (p.y - origin.y) as f64);
+        Point2 {
+            x: (x * cos + y * sin).round() as Coord,
+            y: (y * cos - x * sin).round() as Coord,
+        }
+    };
+    let ring = |ring: &edge_geom::Polygon| edge_geom::Polygon {
+        points: ring.points.iter().map(turned).collect(),
+    };
+    let area = [ExPolygon {
+        contour: ring(&area.contour),
+        holes: area.holes.iter().map(ring).collect(),
+    }];
+    let mut rows = crate::turning::rows(
+        params.pattern,
+        &area[0].contour.points,
+        width,
+        f64::from(params.density as f32),
+        params.z * edge_geom::UNITS_PER_MM,
+        layer,
+    );
+    if let Some((factor, resolution)) = params.smooth {
+        crate::smooth::smooth_lines(&mut rows, factor, resolution * edge_geom::UNITS_PER_MM);
+    }
+    // Cut twice, as there: to half a line past the area, then to where the
+    // lines may end, or to the area itself where nothing is left of that.
+    let rows = edge_clip::clip_lines(&rows, &edge_clip::offset(&area, width / 2, Join::MITER)?)?;
+    let mut inside = edge_clip::offset(&area, inset, Join::MITER)?;
+    if inside.is_empty() {
+        inside = area.to_vec();
+    }
+    let mut pieces = edge_clip::clip_lines(&rows, &inside)?;
+    pieces.retain(|piece| {
+        let length: f64 = (piece.windows(2))
+            .map(|pair| ((pair[1].x - pair[0].x) as f64).hypot((pair[1].y - pair[0].y) as f64))
+            .sum();
+        length >= 0.8 * spacing
+    });
+    let mut joined = lines::connected(pieces, &inside, spacing, joining);
+    for p in joined.iter_mut().flatten() {
+        let (x, y) = (p.x as f64, p.y as f64);
+        *p = Point2 {
+            x: (x * cos - y * sin).round() as Coord + origin.x,
+            y: (x * sin + y * cos).round() as Coord + origin.y,
+        };
+    }
+    Ok(joined)
+}
+
 /// As [`fill_within`], with the solid fill inside the part that lies
 /// under a top surface of the layer above (`upper_tops`) laid by
 /// [`FillParams::under_top`], where that is set (Fill.cpp `group_fills`,
@@ -1234,6 +1332,41 @@ pub fn fill_under_tops(
     append_parts(
         &mut paths,
         fill_within(&under, layer_index, &own, frame_of, no_overlap)?,
+    );
+    Ok(paths)
+}
+
+/// As [`fill_under_tops`], with the sparse fill in `mask` as dense as
+/// [`FillParams::reinforced`] says: a fill of its own after the rest of the
+/// layer, as the reference's (Fill.cpp `group_fills`).
+pub fn fill_layer(
+    surfaces: &[Surface],
+    upper_tops: &[ExPolygon],
+    mask: &[ExPolygon],
+    layer_index: usize,
+    params: &FillParams,
+    frame_of: &dyn Fn(&Surface) -> Frame,
+    no_overlap: &[ExPolygon],
+) -> Result<Vec<ExtrusionPath>, FillError> {
+    let split = match params.reinforced {
+        Some(density) => crate::split_reinforced(surfaces, mask)?.map(|split| (density, split)),
+        None => None,
+    };
+    let Some((density, (rest, dense))) = split else {
+        return fill_under_tops(
+            surfaces,
+            upper_tops,
+            layer_index,
+            params,
+            frame_of,
+            no_overlap,
+        );
+    };
+    let mut paths = fill_under_tops(&rest, upper_tops, layer_index, params, frame_of, no_overlap)?;
+    let own = FillParams { density, ..*params };
+    append_parts(
+        &mut paths,
+        fill_within(&dense, layer_index, &own, frame_of, no_overlap)?,
     );
     Ok(paths)
 }
@@ -1909,6 +2042,8 @@ mod tests {
             top_density: 1.0,
             bottom_density: 1.0,
             under_top: None,
+            reinforced: None,
+            non_crossing: false,
             smooth: None,
             alternate: true,
             sparse_link_max: 0.0,
@@ -2999,6 +3134,8 @@ mod tests {
         // Unset, a top above changes nothing.
         let plain = FillParams {
             under_top: None,
+            reinforced: None,
+            non_crossing: false,
             ..params
         };
         let unset =
@@ -3351,6 +3488,64 @@ mod tests {
         assert!(lines > 10.0 * loops, "{lines} {loops}");
         let alone = fill(&both[..1], 0, &telling_narrow()).unwrap();
         assert!(alone.iter().all(ExtrusionPath::looped));
+    }
+
+    /// Fill.cpp `group_fills`: "Only split the final sparse polygons".
+    #[test]
+    fn sparse_fill_below_a_top_is_laid_as_dense_as_asked() {
+        let square = |x0: f64, x1: f64| ExPolygon {
+            contour: Polygon {
+                points: [(x0, 0.0), (x1, 0.0), (x1, 40.0), (x0, 40.0)]
+                    .map(|(x, y)| Point2::from_mm(x, y))
+                    .to_vec(),
+            },
+            holes: Vec::new(),
+        };
+        let sparse = [Surface::new(SurfaceKind::Sparse, square(0.0, 80.0))];
+        let params = FillParams {
+            sparse_link_max: 0.0,
+            sparse_anchor: 0.0,
+            ..params(Pattern::Grid, 0.1)
+        };
+        let dense = FillParams {
+            reinforced: Some(0.4),
+            ..params
+        };
+        let frame = |_: &Surface| Frame {
+            origin: params.origin,
+            bounds: None,
+        };
+        let mask = [square(40.0, 80.0)];
+        let length = |params: &FillParams, high: bool| -> f64 {
+            fill_layer(&sparse, &[], &mask, 2, params, &frame, &[])
+                .unwrap()
+                .iter()
+                .filter(|path| {
+                    let middle = (path.points[0].x + path.points.last().unwrap().x) / 2;
+                    (middle > edge_geom::scaled(40.0)) == high
+                })
+                .map(ExtrusionPath::length_mm)
+                .sum()
+        };
+        // Four times the lines in the half that is masked, near enough, and
+        // as many as before in the other: the same half as if it were alone.
+        let half = |density: f64, x0: f64, x1: f64| -> f64 {
+            let area = [Surface::new(SurfaceKind::Sparse, square(x0, x1))];
+            let params = FillParams { density, ..params };
+            (fill_within(&area, 2, &params, &frame, &[]).unwrap().iter())
+                .map(ExtrusionPath::length_mm)
+                .sum()
+        };
+        assert_eq!(length(&dense, true), half(0.4, 40.0, 80.0));
+        assert_eq!(length(&dense, false), half(0.1, 0.0, 40.0));
+        assert!(length(&dense, true) > 3.0 * length(&dense, false));
+        // Without the setting the mask is nothing.
+        let whole: f64 = (fill_within(&sparse, 2, &params, &frame, &[])
+            .unwrap()
+            .iter())
+        .map(ExtrusionPath::length_mm)
+        .sum();
+        assert_eq!(length(&params, true) + length(&params, false), whole);
     }
 
     #[test]

@@ -261,6 +261,79 @@ fn frame_of(
         })
 }
 
+/// Where each layer's sparse fill is made denser below top shells
+/// (`under_top_infill_layers`), object by object, as each is set and has
+/// its own highest top. `spacing` is a region's sparse line spacing on a
+/// layer. Empty layers where nothing asks for it.
+fn reinforced_layers(
+    surfaces: &[Vec<Vec<edge_infill::Surface>>],
+    settings: &[&edge_infill::InfillSettings],
+    objects: &[(Point2, Point2, Point2)],
+    outlines: &[&[ExPolygon]],
+    spacing: &dyn Fn(usize, usize) -> Result<f64, Failure>,
+) -> Result<Vec<Vec<ExPolygon>>, Failure> {
+    use edge_infill::SurfaceKind::{InternalSolid, Sparse, Top};
+    let mut masks = vec![Vec::new(); outlines.len()];
+    if settings.iter().all(|own| own.reinforcement.is_none()) {
+        return Ok(masks);
+    }
+    // Each object by its bounds; anything in none of them together.
+    let object_of = |surface: &edge_infill::Surface| {
+        frame_of(objects, surface.area.contour.points.first().copied())
+            .map(|frame| (frame.origin, frame.bounds))
+    };
+    let mut found = Vec::new();
+    for surface in surfaces.iter().flatten().flatten() {
+        let object = object_of(surface);
+        if !found.contains(&object) {
+            found.push(object);
+        }
+    }
+    for object in found {
+        let mut how = None;
+        let mut columns = vec![edge_infill::Column::default(); outlines.len()];
+        for (slot, layers) in surfaces.iter().enumerate() {
+            let own = settings[slot];
+            let density = own.sparse_infill_density_percent / 100.0;
+            let shelled = own.top_shell_layers > 0 && own.top_surface_density > 0.0;
+            for (index, layer) in layers.iter().enumerate() {
+                let column = &mut columns[index];
+                let mut any = false;
+                for surface in layer.iter().filter(|surface| object_of(surface) == object) {
+                    any = true;
+                    let area = || surface.area.clone();
+                    match surface.kind {
+                        Top if shelled => column.tops.push(area()),
+                        InternalSolid => column.solid.push(area()),
+                        Sparse if own.can_reinforce && density > 0.0 => {
+                            column.sparse.push(area());
+                            if (own.reinforcement).is_some_and(|how| density >= how.density) {
+                                column.dense.push(area());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if any {
+                    // One for all its regions: a part cannot set it.
+                    how = how.or(own.reinforcement);
+                    column.outline = Some(outlines[index]);
+                    if own.can_reinforce && density > 0.0 {
+                        column.spacing = column.spacing.max(spacing(slot, index)?);
+                    }
+                }
+            }
+        }
+        if let Some(how) = how {
+            let own = edge_infill::reinforced(&columns, &how)?;
+            for (mask, own) in masks.iter_mut().zip(own) {
+                mask.extend(own);
+            }
+        }
+    }
+    Ok(masks)
+}
+
 /// An object's first layer as the brim sees it: its number, its
 /// footprint, how tall it stands, and the first layer as printed where its
 /// brim follows that (`edge_adhesion::Footing`).
@@ -2052,6 +2125,24 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let tops: Vec<f64> = (0..layers.len())
             .map(|index| heights.top_of(index))
             .collect();
+        // Where the sparse fill is made denser below top shells
+        // (`under_top_infill_layers`): the lines a bridge is run out to are
+        // those that are then laid.
+        let reinforced = reinforced_layers(
+            &anchored_by,
+            &stages.iter().map(|stage| &stage.infill).collect::<Vec<_>>(),
+            &middles,
+            &outlines,
+            &|slot, index| {
+                Ok(if index == 0 {
+                    params_of(slot, 0)?.sparse_spacing
+                } else {
+                    (stages[slot].infill)
+                        .sparse_flow(heights.height_of(index))?
+                        .spacing
+                })
+            },
+        )?;
         let sparse_lines = |index: usize| -> Result<Vec<Vec<Point2>>, Failure> {
             let mut lines = Vec::new();
             for (filament, surfaces) in anchored_by.iter().enumerate() {
@@ -2065,9 +2156,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 let params = params_of(filament, index)?;
                 lines.extend(
-                    edge_infill::fill_within(&sparse, index, &params, &frame, &[])?
-                        .into_iter()
-                        .map(|path| path.points),
+                    edge_infill::fill_layer(
+                        &sparse,
+                        &[],
+                        &reinforced[index],
+                        index,
+                        &params,
+                        &frame,
+                        &[],
+                    )?
+                    .into_iter()
+                    .map(|path| path.points),
                 );
             }
             Ok(lines)
@@ -2099,7 +2198,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 Some(most) => {
                     let plan = edge_infill::combination_plan(&layer_heights, most);
                     let (clearance, least) = own.combination_clearance(layer_height)?;
-                    edge_infill::combine_infill(surfaces, &layer_heights, &plan, clearance, least)?
+                    edge_infill::combine_infill(
+                        surfaces,
+                        &layer_heights,
+                        &plan,
+                        &reinforced,
+                        clearance,
+                        least,
+                    )?
                 }
                 None => vec![None; surfaces.len()],
             });
@@ -2202,9 +2308,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     Vec::new()
                 };
                 if alike.len() == 1 {
-                    let mut paths = edge_infill::fill_under_tops(
+                    let mut paths = edge_infill::fill_layer(
                         &bridged_by[filament][index],
                         &upper_tops,
+                        &reinforced[index],
                         index,
                         &params,
                         &frame,
@@ -2223,9 +2330,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map(|slot| walls_by[*slot][index].infill_no_overlap.as_slice()),
                 )
                 .map_err(|e| e.to_string())?;
-                let mut paths = edge_infill::fill_under_tops(
+                let mut paths = edge_infill::fill_layer(
                     &merged,
                     &upper_tops,
+                    &reinforced[index],
                     index,
                     &params,
                     &frame,
