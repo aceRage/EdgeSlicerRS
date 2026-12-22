@@ -760,10 +760,15 @@ pub fn write_timed(
     // bridges of the next go slower over (PrintObject.cpp
     // `estimate_curled_extrusions`: with the overhang speeds on anywhere).
     let curled = if (settings.iter().chain(regions)).any(PrintSettings::slows_over_curls) {
-        curled::estimate(layers, &groups, |index| match own.get(index) {
-            Some((_, number)) => *number == 0,
-            None => index == 0,
-        })
+        curled::estimate(
+            layers,
+            &groups,
+            settings[first].own_heights,
+            |index| match own.get(index) {
+                Some((_, number)) => *number == 0,
+                None => index == 0,
+            },
+        )
     } else {
         Vec::new()
     };
@@ -3838,14 +3843,11 @@ impl Writer<'_> {
         // The nozzle itself moves up with the layer's first travel.
         self.state.z = z;
         self.state.max_z = self.state.max_z.max(top);
-        self.below = if own == 0 {
-            None
+        if own == 0 {
+            (self.below, self.ground) = (None, None);
         } else {
-            self.beneath(layer.below)
-        };
-        self.ground = (layer.landing)
-            .filter(|_| self.below.is_some())
-            .and_then(overhang::Ground::new);
+            self.lies_on(layer);
+        }
 
         // A layer that may still be too short once slowed ends with a
         // pause laid out for it, kept or dropped once its time is known
@@ -4036,7 +4038,7 @@ impl Writer<'_> {
             }
         }
         for (offset, layer) in parts.iter().enumerate() {
-            self.pass_beneath(layer.below);
+            self.pass_beneath(layer);
             // To the tower, a tool change and a picture from over a pass.
             if layer.filament != self.state.tool
                 || !layer.tower.is_empty()

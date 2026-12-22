@@ -4277,6 +4277,87 @@ fn walls_go_slower_over_corners_that_curled_up() {
 }
 
 #[test]
+fn an_edge_that_curled_up_waits_for_its_own_object() {
+    // The same three walls, with another object's layer between the second
+    // and the third: the curled corners are still beneath the third.
+    let walls = [
+        [wall(0.3, 0.3, 20.0, 0)],
+        [wall(0.0, 0.0, 20.6, 0)],
+        [wall(60.0, 0.0, 20.0, 0)],
+        [wall(0.0, 0.0, 20.6, 0)],
+    ];
+    let outline = |x: f64, y: f64, side: f64| {
+        [ExPolygon {
+            contour: wall(x, y, side, 0).polygon,
+            holes: Vec::new(),
+        }]
+    };
+    let beneath = [
+        outline(0.09, 0.09, 20.42),
+        outline(59.79, -0.21, 20.42),
+        outline(-0.21, -0.21, 21.02),
+    ];
+    let layers: Vec<Layer> = (walls.iter().zip([0.2, 0.4, 0.5, 0.6]).enumerate())
+        .map(|(index, (walls, z))| Layer {
+            z,
+            below: index.checked_sub(1).map_or(&[], |below| &beneath[below]),
+            ..one_layer(walls, &[0..1], &[])[0]
+        })
+        .collect();
+    let settings = PrintSettings {
+        slowdown_for_curled_perimeters: true,
+        own_heights: true,
+        overhang_speeds: [100.0, 50.0, 30.0, 10.0].map(FloatOrPercent::Value),
+        ..overhanging()
+    };
+    let (text, _) = print(&layers, &settings);
+    let last = text.split(";Z:0.600").nth(1).unwrap();
+    let last = format!(";TYPE:Outer wall\n{last}");
+    let speeds: Vec<f64> = (laid_at(&last, "Outer wall").iter())
+        .map(|(speed, _)| *speed)
+        .collect();
+    assert!(speeds.iter().any(|speed| *speed < 199.0), "{speeds:?}");
+}
+
+#[test]
+fn each_copy_of_a_pass_has_its_own_supports_beneath() {
+    // Two copies printed in one pass, over nothing but supports: the lower
+    // one with none noted, so that its wall is a bridge, and the upper one
+    // on them.
+    let walls = [[wall(0.0, 0.0, 10.0, 0)], [wall(30.0, 0.0, 10.0, 0)]];
+    let elsewhere = [ExPolygon {
+        contour: wall(80.0, 80.0, 5.0, 0).polygon,
+        holes: Vec::new(),
+    }];
+    let landings = [Landing::Nowhere, Landing::Everywhere];
+    let pass = Pass {
+        anchor: 0.4,
+        top: 0.45,
+        height: 0.25,
+    };
+    let first = [walls[0][0].clone(), walls[1][0].clone()];
+    let [first] = one_layer(&first, &[0..1, 1..2], &[]);
+    let of_pass = |copy: usize| Layer {
+        z: [0.4, 0.45][copy],
+        below: &elsewhere,
+        landing: Some(&landings[copy]),
+        pass: Some(pass),
+        ..one_layer(&walls[copy], std::slice::from_ref(&(0..1)), &[])[0]
+    };
+    let mut settings = PrintSettings {
+        over_support_surfaces: true,
+        ..overhanging()
+    };
+    settings.plate.labels = vec![copy_at("a", 0, 1, 0.0), copy_at("b", 1, 2, 30.0)];
+    let (text, _) = print(&[first, of_pass(0), of_pass(1)], &settings);
+    let pass = text.split(";LAYER_CHANGE").nth(2).unwrap();
+    let features: Vec<&str> = (pass.lines())
+        .filter_map(|line| line.strip_prefix(";TYPE:"))
+        .collect();
+    assert_eq!(features, ["Overhang wall", "Wall over support"], "{pass}");
+}
+
+#[test]
 fn a_bridge_line_is_slowed_where_it_ends_half_on_its_anchor() {
     // Two posts 10 mm apart, and lines across that reach either 3 mm onto
     // them or end right at the edge of the second.

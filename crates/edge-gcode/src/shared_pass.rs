@@ -11,7 +11,7 @@ use std::io::{self, Write};
 
 use edge_geom::Point2;
 
-use crate::overhang::Below;
+use crate::overhang::{Below, Ground};
 use crate::{GcodeError, Layer, Writer, distance};
 
 /// How far over the pass a tool goes to its first copy when it was changed
@@ -88,11 +88,20 @@ impl Writer<'_> {
         self.state.pass.is_some()
     }
 
-    /// The outline beneath a layer of a pass, each having its own.
-    pub(crate) fn pass_beneath(&mut self, below: &[edge_geom::ExPolygon]) {
+    /// What is beneath a layer of a pass, each having its own.
+    pub(crate) fn pass_beneath(&mut self, layer: &Layer<'_>) {
         if self.in_pass() {
-            self.below = self.beneath(below);
+            self.lies_on(layer);
         }
+    }
+
+    /// Takes in the outline beneath a layer above the first, and where
+    /// supports are.
+    pub(crate) fn lies_on(&mut self, layer: &Layer<'_>) {
+        self.below = self.beneath(layer.below);
+        self.ground = (layer.landing)
+            .filter(|_| self.below.is_some())
+            .and_then(Ground::new);
     }
 
     /// What a layer's walls are measured against to find where they

@@ -389,15 +389,27 @@ fn annotated(path: &[(f64, f64)], beneath: &Pieces, width: f64) -> (Vec<(f64, f6
     (points, curvature)
 }
 
+/// The outlines beneath a layer's parts, each once.
+fn outlines(parts: &[Layer<'_>]) -> Vec<Below> {
+    let mut seen: Vec<&[edge_geom::ExPolygon]> = Vec::new();
+    for part in parts {
+        if !seen.iter().any(|below| std::ptr::eq(*below, part.below)) {
+            seen.push(part.below);
+        }
+    }
+    (seen.into_iter())
+        .filter_map(|below| Below::new(below, 1.0))
+        .collect()
+}
+
 /// The outer walls of a layer's parts, each piece with how far it stands up,
 /// from those of the layer beneath (one round of `estimate_malformations`).
 fn layer(parts: &[Layer<'_>], beneath: &Pieces) -> Pieces {
     let mut pieces = Vec::new();
     let place = |point: &Point2| (unscaled(point.x), unscaled(point.y));
-    // Every part of a layer has the same outline under it.
-    let outline = (parts.first())
-        .filter(|_| !beneath.is_empty())
-        .and_then(|part| Below::new(part.below, 1.0));
+    // Every part of a layer has the same outline under it, but for those of
+    // objects printed in one pass.
+    let outlines = outlines(if beneath.is_empty() { &[] } else { parts });
     let mut add = |path: Vec<(f64, f64)>, width: f64, thick: f64| {
         if path.len() < 2 {
             return;
@@ -410,9 +422,8 @@ fn layer(parts: &[Layer<'_>], beneath: &Pieces) -> Pieces {
             let near = beneath.nearest(middle.0, middle.1, 3.0 * width);
             let up = near.map_or(0.0, |(away, piece)| {
                 // "correctify the distance sign using slice polygons"
-                let within = (outline.as_ref()).is_some_and(|outline| {
-                    outline.distance(middle.0, middle.1) + 0.5 * width < 0.0
-                });
+                let within = (outlines.iter())
+                    .any(|outline| outline.distance(middle.0, middle.1) + 0.5 * width < 0.0);
                 height(
                     if within { -away } else { away },
                     0.5 * (curvature[at - 1] + curvature[at]),
@@ -452,10 +463,13 @@ fn layer(parts: &[Layer<'_>], beneath: &Pieces) -> Pieces {
 ///
 /// The reference goes object by object. Here the plate's objects are taken
 /// together, which comes to the same for any that stand further apart than
-/// ten line widths.
+/// ten line widths. With objects of their `own_heights` a layer has only
+/// some of them on it, and the last layer of each other one stays as it was
+/// until the next of its own is laid on it.
 pub(crate) fn estimate(
     layers: &[Layer<'_>],
     groups: &[std::ops::Range<usize>],
+    own_heights: bool,
     starts: impl Fn(usize) -> bool,
 ) -> Vec<Pieces> {
     let mut beneath = Pieces::default();
@@ -464,7 +478,19 @@ pub(crate) fn estimate(
             if starts(index) {
                 beneath = Pieces::default();
             }
-            beneath = layer(&layers[group.clone()], &beneath);
+            let parts = &layers[group.clone()];
+            let mut now = layer(parts, &beneath);
+            if own_heights && !beneath.is_empty() {
+                let covered = outlines(parts);
+                let kept = (beneath.pieces.iter())
+                    .filter(|piece| {
+                        let (x, y) = (0.5 * (piece.a.0 + piece.b.0), 0.5 * (piece.a.1 + piece.b.1));
+                        !(covered.iter()).any(|outline| outline.distance(x, y) < TOLERANCE)
+                    })
+                    .copied();
+                now = Pieces::new(now.pieces.into_iter().chain(kept).collect());
+            }
+            beneath = now;
             Pieces::new(
                 (beneath.pieces.iter())
                     .filter(|piece| piece.height > TOLERANCE)
