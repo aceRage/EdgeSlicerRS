@@ -109,11 +109,8 @@ fn escaped(text: &str) -> String {
 /// A setting as the reference writes it in a G-code file's settings
 /// block (Config.cpp `serialize`): a list of numbers joined by commas, a
 /// list of texts by semicolons with any that hold spaces, escapes or a
-/// semicolon in quotes (`escape_strings_cstyle`). **Differs** from the
-/// pinned reference over the semicolon: there (Config.cpp l.95-101) an
-/// item holding one ("brim_type;enable_support" in
-/// `different_settings_to_system`) is written bare and read back as
-/// several; aceRage/EdgeSlicer#1035 fixes it as written here.
+/// semicolon in quotes (`escape_strings_cstyle`; an item holding a
+/// semicolon since aceRage/EdgeSlicer#1035).
 /// [`deserialized`] reads both forms.
 pub fn serialized(key: &str, value: &Value) -> String {
     match value {

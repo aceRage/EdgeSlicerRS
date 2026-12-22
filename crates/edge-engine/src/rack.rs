@@ -23,8 +23,7 @@
 //! filaments on rack nozzles of two sizes ([`check_one_size`]), which the
 //! reference only warns of.
 //!
-//! Two rules differ from the pinned reference on purpose, both its errors
-//! (work/cppfix/pin/RULE.md, shared with the C++ fix, PR 1163):
+//! Two rules are the reference's since aceRage/EdgeSlicer#1163:
 //! filaments pinned to a size spread over free nozzles of it ([`pin`],
 //! rule S), and a pin is honoured on an automatic filament map
 //! ([`settle_automatic`], [`pin_bars`], rules P and P2: filaments of
@@ -362,10 +361,8 @@ pub(crate) fn validate(settings: &Settings, used: &[u32]) -> Result<(), Failure>
         let Some(rack) = racks.get(extruder).filter(|rack| !rack.is_empty()) else {
             // Review change R4: a size pin on an extruder without a rack
             // whose own nozzle is of another size is refused, never sliced
-            // at the extruder's size without a word, as the pinned
-            // reference does (it skips an extruder without a rack, l.733;
-            // measured on h2c5_man_left06: 0.6 pin on the left, printed
-            // 0.4). C++ fix: aceRage/EdgeSlicer#1163.
+            // at the extruder's size without a word (the reference since
+            // aceRage/EdgeSlicer#1163).
             let own = nozzles.get(extruder).copied().unwrap_or(0.0);
             if slot_pin(settings, filament) == 0 && !same(own, pin) {
                 return Err(format!(

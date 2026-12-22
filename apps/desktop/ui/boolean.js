@@ -19,9 +19,8 @@
 // it was opened from cut the copy by stays, as the two share the
 // reference's `ObjectClipper`: the copy is drawn cut and a click goes
 // through what is cut away. The tool has no control of its own for it.
-// "Delete input" starts unticked each time the tool opens, as the fix to
-// the reference has it (aceRage/EdgeSlicer#1023: the pinned `on_set_state`
-// set local variables of the same names instead).
+// "Delete input" starts unticked each time the tool opens, as in the
+// reference since aceRage/EdgeSlicer#1023.
 (function (GL) {
   const M = GL.math;
 
