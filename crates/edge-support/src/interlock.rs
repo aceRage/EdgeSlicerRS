@@ -143,7 +143,11 @@ impl Woven {
                     part: 0,
                 });
             }
-            if !stripes.body {
+            if stripes.body {
+                for line in &mut paths[from..] {
+                    line.part = crate::WOVEN;
+                }
+            } else {
                 settings.asks_for(&mut paths[from..]);
             }
         }

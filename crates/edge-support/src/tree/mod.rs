@@ -454,7 +454,6 @@ fn toolpaths(
                     own,
                     stripe_line,
                 )?;
-                woven.lay(own, stripe_line, &flow, &mut paths)?;
                 let dense = geometry::union2(&contacts, &interfaces)?;
                 fill(
                     &dense,
@@ -466,6 +465,7 @@ fn toolpaths(
                     &mut paths,
                 )?;
                 own.asks_for(&mut paths[from..]);
+                woven.lay(own, stripe_line, &flow, &mut paths)?;
             }
             Ok(paths)
         })

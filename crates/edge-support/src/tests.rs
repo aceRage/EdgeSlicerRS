@@ -1817,3 +1817,49 @@ fn an_older_trees_islands_are_its_bodies() {
         }
     }
 }
+
+/// Two layers under the topmost dense one are stripes of the body's
+/// filament and of the dense layers' own by turns, solid, whatever kind of
+/// support it is; the topmost and what is under them stay as they are.
+#[test]
+fn dense_layers_are_woven_in_supports_of_every_kind() {
+    let layers = post_and_cap();
+    for (kind, style) in [
+        ("normal(auto)", "grid"),
+        ("tree(auto)", "tree_organic"),
+        ("tree(auto)", "tree_slim"),
+        ("tree(auto)", "tree_hybrid"),
+    ] {
+        let with = |interlock: &str| {
+            let json = r#"{"enable_support": "1", "support_type": "KIND",
+                "support_style": "STYLE", "line_width": "0.42", "support_line_width": "0.42",
+                "support_top_z_distance": "0.2", "support_interface_top_layers": "4",
+                "support_interface_spacing": "0.5", "support_interface_bottom_layers": "0",
+                "support_interface_filament": "2", "support_interface_interlock": "ON"}"#
+                .replace("KIND", kind)
+                .replace("STYLE", style)
+                .replace("ON", interlock);
+            let settings = Settings::from_json(&json).unwrap();
+            laid_by(&layers, &SupportSettings::from_settings(&settings).unwrap())
+        };
+        let (plain, woven) = (with("0"), with("1"));
+        for same in [45, 48] {
+            assert_eq!(plain[same], woven[same], "{style}, layer {same}");
+        }
+        for layer in [46, 47] {
+            let body = laid(&woven[layer], Role::Support) - laid(&plain[layer], Role::Support);
+            let dense = laid(&woven[layer], Role::SupportInterface);
+            assert!(
+                body > 300.0 && (body / dense - 1.0).abs() < 0.2,
+                "{style}, layer {layer}: {body} mm of the body's, {dense} of the dense"
+            );
+            for path in &woven[layer] {
+                match path.role {
+                    Role::SupportInterface => assert_eq!(path.part, 2),
+                    _ => assert!(path.part == WOVEN || path.part == 0),
+                }
+            }
+            assert!(woven[layer].iter().any(|path| path.part == WOVEN));
+        }
+    }
+}

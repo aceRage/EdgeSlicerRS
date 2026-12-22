@@ -1995,8 +1995,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             support_groups,
             raft.as_ref(),
         )?;
-        let support_filament =
-            crate::support_filaments::taken(&mut supports, crate::regions::filaments_in(settings));
+        let support_filament = crate::support_filaments::taken(
+            &mut supports,
+            crate::regions::filaments_in(settings),
+            crate::support_filaments::weaves_with(
+                settings,
+                (bodies.iter()).flat_map(|body| body_filaments(settings, &own, body)),
+            )?,
+        );
         heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
         // Supports are laid out for layers of one height: on an object of
         // layers of varying heights the gaps above and below them are

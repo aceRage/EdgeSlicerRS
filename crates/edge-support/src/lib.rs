@@ -430,6 +430,11 @@ impl Annotations {
 /// for, until [`generate_with`] has given the others the object's.
 const ANY: u32 = u32::MAX;
 
+/// The filament of a woven stripe of the body's ([`Interlock`]) where none
+/// is chosen for it: one the part is printed in, other than the dense
+/// layers'.
+pub const WOVEN: u32 = u32::MAX - 1;
+
 /// No annotations, for a [`Job`] made without any.
 #[cfg(test)]
 pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
@@ -545,6 +550,11 @@ pub fn generate_with(
             } as u32;
         } else if path.part == ANY {
             path.part = 0;
+        }
+        // A stripe of the body's in whichever filament is in use: not in the
+        // dense layers', which may be all its layer has.
+        if path.part == WOVEN && settings.filament != 0 {
+            path.part = settings.filament as u32;
         }
         for point in &mut path.points {
             point.x += centre.x;
