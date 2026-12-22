@@ -2367,7 +2367,8 @@ of another size than their own are refused, where the reference names each
 filament's own tool. A filament kept on the left or the right nozzle of a
 Bambu printer (`filament_side_pin`, `crates/edge-engine/src/side_pins.rs`)
 stays there and the others are shared out around it, which the reference
-does in its window only, once. Nozzles
+does in its window only, once (its slicing of a file does not read the
+setting). Nozzles
 of two sizes (0.4 + 0.6) print each filament with a system process of its
 nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
