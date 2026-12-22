@@ -253,6 +253,7 @@ pub(crate) fn apply(
     layers: &mut [LayerRegions],
     shares: &mut [Vec<Vec<ExPolygon>>],
     used: &[usize],
+    polyholes: &[Option<Polyholes>],
 ) -> Result<CircleMarks, Failure> {
     let mut marks = CircleMarks::default();
     if let Some(circles) = &settings.circles {
@@ -284,32 +285,35 @@ pub(crate) fn apply(
             marks.0.push(marked);
         }
     }
-    if let Some(polyholes) = &settings.polyholes {
+    if polyholes.iter().any(Option::is_some) {
         if shares.is_empty() {
             let filament = used.first().copied().unwrap_or(1);
+            let polyholes = polyholes[0];
             let mut by_layer: Vec<Vec<Share<'_>>> = layers
                 .iter_mut()
                 .map(|layer| {
                     vec![Share {
                         filament,
                         nozzle_diameter: settings.nozzle(filament),
+                        polyholes,
                         regions: &mut layer.regions,
                     }]
                 })
                 .collect();
-            edge_slice::hole_to_polyholes(&mut by_layer, polyholes);
+            edge_slice::hole_to_polyholes(&mut by_layer);
         } else {
             let mut by_layer: Vec<Vec<Share<'_>>> = (0..layers.len()).map(|_| Vec::new()).collect();
-            for (own, filament) in shares.iter_mut().zip(used) {
+            for ((own, filament), polyholes) in shares.iter_mut().zip(used).zip(polyholes) {
                 for (layer, regions) in by_layer.iter_mut().zip(own.iter_mut()) {
                     layer.push(Share {
                         filament: *filament,
                         nozzle_diameter: settings.nozzle(*filament),
+                        polyholes: *polyholes,
                         regions,
                     });
                 }
             }
-            let replaced = edge_slice::hole_to_polyholes(&mut by_layer, polyholes);
+            let replaced = edge_slice::hole_to_polyholes(&mut by_layer);
             follow(layers, &replaced);
         }
     }
@@ -647,7 +651,14 @@ mod tests {
                 "hole_limit_min": ["0", "0"], "hole_limit_max": ["1", "1"]}"#,
         )
         .unwrap();
-        let marks = apply(&settings, &mut layers, &mut shares, &[1, 2]).unwrap();
+        let marks = apply(
+            &settings,
+            &mut layers,
+            &mut shares,
+            &[1, 2],
+            &[settings.polyholes; 2],
+        )
+        .unwrap();
         // Filament 1: 0.1 mm larger, then 4 * 2.6 = 10 sides (10.4).
         // Filament 2: 0.2 mm larger, then 4 * 2.7 / 2 = 5 sides (5.4).
         for layer in 0..4 {
@@ -687,7 +698,7 @@ mod tests {
                 open_chains: 0,
             })
             .collect();
-        let marks = apply(&settings, &mut alone, &mut [], &[2]).unwrap();
+        let marks = apply(&settings, &mut alone, &mut [], &[2], &[settings.polyholes]).unwrap();
         assert!(
             alone
                 .iter()
@@ -698,7 +709,7 @@ mod tests {
         let mut untouched = vec![alone[0].clone()];
         untouched[0].regions = vec![plate(0.0, 2.5)];
         let off = read("{}").unwrap();
-        let marks = apply(&off, &mut untouched, &mut [], &[1]).unwrap();
+        let marks = apply(&off, &mut untouched, &mut [], &[1], &[off.polyholes]).unwrap();
         assert_eq!(untouched[0].regions, vec![plate(0.0, 2.5)]);
         assert!(marks.0.is_empty());
     }

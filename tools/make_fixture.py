@@ -448,12 +448,20 @@ out, source, shape = sys.argv[1:4]
 # A change is a setting of the project's; "object:key=value" one of the
 # object's own; "partN:key=value" one of box N's own (from 1), a modifier's
 # among them; "range:LOW:HIGH:key=value" one of a height range of the object
-# from LOW to HIGH mm (Metadata/layer_config_ranges.xml).
-changes, own, ranges = {}, {}, {}
+# from LOW to HIGH mm (Metadata/layer_config_ranges.xml). "second:key=value"
+# stands a second object of the same shape behind the first, 45 mm further
+# back, and sets that for it; "second:=" sets nothing. An object is in
+# filament 1 unless "object:extruder=N"; "object:extruder=" gives it none, as
+# a shape with nothing set on it has none.
+changes, own, ranges, second = {}, {}, {}, None
 for arg in sys.argv[4:]:
     head, _, value = arg.partition("=")
     if head.startswith("object:"):
         own.setdefault("object", {})[head[7:]] = value
+    elif head.startswith("second:"):
+        second = second or {}
+        if head[7:]:
+            second[head[7:]] = value
     elif head.startswith("part") and ":" in head:
         number, key = head[4:].split(":", 1)
         own.setdefault(int(number), {})[key] = value
@@ -477,13 +485,16 @@ for index, (v, t) in enumerate(solids):
     objects.append("\n".join(xml))
 parent = len(solids) + 1
 components = "".join('<component objectid="%d"/>' % (i + 1) for i in range(len(solids)))
+twin = ("", "") if second is None else (
+    f'  <object id="{parent + 1}" type="model"><components>{components}</components></object>\n',
+    f'<item objectid="{parent + 1}" transform="1 0 0 0 1 0 0 0 1 0 45 0"/>')
 model = f'''<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
  <resources>
 {chr(10).join(objects)}
   <object id="{parent}" type="model"><components>{components}</components></object>
- </resources>
- <build><item objectid="{parent}"/></build>
+{twin[0]} </resources>
+ <build><item objectid="{parent}"/>{twin[1]}</build>
 </model>
 '''
 settings = json.loads(zipfile.ZipFile(source).read("Metadata/project_settings.config"))
@@ -493,21 +504,28 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n</Types>\n')
     z.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n</Relationships>\n')
     z.writestr("3D/3dmodel.model", model)
-    if shape in KINDS or own:
+    if shape in KINDS or own or second is not None:
         # As the reference saves it: the object's name, filament and own
         # settings, then each part's kind, name, filament and settings.
         def metadata(values, indent):
             return "".join(f'\n{indent}<metadata key="{k}" value="{v}"/>' for k, v in values.items())
         kinds = KINDS.get(shape, ["normal_part"] * len(solids))
+        def twin_config(name, number, values):
+            values = {"extruder": "1", **values}
+            if not values["extruder"]:
+                del values["extruder"]
+            return (f'  <object id="{number}">\n    <metadata key="name" value="{name}"/>'
+                    + metadata(values, "    ") + f'{parts}\n  </object>\n')
         parts = "".join(
             f'\n    <part id="{i + 1}" subtype="{kind}">\n      <metadata key="name" value="{shape} {i + 1}"/>'
             + metadata({"extruder": (FILAMENTS.get(shape) or [0] * len(solids))[i], **own.get(i + 1, {})}, "      ")
             + '\n    </part>'
             for i, kind in enumerate(kinds))
         z.writestr("Metadata/model_settings.config",
-                   f'<?xml version="1.0" encoding="UTF-8"?>\n<config>\n  <object id="{parent}">\n'
-                   f'    <metadata key="name" value="{shape}"/>\n    <metadata key="extruder" value="1"/>'
-                   + metadata(own.get("object", {}), "    ") + f'{parts}\n  </object>\n</config>\n')
+                   '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'
+                   + twin_config(shape, parent, own.get("object", {}))
+                   + ("" if second is None else twin_config(f"{shape} second", parent + 1, second))
+                   + '</config>\n')
     elif shape in FILAMENTS:
         # As the reference saves it: the object's filament, then each part's own.
         parts = "".join(

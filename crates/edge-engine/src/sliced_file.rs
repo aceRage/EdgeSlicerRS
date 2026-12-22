@@ -307,7 +307,7 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
             .or_else(|| Some(notes.used_g.iter().sum()))
             .filter(|grams| *grams != 0.0),
         first_layer_time: notes.first_layer_seconds,
-        support_used: flag("enable_support"),
+        support_used: slice.sliced.support_used,
         // A Bambu Lab printer's copies are always labelled for skipping
         // (`M624`/`M625`), and the reference says so here
         // (GCode.cpp `_do_export`, `label_object_enabled`); on any other

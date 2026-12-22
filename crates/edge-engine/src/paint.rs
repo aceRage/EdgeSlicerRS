@@ -328,11 +328,13 @@ const PAINT_MERGE: edge_geom::Coord = 1_000;
 /// `apply_mm_segmentation`). Painted areas are cut to the layer, whose
 /// parts are each closed by themselves (`edge_slice`), so a crack between
 /// two parts stays a crack when paint makes both sides one filament, and
-/// is walled round, as in the reference.
+/// is walled round, as in the reference. A colour goes to the region that
+/// `becomes` has for it, or else to its filament's own.
 pub(crate) fn apply(
     layer: &mut LayerRegions,
     painted: &[&[Share]],
     base: usize,
+    becomes: &BTreeMap<usize, usize>,
 ) -> Result<(), ClipError> {
     let regions = layer.regions.clone();
     for shares in [&mut layer.by_filament, &mut layer.cut_by_filament] {
@@ -344,6 +346,7 @@ pub(crate) fn apply(
         let mut given: BTreeMap<usize, Vec<ExPolygon>> = BTreeMap::new();
         for (colour, area) in painted.iter().flat_map(|object| object.iter()) {
             let colour = usize::from(*colour);
+            let colour = becomes.get(&colour).copied().unwrap_or(colour);
             let area = edge_clip::intersection(area, &regions)?;
             if area.is_empty() {
                 continue;
@@ -483,7 +486,13 @@ mod tests {
             cut_by_filament: Vec::new(),
             open_chains: 0,
         };
-        apply(&mut layer, &[&[(3, block(15.0, 30.0))]], 1).unwrap();
+        apply(
+            &mut layer,
+            &[&[(3, block(15.0, 30.0))]],
+            1,
+            &BTreeMap::new(),
+        )
+        .unwrap();
         let shares: Vec<(usize, f64)> = layer
             .by_filament
             .iter()
@@ -498,6 +507,7 @@ mod tests {
             &mut layer,
             &[&[(1, block(0.0, 5.0))], &[(1, block(15.0, 18.0))]],
             1,
+            &BTreeMap::new(),
         )
         .unwrap();
         let shares: Vec<(usize, f64)> = layer
@@ -517,7 +527,7 @@ mod tests {
             cut_by_filament: Vec::new(),
             open_chains: 0,
         };
-        apply(&mut plain, &[], 2).unwrap();
+        apply(&mut plain, &[], 2, &BTreeMap::new()).unwrap();
         assert_eq!(plain.by_filament.len(), 1);
         assert_eq!(plain.by_filament[0].0, 2);
     }

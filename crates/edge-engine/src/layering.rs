@@ -13,8 +13,16 @@
 //! layers agree is a group of its own. `crate::pipeline` slices each
 //! group and lays their layers together by their tops.
 //!
+//! What an object sets of the settings a slice reads for the object as a
+//! whole (its supports, how its outline is cut and made up for, how it is
+//! bridged inside: `crate::regions::object_wide`) makes its group too:
+//! objects are sliced together where those agree as well, and each group
+//! is sliced by its own.
+//!
 //! What the reference refuses of objects of their own heights is refused
 //! here with its words (Print.cpp `Print::validate`).
+
+use std::{collections::BTreeMap, sync::Arc};
 
 use edge_config::{Settings, Value};
 use edge_slice::layering::{self, HeightRange, SlicingParams, Span};
@@ -36,19 +44,31 @@ pub(crate) struct Layering {
     /// For each object on the plate (by its place), the group it is in:
     /// 0 for the plate's own heights.
     pub(crate) group_of: Vec<usize>,
-    /// Each group's layers from the second on (the first is the plate's
-    /// own): bottom and top of each, measured from the bottom of the
-    /// model.
-    pub(crate) groups: Vec<Vec<Span>>,
-    /// Each group's objects' layer height, from the second group on.
-    pub(crate) layer_heights: Vec<f64>,
+    /// Each group from the second on (the first is the plate's own).
+    pub(crate) groups: Vec<Group>,
     /// Whether any object has layers of its own (a range or a profile,
     /// or its own `layer_height`).
     pub(crate) any_own: bool,
 }
 
+/// Objects sliced together, apart from the plate's.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Group {
+    /// Its layers, where they are not the plate's: bottom and top of
+    /// each, measured from the bottom of the model.
+    pub(crate) layers: Option<Vec<Span>>,
+    /// Its objects' layer height.
+    pub(crate) layer_height: f64,
+    /// What its objects set, over the plate's settings, that is read for
+    /// an object as a whole (`crate::regions::object_wide`).
+    pub(crate) overrides: BTreeMap<String, String>,
+    /// The plate's settings with `overrides` laid over them.
+    pub(crate) settings: Arc<Settings>,
+}
+
 impl Layering {
-    /// Whether every object is cut at the plate's heights.
+    /// Whether every object is sliced by the plate's heights and
+    /// settings.
     pub(crate) fn plain(&self) -> bool {
         self.groups.is_empty()
     }
@@ -111,7 +131,15 @@ fn read_object(
         .map(|own| {
             let mut used: Vec<usize> = (own.volumes.iter())
                 .filter(|volume| volume.kind == crate::PartKind::Normal)
-                .filter_map(|volume| volume.filament)
+                .flat_map(|volume| {
+                    crate::features::Features::of_part(
+                        plate.settings,
+                        (own.filament, &own.settings),
+                        (volume.filament, &volume.settings),
+                    )
+                    .within(crate::regions::filaments_in(plate.settings))
+                    .used()
+                })
                 .collect();
             used.sort_unstable();
             used.dedup();
@@ -445,10 +473,11 @@ pub(crate) fn settle(
     };
     let plate_precise = plate.settings.flag("precise_z_height")? == Some(true);
     for (place, object) in objects.iter().enumerate() {
-        let own = own.iter().any(|own| own.object == place);
-        if !own {
+        let Some(own) = own.iter().find(|own| own.object == place) else {
             continue;
-        }
+        };
+        let mut overrides = crate::regions::object_wide(plate.settings, own);
+        crate::regions::contouring(plate.settings, own, &mut overrides);
         let mine = layering::object_layers(&object.params, &object.profile, false);
         let plain_params = SlicingParams {
             layer_height: plate.layer_height,
@@ -460,27 +489,40 @@ pub(crate) fn settle(
             false,
         );
         let same = mine.len() == plain.len() && agree(&mine, &plain);
-        if same && object.precise_z == plate_precise {
+        let plain = same && object.precise_z == plate_precise;
+        if plain && overrides.is_empty() {
             continue;
         }
-        layering.any_own = true;
-        let layers = layering::object_layers(&object.params, &object.profile, object.precise_z);
+        layering.any_own |= !plain;
+        let layers = (!plain)
+            .then(|| layering::object_layers(&object.params, &object.profile, object.precise_z));
         // With a group whose layers agree with its own as far as both go.
         let found = (layering.groups.iter_mut().enumerate())
-            .find(|(at, group)| {
-                agree(group, &layers) && layering.layer_heights[*at] == object.params.layer_height
+            .find(|(_, group)| {
+                group.overrides == overrides
+                    && group.layer_height == object.params.layer_height
+                    && match (&group.layers, &layers) {
+                        (None, None) => true,
+                        (Some(theirs), Some(mine)) => agree(theirs, mine),
+                        _ => false,
+                    }
             })
             .map(|(at, group)| {
-                if layers.len() > group.len() {
-                    *group = layers.clone();
+                if layers.as_ref().map(Vec::len) > group.layers.as_ref().map(Vec::len) {
+                    group.layers.clone_from(&layers);
                 }
                 at
             });
         let at = match found {
             Some(at) => at,
             None => {
-                layering.groups.push(layers);
-                layering.layer_heights.push(object.params.layer_height);
+                let settings = Arc::new(crate::regions::laid_over(plate.settings, &overrides));
+                layering.groups.push(Group {
+                    layers,
+                    layer_height: object.params.layer_height,
+                    overrides,
+                    settings,
+                });
                 layering.groups.len() - 1
             }
         };
@@ -576,7 +618,8 @@ fn group_of_body(layering: &Layering, own: &[crate::OwnObject], body: &edge_3mf:
 }
 
 /// Slices each group of objects at its own layers (`stage`, given the
-/// group, its bodies, its painted objects and its objects' meshes) and
+/// group, its bodies, its painted objects, its objects' meshes and their
+/// places on the plate) and
 /// lays the groups' layers together by their tops, layers whose tops are
 /// within `EPSILON` of one another as one, at the middle of them
 /// (GCode.cpp `collect_layers_to_print`).
@@ -591,6 +634,7 @@ pub(crate) fn slice_groups(
         &[edge_3mf::Body],
         &[edge_3mf::Painted],
         &[edge_mesh::Mesh],
+        &[usize],
     ) -> Result<ObjectStage, Failure>,
 ) -> Result<ObjectStage, Failure> {
     // A painted object's group: the object whose bounds are its parts'.
@@ -626,11 +670,22 @@ pub(crate) fn slice_groups(
             .filter(|(_, at)| **at == group)
             .map(|(object, _)| object.clone())
             .collect();
-        let mine_objects: Vec<edge_mesh::Mesh> = (objects.iter().enumerate())
-            .filter(|(place, _)| layering.group_of.get(*place).copied().unwrap_or(0) == group)
-            .map(|(_, mesh)| mesh.clone())
+        let places: Vec<usize> = (0..objects.len())
+            .filter(|place| layering.group_of.get(*place).copied().unwrap_or(0) == group)
             .collect();
-        stages.push(stage(group, &mine, &mine_painted, &mine_objects)?);
+        let mine_objects: Vec<edge_mesh::Mesh> = (places.iter())
+            .map(|place| objects[*place].clone())
+            .collect();
+        let mut made = stage(group, &mine, &mine_painted, &mine_objects, &places)?;
+        // Which group each support line is laid by, and each object's
+        // first layer is made up for.
+        made.support_group = (made.supports.iter())
+            .map(|lines| vec![group; lines.len()])
+            .collect();
+        for first in &mut made.first_layers {
+            first.group = group;
+        }
+        stages.push(made);
     }
     Ok(lay_together(stages))
 }
@@ -728,6 +783,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut planes = Vec::with_capacity(count);
     let mut shelter = Vec::with_capacity(count);
     let mut supports = Vec::with_capacity(count);
+    let mut support_group = Vec::with_capacity(count);
     let mut shares: Vec<Vec<Vec<ExPolygon>>> = vec![Vec::with_capacity(count); keys.len()];
     let mut walls_by: Vec<Vec<Perimeters>> = vec![Vec::with_capacity(count); keys.len()];
     let mut surfaces_by: Vec<Vec<Vec<edge_infill::Surface>>> =
@@ -758,6 +814,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         let (mut model, mut under, mut shelters, mut support) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut on_support: Vec<ExPolygon> = Vec::new();
+        let mut support_by = Vec::new();
         for &(group, index) in members {
             let stage = &stages[group];
             let own = &stage.layers[index];
@@ -796,6 +853,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             }
             shelters.extend(stage.shelter[index].iter().cloned());
             support.extend(stage.supports[index].iter().cloned());
+            support_by.extend(stage.support_group[index].iter().copied());
         }
         if one_region {
             layer.by_filament.clear();
@@ -818,11 +876,14 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
                 fills.extend(paths.iter().cloned());
                 if contoured {
                     match stage.contours.get(own).and_then(|layers| layers.get(index)) {
-                        Some(theirs) => {
+                        Some(theirs) if !theirs.is_empty() => {
                             profiles.loops.extend(theirs.loops.iter().cloned());
                             profiles.paths.extend(theirs.paths.iter().cloned());
                         }
-                        None => {
+                        // Nothing of the layer's contoured: a place kept
+                        // for each of its lines, so that those that come
+                        // after are laid by their own.
+                        _ => {
                             profiles.loops.extend(perimeters.loops.iter().map(|_| None));
                             profiles.paths.extend(paths.iter().map(|_| None));
                         }
@@ -850,6 +911,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             });
         }
         supports.push(support);
+        support_group.push(support_by);
     }
     if one_region && stages.iter().all(|stage| stage.shares.is_empty()) {
         shares.clear();
@@ -882,29 +944,54 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             *sum += own;
         }
     }
-    let elephant_layers = stages
-        .iter()
-        .map(|stage| stage.elephant_layers)
-        .max()
-        .unwrap_or(0);
-    let contour_speed = stages.iter().any(|stage| stage.contour_speed);
     let body_keys = stages
         .iter()
         .flat_map(|stage| stage.body_keys.iter().copied())
         .collect();
-    let first = stages.swap_remove(0);
+    let first_layers = (stages.iter_mut())
+        .flat_map(|stage| std::mem::take(&mut stage.first_layers))
+        .collect();
+    // Groups cut at the same heights lie on the layers of the tallest,
+    // each on the layer below; only heights of their own make layers of
+    // the plate's.
+    let tallest = (0..stages.len())
+        .rev()
+        .max_by_key(|at| stages[*at].layers.len())
+        .unwrap_or(0);
+    let alike = stages[tallest].layers.len() == count
+        && stages.iter().all(|stage| {
+            (0..stage.layers.len()).all(|index| {
+                (stage.heights.top_of(index) - stages[tallest].heights.top_of(index)).abs()
+                    <= 0.5 * EPSILON
+                    && (stage.heights.height_of(index) - stages[tallest].heights.height_of(index))
+                        .abs()
+                        <= 0.5 * EPSILON
+            })
+        });
+    // What is said of supports not done: each group's own.
+    let mut unsupported: Vec<String> = Vec::new();
+    for stage in &stages {
+        for note in &stage.support.unsupported {
+            if !unsupported.contains(note) {
+                unsupported.push(note.clone());
+            }
+        }
+    }
+    let shared_heights = alike.then(|| stages[tallest].heights.clone());
+    let mut first = stages.swap_remove(0);
+    first.support.unsupported = unsupported;
     ObjectStage {
-        heights: crate::layer_heights::LayerHeights::tops(
-            first.heights.height_of(0),
-            first.heights.height_of(0),
-            &tops,
-        ),
+        heights: shared_heights.unwrap_or_else(|| {
+            crate::layer_heights::LayerHeights::tops(
+                first.heights.height_of(0),
+                first.heights.height_of(0),
+                &tops,
+            )
+        }),
         planes,
-        printable: first.printable,
+        first_layers,
         layers,
         modelled,
-        elephant_foot: first.elephant_foot,
-        elephant_layers,
         keys,
         used,
         shares,
@@ -915,8 +1002,8 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         fills_by,
         shelter,
         contours,
-        contour_speed,
         supports,
+        support_group,
         support: first.support,
         infill: first.infill,
         object_filaments,
@@ -927,7 +1014,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         code_notes,
         times,
         body_keys,
-        below: Some(below),
+        below: (!alike).then_some(below),
         landings,
     }
 }
@@ -973,6 +1060,7 @@ mod tests {
         crate::OwnObject {
             object: place,
             name: format!("object {place}"),
+            filament: None,
             settings: settings
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -1028,7 +1116,7 @@ mod tests {
         .unwrap();
         assert_eq!(layering.group_of, vec![0, 1, 1]);
         assert_eq!(layering.groups.len(), 1);
-        let layers = &layering.groups[0];
+        let layers = layering.groups[0].layers.as_ref().unwrap();
         // The first layer and then 0.12 mm layers to 5 mm.
         assert!((layers[0].1 - 0.2).abs() < 1e-9);
         assert!((layers[1].1 - 0.32).abs() < 1e-9);
@@ -1050,7 +1138,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(layering.group_of, vec![1]);
-        assert_eq!(layering.groups[0].len(), 60);
+        assert_eq!(layering.groups[0].layers.as_ref().unwrap().len(), 60);
         // A range at the plate's height is none of its own.
         let same = edge_3mf::LayerRange {
             settings: vec![("layer_height".into(), "0.2".into())],

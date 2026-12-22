@@ -1,0 +1,689 @@
+//! Which filament each feature of a region prints in ("Filament for
+//! Features": `wall_filament`, `outer_wall_filament`,
+//! `sparse_infill_filament`, `solid_infill_filament`,
+//! `top_surface_filament`, `bottom_surface_filament`,
+//! `ironing_filament`).
+//!
+//! Ported from PrintObject.cpp (`apply_to_print_region_config`,
+//! `keep_object_feature_filaments`, `region_config_from_model_volume`),
+//! PrintRegion.cpp (`fill_filament_source`) and PrintApply.cpp
+//! (`paint_surface_filaments`, `has_explicit_sparse_infill_filament`).
+//!
+//! A region ([`crate::regions::Region`]) is worked out as one, in the
+//! filament of its walls, and what is not in that filament is taken out
+//! into regions of its own once all of its lines are made ([`part_out`]):
+//! the tool order, the prime tower and what is flushed then come of
+//! them as of any region's.
+
+use std::collections::BTreeMap;
+
+use edge_config::{FloatOrPercent, Settings, Value};
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
+use edge_infill::IronedSurface;
+
+use crate::regions::{Regions, StageSettings};
+
+/// The settings that name a feature's filament.
+pub(crate) const KEYS: [&str; 7] = [
+    "wall_filament",
+    "outer_wall_filament",
+    "sparse_infill_filament",
+    "solid_infill_filament",
+    "top_surface_filament",
+    "bottom_surface_filament",
+    "ironing_filament",
+];
+
+/// The filament of each feature, from 1, as the settings give them: 0
+/// for the outer wall follows the walls, for the top and bottom surfaces
+/// the outer wall, and for ironing the surface it irons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Features {
+    pub(crate) wall: usize,
+    outer: usize,
+    sparse: usize,
+    solid: usize,
+    top: usize,
+    bottom: usize,
+    ironing: usize,
+    /// The filament given over them all (`extruder`).
+    given: usize,
+}
+
+pub(crate) fn number(text: &str) -> usize {
+    text.trim().parse().unwrap_or(0)
+}
+
+impl Features {
+    /// Everything in one filament.
+    pub(crate) fn all_in(filament: usize) -> Self {
+        Self {
+            wall: filament,
+            outer: 0,
+            sparse: filament,
+            solid: filament,
+            top: 0,
+            bottom: 0,
+            ironing: 0,
+            given: filament,
+        }
+    }
+
+    /// The plate's own, for what is given no filament.
+    pub(crate) fn of_plate(plate: &Settings) -> Self {
+        let mut features = Self::all_in(1);
+        for key in KEYS {
+            if let Some(value) = plate.text(key) {
+                features.set(key, value);
+            }
+        }
+        features
+    }
+
+    /// Those of a region printed in `filament` that sets `overrides`.
+    pub(crate) fn of(filament: usize, overrides: &BTreeMap<String, String>) -> Self {
+        let mut features = Self::all_in(filament);
+        for key in &KEYS[1..] {
+            if let Some(value) = overrides.get(*key) {
+                features.set(key, value);
+            }
+        }
+        features
+    }
+
+    /// Puts them among a region's `overrides`, those alone that are not
+    /// what a region all in the walls' filament has.
+    pub(crate) fn store(&self, overrides: &mut BTreeMap<String, String>) {
+        let plain = Self::all_in(self.wall);
+        for key in KEYS {
+            let value = { *self }.at(key).map(|own| *own);
+            match value.filter(|_| value != { plain }.at(key).map(|own| *own)) {
+                Some(value) => overrides.insert(key.to_owned(), value.to_string()),
+                None => overrides.remove(key),
+            };
+        }
+    }
+
+    fn at(&mut self, key: &str) -> Option<&mut usize> {
+        Some(match key {
+            "wall_filament" => &mut self.wall,
+            "outer_wall_filament" => &mut self.outer,
+            "sparse_infill_filament" => &mut self.sparse,
+            "solid_infill_filament" => &mut self.solid,
+            "top_surface_filament" => &mut self.top,
+            "bottom_surface_filament" => &mut self.bottom,
+            "ironing_filament" => &mut self.ironing,
+            _ => return None,
+        })
+    }
+
+    /// Sets one from its setting's text. The walls, the sparse and the
+    /// solid infill have no 0 ("default"): one leaves them as they are.
+    fn set(&mut self, key: &str, value: &str) {
+        let filament = number(value);
+        if filament == 0
+            && matches!(
+                key,
+                "wall_filament" | "sparse_infill_filament" | "solid_infill_filament"
+            )
+        {
+            return;
+        }
+        if let Some(own) = self.at(key) {
+            *own = filament;
+        }
+    }
+
+    /// Lays over them what an object, a part, a modifier or a height
+    /// range sets: its own filament, which every feature goes over to,
+    /// and then the features it names (`apply_to_print_region_config`).
+    /// Its filament may be among `pairs` as `extruder`, as a height
+    /// range's is.
+    pub(crate) fn lay(&mut self, filament: Option<usize>, pairs: &[(String, String)]) {
+        let named = pairs.iter().find(|(key, _)| key == "extruder");
+        let filament = filament.or(named.map(|(_, value)| number(value)));
+        if let Some(filament) = filament.filter(|filament| *filament > 0) {
+            *self = Self::all_in(filament);
+        }
+        for (key, value) in pairs {
+            self.set(key, value);
+        }
+    }
+
+    /// Those of a printed part: the plate's, its object's and its own,
+    /// each laid over the last. A part's own filament leaves the features
+    /// its object names as the object has them, unless the part names
+    /// them itself (`keep_object_feature_filaments`).
+    pub(crate) fn of_part(
+        plate: &Settings,
+        object: (Option<usize>, &[(String, String)]),
+        part: (Option<usize>, &[(String, String)]),
+    ) -> Self {
+        let mut features = Self::of_plate(plate);
+        features.lay(object.0, object.1);
+        features.lay(part.0, part.1);
+        if part.0.is_some() {
+            for (key, value) in object.1 {
+                if !part.1.iter().any(|(own, _)| own == key) {
+                    features.set(key, value);
+                }
+            }
+        }
+        features
+    }
+
+    /// A feature that names a filament the print has not goes to the
+    /// first, or to what it follows (`region_config_from_model_volume`).
+    /// Not as the reference, a filament a model is given that the print
+    /// has not stays, for the G-code to be refused over, where the
+    /// reference prints the model in the first without a word.
+    pub(crate) fn within(mut self, count: usize) -> Self {
+        let given = self.given;
+        for key in KEYS {
+            let missing = match key {
+                "wall_filament" | "sparse_infill_filament" | "solid_infill_filament" => 1,
+                _ => 0,
+            };
+            if let Some(own) = self
+                .at(key)
+                .filter(|own| **own > count.max(1) && **own != given)
+            {
+                *own = missing;
+            }
+        }
+        self
+    }
+
+    /// Those of what is painted in `filament` on a region with these:
+    /// the paint colours all that shows, and the sparse infill too where
+    /// that was left in the region's filament.
+    ///
+    /// Not as the reference, where an outer wall with a filament of its
+    /// own keeps it under the paint (`paint_surface_filaments` moves the
+    /// surfaces alone), so that painting such a wall does nothing.
+    pub(crate) fn painted(&self, filament: usize) -> Self {
+        Self {
+            sparse: if self.sparse == self.wall {
+                filament
+            } else {
+                self.sparse
+            },
+            ironing: self.ironing,
+            ..Self::all_in(filament)
+        }
+    }
+
+    pub(crate) fn outer_wall(&self) -> usize {
+        if self.outer > 0 {
+            self.outer
+        } else {
+            self.wall
+        }
+    }
+
+    fn top_surface(&self) -> usize {
+        if self.top > 0 {
+            self.top
+        } else {
+            self.outer_wall()
+        }
+    }
+
+    fn bottom_surface(&self) -> usize {
+        if self.bottom > 0 {
+            self.bottom
+        } else {
+            self.outer_wall()
+        }
+    }
+
+    /// The filament ironing over `surface` is laid in.
+    pub(crate) fn ironing(&self, surface: IronedSurface) -> usize {
+        match surface {
+            _ if self.ironing > 0 => self.ironing,
+            IronedSurface::Top => self.top_surface(),
+            IronedSurface::Bottom => self.bottom_surface(),
+            IronedSurface::Solid => self.solid,
+        }
+    }
+
+    /// The filaments of what fills a region: two regions are filled as
+    /// one only where these are the same.
+    pub(crate) fn fill(&self) -> [usize; 4] {
+        [
+            self.sparse,
+            self.solid,
+            self.top_surface(),
+            self.bottom_surface(),
+        ]
+    }
+
+    /// The filament a wall of `depth` (0 the outermost) is laid in.
+    fn wall_at(&self, depth: usize) -> usize {
+        if depth == 0 {
+            self.outer_wall()
+        } else {
+            self.wall
+        }
+    }
+
+    /// The filament a line of fill of `role` is laid in, ironing aside
+    /// (`fill_filament_source`).
+    fn line(&self, role: Role) -> usize {
+        match role {
+            Role::ExternalPerimeter => self.outer_wall(),
+            Role::Perimeter | Role::OverhangPerimeter | Role::GapFill => self.wall,
+            Role::TopSolidInfill => self.top_surface(),
+            Role::BottomSurface | Role::BridgeInfill => self.bottom_surface(),
+            Role::SolidInfill | Role::InternalBridge => self.solid,
+            _ => self.sparse,
+        }
+    }
+
+    /// As a region of `settings` lays them: solid infill inside a part
+    /// whose infill is solid throughout goes with it.
+    pub(crate) fn laid_by(mut self, settings: &Settings) -> Self {
+        let density = match settings.float_or_percent("sparse_infill_density") {
+            Ok(Some(FloatOrPercent::Percent(density) | FloatOrPercent::Value(density))) => density,
+            _ => return self,
+        };
+        if (density - 100.0).abs() < 1e-4 {
+            self.solid = self.sparse;
+        }
+        self
+    }
+
+    /// Whether everything is in the walls' filament.
+    pub(crate) fn one(&self) -> bool {
+        self.used().len() == 1
+    }
+
+    /// The filaments they name, from the lowest.
+    pub(crate) fn used(&self) -> Vec<usize> {
+        let mut used = vec![self.wall, self.outer_wall()];
+        used.extend(self.fill());
+        used.extend((self.ironing > 0).then_some(self.ironing));
+        used.sort_unstable();
+        used.dedup();
+        used
+    }
+}
+
+/// The filament an object's brim is laid in (`brim_filament_id`, the
+/// plate's or the object's own), where one is chosen and the object asks
+/// for a brim (Print.cpp `append_brim_filament_extruders`).
+pub(crate) fn brim_filament(
+    plate: &Settings,
+    own: Option<&crate::OwnObject>,
+    brim: &edge_adhesion::AdhesionSettings,
+) -> Option<usize> {
+    const KEY: &str = "brim_filament_id";
+    let named = own.and_then(|own| own.settings.iter().find(|(key, _)| key == KEY));
+    let chosen = match named {
+        Some((_, value)) => number(value),
+        None => plate.text(KEY).map_or(0, number),
+    };
+    let asked = match brim.brim {
+        edge_adhesion::BrimKind::None => false,
+        edge_adhesion::BrimKind::Auto => true,
+        _ => brim.brim_width > 0.0,
+    };
+    (asked && (1..=crate::regions::filaments_in(plate)).contains(&chosen)).then_some(chosen)
+}
+
+/// The setting a project from before the surfaces had filaments has not:
+/// one saved since always names it, 0 included.
+const SINCE: &str = "top_surface_filament";
+
+/// A project saved before the top and bottom surfaces had filaments of
+/// their own, by EdgeSlicer or by a slicer that has none, printed them
+/// with the solid infill's: it keeps that look, in the project's settings
+/// (not where `replaced` by a preset) and wherever something on the plate
+/// names the solid infill's filament (PrintConfig.hpp
+/// `keep_legacy_surface_filaments`, bbs_3mf.cpp).
+pub(crate) fn keep_legacy(project: &mut Settings, replaced: bool, own: &mut [crate::OwnObject]) {
+    const SKINS: [&str; 2] = ["top_surface_filament", "bottom_surface_filament"];
+    const SOLID: &str = "solid_infill_filament";
+    if project.unnoted(SINCE).is_some() {
+        return;
+    }
+    let solid = project.text(SOLID).map(number).unwrap_or(0);
+    if solid > 0 && !replaced {
+        for key in SKINS {
+            project.insert(key, Value::One(solid.to_string()));
+        }
+    }
+    let keep = |pairs: &mut Vec<(String, String)>| {
+        let solid = pairs.iter().find(|(key, _)| key == SOLID);
+        let solid = solid.map_or(0, |(_, value)| number(value));
+        for key in SKINS {
+            if solid > 0 && !pairs.iter().any(|(own, _)| own == key) {
+                pairs.push((key.to_owned(), solid.to_string()));
+            }
+        }
+    };
+    for object in own {
+        keep(&mut object.settings);
+        for volume in &mut object.volumes {
+            keep(&mut volume.settings);
+        }
+        for range in &mut object.ranges {
+            keep(&mut range.settings);
+        }
+    }
+}
+
+/// What one region prints in one filament: its walls and its lines, layer
+/// by layer.
+type Taken = Vec<(edge_perimeter::Perimeters, Vec<ExtrusionPath>)>;
+
+/// The slots of a stage as they are made, one to a region
+/// (`crate::pipeline::ObjectStage`).
+pub(crate) struct Slots<'a> {
+    pub(crate) keys: &'a mut Vec<usize>,
+    pub(crate) used: &'a mut Vec<usize>,
+    pub(crate) shares: &'a mut Vec<Vec<Vec<edge_geom::ExPolygon>>>,
+    pub(crate) stages: &'a mut Vec<StageSettings>,
+    pub(crate) walls_by: &'a mut Vec<Vec<edge_perimeter::Perimeters>>,
+    pub(crate) surfaces_by: &'a mut Vec<Vec<Vec<edge_infill::Surface>>>,
+    pub(crate) fills_by: &'a mut Vec<Vec<Vec<ExtrusionPath>>>,
+}
+
+/// Takes what a region prints in filaments that are not its walls' out of
+/// it, into a slot of its own for each. `ironed` is the filament of each
+/// ironing line, the last on a layer, by slot and by layer.
+pub(crate) fn part_out(
+    slots: &mut Slots<'_>,
+    regions: &mut Regions,
+    layers: &[edge_slice::LayerRegions],
+    ironed: &[Vec<Vec<usize>>],
+) {
+    for slot in 0..slots.keys.len() {
+        let key = slots.keys[slot];
+        let features = regions.laid(key);
+        if features.one() {
+            continue;
+        }
+        let mut taken: BTreeMap<usize, Taken> = BTreeMap::new();
+        for index in 0..layers.len() {
+            let walls = &mut slots.walls_by[slot][index];
+            let fills = &mut slots.fills_by[slot][index];
+            let ironing: &[usize] = ironed
+                .get(slot)
+                .and_then(|layers| layers.get(index))
+                .map_or(&[], Vec::as_slice);
+            let into = filaments_of(&features, walls, fills, ironing);
+            for (at, path) in std::mem::take(fills).into_iter().enumerate() {
+                if into[at] == features.wall {
+                    fills.push(path);
+                } else {
+                    layer_of(&mut taken, into[at], layers.len(), index)
+                        .1
+                        .push(path);
+                }
+            }
+            if features.outer_wall() != features.wall {
+                let loops = std::mem::take(&mut walls.loops);
+                let islands = std::mem::take(&mut walls.islands);
+                let outer = |line: &ExtrusionLoop| features.wall_at(line.depth) != features.wall;
+                for island in islands {
+                    let theirs = &loops[island];
+                    if theirs.iter().any(outer) {
+                        let own = layer_of(&mut taken, features.outer_wall(), layers.len(), index);
+                        add_island(&mut own.0, theirs.iter().filter(|line| outer(line)));
+                    }
+                    add_island(walls, theirs.iter().filter(|line| !outer(line)));
+                }
+            }
+        }
+        if taken.is_empty() {
+            continue;
+        }
+        // A region alone on the plate has the layers themselves.
+        if slots.shares.is_empty() {
+            slots
+                .shares
+                .push(layers.iter().map(|layer| layer.regions.clone()).collect());
+        }
+        for (filament, laid) in taken {
+            slots.keys.push(regions.taken_out(key, filament));
+            slots.used.push(filament);
+            slots.shares.push(vec![Vec::new(); layers.len()]);
+            slots.surfaces_by.push(vec![Vec::new(); layers.len()]);
+            slots.stages.push(slots.stages[slot].clone());
+            let (walls, fills) = laid.into_iter().unzip();
+            slots.walls_by.push(walls);
+            slots.fills_by.push(fills);
+        }
+    }
+}
+
+fn layer_of(
+    taken: &mut BTreeMap<usize, Taken>,
+    filament: usize,
+    count: usize,
+    index: usize,
+) -> &mut (edge_perimeter::Perimeters, Vec<ExtrusionPath>) {
+    let layers = taken
+        .entry(filament)
+        .or_insert_with(|| (0..count).map(|_| Default::default()).collect());
+    &mut layers[index]
+}
+
+fn add_island<'a>(
+    walls: &mut edge_perimeter::Perimeters,
+    loops: impl Iterator<Item = &'a ExtrusionLoop>,
+) {
+    let from = walls.loops.len();
+    walls.loops.extend(loops.cloned());
+    if walls.loops.len() > from {
+        walls.islands.push(from..walls.loops.len());
+    }
+}
+
+/// The filament of each of a layer's lines. The lines that fill the gaps
+/// between walls come first, and are the walls'; those that fill what a
+/// surface's own lines leave bare go with that surface.
+fn filaments_of(
+    features: &Features,
+    walls: &edge_perimeter::Perimeters,
+    fills: &[ExtrusionPath],
+    ironing: &[usize],
+) -> Vec<usize> {
+    let of_walls = walls.over_air.len() + walls.gap_fill.len();
+    let rest = fills.len() - ironing.len();
+    (fills.iter().enumerate())
+        .map(|(at, path)| {
+            if at >= rest {
+                return ironing[at - rest];
+            }
+            if path.role != Role::GapFill || at < of_walls {
+                return features.line(path.role);
+            }
+            let surface = fills[of_walls.min(rest)..rest]
+                .iter()
+                .find(|other| other.part == path.part && other.role != Role::GapFill);
+            features.line(surface.map_or(Role::SolidInfill, |other| other.role))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        (list.iter())
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn plate(json: &str) -> Settings {
+        Settings::from_json(json).unwrap()
+    }
+
+    fn part(
+        plate: &Settings,
+        object: (Option<usize>, &[(&str, &str)]),
+        part: (Option<usize>, &[(&str, &str)]),
+    ) -> Features {
+        Features::of_part(
+            plate,
+            (object.0, &pairs(object.1)),
+            (part.0, &pairs(part.1)),
+        )
+    }
+
+    #[test]
+    fn a_filament_given_over_a_feature_takes_it_and_a_feature_named_over_it_wins() {
+        let plate = plate(r#"{"wall_filament": "2", "outer_wall_filament": "3"}"#);
+        // Given no filament, an object prints in the plate's.
+        let none = part(&plate, (None, &[]), (None, &[]));
+        assert_eq!((none.wall, none.outer_wall(), none.solid), (2, 3, 1));
+        // Its own takes every feature.
+        assert_eq!(
+            part(&plate, (Some(4), &[]), (None, &[])),
+            Features::all_in(4)
+        );
+        // A part's filament leaves what the object names, unless the part
+        // names it too, its 0 ("default") included.
+        let object = [
+            ("sparse_infill_filament", "3"),
+            ("top_surface_filament", "2"),
+        ];
+        let kept = part(&plate, (Some(1), &object), (Some(4), &[]));
+        assert_eq!((kept.wall, kept.sparse, kept.solid), (4, 3, 4));
+        assert_eq!((kept.top_surface(), kept.bottom_surface()), (2, 4));
+        let named = [
+            ("sparse_infill_filament", "0"),
+            ("top_surface_filament", "0"),
+        ];
+        assert_eq!(
+            part(&plate, (Some(1), &object), (Some(4), &named)),
+            Features::all_in(4)
+        );
+    }
+
+    #[test]
+    fn a_height_ranges_filament_is_among_its_settings() {
+        let mut features = part(&plate("{}"), (Some(1), &[]), (None, &[]));
+        features.lay(
+            None,
+            &pairs(&[("solid_infill_filament", "3"), ("extruder", "2")]),
+        );
+        assert_eq!((features.wall, features.sparse, features.solid), (2, 2, 3));
+        // 0 is none.
+        features.lay(None, &pairs(&[("extruder", "0")]));
+        assert_eq!((features.wall, features.solid), (2, 3));
+    }
+
+    #[test]
+    fn a_filament_the_print_has_not_goes_back_to_the_first_or_what_it_follows() {
+        let named = [
+            ("sparse_infill_filament", "5"),
+            ("solid_infill_filament", "3"),
+            ("top_surface_filament", "4"),
+        ];
+        let features = part(&plate("{}"), (Some(2), &named), (None, &[])).within(3);
+        assert_eq!(features.fill(), [1, 3, 2, 2]);
+        // The filament a model is given is not put right in silence.
+        let given = part(&plate("{}"), (Some(5), &[]), (None, &[])).within(3);
+        assert_eq!(given, Features::all_in(5));
+    }
+
+    #[test]
+    fn only_what_is_not_in_the_walls_filament_is_kept_with_a_region() {
+        let features = part(
+            &plate("{}"),
+            (
+                Some(2),
+                &[("ironing_filament", "3"), ("solid_infill_filament", "2")],
+            ),
+            (None, &[]),
+        );
+        let mut overrides = BTreeMap::from([
+            ("wall_loops".to_owned(), "3".to_owned()),
+            ("top_surface_filament".to_owned(), "1".to_owned()),
+        ]);
+        features.store(&mut overrides);
+        assert_eq!(
+            overrides,
+            pairs(&[("ironing_filament", "3"), ("wall_loops", "3")])
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(Features::of(2, &overrides), features);
+    }
+
+    /// PrintRegion.cpp `fill_filament_source`, line by line.
+    #[test]
+    fn every_line_goes_with_its_feature() {
+        let named = [
+            ("outer_wall_filament", "2"),
+            ("sparse_infill_filament", "3"),
+            ("solid_infill_filament", "4"),
+            ("top_surface_filament", "5"),
+            ("bottom_surface_filament", "6"),
+        ];
+        let features = part(&plate("{}"), (Some(1), &named), (None, &[]));
+        for (role, filament) in [
+            (Role::ExternalPerimeter, 2),
+            (Role::Perimeter, 1),
+            (Role::OverhangPerimeter, 1),
+            (Role::GapFill, 1),
+            (Role::SparseInfill, 3),
+            (Role::SolidInfill, 4),
+            (Role::InternalBridge, 4),
+            (Role::TopSolidInfill, 5),
+            (Role::BottomSurface, 6),
+            (Role::BridgeInfill, 6),
+        ] {
+            assert_eq!(features.line(role), filament, "{role:?}");
+        }
+        assert_eq!(features.ironing(IronedSurface::Top), 5);
+        assert_eq!(features.ironing(IronedSurface::Bottom), 6);
+        assert_eq!(features.ironing(IronedSurface::Solid), 4);
+        // A part solid throughout: its solid fill is its infill.
+        let solid = features.laid_by(&plate(r#"{"sparse_infill_density": "100%"}"#));
+        assert_eq!(solid.line(Role::SolidInfill), 3);
+        assert_eq!(solid.line(Role::TopSolidInfill), 5);
+        let most = features.laid_by(&plate(r#"{"sparse_infill_density": "99%"}"#));
+        assert_eq!(most, features);
+        // The surfaces follow the outer wall, and ironing a filament of
+        // its own over any of them.
+        let named = [("outer_wall_filament", "2"), ("ironing_filament", "3")];
+        let follow = part(&plate("{}"), (Some(1), &named), (None, &[]));
+        assert_eq!(follow.fill(), [1, 1, 2, 2]);
+        assert_eq!(follow.ironing(IronedSurface::Solid), 3);
+        assert_eq!(follow.used(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn paint_colours_what_shows_and_leaves_infill_with_a_filament_of_its_own() {
+        let named = [("outer_wall_filament", "2"), ("top_surface_filament", "3")];
+        let painted = part(&plate("{}"), (Some(1), &named), (None, &[])).painted(4);
+        assert_eq!(painted, Features::all_in(4));
+        let named = [("sparse_infill_filament", "2")];
+        let painted = part(&plate("{}"), (Some(1), &named), (None, &[])).painted(4);
+        assert_eq!((painted.sparse, painted.used()), (2, vec![2, 4]));
+    }
+
+    #[test]
+    fn a_project_from_before_surfaces_had_filaments_keeps_its_look() {
+        let told = |json: &str, replaced: bool| {
+            let mut project = plate(json);
+            keep_legacy(&mut project, replaced, &mut []);
+            ["top_surface_filament", "bottom_surface_filament"]
+                .map(|key| project.text(key).map(str::to_owned))
+        };
+        let old = r#"{"solid_infill_filament": "3"}"#;
+        assert_eq!(
+            told(old, false),
+            [Some("3".to_owned()), Some("3".to_owned())]
+        );
+        assert_eq!(told(old, true), [None, None]);
+        // One that names them, 0 included, is taken at its word.
+        let new = r#"{"solid_infill_filament": "3", "top_surface_filament": "0"}"#;
+        assert_eq!(told(new, false), [Some("0".to_owned()), None]);
+    }
+}
