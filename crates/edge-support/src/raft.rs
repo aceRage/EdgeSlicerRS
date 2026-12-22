@@ -237,8 +237,9 @@ pub(crate) fn lay(
     };
     let base = union(columns, &dense)?;
     let beside = edge_clip::difference(columns, &dense)?;
-    // Fixed to 0 and 90 degrees by the reference on rafts of three layers
-    // and fewer, whatever `support_angle`; here they turn with it.
+    // The reference leaves a raft of one layer, and the columns through one
+    // of two or three, at their usual angle whatever `support_angle` is;
+    // here all of it turns.
     let first_angle = if raft.base > 1 { angle + 90.0 } else { angle };
     for (index, paths) in out.iter_mut().enumerate() {
         if index == 0 {
