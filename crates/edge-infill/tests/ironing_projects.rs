@@ -123,7 +123,11 @@ fn every_solid_layer_is_ironed_inside_its_outline() {
                     ends_here: &|_| index == last,
                 },
                 &ironing,
-                &[IronedSurface::Top],
+                &[
+                    IronedSurface::Top,
+                    IronedSurface::Bottom,
+                    IronedSurface::Solid,
+                ],
             )
             .unwrap();
             // What is ironed lies inside the layer, half a nozzle from

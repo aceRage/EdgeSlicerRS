@@ -24,25 +24,26 @@ submodule; a new stage should add its own and keep all of them at zero failures.
 On the Mac mini cargo comes from Homebrew rustup: `/opt/homebrew/opt/rustup/bin`.
 
 `edge-parity <project.3mf> --reference <EdgeSlicer executable>` compares this
-engine with the C++ slicer (or set `EDGE_REFERENCE_BIN`). On the Mac mini a
-build lives at
-`~/Dev/EdgeSlicer/build/arm64/Snapmaker_Orca/EdgeSlicer.app/Contents/MacOS/EdgeSlicer`.
+engine with the C++ slicer (or set `EDGE_REFERENCE_BIN`). The executable has
+to be built from the commit `reference/EdgeSlicer` is pinned to; a working
+checkout of the C++ slicer is often at another commit, so its build does not
+do by itself.
 `tools/make_fixture.py` writes small parts to compare on (supports, brim).
 With `--random 100 --seed N` it slices the projects given over and over with
 process settings changed at random and lists what differs (README, "Random
 settings"); `--settings a,b` keeps to the settings a change is about.
 The tool gives the reference its own empty data directory and `--no-hub`, so
-it does not touch the user's settings or a running hub. The build it runs
-must be of the commit `reference/EdgeSlicer` is pinned to: check with
-`git -C ~/Dev/EdgeSlicer log -1` against `git -C reference/EdgeSlicer log -1`
-before trusting a difference, and read the pinned source when they disagree. Run it after a change
-to a stage and say in the PR what moved.
+it does not touch the user's settings or a running hub. Before trusting a
+difference, check the commit the executable was built from against the pin
+(`git ls-tree HEAD reference/EdgeSlicer`), and read the pinned source when
+they disagree. Run it after a change to a stage and say in the PR what moved.
 
 ## Rules
 
 - `reference/EdgeSlicer` is a pinned submodule of the C++ slicer. Never edit
   it from here; C++ changes go through the EdgeSlicer repo. Bump the pin
-  deliberately, in its own commit. After a bump run
+  deliberately, in its own commit. The pin follows the C++ main, with at most
+  one bump a day, to keep it steady. After a bump run
   `tools/make_defaults.py <EdgeSlicer executable>`, which rewrites the
   table of the reference's defaults in `edge-config`, and then
   `tools/make_settings_pages.py`, which rewrites the data the desktop

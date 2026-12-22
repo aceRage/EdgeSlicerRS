@@ -2813,9 +2813,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // (ToolOrderUtils.cpp `reorder_filaments_for_minimum_flush_volume`);
     // nozzle by nozzle, as the grouping scores its maps, where an extruder
     // has a nozzle rack (the H2C, `reorder_filaments_for_multi_nozzle_extruder`).
-    // On purpose not the pinned reference, whose layers take the chain
-    // below (ToolOrdering.cpp l.2266-2318); C++ fix PR aceRage/EdgeSlicer#1169
-    // brings it to the same order (work/cppfix/order/ORDER_RULE.md).
+    // As the reference orders them since aceRage/EdgeSlicer#1169.
     // The chain stays for every other plate: one extruder, a toolchanger
     // (the U1: no grouping), cyclic tool changes (every layer fixed, so
     // the order is the cyclic one either way), and every plate printed
@@ -2932,6 +2930,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             "brim_filament_id: not followed printing object by object; the brim is laid in the filament the first object starts with"
                 .to_owned(),
         );
+    }
+    if !layering.plain() {
+        order_notes.extend(crate::unfollowed::shared_pass_note(&settings, tools.len()));
     }
     order_notes.extend(crate::spiral::object_notes(
         &settings,
@@ -3335,51 +3336,72 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             );
         }
     }
-    // Lines of brim an object has a filament of its own for go to that
-    // one's turn, whole, and are not shared out by the walls
+    // Each object's brim goes with the first filament that prints the
+    // object on the first layer (GCode.cpp `process_layer`, on the first
+    // visit to it), or with the one chosen for it, in that one's turn,
+    // whole, and are not shared out by the walls
     // (GCode.cpp `generate_object_brim`). A line is the object's it goes
     // round. Not as the reference where brims of objects with different
     // filaments run together: it lays each object's own over the other's,
     // and here the ground is shared.
-    let chosen_for = |line: &ExtrusionLoop| -> Option<usize> {
-        let object = footprints
-            .get(laid_round(&footprint_bounds(&footprints), line))
-            .map_or(0, |(object, ..)| *object);
-        brims_in.get(object).copied().flatten()
+    let layer_by_layer = sequence.is_none();
+    let bounds = footprint_bounds(&footprints);
+    let starts = (orders.first()).and_then(|order| Some(used[*order.first()?]));
+    // The filament of the first turn that prints each of `footprints`,
+    // supports with the turn that starts the layer.
+    let first_in: Vec<Option<usize>> = {
+        let mut first_in = vec![None; footprints.len()];
+        for line in supports.first().into_iter().flatten() {
+            if let (Some(start), false) = (line.points.first(), bounds.is_empty()) {
+                first_in[owner_of(&bounds, *start)] = starts;
+            }
+        }
+        for slot in orders.first().into_iter().flatten() {
+            let walls = walls_by[*slot].first().into_iter();
+            let walls = walls.flat_map(|walls| &walls.loops);
+            let fills = fills_by[*slot].first().into_iter().flatten();
+            let starts = (walls.filter_map(|wall| wall.polygon.points.first()))
+                .chain(fills.filter_map(|path| path.points.first()));
+            for start in starts.filter(|_| !bounds.is_empty()) {
+                first_in[owner_of(&bounds, *start)].get_or_insert(used[*slot]);
+            }
+        }
+        first_in
     };
-    let (own_filament, left): (Vec<ExtrusionLoop>, Vec<ExtrusionLoop>) =
-        if brim_chosen && sequence.is_none() {
-            (brim.iter().cloned()).partition(|line| chosen_for(line).is_some())
-        } else {
-            (Vec::new(), brim.clone())
-        };
+    // The filament a line of brim is laid in, and whether that was chosen.
+    let laid_in = |line: &ExtrusionLoop| -> (Option<usize>, bool) {
+        let at = laid_round(&bounds, line);
+        let object = footprints.get(at).map_or(0, |(object, ..)| *object);
+        match brims_in.get(object).copied().flatten() {
+            Some(chosen) => (Some(chosen), true),
+            None => (first_in.get(at).copied().flatten(), false),
+        }
+    };
+    let (chosen, left): (Vec<ExtrusionLoop>, Vec<ExtrusionLoop>) =
+        (brim.iter().cloned()).partition(|line| layer_by_layer && laid_in(line).1);
     // The rest is shared out among the filaments by the wall it lies nearest
     // (`brim_filament_source` "nearest_wall"; Print.cpp l.6183): only
     // with more than one filament printing and layer by layer, as there.
-    let brim_shares = if settings.text("brim_filament_source") == Some("nearest_wall")
+    let nearest = settings.text("brim_filament_source") == Some("nearest_wall")
         && tools.len() > 1
-        && sequence.is_none()
-        && !left.is_empty()
+        && layer_by_layer
+        && !left.is_empty();
+    let brim_shares = nearest
+        .then(|| nearest_wall_brim(&left, &footprints, &walls_by, &used))
+        .flatten();
+    let brim_shares = if layer_by_layer
+        && (brim.iter()).any(|line| laid_in(line).0.is_some_and(|own| Some(own) != starts))
+        && (brim_shares.is_none() || !chosen.is_empty())
     {
-        nearest_wall_brim(&left, &footprints, &walls_by, &used)
-    } else {
-        None
-    };
-    let brim_shares = if own_filament.is_empty() {
-        brim_shares
-    } else {
-        // What has no filament of its own goes to the tool that starts the
-        // layer: no slot is of filament 0.
-        let mut shares = brim_shares.unwrap_or_else(|| {
-            (left.into_iter())
-                .map(|line| (0, edge_adhesion::BrimPiece::Whole(line)))
-                .collect()
-        });
-        shares.extend(own_filament.into_iter().map(|line| {
-            let filament = chosen_for(&line).unwrap_or(0);
+        let whole = |line: ExtrusionLoop| {
+            let filament = laid_in(&line).0.or(starts).unwrap_or(1);
             (filament, edge_adhesion::BrimPiece::Whole(line))
-        }));
+        };
+        let mut shares = brim_shares.unwrap_or_else(|| left.iter().cloned().map(whole).collect());
+        shares.extend(chosen.into_iter().map(whole));
         Some(shares)
+    } else {
+        brim_shares
     };
     let mut plate_facts = plate_facts(
         PlateInput {

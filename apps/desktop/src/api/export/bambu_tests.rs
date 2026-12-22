@@ -112,11 +112,11 @@ fn a_project_is_exported_for_bambu_studio_as_the_reference_exports_it() {
     let all = entries(&path);
     assert!(
         text(&all, "3D/3dmodel.model")
-            .contains(r#"<metadata name="Application">BambuStudio-02.08.00.00</metadata>"#)
+            .contains(r#"<metadata name="Application">BambuStudio-02.09.00.00</metadata>"#)
     );
     let settings: Value =
         serde_json::from_str(text(&all, "Metadata/project_settings.config")).unwrap();
-    assert_eq!(settings["version"], "02.08.00.00");
+    assert_eq!(settings["version"], "02.09.00.00");
     for dropped in answer["dropped"].as_array().unwrap() {
         let key = dropped.as_str().unwrap();
         assert!(settings.get(key).is_none(), "{key}");

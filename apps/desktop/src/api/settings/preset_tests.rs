@@ -315,7 +315,7 @@ fn a_printers_value_and_an_extruders_reach_the_gcode() {
     );
     // The U1 is Klipper's: "Motion ability" is shown.
     assert_eq!(printer["away"], json!([]));
-    assert_eq!(printer["values"]["retraction_length#1"], "1.5");
+    assert_eq!(printer["values"]["retraction_length#1"], "0.8");
     assert_eq!(printer["values"]["extruders_count"], "4");
     assert!(printer["fixed"]["printable_area"].is_string());
     let start = printer["values"]["machine_start_gcode"]
@@ -354,7 +354,7 @@ fn a_printers_value_and_an_extruders_reach_the_gcode() {
     let now = settled(&session);
     assert_eq!(
         now.texts("retraction_length").unwrap(),
-        ["1.5", "2.5", "1.5", "1.5"]
+        ["0.8", "2.5", "0.8", "0.8"]
     );
     // Of a limit, the normal mode's; the silent one stays.
     let speeds = now.texts("machine_max_speed_z").unwrap();
@@ -363,7 +363,7 @@ fn a_printers_value_and_an_extruders_reach_the_gcode() {
 
     let made = gcode(&session, id, "printer");
     assert!(made.contains("; set on the printer's page"));
-    assert!(listed(&made, "retraction_length").starts_with("1.5,2.5,"));
+    assert!(listed(&made, "retraction_length").starts_with("0.8,2.5,"));
     assert!(made.contains("G1 E-2.5"), "extruder 2 retracts 2.5 mm");
     assert!(listed(&made, "machine_max_speed_z").starts_with("15,"));
 
