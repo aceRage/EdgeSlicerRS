@@ -82,17 +82,16 @@ pub(crate) fn build(
         apart: settings.tree_branch_distance,
         bridge: settings.max_bridge_length,
         hybrid: style == OlderTree::Hybrid,
-        roofs: settings.interface_top_layers,
         gap: settings.top_z_distance,
     };
-    let placed = contacts::place(&rules, &space, &held[ground..], &layout)?;
+    let placed = contacts::place(&rules, &space, &held[ground..], &layout, (claims, ground))?;
     let mut nodes = nodes::Nodes {
         all: placed.all.clone(),
         by_layer: placed.by_layer.clone(),
     };
     nodes::drop(&mut nodes, &space, &rules)?;
     nodes::smooth(&mut nodes);
-    let drawn = draw::draw(job, slices, &rules, &space, &nodes, &placed)?;
+    let drawn = draw::draw(job, claims, slices, &rules, &space, &nodes, &placed)?;
     let filled = match settings.base_pattern {
         Pattern::Hollow => Filled::Nothing,
         Pattern::Default if style == OlderTree::Hybrid => Filled::Wide,

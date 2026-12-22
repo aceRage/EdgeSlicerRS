@@ -12,7 +12,7 @@ use super::super::geometry::{Polys, area, contains, diff, extent, intersection, 
 use super::super::overhangs::Overhangs;
 use super::nodes::{MIN_RADIUS, Node, Nodes, Rules};
 use super::space::{Space, length};
-use crate::SupportError;
+use crate::{Claims, SupportError};
 
 /// How the contacts are laid out.
 pub(super) struct Layout {
@@ -22,7 +22,6 @@ pub(super) struct Layout {
     pub bridge: f64,
     /// `tree_hybrid`: under what is wide, one area as wide.
     pub hybrid: bool,
-    pub roofs: usize,
     pub gap: f64,
 }
 
@@ -36,12 +35,16 @@ pub(super) fn place(
     space: &Space,
     overhangs: &[Overhangs],
     layout: &Layout,
+    (claims, ground): (&Claims, usize),
 ) -> Result<Nodes, SupportError> {
     let count = space.outlines.len();
     let grid = grid(space, layout);
     let placed: Vec<Vec<Node>> = (1..count.max(1))
         .into_par_iter()
-        .map(|layer| under(rules, space, &overhangs[layer], layout, layer, &grid))
+        .map(|layer| {
+            let own = by_roofs(&overhangs[layer], claims, layer + ground)?;
+            under(rules, space, &own, layout, layer, &grid)
+        })
         .collect::<Result<_, _>>()?;
     let mut nodes = Nodes {
         all: Vec::new(),
@@ -86,11 +89,51 @@ fn grid(space: &Space, layout: &Layout) -> Vec<Point2> {
     points
 }
 
+/// Something to be held up, with how many dense layers.
+struct Held {
+    area: ExPolygon,
+    tail: bool,
+    roofs: usize,
+}
+
+/// A layer's overhangs, each in the pieces of parts that have different
+/// numbers of dense layers. Not as the reference, which goes by the
+/// object's number whatever a part says.
+fn by_roofs(
+    overhangs: &Overhangs,
+    claims: &Claims,
+    layer: usize,
+) -> Result<Vec<Held>, SupportError> {
+    let object = claims.settings[0].interface_top_layers;
+    let same = (claims.settings.iter()).all(|own| own.interface_top_layers == object);
+    let mut held = Vec::new();
+    for (index, area) in overhangs.areas.iter().enumerate() {
+        let tail = index >= overhangs.tails_from;
+        if same {
+            held.push(Held {
+                area: area.clone(),
+                tail,
+                roofs: object,
+            });
+            continue;
+        }
+        for (group, own) in claims.settings.iter().enumerate() {
+            let pieces = claims.piece(std::slice::from_ref(area), layer, group)?;
+            held.extend(pieces.into_iter().map(|area| Held {
+                area,
+                tail,
+                roofs: own.interface_top_layers,
+            }));
+        }
+    }
+    Ok(held)
+}
+
 /// The nodes under one layer's overhangs, on the layer below it.
 fn under(
     rules: &Rules,
     space: &Space,
-    overhangs: &Overhangs,
+    overhangs: &[Held],
     layout: &Layout,
     layer: usize,
     grid: &[Point2],
@@ -99,7 +142,8 @@ fn under(
     let mut nodes = Vec::new();
     // One a square as wide as a branch's radius.
     let mut taken: HashSet<(Coord, Coord)> = HashSet::new();
-    let mut insert = |position: Point2, overhang: &ExPolygon, radius_mm: f64, kind: Kind| {
+    let mut insert = |position: Point2, held: (&ExPolygon, usize), radius_mm: f64, kind: Kind| {
+        let (overhang, roofs) = held;
         let square = (position.x / (radius + 1), position.y / (radius + 1));
         if !taken.insert(square) && kind != Kind::Area {
             return;
@@ -109,7 +153,7 @@ fn under(
             over: if layout.gap == 0.0 { 0 } else { -1 },
             drop: 0.0,
             roofs: match kind {
-                Kind::Roofed | Kind::Area => layout.roofs as i32,
+                Kind::Roofed | Kind::Area => roofs as i32,
                 Kind::Bare | Kind::Tail => 0,
             },
             to_bed: true,
@@ -128,9 +172,9 @@ fn under(
             done: false,
         });
     };
-    for (index, whole) in overhangs.areas.iter().enumerate() {
-        let tail = index >= overhangs.tails_from;
-        let one = std::slice::from_ref(whole);
+    for held in overhangs {
+        let (tail, roofs) = (held.tail, held.roofs);
+        let one = std::slice::from_ref(&held.area);
         let mut branched: Polys = one.to_vec();
         if layout.hybrid && !tail && area(one) > WIDE {
             // Branches where the part is under it, an area elsewhere.
@@ -148,7 +192,7 @@ fn under(
                             y: (y0 + y1) / 2,
                         };
                         let radius = half_across([x0, y0, x1, y1]);
-                        insert(middle, part, radius, Kind::Area);
+                        insert(middle, (part, roofs), radius, Kind::Area);
                     }
                 }
                 branched = over_part;
@@ -167,11 +211,11 @@ fn under(
                 .map_or(0.0, half_across)
                 .clamp(MIN_RADIUS, rules.base_radius.max(MIN_RADIUS));
             for corner in corners(&overhang.contour) {
-                insert(corner, overhang, tip, kind);
+                insert(corner, (overhang, roofs), tip, kind);
             }
             for ring in overhang.rings() {
                 for point in evenly(ring, scaled(layout.apart)) {
-                    insert(point, overhang, tip, kind);
+                    insert(point, (overhang, roofs), tip, kind);
                 }
             }
             if tail {
@@ -179,7 +223,7 @@ fn under(
             }
             let inner = offset(own, -radius, Join::MITER)?;
             for point in grid.iter().filter(|point| contains(&inner, **point)) {
-                insert(*point, overhang, tip, kind);
+                insert(*point, (overhang, roofs), tip, kind);
             }
         }
     }

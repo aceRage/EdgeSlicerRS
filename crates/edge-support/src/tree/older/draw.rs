@@ -11,7 +11,7 @@ use super::contacts::lie;
 use super::nodes::{Node, Nodes, Rules};
 use super::space::Space;
 use crate::raft::spread_out;
-use crate::{Job, NEIGHBOUR_GAP, SupportError};
+use crate::{Claims, Job, NEIGHBOUR_GAP, SupportError};
 
 /// The supports of one layer.
 #[derive(Clone, Default)]
@@ -42,6 +42,7 @@ const EPSILON: f64 = 1e-4;
 /// Draws every layer. `slices` are the part's own.
 pub(super) fn draw(
     job: &Job<'_>,
+    claims: &Claims,
     slices: &[&[ExPolygon]],
     rules: &Rules,
     space: &Space,
@@ -80,6 +81,7 @@ pub(super) fn draw(
             }
             Layer {
                 job,
+                claims,
                 slices,
                 rules,
                 space,
@@ -98,6 +100,7 @@ enum Outline {
 
 struct Layer<'a> {
     job: &'a Job<'a>,
+    claims: &'a Claims,
     slices: &'a [&'a [ExPolygon]],
     rules: &'a Rules,
     space: &'a Space,
@@ -352,11 +355,25 @@ impl Layer<'_> {
                 base = diff(&base, &stands[layer])?;
             } else if from < gap + dense - EPSILON {
                 let floor = intersection(&base, &stands[layer])?;
+                let floor = self.dense_over(&floor, layer, from - gap)?;
                 base = diff(&base, &floor)?;
                 floors.extend(floor);
             }
         }
         Ok((base, floors))
+    }
+
+    /// What of `floor`, `height` over the gap above layer `under`, is dense
+    /// by the settings of the part it stands on.
+    fn dense_over(&self, floor: &Polys, under: usize, height: f64) -> Result<Polys, SupportError> {
+        let mut dense = Polys::new();
+        for (group, own) in self.claims.settings.iter().enumerate() {
+            let depth = own.interface_bottom_layers as f64 * self.rules.layer_height;
+            if height < depth - EPSILON {
+                dense.extend(self.claims.piece(floor, under + self.job.ground(), group)?);
+            }
+        }
+        Ok(dense)
     }
 
     /// Spreads the wide areas out on the bed, as normal supports are.
