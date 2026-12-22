@@ -1184,7 +1184,7 @@ fn svg(layer: &LayerRegions, perimeters: &Perimeters, fills: &[ExtrusionPath]) -
         let colour = match line.role {
             Role::TopSolidInfill => "#2a9d8f",
             Role::BottomSurface => "#8d6e63",
-            Role::BottomOverSupport => "#4a7bd0",
+            Role::BottomOverSupport => "#29c2b8",
             Role::BridgeInfill => "#d62828",
             Role::InternalBridge => "#e76f51",
             Role::SolidInfill => "#b5651d",
