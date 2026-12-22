@@ -81,8 +81,7 @@ pub(crate) fn apply(
             continue;
         };
         let note = format!(
-            "support_interface_nozzle_temperature \"{temperature}\" of \"{object}\" is not used: \
-             {why}"
+            "the support interface temperature {temperature} of \"{object}\" is not used: {why}"
         );
         if !notes.contains(&note) {
             notes.push(note);
@@ -102,8 +101,8 @@ pub(crate) fn apply(
         );
         if low > 0 && high >= low && !(low..=high).contains(temperature) {
             notes.push(format!(
-                "support_interface_nozzle_temperature \"{temperature}\" is outside the range \
-                 recommended for filament {filament}: {low} to {high}"
+                "the support interface temperature {temperature} is outside the range recommended \
+                 for filament {filament}: {low} to {high}"
             ));
         }
         for key in ["nozzle_temperature", "nozzle_temperature_initial_layer"] {
@@ -208,6 +207,6 @@ mod tests {
         let mut settings = plate(r#", "support_interface_filament": "2""#);
         let (_, notes) = apply(&mut settings, &objects, &BTreeSet::from([1])).unwrap();
         assert_eq!(settings.texts("nozzle_temperature").unwrap()[1], "240");
-        assert!(notes.len() == 1 && notes[0].contains("\"250\" of \"cube 1\""));
+        assert!(notes.len() == 1 && notes[0].contains("250 of \"cube 1\""));
     }
 }
