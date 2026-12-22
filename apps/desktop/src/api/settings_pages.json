@@ -381,6 +381,116 @@
       ]
      },
      {
+      "title": "Curved tops - developer overrides",
+      "lines": [
+       {
+        "keys": [
+         "curved_tops_dev_angle_ceiling"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_head_lowest_part"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_clearance_margin"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_flank_margin"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_land_tolerance"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_reach_margin"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_speed_cap"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_wipe_speed_cap"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_safe_lift"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_contact_warning_only"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_allow_multiple_objects"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_allow_by_object"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_allow_multi_filament"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_allow_supports_in_reach"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_allow_material_beside"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_allow_z_contouring"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_allow_raft"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_allow_variable_layer_height"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_allow_tall_skirt"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_allow_unverified_head"
+        ]
+       },
+       {
+        "keys": [
+         "curved_tops_dev_nozzle_tolerance_unrecorded"
+        ]
+       }
+      ]
+     },
+     {
       "title": "Wall generator",
       "lines": [
        {
@@ -3652,6 +3762,180 @@
     ],
     "mode": "advanced",
     "default": "monotonic"
+   },
+   "curved_tops_dev_angle_ceiling": {
+    "label": "Angle ceiling",
+    "type": "float",
+    "tooltip": "DEVELOPER OVERRIDE. The steepest slope curved tops ever uses, whatever the head allows (built in: 20). Curved tops max angle and the head's flank still limit it.",
+    "unit": "°",
+    "min": 1,
+    "max": 60,
+    "mode": "developer",
+    "default": "20"
+   },
+   "curved_tops_dev_head_lowest_part": {
+    "label": "Lowest head part above the tip",
+    "type": "float",
+    "tooltip": "DEVELOPER OVERRIDE. Height of the lowest print head part (sock, heater block) above the nozzle tip, used instead of the head data for the allowed rise. 0 = from the head data. Required when the printer has no head data. The head check still uses the head data.",
+    "unit": "mm",
+    "min": 0,
+    "max": 50,
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_clearance_margin": {
+    "label": "Clearance margin",
+    "type": "float",
+    "tooltip": "DEVELOPER OVERRIDE. Taken off the lowest head part for the allowed rise (built in: 0.5 mm).",
+    "unit": "mm",
+    "min": 0,
+    "max": 5,
+    "mode": "developer",
+    "default": "0.5"
+   },
+   "curved_tops_dev_flank_margin": {
+    "label": "Flank margin",
+    "type": "float",
+    "tooltip": "DEVELOPER OVERRIDE. Taken off the nozzle flank's angle for the head's slope limit (built in: 5 degrees).",
+    "unit": "°",
+    "min": 0,
+    "max": 30,
+    "mode": "developer",
+    "default": "5"
+   },
+   "curved_tops_dev_land_tolerance": {
+    "label": "Land tolerance",
+    "type": "float",
+    "tooltip": "DEVELOPER OVERRIDE. Nozzle outline points this close above the tip count as the tip land when the flank's angle is measured (built in: 0.1 mm).",
+    "unit": "mm",
+    "min": 0,
+    "max": 1,
+    "mode": "developer",
+    "default": "0.1"
+   },
+   "curved_tops_dev_reach_margin": {
+    "label": "Reach margin",
+    "type": "float",
+    "tooltip": "DEVELOPER OVERRIDE. Added to the head's reach when supports are checked against the curved layers (built in: 0.5 mm).",
+    "unit": "mm",
+    "min": 0,
+    "max": 20,
+    "mode": "developer",
+    "default": "0.5"
+   },
+   "curved_tops_dev_speed_cap": {
+    "label": "Curved move speed cap",
+    "type": "float",
+    "tooltip": "DEVELOPER OVERRIDE. Fastest curved extrusion (built in: 40 mm/s).",
+    "unit": "mm/s",
+    "min": 1,
+    "max": 500,
+    "mode": "developer",
+    "default": "40"
+   },
+   "curved_tops_dev_wipe_speed_cap": {
+    "label": "Curved wipe speed cap",
+    "type": "float",
+    "tooltip": "DEVELOPER OVERRIDE. Fastest wipe back along a curved line (built in: 40 mm/s).",
+    "unit": "mm/s",
+    "min": 1,
+    "max": 500,
+    "mode": "developer",
+    "default": "40"
+   },
+   "curved_tops_dev_safe_lift": {
+    "label": "Travel and exit lift",
+    "type": "float",
+    "tooltip": "DEVELOPER OVERRIDE. How far above the highest curved point travels in and out of the curved block run (built in: 1 mm). The travel height must stay within the printable height.",
+    "unit": "mm",
+    "min": 0.2,
+    "max": 20,
+    "mode": "developer",
+    "default": "1"
+   },
+   "curved_tops_dev_contact_warning_only": {
+    "label": "Head contact is a warning only",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. A head contact found by the head check on a curved print no longer stops the export: it is reported as a critical warning (count, deepest contact, positions) and the G-code is exported. Do not print such a file unattended.",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_allow_multiple_objects": {
+    "label": "Allow several objects or copies",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Curve the top even when the plate holds more than one object or copy.",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_allow_by_object": {
+    "label": "Allow by-object sequence",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Curve the top even when the plate prints by object.",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_allow_multi_filament": {
+    "label": "Allow several filaments or a prime tower",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Curve the top even when the plate uses more than one filament or has a prime tower.",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_allow_supports_in_reach": {
+    "label": "Allow supports within the head's reach",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Curve the top even when supports or side stabilizers reach into the curved layers within the head's reach.",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_allow_material_beside": {
+    "label": "Allow material beside the surface",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Material next to the curved surface no longer raises where the curved layers start or refuses the top: the surface is curved over the whole allowed rise anyway. Without it the lowest curved layers already pass through the flat material beside the surface by up to the nozzle contact tolerance, so this only matters beyond that tolerance. They then pass deeper through the walls beside the surface, which are already printed to full height: expect nozzle contact that the head check reports.",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_allow_z_contouring": {
+    "label": "Allow Z contouring on the same object",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Curve the top even when Z contouring is on for the object.",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_allow_raft": {
+    "label": "Allow a raft",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Curve the top even when the object has a raft.",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_allow_variable_layer_height": {
+    "label": "Allow variable layer height",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Curve the top even when the object has a variable layer height.",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_allow_tall_skirt": {
+    "label": "Allow a draft shield or a tall skirt",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Curve the top even with a draft shield or a skirt taller than one layer.",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_allow_unverified_head": {
+    "label": "Allow unverified or missing head data",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Curve the top on a printer whose head data no curved print has checked, or that has no head data at all (then set the lowest head part above the tip; the head check cannot run and says so).",
+    "mode": "developer",
+    "default": "0"
+   },
+   "curved_tops_dev_nozzle_tolerance_unrecorded": {
+    "label": "Apply the nozzle tolerance without a printed record",
+    "type": "bool",
+    "tooltip": "DEVELOPER OVERRIDE. Apply the nozzle contact tolerance as set, even on a print head whose data records no nozzle contact print, or above the depth it records. Use it to print the contact test that establishes such a record.",
+    "mode": "developer",
+    "default": "0"
    },
    "wall_generator": {
     "label": "Wall generator",
@@ -8784,6 +9068,27 @@
     "curved_tops_max_angle",
     "curved_tops_nozzle_tolerance",
     "curved_tops_pattern",
+    "curved_tops_dev_angle_ceiling",
+    "curved_tops_dev_head_lowest_part",
+    "curved_tops_dev_clearance_margin",
+    "curved_tops_dev_flank_margin",
+    "curved_tops_dev_land_tolerance",
+    "curved_tops_dev_reach_margin",
+    "curved_tops_dev_speed_cap",
+    "curved_tops_dev_wipe_speed_cap",
+    "curved_tops_dev_safe_lift",
+    "curved_tops_dev_contact_warning_only",
+    "curved_tops_dev_allow_multiple_objects",
+    "curved_tops_dev_allow_by_object",
+    "curved_tops_dev_allow_multi_filament",
+    "curved_tops_dev_allow_supports_in_reach",
+    "curved_tops_dev_allow_material_beside",
+    "curved_tops_dev_allow_z_contouring",
+    "curved_tops_dev_allow_raft",
+    "curved_tops_dev_allow_variable_layer_height",
+    "curved_tops_dev_allow_tall_skirt",
+    "curved_tops_dev_allow_unverified_head",
+    "curved_tops_dev_nozzle_tolerance_unrecorded",
     "wall_generator",
     "fine_detail",
     "thin_feature_line_width",
@@ -9755,7 +10060,7 @@
          "supertack_plate_temp"
         ],
         "label": "Cool Steel Plate",
-        "tooltip": "Cool Plate (SuperTack)"
+        "tooltip": "Bed temperature when this plate is installed. A value of 0 means the filament does not support printing on this plate."
        },
        {
         "keys": [
@@ -9924,6 +10229,56 @@
       ]
      },
      {
+      "title": "Auxiliary part cooling fan",
+      "lines": [
+       {
+        "keys": [
+         "close_additional_fan_first_x_layers",
+         "first_x_layer_fan_speed"
+        ],
+        "label": "Initial layer fan",
+        "tooltip": "Set the auxiliary fan speed for the first few layers"
+       },
+       {
+        "keys": [
+         "additional_fan_full_speed_layer",
+         "additional_cooling_fan_speed"
+        ],
+        "label": "Linear ramp up",
+        "tooltip": "Auxiliary fan speed will linearly increase from the initial layer speed to the target speed over the specified number of layers",
+        "labels": {
+         "additional_fan_full_speed_layer": "At layer",
+         "additional_cooling_fan_speed": "ramp up to"
+        }
+       }
+      ]
+     },
+     {
+      "title": "Auxiliary part cooling fan (left)",
+      "lines": [
+       {
+        "keys": [
+         "close_optional_fan_first_x_layers",
+         "first_x_layer_optional_fan_speed"
+        ],
+        "label": "Initial layer fan",
+        "tooltip": "Set the auxiliary fan speed for the first few layers"
+       },
+       {
+        "keys": [
+         "optional_fan_full_speed_layer",
+         "optional_cooling_fan_speed"
+        ],
+        "label": "Linear ramp up",
+        "tooltip": "Auxiliary fan speed will linearly increase from the initial layer speed to the target speed over the specified number of layers",
+        "labels": {
+         "optional_fan_full_speed_layer": "At layer",
+         "optional_cooling_fan_speed": "ramp up to"
+        }
+       }
+      ]
+     },
+     {
       "title": "Exhaust fan",
       "lines": [
        {
@@ -10048,6 +10403,51 @@
        {
         "keys": [
          "filament_retract_restart_extra_toolchange"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Speed",
+      "lines": [
+       {
+        "keys": [
+         "override_process_overhang_speed"
+        ]
+       },
+       {
+        "keys": [
+         "filament_enable_overhang_speed"
+        ]
+       },
+       {
+        "keys": [
+         "filament_overhang_1_4_speed"
+        ]
+       },
+       {
+        "keys": [
+         "filament_overhang_2_4_speed"
+        ]
+       },
+       {
+        "keys": [
+         "filament_overhang_3_4_speed"
+        ]
+       },
+       {
+        "keys": [
+         "filament_overhang_4_4_speed"
+        ]
+       },
+       {
+        "keys": [
+         "filament_overhang_totally_speed"
+        ]
+       },
+       {
+        "keys": [
+         "filament_bridge_speed"
         ]
        }
       ]
@@ -11221,6 +11621,100 @@
     "vector": true,
     "default": "-1"
    },
+   "close_additional_fan_first_x_layers": {
+    "label": "For the first",
+    "type": "int",
+    "tooltip": "Set special auxiliary cooling fan for the first certain layers. -1 uses the part cooling fan's \"No cooling for the first\" layers.",
+    "unit": "layers",
+    "min": -1,
+    "max": 100000,
+    "mode": "simple",
+    "list": true,
+    "vector": true,
+    "default": "-1"
+   },
+   "first_x_layer_fan_speed": {
+    "label": "Fan speed",
+    "type": "float",
+    "tooltip": "Special auxiliary cooling fan speed, effective only for the first x layers",
+    "unit": "%",
+    "min": 0,
+    "max": 100,
+    "mode": "simple",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "additional_fan_full_speed_layer": {
+    "label": "Full fan speed at layer",
+    "type": "int",
+    "tooltip": "Auxiliary fan speed will be ramped up linearly from layer \"For the first\" to maximum at layer \"Full fan speed at layer\". \"Full fan speed at layer\" will be ignored if lower than \"For the first\", in which case the fan will be running at maximum allowed speed at layer \"For the first\" + 1.",
+    "min": 0,
+    "max": 100000,
+    "mode": "simple",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "additional_cooling_fan_speed": {
+    "label": "Fan speed",
+    "type": "int",
+    "tooltip": "Speed of auxiliary part cooling fan. Auxiliary fan will run at this speed during printing except the first several layers which is defined by no cooling layers.\nPlease enable auxiliary_fan in printer settings to use this feature. G-code command: M106 P2 S(0-255)",
+    "unit": "%",
+    "min": 0,
+    "max": 100,
+    "mode": "simple",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "close_optional_fan_first_x_layers": {
+    "label": "For the first",
+    "type": "int",
+    "tooltip": "Set special optional auxiliary cooling fan for the first certain layers.",
+    "unit": "layers",
+    "min": 0,
+    "max": 100000,
+    "mode": "simple",
+    "list": true,
+    "vector": true,
+    "default": "1"
+   },
+   "first_x_layer_optional_fan_speed": {
+    "label": "Fan speed",
+    "type": "float",
+    "tooltip": "Special optional auxiliary cooling fan speed, effective only for the first x layers",
+    "unit": "%",
+    "min": 0,
+    "max": 100,
+    "mode": "simple",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "optional_fan_full_speed_layer": {
+    "label": "Full fan speed at layer",
+    "type": "int",
+    "tooltip": "Optional auxiliary fan speed will be ramped up linearly from layer \"For the first\" to maximum at layer \"Full fan speed at layer\". \"Full fan speed at layer\" will be ignored if lower than \"For the first\", in which case the fan will be running at maximum allowed speed at layer \"For the first\" + 1.",
+    "min": 0,
+    "max": 100000,
+    "mode": "simple",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "optional_cooling_fan_speed": {
+    "label": "Fan speed",
+    "type": "int",
+    "tooltip": "Speed of the optional auxiliary part cooling fan. It will run at this speed during printing except the first several layers which are defined by no cooling layers",
+    "unit": "%",
+    "min": 0,
+    "max": 100,
+    "mode": "simple",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
    "activate_air_filtration": {
     "label": "Activate air filtration",
     "type": "bool",
@@ -11532,6 +12026,95 @@
     "nullable": true,
     "override": "printer",
     "of": "retract_restart_extra_toolchange"
+   },
+   "override_process_overhang_speed": {
+    "label": "Override overhang speed",
+    "type": "bool",
+    "tooltip": "Override the overhang speed in process page.\n\nWhen on, this filament's overhang slowdown switch, overhang speeds and bridge speed are used instead of the process ones.",
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "filament_enable_overhang_speed": {
+    "label": "Slow down for overhang",
+    "type": "bool",
+    "tooltip": "Enable this option to slow printing down for different overhang degree.",
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "1"
+   },
+   "filament_overhang_1_4_speed": {
+    "label": "(10%, 25%)",
+    "type": "float",
+    "full_label": "(10%, 25%)",
+    "tooltip": "Speed for walls whose overhang is between 10% and 25% of the line width. 0 means using the wall speed.",
+    "unit": "mm/s",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "filament_overhang_2_4_speed": {
+    "label": "[25%, 50%)",
+    "type": "float",
+    "full_label": "[25%, 50%)",
+    "tooltip": "Speed for walls whose overhang is between 25% and 50% of the line width. 0 means using the wall speed.",
+    "unit": "mm/s",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "filament_overhang_3_4_speed": {
+    "label": "[50%, 75%)",
+    "type": "float",
+    "full_label": "[50%, 75%)",
+    "tooltip": "Speed for walls whose overhang is between 50% and 75% of the line width. 0 means using the wall speed.",
+    "unit": "mm/s",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "filament_overhang_4_4_speed": {
+    "label": "[75%, 100%)",
+    "type": "float",
+    "full_label": "[75%, 100%)",
+    "tooltip": "Speed for walls whose overhang is between 75% and 100% of the line width. 0 means using the wall speed.",
+    "unit": "mm/s",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "filament_overhang_totally_speed": {
+    "label": "100%",
+    "type": "float",
+    "full_label": "100%",
+    "tooltip": "Speed of 100% overhang wall which has 0 overlap with the lower layer. 0 means using the bridge speed there (the 75%-100% speed with Slow down for curled perimeters).",
+    "unit": "mm/s",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "10"
+   },
+   "filament_bridge_speed": {
+    "label": "Bridge",
+    "type": "float",
+    "tooltip": "Speed of bridge and completely overhang wall. A percentage internal bridge speed is taken of this speed. 0 means using the process bridge speed.",
+    "unit": "mm/s",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "25"
    },
    "filament_ironing_flow": {
     "label": "Ironing flow",
