@@ -296,8 +296,9 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         );
     }
     // The printer's multiplier with those, and where there is no project
-    // (Snapmaker_Orca.cpp l.4107); a project otherwise keeps its own.
-    if from_colours || !is_project {
+    // (Snapmaker_Orca.cpp l.4107); a project otherwise keeps its own, and
+    // with no printer chosen either there is none to take.
+    if from_colours || (!is_project && chosen.machine.is_some()) {
         let multiplier = crate::flush::printer_multiplier(&settings);
         settings.insert("flush_multiplier", Value::One(format!("{multiplier}")));
     }
@@ -628,6 +629,12 @@ mod tests {
         assert_eq!(kobra(Some(&whole), "{}"), Some(0.4));
         let x1c = multiplier("BBL", "Bambu Lab X1 Carbon 0.4 nozzle", None, "{}");
         assert_eq!(x1c, Some(1.0));
+        // With neither a project nor a printer nothing is settled.
+        let cube =
+            edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid([0.0; 3], [10.0; 3]));
+        let bare = crate::load::lone(std::path::Path::new("cube.stl"), cube).unwrap();
+        let bare = prepare(bare, &Chosen::default(), &Overrides::default()).unwrap();
+        assert!(bare.settings.get("flush_multiplier").is_none());
         // One out of its bounds is not taken.
         let printer = |value: &str| {
             let json = format!(r#"{{"printer_flush_multiplier": "{value}"}}"#);
