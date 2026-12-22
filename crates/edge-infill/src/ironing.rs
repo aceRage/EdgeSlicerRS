@@ -11,8 +11,8 @@
 //! - the reference irons region by region of each object; here a layer is
 //!   everything on the plate, shared out among filaments, so a filament's
 //!   share of the layer stands for the region;
-//! - `solid_infill_rotate_template` and `align_infill_direction_to_model`
-//!   are not followed, and say so in a note;
+//! - `align_infill_direction_to_model` is not followed, and says so in a
+//!   note;
 //! - its dithering of ironing through an image is not here.
 //!
 //! The ironing flow calibration's ramp is [`iron_ramped`].
@@ -269,25 +269,13 @@ impl IroningSettings {
             })
         };
         let mut unsupported = Vec::new();
-        if kind != IroningType::None {
-            // The reference turns ironing with the solid fill where that
-            // is turned by a template; solid fill is not turned by one
-            // here, and neither is ironing.
-            if settings
-                .text("solid_infill_rotate_template")
-                .is_some_and(|template| !template.trim().is_empty())
-            {
-                unsupported.push(
-                    "solid_infill_rotate_template: ironing starts from solid_infill_direction and turns a quarter on every other layer"
-                        .to_owned(),
-                );
-            }
-            if settings.flag("align_infill_direction_to_model")? == Some(true) {
-                unsupported.push(
-                    "align_infill_direction_to_model \"1\": ironing is turned by the bed's axes, not the model's"
-                        .to_owned(),
-                );
-            }
+        if kind != IroningType::None
+            && settings.flag("align_infill_direction_to_model")? == Some(true)
+        {
+            unsupported.push(
+                "align_infill_direction_to_model \"1\": ironing is turned by the bed's axes, not the model's"
+                    .to_owned(),
+            );
         }
         Ok(Self {
             kind,
@@ -405,6 +393,7 @@ impl IroningSettings {
             flow,
             angle: (base + self.angle).to_radians(),
             alternate: !(self.angle_fixed || top_set || self.steady_direction),
+            from_solid: (!(self.angle_fixed || top_set)).then(|| self.angle.to_radians()),
             top_shell_layers: self.top_shell_layers,
             bottom_shell_layers: self.bottom_shell_layers,
             sparse_density: self.sparse_density,
@@ -429,6 +418,9 @@ pub struct Ironing {
     /// Whether odd layers are turned a quarter on from that, as the
     /// solid fill is. Not with a fixed angle or a top surface direction.
     pub alternate: bool,
+    /// How far on it is from the solid fill's direction, in radians, where
+    /// it goes by that and not by a direction of its own.
+    pub from_solid: Option<f64>,
     pub top_shell_layers: usize,
     pub bottom_shell_layers: usize,
     /// Sparse fill density in percent.
@@ -436,6 +428,19 @@ pub struct Ironing {
 }
 
 impl Ironing {
+    /// The same on a layer whose solid fill a template turns to `solid`
+    /// (Fill.cpp `make_ironing`, `top_layer_base_angle`).
+    pub fn turned_with(self, solid: Option<f64>) -> Self {
+        match (solid, self.from_solid) {
+            (Some(solid), Some(further)) => Self {
+                angle: solid + further,
+                alternate: false,
+                ..self
+            },
+            _ => self,
+        }
+    }
+
     /// The direction lines run on layer `layer_index`, in radians
     /// (Fill.cpp `make_ironing` with FillBase.cpp `_infill_direction`).
     pub fn direction(&self, layer_index: usize) -> f64 {

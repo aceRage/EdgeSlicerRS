@@ -33,6 +33,7 @@ mod smooth;
 mod support_base;
 mod surfaces;
 mod turning;
+mod turns;
 
 pub use combine::{Combined, combination_plan, combine_infill};
 pub use counterbore::bridge_counterbores;
@@ -42,8 +43,8 @@ pub use fill::{
 };
 pub use growth::{Growth, GrowthDirection};
 pub use internal_bridges::{
-    BridgeDirection, InternalBridgeFilter, OverInfill, WorthBridging, bridge_over_infill_by,
-    second_internal_bridges, worth_bridging,
+    BridgeDirection, BridgeTurn, InternalBridgeFilter, OverInfill, WorthBridging,
+    bridge_over_infill_by, second_internal_bridges, worth_bridging,
 };
 pub use ironing::{
     FlowRamp, IronedLayer, IronedSurface, Ironing, IroningPattern, IroningSettings, IroningType,
@@ -63,3 +64,4 @@ pub use surfaces::{
     Anchoring, Beneath, OverSupport, Shells, Surface, SurfaceKind, WallsAround, anchor, classify,
     classify_over, inside_walls, inside_walls_by_layer, internal, shell_depths,
 };
+pub use turns::{TurnTemplate, TurnedObject, Turns};

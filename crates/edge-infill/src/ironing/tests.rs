@@ -205,13 +205,30 @@ fn bad_settings_are_errors() {
 }
 
 #[test]
+fn ironing_turns_with_the_solid_fill_a_template_turns() {
+    let direction = |json: &str, layer| {
+        let own = read(json).unwrap().for_filament(1, 0.2);
+        let turned = own.turned_with(Some(70f64.to_radians()));
+        assert_eq!(own.turned_with(None), own);
+        turned.direction(layer).to_degrees().round()
+    };
+    let on = r#""ironing_type": "top", "ironing_angle": "10", "solid_infill_direction": "45""#;
+    // 10° on from the template's, odd layers too.
+    assert_eq!(direction(&format!("{{{on}}}"), 2), 80.0);
+    assert_eq!(direction(&format!("{{{on}}}"), 3), 80.0);
+    // Not where it has a direction of its own.
+    let fixed = format!(r#"{{{on}, "ironing_angle_fixed": "1"}}"#);
+    assert_eq!(direction(&fixed, 3), 10.0);
+    let top = format!(r#"{{{on}, "top_layer_direction": "20"}}"#);
+    assert_eq!(direction(&top, 3), 30.0);
+}
+
+#[test]
 fn what_ironing_does_not_follow_is_said_only_when_something_is_ironed() {
-    let asked =
-        r#""solid_infill_rotate_template": "0,45,90", "align_infill_direction_to_model": "1""#;
+    let asked = r#""align_infill_direction_to_model": "1""#;
     let on = read(&format!(r#"{{"ironing_type": "top", {asked}}}"#)).unwrap();
-    assert_eq!(on.unsupported.len(), 2, "{:?}", on.unsupported);
-    assert!(on.unsupported[0].starts_with("solid_infill_rotate_template"));
-    assert!(on.unsupported[1].starts_with("align_infill_direction_to_model"));
+    assert_eq!(on.unsupported.len(), 1, "{:?}", on.unsupported);
+    assert!(on.unsupported[0].starts_with("align_infill_direction_to_model"));
     let off = read(&format!(r#"{{"ironing_type": "no ironing", {asked}}}"#)).unwrap();
     assert!(off.unsupported.is_empty());
     assert!(

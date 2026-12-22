@@ -180,6 +180,12 @@ pub struct InfillSettings {
     /// `zaa_enabled` (Fill.cpp `Layer::make_fills`, FillBase.cpp
     /// `_infill_direction`).
     pub steady_direction: bool,
+    /// What turns sparse and solid fill from layer to layer in place of
+    /// `infill_direction` and `solid_infill_direction` and the usual quarter
+    /// turn (`sparse_infill_rotate_template`,
+    /// `solid_infill_rotate_template`): see [`Self::turns`].
+    pub sparse_turns: Option<crate::TurnTemplate>,
+    pub solid_turns: Option<crate::TurnTemplate>,
     /// How far the two sets of a lateral lattice lean, in degrees
     /// (`lateral_lattice_angle_1` and `_2`).
     pub lateral_lattice_angles: (f64, f64),
@@ -418,6 +424,8 @@ impl Default for InfillSettings {
             resolution: 0.01,
             combination: None,
             steady_direction: false,
+            sparse_turns: None,
+            solid_turns: None,
             lateral_lattice_angles: (-45.0, 45.0),
             infill_shift_step: 0.4,
             infill_overhang_angle: 60.0,
@@ -641,14 +649,25 @@ impl InfillSettings {
                     .to_owned(),
             );
         }
-        if settings
-            .text("sparse_infill_rotate_template")
-            .is_some_and(|template| !template.trim().is_empty())
-        {
-            unsupported.push(
-                "sparse_infill_rotate_template: sparse fill keeps to infill_direction".to_owned(),
-            );
-        }
+        // Adaptive and support cubic stand on their corners however the
+        // fill is turned, and lightning grows as it must.
+        let turns = |key: &str| -> (Option<crate::TurnTemplate>, Option<String>) {
+            let Some((template, unread)) = settings.text(key).and_then(crate::TurnTemplate::read)
+            else {
+                return (None, None);
+            };
+            let note = (!unread.is_empty()).then(|| {
+                format!(
+                    "{key}: \"{}\" means nothing in a template and is passed over",
+                    unread.join("\", \"")
+                )
+            });
+            (Some(template), note)
+        };
+        let (sparse_turns, unread) = turns("sparse_infill_rotate_template");
+        unsupported.extend(unread);
+        let (solid_turns, unread) = turns("solid_infill_rotate_template");
+        unsupported.extend(unread);
         if pattern == Pattern::Honeycomb3D && settings.flag("infill_complete_top")? == Some(true) {
             unsupported.push(
                 "infill_complete_top \"1\": the tops of 3D honeycomb cells are left open"
@@ -988,6 +1007,8 @@ impl InfillSettings {
             top_layer_direction: surface_direction("top_layer_direction")?,
             bottom_layer_direction: surface_direction("bottom_layer_direction")?,
             steady_direction: steady_direction(settings)?,
+            sparse_turns,
+            solid_turns,
             minimum_sparse_infill_area: settings
                 .float("minimum_sparse_infill_area")?
                 .unwrap_or(defaults.minimum_sparse_infill_area),
@@ -1352,20 +1373,13 @@ impl InfillSettings {
         let thread = params
             .solid
             .bridging_sized(self.bridge_flow, true, self.bridge_line_width)?;
-        let direction = self.infill_direction.to_radians();
         Ok(OverInfill {
             spacing: params.solid.scaled_spacing(),
             filter: self.internal_bridge_filter,
             thread_spacing: thread.scaled_spacing(),
             thread_width: thread.scaled_width(),
             thread_height: thread.height,
-            direction: match self.pattern {
-                Pattern::Hilbert | Pattern::Octagram => BridgeDirection::AcrossPattern(direction),
-                Pattern::Honeycomb3D | Pattern::CrossHatch => {
-                    BridgeDirection::Fixed((self.infill_direction + 45.0) * 2.0 * PI / 360.0)
-                }
-                _ => BridgeDirection::FromLines,
-            },
+            direction: self.bridged_across(self.infill_direction),
             // PrintObject.cpp, "Preserve the user's absolute or relative
             // internal bridge angle override": only one above zero counts.
             set_angle: (self.internal_bridge_angle > 0.0).then(|| {
@@ -1375,6 +1389,42 @@ impl InfillSettings {
                 )
             }),
         })
+    }
+
+    /// Which way a bridge is laid over sparse fill that runs at `direction`,
+    /// in degrees. (For 3D honeycomb and cross hatch the reference goes by
+    /// `infill_direction` where a template turns the fill, which then says
+    /// nothing of how it lies.)
+    pub fn bridged_across(&self, direction: f64) -> BridgeDirection {
+        match self.pattern {
+            Pattern::Hilbert | Pattern::Octagram => {
+                BridgeDirection::AcrossPattern(direction.to_radians())
+            }
+            Pattern::Honeycomb3D | Pattern::CrossHatch => {
+                BridgeDirection::Fixed((direction + 45.0) * 2.0 * PI / 360.0)
+            }
+            _ => BridgeDirection::FromLines,
+        }
+    }
+
+    /// Which way sparse and solid fill run on each layer of an object, where
+    /// templates turn them: its `layers` from bottom to top above its foot
+    /// and `height`, in mm.
+    pub fn turns(&self, layers: &[(f64, f64)], layer_height: f64, height: f64) -> crate::Turns {
+        let object = crate::TurnedObject {
+            layers,
+            layer_height,
+            height,
+            bottom_shell_layers: self.bottom_shell_layers,
+            top_shell_layers: self.top_shell_layers,
+        };
+        let directions = |template: &Option<crate::TurnTemplate>| {
+            template.as_ref().map(|turns| turns.directions(&object))
+        };
+        crate::Turns {
+            sparse: directions(&self.sparse_turns),
+            solid: directions(&self.solid_turns),
+        }
     }
 
     /// Lays the sparse lines of a layer apart as on a layer of the
@@ -1590,7 +1640,8 @@ impl InfillSettings {
                 self.smooth_factor,
                 crate::smooth::tolerance(self.resolution),
             )),
-            alternate: !self.steady_direction,
+            sparse_alternate: !self.steady_direction,
+            solid_alternate: !self.steady_direction,
             // Both are shares of the line spacing when given as percentages
             // (Fill.cpp), and an anchor is never longer than a join may be.
             sparse_link_max: self.infill_anchor_max.resolve(sparse.spacing).max(0.0),
@@ -1632,6 +1683,57 @@ impl InfillSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn templates_turn_sparse_and_solid_fill_each_their_own_way() {
+        let read = |json: &str| {
+            let read = InfillSettings::from_settings(&Settings::from_json(json).unwrap()).unwrap();
+            assert!(read.unsupported.is_empty(), "{:?}", read.unsupported);
+            let layers = [(0.0, 0.2), (0.2, 0.4), (0.4, 0.6)];
+            let mut params = read.params(0.2, false).unwrap();
+            read.turns(&layers, 0.2, 0.6).turn(&mut params, 1);
+            let of = |angle: f64, alternate| (angle.to_degrees().round(), alternate);
+            [
+                of(params.sparse_angle, params.sparse_alternate),
+                of(params.solid_angle, params.solid_alternate),
+            ]
+        };
+        assert_eq!(read("{}"), [(45.0, true), (45.0, true)]);
+        assert_eq!(
+            read(r#"{"sparse_infill_rotate_template": "0,30"}"#),
+            [(30.0, false), (45.0, true)]
+        );
+        assert_eq!(
+            read(r#"{"solid_infill_rotate_template": "0,30"}"#),
+            [(45.0, true), (30.0, false)]
+        );
+        // The region's own shell layers: past the one, 10° on.
+        assert_eq!(
+            read(
+                r#"{"sparse_infill_rotate_template": "B!,+10", "bottom_shell_layers": "1",
+                    "solid_infill_rotate_template": "B!,+10"}"#
+            )[0],
+            (10.0, false)
+        );
+    }
+
+    #[test]
+    fn a_bridge_over_turned_fill_lies_across_it() {
+        let read = |pattern: &str| {
+            let json = format!(r#"{{"sparse_infill_pattern": "{pattern}"}}"#);
+            InfillSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap()
+        };
+        let fixed = |angle: f64| BridgeDirection::Fixed(angle.to_radians());
+        assert_eq!(read("crosshatch").bridged_across(30.0), fixed(75.0));
+        assert_eq!(
+            read("hilbertcurve").bridged_across(30.0),
+            BridgeDirection::AcrossPattern(30f64.to_radians())
+        );
+        assert_eq!(
+            read("grid").bridged_across(30.0),
+            BridgeDirection::FromLines
+        );
+    }
 
     #[test]
     fn only_ensuring_all_of_the_vertical_shell_is_followed() {
@@ -2115,8 +2217,12 @@ mod tests {
         // What is asked of a pattern and not done is said.
         for (asked, key) in [
             (
-                r#"{"sparse_infill_rotate_template": "0,90"}"#,
+                r#"{"sparse_infill_rotate_template": "+30S5"}"#,
                 "sparse_infill_rotate_template",
+            ),
+            (
+                r#"{"solid_infill_rotate_template": "D3"}"#,
+                "solid_infill_rotate_template",
             ),
             (
                 r#"{"sparse_infill_pattern": "zigzag", "fill_multiline": "2"}"#,

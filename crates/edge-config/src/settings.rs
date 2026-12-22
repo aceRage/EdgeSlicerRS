@@ -142,6 +142,24 @@ impl Settings {
                 Value::One(mode.to_owned()),
             );
         }
+        // A switch that became a template (`handle_legacy`): on is a quarter
+        // turn every layer, off none, both from the x axis.
+        if let Some(old) = settings.remove("rotate_solid_infill_direction")
+            && !settings.contains_key("solid_infill_rotate_template")
+        {
+            let one = match &old {
+                Value::One(text) => text.as_str(),
+                Value::Many(items) => items.first().map_or("", String::as_str),
+            };
+            let template = match one {
+                "1" => "0,90",
+                other => other,
+            };
+            settings.insert(
+                "solid_infill_rotate_template".to_owned(),
+                Value::One(template.to_owned()),
+            );
+        }
         Ok(Self(settings, None))
     }
 
@@ -485,6 +503,31 @@ mod tests {
         assert_eq!(child.text("b"), Some("parent"));
         assert_eq!(child.text("name"), Some("c"));
         assert_eq!(child.get("x"), None);
+    }
+
+    /// The switch some 130 of the library's profiles still carry.
+    #[test]
+    fn the_old_switch_for_turning_solid_fill_is_a_template() {
+        let read = |json: &str| {
+            let settings = Settings::from_json(json).unwrap();
+            assert_eq!(settings.get("rotate_solid_infill_direction"), None);
+            settings
+                .text("solid_infill_rotate_template")
+                .map(str::to_owned)
+        };
+        let is = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            read(r#"{"rotate_solid_infill_direction": "1"}"#),
+            is("0,90")
+        );
+        assert_eq!(read(r#"{"rotate_solid_infill_direction": "0"}"#), is("0"));
+        assert_eq!(
+            read(
+                r#"{"rotate_solid_infill_direction": "1", "solid_infill_rotate_template": "+30"}"#
+            ),
+            is("+30")
+        );
+        assert_eq!(read("{}"), None);
     }
 
     /// The reference's three ways with a "%" after a number.

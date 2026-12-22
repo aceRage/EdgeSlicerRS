@@ -3272,6 +3272,39 @@ gyroid's waves a quarter turn on, both to within 0.04 mm. Metres of sparse fill 
 5.39 / 5.42, 9.98 / 10.01, 18.25 / 18.38; 97 to 99% of ours lies within
 0.05 mm of the reference's.
 
+`sparse_infill_rotate_template` and `solid_infill_rotate_template` turn
+the fill from layer to layer in the reference's small language of angles,
+ranges and curves (`calculate_infill_rotation_angle`; `turns.rs`), the
+ironing and the bridges over the fill with it; the old switch
+`rotate_solid_infill_direction`, which 128 of the library's profiles
+still carry, is read as `0,90`. Metres of sparse fill on `steps` at 20%,
+and the share of ours within 0.05 mm of the reference's:
+
+| Pattern, template | C++ slicer / this engine | together |
+|---|---|---|
+| rectilinear, `+30` | 10.22 / 10.23 | 99.7% |
+| the same on a raft of 3 | 10.22 / 10.23 | 99.7% |
+| aligned rectilinear, `+360~100%` | 10.42 / 10.42 | 100% |
+| zigzag, `0,25,50` | 10.14 / 10.14 | 100% |
+| grid, `+30/50%` | 10.15 / 10.19 | 97.7% |
+| gyroid, `+10/10` | 9.90 / 9.89 | 99.4% |
+| honeycomb, `0,20` | 12.57 / 12.56 | 97.7% |
+| crosshatch, `+15#5` | 10.03 / 10.04 | 97.7% |
+| Hilbert curve, `0,30` | 10.61 / 10.60 | 99.7% |
+
+Solid fill by `0,90` is 13.73 m on both sides and its ironing 7.19. Some
+of the bridge over infill on the turned grid (2.75 / 2.59 m) runs in
+another of the grid's directions, as on other near-square ones. Not as
+the reference, which there does not do what its own description says: a
+range counted in shell layers after a curve (`+45/B`), a range that is no
+whole number of layers or runs past the top, a repeated step after a
+first layer of another height, and a template with nothing left to lay
+(`90!, +30*`), on which the reference never comes back. A bridge over 3D
+honeycomb and crosshatch goes by the template's direction beneath it, not
+by `infill_direction`; and the narrow parts of solid fill are told from
+the wide along the lines as they are laid, where the reference takes
+every odd layer a quarter turn off.
+
 In metres, C++ slicer / this engine:
 
 | Part, set | Sparse infill | Bridge over infill |
@@ -4091,8 +4124,8 @@ it as the first ironing line begins and as the next line of another
 kind does; the file has no `;HEIGHT:` comment under `;TYPE:Ironing`
 (this engine writes a layer's height once, at its start); where the
 loops of a `concentric` area fall into several nests each is taken
-nearest first; `solid_infill_rotate_template` and
-`align_infill_direction_to_model` are noted and not followed;
+nearest first; `align_infill_direction_to_model` is noted and not
+followed;
 ironing the dense top of a support (`support_ironing`) is noted by the
 supports and not done; and the reference's dithering of ironing
 through an image is not here. The ironing flow calibration's ramp is
@@ -4213,8 +4246,7 @@ small as a letter's the runs along the walls that join them are much of
 the plastic, and they are not always taken along the same wall.
 
 Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`,
-`concentric` and `spiralinset`. `sparse_infill_rotate_template`,
-`infill_complete_top` (the closed tops of 3D honeycomb cells) and
+`concentric` and `spiralinset`. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and
 not followed, and `line` is noted as laid like `rectilinear`; the
