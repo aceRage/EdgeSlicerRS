@@ -1465,6 +1465,42 @@ pub(crate) fn two_sizes(settings: &Settings, used: &[usize]) -> Result<bool, Fai
     Ok(sizes.any(|size| (size - first).abs() > EPSILON))
 }
 
+/// The nozzle each of `filaments` (from 1) prints from, as messages name
+/// it, and its diameter; none where the printer does not say.
+pub(crate) fn nozzles_of(
+    settings: &Settings,
+    filaments: &[usize],
+) -> Result<Vec<(String, f64)>, Failure> {
+    let diameters = settings.floats("nozzle_diameter")?.unwrap_or_default();
+    let tools = mixed(settings)?;
+    let sides = crate::pipeline::groups_onto_nozzles(settings);
+    let single =
+        diameters.len() < 2 || settings.flag("single_extruder_multi_material")? == Some(true);
+    Ok((filaments.iter())
+        .filter_map(|filament| {
+            let extruder = match &tools {
+                Some(tools) => tools.extruders.get(filament.checked_sub(1)?).copied()?,
+                None if single => 0,
+                None => edge_config::variants::process_extruder(
+                    settings,
+                    diameters.len(),
+                    filament.checked_sub(1)?,
+                ),
+            };
+            let size = match &tools {
+                Some(tools) => tools.size_of(*filament),
+                None => diameters.get(extruder).copied().flatten()?,
+            };
+            let name = if single {
+                String::new()
+            } else {
+                tool_name(extruder, sides)
+            };
+            Some((name, size))
+        })
+        .collect())
+}
+
 /// Refuses a plate whose filaments print from nozzles of two sizes where
 /// the reference would lay the larger nozzle's walls as slabs of several
 /// layers (PrintObject.cpp `compute_adaptive_merge_groups`), which is not

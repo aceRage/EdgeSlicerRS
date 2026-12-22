@@ -1611,6 +1611,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // Nozzles of two sizes where the reference would lay the larger
         // one's layers as slabs: refused (`crate::nozzle_process`).
         crate::nozzle_process::check_merging(settings, &used, &used, layer_height)?;
+        // Nor a layer higher than a nozzle that prints it.
+        crate::nozzle_set::check_height(settings, &used, bed_layer_height, true)?;
+        crate::nozzle_set::check_height(settings, &used, layer_height, false)?;
         // The settings of the stages worked out region by region: the
         // plate's for a filament's own region.
         let walls_override = |mut own: crate::regions::StageSettings| {
@@ -2904,6 +2907,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // planned, stays the plate's first nozzle's, as the reference's
     // estimate takes it (measured: h2_mix_four_2, its brim estimated
     // 0.686 mm wide, the 0.4 nozzle's).
+    // The tower's layers are the plate's and every filament purges into it.
+    if settings.flag("enable_prime_tower")? == Some(true) && tools.len() > 1 {
+        crate::nozzle_set::check_height(&settings, &tools, first_layer_height, true)?;
+        crate::nozzle_set::check_height(&settings, &tools, layer_height, false)?;
+    }
     let tower_view = crate::nozzle_process::tower_view(&settings, &tools)?;
     let tower_source: &Settings = tower_view.as_ref().unwrap_or(&settings);
     // A toolchanger's stands where one of that size would.

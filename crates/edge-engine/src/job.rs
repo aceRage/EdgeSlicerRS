@@ -47,6 +47,11 @@ pub struct Overrides {
     /// on a printer with nozzles of two sizes each nozzle prints with a
     /// process of its own size, picked from them (`crate::nozzle_process`).
     pub profiles: Option<std::path::PathBuf>,
+    /// The settings as the project and the presets hold them, not as they
+    /// are sliced with: the project's nozzle sizes stay beside the
+    /// printer's, and no nozzle gets a process of its own
+    /// ([`crate::settled`], for what is saved or shown).
+    pub as_set: bool,
 }
 
 /// A slicing setting's value and where it came from.
@@ -308,8 +313,18 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     // A printer laid out per extruder and nozzle variant: each extruder's
     // own variant's values.
     remarks.extend(variants::for_extruders(&mut settings));
-    // The size each nozzle has in this project.
-    remarks.extend(crate::nozzle_set::settle(&mut settings)?);
+    // The size each nozzle has in this project; as the project has it where
+    // the settings are wanted to save or to show.
+    if !overrides.as_set {
+        remarks.extend(crate::nozzle_set::settle(&mut settings)?);
+        // As the reference does to a preset, never to a project's settings
+        // as they are (BambuFlowSupport.cpp `derive`).
+        let by_hand = overrides.settings.get("filament_volume_type").is_some();
+        if chosen.process.is_some() || by_hand {
+            crate::nozzle_set::declare_flows(&mut settings);
+        }
+        remarks.extend(crate::nozzle_set::flow_note(&settings));
+    }
     // The presets are named in the file, as the reference names them, for
     // whoever reads it back.
     if let Some((name, process)) = &chosen.process {
@@ -400,10 +415,12 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     // extruder that can take its pin before its walls are laid with that
     // pin's size (`crate::rack::settle_automatic`, rule P).
     crate::rack::settle_automatic(&mut settings);
-    remarks.extend(crate::nozzle_process::fill(
-        &mut settings,
-        overrides.profiles.as_deref(),
-    )?);
+    if !overrides.as_set {
+        remarks.extend(crate::nozzle_process::fill(
+            &mut settings,
+            overrides.profiles.as_deref(),
+        )?);
+    }
     // What a printer's profile leaves unsaid is as the reference has it
     // by default, so a model sliced with named presets comes out as the
     // same model in a project would.

@@ -98,6 +98,107 @@ pub(crate) fn settle(settings: &mut Settings) -> Result<Vec<String>, Failure> {
     Ok(notes)
 }
 
+/// Refuses a layer higher than a nozzle that prints it is wide, as the
+/// reference does (Print.cpp `validate`, NozzleProcess.cpp
+/// `nozzle_layer_height_error`): a 0.25 mm first layer from a 0.2 mm nozzle.
+/// `used` are the filaments, from 1, that print at `height`.
+pub(crate) fn check_height(
+    settings: &Settings,
+    used: &[usize],
+    height: f64,
+    first: bool,
+) -> Result<(), Failure> {
+    let nozzles = crate::nozzle_process::nozzles_of(settings, used)?;
+    let Some((tool, size)) = (nozzles.into_iter())
+        .filter(|(_, size)| *size > 0.0)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+    else {
+        return Ok(());
+    };
+    if height <= size + 1e-9 {
+        return Ok(());
+    }
+    let what = if first {
+        "first layer height"
+    } else {
+        "layer height"
+    };
+    let (height, size) = (text((height * 1000.0).round() / 1000.0), text(size));
+    Err(if tool.is_empty() {
+        format!(
+            "The nozzle is {size} mm; {what} {height} mm is too high (max {size} mm). Lower the \
+             {what}, or use a larger nozzle."
+        )
+    } else {
+        format!(
+            "{tool} has a {size} mm nozzle; {what} {height} mm is too high (max {size} mm). Lower \
+             it on Plate, or change {tool}'s nozzle."
+        )
+    }
+    .into())
+}
+
+/// Declares the flows a process has values for, where it names them only by
+/// its slots (Bambu's: "Direct Drive Standard", "Direct Drive High Flow",
+/// ..), so that a filament at High Flow reads the High Flow ones
+/// (BambuFlowSupport.cpp `derive`).
+pub(crate) fn declare_flows(settings: &mut Settings) {
+    let some =
+        |key: &str| (settings.texts(key)).is_some_and(|all| all.iter().any(|one| !one.is_empty()));
+    let high = (settings
+        .texts("filament_volume_type")
+        .unwrap_or_default()
+        .iter())
+    .any(|flow| flow.trim() == "high_flow");
+    if !high || some("process_flow_support") {
+        return;
+    }
+    let kind = |slot: usize, flow: &str| {
+        let slots = settings.texts("print_extruder_variant")?;
+        slots
+            .get(slot)?
+            .trim()
+            .strip_suffix(flow)
+            .map(str::to_owned)
+    };
+    if let (Some(standard), Some(high)) = (kind(0, " Standard"), kind(1, " High Flow"))
+        && standard == high
+        && ["Direct Drive", "Bowden"].contains(&high.as_str())
+    {
+        settings.insert(
+            "process_flow_support",
+            Value::Many(vec!["standard".into(), "high_flow".into()]),
+        );
+    }
+}
+
+/// Said where a printer of the grouping kind has nozzles of different flow
+/// and the filaments are shared out over them while slicing: all print at
+/// Standard flow, which no nozzle is harmed by. The reference takes each
+/// filament's flow from the nozzle it lands on (ToolOrdering.cpp
+/// `apply_filament_volume_types_from_map`).
+pub(crate) fn flow_note(settings: &Settings) -> Option<String> {
+    let mode = settings
+        .text("filament_map_mode")
+        .unwrap_or("Auto For Flush");
+    if !crate::pipeline::groups_onto_nozzles(settings) || crate::rack::hand_set(mode) {
+        return None;
+    }
+    let kinds = settings.texts("nozzle_volume_type")?;
+    let high = |kind: &String| kind.contains("High Flow");
+    let raised = (settings
+        .texts("filament_volume_type")
+        .unwrap_or_default()
+        .iter())
+    .any(|flow| flow.trim() == "high_flow");
+    (kinds.iter().any(high) && !kinds.iter().all(high) && !raised).then(|| {
+        "nozzle_volume_type: the filaments are shared out over nozzles of different flow while \
+         slicing (filament_map_mode), so all print at Standard flow; put them on nozzles by hand \
+         to print at High Flow"
+            .to_owned()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +257,47 @@ mod tests {
         assert_eq!(settings.text("line_width"), Some("0.63"));
         assert_eq!(settings.text("outer_wall_line_width"), Some("105%"));
         assert_eq!(settings.text("inner_wall_line_width"), Some("0"));
+    }
+
+    #[test]
+    fn a_layer_higher_than_its_nozzle_is_refused() {
+        let mut settings = u1(["0", "0.2", "0", "0"]);
+        settings.insert("filament_diameter", Value::Many(vec!["1.75".into(); 4]));
+        settle(&mut settings).unwrap();
+        // Word for word what the reference says of the same project.
+        assert_eq!(
+            check_height(&settings, &[1, 2], 0.25, true)
+                .unwrap_err()
+                .to_string(),
+            "T2 has a 0.2 mm nozzle; first layer height 0.25 mm is too high (max 0.2 mm). Lower \
+             it on Plate, or change T2's nozzle."
+        );
+        // Not where nothing prints from it, nor at its own width.
+        assert!(check_height(&settings, &[1, 3], 0.25, true).is_ok());
+        assert!(check_height(&settings, &[1, 2], 0.2, false).is_ok());
+    }
+
+    #[test]
+    fn a_process_that_names_its_flows_by_slot_declares_them() {
+        let read = |flow: &str, slots: &str| {
+            let mut settings = Settings::from_json(&format!(
+                r#"{{"filament_volume_type": ["standard", "{flow}"],
+                    "print_extruder_id": ["1", "1", "2", "2"],
+                    "print_extruder_variant": [{slots}],
+                    "outer_wall_speed": ["200", "300", "200", "300"]}}"#
+            ))
+            .unwrap();
+            declare_flows(&mut settings);
+            edge_config::variants::process_for(&settings, 1)
+                .text("outer_wall_speed")
+                .unwrap()
+                .to_owned()
+        };
+        let both = r#""Direct Drive Standard", "Direct Drive High Flow", "Direct Drive Standard", "Direct Drive High Flow""#;
+        assert_eq!(read("high_flow", both), "300");
+        assert_eq!(read("standard", both), "200");
+        let one = r#""Direct Drive Standard", "Direct Drive Standard", "Direct Drive Standard", "Direct Drive Standard""#;
+        assert_eq!(read("high_flow", one), "200");
     }
 
     #[test]
