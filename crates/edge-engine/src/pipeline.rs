@@ -2259,6 +2259,43 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .collect();
         classify_time += classifying.elapsed();
         let classifying = Instant::now();
+        let tops: Vec<f64> = (0..layers.len())
+            .map(|index| heights.top_of(index))
+            .collect();
+        let over_infill = infill.over_infill(layer_height)?;
+        let worth = edge_infill::worth_bridging(&anchored_by, &beneath, &over_infill)?;
+        let place = |point: Option<Point2>| {
+            frame_of(&middles, point).unwrap_or(edge_infill::Frame {
+                origin: middle,
+                bounds: None,
+            })
+        };
+        // A bare model is one object, all its bodies together.
+        let bare = objects.is_empty().then(|| {
+            let mut whole = Mesh::default();
+            for body in bodies {
+                whole.append(&body.solid, &edge_mesh::Transform::IDENTITY);
+            }
+            whole
+        });
+        let octrees = crate::octrees::plant(
+            &stages.iter().map(|stage| &stage.infill).collect::<Vec<_>>(),
+            &(middles.iter().zip(objects))
+                .map(|(&(low, high, origin), mesh)| {
+                    let bounds = Some((low, high));
+                    (edge_infill::Frame { origin, bounds }, mesh)
+                })
+                .chain(bare.as_ref().map(|mesh| (place(None), mesh)))
+                .collect::<Vec<_>>(),
+            &crate::octrees::Layers {
+                surfaces: &anchored_by,
+                worth: &worth,
+                outlines: &outlines,
+                tops: &tops,
+                floor: min[2].into(),
+            },
+            &|point| place(Some(point)),
+        )?;
         // What laying a layer's fill needs. A sparse pattern is laid
         // through the middle of the object it fills, as in the reference.
         let params_of =
@@ -2275,16 +2312,22 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 params.origin = middle;
                 params.z = lift + heights.top_of(index);
+                // The trees stand on the object's foot, on a raft as on
+                // the bed.
+                if let (Some(trees), Some(spacing)) =
+                    (&octrees, stages[filament].infill.octree_spacing())
+                {
+                    params.octree = Some(edge_infill::OctreeLayer {
+                        trees: std::sync::Arc::clone(trees),
+                        spacing,
+                        layer: index,
+                        z: heights.top_of(index),
+                    });
+                }
                 Ok(params)
             };
-        let frame = |surface: &edge_infill::Surface| {
-            frame_of(&middles, surface.area.contour.points.first().copied()).unwrap_or(
-                edge_infill::Frame {
-                    origin: middle,
-                    bounds: None,
-                },
-            )
-        };
+        let frame =
+            |surface: &edge_infill::Surface| place(surface.area.contour.points.first().copied());
         // Solid over sparse fill is laid as a bridge across it, run out to
         // the sparse lines beneath that carry it: those lines are laid for
         // this as they will be laid, from each layer's sparse surfaces as
@@ -2292,9 +2335,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // `dont_filter_internal_bridges`' to say; and the sparse fill under
         // a bridge's edge, where that edge runs along the walls, is made
         // solid to carry it.
-        let tops: Vec<f64> = (0..layers.len())
-            .map(|index| heights.top_of(index))
-            .collect();
         // Where the sparse fill is made denser below top shells
         // (`under_top_infill_layers`): the lines a bridge is run out to are
         // those that are then laid.
@@ -2345,7 +2385,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &anchored_by,
             &beneath,
             &tops,
-            &infill.over_infill(layer_height)?,
+            &over_infill,
+            &worth,
             &sparse_lines,
         )?;
         // A second layer of bridge over those, where the profile asks

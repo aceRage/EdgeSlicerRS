@@ -35,6 +35,7 @@ mod load;
 mod model;
 mod neighbours;
 mod nozzle_process;
+mod octrees;
 mod order;
 pub mod orient;
 mod paint;

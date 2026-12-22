@@ -3121,8 +3121,8 @@ its own density gets none, as in the reference.
 `sparse_infill_strategy` at `non_crossing` lays grid, triangles,
 tri-hexagon, cubic and quarter cubic with lines that turn back where they
 would cross (`fill_surface_trapezoidal`; `turning.rs`), their corners
-rounded by `sparse_infill_smooth_factor`. The octree patterns are not made
-here, and `fill_multiline` is not done, either of which is noted.
+rounded by `sparse_infill_smooth_factor`. Adaptive and support cubic keep
+lines that cross, and `fill_multiline` is not done, either of which is noted.
 
 In metres, C++ slicer / this engine:
 
@@ -4000,6 +4000,33 @@ much of each file's sparse plastic lies within 0.3 mm of the other's:
 | `octagramspiral` | 14.21 / 14.21 | 98% | |
 | `tpmsd` | 14.41 / 14.42 | 92% | |
 
+`adaptivecubic` and `supportcubic` (FillAdaptive.cpp; `octree.rs` and
+`hooks.rs` in `edge-infill`) fill a part with cubes standing on a corner,
+halved where the part's surface or a bridge over infill passes through
+them (support cubic: only where the surface faces up). Bodies of an
+object that never touch each have their own tree. Lines that end on
+another are joined or hooked beside it. Metres of sparse fill, C++
+slicer / this engine, and how much of ours lies within 0.01 mm of a line
+of the reference's:
+
+| Part, set | Adaptive cubic | Support cubic |
+|---|---|---|
+| `steps`, 15% | 6.04 / 6.06, 99.4% | 6.04 / 6.06, 99.4% |
+| `steps`, 40% | 14.27 / 14.28, 99.4% | 14.27 / 14.28, 99.3% |
+| `steps`, 2.5 times as large | 116.21 / 116.28, 99.8% | 116.85 / 116.92, 99.8% |
+| `table` | 2.47 / 2.47, 99.9% | 2.47 / 2.47, 99.9% |
+| Benchy | 12.60 / 12.55, 97.7% | 12.60 / 12.55, 97.8% |
+
+Two things differ on purpose. Each region has cubes of its own density,
+where the reference gives all of an object's regions the mean of theirs
+(`steps` at 30% with a height range at 60%: 45% all over). And on a raft
+the lines are measured from the part's foot, as its cubes are; the
+reference measures them from the bed, so that its small cubes come out a
+raft's height too low. Set the reference's way, our lines lie 99.7% and
+99.5% on its own. Not explained: where a bridge over infill is about
+square, its direction can be another of the pattern's three, as with
+tri-hexagon (`steps`, 15%: 2.99 / 2.72 m of bridge).
+
 Where less than everything lies together the pattern's own lines are
 in the same places, checked line by line; what differs is which wall a
 join or an anchor runs along (for `tpmsd`, `3dhoneycomb` and
@@ -4016,8 +4043,7 @@ small as a letter's the runs along the walls that join them are much of
 the plastic, and they are not always taken along the same wall.
 
 Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`,
-`concentric`, `spiralinset`, `adaptivecubic`, `supportcubic` and
-`lightning`. `fill_multiline` above one,
+`concentric`, `spiralinset` and `lightning`. `fill_multiline` above one,
 `gyroid_optimized`, `sparse_infill_rotate_template`,
 `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's

@@ -82,6 +82,8 @@ const SINKS: f64 = 0.9;
 #[derive(Clone, Debug)]
 struct Candidate {
     filament: usize,
+    /// The surface it was picked out of, among the filament's on the layer.
+    surface: usize,
     area: Vec<ExPolygon>,
 }
 
@@ -91,6 +93,42 @@ struct Bridged {
     filament: usize,
     area: Vec<ExPolygon>,
     angle: f64,
+}
+
+/// The solid fill worth laying as a bridge over sparse fill, layer by layer:
+/// the first part of [`bridge_over_infill_by`], by itself because an octree
+/// pattern is made denser beneath it before its lines are laid.
+#[derive(Clone, Debug)]
+pub struct WorthBridging(Vec<Vec<Candidate>>);
+
+/// Finds it among each filament's `surfaces`, `beneath` being what each
+/// layer gives the next to rest on.
+pub fn worth_bridging(
+    surfaces: &[Vec<Vec<Surface>>],
+    beneath: &[Beneath],
+    over: &OverInfill,
+) -> Result<WorthBridging, ClipError> {
+    (0..beneath.len())
+        .into_par_iter()
+        .map(|layer| candidates_on(surfaces, beneath, layer, over))
+        .collect::<Result<_, ClipError>>()
+        .map(WorthBridging)
+}
+
+impl WorthBridging {
+    /// The surfaces it was picked out of, each whole, with the layer and
+    /// the filament of each.
+    pub fn surfaces<'a>(
+        &'a self,
+        surfaces: &'a [Vec<Vec<Surface>>],
+    ) -> impl Iterator<Item = (usize, usize, &'a ExPolygon)> {
+        self.0.iter().enumerate().flat_map(move |(layer, found)| {
+            found.iter().map(move |one| {
+                let whole = &surfaces[one.filament][layer][one.surface].area;
+                (layer, one.filament, whole)
+            })
+        })
+    }
 }
 
 fn area_of(regions: &[ExPolygon]) -> f64 {
@@ -247,6 +285,7 @@ pub fn bridge_over_infill_by<E>(
     beneath: &[Beneath],
     tops: &[f64],
     over: &OverInfill,
+    worth: &WorthBridging,
     sparse_lines: &(dyn Fn(usize) -> Result<Vec<Vec<Point2>>, E> + Sync),
 ) -> Result<Vec<Vec<Vec<Surface>>>, E>
 where
@@ -257,11 +296,8 @@ where
     for own in surfaces {
         assert_eq!(own.len(), count, "one layer beneath per layer");
     }
-    // 1. What is worth bridging, layer by layer.
-    let candidates: Vec<Vec<Candidate>> = (0..count)
-        .into_par_iter()
-        .map(|layer| candidates_on(surfaces, beneath, layer, over))
-        .collect::<Result<_, ClipError>>()?;
+    // 1. What is worth bridging, layer by layer: found already.
+    let candidates = &worth.0;
     let had: Vec<bool> = candidates.iter().map(|found| !found.is_empty()).collect();
     if !had.contains(&true) {
         return Ok(surfaces.to_vec());
@@ -437,7 +473,7 @@ fn candidates_on(
     let unsupported = edge_clip::difference(&open, &footing)?;
     let mut found = Vec::new();
     for (filament, own) in surfaces.iter().enumerate() {
-        for surface in &own[layer] {
+        for (at, surface) in own[layer].iter().enumerate() {
             if !solid(surface) {
                 continue;
             }
@@ -452,7 +488,11 @@ fn candidates_on(
                 // it wherever that falls.
                 let area = edge_clip::offset(&over_area, 4 * spacing, join)?;
                 if !area.is_empty() {
-                    found.push(Candidate { filament, area });
+                    found.push(Candidate {
+                        filament,
+                        surface: at,
+                        area,
+                    });
                 }
                 continue;
             }
@@ -483,6 +523,7 @@ fn candidates_on(
             if !worth.is_empty() {
                 found.push(Candidate {
                     filament,
+                    surface: at,
                     area: worth,
                 });
             }
@@ -1083,7 +1124,8 @@ mod tests {
             let all: Vec<Surface> = stacks.iter().flat_map(|s| s[layer].clone()).collect();
             Ok(lines(&all))
         };
-        match bridge_over_infill_by::<ClipError>(stacks, &beneath, &tops, over, &|layer| {
+        let worth = worth_bridging(stacks, &beneath, over).unwrap();
+        match bridge_over_infill_by::<ClipError>(stacks, &beneath, &tops, over, &worth, &|layer| {
             Ok(sparse_lines(layer).unwrap())
         }) {
             Ok(found) => found,

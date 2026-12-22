@@ -64,6 +64,12 @@ pub enum Pattern {
     /// Lines turned 90° each layer, each direction's moved a step
     /// sideways every second layer (`crosszag`).
     CrossZag,
+    /// Cubic whose cells are halved again and again towards the part's
+    /// surface (`adaptivecubic`).
+    AdaptiveCubic,
+    /// The same, but only towards what hangs over inside the part
+    /// (`supportcubic`).
+    SupportCubic,
 }
 
 /// Which bridges get a second layer of bridge laid over them
@@ -524,6 +530,8 @@ impl InfillSettings {
                 "archimedeanchords" => (Pattern::Archimedean, None),
                 "octagramspiral" => (Pattern::Octagram, None),
                 "crosszag" => (Pattern::CrossZag, None),
+                "adaptivecubic" => (Pattern::AdaptiveCubic, None),
+                "supportcubic" => (Pattern::SupportCubic, None),
                 other => (Pattern::Grid, Some(other.to_owned())),
             },
         };
@@ -588,6 +596,15 @@ impl InfillSettings {
         {
             unsupported
                 .push("fill_multiline: each line of a sparse pattern is laid once".to_owned());
+        }
+        // An octree pattern has its own way of turning back
+        // (FillAdaptive.cpp `multiline_paths`).
+        let octree = matches!(pattern, Pattern::AdaptiveCubic | Pattern::SupportCubic);
+        if octree && settings.text("sparse_infill_strategy") == Some("non_crossing") {
+            unsupported.push(
+                "sparse_infill_strategy \"non_crossing\": the lines of adaptive and support cubic cross"
+                    .to_owned(),
+            );
         }
         if pattern == Pattern::Gyroid && settings.flag("gyroid_optimized")? == Some(true) {
             unsupported
@@ -712,11 +729,10 @@ impl InfillSettings {
         let top_shell_layers = count("top_shell_layers", defaults.top_shell_layers)?;
         // `crossing` lays these patterns as `default` does: the two differ
         // for the octree ones alone, laid several lines wide (Fill.cpp
-        // `group_fills`), which are not made here. Nor is an octree pattern
-        // whose lines turn back: grid is laid for it, crossing.
+        // `group_fills`), which is not done here (`fill_multiline`).
         let non_crossing = match settings.text("sparse_infill_strategy") {
             None | Some("default" | "crossing") => false,
-            Some("non_crossing") => unsupported_pattern.is_none(),
+            Some("non_crossing") => unsupported_pattern.is_none() && !octree,
             Some(other) => {
                 return Err(ConfigError::BadValue {
                     key: "sparse_infill_strategy".into(),
@@ -730,9 +746,10 @@ impl InfillSettings {
             || unsupported_pattern.as_deref() == Some("tpmsfk");
         let can_reinforce = !matches!(
             unsupported_pattern.as_deref(),
-            Some("adaptivecubic" | "supportcubic" | "lightning" | "lockedzag")
-        ) && !(graded
-            && (settings.text("adaptive_infill_mode")).is_some_and(|mode| mode != "disabled"));
+            Some("lightning" | "lockedzag")
+        ) && !octree
+            && !(graded
+                && (settings.text("adaptive_infill_mode")).is_some_and(|mode| mode != "disabled"));
         let reinforcement = {
             let layers = settings.integer("under_top_infill_layers")?.unwrap_or(0);
             let percent = match settings.float_or_percent("under_top_infill_density")? {
@@ -1351,6 +1368,34 @@ impl InfillSettings {
         )
     }
 
+    /// How far apart an octree pattern's lines lie at their closest, where
+    /// the sparse fill is one (FillAdaptive.cpp `adaptive_fill_line_spacing`:
+    /// the line's width over a third of the density, for three sets of
+    /// lines share it).
+    ///
+    /// The reference takes the mean of all an object's regions for the one
+    /// tree it has, so that a modifier with twice the density gets half as
+    /// much again and so does the rest; here each region has its own.
+    pub fn octree_spacing(&self) -> Option<crate::OctreeSpacing> {
+        let overhangs_only = match self.pattern {
+            Pattern::AdaptiveCubic => false,
+            Pattern::SupportCubic => true,
+            _ => return None,
+        };
+        let nozzle = self.widths.nozzle_diameter;
+        let set = self.sparse_infill_line_width.resolve(nozzle);
+        let width = if set > 0.0 {
+            set
+        } else {
+            Flow::auto_width(nozzle)
+        };
+        let density = self.sparse_infill_density_percent / 100.0;
+        (density > 0.0).then(|| crate::OctreeSpacing {
+            lines: width / (density / 3.0),
+            overhangs_only,
+        })
+    }
+
     /// How far, in units, the sparse fill laid for several layers is
     /// kept off the rest of each layer's (PrintObject.cpp
     /// `combine_infill`): half an inner wall's width and a solid line's
@@ -1422,6 +1467,7 @@ impl InfillSettings {
             solid.bridging_sized(self.bridge_flow, self.thick_internal_bridges, width)?;
         let non_crossing = self.non_crossing && crate::turning::turns_back(self.pattern);
         Ok(FillParams {
+            octree: None,
             solid,
             bridge,
             bridge_spacing: bridge.spacing / self.bridge_density,
@@ -2331,6 +2377,37 @@ mod tests {
             assert!(!read("non_crossing", pattern).unwrap().non_crossing);
         }
         assert!(read("sideways", "grid").is_err());
+    }
+
+    /// FillAdaptive.cpp `adaptive_fill_line_spacing`: a line's width over a
+    /// third of the density.
+    #[test]
+    fn an_octree_pattern_has_a_third_of_the_density_each_way() {
+        let read = |pattern: &str, more: &str| {
+            InfillSettings::from_settings(
+                &Settings::from_json(&format!(
+                    r#"{{"sparse_infill_pattern": "{pattern}", "sparse_infill_density": "30%",
+                    "sparse_infill_line_width": "0.45", "nozzle_diameter": ["0.4"]{more}}}"#
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        for (pattern, overhangs_only) in [("adaptivecubic", false), ("supportcubic", true)] {
+            let own = read(pattern, "");
+            let spacing = own.octree_spacing().unwrap();
+            assert!((spacing.lines - 4.5).abs() < 1e-9, "{spacing:?}");
+            assert_eq!(spacing.overhangs_only, overhangs_only);
+            assert!(own.unsupported.is_empty(), "{:?}", own.unsupported);
+            // The lines cross all the same, and that is said.
+            let turning = read(pattern, r#", "sparse_infill_strategy": "non_crossing""#);
+            assert_eq!(turning.unsupported.len(), 1, "{:?}", turning.unsupported);
+            // A width of 0 is the nozzle's own.
+            let auto = read(pattern, r#", "sparse_infill_line_width": "0""#);
+            let width = Flow::auto_width(0.4);
+            assert!((auto.octree_spacing().unwrap().lines - 10.0 * width).abs() < 1e-9);
+        }
+        assert_eq!(read("cubic", "").octree_spacing(), None);
     }
 
     /// PrintObject.cpp `detect_surfaces_type`: what surfaces are grown by.
