@@ -447,7 +447,7 @@ fn mesh_boolean_on_an_object_keeps_the_printed_parts_when_it_cannot_be_done() {
 
 /// A hollow part (a shell wound inward inside its outer one) with a
 /// negative part through it: the bar is taken from the solid, the void
-/// stays a void (the fixed reference, aceRage/EdgeSlicer#1005, whose test
+/// stays a void (the reference since aceRage/EdgeSlicer#1005, whose test
 /// this is: 20³ − 10³ − 4 × 4 × 10).
 #[test]
 fn a_hollow_part_with_a_negative_part_is_cut() {

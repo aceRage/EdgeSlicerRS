@@ -33,15 +33,15 @@ fn many<'a>(out: &'a Config, key: &str) -> Vec<&'a str> {
 
 #[test]
 fn the_table_is_the_references() {
-    assert_eq!(known::KEYS.len(), 605);
-    assert_eq!(known::ENUMS.len(), 86);
+    assert_eq!(known::KEYS.len(), 659);
+    assert_eq!(known::ENUMS.len(), 94);
     assert!(
         known::KEYS.windows(2).all(|pair| pair[0].key < pair[1].key),
         "sorted, for the search"
     );
-    assert_eq!(reference_version(), "02.08.02.61");
-    assert_eq!(export_version(), "02.08.00.00");
-    assert_eq!(application_tag(), "BambuStudio-02.08.00.00");
+    assert_eq!(reference_version(), "02.09.01.70");
+    assert_eq!(export_version(), "02.09.00.00");
+    assert_eq!(application_tag(), "BambuStudio-02.09.00.00");
     // Keys Bambu Studio declares but drops when it reads a project are not
     // listed (its own `handle_legacy`).
     assert!(find_key("only_one_wall_top").is_none());
@@ -55,6 +55,20 @@ fn the_table_is_the_references() {
             assert!(!ours.is_empty());
         }
     }
+}
+
+/// BambuExport.cpp: our -1 is "as the part cooling fan", by filament.
+#[test]
+fn the_auxiliary_fans_closed_layers_are_written_as_a_count() {
+    let (out, _, _) = project(
+        r##"{"close_additional_fan_first_x_layers": ["-1", "2", "-1"],
+            "close_fan_the_first_x_layers": ["3", "1", "0"],
+            "filament_diameter": ["1.75", "1.75", "1.75"], "nozzle_diameter": ["0.4"]}"##,
+    );
+    assert_eq!(
+        many(&out, "close_additional_fan_first_x_layers"),
+        ["3", "2", "0"]
+    );
 }
 
 #[test]
@@ -403,7 +417,7 @@ fn written_as_the_reference_writes_its_files() {
     assert!(text.starts_with(
         "{\n    \"filament_extruder_variant\": [\n        \"Direct Drive Standard\"\n    ],\n"
     ));
-    assert!(text.contains("    \"version\": \"02.08.00.00\",\n"));
+    assert!(text.contains("    \"version\": \"02.09.00.00\",\n"));
     assert!(text.contains("    \"wall_loops\": \"3\"\n"));
     assert!(text.ends_with("}\n"));
     let strings = |values: &[&str]| BambuValue {

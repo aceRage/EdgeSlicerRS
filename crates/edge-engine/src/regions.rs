@@ -27,14 +27,25 @@ pub(crate) const BASE: usize = 1 << 20;
 
 /// The settings of the reference's `PrintObjectConfig` (PrintConfig.hpp),
 /// which an object may set for itself, in order of name.
-pub const OBJECT_KEYS: [&str; 172] = [
-    "adaptive_layer_height",
+pub const OBJECT_KEYS: [&str; 237] = [
     "apply_scarf_seam_on_circles",
     "bridge_acceleration",
     "bridge_no_support",
     "brim_ears_detection_length",
     "brim_ears_max_angle",
     "brim_ears_outer_only",
+    "brim_filament_id",
+    "brim_fin_corner_angle",
+    "brim_fin_corner_radius",
+    "brim_fin_count",
+    "brim_fin_gap",
+    "brim_fin_height",
+    "brim_fin_radius",
+    "brim_fin_web_gap",
+    "brim_fin_web_layout",
+    "brim_fin_web_offset",
+    "brim_fin_web_width",
+    "brim_fins",
     "brim_flow_ratio",
     "brim_object_gap",
     "brim_type",
@@ -42,9 +53,32 @@ pub const OBJECT_KEYS: [&str; 172] = [
     "brim_width",
     "calib_flowrate_topinfill_special_order",
     "circle_compensation_manual_offset",
+    "curved_tops_dev_allow_by_object",
+    "curved_tops_dev_allow_material_beside",
+    "curved_tops_dev_allow_multi_filament",
+    "curved_tops_dev_allow_multiple_objects",
+    "curved_tops_dev_allow_raft",
+    "curved_tops_dev_allow_supports_in_reach",
+    "curved_tops_dev_allow_tall_skirt",
+    "curved_tops_dev_allow_unverified_head",
+    "curved_tops_dev_allow_variable_layer_height",
+    "curved_tops_dev_allow_z_contouring",
+    "curved_tops_dev_angle_ceiling",
+    "curved_tops_dev_clearance_margin",
+    "curved_tops_dev_contact_warning_only",
+    "curved_tops_dev_flank_margin",
+    "curved_tops_dev_head_lowest_part",
+    "curved_tops_dev_land_tolerance",
+    "curved_tops_dev_nozzle_tolerance_unrecorded",
+    "curved_tops_dev_reach_margin",
+    "curved_tops_dev_safe_lift",
+    "curved_tops_dev_speed_cap",
+    "curved_tops_dev_wipe_speed_cap",
     "curved_tops_enabled",
     "curved_tops_layers",
     "curved_tops_max_angle",
+    "curved_tops_nozzle_tolerance",
+    "curved_tops_pattern",
     "default_acceleration",
     "default_jerk",
     "default_junction_deviation",
@@ -65,7 +99,6 @@ pub const OBJECT_KEYS: [&str; 172] = [
     "gap_fill_target",
     "image_fill_detail",
     "image_fill_params",
-    "independent_support_layer_height",
     "infill_jerk",
     "initial_layer_acceleration",
     "initial_layer_jerk",
@@ -88,11 +121,14 @@ pub const OBJECT_KEYS: [&str; 172] = [
     "make_overhang_printable_hole_size",
     "max_bridge_length",
     "min_bead_width",
+    "min_even_wall_line_width",
     "min_feature_size",
     "min_length_factor",
+    "min_odd_wall_line_width",
     "mmu_segmented_region_interlocking_depth",
     "mmu_segmented_region_max_width",
     "nozzle_support_line_width",
+    "object_prime_tower",
     "outer_wall_acceleration",
     "outer_wall_jerk",
     "paint_depth_mm",
@@ -101,11 +137,15 @@ pub const OBJECT_KEYS: [&str; 172] = [
     "paint_depth_walls",
     "paint_infill_override",
     "precise_z_height",
+    "prime_tower_offset_x",
+    "prime_tower_offset_y",
     "raft_contact_distance",
     "raft_expansion",
     "raft_first_layer_density",
     "raft_first_layer_expansion",
     "raft_layers",
+    "resin_rim_layers",
+    "resin_rim_wall_loops",
     "seam_position",
     "seam_prefer_part_joints",
     "skirt_start_angle",
@@ -127,12 +167,20 @@ pub const OBJECT_KEYS: [&str; 172] = [
     "stabilizer_pillar_base_diameter",
     "stabilizer_pillar_diameter",
     "stabilizer_points_per_ring",
+    "stabilizer_rib_grip_from",
+    "stabilizer_rib_tine_spacing",
     "stabilizer_ring_spacing",
     "stabilizer_supports",
     "stabilizer_tip_diameter",
     "stabilizer_tip_gap",
     "stabilizer_wall_loops",
     "staggered_inner_seams",
+    "support_anchor_count",
+    "support_anchor_direction",
+    "support_anchor_gap",
+    "support_anchor_spacing",
+    "support_anchor_tip_diameter",
+    "support_anchors",
     "support_angle",
     "support_base_pattern",
     "support_base_pattern_spacing",
@@ -142,6 +190,19 @@ pub const OBJECT_KEYS: [&str; 172] = [
     "support_expansion",
     "support_filament",
     "support_filament_matching",
+    "support_fin_depth",
+    "support_fin_gap",
+    "support_fin_height",
+    "support_fin_lean_side_only",
+    "support_fin_spacing",
+    "support_fin_thickness",
+    "support_fin_tine_base_rows",
+    "support_fin_tine_depth",
+    "support_fin_tine_spacing",
+    "support_fin_wall_cutouts",
+    "support_fin_wall_spacing",
+    "support_fin_walls",
+    "support_fins",
     "support_interface_bottom_layers",
     "support_interface_filament",
     "support_interface_interlock",
@@ -191,6 +252,10 @@ pub const OBJECT_KEYS: [&str; 172] = [
     "tree_support_tip_diameter",
     "tree_support_top_rate",
     "tree_support_wall_count",
+    "under_top_infill_density",
+    "under_top_infill_layers",
+    "under_top_infill_min_width",
+    "under_top_infill_scope",
     "wall_distribution_count",
     "wall_generator",
     "wall_maximum_deviation",
@@ -205,7 +270,7 @@ pub const OBJECT_KEYS: [&str; 172] = [
 /// The settings of the reference's `PrintRegionConfig` (PrintConfig.hpp),
 /// which an object, a part, a modifier or a height range may set, in order
 /// of name.
-pub const REGION_KEYS: [&str; 193] = [
+pub const REGION_KEYS: [&str; 214] = [
     "adaptive_infill_gradient",
     "adaptive_infill_interior_density",
     "adaptive_infill_mode",
@@ -217,7 +282,12 @@ pub const REGION_KEYS: [&str; 193] = [
     "bottom_shell_thickness",
     "bottom_solid_infill_flow_ratio",
     "bottom_surface_density",
+    "bottom_surface_expansion",
+    "bottom_surface_expansion_direction",
+    "bottom_surface_expansion_margin",
+    "bottom_surface_filament",
     "bottom_surface_fill_order",
+    "bottom_surface_global_fill",
     "bottom_surface_pattern",
     "bridge_angle",
     "bridge_density",
@@ -229,6 +299,7 @@ pub const REGION_KEYS: [&str; 193] = [
     "counterbore_hole_bridging",
     "detect_overhang_wall",
     "detect_thin_wall",
+    "enable_height_slowdown",
     "enable_overhang_speed",
     "ensure_vertical_shell_thickness",
     "extra_perimeters_on_overhangs",
@@ -239,6 +310,8 @@ pub const REGION_KEYS: [&str; 193] = [
     "filament_ironing_speed",
     "fill_multiline",
     "filter_out_gap_fill",
+    "fine_detail",
+    "fine_detail_speed",
     "fuzzy_skin",
     "fuzzy_skin_first_layer",
     "fuzzy_skin_layers_between_ripple_offset",
@@ -282,6 +355,7 @@ pub const REGION_KEYS: [&str; 193] = [
     "ironing_angle",
     "ironing_angle_fixed",
     "ironing_direction",
+    "ironing_filament",
     "ironing_flow",
     "ironing_inset",
     "ironing_pattern",
@@ -310,6 +384,7 @@ pub const REGION_KEYS: [&str; 193] = [
     "nozzle_sparse_infill_line_width",
     "nozzle_top_surface_line_width",
     "offset_layers",
+    "only_one_wall_bottom",
     "only_one_wall_first_layer",
     "only_one_wall_top",
     "outer_wall_filament",
@@ -352,7 +427,13 @@ pub const REGION_KEYS: [&str; 193] = [
     "skin_infill_density",
     "skin_infill_depth",
     "skin_infill_line_width",
+    "slowdown_end_acc",
+    "slowdown_end_height",
+    "slowdown_end_speed",
     "slowdown_for_curled_perimeters",
+    "slowdown_start_acc",
+    "slowdown_start_height",
+    "slowdown_start_speed",
     "small_area_infill_flow_compensation",
     "small_perimeter_speed",
     "small_perimeter_threshold",
@@ -366,7 +447,10 @@ pub const REGION_KEYS: [&str; 193] = [
     "sparse_infill_rotate_template",
     "sparse_infill_smooth_factor",
     "sparse_infill_speed",
+    "sparse_infill_strategy",
     "symmetric_infill_y_axis",
+    "thin_feature_line_width",
+    "thin_feature_min_size",
     "top_bottom_infill_wall_overlap",
     "top_color_penetration_layers",
     "top_layer_direction",
@@ -377,7 +461,9 @@ pub const REGION_KEYS: [&str; 193] = [
     "top_surface_expansion",
     "top_surface_expansion_direction",
     "top_surface_expansion_margin",
+    "top_surface_filament",
     "top_surface_fill_order",
+    "top_surface_global_fill",
     "top_surface_line_width",
     "top_surface_pattern",
     "top_surface_speed",
@@ -1628,9 +1714,17 @@ pub(crate) mod tests {
                 .join("../../reference/EdgeSlicer/src/libslic3r/PrintConfig.hpp"),
         )
         .unwrap();
+        // Some are commented out, and so not the class's.
+        let header: String = header
+            .lines()
+            .map(|line| line.split("//").next().unwrap_or_default().to_owned() + "\n")
+            .collect();
         let declared = |class: &str| -> Vec<String> {
-            let start = header
-                .find(&format!("PRINT_CONFIG_CLASS_DEFINE(\n    {class},"))
+            let start = ["", "DERIVED_"]
+                .iter()
+                .find_map(|kind| {
+                    header.find(&format!("PRINT_CONFIG_CLASS_{kind}DEFINE(\n    {class},"))
+                })
                 .unwrap_or_else(|| panic!("no {class}"));
             let body = &header[start..start + header[start..].find("\n)").unwrap()];
             let mut keys: Vec<String> = body
@@ -1648,7 +1742,13 @@ pub(crate) mod tests {
             keys.sort();
             keys
         };
-        assert_eq!(declared("PrintObjectConfig"), OBJECT_KEYS);
+        // An object's settings are in two classes, the second derived from
+        // the first (macro nesting in the reference's Windows compiler).
+        assert!(header.contains("PrintObjectConfig,\n    (PrintObjectOverflowConfig),"));
+        let mut object = declared("PrintObjectOverflowConfig");
+        object.extend(declared("PrintObjectConfig"));
+        object.sort();
+        assert_eq!(object, OBJECT_KEYS);
         assert_eq!(declared("PrintRegionConfig"), REGION_KEYS);
     }
 

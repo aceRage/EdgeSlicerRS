@@ -123,6 +123,11 @@ fn the_plain_numbers_are_those_the_reference_declares() {
             .collect();
         declared.entry(key.to_owned()).or_insert(kind);
     }
+    // The developer overrides of curved tops, each added by a helper.
+    for piece in source.split("    dev_float(\"").skip(1) {
+        let key = piece.split('"').next().unwrap_or_default();
+        declared.insert(key.to_owned(), "coFloat".to_owned());
+    }
     let plain = |kind: &str| matches!(kind, "coFloat" | "coFloats" | "coInt" | "coInts");
     for (key, kind) in &declared {
         assert_eq!(
@@ -276,6 +281,8 @@ fn every_filament_option_of_the_reference_is_per_filament() {
         "compatible_prints",
         "compatible_prints_condition",
         "inherits",
+        // Only in a build with the Python plugins, which are off.
+        "filament_plugin_config_overrides",
     ];
     let missing: Vec<&str> = list
         .lines()

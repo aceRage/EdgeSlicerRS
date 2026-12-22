@@ -13,14 +13,9 @@
 //! between "; custom gcode start" and "; custom gcode end" (a tool change) is
 //! never split and its fan commands are not moved.
 //!
-//! Two things are not as the reference has them, on purpose:
-//! - the reference counts an arc (`G2`, `G3`) as taking no time, so a fan
-//!   command after arcs is moved back much further than asked (measured on
-//!   an Elegoo Centauri Carbon file: 0.5 s asked, about 2 s moved); here an
-//!   arc takes its length at its speed, as a straight move does;
-//! - the reference writes an empty line after the full-speed kick-start
-//!   command it adds where the fan is not being moved (its `BufferData` keeps
-//!   the command's line end and the output adds another); not here.
+//! An arc (`G2`, `G3`) takes its length at its speed, as a straight move
+//! does, and the full-speed kick-start command is followed by no empty
+//! line: as in the reference since aceRage/EdgeSlicer#1081.
 //!
 //! The reference's other fan commands (`M126`/`M127` of MakerWare and
 //! Sailfish, `M106 P` of Mach3) are not written by this engine at all.

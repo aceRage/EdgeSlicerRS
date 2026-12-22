@@ -2531,9 +2531,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // (ToolOrderUtils.cpp `reorder_filaments_for_minimum_flush_volume`);
     // nozzle by nozzle, as the grouping scores its maps, where an extruder
     // has a nozzle rack (the H2C, `reorder_filaments_for_multi_nozzle_extruder`).
-    // On purpose not the pinned reference, whose layers take the chain
-    // below (ToolOrdering.cpp l.2266-2318); C++ fix PR aceRage/EdgeSlicer#1169
-    // brings it to the same order (work/cppfix/order/ORDER_RULE.md).
+    // As the reference orders them since aceRage/EdgeSlicer#1169.
     // The chain stays for every other plate: one extruder, a toolchanger
     // (the U1: no grouping), cyclic tool changes (every layer fixed, so
     // the order is the cyclic one either way), and every plate printed
@@ -2645,6 +2643,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     order_notes.extend(quality_notes);
     order_notes.extend(ironing_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
+    if !layering.plain() {
+        order_notes.extend(crate::unfollowed::shared_pass_note(&settings, tools.len()));
+    }
     order_notes.extend(crate::spiral::object_notes(
         &settings,
         own.iter().map(|object| {
