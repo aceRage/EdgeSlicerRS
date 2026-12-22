@@ -56,6 +56,13 @@ fn surface(kind: SurfaceKind, area: ExPolygon) -> Surface {
 }
 
 /// A layer whose share is a 20 mm square, with these faces and fill.
+/// Every kind of surface, ironed in one filament.
+const ALL: [IronedSurface; 3] = [
+    IronedSurface::Top,
+    IronedSurface::Bottom,
+    IronedSurface::Solid,
+];
+
 struct Square {
     faces: Faces,
     surfaces: Vec<Surface>,
@@ -76,6 +83,7 @@ impl Square {
                 ends_here: &|_| self.last,
             },
             ironing,
+            &ALL,
         )
         .unwrap()
     }
@@ -497,6 +505,7 @@ fn each_filament_irons_its_own_share_up_to_where_they_meet() {
                     ends_here: &|_| true,
                 },
                 &own,
+                &ALL,
             )
             .unwrap()
         })
@@ -522,9 +531,46 @@ fn each_filament_irons_its_own_share_up_to_where_they_meet() {
             ends_here: &|_| true,
         },
         &own,
+        &ALL,
     )
     .unwrap();
     assert!(nothing.is_empty());
+}
+
+/// Where the surfaces are ironed in filaments of their own, each irons
+/// what is its own of a layer, and together they iron what one does.
+#[test]
+fn each_surface_is_ironed_by_itself_where_asked() {
+    let whole = [block(0.0, 0.0, 20.0, 20.0)];
+    // The left quarter faces up, the right quarter down on the bed.
+    let faces = (
+        vec![block(0.0, 0.0, 5.0, 20.0)],
+        vec![block(15.0, 0.0, 20.0, 20.0)],
+    );
+    let own = ironing("solid");
+    let area = |surfaces: &[IronedSurface]| -> f64 {
+        ironing_areas(
+            &IronedLayer {
+                slices: &whole,
+                faces: &faces,
+                on_bed: true,
+                surfaces: &[],
+                outline: &whole,
+                ends_here: &|_| false,
+            },
+            &own,
+            surfaces,
+        )
+        .unwrap()
+        .iter()
+        .map(ExPolygon::area_mm2)
+        .sum()
+    };
+    // Kept 0.2 mm back from the layer's edge.
+    assert!((area(&ALL) - 19.6 * 19.6).abs() < 0.01);
+    assert!((area(&[IronedSurface::Top]) - 4.8 * 19.6).abs() < 0.01);
+    assert!((area(&[IronedSurface::Bottom]) - 4.8 * 19.6).abs() < 0.01);
+    assert!((area(&[IronedSurface::Solid]) - 10.0 * 19.6).abs() < 0.01);
 }
 
 /// The direction of a path's longest stretch, in degrees from 0 to 180.

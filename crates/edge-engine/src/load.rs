@@ -109,6 +109,8 @@ pub struct OwnObject {
     pub object: usize,
     /// Its name, for what is said of it.
     pub name: String,
+    /// The filament it was given itself, from 1, when it was.
+    pub filament: Option<usize>,
     /// What it sets, as its file has it.
     pub settings: Vec<(String, String)>,
     /// Its printed parts, modifiers, support blockers and enforcers, in
@@ -138,8 +140,8 @@ pub struct OwnVolume {
     pub kind: PartKind,
     /// Its name, for what is said of it.
     pub name: String,
-    /// The filament it prints in, from 1: for a printed part its own or
-    /// its object's; for a modifier its own, when it sets one.
+    /// The filament it was given itself, from 1, when it was: without
+    /// one a part prints in its object's, a modifier in what it meets'.
     pub filament: Option<usize>,
     /// What it sets, as its file has it.
     pub settings: Vec<(String, String)>,
@@ -218,12 +220,13 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
                         solid: part.placed(instance),
                         negative: (!negative.triangles.is_empty()).then(|| negative.clone()),
                         filament: part.filament,
+                        given: part.own_filament.or(object.filament).is_some(),
                         part: Some((at, volumes.len())),
                         object: Some(place - 1),
                         cut: Some(placement.cut(index)),
                         negative_cut: negative_cut.clone(),
                     });
-                    (Some(part.filament), Mesh::default(), None)
+                    (part.own_filament, Mesh::default(), None)
                 }
                 PartKind::Modifier | PartKind::SupportBlocker | PartKind::SupportEnforcer => (
                     part.own_filament,
@@ -256,6 +259,7 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
         own.push(OwnObject {
             object: place - 1,
             name: object.name.clone().unwrap_or_default(),
+            filament: object.filament,
             settings: object.settings(),
             volumes,
             support_paint,
@@ -290,16 +294,44 @@ pub struct PlateInfo {
 }
 
 /// The filaments what is on a plate (or in the whole project for `None`)
-/// prints in, by number from 1, in order.
+/// prints in, by number from 1, in order: those its parts are given, those
+/// painted on them, those their objects, parts and height ranges name for a
+/// feature, and the project's for what is given none (PartPlate.cpp `get_extruders`).
 fn filaments_on(project: &Project, plate: Option<usize>) -> Vec<usize> {
-    let mut used: Vec<usize> = project
-        .bodies(plate)
-        .iter()
-        .map(|body| body.filament)
+    let bodies = project.bodies(plate);
+    let count = (project.settings.as_ref()).map_or(1, crate::regions::filaments_in);
+    let feature = |(key, value): (String, String)| -> Option<usize> {
+        let named = key == "extruder" || crate::features::KEYS.contains(&key.as_str());
+        let filament = named.then(|| crate::features::number(&value))?;
+        (1..=count).contains(&filament).then_some(filament)
+    };
+    let of_objects = (project.printed(plate).into_iter())
+        .flat_map(|(object, _)| {
+            let ranges = object.layer_ranges().into_iter();
+            let parts = (object.parts.iter())
+                .filter(|part| matches!(part.kind, PartKind::Normal | PartKind::Modifier));
+            (object.settings().into_iter())
+                .chain(parts.flat_map(edge_3mf::Part::settings))
+                .filter(|(key, _)| key != "extruder")
+                .chain(ranges.flat_map(|range| range.settings))
+                .collect::<Vec<_>>()
+        })
+        .filter_map(feature);
+    // What is given no filament prints in the project's features.
+    let of_project = match &project.settings {
+        Some(settings) => (crate::features::Features::of_plate(settings))
+            .within(count)
+            .used(),
+        None => vec![1],
+    };
+    let of_bodies = bodies.iter().flat_map(|body| match body.given {
+        true => vec![body.filament],
+        false => of_project.clone(),
+    });
+    let mut used: Vec<usize> = of_bodies
+        .chain(of_objects)
         .chain(
-            project
-                .painted(plate)
-                .iter()
+            (project.painted(plate).iter())
                 .flat_map(|object| &object.facets)
                 .map(|facet| usize::from(facet.filament))
                 .filter(|filament| *filament > 0),
@@ -481,6 +513,7 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
         solid,
         negative: None,
         filament: 1,
+        given: false,
         part: None,
         object: None,
         cut: None,
@@ -896,6 +929,7 @@ mod tests {
             solid: cube.clone(),
             negative: Some(cube),
             filament: 1,
+            given: true,
             part: None,
             object: None,
             cut: None,

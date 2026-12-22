@@ -112,6 +112,12 @@ pub struct SeamObject<'a> {
     /// (seam enforcers and blockers).
     pub enforcers: &'a [[[f32; 3]; 3]],
     pub blockers: &'a [[[f32; 3]; 3]],
+    /// Where its seams go and whether they are moved to where its parts
+    /// meet, where it sets that for itself (the reference reads
+    /// `seam_position` and `seam_prefer_part_joints` from each object's
+    /// config: SeamPlacer.cpp `init`, `init_object`); none for the plate's.
+    pub seam: Option<Seam>,
+    pub part_joints: Option<bool>,
 }
 
 /// One part of an object, where it stands on the bed.
@@ -139,6 +145,9 @@ struct Frame {
     min: Point2,
     max: Point2,
     centre: Point2,
+    /// Where its seams go, and whether to where its parts meet.
+    seam: Seam,
+    part_joints: bool,
 }
 
 /// One place an outer wall's seam might go (SeamPlacer.hpp
@@ -225,7 +234,6 @@ struct ObjectSeams {
 
 /// Every wall's seam.
 pub(crate) struct Plan {
-    seam: Seam,
     frames: Vec<Frame>,
     objects: Vec<ObjectSeams>,
     /// Which object each outer wall is of and which of its layer's
@@ -645,7 +653,7 @@ impl Plan {
             .first()
             .and_then(|layer| settings.get(layer.filament))
             .map_or(Seam::Aligned, |settings| settings.seam);
-        let frames = frames_of(scene);
+        let frames = frames_of(scene, setup);
         let outlines = if scene.outlines.len() == groups.len() {
             scene.outlines
         } else {
@@ -698,7 +706,6 @@ impl Plan {
                     settings,
                     objects,
                     outlines.get(index).copied(),
-                    setup,
                     &Known {
                         seen,
                         joints,
@@ -708,7 +715,6 @@ impl Plan {
             })
             .collect();
         let mut plan = Self {
-            seam: setup,
             frames: frames.clone(),
             objects: objects
                 .iter()
@@ -730,27 +736,29 @@ impl Plan {
         }
         // For the nearest corner the seam is picked as the wall is
         // laid, by where the nozzle then is.
-        if setup != Seam::Nearest {
+        for (object, frame) in plan.objects.iter_mut().zip(&frames) {
+            let setup = frame.seam;
+            if setup == Seam::Nearest {
+                continue;
+            }
             let comparator = Comparator::new(setup);
-            for object in &mut plan.objects {
-                object.layers.par_iter_mut().for_each(|layer| {
-                    for at in 0..layer.perimeters.len() {
-                        let (start, end) = (layer.perimeters[at].start, layer.perimeters[at].end);
-                        if setup == Seam::Random {
-                            let width = layer.perimeters[at].flow_width;
-                            let (seam, position) =
-                                pick_random(&layer.points[start..end], width, &comparator);
-                            layer.perimeters[at].seam = start + seam;
-                            layer.perimeters[at].finalized = Some(position);
-                        } else {
-                            layer.perimeters[at].seam =
-                                start + pick(&layer.points[start..end], &comparator, [0.0; 2]);
-                        }
+            object.layers.par_iter_mut().for_each(|layer| {
+                for at in 0..layer.perimeters.len() {
+                    let (start, end) = (layer.perimeters[at].start, layer.perimeters[at].end);
+                    if setup == Seam::Random {
+                        let width = layer.perimeters[at].flow_width;
+                        let (seam, position) =
+                            pick_random(&layer.points[start..end], width, &comparator);
+                        layer.perimeters[at].seam = start + seam;
+                        layer.perimeters[at].finalized = Some(position);
+                    } else {
+                        layer.perimeters[at].seam =
+                            start + pick(&layer.points[start..end], &comparator, [0.0; 2]);
                     }
-                });
-                if lined_up(setup) {
-                    seam_align::align(&mut object.layers, &comparator);
                 }
+            });
+            if lined_up(setup) {
+                seam_align::align(&mut object.layers, &comparator);
             }
         }
         (plan, (seen_time, joints_time))
@@ -810,7 +818,7 @@ impl Plan {
         let (seam_index, position) = match perimeter.finalized {
             Some(position) => (perimeter.seam, position),
             None => {
-                let index = if self.seam == Seam::Nearest {
+                let index = if self.frames[object].seam == Seam::Nearest {
                     // Before anything is laid the nozzle is taken to be
                     // at the bed's corner, as the reference takes it
                     // (GCode.cpp `set_origin` moves a last position of
@@ -1104,12 +1112,15 @@ pub(crate) fn find_next_seam_in_layer(
 
 /// The objects as seams are reckoned by: each one's bounds and middle;
 /// with none, everything is one object measured from the bed's corner.
-fn frames_of(scene: &SeamScene<'_>) -> Vec<Frame> {
+/// `setup` is where seams go on an object that does not say.
+fn frames_of(scene: &SeamScene<'_>, setup: Seam) -> Vec<Frame> {
     let mut frames: Vec<Frame> = (scene.objects.iter())
         .map(|object| Frame {
             min: object.min,
             max: object.max,
             centre: object.centre,
+            seam: object.seam.unwrap_or(setup),
+            part_joints: object.part_joints.unwrap_or(scene.part_joints),
         })
         .collect();
     if frames.is_empty() {
@@ -1118,6 +1129,8 @@ fn frames_of(scene: &SeamScene<'_>) -> Vec<Frame> {
             min: corner,
             max: corner,
             centre: corner,
+            seam: setup,
+            part_joints: scene.part_joints,
         });
     }
     frames
@@ -1128,8 +1141,9 @@ fn frames_of(scene: &SeamScene<'_>) -> Vec<Frame> {
 /// it can be done before the layers are, beside slicing them.
 #[derive(Clone, Debug)]
 pub struct SeamMeasures {
-    setup: Seam,
-    part_joints: bool,
+    /// What each object was measured for: where its seams go, and
+    /// whether they are moved to where its parts meet.
+    setups: Vec<(Seam, bool)>,
     seen: Vec<Option<Visibility>>,
     joints: Vec<Option<Joints>>,
     visibility_time: Duration,
@@ -1140,20 +1154,26 @@ impl SeamMeasures {
     /// Whether these were measured for `scene` (as far as can be told:
     /// its objects are taken to be those measured) with `setup`.
     fn fits(&self, scene: &SeamScene<'_>, setup: Seam) -> bool {
-        self.setup == setup
-            && self.part_joints == scene.part_joints
-            && self.seen.len() == frames_of(scene).len()
+        self.setups == setups_of(&frames_of(scene, setup))
     }
 }
 
-/// Measures the objects of `scene` for the seams of `setup`: how visible
+/// Where each object's seams go, and whether to where its parts meet.
+fn setups_of(frames: &[Frame]) -> Vec<(Seam, bool)> {
+    (frames.iter())
+        .map(|frame| (frame.seam, frame.part_joints))
+        .collect()
+}
+
+/// Measures the objects of `scene` for their seams, which go by `setup`
+/// where an object does not say: how visible
 /// each one's surface is, for the setups that go by it (the reference
 /// measures it for the aligned ones and for the nearest corner,
 /// `init_object`); and where each object's parts meet, only with
 /// `seam_prefer_part_joints` and an aligned setup. The two are worked
 /// out side by side, and each object beside the others.
 pub fn measure_seams(scene: &SeamScene<'_>, setup: Seam) -> SeamMeasures {
-    let frames = frames_of(scene);
+    let frames = frames_of(scene, setup);
     let ((seen, visibility_time), (joints, joints_time)) = rayon::join(
         || {
             let started = Instant::now();
@@ -1161,6 +1181,7 @@ pub fn measure_seams(scene: &SeamScene<'_>, setup: Seam) -> SeamMeasures {
                 .into_par_iter()
                 .map(|object| {
                     let mesh = scene.objects.get(object)?.mesh?;
+                    let setup = frames[object].seam;
                     matches!(setup, Seam::Back | Seam::Random)
                         .not()
                         .then(|| visibility(&mesh, frames[object].centre, scene.floor, setup))
@@ -1170,20 +1191,20 @@ pub fn measure_seams(scene: &SeamScene<'_>, setup: Seam) -> SeamMeasures {
         },
         || {
             let started = Instant::now();
-            let joints: Vec<Option<Joints>> = if scene.part_joints && aligned(setup) {
-                (0..frames.len())
-                    .into_par_iter()
-                    .map(|object| part_joints_of(scene, object, frames[object].centre))
-                    .collect()
-            } else {
-                vec![None; frames.len()]
-            };
+            let joints: Vec<Option<Joints>> = (0..frames.len())
+                .into_par_iter()
+                .map(|object| {
+                    let frame = &frames[object];
+                    (frame.part_joints && aligned(frame.seam))
+                        .then(|| part_joints_of(scene, object, frame.centre))
+                        .flatten()
+                })
+                .collect();
             (joints, started.elapsed())
         },
     );
     SeamMeasures {
-        setup,
-        part_joints: scene.part_joints,
+        setups: setups_of(&frames),
         seen,
         joints,
         visibility_time,
@@ -1418,7 +1439,6 @@ fn gather(
     settings: &[PrintSettings],
     objects: &[Frame],
     outline: Option<&[ExPolygon]>,
-    setup: Seam,
     known: &Known<'_>,
 ) -> Vec<(LayerSeams, Vec<usize>)> {
     let Known {
@@ -1574,7 +1594,7 @@ fn gather(
                 // (`raycast_visibility`).
                 let visibility = match &seen[object] {
                     Some(seen) => seen.at([x, y, z]),
-                    None => lean(setup).map_or(0.0, |toward| {
+                    None => lean(objects[object].seam).map_or(0.0, |toward| {
                         let (before, after) =
                             (ring[(at + count - 1) % count], ring[(at + 1) % count]);
                         let (dx, dy) = ((after.0 - before.0) as f32, (after.1 - before.1) as f32);

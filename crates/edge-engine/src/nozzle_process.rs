@@ -205,7 +205,7 @@ const META: [&str; 14] = [
 pub(crate) fn region_keys() -> impl Iterator<Item = &'static str> {
     crate::regions::REGION_KEYS.iter().copied().filter(|key| {
         !NOT_PROCESS.contains(key)
-            && !crate::regions::FEATURE_FILAMENTS.contains(key)
+            && !crate::features::KEYS.contains(key)
             && !key.starts_with("nozzle_")
             && !PER_NOZZLE_KEYS.contains(key)
             && !WIDTH_KEYS.contains(key)
@@ -1687,7 +1687,7 @@ mod tests {
         let theirs: Vec<&str> = (crate::regions::REGION_KEYS.iter().copied())
             .filter(|key| process.iter().any(|own| own == key))
             .filter(|key| {
-                !crate::regions::FEATURE_FILAMENTS.contains(key)
+                !crate::features::KEYS.contains(key)
                     && !key.starts_with("nozzle_")
                     && !PER_NOZZLE_KEYS.contains(key)
                     && !WIDTH_KEYS.contains(key)
