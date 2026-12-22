@@ -98,7 +98,11 @@ pub(crate) struct Unloaded {
 impl Swapping {
     /// The printer's and the filaments' settings, for `count` filaments.
     pub(crate) fn from_settings(settings: &Settings, count: usize) -> Result<Self, ConfigError> {
-        let one = |key: &str, or: f64| Ok::<_, ConfigError>(settings.float(key)?.unwrap_or(or));
+        // Some printers give a speed for each nozzle; the first is this one's.
+        let one = |key: &str, or: f64| -> Result<f64, ConfigError> {
+            let all = settings.floats(key)?.unwrap_or_default();
+            Ok(all.first().copied().flatten().unwrap_or(or))
+        };
         let list = |key: &str, or: f64| -> Result<Vec<f64>, ConfigError> {
             let all = settings.floats(key)?.unwrap_or_default();
             Ok((0..count)
@@ -586,6 +590,13 @@ mod tests {
         assert!(moves[heat + 1].starts_with("X17.776 E5.0000"), "{moves:#?}");
         assert!(moves[heat + 2].starts_with("X40.444 E-5.0000"));
         assert_eq!(moves.iter().filter(|step| step.contains("Heat")).count(), 1);
+    }
+
+    #[test]
+    fn a_printer_s_speed_may_be_a_list() {
+        let json = r#"{"travel_speed": ["300", "200"], "cooling_tube_length": "10"}"#;
+        let own = Swapping::from_settings(&Settings::from_json(json).unwrap(), 1).unwrap();
+        assert_eq!((own.travel_speed, own.tube.1), (300.0, 10.0));
     }
 
     #[test]
