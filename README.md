@@ -899,6 +899,9 @@ Working:
   2: 1708.5 and 1708.3 mm; two objects' brims in filaments 2 and 3:
   2602.1 and 2601.9 mm. With one wall on top surfaces, outer walls 2:
   4796.3 mm there and 4230.1 here, for the reason above.
+  Not explained yet, and not of the filaments: the internal bridge under
+  a sloped top (the `wedge` of `tools/make_fixture.py`) is 1.56 m here
+  against 1.52, 1.61 against 1.57 with Z contouring.
 
 Known gap: typed settings (values are text until a stage needs them).
 
