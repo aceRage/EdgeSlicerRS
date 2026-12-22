@@ -5737,8 +5737,9 @@ fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Ve
 /// Everything of a plate that prints, with the height above its object's
 /// bottom it starts at (AdaptiveLayerMerge.cpp
 /// `mixed_plate_bed_first_layer`): parts, modifiers and height ranges with
-/// filaments of their own, colour painted on, and the prime tower where a
-/// filament is set for it. A sunk object is measured from the bed.
+/// filaments of their own, colour painted on, supports and rafts in a
+/// filament chosen for them, which start on the bed, and the prime tower
+/// where a filament is set for it. A sunk object is measured from the bed.
 fn printing(
     plate: &Settings,
     own: &[crate::OwnObject],
@@ -5811,6 +5812,16 @@ fn printing(
                 from: f64::from(low.fold(f32::INFINITY, f32::min)) - base,
             });
         }
+    }
+    let mut objects: Vec<Option<usize>> = bodies.iter().map(|body| body.object).collect();
+    objects.sort_unstable();
+    objects.dedup();
+    for object in objects {
+        let set = own.iter().find(|own| Some(own.object) == object);
+        all.push(Printing {
+            filaments: support_filaments(plate, set),
+            from: 0.0,
+        });
     }
     let whole = |key: &str| (plate.text(key)).and_then(|text| text.trim().parse::<usize>().ok());
     if whole("enable_prime_tower") == Some(1)
@@ -6097,6 +6108,20 @@ mod tests {
                     "enable_prime_tower": "{on}", "wipe_tower_filament": "2"}}"#
             ));
             assert_eq!(printing(&tower, &[], &bodies, &[]).len(), count);
+        }
+        // So do supports in filaments chosen for them, each object's, where
+        // it has any.
+        for (on, count) in [("1", 6), ("0", 4)] {
+            let supported = settings(&format!(
+                r#"{{"filament_diameter": ["1.75", "1.75", "1.75"],
+                    "enable_support": "{on}", "support_filament": "0",
+                    "support_interface_filament": "3"}}"#
+            ));
+            let found = printing(&supported, &[], &bodies, &[]);
+            assert_eq!(found.len(), count);
+            for one in &found[4..] {
+                assert_eq!((&one.filaments, one.from), (&vec![3], 0.0));
+            }
         }
     }
 
