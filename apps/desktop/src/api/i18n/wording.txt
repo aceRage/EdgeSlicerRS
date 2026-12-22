@@ -329,6 +329,7 @@ Start printing this file on the printer (Enter)	GUI/PrinterStoragePanel.cpp:240
 System presets cannot be deleted.	GUI/PresetManagerDialog.cpp:511
 System presets cannot be renamed.	GUI/PresetManagerDialog.cpp:430
 Stringing (temp × retraction)	GUI/MainFrame.cpp:4035
+The flushing volumes saved in this project were damaged (a Bambu Studio project read by an earlier version) and have been recalculated from the filament colours. Check them under Flushing volumes and save the project to keep them.	GUI/Plater.cpp:13216
 The file has been transferred, but some unknown errors occurred. Please check the device page for the file and try to start printing again.	Utils/ElegooLink.cpp:612
 The G-code files on the printer	GUI/PrinterWebView.cpp:125
 The plate's process	GUI/PresetManagerDialog.cpp:542

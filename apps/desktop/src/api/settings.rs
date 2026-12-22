@@ -633,6 +633,11 @@ pub(super) fn overrides(choices: &Choices, basis: &Basis) -> Overrides {
             }
         }
     }
+    let printer = basis.chosen.machine.as_ref().map(|(_, printer)| printer);
+    let project = basis.project.as_deref();
+    if let Some(multiplier) = choices.flushing.over(choices, printer, project) {
+        settings.insert("flush_multiplier", multiplier);
+    }
     let filaments = choices
         .filament_over
         .iter()
