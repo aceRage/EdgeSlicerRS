@@ -468,8 +468,8 @@ fn height_of(model: &Model, bed: Option<&Bed>) -> Result<f64, Failure> {
 }
 
 /// Sets what the reference sets on the test's object. One this engine
-/// does not follow set on an object (`crate::settable`: `seam_position`,
-/// the scarf seam) goes over the process instead, which for the test's
+/// does not follow set on an object (`crate::settable`: the scarf
+/// seam) goes over the process instead, which for the test's
 /// project, of that one object, gives the same print; set on the object
 /// it would be noted after the slice as not followed.
 fn set_on_object(
@@ -2023,7 +2023,6 @@ mod tests {
                 ("max_volumetric_extrusion_rate_slope", "0"),
                 // Set on the object by the reference; not followed on an
                 // object here, so over the process.
-                ("seam_position", "back"),
                 ("brim_ears_max_angle", "135"),
                 ("seam_slope_type", "none"),
                 ("wipe_inward", "0"),
@@ -2037,6 +2036,7 @@ mod tests {
             own.contains(&("outer_wall_speed".into(), "200".into())),
             "{own:?}"
         );
+        assert!(own.contains(&("seam_position".into(), "back".into())));
         assert!(own.contains(&("brim_type".into(), "brim_ears".into())));
         let copy = object.copies()[0].id();
         let (_, reach) = made.model.in_scene(Some(&bed), copy).unwrap();

@@ -541,8 +541,7 @@ pub fn settable(key: &str) -> Settable {
         // config is (`region_config_from_model_volume`), and its
         // `layer_height` sets the range's layers' height.
         on_range: region || key == "layer_height",
-        followed_on_object: scope != Scope::Plate
-            && (followed || OBJECT_FOLLOWED.contains(&key) || LAYERING_FOLLOWED.contains(&key)),
+        followed_on_object: scope != Scope::Plate && (followed || on_an_object(key)),
         followed_on_part: region && followed,
         followed_on_range: (region && followed) || key == "layer_height",
     }
@@ -739,6 +738,28 @@ pub(crate) struct Regions {
     nozzle: Vec<BTreeMap<String, String>>,
 }
 
+/// The plate's settings with `pairs` laid over them, each kept a list
+/// where the plate has one.
+pub(crate) fn laid_over<'a>(
+    plate: &Settings,
+    pairs: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> Settings {
+    let mut settings = plate.clone();
+    for (key, value) in pairs {
+        let value = match plate.get(key) {
+            Some(Value::Many(_)) => Value::Many(
+                value
+                    .split(',')
+                    .map(|item| item.trim().to_owned())
+                    .collect(),
+            ),
+            _ => Value::One(value.clone()),
+        };
+        settings.insert(key.clone(), value);
+    }
+    settings
+}
+
 /// A value as the plate's settings give it, in the text a file gives it in.
 fn plate_text(settings: &Settings, key: &str) -> Option<String> {
     match settings.get(key)? {
@@ -813,19 +834,7 @@ impl Regions {
         {
             return BASE + at;
         }
-        let mut settings = plate.clone();
-        for (key, value) in nozzle.into_iter().flatten().chain(overrides) {
-            let value = match plate.get(key) {
-                Some(Value::Many(_)) => Value::Many(
-                    value
-                        .split(',')
-                        .map(|item| item.trim().to_owned())
-                        .collect(),
-                ),
-                _ => Value::One(value.clone()),
-            };
-            settings.insert(key.clone(), value);
-        }
+        let settings = laid_over(plate, nozzle.into_iter().flatten().chain(overrides));
         self.own.push(Region {
             filament,
             overrides: overrides.clone(),
@@ -952,6 +961,124 @@ const OBJECT_FOLLOWED: [&str; 4] = [
 /// are tuned to its height.
 const LAYERING_FOLLOWED: [&str; 2] = ["layer_height", "precise_z_height"];
 
+/// What an object may set for itself that a slice reads for the object
+/// as a whole, the objects that agree in it sliced together
+/// (`crate::layering::Group`): how its outline is cut and closed, made up
+/// for in size and against elephant foot, its round holes, how its
+/// overhangs are made printable, whether its regions are shells of their
+/// own, and how what is inside is bridged. The reference reads each from
+/// the object's config (PrintObjectSlice.cpp `slice_volumes`,
+/// PrintObject.cpp), and how fast its supports are laid as they are
+/// written (GCode.cpp `extrude_support`). The settings its supports are
+/// made by come with them ([`support_keys`]).
+const OBJECT_WIDE: [&str; 19] = [
+    "circle_compensation_manual_offset",
+    // What a support line is laid with, beside its speeds.
+    "default_acceleration",
+    "dont_filter_internal_bridges",
+    "elefant_foot_compensation",
+    "elefant_foot_compensation_layers",
+    "enable_circle_compensation",
+    "enable_extra_bridge_layer",
+    "interface_shells",
+    "internal_bridge_density",
+    "line_width",
+    "make_overhang_printable_angle",
+    "make_overhang_printable_hole_size",
+    "slice_closing_radius",
+    "small_support_perimeter_speed",
+    "small_support_perimeter_threshold",
+    "support_interface_speed",
+    "support_speed",
+    "xy_contour_compensation",
+    "xy_hole_compensation",
+];
+
+/// What an object may set for itself that the G-code writer reads for the
+/// object: where its seams go and whether to where its parts meet
+/// (SeamPlacer.cpp `init`), and whether the walls behind the outer one
+/// start on round from it.
+const OBJECT_WRITTEN: [&str; 3] = [
+    "seam_position",
+    "seam_prefer_part_joints",
+    "staggered_inner_seams",
+];
+
+/// Whether `key`, object-level, is followed set on an object for the
+/// object as a whole.
+fn on_an_object(key: &str) -> bool {
+    scope(key) == Scope::Object
+        && (OBJECT_FOLLOWED.contains(&key)
+            || LAYERING_FOLLOWED.contains(&key)
+            || OBJECT_WIDE.contains(&key)
+            || OBJECT_WRITTEN.contains(&key)
+            || support_keys().contains(key))
+}
+
+/// The object-level settings supports are made by, which an object may
+/// set for itself: those `edge_support` reads and follows, found by
+/// asking it. One it answers with a note, that it is not done, is not
+/// among them, and a slice says it was set and is not followed; nor is
+/// the raft, which would lift the object's layers.
+fn support_keys() -> &'static BTreeSet<String> {
+    static KEYS: OnceLock<BTreeSet<String>> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let supported = |kind: &str| {
+            let mut settings = edge_config::reference_defaults().clone();
+            settings.insert("enable_support", Value::One("1".to_owned()));
+            settings.insert("support_type", Value::One(kind.to_owned()));
+            settings
+        };
+        let kinds = ["normal(auto)", "tree(auto)"];
+        let reads = Reads::default();
+        for kind in kinds {
+            let mut settings = supported(kind);
+            settings.noted_by(&reads);
+            let _ = edge_support::SupportSettings::from_settings(&settings);
+        }
+        // Each as it would be set to ask for something.
+        let asked = [
+            ("bridge_no_support", "1"),
+            ("enforce_support_layers", "3"),
+            ("independent_support_layer_height", "1"),
+            ("support_base_pattern", "honeycomb"),
+            ("support_filament", "2"),
+            ("support_interface_filament", "2"),
+            ("support_interface_pattern", "concentric"),
+            ("support_ironing", "1"),
+        ];
+        let not_done = |key: &str| {
+            (asked.iter().filter(|(own, _)| *own == key)).any(|(key, value)| {
+                kinds.iter().any(|kind| {
+                    let mut settings = supported(kind);
+                    settings.insert(*key, Value::One((*value).to_owned()));
+                    edge_support::SupportSettings::from_settings(&settings).is_ok_and(|read| {
+                        read.unsupported.iter().any(|note| {
+                            note.strip_prefix(key)
+                                .is_some_and(|rest| rest.starts_with([' ', ':']))
+                        })
+                    })
+                })
+            })
+        };
+        (reads.keys().into_iter())
+            .filter(|key| {
+                scope(key) == Scope::Object && !key.starts_with("raft_") && !not_done(key)
+            })
+            .collect()
+    })
+}
+
+/// What `object` sets, over the plate's settings, of what is read for an
+/// object as a whole as it is sliced: [`OBJECT_WIDE`] and its supports'.
+pub(crate) fn object_wide(plate: &Settings, object: &crate::OwnObject) -> BTreeMap<String, String> {
+    let mut overrides = BTreeMap::new();
+    lay_over(&mut overrides, plate, &object.settings, |key| {
+        OBJECT_WIDE.contains(&key) || support_keys().contains(key)
+    });
+    overrides
+}
+
 /// The plate's settings with an object's own brim laid over them, when it
 /// sets one that differs.
 pub(crate) fn object_brim(plate: &Settings, object: &crate::OwnObject) -> Option<Settings> {
@@ -996,8 +1123,7 @@ pub(crate) fn unfollowed(set: &BTreeMap<String, BTreeSet<String>>) -> Vec<String
                 _ if per_region(key) => None,
                 // Set on a part, a modifier or a range it is not the
                 // reference's either; set on an object it is followed.
-                Scope::Object if OBJECT_FOLLOWED.contains(&key.as_str()) => None,
-                Scope::Object if LAYERING_FOLLOWED.contains(&key.as_str()) => None,
+                Scope::Object if on_an_object(key) => None,
                 // One nothing reads, the plate's value no more than this,
                 // is said as the plate's would be.
                 _ => Some(
@@ -1560,6 +1686,19 @@ pub(crate) mod tests {
         let cube = |x: f32| {
             Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]))
         };
+        two_of(&cube, object, part, extra, ranges, process)
+    }
+
+    /// The same of two of `cube`, 10 mm in each direction from the x it is
+    /// given.
+    fn two_of(
+        cube: &dyn Fn(f32) -> Mesh,
+        object: &[(&str, &str)],
+        part: &[(&str, &str)],
+        extra: Vec<OwnVolume>,
+        ranges: Vec<edge_3mf::LayerRange>,
+        process: &str,
+    ) -> Sliced {
         let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
             list.iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -1623,7 +1762,7 @@ pub(crate) mod tests {
             custom_gcode: None,
         };
         let printer = Settings::from_json(
-            r#"{"machine_start_gcode": "G28", "printable_area": ["0x0", "200x0", "200x200", "0x200"],
+            r#"{"machine_start_gcode": "G28", "printable_area": ["-50x-50", "150x-50", "150x150", "-50x150"],
                 "nozzle_diameter": ["0.4"], "printable_height": "200"}"#,
         )
         .unwrap();
@@ -1686,7 +1825,11 @@ pub(crate) mod tests {
         // What is set and not followed is said; what a part may not set
         // is not, as the reference takes no notice of it either.
         let noted = two_cubes(
-            &[("seam_position", "back"), ("travel_speed", "50")],
+            &[
+                ("seam_position", "back"),
+                ("raft_layers", "2"),
+                ("travel_speed", "50"),
+            ],
             &[("brim_width", "9")],
             Vec::new(),
             Vec::new(),
@@ -1695,11 +1838,147 @@ pub(crate) mod tests {
         let gaps = noted.gaps();
         assert!(
             gaps.iter()
-                .any(|gap| gap.starts_with("seam_position: set on object \"second\"")),
+                .any(|gap| gap.starts_with("raft_layers: set on object \"second\"")),
             "{gaps:?}"
         );
+        assert!(!gaps.iter().any(|gap| gap.starts_with("seam_position")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("travel_speed")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("brim_width")));
+    }
+
+    /// A table: a 4 mm leg 5 mm high under a 10 mm top, 10 mm high in all.
+    fn table(x: f32) -> Mesh {
+        let mut whole =
+            Mesh::from_triangle_soup(primitives::cuboid([x + 3.0, 3.0, 0.0], [x + 7.0, 7.0, 5.0]));
+        whole.append(
+            &Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 5.0], [x + 10.0, 10.0, 10.0])),
+            &edge_mesh::Transform::IDENTITY,
+        );
+        whole
+    }
+
+    /// How many support lines start in x from `low` to `high`.
+    fn supports_within(sliced: &Sliced, low: f64, high: f64) -> usize {
+        (sliced.supports.iter().flatten())
+            .filter(|line| {
+                let x = edge_geom::unscaled(line.points[0].x);
+                x >= low && x <= high
+            })
+            .count()
+    }
+
+    #[test]
+    fn supports_are_each_objects_own() {
+        let sliced = |object: &[(&str, &str)], process: &str| {
+            two_of(&table, object, &[], Vec::new(), Vec::new(), process)
+        };
+        let off = r#"{"enable_support": "0", "support_type": "normal(auto)"}"#;
+        let on = r#"{"enable_support": "1", "support_type": "normal(auto)"}"#;
+        let both = sliced(&[], on);
+        let (left, right) = (
+            supports_within(&both, -5.0, 13.0),
+            supports_within(&both, 13.0, 30.0),
+        );
+        assert!(left > 0 && right > 0);
+        // On the second alone, and on the first alone.
+        let second = sliced(&[("enable_support", "1")], off);
+        assert_eq!(supports_within(&second, -5.0, 13.0), 0);
+        assert_eq!(supports_within(&second, 13.0, 30.0), right);
+        assert!(second.support_used);
+        let first = sliced(&[("enable_support", "0")], on);
+        assert_eq!(supports_within(&first, -5.0, 13.0), left);
+        assert_eq!(supports_within(&first, 13.0, 30.0), 0);
+        // The same layers for both: nothing says otherwise in the file.
+        assert!(second.below.is_none());
+        assert_eq!(second.gaps(), both.gaps());
+        // And made its own way, at its own speed: a gap of three layers
+        // below the top where the plate leaves one, and 13 mm/s.
+        let own = sliced(
+            &[
+                ("support_top_z_distance", "0.6"),
+                ("support_speed", "13"),
+                ("small_support_perimeter_threshold", "0"),
+            ],
+            r#"{"enable_support": "1", "support_type": "normal(auto)",
+                "support_top_z_distance": "0.2", "support_speed": "21",
+                "small_support_perimeter_threshold": "0"}"#,
+        );
+        let highest = |low: f64, high: f64| {
+            (own.supports.iter().enumerate())
+                .filter(|(_, lines)| {
+                    lines.iter().any(|line| {
+                        let x = edge_geom::unscaled(line.points[0].x);
+                        x >= low && x <= high
+                    })
+                })
+                .map(|(layer, _)| layer)
+                .max()
+                .unwrap()
+        };
+        assert_eq!(highest(-5.0, 13.0), highest(13.0, 30.0) + 2);
+        let text = String::from_utf8(own.gcode("").unwrap().text).unwrap();
+        // Each line of support above the first layer, by where it goes.
+        let (mut role, mut z, mut speed) = (String::new(), 0.0, 0.0);
+        let mut speeds = [BTreeSet::new(), BTreeSet::new()];
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix(";TYPE:") {
+                role = name.to_owned();
+            }
+            let word = |letter: char| {
+                (line.split(' ').skip(1))
+                    .find_map(|word| word.strip_prefix(letter))
+                    .and_then(|value| value.parse::<f64>().ok())
+            };
+            if !line.starts_with("G1 ") {
+                continue;
+            }
+            z = word('Z').unwrap_or(z);
+            speed = word('F').unwrap_or(speed);
+            if let (Some(x), Some(e)) = (word('X'), word('E'))
+                && role == "Support"
+                && z > 0.3
+                && e > 0.0
+            {
+                speeds[usize::from(x > 13.0)].insert(speed.round() as i64);
+            }
+        }
+        assert_eq!(speeds.each_ref().map(BTreeSet::len), [1, 1], "{speeds:?}");
+        assert!(
+            speeds[0].contains(&(21 * 60)) && speeds[1].contains(&(13 * 60)),
+            "{speeds:?}"
+        );
+    }
+
+    /// The least and greatest x of the outlines of layer `index` that lie
+    /// within `low` and `high`, in mm.
+    fn reach(sliced: &Sliced, index: usize, low: f64, high: f64) -> (f64, f64) {
+        (sliced.layers[index].regions.iter())
+            .flat_map(|region| &region.contour.points)
+            .map(|point| edge_geom::unscaled(point.x))
+            .filter(|x| *x > low && *x < high)
+            .fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)))
+    }
+
+    #[test]
+    fn an_objects_outline_is_made_up_for_its_own_way() {
+        let own = two_cubes(
+            &[
+                ("xy_contour_compensation", "0.1"),
+                ("elefant_foot_compensation", "0.3"),
+                ("elefant_foot_compensation_layers", "1"),
+            ],
+            &[],
+            Vec::new(),
+            Vec::new(),
+            r#"{"xy_contour_compensation": "0", "elefant_foot_compensation": "0"}"#,
+        );
+        let near = |(a, b): (f64, f64), (x, y): (f64, f64)| {
+            assert!((a - x).abs() < 0.002 && (b - y).abs() < 0.002, "{a} {b}");
+        };
+        near(reach(&own, 20, -3.0, 12.5), (0.0, 10.0));
+        near(reach(&own, 20, 12.5, 28.0), (14.9, 25.1));
+        near(reach(&own, 0, -3.0, 12.5), (0.0, 10.0));
+        near(reach(&own, 0, 12.5, 28.0), (15.2, 24.8));
     }
 
     /// The lists are the reference's `PrintObjectConfig` and

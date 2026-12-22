@@ -793,18 +793,11 @@ impl PrintSettings {
             }
         };
         let seam = match settings.text("seam_position") {
-            None | Some("aligned") => Seam::Aligned,
-            Some("nearest") => Seam::Nearest,
-            Some("aligned_back") => Seam::AlignedBack,
-            Some("aligned_front") => Seam::AlignedFront,
-            Some("back") => Seam::Back,
-            Some("left") => Seam::Left,
-            Some("right") => Seam::Right,
-            Some("random") => Seam::Random,
-            Some(other) => {
-                unsupported.push(format!("seam_position \"{other}\": aligned seams are used"));
+            None => Seam::Aligned,
+            Some(name) => Seam::named(name).unwrap_or_else(|| {
+                unsupported.push(format!("seam_position \"{name}\": aligned seams are used"));
                 Seam::Aligned
-            }
+            }),
         };
         // Present and not the value that turns the feature off.
         for (key, off, instead) in [

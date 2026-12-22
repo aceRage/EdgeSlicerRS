@@ -39,7 +39,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
-| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -770,6 +770,20 @@ Working:
     `tree(manual)` hold up only what is enforced. With `enable_support`
     off nothing is supported, enforcers or not, as in the reference.
   - An object's own brim (`brim_type`, `brim_width`, `brim_object_gap`).
+  - What a slice reads for an object as a whole (`regions::object_wide`):
+    its supports, on or off and every option of theirs the engine
+    follows; its size and elephant foot compensation, closing radius,
+    circle compensation; `make_overhang_printable_angle` and
+    `_hole_size`; `interface_shells`; how it is bridged inside. Objects
+    that agree in these (and in their layers) are sliced together, each
+    other set by itself (`layering::Group`), and their layers laid
+    together as those of objects of their own heights are. Their support
+    lines go at their object's speeds (`edge_gcode::Layer::support_own`).
+    A support option the engine does not do yet is found by asking
+    `edge-support`, so one it learns is followed on an object with it;
+    a raft set on an object stays a note.
+  - An object's own seams (`seam_position`, `seam_prefer_part_joints`,
+    `staggered_inner_seams`; SeamPlacer.cpp `init`).
   - `edge_engine::settable(key)` says whether the reference reads a
     setting on an object, a part or modifier, a height range, and
     whether this engine follows it there; the desktop app's pages of an
@@ -791,8 +805,8 @@ Working:
   | wall, sparse and solid infill filaments | noted | noted | noted | noted |
   | brim type, width and gap | yes | ignored (as the reference) | ignored | ignored |
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
-  | supports on/off and their options, `seam_position`, elephant foot, XY compensation, closing radius | noted | ignored | ignored | ignored |
-  | holes to polyholes, `make_overhang_printable`, Z contouring, scarf seams, bridges over sparse fill, `enable_extra_bridge_layer` | noted | noted | noted | noted |
+  | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer` | yes | ignored | ignored | ignored |
+  | holes to polyholes, `make_overhang_printable`, Z contouring, scarf seams | noted | noted | noted | noted |
   | EdgeSlicer support groups (`support_group` on a part) | | noted | | |
 
   Not as the reference, each marked in the code: where parts of one
@@ -804,8 +818,7 @@ Working:
   region; painted triangles that stand upright, which the reference
   hands tree supports as points to grow a tip from, are not followed;
   colour painted on an object with settings of its own prints with the
-  plate's settings (a note says so). Not done, and noted: supports on
-  or off for one object, and an object's own seam position.
+  plate's settings (a note says so).
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and
@@ -838,10 +851,7 @@ Working:
   (`Print::validate`): a prime tower with objects of different layer
   heights, of different raft layers or of different variable layer
   heights, and organic tree supports with a variable layer height.
-  Not as the reference: an object's first layer for its brim is cut at
-  the first group's heights (the same first layer for all; with
-  `make_overhang_printable` the growth down to it is the first group's);
-  `seam_slope_start_height` given in mm and the height a seam is placed
+  Not as the reference: `seam_slope_start_height` given in mm and the height a seam is placed
   at go by the step from the layer before where objects of their own
   heights share a layer. Parity (`edge-parity`, each object's layers and
   every Z the same as the reference's, feature lengths within 0.1% but
@@ -853,7 +863,7 @@ Working:
   cube (117 and 50).
 
 Known gaps: typed settings (values are text until a stage needs them),
-an object's own supports and seam position, and the
+and the
 feature filaments (`wall_filament`, `sparse_infill_filament`,
 `solid_infill_filament`).
 
@@ -4570,6 +4580,22 @@ before regions were followed and after.
 | leaning block, painted, normal | support / interface | 4.25 / 1.32 | 0 / 0 | 4.68 / 0 |
 | leaning block, painted, tree | support / interface | 6.08 / 3.25 | 0 / 0 | 5.41 / 2.20 |
 | leaning block, enforcer, `tree(manual)` | support / interface | 2.72 / 1.48 | 0 / 0 | 3.22 / 1.00 |
+
+Two of a shape on one plate, the second setting something for itself
+(`tools/make_fixture.py`, `second:`), against the C++ slicer at
+2611c93e95 (2026-12-22); beside each what the same setting gives on the
+whole plate, so that what is left is seen to be the feature's, not the
+object's:
+
+| Fixture | Feature | Reference | Here | The setting on the whole plate |
+| --- | --- | ---: | ---: | --- |
+| mushrooms, supports on the second alone, 0.4 mm gap, 40 mm/s | support / interface | 23.67 / 2.68 | 23.30 / 2.58 | -1.6% / -3.6% there too |
+| mushrooms, supports off on the second | support / interface | 24.14 / 2.68 | 23.75 / 2.58 | the same |
+| mushrooms, tree supports on the second alone | support / interface | 21.80 / 1.91 | 23.89 / 1.79 | +9.6% / -6.0% there too |
+| cubes, the second 0.15 mm larger, elephant foot 0.3 mm | inner / outer wall / sparse | 14.99 / 15.77 / 29.55 | 14.99 / 15.77 / 29.55 | |
+| holes, the second's 0.1 mm larger and circles made up for | inner / outer wall | 36.21 / 37.55 | 36.22 / 37.55 | |
+| cubes, the second bridged at 60% in two layers, unfiltered | internal bridge / solid | 1.87 / 8.45 | 1.87 / 8.45 | 2.07 / 7.54 both |
+| cubes, seams aligned, the second's at the back | seam, both cubes | 200 starts | within 0.001 mm | |
 
 Walls are the reference's to the metre on every layer of every
 modifier and range fixture; on the height range the solid fill the
