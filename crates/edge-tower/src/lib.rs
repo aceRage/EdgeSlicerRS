@@ -283,7 +283,7 @@ impl Default for TowerSettings {
             order_by_flush: true,
             flush_matrix: Vec::new(),
             filaments: 0,
-            flush_multiplier: 0.3,
+            flush_multiplier: 1.0,
             minimal_purge: Vec::new(),
             stagger: false,
             first_layer_speed: 30.0,

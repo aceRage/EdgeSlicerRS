@@ -439,6 +439,38 @@ pub struct WriteTimings {
     pub estimate: Duration,
 }
 
+/// What start G-code is told of the printer's tools besides the first that
+/// prints (GCode.cpp `_do_export`): the one that probes the bed, with its
+/// filament's temperature, and the print mode, which is every tool in its
+/// turn ("Multi"): the other modes are said not to be followed.
+fn start_names(variables: &mut Variables, leveling: Option<usize>, first: usize) {
+    let entry = |variables: &Variables, name: &str, place: usize, or: usize| {
+        let values = variables.list(name).unwrap_or(&[]);
+        (values
+            .get(place)
+            .or(values.get(or))
+            .or(values.first())
+            .cloned())
+        .unwrap_or(Value::Int(0))
+    };
+    let leveling = leveling.unwrap_or(first);
+    let heat = entry(variables, "nozzle_temperature", leveling, first);
+    variables.set("bed_leveling_extruder", Value::Int(leveling as i64));
+    variables.set("bed_leveling_nozzle_temperature", heat);
+    variables.set("print_mode_name", Value::Text("MULTI".into()));
+    variables.set("print_mode_extruder", Value::Int(0));
+    for (name, of) in [
+        ("print_mode_temperature", "nozzle_temperature"),
+        (
+            "print_mode_temperature_initial_layer",
+            "nozzle_temperature_initial_layer",
+        ),
+    ] {
+        let heat = entry(variables, of, 0, 0);
+        variables.set(name, heat);
+    }
+}
+
 /// [`write_coded`], also saying how long each part of it took.
 #[allow(clippy::too_many_arguments)]
 pub fn write_timed(
@@ -588,6 +620,7 @@ pub fn write_timed(
     ] {
         variables.set(name, Value::Int(first as i64));
     }
+    start_names(&mut variables, settings[first].bed_leveling_tool, first);
     // Where the first layer is, for start G-code that probes or purges near
     // it: the plate's first-layer hull as the reference has it, or else
     // the box round the first layer with anything on it.
@@ -2759,15 +2792,10 @@ impl Writer<'_> {
             // `travel_to_tower_gap`, `unretract`), before the change pulls
             // it back by the whole of the change's length.
             //
-            // Not as the reference, on purpose: where the tower stands
-            // lower than the layer, it goes down to the tower here, before
-            // the change G-code, with nothing to lay there unless the old
-            // filament is rammed, and straight back up for the change
-            // G-code ("Restore layer Z before toolchange"), a retraction
-            // and push back each way (GCode.cpp `append_tcr2`,
-            // `will_go_down && !changes_in_place`). Here the nozzle stays at
-            // the layer's height until after the change; it goes down once,
-            // to lay the block.
+            // Where the tower stands lower than the layer, the nozzle stays
+            // at the layer's height until after the change and goes down
+            // once, to lay the block (the reference since
+            // aceRage/EdgeSlicer#1117).
             None => {
                 if let Some(over) = over.filter(|_| self.state.primed && !in_place) {
                     self.tower_route(enter.first().copied().unwrap_or(over), self.state.position)?;

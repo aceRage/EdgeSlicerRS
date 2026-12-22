@@ -575,11 +575,13 @@ fn a_printer_not_in_developer_mode_is_said_before_sending() {
 }
 
 #[test]
-fn bambu_pet_cf_in_an_ams_slot_is_refused_as_1039_decides() {
+fn bambu_pet_cf_in_an_ams_slot_is_warned_of_and_tpu_refused() {
     // aceRage/EdgeSlicer#1039: the presets' "Bambu Lab" is the blacklist's
-    // "Bambulab", so Bambu PET-CF is prohibited in an AMS slot.
+    // "Bambulab", so its entry for Bambu PET-CF counts: a warning, to be
+    // sent past once confirmed.
     let mock = Mock::new(Setup {
         trays: vec![(0, "PET-CF", "222222FF")],
+        nozzle_type: "hardened_steel",
         ..Setup::default()
     });
     let probe = Probe::new(Some(&mock));
@@ -589,14 +591,31 @@ fn bambu_pet_cf_in_an_ams_slot_is_refused_as_1039_decides() {
     let dialog = probe.ask("bambu_send_prepare", json!({ "project": project }));
     assert_eq!(dialog["filaments"][0]["type"], "PET-CF", "{dialog}");
     assert_eq!(dialog["filaments"][0]["tray"], 0);
+    let warned = probe.ask("bambu_send", json!({ "project": project }));
+    assert_eq!(warned["confirm"]["title"], "Warning");
+    assert_eq!(
+        warned["confirm"]["lines"][1],
+        "1. Bambu PET-CF/PA6-CF: the filament may break in the bent PTFE tube of an AMS"
+    );
+    assert_eq!(warned["confirm"]["blocking"], false);
+    assert!(mock.requests("start_local_print").is_empty());
+
+    // TPU is prohibited: not sent, not even once confirmed.
+    let mock = Mock::new(Setup {
+        trays: vec![(0, "TPU", "222222FF")],
+        ..Setup::default()
+    });
+    let probe = Probe::new(Some(&mock));
+    probe.add_printer(CODE);
+    probe.connected();
+    let project = probe.sliced_project_in("Bambu TPU 95A");
     let refused = probe.ask("bambu_send", json!({ "project": project }));
-    assert_eq!(refused["confirm"]["title"], "Errors");
+    assert_eq!(refused["confirm"]["title"], "Errors", "{refused}");
     assert_eq!(
         refused["confirm"]["lines"][0],
-        "Bambu PET-CF/PA6-CF is not supported by AMS."
+        "TPU is not supported by AMS."
     );
     assert_eq!(refused["confirm"]["blocking"], true);
-    // Not even once confirmed.
     let again = probe.ask(
         "bambu_send",
         json!({ "project": project, "confirmed": true }),

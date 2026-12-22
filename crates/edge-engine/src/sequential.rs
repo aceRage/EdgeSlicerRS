@@ -316,10 +316,8 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
 /// Turns the prime tower off for a plate whose several copies are printed
 /// object by object, and says whether it was on: the reference turns the
 /// setting itself off (PrintConfig.cpp `normalize_fdm_2`, from
-/// PrintApply.cpp). Not as the pinned reference in one thing: it counts
-/// objects, so copies of one object keep the tower and are then printed
-/// layer by layer (EdgeSlicer #1075); the caller counts copies, as the
-/// reference's plater does. Smooth timelapse, which keeps the tower
+/// PrintApply.cpp). The caller counts copies, as the reference does since
+/// aceRage/EdgeSlicer#1075. Smooth timelapse, which keeps the tower
 /// there, is refused before this ([`validate`]).
 pub(crate) fn tower_off(settings: &mut Settings) -> Result<bool, Failure> {
     let on = settings.flag("enable_prime_tower")? == Some(true);

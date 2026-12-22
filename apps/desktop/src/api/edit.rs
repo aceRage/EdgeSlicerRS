@@ -878,8 +878,7 @@ struct Outcome {
 /// made. A failure changes nothing and is said in the reference's words
 /// (GLGizmoMeshBoolean.cpp `warning_text`), with why where the reference
 /// has words for it. A boolean that leaves nothing is said in the words of
-/// the fix to the reference (aceRage/EdgeSlicer#1005, `empty_text`): the
-/// pinned gizmo says it failed. Also answers whether the tool was to go
+/// the reference's `empty_text` (since aceRage/EdgeSlicer#1005). Also answers whether the tool was to go
 /// and stayed, being the object's last printed part.
 fn mesh_boolean(model: &mut Model, bed: Option<&Bed>, args: &Value) -> Result<(u64, bool), String> {
     use super::i18n::{fill, tr};

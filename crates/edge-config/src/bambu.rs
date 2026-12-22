@@ -187,7 +187,7 @@ pub fn reference_version() -> &'static str {
 
 /// The version written into a Bambu export (`export_version`): the
 /// major.minor line of the Bambu Studio the tables were made from, patch
-/// 0 ("02.08.00.00"), so a Bambu Studio of the same line opens it without
+/// 0 ("02.09.00.00"), so a Bambu Studio of the same line opens it without
 /// a word and an older one says it is newer.
 pub fn export_version() -> String {
     let parts: Vec<&str> = known::REFERENCE_VERSION.split('.').collect();
@@ -255,11 +255,6 @@ fn to_bambu(function: &str, value: &mut String) -> bool {
         // only_one_wall_top -> top_one_wall_type.
         "one_wall_top_to_bambu" => {
             *value = if value == "1" { "all top" } else { "not apply" }.into();
-            true
-        }
-        // reduce_infill_retraction -> reduce_infill_retraction_mode.
-        "reduce_retraction_to_bambu" => {
-            *value = if value == "1" { "Enabled" } else { "Disabled" }.into();
             true
         }
         // wipe_tower_wall_type -> prime_tower_rib_wall: Bambu has no cone.
@@ -999,6 +994,20 @@ fn convert_settings(
             dropped.push((our_key.to_owned(), result.reason));
             continue;
         }
+        // A negative count of layers is "as the part cooling fan" here, and
+        // unknown to Bambu: that fan's count is written.
+        if bambu_key == "close_additional_fan_first_x_layers" {
+            let part = cfg.texts("close_fan_the_first_x_layers").unwrap_or(&[]);
+            for (place, entry) in value.values.iter_mut().enumerate() {
+                if entry.starts_with('-') {
+                    let layers = (part.get(place).or(part.first()))
+                        .map_or(Some(1.0), |text| number(text))
+                        .unwrap_or(1.0);
+                    *entry = (layers.max(0.0) as i64).to_string();
+                    result.changed = true;
+                }
+            }
+        }
         let moved = if scope != Scope::Object || def.variant != Variant::Filament {
             let layouts = Layouts {
                 ours_print: &ours_print,
@@ -1366,9 +1375,7 @@ fn escape_cstyle(text: &str) -> String {
 }
 
 /// `escape_strings_cstyle`: each in quotes where it needs them, joined by
-/// ";". **Differs**: one holding a ";" is quoted too; the pinned
-/// reference's (Config.cpp l.95–101) is not, and is then read back as two
-/// (fixed as here by aceRage/EdgeSlicer#1035).
+/// ";". One holding a ";" is quoted too (aceRage/EdgeSlicer#1035).
 fn escape_strings_cstyle(items: &[String]) -> String {
     let alone = items.len() == 1;
     items

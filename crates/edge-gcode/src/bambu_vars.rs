@@ -163,17 +163,29 @@ pub(crate) fn single_nozzle(
     if !variables.contains("next_filament_id") {
         variables.set("next_filament_id", int(0));
     }
-    // No first-layer ramp of the auxiliary fan, the chamber fan at full.
+    // The chamber fan at full.
     variables.set("max_additional_fan", int(100));
-    variables.set_list(
-        "close_additional_fan_first_x_layers",
-        vec![int(0); filaments],
-    );
-    variables.set_list("additional_fan_full_speed_layer", vec![int(1); filaments]);
-    variables.set_list(
-        "first_x_layer_fan_speed",
-        vec![Value::Float(0.0); filaments],
-    );
+    // The auxiliary fan's closed layers, those of the part fan where they
+    // are negative (`aux_fan_initial_layers`); its ramp's other settings
+    // are the filaments' own.
+    let number = |name: &str, filament: usize, default: i64| {
+        let value = match variables.list(name) {
+            Some(list) => list.get(filament).or(list.first()).cloned(),
+            None => variables.value(name),
+        };
+        value
+            .and_then(|value| value.to_string().trim().parse::<i64>().ok())
+            .unwrap_or(default)
+    };
+    let closed = (0..filaments)
+        .map(
+            |filament| match number("close_additional_fan_first_x_layers", filament, -1) {
+                own @ 0.. => int(own),
+                _ => int(number("close_fan_the_first_x_layers", filament, 1)),
+            },
+        )
+        .collect();
+    variables.set_list("close_additional_fan_first_x_layers", closed);
 }
 
 /// The names the reference gives a fixed value where Bambu Studio works
@@ -559,5 +571,23 @@ mod heating_tests {
         // Never off the bed both nozzles reach.
         let edge = HeatingBoxes::new(&variables, Some([10.0, 220.0, 50.0, 260.0])).unwrap();
         assert_eq!(edge.at_change([12.0, 230.0]), [25.0, 230.0]);
+    }
+
+    /// The filaments' own ramp of the auxiliary fan, its closed layers the
+    /// part fan's where they are negative.
+    #[test]
+    fn the_auxiliary_fans_first_layers_are_the_filaments() {
+        let mut variables = Variables::default();
+        let ints = |values: [i64; 2]| values.map(Value::Int).to_vec();
+        variables.set_list("close_additional_fan_first_x_layers", ints([-1, 3]));
+        variables.set_list("close_fan_the_first_x_layers", ints([2, 1]));
+        variables.set_list("first_x_layer_fan_speed", ints([40, 0]));
+        single_nozzle(&mut variables, 2, 0, &[0, 1], true);
+        let read = |name: &str| {
+            let list = variables.list(name).unwrap();
+            list.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(read("close_additional_fan_first_x_layers"), ["2", "3"]);
+        assert_eq!(read("first_x_layer_fan_speed"), ["40", "0"]);
     }
 }
