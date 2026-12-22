@@ -883,3 +883,103 @@ fn loops_in_band(
     }
     trace.finish();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use edge_geom::unscaled;
+
+    fn ring(corners: &[(f64, f64)]) -> Polygon {
+        Polygon {
+            points: corners
+                .iter()
+                .map(|&(x, y)| Point2::from_mm(x, y))
+                .collect(),
+        }
+    }
+
+    fn area(corners: &[(f64, f64)]) -> ExPolygon {
+        ExPolygon {
+            contour: ring(corners),
+            holes: Vec::new(),
+        }
+    }
+
+    fn mm(line: &[Point2]) -> f64 {
+        length_of(line) / UNITS_PER_MM
+    }
+
+    #[test]
+    fn the_edge_a_row_does_not_lie_on_is_held_up_too() {
+        // 0.4 mm lines covering a quarter of 10 x 6 mm: upright rows
+        // 1.6 mm apart through the middle, from -4.8 to 4.8 within the
+        // lines' own outline at 0.2 mm in. The rows make one zigzag, and
+        // the outline is followed where it runs out past the last rows.
+        let area = area(&[(-5.0, -3.0), (5.0, -3.0), (5.0, 3.0), (-5.0, 3.0)]);
+        let lines = support_lines(
+            &area,
+            0.4,
+            0.25,
+            std::f64::consts::FRAC_PI_2,
+            Some(Point2 { x: 0, y: 0 }),
+        )
+        .unwrap()
+        .unwrap();
+        let points = || lines.iter().flatten();
+        for (least, most) in [
+            (points().map(|p| p.x).min(), points().map(|p| p.x).max()),
+            (points().map(|p| p.y).min(), points().map(|p| p.y).max()),
+        ] {
+            let (least, most) = (unscaled(least.unwrap()), unscaled(most.unwrap()));
+            assert!((least + most).abs() < 1e-4, "{least} to {most}");
+        }
+        // Seven rows of 5.6 mm (-4.8, -3.2 .. 4.8) and six joins between.
+        assert_eq!(lines.len(), 1);
+        assert!(
+            (mm(&lines[0]) - (7.0 * 5.6 + 6.0 * 1.6)).abs() < 1.0,
+            "{}",
+            mm(&lines[0])
+        );
+    }
+
+    #[test]
+    fn an_area_no_row_crosses_is_outlined() {
+        // 1 mm across between two rows 4 mm apart through (10, 0).
+        let area = area(&[(1.0, 0.0), (2.0, 0.0), (2.0, 8.0), (1.0, 8.0)]);
+        let lines = support_lines(
+            &area,
+            0.4,
+            0.1,
+            std::f64::consts::FRAC_PI_2,
+            Some(Point2::from_mm(0.0, 0.0)),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(lines.len(), 1);
+        // Round 0.6 x 7.6 mm, 0.06 mm short of closed.
+        assert!((mm(&lines[0]) - (2.0 * (0.6 + 7.6) - 0.06)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_long_edge_beyond_the_last_row_is_followed_as_the_reference_does() {
+        // The dense layer under the `shelf` fixture (tools/make_fixture.py)
+        // as the reference lays it on its layer at 11.65 mm: 0.377 mm lines
+        // 0.877 mm apart across 19.39 x 10 mm, 241.4 mm of them in one
+        // path, the left edge 0.69 mm from the first row with them.
+        let (w, h) = (19.01 + 0.377, 9.62 + 0.377);
+        // The first row 0.69 mm in from the lines' outline.
+        let first = 0.69 + 0.377 / 2.0;
+        let area = area(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]);
+        let lines = support_lines(
+            &area,
+            0.377,
+            0.377 / 0.877,
+            std::f64::consts::FRAC_PI_2,
+            Some(Point2::from_mm(first, 0.0)),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!((mm(&lines[0]) - 241.4).abs() < 1.5, "{}", mm(&lines[0]));
+    }
+}

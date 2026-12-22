@@ -1502,6 +1502,12 @@ Known gap: typed settings (values are text until a stage needs them).
   the top and at a foot that stands on the part.
   - Normal (`normal(auto)`): a column down to the bed or to the part,
     squared off to the reference's grid, with a wider, denser first layer.
+    `support_expansion` grows it in steps that stop at the part's walls,
+    and with `support_on_build_plate_only` an enforcer over the part
+    holds nothing up.
+  - The lines of columns and dense layers are joined along the region's
+    edge as the reference's support pattern joins them (FillBase.cpp
+    `connect_base_support`, `crates/edge-infill/src/support_base.rs`).
   - Tree (`tree(auto)`, which the U1 profiles use): a port of the
     reference's organic trees (TreeSupport3D.cpp, TreeModelVolumes.cpp),
     what `tree(auto)` with the default style builds. Overhangs as
@@ -1516,7 +1522,9 @@ Known gap: typed settings (values are text until a stage needs them).
     built as a tube of circles with round ends and sliced, so it thickens
     towards the bed and spreads to 7.5 mm there. Branches are hollow
     loops, each started from a hook laid inside it
-    (SupportCommon.cpp `tree_supports_generate_paths`); a foot on the
+    (SupportCommon.cpp `tree_supports_generate_paths`) unless it is under
+    four line widths across, with a second wall in a branch over 5 mm
+    across; a foot on the
     part is dense; on the bed the trunks spread out in steps by
     `raft_first_layer_expansion`. The code is in
     `crates/edge-support/src/tree/`, one module a step.
@@ -2498,13 +2506,8 @@ built, with a note); a tip wider than the smallest roof does not turn
 the branch's top layers back into roof (EdgeSlicer's
 `recover_pending_branch_roofs`); `smooth_outward` is a closing; the
 areas are merged in groups of neighbours ordered as the reference's
-bounding box tree orders them, not by that tree itself; a branch carried
-down onto the part is cut on each layer by that layer's collision and
-its foot printed, where the reference cuts the first layer down by the
-collision of the layer above and leaves the foot unprinted: the same
-with dense bottom layers, while without them the reference's feet sit on
-the part (the bottom gap is held here in both, 0.2 mm on the 3DBenchy
-and on a slope); and a second overhang on a layer joining a cluster is
+bounding box tree orders them, not by that tree itself;
+and a second overhang on a layer joining a cluster is
 supported, as in the reference since aceRage/EdgeSlicer#984
 (TreeSupport.cpp `detect_overhangs`; before it, never). The smoothing pushes a ball clear of the part by the
 square of the distance, as the reference does (it reads like a slip,
@@ -2690,8 +2693,8 @@ Supports and the automatic brim are compared on parts written by
 
 | Part | Support body | Dense layers | Brim |
 | --- | --- | --- | --- |
-| `mushroom` (a cap on a stem), normal | -1.6%, same extents | -3.6% | none in either |
-| `shelf` (a shelf over a plate), normal | -1.5%, same extents | -5.0% | none in either |
+| `mushroom` (a cap on a stem), normal | -0.1%, same extents | +0.0% | none in either |
+| `shelf` (a shelf over a plate), normal | -0.1%, same extents | -1.1% | none in either |
 | `tower` (6 x 6 x 80 mm) | | | same length, same reach (5.63 mm) |
 | `bar` (200 x 10 x 30 mm, PLA) | | | same length, same reach (7.42 mm) |
 
@@ -3796,6 +3799,32 @@ the port (best of five, the two builds taking turns on a busy machine),
 and 93 against 109 ms on `mcbrim_test.3mf` plate 1 with supports on.
 `EDGE_TREE_TIMES` set prints each step's time.
 
+Supports again, 2026-12-22, against the reference at 2611c93e95 (U1
+presets, metres of line; "before" is this engine before it followed what
+that version turns on for everyone: tips that reach out further, no hook
+in a small loop, expansion that stops at walls, enforcers held to the
+build plate, and the support pattern's own way of joining lines):
+
+| Part | Support, ref / before / now | Dense, ref / before / now |
+| --- | --- | --- |
+| `mushroom`, tree | 21.80 / 23.89 / 22.63 (+3.8%) | 1.91 / 1.79 / 1.90 |
+| `shelf`, tree | 3.81 / 4.57 / 3.84 (+0.8%) | 0.62 / 0.58 / 0.62 |
+| `shelf`, tree, no dense bottom | 3.92 / 4.71 / 3.95 (+0.8%) | 0.48 / 0.46 / 0.48 |
+| `shelf`, tree, build plate only | 6.59 / 6.95 / 6.50 (-1.4%) | 0.30 / 0.28 / 0.30 |
+| `bridge`, tree | 7.55 / 8.99 / 8.23 (+9.1%) | 0.69 / 0.69 / 0.69 |
+| `ledge`, tree | 6.68 / 6.15 / 7.46 (+11.8%) | 0.19 / 0.15 / 0.19 |
+| `funnel`, tree, 60 degrees | 14.26 / 14.11 / 15.02 (+5.4%) | none |
+| `mushroom`, normal | 24.14 / 23.75 / 24.10 (-0.1%) | 2.68 / 2.58 / 2.68 |
+| `shelf`, normal | 5.54 / 5.46 / 5.53 (-0.1%) | 1.32 / 1.25 / 1.30 |
+| `bridge`, normal | 7.17 / 7.27 / 7.14 (-0.4%) | 0.89 / 0.84 / 0.90 |
+| `ledge`, normal | 4.17 / 2.93 / 4.10 (-1.7%) | 0.58 / 0.53 / 0.57 |
+| `funnel`, normal, 60 degrees | 13.10 / 11.28 / 12.60 (-3.8%) | none |
+
+What the trees still have over the reference is low down, where the
+branches here join into trunks a little later (24 against 18 of them
+2.45 mm up the `mushroom`). Paint that calls for normal supports gets no
+dense layers here (1.32 m in the reference on `painted`).
+
 Arcs, 2026-11-11, on three round parts from `tools/make_fixture.py`
 (`cylinder`, `tube`, `curve`) with the Centauri Carbon's presets, which
 have arc fitting on. The length of every feature is what it was as
@@ -4623,9 +4652,9 @@ object's:
 
 | Fixture | Feature | Reference | Here | The setting on the whole plate |
 | --- | --- | ---: | ---: | --- |
-| mushrooms, supports on the second alone, 0.4 mm gap, 40 mm/s | support / interface | 23.67 / 2.68 | 23.30 / 2.58 | -1.6% / -3.6% there too |
+| mushrooms, supports on the second alone, 0.4 mm gap, 40 mm/s (before 2026-12-22) | support / interface | 23.67 / 2.68 | 23.30 / 2.58 | then -1.6% / -3.6% there too |
 | mushrooms, supports off on the second | support / interface | 24.14 / 2.68 | 23.75 / 2.58 | the same |
-| mushrooms, tree supports on the second alone | support / interface | 21.80 / 1.91 | 23.89 / 1.79 | +9.6% / -6.0% there too |
+| mushrooms, tree supports on the second alone (before 2026-12-22) | support / interface | 21.80 / 1.91 | 23.89 / 1.79 | then +9.6% / -6.0% there too |
 | cubes, the second 0.15 mm larger, elephant foot 0.3 mm | inner / outer wall / sparse | 14.99 / 15.77 / 29.55 | 14.99 / 15.77 / 29.55 | |
 | holes, the second's 0.1 mm larger and circles made up for | inner / outer wall | 36.21 / 37.55 | 36.22 / 37.55 | |
 | cubes, the second bridged at 60% in two layers, unfiltered | internal bridge / solid | 1.87 / 8.45 | 1.87 / 8.45 | 2.07 / 7.54 both |
