@@ -736,9 +736,6 @@ mod tests {
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
             "master_extruder_id",
-            // Where it is not done, on printers of two nozzles
-            // (`crate::shared_pass::not_done`).
-            "mixed_layering_shared_pass",
             "nozzle_temperature_range_high",
             "override_paint",
             "physical_extruder_map",
@@ -752,7 +749,6 @@ mod tests {
             "support_fast_purge_mode",
             "support_filament_matching",
             "support_group",
-            "support_interface_not_for_body",
             "support_ironing_direction",
             "support_ironing_flow",
             "support_ironing_inset",
@@ -826,8 +822,8 @@ mod tests {
             "printer_extruder_id",
             "printer_extruder_variant",
             "printer_flow_support",
-            // The flush_multiplier a project starts with on the printer
-            // (PresetBundle.cpp); the project carries the result.
+            // Read by `prepare` alone, which settles `flush_multiplier`
+            // by it (`flush::printer_multiplier`).
             "printer_flush_multiplier",
             "printer_technology",
             "printhost_authorization_type",

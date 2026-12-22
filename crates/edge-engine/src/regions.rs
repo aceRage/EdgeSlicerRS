@@ -1124,12 +1124,13 @@ pub(crate) fn note_set(
 /// laid in (`crate::features::brim_filament`; Brim.cpp reads
 /// `brim_type`, `brim_width`, `brim_object_gap` and `brim_use_efc_outline`
 /// from each object's config).
-const OBJECT_FOLLOWED: [&str; 5] = [
+const OBJECT_FOLLOWED: [&str; 6] = [
     "brim_filament_id",
     "brim_type",
     "brim_width",
     "brim_object_gap",
     "brim_use_efc_outline",
+    "flush_into_support",
 ];
 
 /// What an object may set for itself that decides where it is cut

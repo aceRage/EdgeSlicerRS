@@ -34,6 +34,9 @@ pub struct TowerVisit {
     pub finish_first: bool,
     /// It changes filament.
     pub tool_change: bool,
+    /// What the change has left to flush, in mm³, where some of it goes
+    /// into the print (`flush_into_support`). None for all of it.
+    pub flush: Option<f64>,
     /// The change G-code may cool the nozzle before the purge, which then
     /// heats it back up (`reheats_after_cooling`).
     pub reheats_after_cooling: bool,
@@ -288,7 +291,14 @@ impl Writer<'_> {
             );
         }
         self.state.after_change = Some(visit.change_start);
-        let swapped = self.swap(Some(from as i64), to, Some(layer), z, toolchange_z, true);
+        let swapped = self.swap(
+            Some(from as i64),
+            to,
+            Some(layer),
+            z,
+            toolchange_z,
+            Some(visit.flush),
+        );
         self.state.after_change = None;
         for (name, value) in kept.into_iter().rev() {
             match value {

@@ -178,10 +178,7 @@ fn by_nozzle_id(variables: &mut Variables, map: &NozzleMap) {
 /// or its extruder's where the map names none. On the H2D the two are the
 /// same; on the H2C's rack an extruder has several.
 fn nozzle_of(map: &NozzleMap, filament: usize) -> usize {
-    match map.nozzles.get(filament) {
-        Some(nozzle) if *nozzle >= 0 => *nozzle as usize,
-        _ => map.extruder(filament),
-    }
+    map.nozzle(filament)
 }
 
 /// Whether a change from `from` to `to` goes between two nozzles of one

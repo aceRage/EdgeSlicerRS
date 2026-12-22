@@ -127,7 +127,7 @@ impl Model {
     /// its settings name the filaments' colours but hold no volumes
     /// ([`flush::colours_without_matrix`]). Until they are set, what it is
     /// sliced with is the settled settings' `flush_volumes_matrix` and a
-    /// multiplier of 1, not [`Model::flush_volumes`]' defaults.
+    /// `flush_multiplier`, not [`Model::flush_volumes`]' defaults.
     pub fn flushing_from_colours(&self) -> bool {
         self.underlying()
             .is_some_and(|settings| flush::colours_without_matrix(settings).is_some())

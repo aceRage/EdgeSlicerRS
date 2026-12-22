@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fmt};
 
-use crate::{Variable, Variables};
+use crate::{Variable, Variables, pattern};
 
 /// A value in an expression.
 #[derive(Clone, Debug, PartialEq)]
@@ -118,6 +118,8 @@ pub(crate) struct Overlay {
     pub values: HashMap<String, Variable>,
     /// Names declared `local`, which end with the template.
     pub locals: Vec<String>,
+    /// How many times `random()` was asked for a number.
+    drawn: u64,
 }
 
 /// The value of one expression.
@@ -178,6 +180,8 @@ enum Token {
     Number(Value),
     Text(String),
     Name(String),
+    /// A regular expression, what is between its slashes.
+    Pattern(String),
     /// An operator or bracket, such as `<=` or `(`.
     Symbol(&'static str),
 }
@@ -188,16 +192,28 @@ impl fmt::Display for Token {
             Token::Number(value) => write!(f, "{value}"),
             Token::Text(text) => write!(f, "\"{text}\""),
             Token::Name(name) => f.write_str(name),
+            Token::Pattern(pattern) => write!(f, "/{pattern}/"),
             Token::Symbol(symbol) => write!(f, "\"{symbol}\""),
         }
     }
 }
 
 /// Longest first, so `<=` is not read as `<` then `=`.
-const SYMBOLS: [&str; 24] = [
+const SYMBOLS: [&str; 25] = [
     "==", "!=", "<>", "<=", ">=", "&&", "||", "=~", "!~", "<", ">", "+", "-", "*", "/", "%", "(",
-    ")", "[", "]", "!", ",", ";", "=",
+    ")", "[", "]", "!", ",", ";", "=", "~",
 ];
+
+/// Whether a `/` after these tokens starts a regular expression and does not
+/// divide what is before it.
+fn starts_a_pattern(before: &[Token]) -> bool {
+    match before.last() {
+        None => true,
+        Some(Token::Symbol(symbol)) => !matches!(*symbol, ")" | "]"),
+        Some(Token::Name(name)) => matches!(name.as_str(), "and" | "or" | "not"),
+        Some(_) => false,
+    }
+}
 
 fn tokenize(source: &str) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
@@ -227,6 +243,16 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
                 .unwrap_or(rest.len());
             tokens.push(Token::Name(rest[..length].to_owned()));
             length
+        } else if first == '/' && starts_a_pattern(&tokens) {
+            let mut escaped = false;
+            let end = (rest[1..].find(|c: char| {
+                let ends = c == '/' && !escaped;
+                escaped = c == '\\' && !escaped;
+                ends
+            }))
+            .ok_or("a regular expression is never closed")?;
+            tokens.push(Token::Pattern(rest[1..=end].to_owned()));
+            end + 2
         } else if let Some(symbol) = SYMBOLS.iter().find(|symbol| rest.starts_with(**symbol)) {
             tokens.push(Token::Symbol(symbol));
             symbol.len()
@@ -246,6 +272,31 @@ struct Parser<'a> {
     position: usize,
     variables: &'a Variables,
     overlay: &'a mut Overlay,
+}
+
+/// The most values `repeat()` makes.
+const MOST_REPEATED: usize = 10_000;
+
+/// A list's values of one kind: all text once one is, all with a fraction
+/// once one has (`vector_variable_new_from_initializer_list`).
+fn alike(values: Vec<Value>) -> Result<Vec<Value>, String> {
+    let any = |kind: fn(&Value) -> bool| values.iter().any(kind);
+    if any(|value| matches!(value, Value::Text(_))) {
+        return Ok((values.iter())
+            .map(|value| Value::Text(value.brief()))
+            .collect());
+    }
+    if any(|value| matches!(value, Value::Bool(_)))
+        && !values.iter().all(|value| matches!(value, Value::Bool(_)))
+    {
+        return Err("a list cannot hold both numbers and true or false".into());
+    }
+    if any(|value| matches!(value, Value::Float(_))) {
+        return Ok((values.iter())
+            .map(|value| Value::Float(value.as_f64().unwrap_or(0.0)))
+            .collect());
+    }
+    Ok(values)
 }
 
 /// Words that end a run of statements.
@@ -303,10 +354,8 @@ impl Parser<'_> {
             let local = self.name()? == "local";
             let name = self.name()?;
             self.expect("=")?;
-            let value = self.ternary()?;
-            self.overlay
-                .values
-                .insert(name.clone(), Variable::One(value));
+            let value = self.right_side()?;
+            self.overlay.values.insert(name.clone(), value);
             if local {
                 self.overlay.locals.push(name);
             }
@@ -325,7 +374,7 @@ impl Parser<'_> {
                 None
             };
             if self.take(&["="]).is_some() {
-                let value = self.ternary()?;
+                let value = self.right_side()?;
                 return self.assign(&name, index, value);
             }
             self.position = start;
@@ -335,7 +384,49 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn assign(&mut self, name: &str, index: Option<Value>, value: Value) -> Result<(), String> {
+    /// What a variable is set to: a value, a list of them in parentheses
+    /// (which one value in parentheses is too), or `repeat(count, value)`
+    /// (PlaceholderParser.cpp `new_variable_statement`).
+    fn right_side(&mut self) -> Result<Variable, String> {
+        let start = (self.position, self.overlay.drawn);
+        if self.take(&["repeat"]).is_some() {
+            self.expect("(")?;
+            let count = self.sum()?;
+            let Some(count) = (count.number())
+                .and_then(|count| match count {
+                    Value::Int(count) => usize::try_from(count).ok(),
+                    _ => None,
+                })
+                .filter(|count| *count <= MOST_REPEATED)
+            else {
+                return Err(format!("repeat() cannot make {count} values"));
+            };
+            self.expect(",")?;
+            let value = self.ternary()?;
+            self.expect(")")?;
+            return Ok(Variable::Many(vec![value; count]));
+        }
+        if self.take(&["("]).is_some() {
+            let mut values = Vec::new();
+            while self.take(&[")"]).is_none() {
+                if !values.is_empty() {
+                    self.expect(",")?;
+                }
+                values.push(self.ternary()?);
+            }
+            if self.peek().is_none()
+                || self.peek() == Some(&Token::Symbol(";"))
+                || self.at_name(&CLOSERS)
+            {
+                return Ok(Variable::Many(alike(values)?));
+            }
+            // `(a + b) * c`: a value after all.
+            (self.position, self.overlay.drawn) = start;
+        }
+        self.ternary().map(Variable::One)
+    }
+
+    fn assign(&mut self, name: &str, index: Option<Value>, value: Variable) -> Result<(), String> {
         let current = match self.overlay.values.get(name) {
             Some(variable) => variable.clone(),
             None => self
@@ -343,6 +434,17 @@ impl Parser<'_> {
                 .variable(name)
                 .cloned()
                 .ok_or_else(|| format!("\"{name}\" is set but was never declared"))?,
+        };
+        let value = match (&current, index.is_some(), value) {
+            (Variable::Many(_), false, Variable::Many(values)) => {
+                (self.overlay.values).insert(name.to_owned(), Variable::Many(values));
+                return Ok(());
+            }
+            (_, _, Variable::Many(mut values)) if values.len() == 1 => values.remove(0),
+            (_, _, Variable::Many(_)) => {
+                return Err(format!("\"{name}\" is set to a list but holds one value"));
+            }
+            (_, _, Variable::One(value)) => value,
         };
         let updated = match (current, index) {
             (Variable::One(_), None) => Variable::One(value),
@@ -501,10 +603,15 @@ impl Parser<'_> {
         else {
             return Ok(left);
         };
-        let right = self.sum()?;
         if matches!(operator, "=~" | "!~") {
-            return Err("regular-expression matching is not supported".into());
+            let Some(Token::Pattern(pattern)) = self.peek().cloned() else {
+                return Err(format!("{operator} needs a /regular expression/ after it"));
+            };
+            self.position += 1;
+            let found = pattern::matches(&pattern, text_of(&left, operator)?)?;
+            return Ok(Value::Bool(found == (operator == "=~")));
         }
+        let right = self.sum()?;
         // Numbers compare as numbers; anything else compares as text.
         let ordering = match (left.as_f64(), right.as_f64()) {
             (Some(a), Some(b)) => a.partial_cmp(&b),
@@ -597,7 +704,148 @@ impl Parser<'_> {
         }
     }
 
+    /// `one_of(text, …)`: whether the text is one of those after it, or
+    /// matches a pattern, `/…/` or text after a `~` (PlaceholderParser.cpp
+    /// `one_of`). The commas between them may be left out, as there.
+    fn one_of(&mut self) -> Result<Value, String> {
+        let subject = self.unary()?;
+        let subject = text_of(&subject, "one_of()")?;
+        let mut found = false;
+        self.take(&[","]);
+        while self.take(&[")"]).is_none() {
+            if let Some(Token::Pattern(pattern)) = self.peek().cloned() {
+                self.position += 1;
+                found = found || pattern::matches(&pattern, subject)?;
+            } else {
+                let expression = self.take(&["~"]).is_some();
+                let own = self.unary()?;
+                let own = text_of(&own, "one_of()")?;
+                found = found
+                    || match expression {
+                        true => pattern::matches(own, subject)?,
+                        false => own == subject,
+                    };
+            }
+            self.take(&[","]);
+        }
+        Ok(Value::Bool(found))
+    }
+
+    /// `interpolate_table(x, (x0, y0), …)`: the value at `x` on the straight
+    /// lines between the points (PlaceholderParser.cpp
+    /// `InterpolateTableContext`), which has to be within them.
+    fn interpolate_table(&mut self) -> Result<Value, String> {
+        let number = |value: Value| {
+            (value.as_f64())
+                .ok_or_else(|| format!("interpolate_table() needs numbers, not \"{value}\""))
+        };
+        let x = number(self.unary()?)?;
+        self.expect(",")?;
+        let mut table: Vec<(f64, f64)> = Vec::new();
+        while self.take(&[")"]).is_none() {
+            self.expect("(")?;
+            let at = number(self.unary()?)?;
+            self.expect(",")?;
+            table.push((at, number(self.unary()?)?));
+            self.expect(")")?;
+            self.take(&[","]);
+        }
+        if table.windows(2).any(|pair| pair[0].0 > pair[1].0) {
+            return Err("interpolate_table(): the x of its points must not go down".into());
+        }
+        const NEAR: f64 = 1e-4;
+        let between = table.windows(2).find_map(|pair| {
+            let [(x0, y0), (x1, y1)] = [pair[0], pair[1]];
+            ((x0..=x1).contains(&x)).then(|| match () {
+                () if x == x0 => y0,
+                () if x == x1 => y1,
+                () if x1 - x0 < NEAR => 0.5 * (y0 + y1),
+                () => y0 + (y1 - y0) * ((x - x0) / (x1 - x0)),
+            })
+        });
+        let ends = [table.first(), table.last()];
+        (between.or_else(|| {
+            (ends.into_iter().flatten())
+                .find(|(at, _)| (at - x).abs() < NEAR)
+                .map(|(_, y)| *y)
+        }))
+        .map(Value::Float)
+        .ok_or_else(|| format!("interpolate_table(): {x} is outside its table"))
+    }
+
+    /// `is_nil`, `empty` and `size`, of a variable by name.
+    fn about_a_variable(&mut self, function: &str) -> Result<Value, String> {
+        let name = self.name()?;
+        let index = match self.take(&["["]) {
+            Some(_) => {
+                let index = self.ternary()?;
+                self.expect("]")?;
+                let Some(Value::Int(index)) = index.number() else {
+                    return Err(format!("the index of \"{name}\" is not a whole number"));
+                };
+                Some(index)
+            }
+            None => None,
+        };
+        self.expect(")")?;
+        if function == "is_nil" {
+            return Ok(Value::Bool(matches!(
+                self.lookup(&name, index)?,
+                Value::Text(text) if text.trim() == "nil"
+            )));
+        }
+        let variable = (self.overlay.values.get(&name)).or_else(|| self.variables.variable(&name));
+        match variable {
+            None => Err(format!("unknown variable \"{name}\"")),
+            Some(Variable::Many(values)) if index.is_none() => Ok(match function {
+                "empty" => Value::Bool(values.is_empty()),
+                _ => Value::Int(values.len() as i64),
+            }),
+            Some(_) => Err(format!("{function}() needs a list, not \"{name}\"")),
+        }
+    }
+
+    /// A number from `low` to `high`, whole when both are. The reference
+    /// draws it by the clock (GCode.cpp, `context.rng`), a file never the
+    /// same twice; here the same print has the same numbers,
+    /// others at each layer.
+    fn random(&mut self, low: &Value, high: &Value) -> Result<Value, String> {
+        // SplitMix64.
+        self.overlay.drawn += 1;
+        let layer = (self.lookup("layer_num", None).ok()).and_then(|layer| layer.as_f64());
+        let seed = ((layer.unwrap_or(0.0) as u64) << 32) | self.overlay.drawn;
+        let mut mixed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        let backwards = || format!("random({low}, {high}) runs backwards");
+        match (low.number(), high.number()) {
+            (Some(Value::Int(a)), Some(Value::Int(b))) => {
+                let span = u64::try_from(i128::from(b) - i128::from(a)).map_err(|_| backwards())?;
+                let step = span.checked_add(1).map_or(mixed, |count| mixed % count);
+                Ok(Value::Int(a.wrapping_add_unsigned(step)))
+            }
+            (Some(a), Some(b)) => {
+                let (a, b) = (a.as_f64().unwrap_or(0.0), b.as_f64().unwrap_or(0.0));
+                if b < a {
+                    return Err(backwards());
+                }
+                let part = (mixed >> 11) as f64 / (1u64 << 53) as f64;
+                Ok(Value::Float(a + (b - a) * part))
+            }
+            _ => Err(format!(
+                "random() needs numbers, not \"{low}\" and \"{high}\""
+            )),
+        }
+    }
+
     fn call(&mut self, name: &str) -> Result<Value, String> {
+        match name {
+            "one_of" => return self.one_of(),
+            "interpolate_table" => return self.interpolate_table(),
+            "is_nil" | "empty" | "size" => return self.about_a_variable(name),
+            _ => {}
+        }
         let mut arguments = Vec::new();
         if self.take(&[")"]).is_none() {
             loop {
@@ -607,6 +855,9 @@ impl Parser<'_> {
                 }
             }
             self.expect(")")?;
+        }
+        if let ("random", [low, high]) = (name, arguments.as_slice()) {
+            return self.random(low, high);
         }
         let numbers: Vec<f64> = arguments
             .iter()
@@ -635,11 +886,43 @@ impl Parser<'_> {
                     Value::Float(chosen)
                 })
             }
-            ("int" | "round" | "floor" | "ceil" | "abs" | "min" | "max", _) => {
-                Err(format!("{name}() was given {} arguments", numbers.len()))
+            // Written out at a width, with spaces or zeros before it.
+            ("digits" | "zdigits", [value, _] | [value, _, _]) => {
+                let whole_from = |at: usize| match arguments[at].number() {
+                    Some(Value::Int(count)) => Ok(count.clamp(0, 64) as usize),
+                    _ => Err(format!("{name}() needs whole numbers for its digits")),
+                };
+                let width = whole_from(1)?;
+                let decimals = match arguments.len() {
+                    3 => whole_from(2)?,
+                    _ => 0,
+                };
+                // Without decimals halves go away from zero, as `round`.
+                let value = match arguments.len() {
+                    3 => *value,
+                    _ => value.round() + 0.0,
+                };
+                Ok(Value::Text(match name {
+                    "zdigits" => format!("{value:0width$.decimals$}"),
+                    _ => format!("{value:width$.decimals$}"),
+                }))
             }
+            (
+                "int" | "round" | "floor" | "ceil" | "abs" | "min" | "max" | "random" | "digits"
+                | "zdigits",
+                _,
+            ) => Err(format!("{name}() was given {} arguments", numbers.len())),
             _ => Err(format!("unknown function \"{name}\"")),
         }
+    }
+}
+
+/// The text of a value that has to be text: a number is not, though a
+/// setting that reads as one is.
+fn text_of<'a>(value: &'a Value, wants: &str) -> Result<&'a str, String> {
+    match value {
+        Value::Text(text) => Ok(text),
+        other => Err(format!("{wants} needs text, not \"{other}\"")),
     }
 }
 
@@ -703,6 +986,111 @@ mod tests {
         assert_eq!(shown("2 + 3 * (4 - 1)"), "11");
         assert_eq!(shown("speed * 60"), "30000");
         assert!(value("1 / 0").is_err());
+    }
+
+    #[test]
+    fn a_script_sets_lists() {
+        // The Kobra X's table of waits, read by where a filament comes from
+        // and goes to.
+        let run = |source: &str| super::run(source, &Variables::default(), &mut Overlay::default());
+        let table =
+            "local from = 1; local into = 2; local wait = (0, 850, 1350, 850, 850, 0, 1350, 1350);";
+        assert_eq!(
+            run(&format!("{table} wait[from * 4 + into]")).unwrap(),
+            "1350"
+        );
+        assert_eq!(
+            run(&format!("{table} wait[3] = 7; wait[3]; size(wait)")).unwrap(),
+            "78"
+        );
+        assert_eq!(run("local a = (1, 2.5); a[0] / 2").unwrap(), "0.5");
+        assert_eq!(run("local a = (1, 2) ; a[0] / 2").unwrap(), "0");
+        assert_eq!(run("local a = (1 + 2) * 2; a").unwrap(), "6");
+        assert_eq!(run("local a = (1 + 2); a; a[0]").unwrap(), "33");
+        assert_eq!(
+            run("local a = repeat(3, 4); a = (5, 6); a[1]; size(a)").unwrap(),
+            "62"
+        );
+        assert_eq!(
+            run("local a = 1; if a > 0 then local a = (8, 9) endif; a[1]").unwrap(),
+            "9"
+        );
+        assert!(run("local a = (1, true)").is_err());
+        assert!(run("local a = 1; a = (1, 2)").is_err());
+        assert!(run("local a = (1, 2); a = 1").is_err());
+        assert!(run("local a = repeat(-1, 2)").is_err());
+    }
+
+    #[test]
+    fn text_is_told_apart_by_one_of_and_by_patterns() {
+        // The Kobra X's change G-code: `one_of(filament_type[…], "TPU", "PVA")`.
+        assert_eq!(shown(r#"one_of(bed_type, "TPU", "Cool Plate")"#), "true");
+        assert_eq!(shown(r#"one_of(bed_type, "TPU", "Cool")"#), "false");
+        assert_eq!(shown(r#"one_of(bed_type, "TPU", /Cool.*/)"#), "true");
+        assert_eq!(shown(r#"one_of(bed_type, ~"C.+e", "TPU",)"#), "true");
+        assert_eq!(shown("one_of(bed_type)"), "false");
+        assert!(value(r#"one_of(layer_num, "4")"#).is_err());
+        assert_eq!(shown(r"bed_type =~ /.*(Plate|PEI)/ ? 1 : 0"), "1");
+        assert_eq!(shown(r"bed_type!~/Plate/ and layer_num/2 == 2"), "true");
+        assert_eq!(shown(r#""a/b" =~ /a\/b/"#), "true");
+        assert!(value("layer_num =~ /4/").is_err());
+        assert!(value(r#"bed_type =~ "Cool""#).is_err());
+        assert!(value("bed_type =~ /(Cool/").is_err());
+    }
+
+    #[test]
+    fn numbers_are_written_at_a_width_as_printf_does() {
+        assert_eq!(shown("digits(max_layer_z, 0, 1)"), "77.8");
+        assert_eq!(shown("digits(max_layer_z, 5)"), "   78");
+        assert_eq!(shown("zdigits(layer_num, 3)"), "004");
+        assert_eq!(shown("zdigits(-2.5, 7, 2)"), "-002.50");
+        assert_eq!(shown("digits(-2.5, 0)"), "-3");
+        assert!(value("digits(layer_num, 1.5)").is_err());
+        assert!(value("digits(layer_num)").is_err());
+    }
+
+    #[test]
+    fn a_table_is_read_between_its_points() {
+        // The MK4's: `interpolate_table(extruded_weight_total, (0,4000),
+        // (1400,2500), (10000,2500))`.
+        let at = |x: &str| value(&format!("interpolate_table({x}, (0,4000), (1400,2500))"));
+        assert_eq!(at("0").unwrap().to_string(), "4000");
+        assert_eq!(at("700").unwrap().to_string(), "3250");
+        assert_eq!(at("1400").unwrap().to_string(), "2500");
+        assert_eq!(at("1400.00005").unwrap().to_string(), "2500");
+        assert!(at("1401").is_err() && at("-1").is_err());
+        assert!(value("interpolate_table(1, (2,0), (1,5))").is_err());
+    }
+
+    #[test]
+    fn a_random_number_is_within_its_bounds_and_the_same_again() {
+        let draw = |source: &str| value(source).unwrap().as_f64().unwrap();
+        assert_eq!(draw("random(3, 3)"), 3.0);
+        for (low, high) in [(2, 8), (-5, 5), (0, 1)] {
+            let source = format!("random({low}, {high})");
+            let drawn = draw(&source);
+            assert!((f64::from(low)..=f64::from(high)).contains(&drawn));
+            assert_eq!((drawn.fract(), draw(&source)), (0.0, drawn));
+        }
+        let part = draw("random(0.5, 1)");
+        assert!((0.5..=1.0).contains(&part) && part.fract() != 0.0);
+        assert_ne!(shown("random(0, 1000000) - random(0, 1000000)"), "0");
+        assert!(value("random(8, 2)").is_err());
+    }
+
+    #[test]
+    fn a_variable_is_asked_whether_it_is_set() {
+        let mut variables = Variables::default();
+        variables.set_list("length", vec![Value::text("nil"), Value::text("2")]);
+        variables.set_list("none", Vec::new());
+        let shown = |source: &str| {
+            evaluate(source, &variables, &mut Overlay::default()).map(|value| value.to_string())
+        };
+        assert_eq!(shown("is_nil(length[0])").unwrap(), "true");
+        assert_eq!(shown("!is_nil(length[1])").unwrap(), "true");
+        assert_eq!(shown("empty(none)").unwrap(), "true");
+        assert_eq!(shown("size(length) + 1").unwrap(), "3");
+        assert!(shown("is_nil(missing)").is_err());
     }
 
     #[test]

@@ -30,7 +30,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-visibility` | How much of a part's outside can be seen from each place on its surface, which is where a seam shows least: points scattered over the mesh, rays cast from each, and the measure at any place taken from the points round it (a port of the visibility measure of the reference's SeamPlacer); and where the parts of an object meet, points on each part's surface that touch another part, which seams are moved to (its `gather_part_joints`) |
 | `crates/edge-infill` | Top, bottom, bridge, solid, bridged-over-infill and sparse surfaces, and the lines that fill them, with loops for the narrow parts of solid fill; and ironing: which areas are gone over again, and the lines that do it |
 | `crates/edge-text` | Text as flat shapes from a TrueType font, as the reference's embosser makes them (Emboss.cpp `text2shapes`): outlines read with `ttf-parser` and flattened as the pin's stb_truetype flattens them (checked point for point against it), laid out by advance widths with no kerning, united and healed; a character the font lacks taken from the fallback symbol font, else left out. For the ironing flow calibration's labels and the Text tool; with the style's gaps, boldness and skew, and a scan of a font file that reads only its names (`scan_file`) |
-| `crates/edge-template` | The placeholder language of custom G-code: `{expression}`, `{if}`, `[variable]`, and scripts |
+| `crates/edge-template` | The placeholder language of custom G-code: `{expression}`, `{if}`, `[variable]`, and scripts, with the reference's functions (`one_of`, `digits`, `random`, `interpolate_table` …), lists and regular expressions |
 | `crates/edge-time` | How long a G-code file takes, with acceleration: the file is read as a printer reads it and planned as the reference's estimator plans, or as Klipper does |
 | `crates/edge-tower` | The prime tower a nozzle is primed on after a tool change |
 | `crates/edge-slice` | Mesh to per-layer contours, with the model's corners and not its triangles', then to regions with holes; parallel across layers. Elephant foot compensation of the first layers; round holes made polygons of few sides, and round outlines and holes resized by what the filament prints them off by; the last layers' heights tuned so a part comes out its exact height, and layers grown downward under overhangs so they can be printed |
@@ -912,9 +912,14 @@ Working:
   `shared.rs`, `shared_pass.rs` in `edge-engine` and `edge-gcode`): where
   the objects have a filament in common and stand clear of each other and
   of the tower, and only if the print makes fewer changes for it. The
-  nozzle goes from one to the next over the top of the pass. Not done yet:
-  mixed heights over a Bambu Lab printer's tower, which is refused, and
-  the shared pass on its printers of two nozzles, said in a note.
+  nozzle goes from one to the next over the top of the pass. Bambu Lab's
+  tower takes such a plate too, on one nozzle and on two (32 plates of
+  the X1C, A1, H2D and H2C lay the reference's tower layer by layer,
+  the brim's lines divided otherwise on some, but for one thing done
+  otherwise on purpose: where a layer of the tower loads one filament
+  twice, for two layers of the print, the reference flushes and rams both
+  changes as the first, and here each is done for the filament and nozzle
+  it comes from).
   Not as the reference: `seam_slope_start_height` given in mm and the height a seam is placed
   at go by the step from the layer before where objects of their own
   heights share a layer. Parity (`edge-parity`, each object's layers and
@@ -1797,22 +1802,36 @@ Known gap: typed settings (values are text until a stage needs them).
     "Flushing volumes" dialog, and a project's own come over a printer
     profile's. A project that names its filaments' colours but holds no
     flushing volumes has them worked out from the colours, with the
-    multiplier 1, as the reference's command line does
-    (Snapmaker_Orca.cpp, "compute the flush volume"); before, it was
+    printer's multiplier (`printer_flush_multiplier`: 0.7 on the shipped
+    Kobra X, 1 where the preset names none), as the reference's command
+    line does (Snapmaker_Orca.cpp, "compute the flush volume"), and a
+    model without a project takes that multiplier too; before, such a
+    project was
     given the 280 mm³ default at 0.3, and an A1 mini's white and black
     project flushed 34.9 mm at each change where the reference flushes
     48.6 mm into black and 231.6 mm into white (9.44 g + 3.70 g of
     filament there, 3.39 g + 3.29 g here, now 9.35 g + 3.70 g; what is
     left is the start G-code's purge line, which the reference counts
     and this engine does not). The desktop app's dialog shows such a
-    project the volumes worked out and the multiplier 1, which a slice
+    project the volumes worked out and that multiplier, which a slice
     uses; an edit of its filaments starts from them and a save writes them
     (`flush_volumes_matrix`, `flush_multiplier`), as the command line's
     project export would. The reference's window instead gives such a
-    project the 280 mm³ default at 0.3 when it opens it, and works volumes
+    project the 280 mm³ default when it opens it, and works volumes
     out only when a colour changes, a filament is added or "Re-calculate"
-    is pressed; that under-purge is not followed. Not done, and said in a note:
-    flushing into infill, objects or support.
+    is pressed; that under-purge is not followed.
+  - What a change flushes goes into the supports of its layer first
+    (`flush_into_support`, on by default, of the plate or an object;
+    ToolOrdering.cpp `mark_wiping_extrusions`): supports and dense layers
+    that name no filament are laid in the one the change brings, before
+    anything else in it, over all the layers of a shared pass, and the
+    printer's own purge, or the tower's block where the project purges in
+    the tower, takes what is left. Neither soluble nor support filaments
+    are flushed so, nor anything into a raft or with no prime tower. Thirteen
+    plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
+    filament and the same changes as the reference, each flush within
+    0.03 mm of filament. Tree supports differ by their own few mm. Not
+    done, and said in a note: flushing into infill or objects.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to
@@ -1933,6 +1952,15 @@ Known gap: typed settings (values are text until a stage needs them).
   in the reference, the expanded start G-code is identical to the
   reference's on every line. A bare model exports with a printer's own
   G-code when `--machine`, `--process` and `--filament` name its presets.
+  No shipped printer's template is refused for its grammar on a plate of
+  two filaments (the Kobra X's own filament change: 30 of 31 the
+  reference's to the line, the other but for one fan command; a CORE
+  One's `M600`: all 31). `random()` gives the same numbers each time a print
+  is sliced, where the reference's change with the clock. Some variables
+  are not given yet, and a template that names one is refused with its
+  name: `printer_preset` (Snapmaker's older printers), `adaptive_bed_mesh_min`
+  (Centauri Carbon 2), `extruded_weight_total` (Prusa), `extruded_volume`,
+  `e_retracted`, `first_layer_print_min_0`, `input_filename_base`, `year`.
 - G-code set at layers (the layers slider's "Add Pause", "Add Custom
   G-code", "Add Custom Template" and "Change Filament", kept per plate in
   `Metadata/custom_gcode_per_layer.xml`): read, kept with the plate
