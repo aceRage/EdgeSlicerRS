@@ -1680,7 +1680,9 @@ Known gap: typed settings (values are text until a stage needs them).
     towards its neighbours and away from the part, those that meet
     merged; the branches straightened; then circles on every layer, dense
     layers over and under them, walls and, in the wide columns
-    `tree_hybrid` puts under big overhangs, a fill. They follow
+    `tree_hybrid` puts under big overhangs, a fill. The gap over them is
+    as many whole layers as `support_top_z_distance` takes: two at 0.12 mm
+    layers and three at 0.08 for the 0.2 mm of the presets. They follow
     `tree_support_branch_angle`, `_diameter` and `_distance`,
     `tree_support_auto_brim`, `tree_support_brim_width` and
     `support_base_pattern`, stand on a raft of their own kind, and go by
@@ -1827,8 +1829,10 @@ Known gap: typed settings (values are text until a stage needs them).
     anything else in it, over all the layers of a shared pass, and the
     printer's own purge, or the tower's block where the project purges in
     the tower, takes what is left. Neither soluble nor support filaments
-    are flushed so, nor anything into a raft or with no prime tower. Thirteen
-    plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
+    are flushed so, nor anything into a raft or with no prime tower, nor
+    into the body on a layer where it is woven into the dense layers, nor
+    into the supports of an object with `support_filament_matching`.
+    Thirteen plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
     filament and the same changes as the reference, each flush within
     0.03 mm of filament. Tree supports differ by their own few mm. Not
     done, and said in a note: flushing into infill or objects.
