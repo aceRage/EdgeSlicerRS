@@ -33,6 +33,13 @@ pub struct WallSettings {
     pub only_one_wall_top: bool,
     /// Print the first layer with a single wall.
     pub only_one_wall_first_layer: bool,
+    /// A bottom surface above the first layer keeps only its outer wall.
+    pub only_one_wall_bottom: bool,
+    /// Whether top fill is grown under the walls beside it
+    /// (`top_surface_expansion`, where a top surface has any fill): the
+    /// inner walls over a top surface are then cut away, and otherwise go
+    /// round it (PerimeterGenerator.cpp `top_fill_replaces_inner_walls`).
+    pub top_fill_grows: bool,
     /// A top surface narrower than this keeps all its walls, in mm or as
     /// a share of the inner wall's width.
     pub min_width_top_surface: FloatOrPercent,
@@ -205,6 +212,8 @@ impl Default for WallSettings {
             enable_arc_fitting: false,
             only_one_wall_top: false,
             only_one_wall_first_layer: false,
+            only_one_wall_bottom: false,
+            top_fill_grows: false,
             min_width_top_surface: FloatOrPercent::Percent(300.0),
             sparse_infill_line_width: FloatOrPercent::Value(0.0),
             top_shell_layers: 4,
@@ -500,6 +509,13 @@ impl WallSettings {
             only_one_wall_first_layer: settings
                 .flag("only_one_wall_first_layer")?
                 .unwrap_or(defaults.only_one_wall_first_layer),
+            only_one_wall_bottom: settings
+                .flag("only_one_wall_bottom")?
+                .unwrap_or(defaults.only_one_wall_bottom),
+            top_fill_grows: settings.float("top_surface_expansion")?.unwrap_or(0.0) > 0.0
+                && settings
+                    .float_or_percent("top_surface_density")?
+                    .is_none_or(|density| density.resolve(1.0) > 0.0),
             min_width_top_surface: settings
                 .float_or_percent("min_width_top_surface")?
                 .unwrap_or(defaults.min_width_top_surface),
@@ -541,18 +557,6 @@ impl WallSettings {
                     .to_owned(),
             );
         }
-        if self.only_one_wall_top
-            && settings
-                .float("top_surface_expansion")
-                .ok()
-                .flatten()
-                .is_some_and(|expansion| expansion > 0.0)
-        {
-            notes.push(
-                "top_surface_expansion: top surfaces are not widened under the walls beside them"
-                    .to_owned(),
-            );
-        }
         notes
     }
 
@@ -560,7 +564,7 @@ impl WallSettings {
     /// adds to [`Self::params`] the rules that depend on where a layer is.
     /// The object's very last layer gets the single top wall all over; a
     /// layer below it is told how to thin the walls over whatever top
-    /// surface it has ([`crate::OneWallTop`]).
+    /// surface it has ([`crate::OneWall`]).
     pub fn params_at(
         &self,
         layer_height: f64,
@@ -637,22 +641,32 @@ impl WallSettings {
             });
         }
         // Below the last layer a top surface keeps only its outer wall,
-        // where there is a top shell to make one of it.
-        if self.only_one_wall_top && self.top_shell_layers > 0 && index + 1 < layer_count {
+        // where there is a top shell to make one of it, and above the first
+        // a bottom surface does.
+        let one_top =
+            self.only_one_wall_top && self.top_shell_layers > 0 && index + 1 < layer_count;
+        let one_bottom = self.only_one_wall_bottom && self.bottom_shell_layers > 0 && index > 0;
+        if one_top || one_bottom {
             let infill = self.sparse_infill_line_width.resolve(self.nozzle_diameter);
             let infill = if infill > 0.0 {
                 infill
             } else {
                 Flow::auto_width(self.nozzle_diameter)
             };
-            params.one_wall_top = Some(crate::OneWallTop {
+            let one = crate::OneWall {
                 min_width: scaled(self.min_width_top_surface.resolve(params.inner.width)),
                 infill_width: scaled(infill),
                 // libslic3r.h `BRIDGE_INFILL_MARGIN`, 1 mm on a 0.4 mm nozzle.
                 bridge_margin: scaled(1f64.min(self.nozzle_diameter / 0.4)),
                 wall_loops: self.wall_loops,
                 overlap_percent: self.top_bottom_infill_wall_overlap_percent,
+                cut_inner: true,
+            };
+            params.one_wall_top = one_top.then_some(crate::OneWall {
+                cut_inner: self.top_fill_grows,
+                ..one
             });
+            params.one_wall_bottom = one_bottom.then_some(one);
         }
         Ok(params)
     }
@@ -688,6 +702,7 @@ impl WallSettings {
             }),
             gaps_inside: self.sparse_infill,
             one_wall_top: None,
+            one_wall_bottom: None,
             precise_outer_wall: self.precise_outer_wall,
             over_air: None,
             fuzzy: None,
@@ -1239,12 +1254,13 @@ mod tests {
         let said = notes(
             r#"{"hole_to_polyhole": "1",
                 "counterbore_hole_bridging": "partiallybridge",
-                "top_surface_expansion": "0.5", "only_one_wall_top": "1"}"#,
+                "top_surface_expansion": "0.5", "only_one_wall_top": "1",
+                "only_one_wall_bottom": "1"}"#,
         );
-        // Polyholes are made (edge-slice) and holes that narrow are
-        // bridged (`counterbore`), and nothing is said of either.
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("top_surface_expansion: "));
+        // Polyholes are made (edge-slice), holes that narrow are bridged
+        // (`counterbore`) and surfaces are grown (edge-infill), and nothing
+        // is said of any.
+        assert!(said.is_empty(), "{said:?}");
         // But one direction for every bridge is not turned with the model.
         let turned = notes(
             r#"{"counterbore_hole_bridging": "sacrificiallayer", "bridge_angle": "30",
@@ -1257,9 +1273,39 @@ mod tests {
                 "relative_bridge_angle": "1", "align_infill_direction_to_model": "1"}"#,
         );
         assert!(relative.is_empty(), "{relative:?}");
-        // A top surface is only widened where it has one wall.
-        let fewer = notes(r#"{"top_surface_expansion": "0.5"}"#);
-        assert!(fewer.is_empty(), "{fewer:?}");
+    }
+
+    /// PerimeterGenerator.cpp `has_bottom_shell_layers` and
+    /// `top_fill_replaces_inner_walls`.
+    #[test]
+    fn surfaces_of_one_wall_are_cut_or_walled_round_by_what_fills_them() {
+        let at = |json: &str, index: usize| {
+            WallSettings::from_settings(&Settings::from_json(json).unwrap())
+                .unwrap()
+                .params_at(0.2, index, 10)
+                .unwrap()
+        };
+        let cuts = |json: &str| at(json, 4).one_wall_top.map(|top| top.cut_inner);
+        assert_eq!(cuts(r#"{"only_one_wall_top": "1"}"#), Some(false));
+        assert_eq!(
+            cuts(r#"{"only_one_wall_top": "1", "top_surface_expansion": "1"}"#),
+            Some(true)
+        );
+        // No fill to take the walls' place.
+        assert_eq!(
+            cuts(
+                r#"{"only_one_wall_top": "1", "top_surface_expansion": "1",
+                    "top_surface_density": "0%"}"#
+            ),
+            Some(false)
+        );
+        // Above the first layer, and only with a shell to make one of.
+        let bottom = r#"{"only_one_wall_bottom": "1", "bottom_shell_layers": "3"}"#;
+        assert_eq!(at(bottom, 0).one_wall_bottom, None);
+        assert!(at(bottom, 4).one_wall_bottom.unwrap().cut_inner);
+        assert!(at(bottom, 9).one_wall_bottom.is_some());
+        let none = r#"{"only_one_wall_bottom": "1", "bottom_shell_layers": "0"}"#;
+        assert_eq!(at(none, 4).one_wall_bottom, None);
     }
 
     /// LayerRegion.cpp `LayerRegion::flow`: the fill's overlap with the

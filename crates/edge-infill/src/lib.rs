@@ -17,6 +17,7 @@ mod counterbore;
 mod curves;
 mod cxx_sort;
 mod fill;
+mod growth;
 mod internal_bridges;
 mod ironing;
 pub mod lines;
@@ -32,6 +33,7 @@ pub use fill::{
     FillError, FillParams, Frame, GapFillTarget, append_parts, fill, fill_from, fill_under_tops,
     fill_within,
 };
+pub use growth::{Growth, GrowthDirection};
 pub use internal_bridges::{
     BridgeDirection, InternalBridgeFilter, OverInfill, bridge_over_infill_by,
     second_internal_bridges,

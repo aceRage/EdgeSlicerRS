@@ -85,6 +85,11 @@ pub struct Shells {
     /// is, and a face that rests on another share is a bottom and not a
     /// bridge (PrintObject.cpp `detect_surfaces_type`).
     pub interface: bool,
+    /// How far top faces are grown over what lies beside them
+    /// (`top_surface_expansion`), and bottom ones above the first layer
+    /// (`bottom_surface_expansion`).
+    pub top_growth: Option<crate::Growth>,
+    pub bottom_growth: Option<crate::Growth>,
 }
 
 /// The one set of walls a layer would have were it all in one filament.
@@ -159,6 +164,16 @@ pub(crate) fn faces(
     outlines: &[&[ExPolygon]],
     shells: &Shells,
 ) -> Result<Vec<Faces>, ClipError> {
+    Ok(faces_and_spans(slices, outlines, shells)?.0)
+}
+
+/// [`faces`], and what of each layer's bottom faces a bridge was grown
+/// over: a bridge as well, though something lies beneath it.
+fn faces_and_spans(
+    slices: &[&[ExPolygon]],
+    outlines: &[&[ExPolygon]],
+    shells: &Shells,
+) -> Result<(Vec<Faces>, Vec<Vec<ExPolygon>>), ClipError> {
     let count = slices.len();
     let open = |area: &[ExPolygon]| edge_clip::opening(area, shells.opening, Join::MITER);
     let exposed = |layer: usize, neighbour: Option<usize>| match neighbour {
@@ -181,10 +196,9 @@ pub(crate) fn faces(
                     &edge_clip::intersection(slices[layer], outlines[below])?,
                     slices[below],
                 )?)?;
-                if !on_other.is_empty() {
-                    bottom.extend(on_other);
-                    bottom = edge_clip::union_ex(&bottom)?;
-                }
+                // Pieces of their own beside what hangs: a crack is judged
+                // by the piece it lies in.
+                bottom.extend(on_other);
             }
             let above = Some(layer + 1).filter(|&above| above < count);
             let mut top = if shells.top_layers == 0 {
@@ -203,7 +217,18 @@ pub(crate) fn faces(
             // larger bottom that has room beside it
             // (PrintObject.cpp `detect_surfaces_type`).
             if !top.is_empty() && !bottom.is_empty() {
-                let cracks = edge_clip::intersection(&top, &bottom)?;
+                // Piece by piece where there are bottoms of two kinds: what
+                // hangs and what rests on another share meet at an edge, and
+                // would else be found as one crack across it.
+                let cracks = if shells.interface {
+                    let mut cracks = Vec::new();
+                    for piece in &bottom {
+                        cracks.extend(edge_clip::intersection(&top, std::slice::from_ref(piece))?);
+                    }
+                    cracks
+                } else {
+                    edge_clip::intersection(&top, &bottom)?
+                };
                 if !cracks.is_empty() {
                     if layer > 0 && shells.outer_width > 0 {
                         bottom = small_cracks_to_top(&cracks, bottom, shells.outer_width)?;
@@ -211,14 +236,45 @@ pub(crate) fn faces(
                     top = edge_clip::difference(&top, &bottom)?;
                 }
             }
-            Ok((top, bottom))
+            let mut spans = Vec::new();
+            if let (Some(growth), Some(below)) = (&shells.bottom_growth, below)
+                && !bottom.is_empty()
+            {
+                // Bridges first, then what rests on another share.
+                let kinds = if shells.interface {
+                    vec![
+                        edge_clip::difference(&bottom, outlines[below])?,
+                        edge_clip::intersection(&bottom, outlines[below])?,
+                    ]
+                } else {
+                    vec![bottom.clone()]
+                };
+                for (kind, seeds) in kinds.iter().enumerate() {
+                    let claimed: Vec<ExPolygon> = top.iter().chain(&bottom).cloned().collect();
+                    let grown = growth.bottom(seeds, slices[layer], &claimed)?;
+                    if kind == 0 {
+                        spans.clone_from(&grown);
+                    }
+                    bottom.extend(grown);
+                }
+            }
+            if let Some(growth) = &shells.top_growth
+                && !top.is_empty()
+            {
+                top = growth.top(&top, slices[layer], &bottom, layer == 0)?;
+            }
+            Ok(((top, bottom), spans))
         })
-        .collect::<Result<Vec<Faces>, ClipError>>()?;
+        .collect::<Result<Vec<(Faces, Vec<ExPolygon>)>, ClipError>>()?;
+    let (found, spans): (Vec<Faces>, Vec<Vec<ExPolygon>>) = found.into_iter().unzip();
     // With a second layer asked for over bridges, what lies on a bridge
     // is laid as a bridge too.
     match shells.second_bridge {
-        Some(narrow) => crate::bridges::second_bridge_layers(slices, found, narrow),
-        None => Ok(found),
+        Some(narrow) => Ok((
+            crate::bridges::second_bridge_layers(slices, found, narrow)?,
+            spans,
+        )),
+        None => Ok((found, spans)),
     }
 }
 
@@ -259,8 +315,13 @@ fn small_cracks_to_top(
         if within_larger {
             continue;
         }
-        bottom =
-            edge_clip::difference(&bottom, &edge_clip::offset(crack, threshold, Join::MITER)?)?;
+        // Piece by piece, so that those that touch stay apart for the next.
+        let around = edge_clip::offset(crack, threshold, Join::MITER)?;
+        let mut left = Vec::with_capacity(bottom.len());
+        for piece in &bottom {
+            left.extend(edge_clip::difference(std::slice::from_ref(piece), &around)?);
+        }
+        bottom = left;
     }
     Ok(bottom)
 }
@@ -317,7 +378,7 @@ pub fn classify(
     assert_eq!(slices.len(), outlines.len(), "one outline per layer");
     let count = slices.len();
 
-    let faces = faces(slices, outlines, shells)?;
+    let (faces, spans) = faces_and_spans(slices, outlines, shells)?;
     // With walls kept thick, the faces a shell is made from are each
     // grown by a twentieth of a solid line's spacing first, so that the
     // faces of neighbouring layers on a slope, which meet edge to edge,
@@ -381,13 +442,15 @@ pub fn classify(
                 // What rests on another share is a bottom; only what
                 // rests on nothing is a bridge.
                 let bottom = within(bottom)?;
+                // What rests on nothing, or a bridge was grown over.
+                let carried = edge_clip::difference(outlines[layer - 1], &spans[layer])?;
                 push(
                     SurfaceKind::Bridge,
-                    edge_clip::difference(&bottom, outlines[layer - 1])?,
+                    edge_clip::difference(&bottom, &carried)?,
                 );
                 push(
                     SurfaceKind::Bottom,
-                    edge_clip::intersection(&bottom, outlines[layer - 1])?,
+                    edge_clip::intersection(&bottom, &carried)?,
                 );
             } else {
                 push(SurfaceKind::Bridge, within(bottom)?);
@@ -1060,6 +1123,8 @@ mod tests {
             outer_width: scaled(0.45),
             second_bridge: None,
             interface: false,
+            top_growth: None,
+            bottom_growth: None,
         }
     }
 
@@ -1981,6 +2046,82 @@ mod tests {
                 (area(top), area(bottom))
             })
             .collect()
+    }
+
+    #[test]
+    fn a_surface_is_grown_under_what_rises_from_it_and_over_what_holds_it() {
+        use crate::{Growth, GrowthDirection};
+        // Two 20 mm blocks 1 mm apart; an 8 mm post joins the first one's
+        // two storeys, and the second is as tall as both.
+        let plate = |y: f64| {
+            let mut layer = block(0.0, y, 20.0, y + 20.0);
+            layer.extend(block(21.0, y, 41.0, y + 20.0));
+            layer
+        };
+        let mut post = block(6.0, 6.0, 14.0, 14.0);
+        post.extend(block(21.0, 0.0, 41.0, 20.0));
+        let layers = vec![plate(0.0), plate(0.0), post, plate(0.0), plate(0.0)];
+        let growth = |direction, margin: f64| {
+            Some(Growth {
+                distance: scaled(2.0),
+                direction,
+                margin: scaled(margin),
+                walls: [scaled(1.0); 2],
+                least: [scaled(0.4); 2],
+            })
+        };
+        let found = |direction, margin| {
+            let shells = Shells {
+                top_growth: growth(direction, margin),
+                bottom_growth: growth(direction, margin),
+                ..shells(1, 1)
+            };
+            let faces = share_faces(&layers, &layers, &shells);
+            (faces[1].0, faces[3].1)
+        };
+        // 20 x 20 less the post, 336, and 2 mm further in all round it:
+        // less 4 x 4. Never into the block beside it.
+        assert_eq!(found(GrowthDirection::Both, 0.0), (384.0, 384.0));
+        assert_eq!(found(GrowthDirection::Inward, 0.0), (384.0, 384.0));
+        assert_eq!(found(GrowthDirection::Outward, 0.0), (336.0, 336.0));
+        // A margin of 9.5 mm to the walls leaves nothing to grow over.
+        assert_eq!(found(GrowthDirection::Both, 9.5), (336.0, 336.0));
+
+        // A slope's overhang 0.7 mm wide is not grown; a ledge 3 mm wide is,
+        // outward from its edge, but for what the walls take.
+        for (ledge, area) in [(0.7, 14.0), (3.0, 60.0 + 2.0 * 18.0)] {
+            let layers = vec![
+                block(ledge, 0.0, 30.0, 20.0),
+                block(0.0, 0.0, 30.0, 20.0),
+                block(0.0, 0.0, 30.0, 20.0),
+            ];
+            let shells = Shells {
+                bottom_growth: growth(GrowthDirection::Outward, 0.0),
+                ..shells(1, 1)
+            };
+            assert_eq!(share_faces(&layers, &layers, &shells)[1].1, area);
+        }
+    }
+
+    #[test]
+    fn a_strip_on_another_share_is_a_crack_of_its_own_beside_a_bridge() {
+        // A deck of one share 10 mm wide between two posts of another, with
+        // a strip of 0.42 mm on each, and the posts again above it.
+        let mut posts = block(0.0, 0.0, 10.0, 20.0);
+        posts.extend(block(20.0, 0.0, 30.0, 20.0));
+        let deck = block(9.58, 0.0, 20.42, 20.0);
+        let own = vec![Vec::new(), deck, Vec::new()];
+        let whole = vec![posts.clone(), block(0.0, 0.0, 30.0, 20.0), posts];
+        let shells = Shells {
+            interface: true,
+            ..shells(3, 3)
+        };
+        // With nothing of the share above it the whole deck is a top as well
+        // as a bottom; the strips are tops alone, and the bridge gives up one
+        // and a half walls beside each (PrintObject.cpp): 10 mm less twice
+        // 0.675, by 20.
+        let faces = share_faces(&own, &whole, &shells)[1];
+        assert_eq!(faces, (44.0, 173.0));
     }
 
     #[test]

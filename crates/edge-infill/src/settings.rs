@@ -174,6 +174,15 @@ pub struct InfillSettings {
     /// How many walls there are, which sets how far a surface reaches
     /// into solid fill to anchor.
     pub wall_loops: usize,
+    /// Whether a top surface below the last layer keeps only its outer
+    /// wall, and a bottom one above the first (`only_one_wall_top`,
+    /// `only_one_wall_bottom`).
+    pub one_wall: [bool; 2],
+    /// How far top surfaces are grown and how far from the walls, in mm,
+    /// and which way (`top_surface_expansion`, `.._margin`,
+    /// `.._direction`); then the same for bottom ones. No distance leaves
+    /// them.
+    pub surface_growth: [(f64, f64, crate::GrowthDirection); 2],
     pub widths: LineWidths,
     /// Fill over air: its plastic as a share of a normal line's, whether
     /// it is a round thread instead of a flattened line, and how closely
@@ -380,6 +389,8 @@ impl Default for InfillSettings {
             outer_wall_line_width: unset,
             inner_wall_line_width: unset,
             wall_loops: 2,
+            one_wall: [false; 2],
+            surface_growth: [(0.0, 0.0, crate::GrowthDirection::Both); 2],
             widths: LineWidths {
                 line_width: unset,
                 initial_layer_line_width: unset,
@@ -415,6 +426,32 @@ impl Default for InfillSettings {
             unsupported: Vec::new(),
         }
     }
+}
+
+/// `key`, how far a kind of surface is grown, with its margin and its
+/// direction.
+fn surface_growth(
+    settings: &Settings,
+    [distance, margin, way]: [&str; 3],
+) -> Result<(f64, f64, crate::GrowthDirection), ConfigError> {
+    use crate::GrowthDirection::{Both, Inward, Outward};
+    let direction = match settings.text(way) {
+        None | Some("inward_and_outward") => Both,
+        Some("inward") => Inward,
+        Some("outward") => Outward,
+        Some(other) => {
+            return Err(ConfigError::BadValue {
+                key: way.into(),
+                found: other.into(),
+                expected: "inward_and_outward, inward or outward",
+            });
+        }
+    };
+    Ok((
+        settings.float(distance)?.unwrap_or(0.0),
+        settings.float(margin)?.unwrap_or(0.0),
+        direction,
+    ))
 }
 
 impl InfillSettings {
@@ -833,6 +870,28 @@ impl InfillSettings {
             outer_wall_line_width: width("outer_wall_line_width")?,
             inner_wall_line_width: width("inner_wall_line_width")?,
             wall_loops: count("wall_loops", defaults.wall_loops)?,
+            one_wall: [
+                flag("only_one_wall_top", false)?,
+                flag("only_one_wall_bottom", false)?,
+            ],
+            surface_growth: [
+                surface_growth(
+                    settings,
+                    [
+                        "top_surface_expansion",
+                        "top_surface_expansion_margin",
+                        "top_surface_expansion_direction",
+                    ],
+                )?,
+                surface_growth(
+                    settings,
+                    [
+                        "bottom_surface_expansion",
+                        "bottom_surface_expansion_margin",
+                        "bottom_surface_expansion_direction",
+                    ],
+                )?,
+            ],
             widths: LineWidths {
                 line_width: width("line_width")?,
                 initial_layer_line_width: width("initial_layer_line_width")?,
@@ -985,7 +1044,78 @@ impl InfillSettings {
             },
             // Set by the caller where shares are shells of their own.
             interface: false,
+            top_growth: self.growth(layer_height, layer_height)?[0],
+            bottom_growth: self.growth(layer_height, layer_height)?[1],
         })
+    }
+
+    /// How top surfaces are grown and how bottom ones, if they are, given
+    /// the heights of the first layer and of the others. A top surface with
+    /// no fill has nothing to grow, and one without shell layers is none
+    /// (PrintObject.cpp `detect_surfaces_type`).
+    pub fn growth(
+        &self,
+        first_layer_height: f64,
+        layer_height: f64,
+    ) -> Result<[Option<crate::Growth>; 2], FlowError> {
+        let nozzle = self.widths.nozzle_diameter;
+        let grown = [
+            self.top_shell_layers > 0 && self.top_surface_density > 0.0,
+            self.bottom_shell_layers > 0,
+        ];
+        let mut found = [None; 2];
+        for (at, grows) in grown.into_iter().enumerate() {
+            let (distance, margin, direction) = self.surface_growth[at];
+            if !grows || distance <= 0.0 {
+                continue;
+            }
+            let loops = if self.one_wall[at] {
+                self.wall_loops.min(1)
+            } else {
+                self.wall_loops
+            };
+            // On the first layer, then on the others.
+            let sizes = |first: bool| -> Result<(Coord, Coord), FlowError> {
+                let height = if first {
+                    first_layer_height
+                } else {
+                    layer_height
+                };
+                let mut widths = self.widths;
+                let wall = |width| {
+                    Flow::from_widths(&self.widths, width, Flow::auto_width(nozzle), height, first)
+                };
+                let walls = if loops == 0 {
+                    0
+                } else {
+                    wall(self.outer_wall_line_width)?.scaled_width()
+                        + wall(self.inner_wall_line_width)?.scaled_spacing() * (loops - 1) as Coord
+                };
+                if self.initial_layer_infill_line_width > 0.0 {
+                    widths.initial_layer_line_width =
+                        FloatOrPercent::Value(self.initial_layer_infill_line_width);
+                }
+                let (width, auto) = if at == 0 {
+                    (self.top_surface_line_width, nozzle)
+                } else {
+                    (
+                        self.internal_solid_infill_line_width,
+                        Flow::auto_width(nozzle),
+                    )
+                };
+                let line = Flow::from_widths(&widths, width, auto, height, first)?;
+                Ok((walls, line.scaled_width()))
+            };
+            let (first, others) = (sizes(true)?, sizes(false)?);
+            found[at] = Some(crate::Growth {
+                distance: scaled(distance),
+                direction,
+                margin: scaled(margin),
+                walls: [first.0, others.0],
+                least: [first.1, others.1],
+            });
+        }
+        Ok(found)
     }
 
     /// The one set of walls a layer of this height would have were it
@@ -2042,6 +2172,50 @@ mod tests {
 
     /// PrintRegion.cpp `PrintRegion::flow`: the first layer's fill at a
     /// width of its own, unless each nozzle's process has one.
+    /// PrintObject.cpp `detect_surfaces_type`: what surfaces are grown by.
+    #[test]
+    fn surfaces_are_grown_inside_the_walls_they_keep() {
+        let growth = |json: &str| {
+            InfillSettings::from_settings(&Settings::from_json(json).unwrap())
+                .unwrap()
+                .growth(0.2, 0.2)
+                .unwrap()
+        };
+        assert_eq!(growth("{}"), [None, None]);
+        let base = r#""wall_loops": "3", "outer_wall_line_width": "0.42",
+            "inner_wall_line_width": "0.45", "top_surface_expansion": "1.5",
+            "top_surface_expansion_margin": "0.3",
+            "top_surface_expansion_direction": "inward",
+            "bottom_surface_expansion": "2""#;
+        let [top, bottom] = growth(&format!("{{{base}}}"));
+        let (top, bottom) = (top.unwrap(), bottom.unwrap());
+        assert_eq!((top.distance, top.margin), (scaled(1.5), scaled(0.3)));
+        assert_eq!(top.direction, crate::GrowthDirection::Inward);
+        assert_eq!((bottom.distance, bottom.margin), (scaled(2.0), 0));
+        assert_eq!(bottom.direction, crate::GrowthDirection::Both);
+        // An outer wall and two spacings of 0.45 - 0.2 * (1 - pi / 4).
+        let near = |found: Coord, mm: f64| (found - scaled(mm)).abs() < 20;
+        assert!(near(top.walls[1], 0.42 + 2.0 * 0.407_08), "{:?}", top.walls);
+        assert_eq!(top.walls, bottom.walls);
+        // One wall where the surface keeps only one.
+        let [top, bottom] = growth(&format!(
+            r#"{{{base}, "only_one_wall_top": "1", "only_one_wall_bottom": "1"}}"#
+        ));
+        assert!(near(top.unwrap().walls[1], 0.42));
+        assert!(near(bottom.unwrap().walls[1], 0.42));
+        // No fill, or no shell, and there is nothing to grow.
+        let none = growth(&format!(
+            r#"{{{base}, "top_surface_density": "0%", "bottom_shell_layers": "0"}}"#
+        ));
+        assert_eq!(none, [None, None]);
+        assert!(
+            InfillSettings::from_settings(
+                &Settings::from_json(r#"{"top_surface_expansion_direction": "up"}"#).unwrap()
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn the_first_layers_fill_has_a_width_of_its_own() {
         let widths = |more: &str, first: bool| {

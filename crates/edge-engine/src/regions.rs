@@ -1375,7 +1375,7 @@ fn all_alike(keys: &[&str], a: &Settings, b: &Settings) -> bool {
 /// settings (PerimeterGenerator.cpp); walls here are fuzzed by one set of
 /// settings, so regions that differ in it keep walls of their own. The
 /// filaments of the walls are among it too ([`wall_groups`]).
-const PERIMETER_KEYS: [&str; 52] = [
+const PERIMETER_KEYS: [&str; 53] = [
     "wall_loops",
     "wall_sequence",
     "is_infill_first",
@@ -1405,6 +1405,7 @@ const PERIMETER_KEYS: [&str; 52] = [
     "infill_wall_overlap",
     "top_bottom_infill_wall_overlap",
     "only_one_wall_first_layer",
+    "only_one_wall_bottom",
     "only_one_wall_top",
     "min_width_top_surface",
     "seam_slope_type",
@@ -1446,6 +1447,14 @@ pub(crate) fn wall_groups(
             .own(keys[slot])
             .map_or(plate, |region| &region.settings)
     };
+    // Whether inner walls are cut away over top surfaces or go round them.
+    // The reference leaves this out, and lays both regions' walls by the
+    // first one's setting.
+    let cuts_inner = |settings: &Settings| {
+        settings.flag("only_one_wall_top").ok().flatten() == Some(true)
+            && (settings.float("top_surface_expansion").ok().flatten())
+                .is_some_and(|distance| distance > 0.0)
+    };
     let alike = |a: usize, b: usize| {
         let (own, other) = (regions.features(keys[a]), regions.features(keys[b]));
         used[a] == used[b]
@@ -1454,6 +1463,7 @@ pub(crate) fn wall_groups(
                 || (written_alike(settings_of(a), settings_of(b))
                     && all_alike(&WALLS_WRITTEN_BY_REGION, settings_of(a), settings_of(b))))
             && all_alike(&PERIMETER_KEYS, settings_of(a), settings_of(b))
+            && cuts_inner(settings_of(a)) == cuts_inner(settings_of(b))
     };
     let mut groups: Vec<usize> = Vec::with_capacity(keys.len());
     for slot in 0..keys.len() {
@@ -2547,6 +2557,27 @@ pub(crate) mod tests {
         assert_eq!(loops_within(&sliced, 20, -1.0, 26.0), 4);
         for slot in 0..2 {
             assert_eq!(sliced.walls_by[slot][20].loops.len(), 2);
+        }
+    }
+
+    #[test]
+    fn walls_cut_over_a_top_are_not_laid_with_those_that_go_round_it() {
+        // One wall on tops for both cubes, the second one's grown: its
+        // inner walls are cut there, and the first one's are not. Were
+        // there no single wall, growing would leave the walls alone.
+        for (one_wall, groups) in [("1", 2), ("0", 1)] {
+            let sliced = two_cubes(
+                &[],
+                &[("top_surface_expansion", "1")],
+                Vec::new(),
+                Vec::new(),
+                &format!(r#"{{"only_one_wall_top": "{one_wall}"}}"#),
+            );
+            assert_eq!(sliced.keys.len(), 2);
+            let apart = (sliced.walls_by.iter())
+                .filter(|walls| !walls[20].loops.is_empty())
+                .count();
+            assert_eq!(apart, groups, "{one_wall}");
         }
     }
 

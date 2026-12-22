@@ -1847,12 +1847,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let thick = heights.all();
         let shells_of: Vec<edge_infill::Shells> = (stages.iter())
             .map(|own| {
-                own.infill
-                    .shells(layer_height)
-                    .map(|shells| edge_infill::Shells {
-                        interface: interfaces,
-                        ..shells
-                    })
+                let shells = own.infill.shells(layer_height)?;
+                let [top_growth, bottom_growth] =
+                    own.infill.growth(first_layer_height, layer_height)?;
+                Ok::<_, edge_extrusion::FlowError>(edge_infill::Shells {
+                    interface: interfaces,
+                    top_growth,
+                    bottom_growth,
+                    ..shells
+                })
             })
             .collect::<Result<_, _>>()?;
         let anchoring_of: Vec<edge_infill::Anchoring> = (stages.iter())

@@ -79,7 +79,10 @@ pub struct Params {
     pub gaps_inside: bool,
     /// Set where a top surface with more of the part above it elsewhere
     /// keeps only its outer wall (`only_one_wall_top`).
-    pub one_wall_top: Option<OneWallTop>,
+    pub one_wall_top: Option<OneWall>,
+    /// Set where a bottom surface above the first layer, bridges among
+    /// them, keeps only its outer wall (`only_one_wall_bottom`).
+    pub one_wall_bottom: Option<OneWall>,
     /// Set where walls are of changing width; the layer is then walled
     /// by [`arachne`].
     pub arachne: Option<ArachneParams>,
@@ -157,9 +160,10 @@ pub struct ArachneParams {
     pub wall_maximum_deviation: Coord,
 }
 
-/// What `only_one_wall_top` needs on a layer that is not the last.
+/// What `only_one_wall_top` needs on a layer that is not the last, and
+/// `only_one_wall_bottom` on one that is not the first.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OneWallTop {
+pub struct OneWall {
     /// A top surface narrower than this keeps all its walls
     /// (`min_width_top_surface`).
     pub min_width: Coord,
@@ -174,6 +178,13 @@ pub struct OneWallTop {
     /// How far the top fill reaches into the outer wall, as a percentage
     /// of the distance between their centre lines.
     pub overlap_percent: f64,
+    /// The inner walls are made as if there were no such surface, and
+    /// what of them lies over it is taken off again, for fill grown under
+    /// them takes their place: over every bottom surface, and over a top
+    /// one with `top_surface_expansion` (PerimeterGenerator.cpp
+    /// `top_fill_replaces_inner_walls`). Otherwise the inner walls go
+    /// round the surface.
+    pub cut_inner: bool,
 }
 
 /// The part's outlines on the layers next to the one being walled.
@@ -274,33 +285,17 @@ fn split_top_surfaces(
     inside: &[ExPolygon],
     around: &Around<'_>,
     params: &Params,
-    top: &OneWallTop,
+    top: &OneWall,
     above: &mut Option<Above>,
 ) -> Result<Option<Split>, Error> {
-    let ext_width = params.outer.scaled_width();
     let ext_spacing = params.outer.scaled_spacing();
     let (width, spacing) = (params.inner.scaled_width(), params.inner.scaled_spacing());
-    // How far the top surface is taken under the walls that stay: as far
-    // as the outer wall is wide, where there are inner walls to give up.
-    let behind = top.wall_loops.saturating_sub(1) as f64 * spacing as f64;
-    let all = if top.wall_loops == 0 {
-        0.0
-    } else {
-        0.9 * (ext_width as f64 + behind)
-    };
-    let anchor = if all > 0.9 * behind {
-        (all - 0.9 * behind) as Coord
-    } else {
-        0
-    };
     // Too thin an exposed strip is not worth a top surface.
     let min_width = top.min_width.max(ext_spacing / 2 + 10);
     let above = match above {
         Some(above) => above,
         None => above.insert(Above::new(around.upper, min_width)?),
     };
-    // No nearer the outline than a second wall would be.
-    let second_wall = edge_clip::offset(inside, -ext_spacing, Join::MITER)?;
     // What hangs over air, and a margin round it, keeps its walls.
     let supported = match around.lower {
         Some(lower) => {
@@ -315,16 +310,66 @@ fn split_top_surfaces(
     // side, such as lettering": where some of the island is exposed, what
     // stands on it and is that narrow is no reason to keep walls. Only
     // what lies wholly on the island: the end of something larger is not
-    // told by its width here.
+    // told by its width here. Nor are any where top fill takes the place
+    // of the walls over it.
     if !exposed.is_empty()
+        && !top.cut_inner
         && let Some(wide) =
             above.without_narrow(around.upper, inside, min_width, ext_spacing + spacing)?
     {
         exposed = edge_clip::difference(&supported, &wide)?;
     }
+    split_exposed(inside, exposed, params, top)
+}
+
+/// The same for what has nothing below it, bridges among it
+/// (`split_bottom_surfaces`).
+fn split_bottom_surfaces(
+    inside: &[ExPolygon],
+    lower: &[ExPolygon],
+    params: &Params,
+    bottom: &OneWall,
+) -> Result<Option<Split>, Error> {
+    let min_width = (bottom.min_width).max(params.outer.scaled_spacing() / 2 + 10);
+    let carried = edge_clip::offset(lower, min_width, Join::MITER)?;
+    split_exposed(
+        inside,
+        edge_clip::difference(inside, &carried)?,
+        params,
+        bottom,
+    )
+}
+
+/// Grows the top or bottom surface found inside the outer wall into the
+/// area its fill takes (`split_exposed_surfaces`).
+fn split_exposed(
+    inside: &[ExPolygon],
+    exposed: Vec<ExPolygon>,
+    params: &Params,
+    surface: &OneWall,
+) -> Result<Option<Split>, Error> {
     if exposed.is_empty() {
         return Ok(None);
     }
+    let ext_width = params.outer.scaled_width();
+    let ext_spacing = params.outer.scaled_spacing();
+    let spacing = params.inner.scaled_spacing();
+    let min_width = surface.min_width.max(ext_spacing / 2 + 10);
+    // How far the surface is taken under the walls that stay: as far as
+    // the outer wall is wide, where there are inner walls to give up.
+    let behind = surface.wall_loops.saturating_sub(1) as f64 * spacing as f64;
+    let all = if surface.wall_loops == 0 {
+        0.0
+    } else {
+        0.9 * (ext_width as f64 + behind)
+    };
+    let anchor = if all > 0.9 * behind {
+        (all - 0.9 * behind) as Coord
+    } else {
+        0
+    };
+    // No nearer the outline than a second wall would be.
+    let second_wall = edge_clip::offset(inside, -ext_spacing, Join::MITER)?;
     let slivers = edge_clip::difference(&exposed, &second_wall)?;
     let rest = edge_clip::difference(
         inside,
@@ -334,7 +379,11 @@ fn split_top_surfaces(
     if top_fill.is_empty() {
         return Ok(None);
     }
-    let clip = edge_clip::offset(inside, ext_spacing / 2 - top.infill_width / 2, Join::MITER)?;
+    let clip = edge_clip::offset(
+        inside,
+        ext_spacing / 2 - surface.infill_width / 2,
+        Join::MITER,
+    )?;
     let mut rest = edge_clip::intersection(&rest, inside)?;
     if params.gap_fill.is_some() && !slivers.is_empty() {
         rest.extend(slivers);
@@ -514,6 +563,17 @@ pub fn classic_between(
         // Top fill laid in place of inner walls, and how near the outer
         // wall it may come.
         let (mut top_fills, mut fill_clip): (Vec<ExPolygon>, Vec<ExPolygon>) = Default::default();
+        // What fill takes over a top surface and over a bottom one whose
+        // inner walls are taken off again.
+        let (mut cut_top, mut cut_bottom): (Vec<ExPolygon>, Vec<ExPolygon>) = Default::default();
+        // Half an outer line nearer the outer wall, but within the clip
+        // (`top_fill_area`).
+        let fill_area = |fills: &[ExPolygon], clip: &[ExPolygon]| {
+            edge_clip::intersection(
+                clip,
+                &edge_clip::offset(fills, ext_spacing / 2, Join::MITER)?,
+            )
+        };
         let mut depth: isize = 0;
         let mut thin: Vec<edge_medial::ThickPolyline> = Vec::new();
         while loop_number >= 0 {
@@ -623,6 +683,16 @@ pub fn classic_between(
             push_loops(&mut result.loops, &offsets, depth as usize, flow);
             push_loops(&mut result.loops, &narrow, depth as usize, narrow_flow);
             last = offsets;
+            if depth == 0
+                && loop_number != 0
+                && let (Some(bottom), Some(lower)) = (
+                    &params.one_wall_bottom,
+                    around.and_then(|around| around.lower),
+                )
+                && let Some(split) = split_bottom_surfaces(&last, lower, params, bottom)?
+            {
+                cut_bottom = fill_area(&split.top, &split.clip)?;
+            }
             // With the outer wall down, a top surface inside it gives its
             // inner walls up to top fill: they go round what is left.
             if depth == 0
@@ -630,7 +700,12 @@ pub fn classic_between(
                 && let (Some(top), Some(around)) = (&params.one_wall_top, &around)
                 && let Some(split) = split_top_surfaces(&last, around, params, top, &mut above)?
             {
-                (top_fills, fill_clip, last) = (split.top, split.clip, split.rest);
+                (top_fills, fill_clip) = (split.top, split.clip);
+                if top.cut_inner {
+                    cut_top = fill_area(&top_fills, &fill_clip)?;
+                } else {
+                    last = split.rest;
+                }
             }
             // The run after the innermost wall only collects the gaps
             // inside it; without gap fill or sparse fill it is not made
@@ -640,6 +715,18 @@ pub fn classic_between(
                 break;
             }
             depth += 1;
+        }
+
+        // Inner walls over a surface that keeps only the outer one.
+        let mut cut = cut::Cut::default();
+        if !cut_top.is_empty() || !cut_bottom.is_empty() {
+            let mut region = cut_top;
+            region.extend(cut_bottom.iter().cloned());
+            let region = edge_clip::union_ex(&region)?;
+            cut = cut::drop_loops_over(&mut result.loops, first_loop, &region, &params.inner)?;
+            if !gaps.is_empty() {
+                gaps = edge_clip::difference(&gaps, &region)?;
+            }
         }
 
         // The walls are placed smooth and roughened afterwards, so that
@@ -721,7 +808,11 @@ pub fn classic_between(
                 )?);
             }
             if !covered.is_empty() {
-                last = edge_clip::difference(&last, &edge_clip::union_ex(&covered)?)?;
+                let covered = edge_clip::union_ex(&covered)?;
+                last = edge_clip::difference(&last, &covered)?;
+                if !cut.freed.is_empty() {
+                    cut.freed = edge_clip::difference(&cut.freed, &covered)?;
+                }
             }
             result.gap_fill.extend(filled);
         }
@@ -736,7 +827,7 @@ pub fn classic_between(
         let (mut top_overlap, mut overlap) = (0, 0);
         if inset > 0 {
             let reach = unscaled(inset + params.solid_infill_spacing / 2);
-            if let Some(top) = &params.one_wall_top {
+            if let Some(top) = params.one_wall_top.or(params.one_wall_bottom) {
                 top_overlap = scaled(reach * top.overlap_percent / 100.0);
             }
             overlap = scaled(reach * params.infill_overlap_percent / 100.0);
@@ -765,14 +856,29 @@ pub fn classic_between(
         };
         // The top fill reaches from its side to the outer wall, half a
         // line nearer than where the inner walls would have started.
-        if !top_fills.is_empty() {
-            let reached = edge_clip::intersection(
-                &fill_clip,
-                &edge_clip::offset(&top_fills, ext_spacing / 2, Join::MITER)?,
-            )?;
+        // The same over a bottom surface, both round the walls kept there.
+        let reached = if top_fills.is_empty() {
+            Vec::new()
+        } else {
+            fill_area(&top_fills, &fill_clip)?
+        };
+        for mut reached in [reached, cut_bottom] {
+            if !cut.kept.is_empty() {
+                reached = edge_clip::difference(&reached, &cut.kept)?;
+            }
+            if reached.is_empty() {
+                continue;
+            }
             infill.extend(edge_clip::offset(&reached, top_overlap, Join::MITER)?);
             infill = edge_clip::union_ex(&infill)?;
             no_overlap.extend(reached);
+            no_overlap = edge_clip::union_ex(&no_overlap)?;
+        }
+        // And what else the walls taken off leave.
+        if !cut.freed.is_empty() {
+            infill.extend(cut.freed.iter().cloned());
+            infill = edge_clip::union_ex(&infill)?;
+            no_overlap.extend(cut.freed);
             no_overlap = edge_clip::union_ex(&no_overlap)?;
         }
         result.infill_no_overlap.extend(no_overlap);
@@ -805,8 +911,8 @@ const LOOP_WIDTH_TOLERANCE: Coord = 50_000;
 /// carrying its width at every point, and the walls that are not loops
 /// (lines down the middle of thin parts) are laid with the fill. Where
 /// [`Params::one_wall_top`] is set and the layers next to this one are
-/// known, a top surface keeps only its outer wall, as the reference has
-/// it with `top_surface_expansion` at zero.
+/// known, a top surface keeps only its outer wall, and with
+/// [`Params::one_wall_bottom`] a bottom one.
 pub fn arachne(
     regions: &[ExPolygon],
     params: &Params,
@@ -867,6 +973,9 @@ pub fn arachne(
         .as_ref()
         .zip(around.as_ref())
         .filter(|_| params.wall_loops > 1);
+    let one_wall_bottom = (params.one_wall_bottom.as_ref())
+        .zip(around.and_then(|around| around.lower))
+        .filter(|_| params.wall_loops > 1);
 
     let fuzzed = Fuzzed::new(params, around.as_ref())?;
     let mut result = Perimeters::default();
@@ -884,30 +993,50 @@ pub fn arachne(
             },
             Join::MITER,
         )?;
+        let width = params.inner.scaled_width();
+        // What of `contour` has nothing below it, opened up to drop what is
+        // too thin and grown by half a wall, so that the wall astride its
+        // edge is taken off and the one behind it is not
+        // (`get_bottom_expolygons`).
+        let bottoms_of = |contour: &[ExPolygon]| -> Result<Vec<ExPolygon>, Error> {
+            let Some((bottom, lower)) = one_wall_bottom else {
+                return Ok(Vec::new());
+            };
+            let hanging = edge_clip::difference(contour, lower)?;
+            if hanging.is_empty() {
+                return Ok(hanging);
+            }
+            let min_width = (ext_spacing / 4 + 10).max(bottom.min_width / 4);
+            let hanging =
+                edge_clip::offset2(&hanging, -min_width, min_width + width / 2, Join::MITER)?;
+            Ok(edge_clip::intersection(&hanging, contour)?)
+        };
+        // An island with no bottom surface is spared a second pass.
+        let one_bottom = !bottoms_of(&last)?.is_empty();
+        let single = one_wall_top.is_some() || one_bottom;
         let first_pass = walled(
             &last,
             ext_spacing,
-            if one_wall_top.is_some() {
-                1
-            } else {
-                params.wall_loops
-            },
+            if single { 1 } else { params.wall_loops },
             wall_0_inset,
             false,
         )?;
         let (mut perimeters, mut infill_contour) = (first_pass.toolpaths, first_pass.inner_contour);
         let mut top_fills: Vec<ExPolygon> = Vec::new();
+        let mut bottom_fills: Vec<ExPolygon> = Vec::new();
 
-        if let Some((top, around)) = one_wall_top {
+        if single {
             let inner_walls = params.wall_loops - 1;
-            let width = params.inner.scaled_width();
-            // Too thin an exposed strip is not worth a top surface.
-            let min_width = (ext_spacing / 4 + 10).max(top.min_width / 4);
             // What of `contour` has nothing above it and is not over
             // air, opened up to drop what is too thin and grown to hide
             // the wall beside it; and whether anything was uncovered at
             // all (`get_top_expolygons`).
             let tops_of = |contour: &[ExPolygon]| -> Result<(Vec<ExPolygon>, bool), Error> {
+                let Some((top, around)) = one_wall_top else {
+                    return Ok((Vec::new(), false));
+                };
+                // Too thin an exposed strip is not worth a top surface.
+                let min_width = (ext_spacing / 4 + 10).max(top.min_width / 4);
                 let mut exposed = edge_clip::difference(contour, around.upper)?;
                 let uncovered = !exposed.is_empty();
                 if !uncovered {
@@ -961,7 +1090,12 @@ pub fn arachne(
                 .unwrap_or(0);
             if widest > ext_spacing + 2 * tolerance {
                 let nominal = edge_clip::offset(&last, -ext_spacing, Join::MITER)?;
-                let (zone, uncovered) = tops_of(&nominal)?;
+                let (mut zone, mut uncovered) = tops_of(&nominal)?;
+                if one_bottom {
+                    let bottoms = bottoms_of(&nominal)?;
+                    uncovered |= !bottoms.is_empty();
+                    zone.extend(bottoms);
+                }
                 if uncovered {
                     let top_zone = edge_clip::offset(&zone, ext_spacing, Join::MITER)?;
                     let full = full_pass()?;
@@ -976,18 +1110,57 @@ pub fn arachne(
                 }
             }
 
-            let (tops, uncovered) = tops_of(&infill_contour)?;
-            if uncovered {
-                // The inner walls go round what is not a top surface. Not
-                // as the reference with a precise outer wall: it takes
+            let (mut tops, uncovered) = tops_of(&infill_contour)?;
+            let mut bottoms = if one_bottom {
+                bottoms_of(&infill_contour)?
+            } else {
+                Vec::new()
+            };
+            if uncovered || !bottoms.is_empty() {
+                // The inner walls go round what is not a top surface, or
+                // where fill takes their place are made for all of it and
+                // cut away over the surface after. Not as the reference with a precise outer wall: it takes
                 // this region in by half of what the outer wall is wider
                 // than its spacing (`offset_ex(.., wall_0_inset)`, 0.02 mm
                 // on a 0.4 mm nozzle), which moves every inner wall on a
                 // layer with a top surface that much away from the outer
                 // wall and from the walls below and above it.
-                let inner_region = edge_clip::difference(&infill_contour, &tops)?;
+                let cut_tops = one_wall_top.is_some_and(|(top, _)| top.cut_inner);
+                let reroute = uncovered && !cut_tops;
+                let inner_region = if reroute {
+                    edge_clip::difference(&infill_contour, &tops)?
+                } else {
+                    infill_contour.clone()
+                };
                 let inner = walled(&inner_region, spacing, inner_walls, 0, true)?;
                 let mut inner_paths = inner.toolpaths;
+                // A wall cut for a bottom surface can reach past it: the
+                // fill takes all it leaves.
+                let mut freed = Vec::new();
+                if cut_tops || !bottoms.is_empty() {
+                    let before = if bottoms.is_empty() {
+                        Vec::new()
+                    } else {
+                        walls_footprint(&inner_paths)?
+                    };
+                    let mut region = bottoms.clone();
+                    if cut_tops {
+                        region.extend(tops.iter().cloned());
+                        region = edge_clip::union_ex(&region)?;
+                    }
+                    let kept = cut::cut_lines_over(&mut inner_paths, &region, width)?;
+                    // Fill goes round a wall kept though it grazes one.
+                    if !kept.is_empty() {
+                        tops = edge_clip::difference(&tops, &kept)?;
+                        bottoms = edge_clip::difference(&bottoms, &kept)?;
+                    }
+                    if !before.is_empty() && !bottoms.is_empty() {
+                        freed = edge_clip::intersection(
+                            &edge_clip::difference(&before, &walls_footprint(&inner_paths)?)?,
+                            &edge_clip::offset(&bottoms, width, Join::MITER)?,
+                        )?;
+                    }
+                }
                 if !perimeters.is_empty() {
                     for line in inner_paths.iter_mut().flatten() {
                         line.inset_idx += 1;
@@ -996,7 +1169,7 @@ pub fn arachne(
                 // The inner walls start at the top surface's edge as
                 // well as behind the outer wall, and are numbered from
                 // there: numbered again by which wall each touches.
-                if perimeters.len() == 1 {
+                if reroute && perimeters.len() == 1 {
                     let outer_touch = if params.precise_outer_wall {
                         ext_spacing + spacing / 2
                     } else {
@@ -1007,10 +1180,12 @@ pub fn arachne(
                 perimeters.extend(inner_paths);
                 let mut both = tops.clone();
                 both.extend(inner.inner_contour);
+                both.extend(bottoms.iter().cloned());
+                both.extend(freed);
                 infill_contour = edge_clip::union_ex(&both)?;
-                top_fills = tops;
+                (top_fills, bottom_fills) = (tops, bottoms);
             } else {
-                // No top surface here: the walls as they are without
+                // No such surface here: the walls as they are without
                 // the single wall.
                 let full = full_pass()?;
                 perimeters = full.toolpaths;
@@ -1154,11 +1329,16 @@ pub fn arachne(
         )?;
         // The top fill overlaps the wall beside it by the amount set for
         // top surfaces.
-        if let (Some((top, _)), false) = (one_wall_top, top_fills.is_empty()) {
-            let top_inset = scaled(unscaled(reach) * top.overlap_percent / 100.0);
-            infill.extend(edge_clip::offset(&top_fills, top_inset, Join::MITER)?);
+        let top_overlap = (params.one_wall_top.or(params.one_wall_bottom))
+            .map_or(0.0, |surface| surface.overlap_percent);
+        for fills in [top_fills, bottom_fills] {
+            if fills.is_empty() {
+                continue;
+            }
+            let top_inset = scaled(unscaled(reach) * top_overlap / 100.0);
+            infill.extend(edge_clip::offset(&fills, top_inset, Join::MITER)?);
             infill = edge_clip::union_ex(&infill)?;
-            no_overlap.extend(top_fills.iter().cloned());
+            no_overlap.extend(fills);
             no_overlap = edge_clip::union_ex(&no_overlap)?;
         }
         result.infill_no_overlap.extend(no_overlap);
@@ -1466,6 +1646,15 @@ fn footprint(walls: &[edge_arachne::ExtrusionLine]) -> Result<Vec<ExPolygon>, Er
     Ok(edge_clip::union_ex(&covered)?)
 }
 
+/// [`footprint`] of the walls of every depth.
+fn walls_footprint(walls: &[edge_arachne::VariableWidthLines]) -> Result<Vec<ExPolygon>, Error> {
+    let mut covered = Vec::new();
+    for depth in walls {
+        covered.extend(footprint(depth)?);
+    }
+    Ok(edge_clip::union_ex(&covered)?)
+}
+
 /// Lines down the middle of whatever part of `gaps` is too narrow for a
 /// wall and wide enough to print (PerimeterGenerator.cpp, "fill gaps").
 fn fill_gaps(
@@ -1585,6 +1774,7 @@ mod tests {
             solid_infill_spacing: flow.scaled_spacing(),
             infill_overlap_percent: 15.0,
             one_wall_top: None,
+            one_wall_bottom: None,
             resolution: scaled(0.01),
             infill_resolution: scaled(0.01),
             gap_fill: None,
@@ -1610,12 +1800,13 @@ mod tests {
         // A 40 x 20 mm plate with one thing standing on it.
         let layer = [block(0.0, 0.0, 40.0, 20.0)];
         let with = Params {
-            one_wall_top: Some(OneWallTop {
+            one_wall_top: Some(OneWall {
                 min_width: scaled(0.9),
                 infill_width: scaled(0.45),
                 bridge_margin: scaled(1.0),
                 wall_loops: 3,
                 overlap_percent: 25.0,
+                cut_inner: false,
             }),
             ..params(3)
         };
@@ -1647,12 +1838,13 @@ mod tests {
         // and whose right half is the part's top there.
         let layer = [block(0.0, 0.0, 40.0, 20.0)];
         let (upper, lower) = ([block(0.0, 0.0, 20.0, 20.0)], [block(0.0, 0.0, 40.0, 20.0)]);
-        let top = OneWallTop {
+        let top = OneWall {
             min_width: scaled(0.9),
             infill_width: scaled(0.45),
             bridge_margin: scaled(1.0),
             wall_loops: 3,
             overlap_percent: 25.0,
+            cut_inner: false,
         };
         let with = Params {
             one_wall_top: Some(top),
@@ -2039,18 +2231,77 @@ mod tests {
     }
 
     #[test]
+    fn inner_walls_are_taken_off_a_surface_whose_fill_takes_their_place() {
+        // A 40 x 20 mm layer with more of the part on its left half, and
+        // one with the part's left half below it: nothing on or below the
+        // right half.
+        let layer = [block(0.0, 0.0, 40.0, 20.0)];
+        let (half, whole) = ([block(0.0, 0.0, 20.0, 20.0)], layer.clone());
+        let one = Some(OneWall {
+            min_width: scaled(0.9),
+            infill_width: scaled(0.45),
+            bridge_margin: scaled(1.0),
+            wall_loops: 3,
+            overlap_percent: 25.0,
+            cut_inner: true,
+        });
+        let area = |areas: &[ExPolygon]| areas.iter().map(ExPolygon::area_mm2).sum::<f64>();
+        for bottom in [false, true] {
+            let around = Some(if bottom {
+                Around {
+                    upper: &whole,
+                    lower: Some(&half),
+                }
+            } else {
+                Around {
+                    upper: &half,
+                    lower: Some(&whole),
+                }
+            });
+            let set = |params: Params| Params {
+                one_wall_top: one.filter(|_| !bottom),
+                one_wall_bottom: one.filter(|_| bottom),
+                ..params
+            };
+            // Classic walls go whole: both inner ones run over the surface.
+            // What one wall leaves is all fill.
+            let walls = classic_between(&layer, &set(params(3)), around).unwrap();
+            assert_eq!(walls.loops.len(), 1, "{bottom}");
+            let single = classic(&layer, &params(1)).unwrap();
+            let (found, all) = (
+                area(&walls.infill_no_overlap),
+                area(&single.infill_no_overlap),
+            );
+            assert!((found - all).abs() < 0.01 * all, "{bottom}: {found} {all}");
+            // Walls of changing width are cut where the surface begins:
+            // each inner one is left open, with no wall along its edge.
+            let walls = classic_between(&layer, &set(varying(3)), around).unwrap();
+            assert_eq!(walls.loops.len(), 1, "{bottom}");
+            let lines: f64 = walls.gap_fill.iter().map(|path| path.length_mm()).sum();
+            // Two, of 20 mm down and just under 20 across twice.
+            assert!((110.0..118.0).contains(&lines), "{bottom}: {lines}");
+            let furthest = (walls.gap_fill.iter())
+                .flat_map(|path| &path.points)
+                .map(|point| unscaled(point.x))
+                .fold(0.0, f64::max);
+            assert!((19.0..20.0).contains(&furthest), "{bottom}: {furthest}");
+        }
+    }
+
+    #[test]
     fn walls_of_changing_width_thin_to_one_over_a_top_surface_too() {
         // As for the classic walls: a 40 x 20 mm layer with more of the
         // part on its left half and nothing on its right.
         let layer = [block(0.0, 0.0, 40.0, 20.0)];
         let (upper, lower) = ([block(0.0, 0.0, 20.0, 20.0)], [block(0.0, 0.0, 40.0, 20.0)]);
         let with = Params {
-            one_wall_top: Some(OneWallTop {
+            one_wall_top: Some(OneWall {
                 min_width: scaled(0.9),
                 infill_width: scaled(0.45),
                 bridge_margin: scaled(1.0),
                 wall_loops: 3,
                 overlap_percent: 25.0,
+                cut_inner: false,
             }),
             ..varying(3)
         };
