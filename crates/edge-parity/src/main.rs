@@ -2,6 +2,8 @@
 //! then compares how long each took and what each printed.
 
 mod gcode;
+mod judge;
+mod random;
 mod templates;
 
 use std::{
@@ -26,8 +28,9 @@ type Failure = Box<dyn Error>;
     about = "Compare this engine with the reference slicer on one project"
 )]
 struct Cli {
-    /// 3MF project carrying its own settings.
-    project: PathBuf,
+    /// 3MF project carrying its own settings; with --random, any number.
+    #[arg(required = true)]
+    projects: Vec<PathBuf>,
     /// The reference slicer's executable, e.g.
     /// EdgeSlicer.app/Contents/MacOS/EdgeSlicer.
     #[arg(long, env = "EDGE_REFERENCE_BIN")]
@@ -50,6 +53,25 @@ struct Cli {
     /// Layer for --svg, counting from 0; defaults to the middle layer.
     #[arg(long, requires = "svg")]
     svg_layer: Option<usize>,
+    /// Slice the projects this many times in all, each time with a few
+    /// process settings changed at random, and list what differs.
+    #[arg(long, value_name = "CASES", conflicts_with = "svg")]
+    random: Option<usize>,
+    /// What the random cases are drawn from; the same seed, the same cases.
+    #[arg(long, default_value_t = 1, requires = "random")]
+    seed: u64,
+    /// The most settings changed in one random case.
+    #[arg(long, default_value_t = 3, requires = "random")]
+    most: usize,
+    /// Draw only these settings, separated by commas.
+    #[arg(long, value_name = "KEYS", value_delimiter = ',', requires = "random")]
+    settings: Vec<String>,
+    /// Random cases run side by side.
+    #[arg(long, default_value_t = 6, requires = "random")]
+    jobs: usize,
+    /// Run only this one of the random cases.
+    #[arg(long, value_name = "NUMBER", requires = "random")]
+    random_case: Option<usize>,
 }
 
 fn main() -> ExitCode {
@@ -70,11 +92,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
             std::env::current_exe()?.with_file_name(name)
         }
     };
-    for (what, path) in [
-        ("reference slicer", &cli.reference),
-        ("engine", &engine),
-        ("project", &cli.project),
-    ] {
+    for (what, path) in [("reference slicer", &cli.reference), ("engine", &engine)]
+        .into_iter()
+        .chain(cli.projects.iter().map(|project| ("project", project)))
+    {
         if !path.is_file() {
             return Err(format!("{what} not found at {}", path.display()).into());
         }
@@ -85,7 +106,23 @@ fn run(cli: Cli) -> Result<(), Failure> {
         None => std::env::temp_dir().join(format!("edge-parity-{}", std::process::id())),
     };
     fs::create_dir_all(&work)?;
-    let result = compare(&cli, &engine, &work, runs);
+    let result = match (cli.random, &cli.projects[..]) {
+        (Some(cases), projects) => random::run(&random::Batch {
+            projects: projects.to_vec(),
+            reference: std::path::absolute(&cli.reference)?,
+            engine: std::path::absolute(&engine)?,
+            cases,
+            only: cli.random_case,
+            seed: cli.seed,
+            most: cli.most.max(1),
+            settings: cli.settings.clone(),
+            jobs: cli.jobs,
+            work: std::path::absolute(&work)?,
+            keep: cli.keep.is_some(),
+        }),
+        (None, [project]) => compare(&cli, project, &engine, &work, runs),
+        (None, _) => Err("one project at a time, except with --random".into()),
+    };
     if cli.keep.is_none() {
         // Best effort: a leftover temporary directory is not a failed comparison.
         let _ = fs::remove_dir_all(&work);
@@ -93,10 +130,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
     result
 }
 
-fn compare(cli: &Cli, engine: &Path, work: &Path, runs: usize) -> Result<(), Failure> {
+fn compare(
+    cli: &Cli,
+    project: &Path,
+    engine: &Path,
+    work: &Path,
+    runs: usize,
+) -> Result<(), Failure> {
     // The reference is run from the work directory, so every path it is
     // given has to hold from there.
-    let project = std::path::absolute(&cli.project)?;
+    let project = std::path::absolute(project)?;
     let work = &std::path::absolute(work)?;
     // The reference gets its own empty data directory so it neither reads
     // nor disturbs the user's, and is told to leave the hub alone.
@@ -149,7 +192,7 @@ fn compare(cli: &Cli, engine: &Path, work: &Path, runs: usize) -> Result<(), Fai
         reference_work,
         engine: engine_time,
     };
-    print!("{}", report(&cli.project, &times, &reference, &ours));
+    print!("{}", report(&project, &times, &reference, &ours));
     print!("{}", template_report(&reference_text, &engine_text));
     print!("{}", estimates(&reference_text, &engine_text));
 

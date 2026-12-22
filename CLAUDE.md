@@ -28,6 +28,9 @@ engine with the C++ slicer (or set `EDGE_REFERENCE_BIN`). On the Mac mini a
 build lives at
 `~/Dev/EdgeSlicer/build/arm64/Snapmaker_Orca/EdgeSlicer.app/Contents/MacOS/EdgeSlicer`.
 `tools/make_fixture.py` writes small parts to compare on (supports, brim).
+With `--random 100 --seed N` it slices the projects given over and over with
+process settings changed at random and lists what differs (README, "Random
+settings"); `--settings a,b` keeps to the settings a change is about.
 The tool gives the reference its own empty data directory and `--no-hub`, so
 it does not touch the user's settings or a running hub. The build it runs
 must be of the commit `reference/EdgeSlicer` is pinned to: check with

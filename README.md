@@ -20,7 +20,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-clip` | Polygon union, difference, intersection, offset, an inner offset with a distance of its own for every vertex, and gap closing (wraps clipper2-rs); Minkowski sums and no-fit polygons of convex outlines, for arranging |
 | `crates/edge-arrange` | Arranging objects on the bed as the reference does: each object's outline and the room kept round it, libnest2d's no-fit-polygon placer and first-fit selection over several beds with the objective of the reference's `Arrange.cpp`, and NLopt's subplex on one variable, ported step for step |
 | `crates/edge-extrusion` | Extruded line cross-section (flow) and extrusion loops |
-| `crates/edge-parity` | `edge-parity`: runs the reference slicer and this engine on one project and compares time and G-code |
+| `crates/edge-parity` | `edge-parity`: runs the reference slicer and this engine on one project and compares time and G-code; with `--random`, on many with settings changed at random |
 | `crates/edge-perimeter` | Walls, the lines that fill the gaps between them, and the infill area inside (classic constant-width generator) |
 | `crates/edge-medial` | The centre line of a narrow region and how wide it is along it (wraps boostvoronoi), what part of the plane lies nearest each of a set of edges, the whole Voronoi diagram of a set of edges as plain data, and lines of changing width as extrusions. The same edges give the same diagram on every run and thread: the library's skip list has its levels from a generator each list owns, not from the thread's random numbers (`vendor/cpp_map`). And wherever they lie: all three are swept in coordinates of the edges' own, the whole diagram about the middle of the box round them, which is handed back with it |
 | `crates/edge-adhesion` | Skirt and brim, with the automatic brim width |
@@ -2516,6 +2516,65 @@ against 94m 14s on `cylinder_drawcut.3mf`. Planned as Klipper plans,
 with the cruise ratio of a half that both printers' profiles set, the
 same files take 0.4 to 2% longer; at a ratio of three quarters, 2 to 8%.
 No figure has been checked against a clock on a printer yet.
+
+### Random settings
+
+```bash
+target/release/edge-parity cube.3mf steps.3mf twotone.3mf --reference /path/to/EdgeSlicer \
+  --random 100 --seed 1
+```
+
+With `--random` the projects are sliced that many times in all, each time
+with one to three process settings (`--most`) changed at random, and what
+comes out differently is listed by the settings it takes
+(`crates/edge-parity/src/random.rs`, `judge.rs`). The settings, their
+ranges and their choices are those of `settings_pages.json`; a number is
+drawn near the one the project has, and half the cases take their settings
+from one group of the pages, its switch among them, as most settings do
+nothing until another is on. `--settings a,b,c` draws only those,
+`--random-case N` runs one case of a seed again, and `--keep DIR` leaves
+the project and both files of every case that differs. A case takes the
+reference two to three seconds; a hundred, six side by side, came to 47 s.
+
+A case that differs is made smaller first: every change the difference
+does not need is put back. A setting this engine has a note about is taken
+out of the draw and counted, and a project's differences with its own
+settings are said once and left out. Before anything is drawn, five
+mistakes are planted in each project's own G-code (a layer left out, 3%
+too much plastic, speeds 10% up, lines 5% wider, outer walls called inner)
+and the batch stops if one is not found. What it does not look at: where
+lines lie, the templates' lines, and anything that depends on the filament
+or printer presets, which are not drawn from. An unchanged result says the
+amounts, speeds and times agree, not that the paths do.
+
+Tried on an engine built with three settings held on purpose (`wall_loops`
+at 2 at most, `skirt_loops` at 0, `bottom_shell_layers` at 3 at most): 36
+cases over twelve settings named the first two and no setting that was
+right. The third was not named, because no draw put it above 3: a batch
+speaks only for the values it drew.
+
+The first two batches, 2026-12-22, ten small parts with the U1's presets,
+250 cases: 221 the same. What differed, none of it mended yet:
+
+- `raft_layers` with supports off: the reference lays the raft, here there
+  is none, and no note says so (the note is given only with supports on).
+- `timelapse_type` 1 (smooth) in one filament: the reference lays its
+  tower, here there is none, and no note says so.
+- `sparse_infill_density` 0: the reference lays the solid fill over the
+  empty inside as an internal bridge, here it is ordinary solid fill.
+- `flush_into_objects` on `bands`: the reference lays no prime tower at
+  all, here it is laid as before, with no note. Not looked into.
+- `preload_all_filaments` with no prime tower: the reference refuses, this
+  engine slices.
+- `first_layer_travel_acceleration`: the reference's tower is laid at it on
+  the first layer, here at the first layer's own.
+- Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
+  height of 0.23 mm on `twotone`, overhang walls 0.013 to 0.024 mm apart
+  in width on `mushroom` with `wall_generator` arachne and with
+  `spiral_mode`, longer travel in the reference in three cases, and the
+  print time (4%) at a `travel_speed` of 1 mm/s.
+- With its own settings `bands` has walls at 42 mm/s in the reference and
+  68 here, above the first layer. Not looked into.
 
 The reference binary has to be built from the commit `reference/EdgeSlicer`
 is pinned to, or the comparison is with something older than the source
