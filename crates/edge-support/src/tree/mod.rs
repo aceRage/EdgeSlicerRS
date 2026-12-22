@@ -36,11 +36,12 @@ use edge_extrusion::{ExtrusionPath, Role};
 use edge_geom::{ExPolygon, scaled};
 use rayon::prelude::*;
 
-use crate::{Job, SupportError, fill};
+use crate::{Job, Laid, SupportError, fill};
 use config::{EPSILON, SCALED_EPSILON, TreeConfig};
 use geometry::{Polys, diff, intersection, offset, simplify, union};
 
-/// An island of branches larger than this, in mm², gets a second wall
+/// Branches whose wall's line goes round more than this, in mm², get a
+/// second wall inside it
 /// (SupportParameters.hpp `tree_branch_diameter_double_wall_area_scaled`).
 const DOUBLE_WALL_AREA: f64 = 0.25 * std::f64::consts::PI * 25.0;
 
@@ -188,12 +189,10 @@ fn finish(
     let island_bottom = (spacing as f64 / bottom_density) as i64;
     let num_top = config.roof_layers.saturating_sub(1);
     // A foot is printed as the first of its dense layers and projected
-    // onto the rest. The reference leaves an organic foot unprinted, as a
-    // seed for the dense layers over it (SupportCommon.cpp
-    // `generate_interface_layers`), having set a branch carried down onto
-    // the part a layer lower (branch.rs, `draw`): with dense bottom layers
-    // its printed layers come where these do, the bottom gap over the
-    // part; without them its foot is printed on the part.
+    // onto the rest. The reference comes to the same by another way: its
+    // organic feet are seeds that are not printed (SupportCommon.cpp
+    // `generate_interface_layers`), and lie a layer under the foot
+    // (TreeSupport3D.cpp `organic_draw_branches`).
     let num_bottom = config.floor_layers.saturating_sub(1);
     let present: Vec<usize> = (0..count)
         .filter(|layer| !base[*layer].is_empty())
@@ -326,7 +325,7 @@ fn toolpaths(
                     }
                 }
                 // Outlined, and filled at the first layer's density.
-                paths::walls(&base, &flow, false, false, &mut paths)?;
+                paths::walls(&base, &flow, f64::MAX, false, &mut paths)?;
                 let spacing = flow.scaled_spacing();
                 let inner = offset(
                     &edge_clip::offset2(
@@ -344,18 +343,16 @@ fn toolpaths(
                     settings.angle + 90.0,
                     Role::Support,
                     &flow,
-                    false,
+                    Laid::Grid,
                     &mut paths,
                 )?;
-            } else if settings.tree_wall_count >= 2 {
-                paths::walls(&base, &flow, true, true, &mut paths)?;
             } else {
-                let (wide, slight): (Vec<ExPolygon>, Vec<ExPolygon>) =
-                    base.iter().cloned().partition(|island| {
-                        settings.tree_wall_count == 0 && island.area_mm2() > DOUBLE_WALL_AREA
-                    });
-                paths::walls(&wide, &flow, true, true, &mut paths)?;
-                paths::walls(&slight, &flow, false, true, &mut paths)?;
+                let double_over = match settings.tree_wall_count {
+                    0 => DOUBLE_WALL_AREA,
+                    1 => f64::MAX,
+                    _ => 0.0,
+                };
+                paths::walls(&base, &flow, double_over, true, &mut paths)?;
             }
             if let Some(bed) = &job.bed {
                 contacts = intersection(&contacts, std::slice::from_ref(bed))?;
@@ -368,7 +365,7 @@ fn toolpaths(
                 settings.angle + 90.0,
                 Role::SupportInterface,
                 &flow,
-                true,
+                Laid::Base,
                 &mut paths,
             )?;
             let dense = geometry::union2(&contacts, &interfaces)?;
@@ -378,7 +375,7 @@ fn toolpaths(
                 settings.angle + 90.0,
                 Role::SupportInterface,
                 &flow,
-                true,
+                Laid::Base,
                 &mut paths,
             )?;
             Ok(paths)

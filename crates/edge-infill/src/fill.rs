@@ -983,7 +983,7 @@ pub fn fill_within(
                         &rings,
                         origin,
                         line_spacing,
-                        line_width,
+                        line_width + rectilinear::SCALED_EPSILON,
                         &ref_sweeps,
                     )
                 };

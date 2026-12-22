@@ -26,23 +26,34 @@ fn toward(from: Point2, to: Point2, share: f64) -> Point2 {
 const SEAM_CLIP: f64 = 0.15;
 const HOOK_SPACINGS: f64 = 6.0;
 
-/// One wall round each island, and a second inside it when `double`. With
-/// `hooked`, the innermost starts from a hook laid inside it.
+/// One wall round each island, and a second inside it where the island,
+/// drawn in to the wall's own line, is larger than `double_over` mm² and
+/// has room for one. With `hooked`, the innermost starts from a hook laid
+/// inside it.
 pub(crate) fn walls(
     islands: &[ExPolygon],
     flow: &Flow,
-    double: bool,
+    double_over: f64,
     hooked: bool,
     paths: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
     let innermost = if hooked { Start::Hooked } else { Start::Whole };
-    if double {
-        // The outer of two is cut short of its start all the same.
-        let outer = if hooked { Start::Short } else { Start::Whole };
-        loops(islands, flow.scaled_width() * 3 / 2, flow, innermost, paths)?;
-        return loops(islands, flow.scaled_width() / 2, flow, outer, paths);
+    // The outer of two is cut short of its start all the same.
+    let outer = if hooked { Start::Short } else { Start::Whole };
+    let width = flow.scaled_width();
+    for wall in edge_clip::offset(islands, -width / 2, Join::MITER)? {
+        let wall = std::slice::from_ref(&wall);
+        if wall[0].area_mm2() > double_over {
+            let inner = edge_clip::offset2(wall, -width * 3 / 2, width / 2, Join::MITER)?;
+            if !inner.is_empty() {
+                loops(&inner, flow, innermost, paths)?;
+                loops(wall, flow, outer, paths)?;
+                continue;
+            }
+        }
+        loops(wall, flow, innermost, paths)?;
     }
-    loops(islands, flow.scaled_width() / 2, flow, innermost, paths)
+    Ok(())
 }
 
 /// How a wall begins.
@@ -67,24 +78,31 @@ fn clockwise(points: &mut [Point2]) {
     }
 }
 
-/// The outlines of some islands, `inset` in from their edges. Whole, each
-/// is a closed path. Hooked, each is cut short of its start and begins
+/// The outlines of some islands. Whole, each is a closed path. Hooked, each is cut short of its start and begins
 /// with a hook: from a little way round the next outline in, across to
 /// the wall, so the wall does not start on nothing.
 fn loops(
     islands: &[ExPolygon],
-    inset: i64,
     flow: &Flow,
     start: Start,
     paths: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
     let hooked = start == Start::Hooked;
-    for island in edge_clip::offset(islands, -inset, Join::MITER)? {
+    for island in islands {
         // Where a hook may lie: one line's width further in.
         let mut within: Vec<Vec<Point2>> = Vec::new();
-        if hooked {
+        // A wall that does not outlast shrinking by two lines' width is too
+        // small for one (`tree_supports_generate_paths`, EdgeSlicer #1470).
+        let roomy = hooked
+            && !edge_clip::offset(
+                std::slice::from_ref(island),
+                -2 * flow.scaled_width(),
+                Join::MITER,
+            )?
+            .is_empty();
+        if roomy {
             for inner in edge_clip::offset(
-                std::slice::from_ref(&island),
+                std::slice::from_ref(island),
                 -flow.scaled_width(),
                 Join::MITER,
             )? {
@@ -213,7 +231,7 @@ mod tests {
         let length = |path: &ExtrusionPath| path.length_mm();
         // Plain, a closed loop half a line in from the edge.
         let mut plain = Vec::new();
-        walls(&island, &flow, false, false, &mut plain).unwrap();
+        walls(&island, &flow, f64::MAX, false, &mut plain).unwrap();
         assert_eq!(plain.len(), 1);
         assert_eq!(plain[0].points.first(), plain[0].points.last());
         assert!((length(&plain[0]) - 4.0 * 5.58).abs() < 1e-6);
@@ -221,7 +239,7 @@ mod tests {
         // before it comes six spacings of hook, the first of them the
         // step across from the next outline in.
         let mut hooked = Vec::new();
-        walls(&island, &flow, false, true, &mut hooked).unwrap();
+        walls(&island, &flow, f64::MAX, true, &mut hooked).unwrap();
         assert_eq!(hooked.len(), 1);
         let path = &hooked[0];
         let wanted = 4.0 * 5.58 - 0.15 * flow.spacing + 6.0 * flow.spacing;
@@ -255,7 +273,7 @@ mod tests {
         // With two walls the hook goes with the inner one, and the
         // outer is cut short of its start all the same.
         let mut two = Vec::new();
-        walls(&island, &flow, true, true, &mut two).unwrap();
+        walls(&island, &flow, 0.0, true, &mut two).unwrap();
         assert_eq!(two.len(), 2);
         assert!(length(&two[0]) < length(&two[1]));
         assert!((length(&two[1]) - (4.0 * 5.58 - 0.15 * flow.spacing)).abs() < 1e-3);
@@ -264,12 +282,38 @@ mod tests {
         walls(
             &[square(0.0, 0.0, 1.0, 1.0)],
             &flow,
-            false,
+            f64::MAX,
             true,
             &mut small,
         )
         .unwrap();
         assert_eq!(small.len(), 1);
         assert!((length(&small[0]) - (4.0 * 0.58 - 0.15 * flow.spacing)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_hook_needs_room_and_a_second_wall_a_branch_over_5_mm() {
+        let flow = Flow::new(0.42, 0.2, 0.4).unwrap();
+        let laid = |size: f64| {
+            let mut paths = Vec::new();
+            walls(
+                &[square(0.0, 0.0, size, size)],
+                &flow,
+                super::super::DOUBLE_WALL_AREA,
+                true,
+                &mut paths,
+            )
+            .unwrap();
+            paths
+        };
+        // A hook is laid where the wall's line is over four widths across:
+        // 1.68 mm, so an island of 2.10 mm.
+        let bare = |size: f64| 4.0 * (size - 0.42) - 0.15 * flow.spacing;
+        assert!((laid(2.05)[0].length_mm() - bare(2.05)).abs() < 1e-3);
+        assert!(laid(2.15)[0].length_mm() > bare(2.15) + 5.0 * flow.spacing);
+        // The area of a 5 mm circle, 19.63 mm2, is asked of the wall's
+        // line: 4.43 mm square, so an island of 4.85 mm.
+        assert_eq!(laid(4.80).len(), 1);
+        assert_eq!(laid(4.90).len(), 2);
     }
 }
