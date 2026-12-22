@@ -1631,9 +1631,12 @@ Known gap: typed settings (values are text until a stage needs them).
     values side by side (`filament_flow_step_size`) is read the same way,
     and a printer laid out per extruder and nozzle variant (Bambu's H2D)
     has each extruder read its own nozzle's retraction values. A
-    filament set to high flow whose preset has no high-flow values, and
-    a process preset's own high-flow speeds, which are not followed, are
-    noted. A model printed in a
+    process's speeds and accelerations listed per flow mode (the U1) or
+    per extruder and nozzle variant (H2D, H2C) are read at the filament's
+    flow mode, and at its own extruder's where the extruders have values
+    of their own (`process_extruder_values`), never by the filament's
+    number; the prime tower takes the first. A filament set to high flow
+    whose preset has no high-flow values is noted. A model printed in a
     filament its settings say nothing of gets no G-code and a sentence
     saying which. Printer scripts are given a bed temperature for every
     filament.
@@ -2208,7 +2211,8 @@ H2C's firmware refuses that change; the reference only warns), and the
 rest `nozzle_process.rs` and `rack.rs` list. The timelapse picture on two nozzles is taken as the reference
 takes it (`crates/edge-gcode/src/timelapse.rs`, below). The time
 estimate reads what the reference's does: `G28` as a move home, Bambu's
-`G29` as 260 s once, `M191` above 40 °C as 720 s, Bambu's own tool
+`G29` as 260 s once, `M191` above 40 °C as 720 s (on Klipper too, and
+no time for the nozzle's or the bed's own heating), Bambu's own tool
 commands (`T1000`, `T255`) as nothing, and the waits of a Bambu Lab
 printer's end G-code as after the print.
 

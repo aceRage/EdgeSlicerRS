@@ -878,7 +878,15 @@ impl PrintSettings {
     /// The settings for printing with one filament, counting from 0.
     /// Lists are per filament or per tool, and that filament's entry is
     /// used, or the last entry of a list too short to have one.
+    ///
+    /// A process setting listed per flow mode or per extruder and nozzle
+    /// variant is not one of those: `edge_config::variants::process_entry`
+    /// says which of its entries the filament reads.
     pub fn for_filament(settings: &Settings, index: usize) -> Result<Self, ConfigError> {
+        // The file lists the settings whole.
+        let whole = settings;
+        let own = edge_config::variants::process_for(settings, index);
+        let settings = &*own;
         let defaults = Self::default();
         let first = |key: &str| -> Result<Option<f64>, ConfigError> {
             Ok(settings
@@ -1927,7 +1935,7 @@ impl PrintSettings {
                 // leaves out the print host's address and keys, which a
                 // project carries but a file sent to a printer must not,
                 // and what only names the preset a setting came from.
-                let mut config: Vec<(String, String)> = settings
+                let mut config: Vec<(String, String)> = whole
                     .iter()
                     .filter(|(key, _)| {
                         edge_config::reference_knows(key)

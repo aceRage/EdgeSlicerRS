@@ -223,7 +223,6 @@ const SILENT: &[Silent] = &[
         &["nozzle_slot_process_missing"],
     ),
     silent("nozzle_region_values", Blank),
-    silent("process_extruder_values", Blank),
     silent("process_nozzle_line_widths", Blank),
     silent("line_width_nozzle_diameter", Blank),
     silent("print_extruder_nozzle_diameter", Blank),
@@ -524,7 +523,7 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
             !(by_nozzle
                 && matches!(
                     silent.key,
-                    "process_extruder_values" | "nozzle_region_values" | "nozzle_process_presets"
+                    "nozzle_region_values" | "nozzle_process_presets"
                 ))
         })
         .filter_map(|silent| {
