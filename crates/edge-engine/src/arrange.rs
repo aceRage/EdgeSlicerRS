@@ -514,9 +514,7 @@ impl Model {
     /// the command line's own count of its filaments (l.5500); and an
     /// object taller than the printer prints is arranged with the rest.
     /// The pile goes where the printer would rather have it
-    /// (`best_object_pos`), as the application puts it: the pinned
-    /// command line centres it on the bed whatever that says, because it
-    /// never sets `align_center`, which is not followed.
+    /// (`best_object_pos`), as the application puts it.
     pub fn arrange_as_command_line(
         &mut self,
         bed: &Bed,
@@ -709,11 +707,8 @@ impl Model {
         }
         // Where the printer would rather have the pile, as the
         // application's Arrange takes it (ArrangeJob.cpp l.880
-        // `init_arrange_params`). The pinned command line never sets
-        // `align_center` (Snapmaker_Orca.cpp l.5297-5317 and l.5730-5752)
-        // and so centres the pile on the bed whatever the printer says
-        // (the H2D's 0.3x0.5, the A1 mini's 0.7x0.5): an oversight, not
-        // followed here; the command line arranges as the application does.
+        // `init_arrange_params`), and the command line too
+        // (Snapmaker_Orca.cpp l.5503, l.5952).
         if let Some(best) = point_of(&config.texts("best_object_pos").join(",")) {
             params.align_center = best;
         }
