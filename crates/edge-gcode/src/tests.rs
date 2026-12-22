@@ -3383,6 +3383,13 @@ fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
 
 #[test]
 fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
+    let classic = PrintSettings {
+        over_air: crate::OverAirWidth {
+            own: false,
+            ..Default::default()
+        },
+        ..overhanging()
+    };
     // An outer wall 0.42 mm wide with an inner wall of 0.45 mm behind
     // it, over a plate half their size.
     let narrow = Flow::new(0.42, 0.2, 0.4).unwrap();
@@ -3409,7 +3416,7 @@ fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
             ..one_layer(&above, &[0..2], &[])[0]
         },
     ];
-    let (text, _) = print(&layers, &overhanging());
+    let (text, _) = print(&layers, &classic);
     let second = text.split(";Z:0.400").nth(1).unwrap();
     // Every stretch over air is written at the inner wall's width less
     // what the bridge's flow takes off, whichever wall it belongs to.
@@ -3440,7 +3447,7 @@ fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
     // width the bridge's flow thins.
     let sized = PrintSettings {
         bridge_line_width: Some(0.3),
-        ..overhanging()
+        ..classic
     };
     let (text, _) = print(&layers, &sized);
     let second = text.split(";Z:0.400").nth(1).unwrap();
@@ -3460,6 +3467,47 @@ fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
     assert!(
         !widths.is_empty() && widths.iter().all(|width| (width - set).abs() < 1e-3),
         "{widths:?} against {set}"
+    );
+}
+
+/// The reference's overhang walls on `mushroom` (0.42 mm outer and 0.45 mm
+/// inner walls, 0.2 mm layers, a bridge flow of 0.8): 0.3446 and 0.3686 mm
+/// with walls of changing width, and 0.3686 mm for a vase's one outer wall.
+#[test]
+fn a_wall_over_air_keeps_its_own_width_where_widths_change_but_not_in_a_vase() {
+    let outer = Flow::new(0.42, 0.2, 0.4).unwrap();
+    let inner = Flow::new(0.45, 0.2, 0.4).unwrap();
+    let settings = |generator: &str| {
+        let json = format!(
+            r#"{{"wall_generator": "{generator}", "bridge_flow": "0.8", "thick_bridges": "0",
+                "inner_wall_line_width": "0.45", "line_width": "0.42", "nozzle_diameter": ["0.4"]}}"#
+        );
+        PrintSettings::from_settings(&edge_config::Settings::from_json(&json).unwrap()).unwrap()
+    };
+    let width = |generator: &str, flow: &Flow, beside: Option<Flow>, vase: bool| {
+        let width = (settings(generator)
+            .over_air_flow(flow, beside, vase)
+            .unwrap())
+        .width;
+        (width * 1e4).round() / 1e4
+    };
+    assert_eq!(width("arachne", &outer, Some(inner), false), 0.3446);
+    assert_eq!(width("arachne", &inner, Some(inner), false), 0.3686);
+    assert_eq!(width("arachne", &outer, None, true), 0.3686);
+    assert_eq!(width("classic", &outer, Some(inner), false), 0.3686);
+    assert_eq!(width("classic", &outer, None, false), 0.3686);
+    // A round thread is the nozzle's, whichever wall it is.
+    let thick = PrintSettings {
+        thick_bridges: true,
+        ..settings("arachne")
+    };
+    let thread = thick.over_air_flow(&outer, Some(inner), false).unwrap();
+    assert!((thread.width - 0.4 * 0.8f64.sqrt()).abs() < 1e-9);
+    // A line narrower than it is tall is not thinned further.
+    let thin = Flow::new(0.18, 0.2, 0.4).unwrap();
+    assert_eq!(
+        settings("arachne").over_air_flow(&thin, None, false),
+        Ok(thin)
     );
 }
 

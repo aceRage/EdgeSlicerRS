@@ -1074,7 +1074,8 @@ Known gap: typed settings (values are text until a stage needs them).
   `bridge_line_width` gives bridges, bridges over infill and
   walls over air a width of their own: a round thread is that thick in
   place of the nozzle's bore, a flattened line that wide before
-  `bridge_flow` thins it; wider than the nozzle, or no wider than the
+  `bridge_flow` thins it (a flat wall of changing width keeps its own);
+  wider than the nozzle, or no wider than the
   layer is tall while either kind of bridge is flat, is an error, as in
   the reference (`LayerRegion::bridging_flow`, `Print::validate`).
   `bridge_expansion_extra` carries a bridge that many millimetres
@@ -2639,6 +2640,10 @@ first of the two purposely different below:
 - `raft_layers` with supports off, and `timelapse_type` 1 (smooth) in one
   filament: the reference lays the raft, and a prime tower for the photos.
   Neither is printed here yet, and a note now says so.
+- A wall over air was as wide as the inner walls, whatever laid it. With
+  walls of changing width it now keeps its own, less what `bridge_flow`
+  takes off, and a vase's is as wide as an inner wall would be, though it
+  has none (0.013 to 0.024 mm on `mushroom`).
 
 Different on purpose:
 
@@ -2656,10 +2661,8 @@ Not mended:
 - `first_layer_travel_acceleration`: the reference's tower is laid at it on
   the first layer, here at the first layer's own.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
-  height of 0.23 mm on `twotone`, overhang walls 0.013 to 0.024 mm apart
-  in width on `mushroom` with `wall_generator` arachne and with
-  `spiral_mode`, longer travel in the reference in three cases, and the
-  print time (4%) at a `travel_speed` of 1 mm/s.
+  height of 0.23 mm on `twotone`, longer travel in the reference in three
+  cases, and the print time (4%) at a `travel_speed` of 1 mm/s.
 - With its own settings `bands` has walls at 42 mm/s in the reference and
   68 here, above the first layer. Not looked into.
 
