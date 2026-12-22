@@ -828,10 +828,11 @@ fn nozzles_that_differ_keep_each_filament_on_its_own_toolhead() {
     ];
     let alike = unlike_nozzles(&settings(r#""0.4", "0.4", "0.4", "0.4""#, r#""Standard""#));
     assert!(alike.is_empty());
-    assert_eq!(first_offer(&file, &heads, &alike), [2, 0, -1]);
+    assert_eq!(first_offer(&file, &heads, &alike, false), [2, 0, -1]);
+    assert_eq!(first_offer(&file, &heads, &alike, true), [0, 1, -1]);
     assert_eq!(nozzle_problem(&file, &[2, 0, -1], &alike), None);
     let unlike = unlike_nozzles(&settings(r#""0.4", "0.6", "0.4", "0.4""#, ""));
-    assert_eq!(first_offer(&file, &heads, &unlike), [0, 1, -1]);
+    assert_eq!(first_offer(&file, &heads, &unlike, false), [0, 1, -1]);
     assert_eq!(nozzle_problem(&file, &[2, 1, -1], &unlike), None);
     assert_eq!(
         nozzle_problem(&file, &[2, 0, -1], &unlike).as_deref(),

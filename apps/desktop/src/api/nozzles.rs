@@ -20,6 +20,7 @@
 //! `slice_sync_target_filament_volume_type`).
 
 use edge_config::{Settings, Value as Setting};
+use edge_engine::{NozzleChoice, set_nozzles};
 use serde_json::{Value, json};
 
 use super::settings::Basis;
@@ -104,6 +105,12 @@ impl Nozzles {
         let project = basis.project.as_deref();
         let holds = |key: &str| project.is_some_and(|project| project.get(key).is_some());
         let set = Set::of(choices, basis);
+        // Tools a filament was put on are a toolchanger's: left and right
+        // are chosen otherwise (PresetBundle.cpp `full_fff_config`,
+        // `supports_filament_nozzle_assignment`).
+        if set.as_ref().is_none_or(|set| set.sides) && holds("filament_nozzle_assignment") {
+            settings.insert("filament_nozzle_assignment", many::<String>(&[]));
+        }
         if self.sizes.is_some() {
             let sizes = set.as_ref().map(|set| set.own.clone()).unwrap_or_default();
             // As the reference stores no size of the project's own.
@@ -201,6 +208,22 @@ impl Set {
         })
     }
 
+    fn choice(&self) -> NozzleChoice {
+        match self.sides {
+            true => NozzleChoice::Sides,
+            false => NozzleChoice::Tools(self.preset.len()),
+        }
+    }
+
+    /// The nozzle, from 1, each filament was put on by hand, else 0.
+    fn by_hand(&self, basis: &Basis) -> Vec<usize> {
+        let filaments = basis.filaments.max(1);
+        match basis.project.as_deref() {
+            Some(project) => set_nozzles(project, self.choice(), filaments),
+            None => vec![0; filaments],
+        }
+    }
+
     fn size(&self, nozzle: usize) -> f64 {
         if self.own[nozzle] > 0.0 {
             self.own[nozzle]
@@ -267,6 +290,24 @@ impl Set {
     }
 }
 
+/// What a filament map, a side and a tool assignment mean on a printer:
+/// they are for another only where this is the same (NozzleProcess.cpp
+/// `filament_routing_layout`).
+pub(super) fn layout(printer: &Settings) -> (usize, Vec<String>, bool) {
+    let shared = printer.flag("single_extruder_multi_material").ok();
+    (
+        printer.texts("nozzle_diameter").map_or(0, <[String]>::len),
+        texts(Some(printer), "extruder_max_nozzle_count"),
+        shared.flatten() == Some(true),
+    )
+}
+
+/// How a filament is put on a nozzle of the project's printer by hand;
+/// none on a printer with one.
+pub(super) fn choice(choices: &Choices, basis: &Basis) -> Option<NozzleChoice> {
+    Set::of(choices, basis).map(|set| set.choice())
+}
+
 /// Whether the extruders' nozzle kinds leave Standard and High Flow to
 /// choose from (BambuFlowSupport.cpp `printer_variants_offer_high_flow`).
 fn offers_high_flow(lists: &[String]) -> bool {
@@ -307,13 +348,16 @@ impl Session {
     /// `tiles`, each with `label`, `name`, `size` in mm, `own` (the
     /// project's size, not the preset's), `flow`, and `filaments` (from 1)
     /// that print from it; the `sizes` and `flows` a tile offers; and
-    /// `automatic`, whether filaments are put on nozzles while slicing.
+    /// `automatic`, whether filaments are put on nozzles while slicing;
+    /// `sides`, whether they are left and right; and `by_hand`, the nozzle
+    /// (from 1) each filament was put on by hand, else 0.
     /// Null for a printer with one nozzle.
     pub(super) fn nozzles_json(&self, choices: &Choices, basis: &Basis) -> Value {
         let Some(set) = Set::of(choices, basis) else {
             return Value::Null;
         };
         let on = set.of_filaments(basis);
+        let by_hand = set.by_hand(basis);
         let count = set.preset.len();
         // NozzleOverride.cpp `nozzle_size_choices`.
         let mut sizes: Vec<f64> = vec![0.2, 0.4, 0.6, 0.8];
@@ -334,10 +378,16 @@ impl Session {
         let tiles: Vec<Value> = (0..count)
             .map(|nozzle| {
                 let (label, name) = set.names(nozzle);
-                let filaments: Vec<usize> = (on.iter().flatten().enumerate())
-                    .filter(|(_, on)| **on == nozzle)
-                    .map(|(filament, _)| filament + 1)
-                    .collect();
+                // Shared out while slicing: those kept on it are known.
+                let filaments: Vec<usize> = match &on {
+                    Some(on) => on.iter().map(|on| on + 1).collect::<Vec<_>>(),
+                    None => by_hand.clone(),
+                }
+                .iter()
+                .enumerate()
+                .filter(|(_, on)| **on == nozzle + 1)
+                .map(|(filament, _)| filament + 1)
+                .collect();
                 json!({
                     "label": label,
                     "name": name,
@@ -353,6 +403,8 @@ impl Session {
             "sizes": sizes.iter().map(|size| shown(*size)).collect::<Vec<_>>(),
             "flows": flows,
             "automatic": on.is_none(),
+            "sides": set.sides,
+            "by_hand": by_hand,
         })
     }
 

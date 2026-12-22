@@ -123,6 +123,12 @@ pub(crate) const WIDTH_ARRAYS: [(&str, &str); 11] = [
     ("nozzle_line_width", "line_width"),
 ];
 
+/// Whether [`fill`] writes a setting with an entry for each filament.
+pub(crate) fn is_per_filament(key: &str) -> bool {
+    WIDTH_ARRAYS.iter().any(|(array, _)| *array == key)
+        || matches!(key, "nozzle_region_values" | "nozzle_filament_process_slot")
+}
+
 /// Region settings that are not process settings (`Preset::print_options`),
 /// which a nozzle's process does not carry.
 const NOT_PROCESS: [&str; 8] = [
@@ -2045,6 +2051,49 @@ mod tests {
         assert_eq!(outer_speed(&settings, 1)[0], plate[1]);
         assert_eq!(outer_speed(&settings, 2)[0], plate[0]);
         assert_ne!(plate[0], plate[1]);
+    }
+
+    /// Put on other tools and renumbered (`crate::tool_space`), everything
+    /// is as if each filament had been on its own tool from the start.
+    #[test]
+    fn renumbered_filaments_read_as_those_of_their_tools() {
+        let filled = |colours: [&str; 4], flows: [&str; 4], assigned: &[&str]| {
+            let mut settings = u1(["0", "0", "0.6", "0"]);
+            settings.insert("filament_colour", many(&colours));
+            settings.insert("filament_volume_type", many(&flows));
+            settings.insert("filament_nozzle_assignment", many(assigned));
+            for key in [
+                "wall_filament",
+                "sparse_infill_filament",
+                "solid_infill_filament",
+            ] {
+                settings.insert(key, Value::One("1".into()));
+            }
+            fill(&mut settings, Some(&profiles())).unwrap();
+            settings
+        };
+        let (std, high) = ("standard", "high_flow");
+        let mut placed = filled(
+            ["#1", "#2", "#3", "#4"],
+            [std, std, high, std],
+            &["3", "0", "1", "0"],
+        );
+        crate::tool_space::renumber(&mut placed, &[2, 1, 0, 3]);
+        let own = filled(["#3", "#2", "#1", "#4"], [high, std, std, std], &[]);
+        let differ: Vec<&str> = (own.iter())
+            .filter(|(key, value)| placed.get(key) != Some(*value))
+            .map(|(key, _)| key)
+            .collect();
+        // What nothing names a filament for prints in filament 1, on tool 3.
+        assert_eq!(
+            differ,
+            [
+                "solid_infill_filament",
+                "sparse_infill_filament",
+                "wall_filament"
+            ]
+        );
+        assert_eq!(placed.iter().count(), own.iter().count());
     }
 
     #[test]

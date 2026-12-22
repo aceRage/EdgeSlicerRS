@@ -234,7 +234,6 @@ const SILENT: &[Silent] = &[
     silent("extruder_rack_nozzle_override", Blank),
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
-    silent("filament_side_pin", Blank),
     // Rack hotends taken one by one as extruders (Bambu Lab H3C): the
     // pre-cooling, tool change and time estimate of GCode.cpp,
     // PreCoolingInjector.cpp and GCodeProcessor.cpp. The reference also

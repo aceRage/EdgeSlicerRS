@@ -2288,6 +2288,14 @@ const LEGEND: [Role; 18] = [
     Role::BottomOverSupport,
 ];
 
+/// The project's filament, from 1, that a slice's filament `slot` (from 1)
+/// is ([`edge_engine::Sliced::tools`]).
+pub(crate) fn filament_of(sliced: &edge_engine::Sliced, slot: usize) -> usize {
+    (sliced.tools.iter())
+        .find_map(|tools| tools.iter().position(|tool| tool + 1 == slot))
+        .map_or(slot, |filament| filament + 1)
+}
+
 fn summary(done: &Done, plate: Option<u32>) -> Value {
     let sliced = &done.sliced;
     let print = &sliced.print;
@@ -2461,6 +2469,10 @@ fn summary(done: &Done, plate: Option<u32>) -> Value {
         "bed": print.bed,
         "printer_ready": print.machine_start_gcode.is_some(),
         "filaments": sliced.used,
+        // Their numbers in the project, where they are put on other tools
+        // and the G-code goes by the tools'.
+        "filament_numbers": sliced.used.iter()
+            .map(|slot| filament_of(sliced, *slot)).collect::<Vec<_>>(),
         "colours": sliced.settings.texts("filament_colour"),
         "roles": present,
         "problems": problems,

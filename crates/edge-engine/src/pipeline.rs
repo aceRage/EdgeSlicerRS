@@ -153,6 +153,8 @@ pub struct Sliced {
     pub(crate) sequence: Option<Vec<usize>>,
     /// The settings sliced with, complete.
     pub settings: Settings,
+    /// [`crate::Job::tools`].
+    pub tools: Option<Vec<usize>>,
     pub layer_height: f64,
     pub first_layer_height: f64,
     /// Each layer's own height and top: the two above, but for the last
@@ -804,6 +806,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         bed_type: _,
         mut remarks,
         calibration,
+        tools: put_on_tools,
     } = job;
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
     let instance_labels = loaded.labels;
@@ -4528,6 +4531,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         bounds: (min, max),
         sequence,
         settings,
+        tools: put_on_tools,
         layer_height,
         first_layer_height,
         heights,

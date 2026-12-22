@@ -1960,7 +1960,7 @@ function showLegend() {
       ...summary.roles.map((role) => toggle(role, t(role), featureColours[role] || '#ffffff')));
   } else if (mine.viewType === 'Filament') {
     rows.replaceChildren(head(t('Filament'), t('Display')),
-      ...summary.filaments.map((filament) => toggle(`f${filament}`, fmt(t('Filament %d'), filament), filamentColour(summary, filament))));
+      ...summary.filaments.map((filament, at) => toggle(`f${filament}`, fmt(t('Filament %d'), summary.filament_numbers[at]), filamentColour(summary, filament))));
   } else {
     // From most to least, as the reference lists a range.
     const range = type.range(summary) || [0, 0];

@@ -2360,7 +2360,14 @@ start G-code those of the nozzle the first filament prints from. A size set
 for one nozzle in the project (`nozzle_diameter_override`,
 `crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place,
 and a layer higher than a nozzle that prints it is refused in the
-reference's words. Nozzles
+reference's words. A filament put on another tool of a toolchanger ("Print on nozzle",
+`filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
+sliced for that tool, and the G-code names it; two filaments put on one tool
+of another size than their own are refused, where the reference names each
+filament's own tool. A filament kept on the left or the right nozzle of a
+Bambu printer (`filament_side_pin`, `crates/edge-engine/src/side_pins.rs`)
+stays there and the others are shared out around it, which the reference
+does in its window only, once. Nozzles
 of two sizes (0.4 + 0.6) print each filament with a system process of its
 nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle

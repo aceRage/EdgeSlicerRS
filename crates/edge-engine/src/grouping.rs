@@ -494,6 +494,9 @@ pub(crate) fn group(
     // pinned reference, whose grouping regroups a Nozzle Manual map for
     // flush (ToolOrdering.cpp `get_recommended_filament_maps` tests
     // `fmmManual` alone) while its checks take it as binding.
+    let hand = settings
+        .text("filament_map_mode")
+        .is_some_and(crate::rack::hand_set);
     let mode_name = match settings
         .text("filament_map_mode")
         .unwrap_or("Auto For Flush")
@@ -554,6 +557,7 @@ pub(crate) fn group(
                 for (set, bar) in sets.iter_mut().zip(&bars) {
                     set.extend(bar.iter().map(|f| *f as i32));
                 }
+                crate::side_pins::bar(settings, &used, &mut sets)?;
             }
             sets
         },
@@ -567,6 +571,9 @@ pub(crate) fn group(
                 .into_iter()
                 .map(|e| e as i32)
                 .collect();
+            if by_plate_map && machine.extruders == 2 && !hand {
+                crate::side_pins::over_map(settings, &used, &mut map);
+            }
             // Objects one after another on an automatic map (RULE.md): the
             // pin bars of P and P2 over the plate's map, and every used
             // filament barred from its extruder there moved to the lowest

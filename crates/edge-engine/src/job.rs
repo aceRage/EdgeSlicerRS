@@ -87,6 +87,10 @@ pub struct Job {
     pub remarks: Vec<String>,
     /// [`Overrides::calibration`].
     pub calibration: Option<crate::calib::CalibParams>,
+    /// Where filaments are put on other tools than their own ("Print on
+    /// nozzle"), the tool of each of the project's filaments, both from 0:
+    /// the job's filament numbers are then the tools' (`crate::tool_space`).
+    pub tools: Option<Vec<usize>>,
 }
 
 /// Each filament's flow (`filament_volume_type`): as set by hand, else as
@@ -479,6 +483,12 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     let wall_loops = overrides
         .wall_loops
         .filter(|_| !matches!(crate::spiral::on(&settings), Ok(true)));
+    // Last, with every setting that names a filament in place.
+    let tools = if overrides.as_set {
+        None
+    } else {
+        crate::tool_space::place(&mut loaded, &mut settings, &mut remarks)?
+    };
     Ok(Job {
         loaded,
         is_project,
@@ -491,6 +501,7 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         bed_type,
         remarks,
         calibration: overrides.calibration.clone(),
+        tools,
     })
 }
 

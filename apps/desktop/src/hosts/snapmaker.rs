@@ -334,15 +334,21 @@ pub fn unlike_nozzles(settings: &edge_config::Settings) -> Vec<String> {
     }
 }
 
-/// The toolheads first offered: with nozzles that are not alike each
-/// filament's own, which it was sliced for, else the nearest colours
+/// The toolheads first offered: with nozzles that are not alike, or
+/// filaments `placed` on tools by hand, each filament's own tool, which it
+/// was sliced for, else the nearest colours
 /// ([`auto_match`]).
 ///
 /// Not as the reference, which goes by colour alone (SnapmakerLan.cpp
 /// `auto_match`) and so prints a filament sliced for a 0.6 mm nozzle from a
 /// 0.4 mm one that holds its colour.
-pub fn first_offer(filaments: &[FileFilament], heads: &[Toolhead], nozzles: &[String]) -> Vec<i32> {
-    if nozzles.is_empty() {
+pub fn first_offer(
+    filaments: &[FileFilament],
+    heads: &[Toolhead],
+    nozzles: &[String],
+    placed: bool,
+) -> Vec<i32> {
+    if nozzles.is_empty() && !placed {
         return auto_match(filaments, heads);
     }
     (filaments.iter())

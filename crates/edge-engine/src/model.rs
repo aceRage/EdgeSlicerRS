@@ -45,6 +45,9 @@ mod plates;
 #[path = "filaments.rs"]
 mod filaments;
 
+#[path = "filament_nozzles.rs"]
+pub(crate) mod filament_nozzles;
+
 #[path = "item_settings.rs"]
 mod item_settings;
 
@@ -632,6 +635,15 @@ impl Model {
     /// says what its filaments are once they were changed here.
     pub fn underlying(&self) -> Option<&Arc<Settings>> {
         self.settings.as_ref().or(self.filament_lists.as_ref())
+    }
+
+    /// Puts other settings in their place.
+    fn set_underlying(&mut self, settings: Settings) {
+        if self.settings.is_some() {
+            self.settings = Some(Arc::new(settings));
+        } else {
+            self.filament_lists = Some(Arc::new(settings));
+        }
     }
 
     /// What is painted on it that a slice does not follow ("fuzzy skin",
