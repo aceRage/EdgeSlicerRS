@@ -487,9 +487,10 @@ pub fn classify(
                     .partition(|area| area.area_mm2() < shells.minimum_sparse_area);
                 solid.extend::<Vec<ExPolygon>>(small);
                 sparse = large;
-            } else {
-                sparse.clear();
             }
+            // At no density at all what is left is empty, and is kept as a
+            // surface nothing is laid on, as the reference keeps it: solid
+            // fill over it hangs in the air and is laid as a bridge.
             push(SurfaceKind::InternalSolid, solid);
             push(SurfaceKind::Sparse, sparse);
             Ok(surfaces)
@@ -1183,7 +1184,8 @@ mod tests {
             sparse_density: 0.0,
             ..shells(1, 1)
         };
-        assert!(kinds(&layers, &hollow)[2].is_empty());
+        // Left empty, but still there for what lies over it.
+        assert_eq!(kinds(&layers, &hollow)[2], [(Sparse, 100.0)]);
         // No shell layers: the faces are not treated as surfaces at all.
         let open = kinds(&layers, &shells(0, 0));
         assert_eq!(
@@ -1193,6 +1195,8 @@ mod tests {
         // A sparse pocket under 15 mm² is filled solid.
         let small = vec![block(0.0, 0.0, 3.0, 3.0); 5];
         assert_eq!(kinds(&small, &shells(1, 1))[2], [(InternalSolid, 9.0)]);
+        // An empty one stays empty.
+        assert_eq!(kinds(&small, &hollow)[2], [(Sparse, 9.0)]);
     }
 
     #[test]
