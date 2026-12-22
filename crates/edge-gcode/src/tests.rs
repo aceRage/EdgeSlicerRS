@@ -1333,6 +1333,143 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
     print(&layers, settings)
 }
 
+/// What each move of a file feeds, with where it goes, whichever way the
+/// file counts the filament.
+fn fed(text: &str) -> Vec<(String, f64)> {
+    let (mut at, mut absolute) = (0.0, false);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        match line.split_whitespace().next() {
+            Some("M82") => absolute = true,
+            Some("M83") => absolute = false,
+            Some("G92") => at = word(line, 'E').unwrap_or(at),
+            Some("G1" | "G2" | "G3") => {
+                let Some(e) = word(line, 'E') else { continue };
+                let by = if absolute { e - at } else { e };
+                at = if absolute { e } else { at + e };
+                let to = line
+                    .split_whitespace()
+                    .filter(|word| !word.starts_with('E'));
+                out.push((to.collect::<Vec<_>>().join(" "), (by * 1e5).round() / 1e5));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn absolute_extrusion_feeds_what_relative_does() {
+    let start = [("start", "G28\nM83\nG1 E5 F300"), ("before", "G92 E0")];
+    let relative = profile(&start);
+    let absolute = PrintSettings {
+        absolute_e: true,
+        ..relative.clone()
+    };
+    let (one, as_one) = printed_with_summary(3, &relative);
+    let (other, as_other) = printed_with_summary(3, &absolute);
+    assert!(one.contains("\nM83 ; use relative distances for extrusion\n"));
+    assert!(other.contains("\nM82 ; use absolute distances for extrusion\nG92 E0\n"));
+    assert!(!other.contains("TEMPLATE"));
+    // The template's own line as it is written; the count goes up along
+    // the wall and starts again once the filament is pulled back.
+    assert!(other.contains("\nG1 E5 F300\n"));
+    assert_eq!(fed(&one), fed(&other));
+    let counted: Vec<f64> = (other.lines())
+        .filter(|line| line.starts_with("G1 X"))
+        .filter_map(|line| word(line, 'E'))
+        .collect();
+    // The four sides of the first wall.
+    assert!(
+        counted[..4].windows(2).all(|pair| pair[1] > pair[0] + 0.1),
+        "{counted:?}"
+    );
+    let mut lines = other.lines();
+    while let Some(line) = lines.next() {
+        let pulled = line.starts_with("G1 E") && word(line, 'E').is_some_and(|e| e <= 0.0);
+        assert!(!pulled || lines.next() == Some("G92 E0"), "{line}");
+    }
+    // And takes as long.
+    assert_eq!(as_one.seconds, as_other.seconds);
+    assert_eq!(as_one.retractions, as_other.retractions);
+}
+
+#[test]
+fn a_travel_off_an_outer_wall_is_retracted_however_short_where_asked() {
+    let retracted = |after_wall| {
+        let settings = PrintSettings {
+            retraction_length: 0.8,
+            retraction_minimum_travel: 50.0,
+            retract_after_outer_wall: after_wall,
+            ..basic()
+        };
+        printed_with_summary(3, &settings).1.retractions
+    };
+    // The one at the end alone; and then the one off each wall as well.
+    assert_eq!(retracted(true), retracted(false) + 3);
+}
+
+#[test]
+fn a_change_of_line_runs_the_printers_filaments_and_processs_own_gcode() {
+    let settings = PrintSettings {
+        default_acceleration: 1000.0,
+        role_gcode: [
+            Some("; from {last_extrusion_role} to {extrusion_role}".into()),
+            Some("; layer {layer_num} at {layer_z}".into()),
+            Some("M204 S77".into()),
+        ],
+        ..basic()
+    };
+    let text = printed(2, &settings);
+    let said: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("; from "))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "; from Mixed to ExternalPerimeter",
+            "; from ExternalPerimeter to InternalInfill",
+            "; from InternalInfill to ExternalPerimeter",
+            "; from ExternalPerimeter to InternalInfill",
+        ]
+    );
+    // One after another, before the line is named; and an acceleration of
+    // theirs holds for that path and not the next.
+    assert!(text.contains(
+        "; from ExternalPerimeter to InternalInfill\n; layer 2 at 0.4\nM204 S77\n;TYPE:Sparse infill\n"
+    ));
+    let sets = |line: &&str| line.starts_with("M204");
+    let set: Vec<&str> = text.lines().filter(sets).collect();
+    let theirs = set.iter().filter(|line| **line == "M204 S77").count();
+    assert_eq!(theirs, 4, "{set:?}");
+    assert!(
+        set.windows(2)
+            .all(|pair| pair[0] != "M204 S77" || pair[1] != "M204 S77"),
+        "{set:?}"
+    );
+}
+
+#[test]
+fn the_file_starts_and_says_what_the_printer_asks() {
+    let usual = PrintSettings {
+        config: vec![("layer_height".into(), "0.2".into())],
+        ..profile(&[("start", "G28")])
+    };
+    let text = printed(3, &usual);
+    assert!(text.contains("\nM73 P100 R0\n") && text.contains("; layer_height = 0.2\n"));
+    let bare = PrintSettings {
+        file_start_gcode: Some("; for {total_layer_count} layers".into()),
+        progress: false,
+        config_block: false,
+        ..usual
+    };
+    let text = printed(3, &bare);
+    assert!(text.starts_with("; for 3 layers\n; HEADER_BLOCK_START\n"));
+    assert!(!text.contains("M73") && !text.contains("CONFIG_BLOCK"));
+    assert!(text.contains("; total layers count = 3"));
+}
+
 fn profile(templates: &[(&str, &str)]) -> PrintSettings {
     let mut settings = PrintSettings {
         retract_when_changing_layer: true,

@@ -12,6 +12,7 @@
 
 /// Arc fitting, which Bambu's prime tower (edge-tower `type1`) fits its
 /// walls with as well.
+mod absolute;
 pub mod arc;
 mod avoid;
 mod bambu_tower;
@@ -82,7 +83,7 @@ pub use spiral_vase::Spiral;
 #[derive(Debug, thiserror::Error)]
 pub enum GcodeError {
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(io::Error),
     /// The printer asks for something this engine does not do yet.
     #[error("{0}; no G-code was written")]
     Unsupported(String),
@@ -109,6 +110,14 @@ pub enum GcodeError {
         reach: [f64; 4],
         bed: [f64; 4],
     },
+}
+
+/// An error of the writer's own handed on as one of writing (a template
+/// run in the middle of a line) comes out as what it is.
+impl From<io::Error> for GcodeError {
+    fn from(error: io::Error) -> Self {
+        error.downcast::<Self>().unwrap_or_else(Self::Io)
+    }
 }
 
 /// What the timelapse photo's spot picker could not work out.
@@ -645,6 +654,8 @@ pub fn write_timed(
         variables.set("wipe_tower_center_pos_x", Value::Float(x));
         variables.set("wipe_tower_center_pos_y", Value::Float(y));
     }
+    // Which way the file counts the filament, for the change G-code.
+    variables.set("relative_e_axis", Value::Bool(!settings[first].absolute_e));
     // Two nozzles: which each filament prints from (GCode.cpp `_do_export`).
     if let Some(map) = &plate.nozzles {
         two_nozzles::start(&mut variables, map, layers);
@@ -796,7 +807,12 @@ pub fn write_timed(
     // The whole file is put together before any of it is handed on, so
     // that progress can be written into it once the time is known. Each
     // entry is a place in the file and the seconds printed by then.
+    // In absolute extrusion it is counted up as it is put together.
+    let mut count = writer.settings.absolute_e.then(absolute::Absolute::new);
     let mut whole = std::mem::take(&mut writer.out);
+    if let Some(count) = &mut count {
+        whole = count.convert(&whole);
+    }
     let mut reached: Vec<(usize, f64)> = Vec::with_capacity(groups.len() + 1);
     if let Some(start) = find(&whole, EXECUTABLE_START) {
         reached.push((start + EXECUTABLE_START.len() + writer.file.defines, 0.0));
@@ -841,7 +857,7 @@ pub fn write_timed(
             // (GCode.cpp `_do_export`, `finished_objects > 0`).
             if number == 0 && index > 0 {
                 writer.next_object(run, &layers[group.start])?;
-                drain(&writer.out, &mut whole, &mut changes);
+                drain(&writer.out, &mut count, &mut whole, &mut changes);
                 writer.out.clear();
             }
             writer.object_layer = Some((number, run_layers[run]));
@@ -902,14 +918,17 @@ pub fn write_timed(
         if index == 0 {
             writer.file.first_layer_seconds = writer.state.summary.seconds;
         }
-        drain(&writer.out, &mut whole, &mut changes);
+        drain(&writer.out, &mut count, &mut whole, &mut changes);
     }
     timings.layers = started.elapsed();
     let started = Instant::now();
     let printed = whole.len();
     writer.out.clear();
     let mut summary = writer.finish()?;
-    whole.extend_from_slice(&writer.out);
+    match &mut count {
+        Some(count) => whole.extend(count.convert(&writer.out)),
+        None => whole.extend_from_slice(&writer.out),
+    }
     summary.seconds_at_speeds = summary.seconds;
 
     // With a printer profile the file is timed as its firmware will run
@@ -956,7 +975,10 @@ pub fn write_timed(
     // and the minutes left, said at the start and at each layer where
     // either has changed (the reference's `M73`). Printers given no
     // profile are not assumed to know the command.
-    if settings[first].machine_start_gcode.is_some() && summary.seconds > 0.0 {
+    if settings[first].machine_start_gcode.is_some()
+        && settings[first].progress
+        && summary.seconds > 0.0
+    {
         let mut said = None;
         for (at, at_speeds) in &reached {
             let seconds = gone(*at).unwrap_or(*at_speeds);
@@ -1133,8 +1155,16 @@ pub fn write_timed(
 }
 
 /// Adds a layer's text to the file, less the notes of where a tool was
-/// changed, which go to `changes` with where in the file they were.
-fn drain(out: &[u8], whole: &mut Vec<u8>, changes: &mut Vec<(usize, usize, f64)>) {
+/// changed, which go to `changes` with where in the file they were; in
+/// absolute extrusion, counted up (`count`).
+fn drain(
+    out: &[u8],
+    count: &mut Option<absolute::Absolute>,
+    whole: &mut Vec<u8>,
+    changes: &mut Vec<(usize, usize, f64)>,
+) {
+    let counted = count.as_mut().map(|count| count.convert(out));
+    let out = counted.as_deref().unwrap_or(out);
     for line in out.split_inclusive(|byte| *byte == b'\n') {
         match line.strip_prefix(CHANGE_MARK) {
             Some(noted) => {
@@ -1409,6 +1439,21 @@ fn sets_jerk(text: &str) -> bool {
                     .to_ascii_uppercase()
                     .contains("SQUARE_CORNER_VELOCITY=")
         }
+    })
+}
+
+/// Whether G-code sets an acceleration itself, which the writer then
+/// forgets (GCode.cpp `custom_gcode_motion_state_changes`): `M201`,
+/// `M202` or `M204`, or `SET_VELOCITY_LIMIT` with an acceleration.
+fn sets_acceleration(text: &str) -> bool {
+    text.lines().any(|line| {
+        let code = line.split(';').next().unwrap_or("");
+        let command = code.split_whitespace().next().unwrap_or_default();
+        ["M201", "M202", "M204"]
+            .iter()
+            .any(|set| command.eq_ignore_ascii_case(set))
+            || command.eq_ignore_ascii_case("SET_VELOCITY_LIMIT")
+                && code.to_ascii_uppercase().contains("ACCEL=")
     })
 }
 
@@ -1735,6 +1780,13 @@ struct State {
     over_air: bool,
     auxiliary_fan: Option<u8>,
     role: Option<Role>,
+    /// The kind of the last line that was not the prime tower's, which
+    /// the G-code for a change of kind goes by (GCode.cpp
+    /// `m_last_extrusion_role`).
+    line_role: Option<Role>,
+    /// Whether that G-code has set an acceleration, or a jerk, which the
+    /// writer goes on from only up to the next path.
+    forgotten: (bool, bool),
     width: f64,
     /// The height last said in the file (`Settings::own_heights`).
     height_tag: f64,
@@ -1931,6 +1983,11 @@ impl Writer<'_> {
     fn preamble(&mut self, several: bool) -> Result<(), GcodeError> {
         let s = self.settings;
         let mut started = String::new();
+        // The printer's own lines ahead of the header (GCode.cpp
+        // `_do_export`, `file_start_gcode`).
+        if let Some(template) = &s.file_start_gcode {
+            self.custom("file_start_gcode", template)?;
+        }
         // The file is laid out as the reference lays its own out
         // (GCode.cpp `_do_export`), since printers and their hosts read
         // it by that layout. The first line names OrcaSlicer because the
@@ -1982,7 +2039,7 @@ impl Writer<'_> {
         // (GCode.cpp `_do_export`, "BBS: write global config at the
         // beginning of gcode file because printer need these config
         // information"); everyone else's come at the end.
-        if s.bambu && !s.config.is_empty() {
+        if s.bambu && s.config_block && !s.config.is_empty() {
             writeln!(self.out, "; CONFIG_BLOCK_START")?;
             for (key, value) in &s.config {
                 // Two nozzles: the grouping's maps, not the project's.
@@ -2083,14 +2140,20 @@ impl Writer<'_> {
         if let Some(line) = settings::exhaust_fan_command(self.exhaust_fans(), 0) {
             self.out.extend_from_slice(line.as_bytes());
         }
-        // Absolute positions, millimetres, relative extrusion: what every
-        // move below assumes, whatever the start G-code left set. Written
-        // as the reference writes it, so the two files can be compared.
+        // Absolute positions, millimetres, relative extrusion (or absolute,
+        // which the finished text is turned into): what every move below
+        // assumes, whatever the start G-code left set. Written as the
+        // reference writes it, so the two files can be compared.
         writeln!(
             self.out,
-            "G90\nG21\nM83 ; use relative distances for extrusion"
+            "G90\nG21\n{}",
+            if s.absolute_e {
+                "M82 ; use absolute distances for extrusion"
+            } else {
+                "M83 ; use relative distances for extrusion"
+            }
         )?;
-        if s.machine_start_gcode.is_none() {
+        if s.machine_start_gcode.is_none() || s.absolute_e {
             writeln!(self.out, "G92 E0")?;
         }
         if several && s.machine_start_gcode.is_some() {
@@ -2189,11 +2252,94 @@ impl Writer<'_> {
         if sets_jerk(&text) {
             self.state.jerk = 0.0;
         }
+        self.template_text(&text)?;
+        Ok(text)
+    }
+
+    /// A template's text as it goes into the file, ending on a line break;
+    /// marked in absolute extrusion, where it is not to be counted up with
+    /// the writer's own lines (`absolute.rs`).
+    fn template_text(&mut self, text: &str) -> io::Result<()> {
+        let marked = self.settings.absolute_e;
+        if marked {
+            self.out.write_all(absolute::TEMPLATE_START)?;
+        }
         self.out.write_all(text.as_bytes())?;
         if !text.ends_with('\n') {
             writeln!(self.out)?;
         }
-        Ok(text)
+        if marked {
+            self.out.write_all(absolute::TEMPLATE_END)?;
+        }
+        Ok(())
+    }
+
+    /// At the start of a path or a travel: what the G-code for a change
+    /// of kind set is no longer what the writer last did.
+    fn forget_motion(&mut self) {
+        let (acceleration, jerk) = std::mem::take(&mut self.state.forgotten);
+        if acceleration {
+            self.state.acceleration = 0.0;
+            self.state.travel_acceleration = 0.0;
+        }
+        if jerk {
+            self.state.jerk = 0.0;
+        }
+    }
+
+    /// The G-code a profile has run where one kind of line follows
+    /// another: the printer's, the filament's, then the process's (GCode.cpp
+    /// `_extrude`, "custom gcode for extrusion role change"), each told the
+    /// kinds it is between. The prime tower's lines are none of them, as
+    /// there.
+    fn change_role(&mut self, role: Role) -> Result<(), GcodeError> {
+        if matches!(role, Role::PrimeTower | Role::PrimeLine) || self.state.line_role == Some(role)
+        {
+            return Ok(());
+        }
+        let s = self.settings;
+        let last = self.state.line_role.replace(role);
+        if s.role_gcode.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let was = self.variables.value("layer_num");
+        for (name, value) in [
+            ("extrusion_role", template_role(Some(role))),
+            ("last_extrusion_role", template_role(last)),
+        ] {
+            self.variables.set(name, Value::Text(value.to_owned()));
+        }
+        // Counted from 1 here (`m_layer_index + 1`).
+        self.variables
+            .set("layer_num", Value::Int(self.state.layer as i64 + 1));
+        for (name, template) in [
+            "change_extrusion_role_gcode",
+            "filament_change_extrusion_role_gcode",
+            "process_change_extrusion_role_gcode",
+        ]
+        .into_iter()
+        .zip(&s.role_gcode)
+        {
+            if let Some(template) = template {
+                let jerk = self.state.jerk;
+                let text = self.custom(name, template)?;
+                // What it set holds for the line it was run for, and is
+                // set again by the next (`custom_gcode_motion_state_changes`;
+                // the reference sets them once a path).
+                self.state.jerk = jerk;
+                self.state.forgotten.0 |= sets_acceleration(&text);
+                self.state.forgotten.1 |= sets_jerk(&text);
+                // Whatever speed it left set, the line says its own.
+                self.state.feedrate = 0.0;
+            }
+        }
+        for name in ["extrusion_role", "last_extrusion_role"] {
+            self.variables.remove(name);
+        }
+        if let Some(was) = was {
+            self.variables.set("layer_num", was);
+        }
+        Ok(())
     }
 
     /// G-code set at a layer, with the tag the reference's G-code viewer
@@ -2218,15 +2364,19 @@ impl Writer<'_> {
         match code {
             LayerCode::Pause(template) => {
                 let text = expand("machine_pause_gcode", template, &self.variables)?;
-                write!(self.out, "{}\n{text}\n", self.tags().pause)?;
+                writeln!(self.out, "{}", self.tags().pause)?;
+                self.template_text(&format!("{text}\n\n"))?;
             }
             LayerCode::Template(template) => {
                 let text = expand("template_custom_gcode", template, &self.variables)?;
-                write!(self.out, "{}\n{text}", self.tags().custom)?;
+                writeln!(self.out, "{}", self.tags().custom)?;
+                self.template_text(&format!("{text}\n"))?;
             }
-            LayerCode::Custom(text) => write!(self.out, "{}\n{text}", self.tags().custom)?,
+            LayerCode::Custom(text) => {
+                writeln!(self.out, "{}", self.tags().custom)?;
+                self.template_text(&format!("{text}\n"))?;
+            }
         }
-        writeln!(self.out)?;
         Ok(())
     }
 
@@ -2539,10 +2689,7 @@ impl Writer<'_> {
                 })?;
                 writeln!(self.out, "; custom gcode start")?;
                 self.state.flushed.read(&text, self.all);
-                self.out.write_all(text.as_bytes())?;
-                if !text.ends_with('\n') {
-                    writeln!(self.out)?;
-                }
+                self.template_text(&text)?;
                 writeln!(self.out, "; custom gcode end")?;
                 // The tool is selected by the template, or else after it
                 // (GCode.cpp `custom_gcode_changes_tool`). Not as the
@@ -3119,10 +3266,7 @@ impl Writer<'_> {
         }
         if !between.is_empty() {
             self.state.flushed.read(&between, self.all);
-            self.out.extend_from_slice(between.as_bytes());
-            if !between.ends_with('\n') {
-                writeln!(self.out)?;
-            }
+            self.template_text(&between)?;
         }
         Ok(())
     }
@@ -3710,7 +3854,9 @@ impl Writer<'_> {
             // `process_layer`, l.9779 and 9911 at the pin), so either
             // prints copy by copy, as the reference prints every plate (the
             // loop over `instances_to_print`).
-            let by_copy = (self.stringing_grid().is_some() || self.all[0].label_comments)
+            let by_copy = (self.stringing_grid().is_some()
+                || self.all[0].label_comments
+                || self.all[0].listed_order)
                 && !self.copies().is_empty();
             if self.labelling().is_none() && !by_copy {
                 let around: Vec<&ExtrusionLoop> = layer.around.iter().collect();
@@ -3749,7 +3895,7 @@ impl Writer<'_> {
             let tower = (self.settings.prime_tower && self.file.filaments.len() > 1)
                 .then(|| self.settings.plate.tower_at.or(self.all[0].plate.tower_at))
                 .flatten();
-            for copy in labels::order(&copies, &present, tower) {
+            for copy in labels::order(&copies, &present, tower, self.all[0].listed_order) {
                 self.stringing_copy(copy)?;
                 self.begin_copy(copy)?;
                 let own: Vec<&ExtrusionLoop> = (layer.around.iter().zip(&brims))
@@ -5477,6 +5623,7 @@ impl Writer<'_> {
         closed: bool,
     ) -> io::Result<()> {
         let s = self.settings;
+        self.forget_motion();
         self.state.small_support = self.small_support_speed(role, points);
         let motion = self.motion(role, flow, self.state.first_layer);
         // Bridges always get the overhang fan, and with no threshold set
@@ -5731,6 +5878,7 @@ impl Writer<'_> {
         laid: &Laid<'_>,
     ) -> io::Result<()> {
         for run in runs {
+            self.forget_motion();
             let (role, flow, motion) = laid.of(run.clear);
             if !run.readings.is_empty() {
                 self.lay_readings(run, laid)?;
@@ -6181,6 +6329,7 @@ impl Writer<'_> {
     /// what the move is to, where it goes to a line.
     fn travel(&mut self, to: Point2, sheltered: bool, role: Option<Role>) -> io::Result<()> {
         let s = self.settings;
+        self.forget_motion();
         let from = self.state.position;
         // Round the inside of the walls where the move would cross
         // them, and it is as long as the way round is.
@@ -6251,7 +6400,17 @@ impl Writer<'_> {
                 self.state.role,
                 Some(Role::ExternalPerimeter | Role::OverhangPerimeter)
             );
-        let long = length > s.retraction_minimum_travel && exposed;
+        // Off an outer wall any travel at all, where asked: a short one
+        // drags its hot end inward (GCode.cpp `needs_retraction`,
+        // `force_after_outer_wall`; Orca #16982).
+        let off_wall = s.retract_after_outer_wall
+            && !(s.calibration.as_ref()).is_some_and(|test| test.kind.bares_retraction())
+            && length > 1e-4
+            && matches!(
+                self.state.role,
+                Some(Role::ExternalPerimeter | Role::OverhangPerimeter)
+            );
+        let long = off_wall || length > s.retraction_minimum_travel && exposed;
         if long {
             self.retract(false)?;
             // A wipe moves the nozzle, and the way is found again from
@@ -6570,6 +6729,7 @@ impl Writer<'_> {
         // role and width tags).
         let jerk = (s.jerks).map_or(0.0, |jerks| jerks.of_line(role, self.state.first_layer));
         self.accelerate_and_jerk(false, motion.acceleration, jerk)?;
+        self.change_role(role).map_err(io::Error::other)?;
         if self.state.role != Some(role) {
             // Two roles may go by one name, which is then said once.
             if self.state.role.map(role_name) != Some(role_name(role)) {
@@ -7079,7 +7239,7 @@ impl Writer<'_> {
             self.out.extend_from_slice(line.as_bytes());
         }
         let summary = self.state.summary;
-        if s.machine_start_gcode.is_some() {
+        if s.machine_start_gcode.is_some() && s.progress {
             writeln!(self.out, "M73 P100 R0")?;
         }
         writeln!(self.out, "; EXECUTABLE_BLOCK_END\n")?;
@@ -7129,7 +7289,7 @@ impl Writer<'_> {
         if weighed {
             writeln!(self.out, "; filament used [g] = {}", listed(&grams))?;
         }
-        if !s.config.is_empty() && !s.bambu {
+        if s.config_block && !s.config.is_empty() && !s.bambu {
             writeln!(self.out, "; CONFIG_BLOCK_START")?;
             for (key, value) in &s.config {
                 writeln!(self.out, "; {key} = {value}")?;
@@ -7677,6 +7837,29 @@ pub(crate) fn out_of_resonance(speed: f64, (min, max): (f64, f64), melts: Option
 
 fn distance(a: Point2, b: Point2) -> f64 {
     unscaled(b.x - a.x).hypot(unscaled(b.y - a.y))
+}
+
+/// The names a template knows the kinds of line by (GCode.cpp
+/// `extrusion_role_to_string_for_parser`); none yet is "Mixed" there.
+fn template_role(role: Option<Role>) -> &'static str {
+    match role {
+        Some(Role::Perimeter) => "Perimeter",
+        Some(Role::ExternalPerimeter) => "ExternalPerimeter",
+        Some(Role::OverhangPerimeter) => "OverhangPerimeter",
+        Some(Role::SparseInfill) => "InternalInfill",
+        Some(Role::SolidInfill) => "SolidInfill",
+        Some(Role::TopSolidInfill) => "TopSolidInfill",
+        Some(Role::BottomSurface) => "BottomSurface",
+        Some(Role::BridgeInfill | Role::InternalBridge) => "BridgeInfill",
+        Some(Role::GapFill) => "GapFill",
+        Some(Role::Ironing) => "Ironing",
+        Some(Role::Skirt) => "Skirt",
+        Some(Role::Brim) => "Brim",
+        Some(Role::Support) => "SupportMaterial",
+        Some(Role::SupportInterface) => "SupportMaterialInterface",
+        Some(Role::PrimeTower | Role::PrimeLine) => "WipeTower",
+        None => "Mixed",
+    }
 }
 
 /// Feature names as the reference writes them (`ExtrusionEntity::role_to_string`),

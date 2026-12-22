@@ -99,9 +99,9 @@ fn slice_made(chosen: &Chosen, made: &CalibProject) -> (String, Vec<String>) {
     });
     let job = edge_engine::prepare(loaded, chosen, &set).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
-    // A setting of the printer's own profile that nothing reads (the
-    // Ender-3 V3 SE's file_start_gcode, disable_m73) is said all the
-    // same, and is no concern of the calibration's unless it sets it.
+    // A setting of the printer's own profile that nothing reads is said
+    // all the same, and is no concern of the calibration's unless it
+    // sets it.
     let set_here = |note: &String| {
         !note.contains(": not followed; the print is made as if it were")
             || (made.process.iter())

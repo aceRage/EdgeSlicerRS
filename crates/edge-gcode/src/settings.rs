@@ -429,6 +429,27 @@ pub struct PrintSettings {
     /// (`gcode_label_objects`), whether or not it is labelled for
     /// cancelling (GCode.cpp `process_layer`).
     pub label_comments: bool,
+    /// Whether the file counts the filament up instead of saying what each
+    /// line feeds (`use_relative_e_distances` off): `absolute.rs`.
+    pub absolute_e: bool,
+    /// Whether a travel off an outer wall pulls the filament back however
+    /// short it is (`retract_after_outer_wall`).
+    pub retract_after_outer_wall: bool,
+    /// The printer's, the filament's and the process's own G-code for a
+    /// change from one kind of line to another, in the order they are run
+    /// (`change_extrusion_role_gcode` and its two companions).
+    pub role_gcode: [Option<String>; 3],
+    /// Lines of the printer's put ahead of everything else in the file
+    /// (`file_start_gcode`).
+    pub file_start_gcode: Option<String>,
+    /// Whether the file says how far through the print is (`M73`), and
+    /// whether it lists the settings it was made with (`disable_m73`,
+    /// `gcode_skip_config_block`).
+    pub progress: bool,
+    pub config_block: bool,
+    /// Whether the copies on a layer are printed as the project lists
+    /// them, not nearest first (`print_order` `as_obj_list`).
+    pub listed_order: bool,
     /// Where each tool's nozzle sits off the first's, in mm
     /// (`extruder_offset`): every position written is taken back by it
     /// (GCode.cpp `point_to_gcode`). Bambu Lab's P1 and X1 have 0x2.
@@ -674,6 +695,13 @@ impl Default for PrintSettings {
             bambu: false,
             labels: None,
             label_comments: true,
+            absolute_e: false,
+            retract_after_outer_wall: false,
+            role_gcode: [None, None, None],
+            file_start_gcode: None,
+            progress: true,
+            config_block: true,
+            listed_order: false,
             extruder_offset: [0.0, 0.0],
             plate: Plate::default(),
             machine_envelope: None,
@@ -1414,6 +1442,27 @@ impl PrintSettings {
             bambu,
             labels: labelling(settings)?,
             label_comments: settings.flag("gcode_label_objects")?.unwrap_or(true),
+            absolute_e: !settings.flag("use_relative_e_distances")?.unwrap_or(true),
+            retract_after_outer_wall: settings.flag("retract_after_outer_wall")?.unwrap_or(false),
+            role_gcode: [
+                gcode_template(settings, "change_extrusion_role_gcode"),
+                template("filament_change_extrusion_role_gcode"),
+                gcode_template(settings, "process_change_extrusion_role_gcode"),
+            ],
+            file_start_gcode: gcode_template(settings, "file_start_gcode"),
+            progress: !settings.flag("disable_m73")?.unwrap_or(false),
+            config_block: !settings.flag("gcode_skip_config_block")?.unwrap_or(false),
+            listed_order: match settings.text("print_order") {
+                None | Some("default") => false,
+                Some("as_obj_list") => true,
+                Some(other) => {
+                    return Err(ConfigError::BadValue {
+                        key: "print_order".into(),
+                        found: other.to_owned(),
+                        expected: "default or as_obj_list",
+                    });
+                }
+            },
             extruder_offset: settings
                 .texts("extruder_offset")
                 // As `ConfigOptionVector::get_at`: past the end, the first.

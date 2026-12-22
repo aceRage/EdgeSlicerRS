@@ -539,12 +539,14 @@ pub(crate) fn per_region(key: &str) -> bool {
 /// What the G-code writer reads from a region's own settings that does
 /// not keep two regions' fill apart ([`written_alike`]): how an inner wall
 /// in an overhang's shadow is slowed, and the minimum layer time a layer
-/// with the region on it is paused to make up.
-const WALLS_WRITTEN_BY_REGION: [&str; 4] = [
+/// with the region on it is paused to make up, and whether the way off an
+/// outer wall is always retracted.
+const WALLS_WRITTEN_BY_REGION: [&str; 5] = [
     "overhang_shadow_inner_wall",
     "overhang_shadow_distance",
     "overhang_shadow_speed_ratio",
     "min_layer_time_pause",
+    "retract_after_outer_wall",
 ];
 
 /// What the stages worked out region by region read but take from the

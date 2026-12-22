@@ -124,8 +124,6 @@ const SILENT: &[Silent] = &[
         Is("0"),
         &["over_support_speed", "over_support_flow"],
     ),
-    // Absolute E (M82) when off.
-    silent("use_relative_e_distances", Is("1")),
     // GCode.cpp l.11720: with pressure advance on.
     Silent {
         key: "adaptive_pressure_advance",
@@ -304,20 +302,6 @@ const SILENT: &[Silent] = &[
     with("zaa_max_segment_rate", Is("0"), "zaa_enabled", Is("0")),
     // Walls: PerimeterGenerator.cpp l.346.
     silent("offset_layers", Is("0")),
-    // Travel: GCode.cpp l.13362, a retraction on leaving an outer wall
-    // however short the travel.
-    silent("retract_after_outer_wall", Is("0")),
-    // Order of objects: GCode.cpp l.3711.
-    silent("print_order", Is("default")),
-    // G-code of the profile's own: GCode.cpp l.11741, l.4345.
-    silent("change_extrusion_role_gcode", Blank),
-    silent("filament_change_extrusion_role_gcode", Blank),
-    silent("process_change_extrusion_role_gcode", Blank),
-    silent("file_start_gcode", Blank),
-    // What the file carries besides moves: GCodeWriter l.688, GCode.cpp
-    // l.3429.
-    silent("disable_m73", Is("0")),
-    silent("gcode_skip_config_block", Is("0")),
 ];
 
 /// Two numbers or two texts alike, as the reference would read them.
@@ -474,8 +458,8 @@ mod tests {
         // Turned off in other words, nothing either.
         let off = Settings::from_json(
             r#"{"z_offset": "0.0", "filament_shrink": ["100", "100%"],
-                "bottom_layer_direction": "-3", "use_relative_e_distances": "true",
-                "file_start_gcode": "", "mixed_filament_definitions": "\"\"",
+                "bottom_layer_direction": "-3", "curved_tops_enabled": "false",
+                "mixed_filament_definitions": "\"\"",
                 "adaptive_pressure_advance": ["1"], "enable_pressure_advance": ["0"],
                 "prime_volume_mode": "Saving"}"#,
         )
@@ -502,7 +486,7 @@ mod tests {
             r#"{"filament_shrink": ["100%", "98%"],
                 "adaptive_pressure_advance": ["1"], "enable_pressure_advance": ["1"],
                 "prime_volume_mode": "Fast", "stabilizer_supports": "auto",
-                "file_start_gcode": "M117 first line\nM117 second line"}"#,
+                "mixed_filament_definitions": "1,2 first\nline and second"}"#,
         )
         .unwrap();
         let said = notes(&on, 2);
@@ -512,8 +496,8 @@ mod tests {
                 "adaptive_pressure_advance \"1\": not followed; the print is made as if it were \"0\"",
                 "filament_shrink \"98%\": not followed; the print is made as if it were \"100%\"",
                 "prime_volume_mode \"Fast\": not followed; the print is made as if it were \"Default\"",
+                "mixed_filament_definitions \"1,2 first…\": not followed; the print is made as if it were \"\"",
                 "stabilizer_supports \"auto\": not followed; the print is made as if it were \"off\"",
-                "file_start_gcode \"M117 first line…\": not followed; the print is made as if it were \"\"",
             ]
             .map(String::from),
         );

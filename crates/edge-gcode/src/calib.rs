@@ -82,6 +82,22 @@ pub enum CalibrationKind {
     IroningFlow,
 }
 
+impl CalibrationKind {
+    /// Whether the test is of what a travel leaves behind, so that no
+    /// setting may hide it (GCode.cpp `_do_export`, `m_calib_config`:
+    /// `retract_after_outer_wall` off).
+    pub(crate) fn bares_retraction(&self) -> bool {
+        matches!(
+            self,
+            Self::PressureAdvanceLine(_)
+                | Self::PressureAdvancePattern(_)
+                | Self::PressureAdvanceTower { .. }
+                | Self::RetractionTower { .. }
+                | Self::StringingGrid(_)
+        )
+    }
+}
+
 /// The stringing grid as the writer follows it (GCode.cpp
 /// `apply_temp_retract_grid_layer`, `apply_temp_retract_grid_object`;
 /// calib.cpp `temp_retract_band_index`, `temp_for_z`,
