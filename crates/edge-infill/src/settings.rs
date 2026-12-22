@@ -1233,7 +1233,10 @@ impl InfillSettings {
                         | Pattern::Honeycomb3D
                         | Pattern::CrossHatch
                 ))
-            .then_some((self.smooth_factor, self.resolution)),
+            .then_some((
+                self.smooth_factor,
+                crate::smooth::tolerance(self.resolution),
+            )),
             alternate: !self.steady_direction,
             // Both are shares of the line spacing when given as percentages
             // (Fill.cpp), and an anchor is never longer than a join may be.
@@ -1616,6 +1619,13 @@ mod tests {
                 r#"{"sparse_infill_pattern": "honeycomb", "sparse_infill_smooth_factor": "40%", "resolution": "0.012"}"#
             ),
             Some((0.4, 0.012))
+        );
+        // Corners are cut no finer than 5 microns (OrcaSlicer #17630).
+        assert_eq!(
+            read(
+                r#"{"sparse_infill_pattern": "honeycomb", "sparse_infill_smooth_factor": "40%", "resolution": "0.001"}"#
+            ),
+            Some((0.4, 0.005))
         );
         assert_eq!(read(r#"{"sparse_infill_pattern": "honeycomb"}"#), None);
         // Grid is not rounded in the reference: nothing to tell apart.
