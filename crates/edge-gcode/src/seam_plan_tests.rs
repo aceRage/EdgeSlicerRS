@@ -82,6 +82,7 @@ fn layer<'a>(z: f64, loops: &'a [ExtrusionLoop], below: &'a [ExPolygon]) -> Laye
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops,
         islands: &[],
         paths: &[],

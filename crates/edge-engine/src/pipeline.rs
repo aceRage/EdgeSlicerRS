@@ -213,6 +213,9 @@ pub struct Sliced {
     /// contouring. And whether a contoured move is slowed for its height.
     contours: Vec<Vec<edge_contour::LayerProfiles>>,
     pub supports: Vec<Vec<ExtrusionPath>>,
+    /// Where on each layer a move to a line of a support's body needs no
+    /// retraction.
+    pub support_islands: Vec<Vec<ExPolygon>>,
     /// The group of objects each support line is of, and the settings
     /// each group is sliced by where they are not the plate's
     /// (`crate::layering::Layering::groups`, from 1).
@@ -548,7 +551,7 @@ fn supports_by_object(
     annotations: &edge_support::Annotations,
     groups: Vec<Vec<edge_support::PartGroup>>,
     raft: Option<&edge_support::Raft>,
-) -> Result<Vec<Vec<ExtrusionPath>>, edge_support::SupportError> {
+) -> Result<edge_support::Supports, edge_support::SupportError> {
     if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
         let annotations = &edge_support::Annotations {
@@ -584,7 +587,10 @@ fn supports_by_object(
     let own_blockers = split(&as_slices(&annotations.blockers));
     let own_blocking = split(&as_slices(&annotations.blocking_volumes));
     let under = raft.map_or(0, edge_support::Raft::count);
-    let mut supports: Vec<Vec<ExtrusionPath>> = vec![Vec::new(); under + outlines.len()];
+    let mut supports = edge_support::Supports {
+        lines: vec![Vec::new(); under + outlines.len()],
+        islands: vec![Vec::new(); under + outlines.len()],
+    };
     let mut groups = groups.into_iter();
     for (at, object) in objects.iter().enumerate() {
         let groups = groups.next().unwrap_or_default();
@@ -607,11 +613,28 @@ fn supports_by_object(
             &own_annotations,
             raft,
         )?;
-        for (layer, paths) in supports.iter_mut().zip(made) {
+        for (layer, paths) in supports.lines.iter_mut().zip(made.lines) {
             layer.extend(paths);
+        }
+        for (layer, islands) in supports.islands.iter_mut().zip(made.islands) {
+            unite(layer, islands)?;
         }
     }
     Ok(supports)
+}
+
+/// Adds one object's support islands to a layer's. Where those of two
+/// objects overlap they are made one, as they are asked about together.
+pub(crate) fn unite(
+    layer: &mut Vec<ExPolygon>,
+    islands: Vec<ExPolygon>,
+) -> Result<(), edge_clip::ClipError> {
+    let apart = layer.is_empty() || islands.is_empty();
+    layer.extend(islands);
+    if !apart {
+        *layer = edge_clip::union_ex(layer)?;
+    }
+    Ok(())
 }
 
 /// A layer's outlines moved out by `contour` and its holes made larger
@@ -2051,7 +2074,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             Vec::new()
         };
-        let mut supports = supports_by_object(
+        let edge_support::Supports {
+            lines: mut supports,
+            islands: support_islands,
+        } = supports_by_object(
             &outlines,
             &middles,
             middle,
@@ -2839,6 +2865,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             contours,
             support_group: Vec::new(),
             support_filament,
+            support_islands,
             supports,
             support,
             infill,
@@ -2885,6 +2912,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         shelter,
         contours,
         supports,
+        support_islands,
         support_group,
         support_filament,
         support,
@@ -4507,6 +4535,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         shelter,
         contours,
         supports,
+        support_islands,
         around,
         skirt_loops,
         brim_shares,
@@ -4594,6 +4623,7 @@ pub(crate) struct ObjectStage {
     pub(crate) shelter: Vec<Vec<ExPolygon>>,
     pub(crate) contours: Vec<Vec<edge_contour::LayerProfiles>>,
     pub(crate) supports: Vec<Vec<ExtrusionPath>>,
+    pub(crate) support_islands: Vec<Vec<ExPolygon>>,
     /// The group (`crate::layering::Layering::groups`, from 1; 0 the
     /// plate's) each support line is of. Empty where there is one.
     pub(crate) support_group: Vec<Vec<usize>>,
@@ -5424,6 +5454,7 @@ impl Sliced {
                         None => &[],
                     },
                     support_own: &support_own[entry],
+                    support_islands: &self.support_islands[index],
                     loops: &own.loops,
                     islands: &own.islands,
                     paths: &self.fills_by[*filament][index],
@@ -6264,7 +6295,8 @@ mod tests {
             Vec::new(),
             None,
         )
-        .unwrap();
+        .unwrap()
+        .lines;
         // Each shelf's supports are the same, moved with it.
         let (dx, dy) = (
             objects[1].2.x - objects[0].2.x,

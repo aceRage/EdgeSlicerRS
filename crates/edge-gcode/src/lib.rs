@@ -237,6 +237,11 @@ pub struct Layer<'a> {
     /// regions' settings, as `region` is one, or none for the filament's
     /// own. Empty for the filament's own throughout.
     pub support_own: &'a [Option<usize>],
+    /// What the layer's supports cover, in every filament: a move to a
+    /// line of a support's body that stays within one piece of it skips
+    /// retraction (GCode.cpp `needs_retraction`, `support_islands`). One to
+    /// a line of a dense layer retracts, as there.
+    pub support_islands: &'a [ExPolygon],
     pub loops: &'a [ExtrusionLoop],
     /// Which of `loops` make up each island.
     pub islands: &'a [Range<usize>],
@@ -4963,7 +4968,7 @@ impl Writer<'_> {
             if let Some(own) = own.and_then(|at| self.regions.get(at)) {
                 self.settings = own;
             }
-            let laid = self.lines(&lines, &[]);
+            let laid = self.lines(&lines, layer.support_islands);
             self.settings = tool;
             laid?;
         }
@@ -5182,7 +5187,30 @@ impl Writer<'_> {
     ) -> io::Result<()> {
         let s = self.settings;
         let own = &layer.loops[island.clone()];
-        let mut order = nested(own);
+        // Where each loop is begun, for the order of those side by side.
+        let first = |wall: &ExtrusionLoop| {
+            (wall.polygon.points.first().copied()).unwrap_or(Point2 { x: 0, y: 0 })
+        };
+        let begun: Vec<Point2> = if own.len() > 2 {
+            (own.iter())
+                .map(|wall| {
+                    let nozzle = self.state.position;
+                    let staggered = s.staggered_inner_seams;
+                    (self
+                        .seams
+                        .place(self.state.layer, wall, wall.is_hole, nozzle, staggered))
+                    .map_or(first(wall), |placed| placed.start)
+                })
+                .collect()
+        } else {
+            own.iter().map(first).collect()
+        };
+        let outward = match s.wall_order {
+            WallOrder::InnerOuter => true,
+            WallOrder::OuterInner => false,
+            WallOrder::InnerOuterInner => self.state.first_layer,
+        };
+        let mut order = nested(own, &begun, self.state.position, outward);
         match s.wall_order {
             WallOrder::InnerOuter => {}
             WallOrder::OuterInner => order.reverse(),
@@ -5358,15 +5386,14 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Open lines, ordered as the reference orders them. Fill comes in
-    /// parts, one for each area filled: the parts are chained by their
-    /// closest ends from where the nozzle is, and then the lines of each
-    /// part the same way, so an area is finished before the next is
-    /// begun (GCode.cpp `extrude_infill`, ShortestPath.cpp
-    /// `chain_and_reorder_extrusion_entities`). Lines that are no part of
-    /// an area are chained kind by kind as they come. Lines laid in turn
-    /// keep their order and direction, and a tree branch's wall is never
-    /// begun at its far end. Moves that stay inside `shelter` may skip
+    /// Open lines, ordered as the reference orders them: the lines of an
+    /// island's fill are chained by their closest ends from where the
+    /// nozzle is, whichever areas they fill (GCode.cpp `extrude_infill`,
+    /// ShortestPath.cpp `chain_and_reorder_extrusion_entities`), and so are
+    /// those of its supports. Other lines are chained kind by kind as they
+    /// come. Lines laid in turn keep their order and direction, a grid's
+    /// their direction, and a tree branch's wall is never begun at its far
+    /// end. Moves that stay inside `shelter` may skip
     /// retraction.
     fn lines(&mut self, paths: &[&ExtrusionPath], shelter: &[ExPolygon]) -> io::Result<()> {
         // Fill of every kind is ordered together; other lines by kind.
@@ -5375,71 +5402,43 @@ impl Writer<'_> {
         // of a region's `thin_fills` a collection of its own among its
         // `fills`, which `extrude_infill` chains together).
         let fill = |path: &ExtrusionPath| path.part != 0 || path.role == Role::GapFill;
-        for stage in
-            paths.chunk_by(|a, b| (fill(a) && fill(b)) || a.role == b.role && a.part == b.part)
-        {
-            // The gap fill of an area is one more of its lines, chained
-            // with the rest (FillBase.cpp `_create_gap_fill` adds it to
-            // the area's collection, which `extrude_infill` chains
-            // whole). The gap fill of an area laid in turn is among its
-            // lines already, laid in turn with them (`insert_gap_fill`):
-            // a line of the area after a gap line stays in the area.
-            let own_gap =
-                |a: &ExtrusionPath, b: &ExtrusionPath| a.part != 0 && b.role == Role::GapFill;
-            let laid_after = |a: &ExtrusionPath, b: &ExtrusionPath| {
-                a.part != 0 && a.role == Role::GapFill && b.in_turn
-            };
-            let mut parts: Vec<Part<'_>> = stage
+        // Supports go down together, bodies and dense layers alike, where
+        // they are of one filament (`extrude_support` with `erMixed`).
+        let support =
+            |path: &ExtrusionPath| matches!(path.role, Role::Support | Role::SupportInterface);
+        for stage in paths.chunk_by(|a, b| {
+            fill(a) && fill(b) || support(a) && support(b) || a.role == b.role && a.part == b.part
+        }) {
+            // Every line of every area is taken by itself, however many
+            // areas there are: the nozzle goes on to another where that
+            // is nearest (GCode.cpp `ObjectByExtruder::Island::Region::
+            // append` hands the lines of a collection that `can_sort` on
+            // one by one, and `extrude_infill` chains them all together).
+            // Lines laid in turn stay together, gap lines among them
+            // too (`insert_gap_fill`).
+            let runs: Vec<Vec<&ExtrusionPath>> = stage
                 .chunk_by(|a, b| {
-                    a.part == b.part
-                        && ((a.role == b.role && (a.part != 0 || b.in_turn))
-                            || own_gap(a, b)
-                            || laid_after(a, b))
+                    b.in_turn
+                        && a.part == b.part
+                        && (a.role == b.role
+                            || a.part != 0 && (a.role == Role::GapFill || b.role == Role::GapFill))
                 })
-                .filter_map(Part::new)
+                .map(|run| {
+                    (run.iter().copied())
+                        .filter(|path| path.points.len() >= 2)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|run| !run.is_empty())
                 .collect();
-            let ends: Vec<[Point2; 2]> = parts.iter().map(Part::ends).collect();
-            let turnable: Vec<bool> = parts.iter().map(Part::reversible).collect();
-            let order = chain::chain(&ends, &|part| turnable[part], self.state.position);
-            for (part, turned) in order {
-                let part = std::mem::take(&mut parts[part]);
-                // The lines of an area, chained in their turn from here.
-                let members: Vec<(&ExtrusionPath, bool)> = if part.runs.len() == 1 {
-                    let reversed = turned && part.reversible();
-                    part.runs[0].iter().map(|path| (*path, reversed)).collect()
-                } else {
-                    // An area begun at its far end has every line in it
-                    // turned and their order turned, before its lines are
-                    // chained (ExtrusionEntityCollection.cpp `reverse`):
-                    // a line that may not be turned in the chaining is
-                    // then laid from its last point.
-                    let runs: Vec<&Vec<&ExtrusionPath>> = if turned {
-                        part.runs.iter().rev().collect()
-                    } else {
-                        part.runs.iter().collect()
-                    };
-                    let ends: Vec<[Point2; 2]> = runs
-                        .iter()
-                        .map(|run| {
-                            let [head, tail] = run_ends(run);
-                            if turned { [tail, head] } else { [head, tail] }
-                        })
-                        .collect();
-                    let turnable: Vec<bool> = runs.iter().map(|run| run_reversible(run)).collect();
-                    chain::chain(&ends, &|run| turnable[run], self.state.position)
-                        .into_iter()
-                        .flat_map(|(run, reversed)| {
-                            let flipped = reversed != turned;
-                            let paths: Vec<(&ExtrusionPath, bool)> = if flipped {
-                                runs[run].iter().rev().map(|path| (*path, true)).collect()
-                            } else {
-                                runs[run].iter().map(|path| (*path, false)).collect()
-                            };
-                            paths
-                        })
-                        .collect()
-                };
-                for (path, reversed) in members {
+            let ends: Vec<[Point2; 2]> = runs.iter().map(|run| run_ends(run)).collect();
+            let turnable: Vec<bool> = runs.iter().map(|run| run_reversible(run)).collect();
+            let order = chain::chain(&ends, &|run| turnable[run], self.state.position);
+            for (run, reversed) in order {
+                let mut members = runs[run].clone();
+                if reversed {
+                    members.reverse();
+                }
+                for path in members {
                     let mut points: Vec<Point2> = path.points.clone();
                     if reversed {
                         points.reverse();
@@ -5448,9 +5447,12 @@ impl Writer<'_> {
                     // (GCode.cpp `travel_to` asks `needs_retraction`
                     // again of the travel it planned).
                     let mut sheltered = false;
-                    if self.settings.reduce_infill_retraction
-                        && let Some(at) = self.state.position
-                    {
+                    let asked = if self.state.routing.kind == Kind::Support {
+                        path.role == Role::Support
+                    } else {
+                        self.settings.reduce_infill_retraction
+                    };
+                    if asked && let Some(at) = self.state.position {
                         // A straight move as a way round: the areas
                         // sorted into cells answer as the plain test
                         // does, without going over every edge of the
@@ -8315,49 +8317,6 @@ impl Writer<'_> {
     }
 }
 
-/// Lines laid together: the lines of one filled area, or a line by
-/// itself. Its runs are what may be reordered within it: a run is a line,
-/// or several laid in turn.
-#[derive(Default)]
-struct Part<'a> {
-    runs: Vec<Vec<&'a ExtrusionPath>>,
-}
-
-impl<'a> Part<'a> {
-    /// `None` when none of the lines is long enough to lay.
-    fn new(paths: &[&'a ExtrusionPath]) -> Option<Self> {
-        let runs: Vec<Vec<&ExtrusionPath>> = paths
-            .chunk_by(|_, next| next.in_turn)
-            .map(|run| {
-                run.iter()
-                    .copied()
-                    .filter(|path| path.points.len() >= 2)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|run| !run.is_empty())
-            .collect();
-        (!runs.is_empty()).then_some(Self { runs })
-    }
-
-    /// Where the part begins and ends as it is given.
-    fn ends(&self) -> [Point2; 2] {
-        let (first, last) = (&self.runs[0], &self.runs[self.runs.len() - 1]);
-        [run_ends(first)[0], run_ends(last)[1]]
-    }
-
-    /// Whether the part may be begun at its far end: not when its lines
-    /// are laid in turn (the reference's `no_sort`). An area of lines
-    /// that are not turned when ordered ([`ExtrusionPath::keeps_way`]) may
-    /// still be begun at its far end, which turns them all
-    /// (ExtrusionEntityCollection.cpp `reverse` turns every path, whatever
-    /// its `can_reverse`).
-    fn reversible(&self) -> bool {
-        self.runs.len() > 1
-            || run_reversible(&self.runs[0])
-            || self.runs[0].iter().all(|path| path.keeps_way())
-    }
-}
-
 /// Where a run begins and ends.
 fn run_ends(run: &[&ExtrusionPath]) -> [Point2; 2] {
     let last = run[run.len() - 1];
@@ -8393,7 +8352,21 @@ fn run_reversible(run: &[&ExtrusionPath]) -> bool {
 /// the outline's walls in the one outside it). The nozzle then moves a
 /// line's width from a wall to the next, where taking all the inner walls
 /// before any outer one sends it across the island between them.
-fn nested(walls: &[ExtrusionLoop]) -> Vec<usize> {
+///
+/// Walls side by side in the same wall, such as those of several holes,
+/// are taken in the order that travels little between where they are
+/// `begun`, from `nozzle`; or, when the order is to be turned about
+/// afterwards (not `outward`), from the wall that then goes before them.
+/// Not as the reference, on purpose: it chains them the same way from the
+/// middle of the object, wherever the nozzle is, by the first point of
+/// each loop, which is not where it is begun (`traverse_loops`,
+/// `zero_point`).
+fn nested(
+    walls: &[ExtrusionLoop],
+    begun: &[Point2],
+    nozzle: Option<Point2>,
+    outward: bool,
+) -> Vec<usize> {
     let deepest = walls.iter().map(|wall| wall.depth).max().unwrap_or(0);
     let holds = |outer: usize, inner: usize| {
         walls[inner]
@@ -8440,25 +8413,64 @@ fn nested(walls: &[ExtrusionLoop]) -> Vec<usize> {
     }
     // An outline's walls come after what lies inside them; a hole's
     // before the walls nearer the hole.
-    fn visit(walls: &[ExtrusionLoop], children: &[Vec<usize>], wall: usize, out: &mut Vec<usize>) {
-        if walls[wall].is_hole {
-            out.push(wall);
+    struct Visit<'a> {
+        walls: &'a [ExtrusionLoop],
+        begun: &'a [Point2],
+        children: Vec<Vec<usize>>,
+        outward: bool,
+        at: Option<Point2>,
+        out: Vec<usize>,
+    }
+    impl Visit<'_> {
+        fn lay(&mut self, wall: usize) {
+            self.at = Some(self.begun[wall]);
+            self.out.push(wall);
         }
-        for &child in &children[wall] {
-            visit(walls, children, child, out);
+        fn all(&mut self, side_by_side: &[usize]) {
+            let ends: Vec<[Point2; 2]> = (side_by_side.iter())
+                .map(|&wall| [self.begun[wall]; 2])
+                .collect();
+            let mut order = chain::chain(&ends, &|_| true, self.at);
+            if !self.outward {
+                order.reverse();
+            }
+            for (at, _) in order {
+                self.one(side_by_side[at]);
+            }
         }
-        if !walls[wall].is_hole {
-            out.push(wall);
+        fn one(&mut self, wall: usize) {
+            let children = std::mem::take(&mut self.children[wall]);
+            if self.walls[wall].is_hole {
+                self.lay(wall);
+                self.all(&children);
+            } else {
+                if !self.outward {
+                    self.at = Some(self.begun[wall]);
+                }
+                self.all(&children);
+                self.lay(wall);
+            }
         }
     }
+    let mut visit = Visit {
+        walls,
+        begun,
+        children,
+        outward,
+        at: nozzle,
+        out: Vec::with_capacity(walls.len()),
+    };
     // Outlines last among those with nothing round them, so a hole's
     // wall that was matched to none still goes down before the outside.
-    roots.sort_by_key(|&wall| (!walls[wall].is_hole, std::cmp::Reverse(walls[wall].depth)));
-    let mut order = Vec::with_capacity(walls.len());
-    for root in roots {
-        visit(walls, &children, root, &mut order);
+    let (holes, outlines): (Vec<usize>, Vec<usize>) =
+        roots.into_iter().partition(|&wall| walls[wall].is_hole);
+    for mut roots in [holes, outlines] {
+        roots.sort_by_key(|&wall| std::cmp::Reverse(walls[wall].depth));
+        for level in roots.chunk_by(|&a, &b| walls[a].depth == walls[b].depth) {
+            visit.all(level);
+        }
     }
-    order
+    visit.out
 }
 
 /// Which island each of the layer's fill lines lies in, as an index into
