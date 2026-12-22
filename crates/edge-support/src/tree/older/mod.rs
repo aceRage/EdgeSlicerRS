@@ -91,13 +91,16 @@ pub(crate) fn build(
     };
     nodes::drop(&mut nodes, &space, &rules)?;
     nodes::smooth(&mut nodes);
-    let drawn = draw::draw(job, claims, slices, &rules, &space, &nodes, &placed)?;
+    let mut drawn = draw::draw(job, claims, slices, &rules, &space, &nodes, &placed)?;
     let filled = match settings.base_pattern {
         Pattern::Hollow => Filled::Nothing,
         Pattern::Default if style == OlderTree::Hybrid => Filled::Wide,
         Pattern::Default => Filled::Nothing,
         Pattern::Lines => Filled::All,
     };
+    if filled == Filled::Nothing {
+        draw::hold_holes(&mut drawn, rules.line_width)?;
+    }
     let paths: Vec<Vec<ExtrusionPath>> = (drawn.par_iter().enumerate())
         .map(|(layer, drawn)| toolpaths(job, claims, layer, drawn, filled))
         .collect::<Result<_, _>>()?;

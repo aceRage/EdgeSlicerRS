@@ -401,6 +401,46 @@ impl Layer<'_> {
     }
 }
 
+/// Has walls under the walls of a hollow body's holes: a hole over a layer
+/// that has none there goes on down in it, a quarter of a line wider all
+/// round on each, until it meets the outside (`draw_circles`, "move the
+/// holes to contour so they can be well supported").
+///
+/// The reference means to move it to the nearest outline as well, but reads
+/// where that is only where the two already meet, so there it does not
+/// move either.
+pub(super) fn hold_holes(layers: &mut [Drawn], width: f64) -> Result<(), SupportError> {
+    for layer in (1..layers.len()).rev() {
+        let (under, over) = layers.split_at_mut(layer);
+        let Some(under) = under.iter_mut().rev().find(|under| !under.base.is_empty()) else {
+            break;
+        };
+        for hole in over[0].base.iter().flat_map(|body| &body.area.holes) {
+            let mut points = hole.points.clone();
+            points.reverse();
+            let hole = [ExPolygon {
+                contour: Polygon { points },
+                holes: Vec::new(),
+            }];
+            for at in 0..under.base.len() {
+                let body = std::slice::from_ref(&under.base[at].area);
+                if !diff(&hole, body)?.is_empty() {
+                    continue;
+                }
+                let wider = offset(&hole, scaled(width / 4.0), Join::Square)?;
+                let left = diff(body, &wider)?;
+                let body = under.base.remove(at);
+                under.base.extend(left.into_iter().map(|area| Body {
+                    area,
+                    ..body.clone()
+                }));
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The largest of some regions alone (`avoid_object_remove_extra_small_parts`).
 fn largest(regions: Polys) -> Polys {
     let size = |region: &ExPolygon| area(std::slice::from_ref(region));

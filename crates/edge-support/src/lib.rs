@@ -1048,6 +1048,8 @@ pub(crate) enum Laid {
 /// (FillRectilinear.cpp `fill_surface_by_lines`).
 const LINES_INSET: f64 = 0.05;
 const TURNS_INSET: f64 = 0.5;
+/// libslic3r's `SCALED_EPSILON`.
+const SCALED_EPSILON: i64 = 100;
 
 /// Lines `spacing` mm apart at `angle` degrees across each region, joined
 /// into zigzags. A region too narrow for a line to cross still gets its
@@ -1096,7 +1098,14 @@ pub(crate) fn fill(
         }
         return fill(&refused, spacing, angle, role, flow, Laid::Grid, paths);
     }
-    if laid == Laid::Swept && flow.spacing / spacing <= 0.95 {
+    if laid != Laid::Grid {
+        // Solid lines lie half a line beside the grid open ones lie on,
+        // and a hair more.
+        let first = if flow.spacing / spacing > 0.95 {
+            (scaled(spacing) + SCALED_EPSILON) as f64 / 2.0
+        } else {
+            0.0
+        };
         let inset = |by: f64| -scaled(by * flow.spacing);
         for region in regions {
             let region = std::slice::from_ref(region);
@@ -1107,7 +1116,7 @@ pub(crate) fn fill(
                     &outer,
                     &inner,
                     scaled(spacing) as f64,
-                    0.0,
+                    first,
                     angle.to_radians(),
                     i64::MAX / 4,
                     edge_infill::lines::Order::Sweep,
