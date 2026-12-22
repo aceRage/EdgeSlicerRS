@@ -25,6 +25,7 @@ struct Kept {
     entry: usize,
     around: Vec<ExtrusionLoop>,
     support: Vec<ExtrusionPath>,
+    support_own: Vec<Option<usize>>,
     loops: Vec<ExtrusionLoop>,
     islands: Vec<Range<usize>>,
     paths: Vec<ExtrusionPath>,
@@ -73,6 +74,7 @@ impl Split {
                 let mut on_layer: Vec<Kept> = Vec::new();
                 let mut around = Vec::new();
                 let mut lines = Vec::new();
+                let mut lines_own = Vec::new();
                 for entry in range.clone() {
                     let (layer, share) = (&base[entry], &shares[entry]);
                     for (lp, owner) in layer.around.iter().zip(&share.around) {
@@ -86,11 +88,12 @@ impl Split {
                             around.push(lp.clone());
                         }
                     }
-                    lines.extend(
-                        (layer.support.iter().zip(&share.support))
-                            .filter(|(_, owner)| **owner == copy)
-                            .map(|(line, _)| line.clone()),
-                    );
+                    for (at, line) in layer.support.iter().enumerate() {
+                        if share.support[at] == copy {
+                            lines.push(line.clone());
+                            lines_own.push(layer.support_own.get(at).copied().flatten());
+                        }
+                    }
                     let mut loops = Vec::new();
                     let mut islands = Vec::new();
                     let mut profiled = LayerProfiles::default();
@@ -127,6 +130,7 @@ impl Split {
                             entry,
                             around: Vec::new(),
                             support: Vec::new(),
+                            support_own: Vec::new(),
                             loops,
                             islands,
                             paths,
@@ -148,6 +152,7 @@ impl Split {
                         entry,
                         around: Vec::new(),
                         support: Vec::new(),
+                        support_own: Vec::new(),
                         loops: Vec::new(),
                         islands: Vec::new(),
                         paths: Vec::new(),
@@ -163,6 +168,7 @@ impl Split {
                 let has_support = !lines.is_empty();
                 on_layer[0].around = around;
                 on_layer[0].support = lines;
+                on_layer[0].support_own = lines_own;
                 tool = on_layer.last().map(|k| base[k.entry].filament);
                 support.extend(std::iter::repeat_n(has_support, on_layer.len()));
                 kept.extend(on_layer);
@@ -197,6 +203,7 @@ impl Split {
             .map(|kept| Layer {
                 around: &kept.around,
                 support: &kept.support,
+                support_own: &kept.support_own,
                 loops: &kept.loops,
                 islands: &kept.islands,
                 paths: &kept.paths,

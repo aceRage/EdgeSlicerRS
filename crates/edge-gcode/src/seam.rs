@@ -26,6 +26,23 @@ pub enum Seam {
     Random,
 }
 
+impl Seam {
+    /// The setting by the name a profile gives it.
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "nearest" => Self::Nearest,
+            "aligned" => Self::Aligned,
+            "aligned_back" => Self::AlignedBack,
+            "aligned_front" => Self::AlignedFront,
+            "back" => Self::Back,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "random" => Self::Random,
+            _ => return None,
+        })
+    }
+}
+
 fn mm(a: Point2, b: Point2) -> f64 {
     unscaled(b.x - a.x).hypot(unscaled(b.y - a.y))
 }

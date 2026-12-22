@@ -92,6 +92,7 @@ fn layer<'a>(
         visits: &[],
         around: &[],
         support: &[],
+        support_own: &[],
         loops,
         islands,
         paths,

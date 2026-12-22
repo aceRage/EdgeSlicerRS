@@ -79,6 +79,7 @@ fn layer<'a>(z: f64, loops: &'a [ExtrusionLoop], below: &'a [ExPolygon]) -> Laye
         visits: &[],
         around: &[],
         support: &[],
+        support_own: &[],
         loops,
         islands: &[],
         paths: &[],
@@ -277,6 +278,8 @@ fn places_are_measured_from_the_middle_of_the_object_they_are_of() {
         alone: false,
         enforcers: &[],
         blockers: &[],
+        seam: None,
+        part_joints: None,
     };
     let objects = [object(100.0, 20.0), object(150.0, 10.0)];
     let layers = [layer(0.2, &loops, &[])];
@@ -299,6 +302,60 @@ fn places_are_measured_from_the_middle_of_the_object_they_are_of() {
     assert!(near(start(&plan, 0, &loops[0]), (120.0, 120.0)));
     assert!(near(start(&plan, 0, &loops[1]), (160.0, 110.0)));
     assert!(near(start(&plan, 0, &loops[2]), (159.5, 109.5)));
+}
+
+#[test]
+fn an_object_has_its_seams_where_it_asks_for_them() {
+    let loops = [
+        wall(square(100.0, 100.0, 20.0), 0, false),
+        wall(square(150.0, 100.0, 10.0), 0, false),
+    ];
+    let object = |x: f64, side: f64, seam: Option<Seam>| SeamObject {
+        min: Point2::from_mm(x, 100.0),
+        max: Point2::from_mm(x + side, 100.0 + side),
+        centre: Point2::from_mm(x + side / 2.0, 100.0 + side / 2.0),
+        mesh: None,
+        parts: &[],
+        alone: false,
+        enforcers: &[],
+        blockers: &[],
+        seam,
+        part_joints: None,
+    };
+    // The plate's seams go to the back; the second object's to the corner
+    // nearest the nozzle, which starts from the bed's corner.
+    let objects = [
+        object(100.0, 20.0, None),
+        object(150.0, 10.0, Some(Seam::Nearest)),
+    ];
+    let layers = [layer(0.2, &loops, &[])];
+    let scene = SeamScene {
+        objects: &objects,
+        ..SeamScene::default()
+    };
+    let planned = |seam: Seam, scene: &SeamScene<'_>| {
+        Plan::new(
+            &layers,
+            std::slice::from_ref(&(0..1)),
+            &settings(seam),
+            scene,
+        )
+    };
+    let plan = planned(Seam::Back, &scene);
+    assert!(near(start(&plan, 0, &loops[0]), (120.0, 120.0)));
+    assert!(near(start(&plan, 0, &loops[1]), (150.0, 100.0)));
+    // And the other way about.
+    let objects = [
+        object(100.0, 20.0, Some(Seam::Back)),
+        object(150.0, 10.0, None),
+    ];
+    let scene = SeamScene {
+        objects: &objects,
+        ..SeamScene::default()
+    };
+    let plan = planned(Seam::Nearest, &scene);
+    assert!(near(start(&plan, 0, &loops[0]), (120.0, 120.0)));
+    assert!(near(start(&plan, 0, &loops[1]), (150.0, 100.0)));
 }
 
 #[test]
@@ -874,6 +931,8 @@ fn a_seam_goes_where_the_parts_surface_is_least_seen() {
             alone: false,
             enforcers: &[],
             blockers: &[],
+            seam: None,
+            part_joints: None,
         }]
     }
     let mesh = SeamMesh {
@@ -994,6 +1053,8 @@ fn a_seam_goes_where_two_parts_meet() {
             alone: true,
             enforcers: &[],
             blockers: &[],
+            seam: None,
+            part_joints: None,
         }];
         let scene = SeamScene {
             objects: &objects,
@@ -1147,6 +1208,8 @@ fn seams_go_where_they_are_painted_on_and_not_where_painted_off() {
             alone: true,
             enforcers,
             blockers,
+            seam: None,
+            part_joints: None,
         }];
         let scene = SeamScene {
             objects: &objects,

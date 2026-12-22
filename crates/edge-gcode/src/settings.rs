@@ -192,6 +192,9 @@ pub struct PrintSettings {
     pub retract_after_wipe: f64,
     /// Absent to wipe at the speed of the line just printed.
     pub wipe_speed: Option<f64>,
+    /// A move contoured in height is slowed as it is made thinner
+    /// (`zaa_speed_scaling`, `contour.rs`).
+    pub contour_speed: bool,
     /// A wall loop ends with a small move in toward the part before the
     /// nozzle leaves it (`wipe_on_loops`, `wipe.rs`).
     pub wipe_on_loops: bool,
@@ -627,6 +630,7 @@ impl Default for PrintSettings {
             retract_before_wipe: 1.0,
             retract_after_wipe: 0.0,
             wipe_speed: None,
+            contour_speed: true,
             wipe_on_loops: false,
             wipe_before_external_loop: false,
             wipe_inward: None,
@@ -875,18 +879,11 @@ impl PrintSettings {
             }
         };
         let seam = match settings.text("seam_position") {
-            None | Some("aligned") => Seam::Aligned,
-            Some("nearest") => Seam::Nearest,
-            Some("aligned_back") => Seam::AlignedBack,
-            Some("aligned_front") => Seam::AlignedFront,
-            Some("back") => Seam::Back,
-            Some("left") => Seam::Left,
-            Some("right") => Seam::Right,
-            Some("random") => Seam::Random,
-            Some(other) => {
-                unsupported.push(format!("seam_position \"{other}\": aligned seams are used"));
+            None => Seam::Aligned,
+            Some(name) => Seam::named(name).unwrap_or_else(|| {
+                unsupported.push(format!("seam_position \"{name}\": aligned seams are used"));
                 Seam::Aligned
-            }
+            }),
         };
         if let Some(value) = first_text("retract_lift_enforce")
             && value != "All Surfaces"
@@ -1287,6 +1284,7 @@ impl PrintSettings {
                 .clamp(0.0, 1.0),
             retract_after_wipe: share("retract_after_wipe", defaults.retract_after_wipe)?
                 .clamp(0.0, 1.0),
+            contour_speed: flag("zaa_speed_scaling", defaults.contour_speed)?,
             wipe_speed: if flag("role_based_wipe_speed", true)? {
                 None
             } else {
