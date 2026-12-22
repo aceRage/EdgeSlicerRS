@@ -182,6 +182,7 @@ impl SupportSettings {
         };
 
         let wanted = flag("enable_support", defaults.enabled)?;
+        let raft_layers = count("raft_layers", defaults.raft_layers)?;
         let mut enabled = wanted;
         let mut style = defaults.style;
         let mut auto = defaults.auto;
@@ -204,6 +205,11 @@ impl SupportSettings {
                     enabled = false;
                 }
             }
+        } else if raft_layers > 0
+            && (settings.text("support_type")).is_some_and(|kind| kind.starts_with("tree"))
+        {
+            // A raft with no supports is laid as that kind's.
+            style = Style::Tree;
         }
         if enabled {
             // A style this engine has one answer for is noted when the
@@ -345,7 +351,7 @@ impl SupportSettings {
             )?,
             // A raft is laid under the part whether or not it has supports
             // (Slicing.cpp `create_from_config`).
-            raft_layers: count("raft_layers", defaults.raft_layers)?,
+            raft_layers,
             raft_contact_distance: number("raft_contact_distance", defaults.raft_contact_distance)?,
             raft_expansion: number("raft_expansion", defaults.raft_expansion)?,
             independent_layer_height: flag(

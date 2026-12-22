@@ -171,14 +171,20 @@ pub(crate) fn lay(
         &edge_clip::offset(stands, scaled(expansion), Join::MITER)?,
         &reaching.contacts,
     )?;
+    // Lines keep the pitch of the supports' over the raft whatever the
+    // raft's layers are thick, so that they lie over one another.
+    let nominal = settings.flow(layer_height, false)?;
+    let (open, close) = (
+        nominal.spacing + settings.base_spacing,
+        nominal.spacing + settings.interface_spacing,
+    );
     if settings.style == Style::Normal {
         // Squared off to the grid their columns stand on, as every contact
         // of normal supports is (SupportMaterial.cpp `fill_contact_layer`).
-        let open = settings.flow(layer_height, false)?;
-        let cell = scaled(open.spacing + settings.base_spacing);
+        let cell = scaled(open);
         contact = edge_clip::offset(
             &snap(&contact, cell)?,
-            open.scaled_spacing() / 2 + GRID_MARGIN,
+            nominal.scaled_spacing() / 2 + GRID_MARGIN,
             Join::MITER,
         )?;
     }
@@ -211,7 +217,7 @@ pub(crate) fn lay(
         }
         fill(
             &contact,
-            flow.spacing + settings.interface_spacing,
+            close,
             raft.dense_angle(0, angle),
             Role::SupportInterface,
             &flow,
@@ -263,7 +269,6 @@ pub(crate) fn lay(
                 edge_clip::difference(area, through)
             }
         };
-        let open = flow.spacing + settings.base_spacing;
         let sparse = if index < raft.base { &base } else { &beside };
         if settings.tree_wall_count > 0 {
             sheathed(&clear(sparse)?, open, angle, &flow, Laid::Grid, paths)?;
@@ -295,7 +300,7 @@ pub(crate) fn lay(
             };
             fill(
                 &area,
-                flow.spacing + settings.interface_spacing,
+                close,
                 raft.dense_angle(index, angle),
                 Role::SupportInterface,
                 &flow,

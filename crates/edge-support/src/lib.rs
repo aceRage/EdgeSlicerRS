@@ -844,23 +844,15 @@ fn normal(
             if first {
                 // On the bed a support spreads out for a firmer footing,
                 // keeping its own small distance from the part.
-                let grown = edge_clip::offset(
-                    &area,
-                    scaled(settings.first_layer_expansion),
-                    Join::Round {
-                        tolerance: scaled(0.05),
-                    },
-                )?;
-                area = edge_clip::difference(
-                    &grown,
-                    &edge_clip::offset(slices[0], scaled(settings.first_layer_gap), Join::MITER)?,
-                )?;
+                let trimming =
+                    edge_clip::offset(slices[0], scaled(settings.first_layer_gap), Join::Square)?;
+                let spread = scaled(settings.first_layer_expansion).max(0);
+                area = raft::spread_out(area, spread, &flow, &trimming)?;
                 let spacing = flow.spacing / settings.first_layer_density.clamp(0.1, 1.0);
-                fill(
+                raft::sheathed(
                     &area,
                     spacing,
                     settings.angle + 90.0,
-                    Role::Support,
                     &flow,
                     Laid::Grid,
                     &mut paths,
@@ -925,15 +917,22 @@ fn normal(
                 Laid::Base,
                 &mut paths,
             )?;
-            fill(
-                &base,
-                flow.spacing + settings.base_spacing,
-                settings.angle,
-                Role::Support,
-                &flow,
-                Laid::Base,
-                &mut paths,
-            )?;
+            // `tree_support_wall_count` is the walls of normal supports'
+            // bodies too, one for any count (`with_sheath`).
+            let open = flow.spacing + settings.base_spacing;
+            if settings.tree_wall_count > 0 {
+                raft::sheathed(&base, open, settings.angle, &flow, Laid::Grid, &mut paths)?;
+            } else {
+                fill(
+                    &base,
+                    open,
+                    settings.angle,
+                    Role::Support,
+                    &flow,
+                    Laid::Base,
+                    &mut paths,
+                )?;
+            }
             fill(
                 &interface,
                 flow.spacing + settings.interface_spacing,
