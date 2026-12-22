@@ -33,6 +33,7 @@ mod layer_heights;
 mod layering;
 mod load;
 mod model;
+mod neighbours;
 mod nozzle_process;
 mod order;
 pub mod orient;

@@ -31,7 +31,9 @@ the second in filament 2 and 4 mm tall, so there is a tool change on every
 layer up to 4 mm and none above; bands is a post in filament 1 with two
 bands of filament 2 round it, 3 to 4 mm and 9 to 10 mm up, for tool changes
 with long stretches of one filament between them, and splitbands the same with
-the bands on one half only, for tool changes in the middle of a layer; comb is a spine with teeth 0.5 to 2 mm
+the bands on one half only, for tool changes in the middle of a layer; span is two
+posts 6 mm tall in filament 1 with a deck of filament 2 between their tops,
+for a bridge in a filament of its own held by what stands beside it; comb is a spine with teeth 0.5 to 2 mm
 wide standing on the bed, and twocomb the same with the teeth in filament 2,
 for the first layer's elephant foot compensation; steps is three tiers with a
 top surface on each, the lowest with a hole through it, for ironing. cylinder
@@ -213,6 +215,7 @@ SHAPES = {
     "gaps": [(113, 126, 0, 45, 20, 6)] + [
         (113 + x, 126, 6, w, 20, 3) for x, w in ((0, 8), (9, 6), (17, 6), (26, 6), (37, 8))],
     # two blocks that touch, one in each of two filaments
+    "span": [(120.5, 126, 0, 10, 20, 6), (140.5, 126, 0, 10, 20, 6), (130.5, 126, 5, 10, 20, 1)],
     "twotone": [(115.5, 126, 0, 20, 20, 6), (135.5, 126, 0, 20, 20, 4)],
     # a post 20 mm square and 14 mm tall in filament 1 with two bands of
     # filament 2 round it, from 3 to 4 mm and from 9 to 10 mm: tool changes
@@ -249,7 +252,7 @@ SHAPES = {
 SHAPES["twocomb"] = SHAPES["comb"]
 # The filament each box of a shape is printed in, where it is not all the first.
 FILAMENTS = {"twotone": [1, 2], "twocomb": [1] + [2] * 7, "bands": [1, 2, 1, 2, 1],
-             "splitbands": [1, 1, 2, 1, 1, 2, 1]}
+             "splitbands": [1, 1, 2, 1, 1, 2, 1], "span": [1, 1, 2]}
 
 # Shapes with parts that are not printed, each box's kind as the reference
 # writes it (`subtype`): the cube with a modifier box through its right

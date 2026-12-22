@@ -1475,12 +1475,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .collect::<Result<Vec<_>, _>>()?;
         let circle_marks =
             crate::holes::apply(&holes, &mut layers, &mut shares, &used, &polyholes)?;
-        let share = |filament: usize, layer: usize| -> &[ExPolygon] {
-            match shares.get(filament) {
-                Some(own) => &own[layer],
-                None => &layers[layer].regions,
-            }
-        };
 
         // The part's outlines as modelled: what supports, brim and skirt stand
         // off, and what neighbouring layers are compared by, so a first layer
@@ -1492,6 +1486,31 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map_or(layers[index].regions.as_slice(), Vec::as_slice)
             })
             .collect();
+
+        // A bridge that is a region of its own takes a strip of the regions
+        // beside it to hold on to, and has no walls along them
+        // (`crate::neighbours`). `cut` is what each region was before, where
+        // any gave one. Not on a plate that prints from nozzles of two
+        // sizes, as in the reference (Layer.cpp
+        // `bridges_anchor_in_neighbours`).
+        let holds = shares.len() > 1 && !crate::nozzle_process::two_sizes(settings, &used)?;
+        let outer_wall = |region: usize, index: usize| -> Result<Coord, String> {
+            (stages[region].walls)
+                .params_at(heights.height_of(index), index, layers.len())
+                .map(|params| params.outer.scaled_width())
+                .map_err(|e| e.to_string())
+        };
+        let cut = match holds {
+            true => crate::neighbours::anchor_all(&shares, &outlines, &outer_wall)?
+                .map(|anchored| std::mem::replace(&mut shares, anchored)),
+            false => None,
+        };
+        let share = |filament: usize, layer: usize| -> &[ExPolygon] {
+            match shares.get(filament) {
+                Some(own) => &own[layer],
+                None => &layers[layer].regions,
+            }
+        };
 
         step(watch, Stage::Walls)?;
         let started = Instant::now();
@@ -1548,6 +1567,57 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         });
                         (densest, united.as_slice())
                     }
+                };
+                // What of the other regions the walls are laid round too, and
+                // then taken off: those a bridge hangs from, and the strips
+                // this one gave.
+                let mut lent = Vec::new();
+                if holds && let (Some(first), Some(below)) = (present.first(), index.checked_sub(1))
+                {
+                    let walls = &stages[*first].walls;
+                    let params = walls
+                        .params_at(heights.height_of(index), index, layers.len())
+                        .map_err(|e| e.to_string())?;
+                    let others: Vec<ExPolygon> = (0..used.len())
+                        .filter(|slot| !group.contains(slot))
+                        .flat_map(|slot| share(slot, index).iter().cloned())
+                        .collect();
+                    let depth = crate::neighbours::Walls {
+                        loops: walls.wall_loops,
+                        outer: params.outer.scaled_width(),
+                        spacing: params.inner.scaled_spacing(),
+                    };
+                    lent = crate::neighbours::along_bridges(
+                        regions,
+                        &others,
+                        depth,
+                        outlines[index],
+                        outlines[below],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    for member in &present {
+                        let was = cut.as_ref().map(|cut| cut[*member][index].as_slice());
+                        if let Some(was) = was.filter(|was| *was != share(*member, index)) {
+                            // One given to a region of this group keeps the
+                            // walls they share.
+                            lent.extend(
+                                edge_clip::difference(was, regions).map_err(|e| e.to_string())?,
+                            );
+                        }
+                    }
+                    lent = edge_clip::union_ex(&lent).map_err(|e| e.to_string())?;
+                }
+                let with_lent;
+                let regions = if lent.is_empty() {
+                    regions
+                } else {
+                    with_lent = edge_clip::offset(
+                        &[regions, &lent[..]].concat(),
+                        crate::neighbours::SAFETY,
+                        edge_clip::Join::MITER,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    with_lent.as_slice()
                 };
                 let height = heights.height_of(index);
                 let walls = &stages[lays].walls;
@@ -1616,6 +1686,21 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .flag(*member, index, share(*member, index), &params, &mut made)
                         .map_err(|e| e.to_string())?;
                 }
+                if lent.is_empty() {
+                    return Ok((made, bridged));
+                }
+                made.remove_over(&lent).map_err(|e| e.to_string())?;
+                // The fill there is the other regions'. Of a group each keeps
+                // its own below.
+                if group.len() < 2 {
+                    let own = share(filament, index);
+                    let within = |area: &[ExPolygon]| {
+                        edge_clip::intersection(area, own).map_err(|e| e.to_string())
+                    };
+                    made.infill = within(&made.infill)?;
+                    made.infill_no_overlap = within(&made.infill_no_overlap)?;
+                }
+                let bridged = edge_clip::difference(&bridged, &lent).map_err(|e| e.to_string())?;
                 Ok((made, bridged))
             })
             .collect::<Result<_, String>>()?;
@@ -1849,8 +1934,25 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 // Bridges, bottoms and tops reach into the fill beside them,
                 // and each bridge is turned to run from support to support.
                 let inside = (used.len() == 1).then_some(inside_walls.as_slice());
-                let mut anchored =
-                    edge_infill::anchor(&surfaces, inside, anchoring).map_err(|e| e.to_string())?;
+                // What of the other regions is carried holds a bridge as well,
+                // when it is turned (LayerRegion.cpp `other_regions_anchors`).
+                let carried: Vec<Vec<ExPolygon>> = (surfaces.par_iter().enumerate())
+                    .map(|(index, layer)| {
+                        let bridged = (layer.iter())
+                            .any(|surface| surface.kind == edge_infill::SurfaceKind::Bridge);
+                        if !holds || index == 0 || !bridged {
+                            return Ok(Vec::new());
+                        }
+                        let others: Vec<ExPolygon> = (0..used.len())
+                            .filter(|slot| *slot != filament)
+                            .flat_map(|slot| share(slot, index).iter().cloned())
+                            .collect();
+                        edge_clip::intersection(&others, outlines[index - 1])
+                    })
+                    .collect::<Result<_, edge_clip::ClipError>>()
+                    .map_err(|e| e.to_string())?;
+                let mut anchored = edge_infill::anchor(&surfaces, inside, &carried, anchoring)
+                    .map_err(|e| e.to_string())?;
                 // What the walls left to be bridged over a hole that narrows
                 // is a bridge as it stands, walls between it and the rest.
                 if let Some(bore) = &stages[filament].walls.counterbore {

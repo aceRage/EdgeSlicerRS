@@ -660,9 +660,15 @@ pub struct Anchoring {
 /// #1471, `fill_boundaries`). With several regions it is none: a sliver
 /// between two of them is in the fill of neither, and only a surface
 /// closed over it covers it.
+///
+/// `carried` is, for each layer, what of the other regions lies on the
+/// layer below: a bridge is held by it as by the fill beside it when its
+/// direction is chosen (aceRage/EdgeSlicer#1194). None at all, or an empty
+/// list, for a part of one region.
 pub fn anchor(
     surfaces: &[Vec<Surface>],
     inside: Option<&[&[ExPolygon]]>,
+    carried: &[Vec<ExPolygon>],
     anchoring: &Anchoring,
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
     let join = Join::MITER;
@@ -749,6 +755,7 @@ pub fn anchor(
                 if extra {
                     beside.extend(bottoms.iter().cloned());
                 }
+                beside.extend(carried.get(index).into_iter().flatten().cloned());
                 let beside = edge_clip::offset(&beside, BESIDE, join)?;
                 let angles: Vec<f64> = bridges
                     .iter()
@@ -1631,7 +1638,7 @@ mod tests {
         let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
         let surfaces =
             classify(&slices, &slices, &slices, &[], &flat(slices.len()), shells).unwrap();
-        anchor(&surfaces, None, &anchoring()).unwrap()
+        anchor(&surfaces, None, &[], &anchoring()).unwrap()
     }
 
     fn area_of(surfaces: &[Surface], kind: SurfaceKind) -> f64 {
@@ -1659,7 +1666,7 @@ mod tests {
                 minimum_sparse_area: least,
                 ..anchoring()
             };
-            let found = anchor(&[layer], None, &anchoring).unwrap().remove(0);
+            let found = anchor(&[layer], None, &[], &anchoring).unwrap().remove(0);
             found
                 .iter()
                 .map(|s| (s.kind, s.area.area_mm2().round()))
@@ -1740,7 +1747,9 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            anchor(&surfaces, None, &anchoring).unwrap().swap_remove(3)
+            anchor(&surfaces, None, &[], &anchoring)
+                .unwrap()
+                .swap_remove(3)
         };
         // With none, the gap and 1.4 mm onto the fill over each post.
         let plain = grown(0.0);
@@ -1786,7 +1795,10 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            area_of(&anchor(&surfaces, None, &anchoring).unwrap()[3], Bridge)
+            area_of(
+                &anchor(&surfaces, None, &[], &anchoring).unwrap()[3],
+                Bridge,
+            )
         };
         assert!((onto_sparse(2.0) - onto_sparse(0.0)).abs() < 1e-3);
     }
@@ -1803,7 +1815,7 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            anchor(std::slice::from_ref(&layer), None, &anchoring)
+            anchor(std::slice::from_ref(&layer), None, &[], &anchoring)
                 .unwrap()
                 .remove(0)
         };
@@ -1852,7 +1864,7 @@ mod tests {
             Surface::new(Top, block(0.0, 0.0, 3.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.5, 0.0, 13.5, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
             .unwrap()
             .remove(0);
         assert!((area_of(&found, Top) - 30.0).abs() < 1e-6);
@@ -1862,7 +1874,7 @@ mod tests {
             Surface::new(Top, block(0.0, 0.0, 3.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.0, 0.0, 13.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
             .unwrap()
             .remove(0);
         assert!((area_of(&found, Top) - 44.0).abs() < 0.05);
@@ -1873,7 +1885,7 @@ mod tests {
             Surface::new(InternalSolid, block(3.0, 0.0, 3.5, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.5, 0.0, 13.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
             .unwrap()
             .remove(0);
         assert!((area_of(&found, Top) - 44.0).abs() < 0.05);
@@ -1886,7 +1898,7 @@ mod tests {
                 .iter()
                 .map(|area| Surface::new(Top, area.clone()))
                 .collect();
-            let found = anchor(std::slice::from_ref(&layer), inside, &anchoring()).unwrap();
+            let found = anchor(std::slice::from_ref(&layer), inside, &[], &anchoring()).unwrap();
             area_of(&found[0], Top)
         };
         let tops = [
@@ -1912,7 +1924,7 @@ mod tests {
             Surface::new(Bridge, block(0.0, 0.0, 10.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(10.0, 0.0, 20.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
             .unwrap()
             .remove(0);
         // 1.4 mm onto the fill it touches, none onto the other.
@@ -2013,5 +2025,24 @@ mod tests {
         // On the first layer it stays a bottom.
         let first = vec![block(11.0, 0.0, 12.0, 10.0)];
         assert_eq!(share_faces(&first, &first, &shells(3, 3))[0], (0.0, 10.0));
+    }
+
+    #[test]
+    fn what_carries_the_other_regions_turns_a_bridge() {
+        // A bridge 10 x 30 mm with no fill of its own beside it, between
+        // two posts of another region: across, from one to the other.
+        let layer = [vec![Surface::new(
+            Bridge,
+            block(10.0, 0.0, 20.0, 30.0).remove(0),
+        )]];
+        let turned = |carried: &[Vec<ExPolygon>]| {
+            anchor(&layer, None, carried, &anchoring()).unwrap()[0][0]
+                .angle
+                .unwrap()
+        };
+        let posts = [block(0.0, 0.0, 10.0, 30.0), block(20.0, 0.0, 30.0, 30.0)].concat();
+        assert!(turned(&[posts]).abs() < 1e-9);
+        // Held by nothing it runs along its longer edges.
+        assert!((turned(&[]) - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
     }
 }
