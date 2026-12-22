@@ -50,6 +50,7 @@ mod sequential;
 mod shared_pass;
 pub mod sliced_file;
 mod spiral;
+mod support_filaments;
 pub mod tac;
 mod tac_data;
 mod toolpath;

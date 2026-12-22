@@ -41,16 +41,25 @@ pub(crate) struct Split {
     pub support: Vec<bool>,
 }
 
+/// Whether a filament, from 0, does for a support line that may be laid
+/// in any, given by its entry and its place there; None for a line that is
+/// asked to be laid in one.
+pub(crate) type Suits<'a> = &'a dyn Fn(usize, usize, usize) -> Option<bool>;
+
 impl Split {
     /// Shares out `base`, the plate's entries, `layer_of` giving each
     /// one's layer, among `copies` printed in `order`. `profiles` are the
-    /// contoured lines of each entry, or none.
+    /// contoured lines of each entry, or none. With `supports_apart`
+    /// the support lines of each entry are its filament's to lay, but for
+    /// those any will do for, which go with a turn the copy has;
+    /// otherwise all of a copy's go with its first turn on a layer.
     pub(crate) fn new(
         base: &[Layer<'_>],
         layer_of: &[usize],
         order: &[usize],
         copies: &[ObjectLabel],
         profiles: &[&LayerProfiles],
+        supports_apart: Option<Suits<'_>>,
     ) -> Self {
         let shares: Vec<CopyShares> = base
             .iter()
@@ -75,6 +84,8 @@ impl Split {
                 let mut around = Vec::new();
                 let mut lines = Vec::new();
                 let mut lines_own = Vec::new();
+                // The support lines any filament will do for.
+                let mut any: Vec<(usize, usize)> = Vec::new();
                 for entry in range.clone() {
                     let (layer, share) = (&base[entry], &shares[entry]);
                     for (lp, owner) in layer.around.iter().zip(&share.around) {
@@ -88,11 +99,22 @@ impl Split {
                             around.push(lp.clone());
                         }
                     }
+                    let (mut held_up, mut held_own) = (Vec::new(), Vec::new());
                     for (at, line) in layer.support.iter().enumerate() {
                         if share.support[at] == copy {
-                            lines.push(line.clone());
-                            lines_own.push(layer.support_own.get(at).copied().flatten());
+                            if supports_apart
+                                .is_some_and(|suits| suits(entry, at, layer.filament).is_some())
+                            {
+                                any.push((entry, at));
+                                continue;
+                            }
+                            held_up.push(line.clone());
+                            held_own.push(layer.support_own.get(at).copied().flatten());
                         }
+                    }
+                    if supports_apart.is_none() {
+                        lines.append(&mut held_up);
+                        lines_own.append(&mut held_own);
                     }
                     let mut loops = Vec::new();
                     let mut islands = Vec::new();
@@ -125,12 +147,12 @@ impl Split {
                                 .push(profile.paths.get(at).cloned().flatten());
                         }
                     }
-                    if !loops.is_empty() || !paths.is_empty() {
+                    if !loops.is_empty() || !paths.is_empty() || !held_up.is_empty() {
                         on_layer.push(Kept {
                             entry,
                             around: Vec::new(),
-                            support: Vec::new(),
-                            support_own: Vec::new(),
+                            support: held_up,
+                            support_own: held_own,
                             loops,
                             islands,
                             paths,
@@ -139,7 +161,7 @@ impl Split {
                     }
                 }
                 if on_layer.is_empty() {
-                    if around.is_empty() && lines.is_empty() {
+                    if around.is_empty() && lines.is_empty() && any.is_empty() {
                         continue;
                     }
                     // Only support or a brim: with the tool in use where
@@ -165,10 +187,27 @@ impl Split {
                 {
                     on_layer.rotate_left(first);
                 }
-                let has_support = !lines.is_empty();
                 on_layer[0].around = around;
-                on_layer[0].support = lines;
-                on_layer[0].support_own = lines_own;
+                match supports_apart {
+                    None => {
+                        on_layer[0].support = lines;
+                        on_layer[0].support_own = lines_own;
+                    }
+                    Some(suits) => {
+                        for (entry, at) in any {
+                            let turn = (on_layer.iter())
+                                .position(|kept| {
+                                    suits(entry, at, base[kept.entry].filament) == Some(true)
+                                })
+                                .unwrap_or(0);
+                            let layer = &base[entry];
+                            on_layer[turn].support.push(layer.support[at].clone());
+                            (on_layer[turn].support_own)
+                                .push(layer.support_own.get(at).copied().flatten());
+                        }
+                    }
+                }
+                let has_support = on_layer.iter().any(|kept| !kept.support.is_empty());
                 tool = on_layer.last().map(|k| base[k.entry].filament);
                 support.extend(std::iter::repeat_n(has_support, on_layer.len()));
                 kept.extend(on_layer);

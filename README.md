@@ -795,6 +795,21 @@ Working:
     A support option the engine does not do yet is found by asking
     `edge-support`, so one it learns is followed on an object with it.
     An object on a raft is a group of its own.
+  - Supports in filaments of their own (`support_filament`,
+    `support_interface_filament`), the plate's or an object's: those lines
+    take their turn with that filament, and those any will do for go on in
+    the tool in hand (`support_filaments`).
+  - A part's own dense layers of support (EdgeSlicer's support groups,
+    PrintObject.cpp `support_groups`): how many above and below, their
+    spacing, their loop and their filament. The supports are built once for
+    the object, and each spot of their dense layers goes by the part it
+    holds up or stands on (`edge_support::PartGroup`). A part that asks for
+    no gap over its supports has all of its object's touch, as there. What
+    lies on supports without a gap is laid as a bottom and not as a bridge
+    (`detect_surfaces_type`). Not as
+    the reference: a part's loop is followed, which it leaves at the
+    object's, and a tree's dense layers are laid once where only one of two
+    parts has some at that height, which it lays twice.
   - An object's own seams (`seam_position`, `seam_prefer_part_joints`,
     `staggered_inner_seams`; SeamPlacer.cpp `init`).
   - `edge_engine::settable(key)` says whether the reference reads a
@@ -823,7 +838,8 @@ Working:
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
-  | EdgeSlicer support groups (`support_group` on a part) | | noted | | |
+  | dense layers of supports: how many, spacing, loop, filament | yes | yes | noted (`support_group`) | ignored |
+  | gap over supports, threshold angle, style | yes | noted (the object's, as the reference; a gap of 0 is followed) | noted (`support_group`) | ignored |
 
   Not as the reference, each marked in the code: where parts of one
   object with settings of their own overlap, the region with the

@@ -37,7 +37,7 @@ use edge_geom::{ExPolygon, scaled};
 use rayon::prelude::*;
 
 use crate::raft::{Raft, Reaching, sheathed, spread_out};
-use crate::{Job, Laid, SupportError, fill};
+use crate::{Claims, Job, Laid, SupportError, fill};
 use config::{EPSILON, SCALED_EPSILON, TreeConfig};
 use geometry::{Polys, diff, intersection, offset, simplify, union};
 
@@ -46,13 +46,21 @@ struct Layers {
     base: Vec<Polys>,
     /// Dense layers: the contact right under what is held up, and the
     /// interfaces under it and at a foot on the part.
+    /// By the parts whose settings they go by (`Claims`).
+    dense: Vec<Dense>,
+}
+
+struct Dense {
     contacts: Vec<Polys>,
     interfaces: Vec<Polys>,
     /// Interfaces that come from a foot, laid at the foot's spacing.
     bottom_interfaces: Vec<Polys>,
 }
 
-pub(crate) fn build(job: &Job<'_>) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching), SupportError> {
+pub(crate) fn build(
+    job: &Job<'_>,
+    claims: &Claims,
+) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching), SupportError> {
     let count = job.slices.len();
     let none = || (vec![Vec::new(); count], Reaching::default());
     let mut clock = Clock::new();
@@ -85,6 +93,7 @@ pub(crate) fn build(job: &Job<'_>) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching)
         &config,
         &overhangs,
         job.settings.angle.to_radians(),
+        claims,
     )?;
     clock.lap("tips");
     let mut elements = tips.layers;
@@ -98,14 +107,14 @@ pub(crate) fn build(job: &Job<'_>) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching)
     clock.lap("nodes");
     let drawn = branch::draw(job, &volumes, &config, &mut elements)?;
     clock.lap("draw");
-    let mut layers = finish(job, &config, drawn, tips.roofs)?;
+    let mut layers = finish(job, &config, claims, drawn, tips.roofs)?;
     // What of them is in the raft is drawn with it.
     let reaching = match job.raft {
         Some(raft) => in_raft(raft, &mut layers),
         None => Reaching::default(),
     };
     clock.lap("interfaces");
-    let mut out = toolpaths(job, &config, &layers)?;
+    let mut out = toolpaths(job, claims, &layers)?;
     clock.lap("toolpaths");
     out.resize(count, Vec::new());
     Ok((out, reaching))
@@ -157,9 +166,11 @@ fn in_raft(raft: &Raft, layers: &mut Layers) -> Reaching {
         taken.resize(count, Polys::new());
         taken
     };
-    let mut dense = taken(&mut layers.interfaces);
+    // The raft is the object's (`Claims::new`), the first group's.
+    let own = &mut layers.dense[0];
+    let mut dense = taken(&mut own.interfaces);
     Reaching {
-        contacts: taken(&mut layers.contacts).swap_remove(count - 1),
+        contacts: taken(&mut own.contacts).swap_remove(count - 1),
         // The raft is made round the lowest of them (`generate_raft_base`
         // takes the first).
         dense: (dense.iter().find(|polys| !polys.is_empty()))
@@ -201,6 +212,7 @@ impl Clock {
 fn finish(
     job: &Job<'_>,
     config: &TreeConfig,
+    claims: &Claims,
     drawn: branch::Drawn,
     roofs: tips::Roofs,
 ) -> Result<Layers, SupportError> {
@@ -245,22 +257,21 @@ fn finish(
     let settings = job.settings;
     let flow = settings.flow(job.layer_height, false)?;
     let spacing = flow.scaled_spacing();
-    let top_density = (flow.spacing / (flow.spacing + settings.interface_spacing)).min(1.0);
-    let bottom_density =
-        (flow.spacing / (flow.spacing + settings.bottom_interface_spacing)).min(1.0);
     let smoothing = (spacing as f64 * 1.5) as i64;
-    let island_top = (spacing as f64 / top_density) as i64;
-    let island_bottom = (spacing as f64 / bottom_density) as i64;
-    let num_top = config.roof_layers.saturating_sub(1);
     // A foot is printed as the first of its dense layers and projected
     // onto the rest. The reference comes to the same by another way: its
     // organic feet are seeds that are not printed (SupportCommon.cpp
     // `generate_interface_layers`), and lie a layer under the foot
     // (TreeSupport3D.cpp `organic_draw_branches`).
-    let num_bottom = config.floor_layers.saturating_sub(1);
-    let present: Vec<usize> = (0..count)
-        .filter(|layer| !base[*layer].is_empty())
-        .collect();
+    // What of each layer is a part's: what it holds up is on the part's
+    // layer of the same height or one over it, what stands on it over the gap
+    // there (`clone_contacts_masked`).
+    let split =
+        |layers: &[Polys], group: usize, lower: usize| -> Result<Vec<Polys>, SupportError> {
+            (layers.par_iter().enumerate())
+                .map(|(layer, polys)| claims.piece(polys, layer.saturating_sub(lower), group))
+                .collect()
+        };
     let regularize = |polys: Polys, radius: i64| -> Result<Polys, SupportError> {
         if polys.is_empty() {
             return Ok(polys);
@@ -272,64 +283,83 @@ fn finish(
         )?;
         smooth_outward(&closed, smoothing)
     };
-    let found: Vec<(usize, Polys, bool)> = present
-        .par_iter()
-        .enumerate()
-        .map(
-            |(k, &layer)| -> Result<(usize, Polys, bool), SupportError> {
-                let mut top = Vec::new();
-                if num_top > 0 {
-                    let top_layer = present[(k + num_top - 1).min(present.len() - 1)];
-                    for contact in &contacts[layer..=(top_layer + 1).min(count - 1)] {
-                        top.extend(contact.iter().cloned());
+    let mut dense_by = Vec::with_capacity(claims.settings.len());
+    for (group, own) in claims.settings.iter().enumerate() {
+        let contacts = split(&contacts, group, 0)?;
+        let roof_interfaces = split(&roof_interfaces, group, 0)?;
+        let feet = split(&feet, group, 1 + job.gap_below)?;
+        let top_density = (flow.spacing / (flow.spacing + own.interface_spacing)).min(1.0);
+        let bottom_density =
+            (flow.spacing / (flow.spacing + own.bottom_interface_spacing)).min(1.0);
+        let island_top = (spacing as f64 / top_density) as i64;
+        let island_bottom = (spacing as f64 / bottom_density) as i64;
+        let num_top = own.interface_top_layers.saturating_sub(1);
+        let num_bottom = own.interface_bottom_layers.saturating_sub(1);
+        let present: Vec<usize> = (0..count)
+            .filter(|layer| !base[*layer].is_empty())
+            .collect();
+        let found: Vec<(usize, Polys, bool)> = present
+            .par_iter()
+            .enumerate()
+            .map(
+                |(k, &layer)| -> Result<(usize, Polys, bool), SupportError> {
+                    let mut top = Vec::new();
+                    if num_top > 0 {
+                        let top_layer = present[(k + num_top - 1).min(present.len() - 1)];
+                        for contact in &contacts[layer..=(top_layer + 1).min(count - 1)] {
+                            top.extend(contact.iter().cloned());
+                        }
                     }
-                }
-                let mut bottom = Vec::new();
-                if num_bottom > 0 && layer > 0 {
-                    let lowest = present[k.saturating_sub(num_bottom - 1)].saturating_sub(1);
-                    for foot in &feet[lowest..layer] {
-                        bottom.extend(foot.iter().cloned());
+                    let mut bottom = Vec::new();
+                    if num_bottom > 0 && layer > 0 {
+                        let lowest = present[k.saturating_sub(num_bottom - 1)].saturating_sub(1);
+                        for foot in &feet[lowest..layer] {
+                            bottom.extend(foot.iter().cloned());
+                        }
                     }
-                }
-                let from_feet_only = top.is_empty();
-                let mut dense = regularize(bottom, island_bottom)?;
-                dense.extend(regularize(top, island_top)?);
-                let mut dense = intersection(&dense, &base[layer])?;
-                if !roof_interfaces[layer].is_empty() {
-                    dense = geometry::union2(&roof_interfaces[layer], &dense)?;
-                }
-                Ok((
-                    layer,
-                    dense,
-                    from_feet_only && roof_interfaces[layer].is_empty(),
-                ))
-            },
-        )
-        .collect::<Result<_, _>>()?;
-    let mut interfaces: Vec<Polys> = roof_interfaces;
-    let mut bottom_interfaces: Vec<Polys> = vec![Vec::new(); count];
-    for (layer, foot) in feet.iter().enumerate() {
-        if !foot.is_empty() {
-            bottom_interfaces[layer] = foot.clone();
+                    let from_feet_only = top.is_empty();
+                    let mut dense = regularize(bottom, island_bottom)?;
+                    dense.extend(regularize(top, island_top)?);
+                    let mut dense = intersection(&dense, &base[layer])?;
+                    if !roof_interfaces[layer].is_empty() {
+                        dense = geometry::union2(&roof_interfaces[layer], &dense)?;
+                    }
+                    Ok((
+                        layer,
+                        dense,
+                        from_feet_only && roof_interfaces[layer].is_empty(),
+                    ))
+                },
+            )
+            .collect::<Result<_, _>>()?;
+        let mut interfaces: Vec<Polys> = roof_interfaces;
+        let mut bottom_interfaces: Vec<Polys> = vec![Vec::new(); count];
+        for (layer, foot) in feet.iter().enumerate() {
+            if !foot.is_empty() {
+                bottom_interfaces[layer] = foot.clone();
+            }
         }
-    }
-    for (layer, dense, from_feet) in found {
-        if dense.is_empty() {
-            continue;
+        for (layer, dense, from_feet) in found {
+            if dense.is_empty() {
+                continue;
+            }
+            base[layer] = diff(&base[layer], &dense)?;
+            if from_feet {
+                bottom_interfaces[layer] = geometry::union2(&bottom_interfaces[layer], &dense)?;
+                interfaces[layer].clear();
+            } else {
+                interfaces[layer] = dense;
+            }
         }
-        base[layer] = diff(&base[layer], &dense)?;
-        if from_feet {
-            bottom_interfaces[layer] = geometry::union2(&bottom_interfaces[layer], &dense)?;
-            interfaces[layer].clear();
-        } else {
-            interfaces[layer] = dense;
-        }
+        dense_by.push(Dense {
+            contacts,
+            interfaces,
+            bottom_interfaces,
+        });
     }
     Ok(Layers {
         base,
-        contacts,
-        interfaces,
-        bottom_interfaces,
+        dense: dense_by,
     })
 }
 
@@ -346,7 +376,7 @@ fn smooth_outward(polys: &[ExPolygon], distance: i64) -> Result<Polys, SupportEr
 /// `generate_support_toolpaths`).
 fn toolpaths(
     job: &Job<'_>,
-    config: &TreeConfig,
+    claims: &Claims,
     layers: &Layers,
 ) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
     let settings = job.settings;
@@ -359,15 +389,19 @@ fn toolpaths(
             let flow = settings.flow(job.height_of(layer), first)?;
             let mut paths = Vec::new();
             let mut base = layers.base[layer].clone();
-            let mut contacts = layers.contacts[layer].clone();
-            let mut interfaces = layers.interfaces[layer].clone();
-            let bottom_interfaces = layers.bottom_interfaces[layer].clone();
             if first {
                 // On the bed the body spreads out in steps, so that it does
                 // not leak through a wall, keeping its own small gap from
                 // the part.
-                let mut dense = offset(&contacts, SCALED_EPSILON, Join::Square)?;
-                dense.extend(offset(&interfaces, SCALED_EPSILON, Join::Square)?);
+                let mut dense = Vec::new();
+                for own in &layers.dense {
+                    dense.extend(offset(&own.contacts[layer], SCALED_EPSILON, Join::Square)?);
+                    dense.extend(offset(
+                        &own.interfaces[layer],
+                        SCALED_EPSILON,
+                        Join::Square,
+                    )?);
+                }
                 let inflate = scaled(settings.first_layer_expansion) - scaled(EPSILON);
                 if !base.is_empty() {
                     let part = job.slices.first().copied().unwrap_or(&[]);
@@ -392,30 +426,35 @@ fn toolpaths(
             } else {
                 paths::walls(&base, &flow, settings.double_wall_over(), true, &mut paths)?;
             }
-            if let Some(bed) = &job.bed {
-                contacts = intersection(&contacts, std::slice::from_ref(bed))?;
-                interfaces = intersection(&interfaces, std::slice::from_ref(bed))?;
+            for (dense, own) in layers.dense.iter().zip(&claims.settings) {
+                let from = paths.len();
+                let mut contacts = dense.contacts[layer].clone();
+                let mut interfaces = dense.interfaces[layer].clone();
+                if let Some(bed) = &job.bed {
+                    contacts = intersection(&contacts, std::slice::from_ref(bed))?;
+                    interfaces = intersection(&interfaces, std::slice::from_ref(bed))?;
+                }
+                fill(
+                    &dense.bottom_interfaces[layer],
+                    flow.spacing + own.bottom_interface_spacing,
+                    settings.angle + 90.0,
+                    Role::SupportInterface,
+                    &flow,
+                    Laid::Base,
+                    &mut paths,
+                )?;
+                let dense = geometry::union2(&contacts, &interfaces)?;
+                fill(
+                    &dense,
+                    flow.spacing + own.interface_spacing,
+                    settings.angle + 90.0,
+                    Role::SupportInterface,
+                    &flow,
+                    Laid::Base,
+                    &mut paths,
+                )?;
+                own.asks_for(&mut paths[from..]);
             }
-            let _ = config;
-            fill(
-                &bottom_interfaces,
-                flow.spacing + settings.bottom_interface_spacing,
-                settings.angle + 90.0,
-                Role::SupportInterface,
-                &flow,
-                Laid::Base,
-                &mut paths,
-            )?;
-            let dense = geometry::union2(&contacts, &interfaces)?;
-            fill(
-                &dense,
-                flow.spacing + settings.interface_spacing,
-                settings.angle + 90.0,
-                Role::SupportInterface,
-                &flow,
-                Laid::Base,
-                &mut paths,
-            )?;
             Ok(paths)
         })
         .collect()

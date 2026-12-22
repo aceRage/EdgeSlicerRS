@@ -990,6 +990,7 @@ impl InfillSettings {
             },
             // Set by the caller where shares are shells of their own.
             interface: false,
+            held_up: false,
         })
     }
 
