@@ -1,5 +1,6 @@
 use edge_clip::{ClipError, Join};
-use edge_geom::{Coord, ExPolygon};
+use edge_extrusion::Landing;
+use edge_geom::{Coord, ExPolygon, Point2};
 use rayon::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -10,6 +11,9 @@ pub enum SurfaceKind {
     Bottom,
     /// Nothing below, and not on the bed.
     Bridge,
+    /// Nothing below but support material, and laid as a bottom
+    /// (`over_support_surfaces`, the reference's `stBottomOverSupport`).
+    OverSupport,
     /// Inside the part but within the shell under a top or over a bottom.
     InternalSolid,
     /// Solid that has only sparse fill beneath it, and is laid as a bridge
@@ -161,6 +165,17 @@ pub(crate) fn faces(
     outlines: &[&[ExPolygon]],
     shells: &Shells,
 ) -> Result<Vec<Faces>, ClipError> {
+    Ok(faces_over(slices, outlines, shells, None)?.0)
+}
+
+/// [`faces`], and which of each layer's bottom faces come to lie on support
+/// material.
+fn faces_over(
+    slices: &[&[ExPolygon]],
+    outlines: &[&[ExPolygon]],
+    shells: &Shells,
+    over: Option<&OverSupport<'_>>,
+) -> Result<(Vec<Faces>, Vec<Vec<ExPolygon>>), ClipError> {
     let count = slices.len();
     let open = |area: &[ExPolygon]| edge_clip::opening(area, shells.opening, Join::MITER);
     let exposed = |layer: usize, neighbour: Option<usize>| match neighbour {
@@ -216,12 +231,25 @@ pub(crate) fn faces(
             Ok((top, bottom))
         })
         .collect::<Result<Vec<Faces>, ClipError>>()?;
+    let landed = match over {
+        Some(over) => (found.par_iter().enumerate())
+            .map(|(layer, (_, bottom))| match layer.checked_sub(1) {
+                Some(below) if shells.interface => Ok(over
+                    .split(layer, &edge_clip::difference(bottom, outlines[below])?)?
+                    .0),
+                Some(_) => Ok(over.split(layer, bottom)?.0),
+                None => Ok(Vec::new()),
+            })
+            .collect::<Result<_, ClipError>>()?,
+        None => vec![Vec::new(); count],
+    };
     // With a second layer asked for over bridges, what lies on a bridge
-    // is laid as a bridge too.
-    match shells.second_bridge {
-        Some(narrow) => crate::bridges::second_bridge_layers(slices, found, narrow),
-        None => Ok(found),
-    }
+    // is laid as a bridge too, but not what lies on a face on support.
+    let found = match shells.second_bridge {
+        Some(narrow) => crate::bridges::second_bridge_layers(slices, found, &landed, narrow)?,
+        None => found,
+    };
+    Ok((found, landed))
 }
 
 /// `bottom` less the cracks narrower than three outer walls (each grown by
@@ -276,9 +304,10 @@ pub fn internal(
     slices: &[&[ExPolygon]],
     outlines: &[&[ExPolygon]],
     shells: &Shells,
+    over: Option<&OverSupport<'_>>,
 ) -> Result<Vec<Vec<ExPolygon>>, ClipError> {
     assert_eq!(slices.len(), outlines.len(), "one outline per layer");
-    let faces = faces(slices, outlines, shells)?;
+    let (faces, _) = faces_over(slices, outlines, shells, over)?;
     slices
         .par_iter()
         .zip(faces)
@@ -292,7 +321,62 @@ pub fn internal(
         .collect()
 }
 
-/// Splits each layer's infill area by what it is. `slices[i]` is layer
+/// What comes to lie on support material, for [`classify`].
+#[derive(Clone, Copy, Debug)]
+pub struct OverSupport<'a> {
+    /// Which of each layer's overhangs do.
+    pub layers: &'a [Landing],
+    /// The supports leave out what is under a bridge shorter than this both
+    /// ways; 0 for none left out.
+    pub bridgeable: Coord,
+    /// How much of a face's size its walls take up on both sides together:
+    /// the supports measure the fill between them.
+    pub walls: Coord,
+}
+
+impl OverSupport<'_> {
+    /// Faces over air on a layer told apart into those that come to lie on
+    /// support material and those that stay over air (PrintObject.cpp
+    /// `detect_surfaces_type`, "over-support surfaces").
+    pub fn split(&self, layer: usize, faces: &[ExPolygon]) -> Result<Faces, ClipError> {
+        let landing = self.layers.get(layer).unwrap_or(&Landing::Nowhere);
+        if *landing == Landing::Nowhere {
+            return Ok((Vec::new(), faces.to_vec()));
+        }
+        let size = |face: &ExPolygon, of: fn(&Point2) -> Coord| {
+            let along = face.contour.points.iter().map(of);
+            along.clone().max().unwrap_or(0) - along.min().unwrap_or(0)
+        };
+        let bridged = |face: &ExPolygon| {
+            self.bridgeable > 0
+                && size(face, |point| point.x) - self.walls < self.bridgeable
+                && size(face, |point| point.y) - self.walls < self.bridgeable
+        };
+        let (mut over, mut air) = (Vec::new(), Vec::new());
+        for face in faces {
+            let own = std::slice::from_ref(face);
+            let on = match landing {
+                _ if bridged(face) => Vec::new(),
+                Landing::Nowhere => Vec::new(),
+                Landing::Everywhere => own.to_vec(),
+                Landing::On(areas) => edge_clip::intersection(own, areas)?,
+                Landing::Off(areas) => edge_clip::difference(own, areas)?,
+            };
+            if on.is_empty() {
+                air.push(face.clone());
+            } else {
+                if *landing != Landing::Everywhere {
+                    air.extend(edge_clip::difference(own, &on)?);
+                }
+                over.extend(on);
+            }
+        }
+        Ok((over, air))
+    }
+}
+
+/// Splits each layer's infill area by what it is, all that hangs over air
+/// as a bridge ([`classify_over`]). `slices[i]` is layer
 /// `i`'s cross-section as printed, `outlines[i]` its cross-section as
 /// modelled, `infill[i]` the part of the slice left inside the walls, and
 /// `inside[i]` the layer's area inside the walls over every filament
@@ -311,6 +395,20 @@ pub fn classify(
     heights: &[f64],
     shells: &Shells,
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
+    classify_over(slices, outlines, infill, inside, heights, shells, None)
+}
+
+/// [`classify`], with what lies on support material laid as a bottom.
+#[allow(clippy::too_many_arguments)]
+pub fn classify_over(
+    slices: &[&[ExPolygon]],
+    outlines: &[&[ExPolygon]],
+    infill: &[&[ExPolygon]],
+    inside: &[Vec<ExPolygon>],
+    heights: &[f64],
+    shells: &Shells,
+    over: Option<&OverSupport<'_>>,
+) -> Result<Vec<Vec<Surface>>, ClipError> {
     assert_eq!(slices.len(), infill.len(), "one infill area per layer");
     assert_eq!(slices.len(), heights.len(), "one height per layer");
     if shells.ensure.is_some() {
@@ -319,7 +417,7 @@ pub fn classify(
     assert_eq!(slices.len(), outlines.len(), "one outline per layer");
     let count = slices.len();
 
-    let faces = faces(slices, outlines, shells)?;
+    let (faces, landed) = faces_over(slices, outlines, shells, over)?;
     // With walls kept thick, the faces a shell is made from are each
     // grown by a twentieth of a solid line's spacing first, so that the
     // faces of neighbouring layers on a slope, which meet edge to edge,
@@ -383,13 +481,24 @@ pub fn classify(
                 // What rests on another share is a bottom; only what
                 // rests on nothing is a bridge.
                 let bottom = within(bottom)?;
-                push(
-                    SurfaceKind::Bridge,
-                    edge_clip::difference(&bottom, outlines[layer - 1])?,
-                );
+                let mut air = edge_clip::difference(&bottom, outlines[layer - 1])?;
+                if !landed[layer].is_empty() {
+                    push(
+                        SurfaceKind::OverSupport,
+                        edge_clip::intersection(&air, &landed[layer])?,
+                    );
+                    air = edge_clip::difference(&air, &landed[layer])?;
+                }
+                push(SurfaceKind::Bridge, air);
                 push(
                     SurfaceKind::Bottom,
                     edge_clip::intersection(&bottom, outlines[layer - 1])?,
+                );
+            } else if !landed[layer].is_empty() {
+                push(SurfaceKind::OverSupport, within(&landed[layer])?);
+                push(
+                    SurfaceKind::Bridge,
+                    edge_clip::difference(&within(bottom)?, &landed[layer])?,
                 );
             } else {
                 push(SurfaceKind::Bridge, within(bottom)?);
@@ -689,8 +798,8 @@ pub fn anchor(
                     .collect()
             };
             let (bridges, mut bottoms) = (of(SurfaceKind::Bridge), of(SurfaceKind::Bottom));
-            let top = of(SurfaceKind::Top);
-            if bridges.is_empty() && bottoms.is_empty() && top.is_empty() {
+            let (top, over) = (of(SurfaceKind::Top), of(SurfaceKind::OverSupport));
+            if bridges.is_empty() && bottoms.is_empty() && top.is_empty() && over.is_empty() {
                 return Ok(layer.clone());
             }
             // Each kind of fill grown into is taken whole, its touching
@@ -802,7 +911,7 @@ pub fn anchor(
                     }));
                 }
             }
-            // Then what rests on the bed, and last the tops.
+            // Then what rests on the bed or on support, and last the tops.
             let mut spread = |kind: SurfaceKind,
                               surface: &[ExPolygon],
                               solid: &mut Vec<ExPolygon>,
@@ -824,6 +933,7 @@ pub fn anchor(
                 Ok(())
             };
             spread(SurfaceKind::Bottom, &bottoms, &mut solid, &mut sparse)?;
+            spread(SurfaceKind::OverSupport, &over, &mut solid, &mut sparse)?;
             spread(SurfaceKind::Top, &top, &mut solid, &mut sparse)?;
 
             // What is left of the sparse fill may be too small to be
@@ -1092,7 +1202,7 @@ mod tests {
         ];
         let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
         let area = |layer: &[ExPolygon]| layer.iter().map(ExPolygon::area_mm2).sum::<f64>();
-        let found = internal(&slices, &slices, &shells(3, 2)).unwrap();
+        let found = internal(&slices, &slices, &shells(3, 2), None).unwrap();
         // The first layer is all bottom and the last all top; the second
         // is internal under the narrow block and a top face beside it,
         // and the third whole: nothing is taken off for walls.
@@ -1101,9 +1211,73 @@ mod tests {
         assert!((area(&found[2]) - 100.0).abs() < 1e-6);
         assert!(found[3].is_empty());
         // With no shells of either kind there are no faces to leave out.
-        let bare = internal(&slices, &slices, &shells(0, 0)).unwrap();
+        let bare = internal(&slices, &slices, &shells(0, 0), None).unwrap();
         assert!((area(&bare[0]) - 200.0).abs() < 1e-6);
         assert!((area(&bare[3]) - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn what_lands_on_support_is_a_bottom_and_no_bridge() {
+        // A post with a wide cap from the third layer: 20 by 10 mm of it
+        // hang over air on its right.
+        let mut layers = vec![block(0.0, 0.0, 10.0, 10.0); 2];
+        layers.extend(vec![block(0.0, 0.0, 30.0, 10.0); 6]);
+        let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+        let areas = |landing: Landing, bridgeable: f64, walls: f64, second: bool| {
+            let mut asked = shells(3, 2);
+            asked.second_bridge = second.then(|| scaled(0.2));
+            let landings = vec![landing; layers.len()];
+            let over = super::OverSupport {
+                layers: &landings,
+                bridgeable: scaled(bridgeable),
+                walls: scaled(walls),
+            };
+            let flat = flat(slices.len());
+            let found = classify_over(&slices, &slices, &slices, &[], &flat, &asked, Some(&over));
+            let of = |layer: &[Surface], kind| -> f64 {
+                (layer.iter().filter(|surface| surface.kind == kind))
+                    .map(|surface| surface.area.area_mm2())
+                    .sum::<f64>()
+                    .round()
+            };
+            let found = found.unwrap();
+            [
+                of(&found[2], SurfaceKind::OverSupport),
+                of(&found[2], Bridge),
+                of(&found[3], Bridge),
+            ]
+        };
+        assert_eq!(areas(Landing::Nowhere, 0.0, 0.0, false), [0.0, 200.0, 0.0]);
+        assert_eq!(
+            areas(Landing::Everywhere, 0.0, 0.0, false),
+            [200.0, 0.0, 0.0]
+        );
+        // Only some of it held up, or some of it not.
+        let half = block(10.0, 0.0, 15.0, 10.0);
+        assert_eq!(
+            areas(Landing::On(half.clone()), 0.0, 0.0, false),
+            [50.0, 150.0, 0.0]
+        );
+        assert_eq!(
+            areas(Landing::Off(half), 0.0, 0.0, false),
+            [150.0, 50.0, 0.0]
+        );
+        // Short enough both ways to go without support, between its walls.
+        assert_eq!(
+            areas(Landing::Everywhere, 20.5, 0.0, false),
+            [0.0, 200.0, 0.0]
+        );
+        assert_eq!(
+            areas(Landing::Everywhere, 19.5, 0.0, false),
+            [200.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            areas(Landing::Everywhere, 19.5, 1.0, false),
+            [0.0, 200.0, 0.0]
+        );
+        // The second bridge layer is over what is a bridge alone.
+        assert_eq!(areas(Landing::Nowhere, 0.0, 0.0, true)[2], 200.0);
+        assert_eq!(areas(Landing::Everywhere, 0.0, 0.0, true)[2], 0.0);
     }
 
     #[test]
@@ -1175,10 +1349,11 @@ mod tests {
         // second layer as a face too.
         let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
         let area = |layer: &[ExPolygon]| layer.iter().map(ExPolygon::area_mm2).sum::<f64>();
-        let inside = internal(&slices, &slices, &twice).unwrap();
+        let inside = internal(&slices, &slices, &twice, None).unwrap();
         assert!((area(&inside[4]) - 100.0).abs() < 1e-6);
         assert!(
-            (area(&internal(&slices, &slices, &shells(1, 3)).unwrap()[4]) - 200.0).abs() < 1e-6
+            (area(&internal(&slices, &slices, &shells(1, 3), None).unwrap()[4]) - 200.0).abs()
+                < 1e-6
         );
     }
 

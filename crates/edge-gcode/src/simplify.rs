@@ -364,6 +364,7 @@ mod tests {
             paths,
             shelter: &[],
             below: &[],
+            landing: None,
         }
     }
 

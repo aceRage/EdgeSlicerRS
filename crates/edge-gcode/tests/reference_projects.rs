@@ -156,6 +156,7 @@ fn every_reference_project_exports_well_formed_gcode_that_adds_up() {
                 paths: &fills[index],
                 shelter: &perimeters[index].infill,
                 below: &[],
+                landing: None,
             })
             .collect();
 
@@ -383,6 +384,7 @@ fn the_u1s_own_tool_change_gcode_runs() {
         paths: &[],
         shelter: &[],
         below: &[],
+        landing: None,
     };
     let plan = [layer(0.2, 0), layer(0.2, 1), layer(0.4, 1), layer(0.4, 0)];
     let mut out = Vec::new();

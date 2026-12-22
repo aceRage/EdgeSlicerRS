@@ -88,6 +88,7 @@ fn one_layer<'a>(
         paths,
         shelter: &[],
         below: &[],
+        landing: None,
     }]
 }
 
@@ -717,6 +718,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            landing: None,
         },
         Layer {
             region: None,
@@ -739,6 +741,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            landing: None,
         },
     ];
     let feed_of = |text: &str, layer: usize, feature: &str| -> f64 {
@@ -811,6 +814,7 @@ fn temperatures_change_after_the_first_layer() {
         paths: &[],
         shelter: &[],
         below: &[],
+        landing: None,
     };
     let settings = PrintSettings {
         nozzle_temperature: 210.0,
@@ -928,6 +932,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         paths: &fill,
         shelter: &area,
         below: &[],
+        landing: None,
     }];
 
     let plain = basic();
@@ -954,6 +959,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
     let layer = [Layer {
         shelter: &holed,
         below: &[],
+        landing: None,
         ..layer[0]
     }];
     assert_eq!(print(&layer, &reduced).1.retractions, 2);
@@ -1394,9 +1400,291 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             paths: &fill,
             shelter: &[],
             below: &[],
+            landing: None,
         })
         .collect();
     print(&layers, settings)
+}
+
+/// What each move of a file feeds, with where it goes, whichever way the
+/// file counts the filament.
+fn fed(text: &str) -> Vec<(String, f64)> {
+    let (mut at, mut absolute) = (0.0, false);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        match line.split_whitespace().next() {
+            Some("M82") => absolute = true,
+            Some("M83") => absolute = false,
+            Some("G92") => at = word(line, 'E').unwrap_or(at),
+            Some("G1" | "G2" | "G3") => {
+                let Some(e) = word(line, 'E') else { continue };
+                let by = if absolute { e - at } else { e };
+                at = if absolute { e } else { at + e };
+                let to = line
+                    .split_whitespace()
+                    .filter(|word| !word.starts_with('E'));
+                out.push((to.collect::<Vec<_>>().join(" "), (by * 1e5).round() / 1e5));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn absolute_extrusion_feeds_what_relative_does() {
+    let start = [("start", "G28\nM83\nG1 E5 F300"), ("before", "G92 E0")];
+    let relative = profile(&start);
+    let absolute = PrintSettings {
+        absolute_e: true,
+        ..relative.clone()
+    };
+    let (one, as_one) = printed_with_summary(3, &relative);
+    let (other, as_other) = printed_with_summary(3, &absolute);
+    assert!(one.contains("\nM83 ; use relative distances for extrusion\n"));
+    assert!(other.contains("\nM82 ; use absolute distances for extrusion\nG92 E0\n"));
+    assert!(!other.contains("TEMPLATE"));
+    // The template's own line as it is written; the count goes up along
+    // the wall and starts again once the filament is pulled back.
+    assert!(other.contains("\nG1 E5 F300\n"));
+    assert_eq!(fed(&one), fed(&other));
+    let counted: Vec<f64> = (other.lines())
+        .filter(|line| line.starts_with("G1 X"))
+        .filter_map(|line| word(line, 'E'))
+        .collect();
+    // The four sides of the first wall.
+    assert!(
+        counted[..4].windows(2).all(|pair| pair[1] > pair[0] + 0.1),
+        "{counted:?}"
+    );
+    let mut lines = other.lines();
+    while let Some(line) = lines.next() {
+        let pulled = line.starts_with("G1 E") && word(line, 'E').is_some_and(|e| e <= 0.0);
+        assert!(!pulled || lines.next() == Some("G92 E0"), "{line}");
+    }
+    // And takes as long.
+    assert_eq!(as_one.seconds, as_other.seconds);
+    assert_eq!(as_one.retractions, as_other.retractions);
+}
+
+#[test]
+fn a_travel_off_an_outer_wall_is_retracted_however_short_where_asked() {
+    let retracted = |after_wall| {
+        let settings = PrintSettings {
+            retraction_length: 0.8,
+            retraction_minimum_travel: 50.0,
+            retract_after_outer_wall: after_wall,
+            ..basic()
+        };
+        printed_with_summary(3, &settings).1.retractions
+    };
+    // The one at the end alone; and then the one off each wall as well.
+    assert_eq!(retracted(true), retracted(false) + 3);
+}
+
+#[test]
+fn a_change_of_line_runs_the_printers_filaments_and_processs_own_gcode() {
+    let settings = PrintSettings {
+        default_acceleration: 1000.0,
+        role_gcode: [
+            Some("; from {last_extrusion_role} to {extrusion_role}".into()),
+            Some("; layer {layer_num} at {layer_z}".into()),
+            Some("M204 S77".into()),
+        ],
+        ..basic()
+    };
+    let text = printed(2, &settings);
+    let said: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("; from "))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "; from Mixed to ExternalPerimeter",
+            "; from ExternalPerimeter to InternalInfill",
+            "; from InternalInfill to ExternalPerimeter",
+            "; from ExternalPerimeter to InternalInfill",
+        ]
+    );
+    // One after another, before the line is named; and an acceleration of
+    // theirs holds for that path and not the next.
+    assert!(text.contains(
+        "; from ExternalPerimeter to InternalInfill\n; layer 2 at 0.4\nM204 S77\n;TYPE:Sparse infill\n"
+    ));
+    let sets = |line: &&str| line.starts_with("M204");
+    let set: Vec<&str> = text.lines().filter(sets).collect();
+    let theirs = set.iter().filter(|line| **line == "M204 S77").count();
+    assert_eq!(theirs, 4, "{set:?}");
+    assert!(
+        set.windows(2)
+            .all(|pair| pair[0] != "M204 S77" || pair[1] != "M204 S77"),
+        "{set:?}"
+    );
+}
+
+#[test]
+fn the_file_starts_and_says_what_the_printer_asks() {
+    let usual = PrintSettings {
+        config: vec![("layer_height".into(), "0.2".into())],
+        ..profile(&[("start", "G28")])
+    };
+    let text = printed(3, &usual);
+    assert!(text.contains("\nM73 P100 R0\n") && text.contains("; layer_height = 0.2\n"));
+    let bare = PrintSettings {
+        file_start_gcode: Some("; for {total_layer_count} layers".into()),
+        progress: false,
+        config_block: false,
+        ..usual
+    };
+    let text = printed(3, &bare);
+    assert!(text.starts_with("; for 3 layers\n; HEADER_BLOCK_START\n"));
+    assert!(!text.contains("M73") && !text.contains("CONFIG_BLOCK"));
+    assert!(text.contains("; total layers count = 3"));
+}
+
+#[test]
+fn figures_known_only_at_the_end_are_filled_in() {
+    let settings = PrintSettings {
+        file_start_gcode: Some(
+            ";TIME:{print_time_total_sec} {print_time_hour}:{print_time_minute}:{print_time_sec} \
+             {print_time}\n;Filament used:{used_filament_length}m {used_filament}m {total_weight}g"
+                .into(),
+        ),
+        filament_density: Some(1.24),
+        ..profile(&[("start", "G28\nM117 {print_time}")])
+    };
+    let (text, summary) = printed_with_summary(40, &settings);
+    let seconds = summary.seconds;
+    let (minutes, rest) = (seconds as u64 / 60, seconds as u64 % 60);
+    let length: f64 = (text.lines())
+        .find_map(|line| line.strip_prefix("; filament used [mm] = "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let grams: f64 = length * std::f64::consts::PI * 0.875 * 0.875 / 1000.0 * 1.24;
+    let said = short_time([0, 0, minutes, rest]);
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(";TIME:{seconds:.2} 0:{minutes}:{rest} {said}")
+    );
+    let metres = length / 1000.0;
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(";Filament used:{metres:.2}m {metres:.2}m {grams:.2}g")
+    );
+    assert!(text.contains(&format!("\nM117 {said}\n")));
+    assert!(!text.contains("_LATE_"));
+    assert_eq!(short_time([0, 1, 59, 30]), "2h0m");
+    assert_eq!(short_time([0, 23, 59, 31]), "1d0h0m");
+    // One that is not worked out here is refused, not left blank.
+    let costs = PrintSettings {
+        file_start_gcode: Some("; {total_cost}".into()),
+        ..basic()
+    };
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let refused = write(&mut Vec::new(), &one_layer(&loops, &[0..1], &[]), &costs);
+    assert!(refused.unwrap_err().to_string().contains("total_cost"));
+}
+
+#[test]
+fn a_change_of_rate_is_smoothed_and_its_time_counts_towards_the_cooling() {
+    // A slow outer wall and a fast inner one beside it, three layers.
+    let loops = [wall(0.0, 0.0, 30.0, 0), wall(0.5, 0.5, 29.0, 1)];
+    let islands: [Range<usize>; 1] = [0..2];
+    let layer = |z: f64| {
+        let [mut layer] = one_layer(&loops, &islands, &[]);
+        layer.z = z;
+        layer
+    };
+    let layers = [layer(0.2), layer(0.4), layer(0.6)];
+    let plain = PrintSettings {
+        outer_wall_speed: 30.0,
+        inner_wall_speed: 200.0,
+        ..basic()
+    };
+    let smooth = PrintSettings {
+        rate_smoothing: Some(RateSmoothing {
+            slope: 20.0,
+            piece: 2.0,
+            outer_only: false,
+        }),
+        ..plain.clone()
+    };
+    let (rough, before) = print(&layers, &plain);
+    let (text, after) = print(&layers, &smooth);
+    assert!(!text.contains("_RATE"), "a mark was left in the file");
+    let moves = |text: &str| text.lines().filter(|line| line.starts_with("G1 X")).count();
+    assert!(moves(&text) > moves(&rough) + 20);
+    // As much plastic, and longer about it.
+    let total = |text: &str| -> f64 { fed(text).iter().map(|(_, by)| by).sum() };
+    assert!((total(&rough) - total(&text)).abs() < 1e-9);
+    assert!(after.seconds > before.seconds + 0.5);
+
+    // Layers slowed to 12 s take 12 s, the smoothing included: speeds are
+    // whole mm/s once smoothed, which moves it by a little.
+    let cooled = PrintSettings {
+        slow_down_for_layer_cooling: true,
+        slow_down_layer_time: 12.0,
+        slow_down_min_speed: 5.0,
+        ..smooth
+    };
+    let (_, summary) = print(&layers, &cooled);
+    assert_eq!(summary.slowed_layers, 3);
+    assert!(
+        (summary.seconds - 36.0).abs() < 1.0,
+        "{} s",
+        summary.seconds
+    );
+}
+
+#[test]
+fn layer_times_are_evened_out_over_the_whole_print() {
+    let small = [wall(0.0, 0.0, 10.0, 1)];
+    let large = [wall(0.0, 0.0, 40.0, 1)];
+    let layers: Vec<Layer<'_>> = (0..6)
+        .map(|index| {
+            let loops = if index == 3 { &large } else { &small };
+            let [mut layer] = one_layer(loops, &[0..1], &[]);
+            layer.z = 0.2 * (index + 1) as f64;
+            layer
+        })
+        .collect();
+    let plain = PrintSettings {
+        inner_wall_speed: 50.0,
+        ..profile(&[("layer", ";layer {layer_num}")])
+    };
+    let even = PrintSettings {
+        layer_times: Some(LayerTimes {
+            mode: LayerTimeMode::SpeedUpAll,
+            variation: 0.25,
+            speedup: 1.0,
+            slowdown: 2.0,
+            increase: 0.2,
+        }),
+        slow_down_layers: 0,
+        ..plain.clone()
+    };
+    let (rough, before) = print(&layers, &plain);
+    let (text, after) = print(&layers, &even);
+    let said: Vec<&str> = (text.lines())
+        .filter(|line| line.starts_with("; LAYER_TIME_SPEED_SMOOTH mode=speed_up_all"))
+        .collect();
+    assert_eq!(said.len(), 6, "{said:?}");
+    let sped = |line: &str| line.contains("factor=2.000");
+    assert_eq!(said.iter().filter(|line| sped(line)).count(), 1);
+    assert!(sped(said[3]), "{said:?}");
+    // 160 mm of wall at 100 mm/s rather than 50, and nothing else.
+    let shorter = before.seconds - after.seconds;
+    assert!((shorter - 1.6).abs() < 0.05, "{shorter} s");
+    let bare = |text: &str| -> Vec<String> {
+        (text.lines())
+            .filter(|line| !line.starts_with("; ") && !line.starts_with("M73"))
+            .map(|line| line.split(" F").next().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(bare(&rough), bare(&text));
 }
 
 fn profile(templates: &[(&str, &str)]) -> PrintSettings {
@@ -2083,10 +2371,11 @@ fn short_layers_are_slowed_to_give_them_time_to_cool() {
     let feed = feed_of(&text, "Outer wall").unwrap();
     assert_eq!(feed, (120.0 / 5.005 * 60.0_f64).round());
     assert_eq!(summary.slowed_layers, 1);
-    // The time asked for, and the retraction that ends the print.
+    // The time asked for, the move up to the layer in it, and the
+    // retraction that ends the print.
     let seconds = 5.005 + 0.8 / 30.0;
     assert!(
-        (summary.seconds - seconds).abs() < 1e-3,
+        (summary.seconds - seconds).abs() < 3e-3,
         "{}",
         summary.seconds
     );
@@ -3177,6 +3466,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     };
     let layers = [
         layer(0.2, &plate[..], &[][..]),
@@ -3542,6 +3832,319 @@ fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
         !speeds.is_empty() && speeds.iter().all(|speed| *speed <= 10.0),
         "{speeds:?}"
     );
+}
+
+/// The speeds and lengths of the lines laid in a feature.
+fn laid_at(text: &str, feature: &str) -> Vec<(f64, f64)> {
+    let (mut kind, mut speed, mut at) = ("", 0.0, (0.0, 0.0));
+    let mut found = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix(";TYPE:") {
+            kind = name;
+        }
+        if line.starts_with("G1 ") {
+            speed = word(line, 'F').unwrap_or(speed);
+            let to = (
+                word(line, 'X').unwrap_or(at.0),
+                word(line, 'Y').unwrap_or(at.1),
+            );
+            let length = (to.0 - at.0).hypot(to.1 - at.1);
+            if kind == feature && length > 0.0 && word(line, 'E').is_some_and(|feed| feed > 0.0) {
+                found.push(((speed / 60.0).round(), length));
+            }
+            at = to;
+        }
+    }
+    found
+}
+
+#[test]
+fn a_wall_that_lands_on_support_is_laid_as_a_wall() {
+    // A square wall 30 mm across; the layer beneath reaches under its first
+    // 20 mm from the left, and 10 mm of it hang over air: 30 mm of wall with
+    // the 0.2 mm under it at both ends that rest on half the nozzle's width.
+    let walls = [wall(0.0, 0.0, 30.0, 0)];
+    let square = |from: f64, side: f64| ExPolygon {
+        contour: wall(from, from, side, 0).polygon,
+        holes: Vec::new(),
+    };
+    let whole = square(-5.0, 40.0);
+    let cut = |x: f64, width: f64| {
+        let mut part = whole.clone();
+        for point in &mut part.contour.points {
+            point.x = scaled(if point.x < scaled(0.0) { x } else { x + width });
+        }
+        vec![part]
+    };
+    let beneath = cut(-5.0, 25.0);
+    let lengths = |landing: Landing, on: bool, left_out: f64| {
+        let settings = PrintSettings {
+            over_support_surfaces: on,
+            over_support_speed: 37.0,
+            over_support_flow: 0.5,
+            bridges_left_out: left_out,
+            detect_overhang_wall: true,
+            ..overhanging()
+        };
+        let layers: Vec<Layer> = (0..2)
+            .map(|index| Layer {
+                z: 0.2 * f64::from(index + 1),
+                below: if index == 0 { &[] } else { &beneath },
+                landing: Some(&landing),
+                ..one_layer(&walls, &[0..1], &[])[0]
+            })
+            .collect();
+        let (text, _) = print(&layers, &settings);
+        let of = |name: &str| -> f64 {
+            (laid_at(&text, name).iter())
+                .map(|(_, length)| length)
+                .sum::<f64>()
+                .round()
+        };
+        (of("Overhang wall"), of("Wall over support"), text)
+    };
+    let is = |found: (f64, f64, String), over_air: f64, on_support: f64| {
+        assert_eq!((found.0, found.1), (over_air, on_support));
+        found.2
+    };
+    let own = is(lengths(Landing::Nowhere, true, 0.0), 50.0, 0.0);
+    // Off, where the support is does not matter.
+    assert_eq!(own, is(lengths(Landing::Everywhere, false, 0.0), 50.0, 0.0));
+    let landed = is(lengths(Landing::Everywhere, true, 0.0), 0.0, 50.0);
+    assert!(
+        (laid_at(&landed, "Wall over support").iter()).all(|(speed, _)| *speed == 37.0),
+        "{landed}"
+    );
+    // Half of what the outer wall lays for each mm.
+    let rate = |feature: &str| {
+        let (mut kind, mut at, mut fed, mut long) = ("", (0.0, 0.0), 0.0, 0.0);
+        for line in landed.lines() {
+            kind = line.strip_prefix(";TYPE:").unwrap_or(kind);
+            if line.starts_with("G1 ") {
+                let to = (
+                    word(line, 'X').unwrap_or(at.0),
+                    word(line, 'Y').unwrap_or(at.1),
+                );
+                let length = f64::hypot(to.0 - at.0, to.1 - at.1);
+                if let Some(feed) = word(line, 'E')
+                    && kind == feature
+                    && length > 1.0
+                {
+                    (fed, long) = (fed + feed, long + length);
+                }
+                at = to;
+            }
+        }
+        fed / long
+    };
+    let share = rate("Wall over support") / rate("Outer wall");
+    assert!((share - 0.5).abs() < 0.01, "{share}");
+    // Only the right 5 mm held up: that side and 5 mm of each beside it.
+    let right = || cut(25.0, 30.0);
+    is(lengths(Landing::On(right()), true, 0.0), 10.0, 40.0);
+    is(lengths(Landing::Off(right()), true, 0.0), 40.0, 10.0);
+    // It turns two corners, so it is no bridge however long one may be.
+    is(lengths(Landing::Everywhere, true, 100.0), 0.0, 50.0);
+}
+
+#[test]
+fn a_straight_wall_short_enough_for_no_support_stays_a_bridge() {
+    // The layer beneath with a slot 8 mm wide across it.
+    let side = |x0: f64, x1: f64| ExPolygon {
+        contour: Polygon {
+            points: [(x0, -5.0), (x1, -5.0), (x1, 35.0), (x0, 35.0)]
+                .map(|(x, y)| Point2::from_mm(x, y))
+                .to_vec(),
+        },
+        holes: Vec::new(),
+    };
+    let below = overhang::Below::new(&[side(-5.0, 10.0), side(18.0, 35.0)], 1.0).unwrap();
+    let ground = overhang::Ground::new(&Landing::Everywhere).unwrap();
+    let points = [Point2::from_mm(10.2, 0.0), Point2::from_mm(17.8, 0.0)];
+    // 7.6 mm, and a line's width of 0.42 mm at each end: 8.44 mm.
+    let landed = |points: &[Point2], bridgeable: f64| {
+        let parts = ground.split(&below, points, 0.42, bridgeable);
+        assert_eq!(parts.len(), 1);
+        parts[0].1
+    };
+    assert!(landed(&points, 0.0));
+    assert!(landed(&points, 8.4));
+    assert!(!landed(&points, 8.5));
+    // Nothing under one of its ends, or bent on the way: no bridge.
+    assert!(landed(
+        &[Point2::from_mm(10.2, 0.0), Point2::from_mm(15.0, 0.0)],
+        8.5
+    ));
+    let bent = [points[0], Point2::from_mm(14.0, 0.3), points[1]];
+    assert!(landed(&bent, 8.5));
+}
+
+#[test]
+fn pressure_advance_goes_by_the_speed_and_flow_of_each_wall() {
+    // 0.05 at no flow, a thousandth less for each mm³/s, 0.03 at 20.
+    let model = AdvanceModel::read("0.05,0.0501,100\n0.03,20.0501,100").unwrap();
+    let wide = |role: Role, at: f64| ExtrusionLoop {
+        role,
+        ..wall(at, at, 20.0, 0)
+    };
+    let walls = [
+        wide(Role::Perimeter, 1.0),
+        wide(Role::ExternalPerimeter, 0.0),
+    ];
+    let advances = |adaptive: bool, ratio: f64| -> Vec<f64> {
+        let settings = PrintSettings {
+            klipper: true,
+            pressure_advance: Some(0.02),
+            adaptive_advance: adaptive.then(|| AdaptiveAdvance {
+                model: Some(model.clone()),
+                bridges: 0.0,
+                within: false,
+            }),
+            filament_flow_ratio: ratio,
+            inner_wall_speed: 150.0,
+            outer_wall_speed: 60.0,
+            initial_layer_speed: 25.0,
+            ..basic()
+        };
+        let layers: Vec<Layer> = (0..3)
+            .map(|index| Layer {
+                z: 0.2 * f64::from(index + 1),
+                ..one_layer(&walls, &[0..2], &[])[0]
+            })
+            .collect();
+        let (text, _) = print(&layers, &settings);
+        assert!(!text.contains(";_ADVANCE"), "{text}");
+        (text.lines())
+            .filter_map(|line| line.strip_prefix("SET_PRESSURE_ADVANCE ADVANCE="))
+            .map(|rest| rest.split(';').next().unwrap().parse().unwrap())
+            .collect()
+    };
+    assert_eq!(advances(false, 1.0), [0.02]);
+    // What a wall lays each second, by the model's straight line.
+    let at = |speed: f64, ratio: f64| {
+        let flow = speed * ratio * walls[0].flow.mm3_per_mm();
+        ((0.05 - (flow - 0.0501) * 0.001) * 1000.0).round() / 1000.0
+    };
+    for ratio in [1.0, 0.8] {
+        let (inner, outer, first) = (at(150.0, ratio), at(60.0, ratio), at(25.0, ratio));
+        assert_eq!(
+            advances(true, ratio),
+            [0.02, first, inner, outer, inner, outer]
+        );
+    }
+}
+
+#[test]
+fn walls_go_slower_over_corners_that_curled_up() {
+    // Three square walls 0.42 mm wide: the first 20 mm across, the second
+    // 0.3 mm outside it on every side, the third on top of the second.
+    let walls = [
+        [wall(0.3, 0.3, 20.0, 0)],
+        [wall(0.0, 0.0, 20.6, 0)],
+        [wall(0.0, 0.0, 20.6, 0)],
+    ];
+    let outline = |from: f64, side: f64| {
+        [ExPolygon {
+            contour: wall(from, from, side, 0).polygon,
+            holes: Vec::new(),
+        }]
+    };
+    let beneath = [outline(0.09, 20.42), outline(-0.21, 21.02)];
+    let layers: Vec<Layer> = (walls.iter().enumerate())
+        .map(|(index, walls)| Layer {
+            z: 0.2 * (index + 1) as f64,
+            below: index.checked_sub(1).map_or(&[], |below| &beneath[below]),
+            ..one_layer(walls, &[0..1], &[])[0]
+        })
+        .collect();
+    let speeds = |curled: bool| -> Vec<f64> {
+        let settings = PrintSettings {
+            slowdown_for_curled_perimeters: curled,
+            overhang_speeds: [
+                FloatOrPercent::Value(100.0),
+                FloatOrPercent::Value(50.0),
+                FloatOrPercent::Value(30.0),
+                FloatOrPercent::Value(10.0),
+            ],
+            ..overhanging()
+        };
+        let (text, _) = print(&layers, &settings);
+        let third = text.split(";Z:0.600").nth(1).unwrap();
+        // The feature is named where it changes, two layers down.
+        let third = format!(";TYPE:Outer wall\n{third}");
+        (laid_at(&third, "Outer wall").iter())
+            .map(|(speed, _)| *speed)
+            .collect()
+    };
+    // The third lies wholly on the second, and has nothing to slow for
+    // but the second's corners.
+    let own = speeds(false);
+    assert!(own.windows(2).all(|pair| pair[0] == pair[1]), "{own:?}");
+    let careful = speeds(true);
+    assert!(
+        careful.iter().any(|speed| *speed < own[0] - 1.0),
+        "{careful:?}"
+    );
+}
+
+#[test]
+fn a_bridge_line_is_slowed_where_it_ends_half_on_its_anchor() {
+    // Two posts 10 mm apart, and lines across that reach either 3 mm onto
+    // them or end right at the edge of the second.
+    let post = |x: f64| {
+        let mut contour = wall(0.0, 0.0, 10.0, 0).polygon;
+        for point in &mut contour.points {
+            point.x += scaled(x);
+        }
+        ExPolygon {
+            contour,
+            holes: Vec::new(),
+        }
+    };
+    let beneath = [post(0.0), post(20.0)];
+    let plate = [wall(0.0, 0.0, 10.0, 0)];
+    let line = |y: f64, to: f64| ExtrusionPath {
+        points: vec![
+            Point2 {
+                x: scaled(7.0),
+                y: scaled(y),
+            },
+            Point2 {
+                x: scaled(to),
+                y: scaled(y),
+            },
+        ],
+        role: Role::BridgeInfill,
+        flow: flow(),
+        in_turn: true,
+        part: 0,
+    };
+    let settings = PrintSettings {
+        bridge_speed: 80.0,
+        ..overhanging()
+    };
+    let bridge = |to: f64| -> Vec<(f64, f64)> {
+        let lines = [line(3.0, to)];
+        let layers = [
+            one_layer(&plate, &[0..1], &[])[0],
+            Layer {
+                z: 0.4,
+                below: &beneath,
+                ..one_layer(&[], &[], &lines)[0]
+            },
+        ];
+        laid_at(&print(&layers, &settings).0, "Bridge")
+    };
+    // Well onto both, the whole of it goes at the bridge's speed.
+    assert_eq!(bridge(23.0), [(80.0, 16.0)]);
+    // Ending at the edge, half of the line there has nothing under it: at
+    // half a width short of full support the speed is that of a line half
+    // over air, for as far as that and a line and a half more.
+    let slowed = bridge(20.0);
+    assert_eq!(slowed.len(), 2, "{slowed:?}");
+    assert_eq!((slowed[0].0, slowed[1].0), (80.0, 50.0));
+    let width = flow().width;
+    assert!((slowed[1].1 - 2.0 * width).abs() < 0.002, "{slowed:?}");
 }
 
 #[test]
@@ -3927,6 +4530,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     };
     let layers = [
         layer(0.2, &plate[..], &[][..]),
@@ -4016,6 +4620,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     };
     let layers = [
         layer(0.2, &plate[..], &[][..]),
@@ -4074,6 +4679,7 @@ fn loops_over_air_go_last_and_those_out_of_reach_after_the_fill() {
     let second = Layer {
         z: 0.4,
         below: &block,
+        landing: None,
         ..one_layer(&loops, &[0..3], &fill)[0]
     };
     let laid = |unsupported_wall_last: bool, infill_first: bool| {

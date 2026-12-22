@@ -27,6 +27,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use edge_config::{Settings, Value};
 use edge_slice::layering::{self, HeightRange, SlicingParams, Span};
 
+use edge_extrusion::Landing;
 use edge_geom::ExPolygon;
 use edge_perimeter::Perimeters;
 
@@ -115,8 +116,6 @@ struct Object {
     /// `has_custom_layering`).
     custom: bool,
     raft_layers: i64,
-    /// The height of the first layer on the bed, its own or its raft's.
-    first_print: f64,
     /// Supports that the organic tree generator lays.
     organic: bool,
 }
@@ -259,7 +258,6 @@ fn object_of(
         precise_z: settings.flag("precise_z_height")? == Some(true),
         custom,
         raft_layers,
-        first_print,
         organic,
     })
 }
@@ -956,6 +954,10 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut layers = Vec::with_capacity(count);
     let mut modelled = Vec::with_capacity(count);
     let mut below = Vec::with_capacity(count);
+    // Where the groups' overhangs lie on support, for each of its own layer:
+    // all of a group's is all there is about its outline.
+    let landed = stages.iter().any(|stage| !stage.landings.is_empty());
+    let mut landings = Vec::new();
     let mut planes = Vec::with_capacity(count);
     let mut shelter = Vec::with_capacity(count);
     let mut supports = Vec::with_capacity(count);
@@ -989,10 +991,20 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         };
         let (mut model, mut under, mut shelters, mut support) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut on_support: Vec<ExPolygon> = Vec::new();
         let mut support_by = Vec::new();
         for &(group, index) in members {
             let stage = &stages[group];
             let own = &stage.layers[index];
+            match stage.landings.get(index) {
+                None | Some(Landing::Nowhere) => {}
+                Some(Landing::Everywhere) => on_support.extend(about(&own.regions)),
+                Some(Landing::On(areas)) => on_support.extend(areas.iter().cloned()),
+                Some(Landing::Off(areas)) => {
+                    let all = about(&own.regions);
+                    on_support.extend(edge_clip::difference(&all, areas).unwrap_or(all));
+                }
+            }
             layer.regions.extend(own.regions.iter().cloned());
             layer.open_chains += own.open_chains;
             let merge = |into: &mut Vec<(usize, Vec<ExPolygon>)>,
@@ -1069,6 +1081,13 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         modelled.push(model);
         below.push(under);
         shelter.push(shelters);
+        if landed {
+            landings.push(if on_support.is_empty() {
+                Landing::Nowhere
+            } else {
+                Landing::On(on_support)
+            });
+        }
         supports.push(support);
         support_group.push(support_by);
     }
@@ -1178,7 +1197,36 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         times,
         body_keys,
         below: (!alike).then_some(below),
+        landings,
     }
+}
+
+/// A box round a layer's outline with room for its walls: where all that
+/// hangs over air on it lies.
+fn about(regions: &[ExPolygon]) -> Vec<ExPolygon> {
+    let points = || regions.iter().flat_map(|region| &region.contour.points);
+    let room = edge_geom::scaled(1.0);
+    let (Some(left), Some(right), Some(low), Some(high)) = (
+        points().map(|point| point.x).min(),
+        points().map(|point| point.x).max(),
+        points().map(|point| point.y).min(),
+        points().map(|point| point.y).max(),
+    ) else {
+        return Vec::new();
+    };
+    let corner = |x, y| edge_geom::Point2 { x, y };
+    let (left, right, low, high) = (left - room, right + room, low - room, high + room);
+    vec![ExPolygon {
+        contour: edge_geom::Polygon {
+            points: vec![
+                corner(left, low),
+                corner(right, low),
+                corner(right, high),
+                corner(left, high),
+            ],
+        },
+        holes: Vec::new(),
+    }]
 }
 
 #[cfg(test)]

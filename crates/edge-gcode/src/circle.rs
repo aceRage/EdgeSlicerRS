@@ -171,6 +171,7 @@ mod tests {
             paths: &[],
             shelter: &[],
             below,
+            landing: None,
         };
         let mut out = Vec::new();
         let summary = write(&mut out, &[layer(0.2, &[]), layer(0.4, below)], settings).unwrap();

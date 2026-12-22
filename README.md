@@ -1435,8 +1435,9 @@ Known gap: typed settings (values are text until a stage needs them).
     Layers are made ready to route on in parallel, a stretch of them at
     a time, ahead of being written, and a routed travel that would
     leave the bed is not made.
-  - Cooling: a layer shorter than `slow_down_layer_time` is laid out again
-    with its fastest lines slowed, down to `slow_down_min_speed`; the part
+  - Cooling: a layer shorter than `slow_down_layer_time`, timed with
+    acceleration, is laid out again with its fastest lines slowed, down
+    to `slow_down_min_speed`; the part
     fan follows layer time and the auxiliary fan is driven.
   - Fan speed-up (`fan_speedup_time`, `fan_speedup_overhangs`,
     `fan_kickstart`, set on every Elegoo Centauri Carbon): each layer's
@@ -2480,10 +2481,8 @@ and paint made with the desktop app's painting tools goes into the model
 Not done in G-code: the older tree styles (`tree_slim`,
 `tree_strong`, `tree_hybrid`: organic-style trees are built, with a note),
 brims inside holes, draft shields, seams put by Precise Seam
-parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, walls
-slowed over curled edges, preview pictures in the file
-(thumbnails). Bridge fill keeps its own speed along its whole
-length, where the reference also slows it near its anchors. A setting that asks for one of these is listed as a
+parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, preview pictures in the file
+(thumbnails). A setting that asks for one of these is listed as a
 note when the file is written. A template that needs a variable not
 provided stops the export with the variable's name.
 
@@ -2503,6 +2502,51 @@ provided stops the export with the variable's name.
   bed levelling and whatever a printer's macros do are in neither. The
   time at commanded speeds is kept on a line of its own. Cooling still
   slows a layer by its time at commanded speeds, as the reference's does.
+- The filament can be counted up instead of said line by line
+  (`use_relative_e_distances` off, `M82`; `crates/edge-gcode/src/absolute.rs`).
+  Every stage works in relative extrusion and the finished text is turned
+  into absolute, the count started again where the reference starts it
+  again. On `steps` both files feed 1300.7 and 1301.0 mm, as they do in
+  relative, and take as long. Not as the reference: it is done with a prime
+  tower as well, and with a `G92 E0` in the layer change G-code, both of
+  which the reference refuses; the first and last layers of a vase keep
+  their tapering; and a template that leaves `M83` in force is followed by
+  an `M82`, where the reference would extrude the whole count each line.
+- A profile's own G-code where one kind of line follows another
+  (`change_extrusion_role_gcode`, `filament_change_extrusion_role_gcode`,
+  `process_change_extrusion_role_gcode`, in that order, told
+  `extrusion_role`, `last_extrusion_role`, `layer_num` and `layer_z`): on
+  `steps` 194 changes against 198, the four where fill is split otherwise.
+  An acceleration or a jerk it sets holds for the path it was run for.
+  Also `file_start_gcode` ahead of the header, `disable_m73`,
+  `gcode_skip_config_block`, and `retract_after_outer_wall` (14 more
+  retractions in both on `comb`, `retraction_minimum_travel` at 6 mm).
+  `print_order` `as_obj_list` prints the copies on each layer as the
+  project lists them: on `mcbrim_test.3mf` plate 1 the same 288 copies in
+  the same order; the reference also labels 56 that lay nothing there.
+- Extrusion rate smoothing (`max_volumetric_extrusion_rate_slope`, its
+  piece length and "only on external features";
+  `crates/edge-gcode/src/smoothing.rs`): lines laid within 3 mm of each
+  other speed up and slow down so that the volume laid a second changes no
+  faster than asked, over the layer change too. On `steps` with the outer
+  wall at 40 mm/s and 20 mm³/s² a layer's three kinds of line come out in
+  the same pieces at the same mean speeds (inner wall 52 pieces at 123.7
+  mm/s, sparse infill 90 at 179.6), except where the travel between them is
+  another; the largest step in rate goes from 21.0 to 0.96 mm³/s in both.
+  It is worked out after the layer has been slowed to cool, not before, its
+  time counted in, so a layer slowed much has fewer pieces than the
+  reference's. Arcs are off with it, as the setting's own text says.
+- Layer times evened out (`layer_time_speed_smoothing` and its five
+  companions; `crates/edge-gcode/src/layer_time.rs`): long layers sped up,
+  with or without their outer walls, or short ones slowed down, until no
+  layer is further from the one beside it than asked, each layer headed by
+  the reference's `; LAYER_TIME_SPEED_SMOOTH` line. On `steps` at 10 % the
+  times asked of the layers agree to 0.2 s where the layers took as long
+  before; the whole print goes from 4m 48s at its speeds to 3m 19s against
+  3m 18s sped up, and to 5m 38s against 5m 39s slowed down. A printer's own
+  G-code is not retimed here. With absolute extrusion the reference reads
+  the filament wrongly and slows such a print to 37m 35s; here it takes as
+  long as with relative.
 - Acceleration limits for Klipper are written with both `ACCEL_TO_DECEL`
   and `MINIMUM_CRUISE_RATIO`, as the reference writes them: current
   Klipper reads only the second.
@@ -2512,11 +2556,41 @@ keeps only its outer wall, as the reference's `only_one_wall_top` does with
 `top_surface_expansion` at zero (PerimeterGenerator.cpp
 `split_top_surfaces`); what stands on that surface and is too narrow for two
 walls a side, such as lettering, has none laid round it. The other way of
-doing it, with an expansion set, is not ported. Overhangs are measured as the reference measures them, at the
-same places (see "Walls over overhangs" below), but only walls are: the
-reference measures the lines of a bridge too, and slows a wall over lines
-of the layer beneath that it expects to curl
-(`slowdown_for_curled_perimeters`), which is not estimated here.
+doing it, with an expansion set, is
+not ported. Overhangs are measured as the reference measures them, at the
+same places (see "Walls over overhangs" below), walls and the lines of a
+bridge alike: a bridge line that ends half over the edge of its anchor is
+slowed there. With `slowdown_for_curled_perimeters` both are slowed as well
+over edges of the layer beneath that are expected to have curled up
+(`edge-gcode` `curled.rs`), and a wall with nothing under it goes at the last
+overhang speed. The estimate is the reference's with two slips put right: it
+looks for bends by lengths that are off by one piece of the wall, and puts a
+curl where a wall happens to start on a corner. On `flare` (a square post
+that widens; inner walls at 150 mm/s) the print takes 4m 00s there and
+4m 03s here at the speeds written, against 2m 42s and 2m 41s with the
+setting off; 131 and 88 mm of inner wall go at 11 mm/s, and with the slips
+copied 131 and 131. Bridge lines slowed at their ends on `counterbore` with
+18 mm/s for a line half supported: 398 mm there, 394 here, of 1546 and 1543.
+With `over_support_surfaces` walls and undersides over air that come to lie
+on support are laid as the wall or bottom they are part of, with
+`over_support_flow` and `over_support_speed`: everywhere with automatic
+supports but under blockers, only in enforcers with manual ones, and not
+where the supports leave out a short bridge. On `mushroom` 1953 mm of fill
+and 233 mm of wall are named so in both, at the same speeds, and on
+`capblocker` and `capenforcer` (half the cap) 962 and 116 mm, and 976 and
+117 mm, in both. With no gap over the supports
+(`support_top_z_distance` 0) the reference lays all undersides on automatic
+supports as plain bottoms, and here they are still bridges.
+With `adaptive_pressure_advance` the filament's measurements give each wall
+and line its own pressure advance, by its flow and acceleration
+(`edge-gcode` `adaptive.rs`), once the layer's speeds are settled. On
+`mushroom` with flow ratios of 1 every feature is laid at the reference's
+values to 0.001; on a plate with tool changes (`mcbrim_test`) 3646 commands
+there and 3776 here. Four things are not as there: a wall's average flow
+counts the flow ratios (0.036 for 0.035 at a ratio of 0.98), a fan command
+before a wall does not make it take the speed of the feature before,
+measurements that can't be used leave the filament its own value where the
+reference writes 0, and a vase gets it too.
 Infill is not all a port yet: solid lines are joined along
 the walls in sweep order, each to its neighbour on the next row no
 further than three spacings, as the reference's rectilinear fill joins
@@ -2659,6 +2733,11 @@ first of the two purposely different below:
   filament: the reference lays the raft, and a prime tower for the photos.
   Rafts are printed since; the tower is not, and a note says so.
 
+The prime tower on the first layer with `first_layer_travel_acceleration`
+set went at that in the reference and at the first layer's own here; since
+2611c93e95 the reference lays it at the first layer's own as well (500
+against 500 mm/s2 on `mcbrim_test.3mf` with it at 6000).
+
 Different on purpose:
 
 - A bridge over an empty inside runs the short way. The reference at the
@@ -2672,8 +2751,6 @@ Not mended:
 
 - `flush_into_objects` on `bands`: the reference lays no prime tower at
   all, here it is laid as before, with no note. Not looked into.
-- `first_layer_travel_acceleration`: the reference's tower is laid at it on
-  the first layer, here at the first layer's own.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
   height of 0.23 mm on `twotone`, overhang walls 0.013 to 0.024 mm apart
   in width on `mushroom` with `wall_generator` arachne and with
@@ -4964,6 +5041,31 @@ What is left:
   Benchy that is 51 s of the reference's layer time at the speeds
   written, which is most of what is left on it (its walls, gap fill
   and sparse fill are 42 s longer here), and all of the cube's 8 s.
+- Cooling, timed with acceleration. Since the pin of 2611c93e95 the
+  reference takes a layer's time from its own estimator, acceleration
+  and all (CoolingBuffer.cpp `slow_down_layer`), and so does this
+  engine (`crates/edge-gcode/src/clock.rs`, over `edge_time::Moves`):
+  from the limits the printer has been told so far, planned as the
+  reference plans even where the print's own time is planned as Klipper
+  does. Small layers are slowed far less for it, or not at all. Without
+  a printer profile, whose limits it needs, a layer is still timed at
+  its lines' speeds. As each file gives it, reference / before / now:
+
+  | Part | Reference | Before | Now | Now, planned alike |
+  |---|---|---|---|---|
+  | cube | 14m 14s | 15m 16s | 14m 22s | 14m 14s / 14m 15s |
+  | steps | 9m 48s | 10m 29s | 10m 03s | 9m 49s / 9m 52s |
+  | dome | 3m 51s | 4m 18s | 3m 57s | 3m 52s / 3m 51s |
+  | funnel | 6m 46s | 7m 04s | 6m 51s | 6m 46s / 6m 45s |
+
+  The walls' top speed is within 2% on every layer of the cube, the
+  steps and a spiral vase, and the fan's is the same on every layer of
+  all of them. On the dome and the funnel it is up to a fifth off on 11
+  layers of 25 and 3 of 50: the search for the speed ends on any layer
+  from 0.2% short to 1% long, and where the moves hardly reach their
+  speed that is a wide range of speeds. One filament's cooling settings,
+  the one the layer starts with, still go for the whole layer, where the
+  reference slows each filament's lines by its own.
 - The Benchy's surfaces: 3445 mm of top surface against 3453 and
   3490 mm of internal bridge against 3480 (3867 and 3630 before the
   top surfaces were made the reference's, under Top surfaces on slopes

@@ -488,6 +488,9 @@ pub struct IronedLayer<'a> {
     /// surface, and anywhere else a bridge, which is not ironed "on
     /// purpose, as it would likely destroy the bridges".
     pub on_bed: bool,
+    /// What of its faces down lies on support material, and is a bottom
+    /// surface too (`over_support_surfaces`).
+    pub landed: &'a [ExPolygon],
     /// What its fill is made of, as it is filled.
     pub surfaces: &'a [Surface],
     /// The outline of everything on the layer, in whatever filament, as
@@ -584,6 +587,8 @@ pub fn ironing_areas(
                 }
                 if layer.on_bed && irons(IronedSurface::Bottom) && ironing.bottom_shell_layers > 0 {
                     areas.extend(bottom.iter().cloned());
+                } else if ironing.bottom_shell_layers > 0 {
+                    areas.extend(layer.landed.iter().cloned());
                 }
                 // "Add solid fill surfaces. This may not be ideal, as one
                 // will not iron perimeters touching these solid fill

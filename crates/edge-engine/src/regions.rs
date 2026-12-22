@@ -631,8 +631,9 @@ pub(crate) fn per_region(key: &str) -> bool {
 /// not keep two regions' fill apart ([`written_alike`]): how an inner wall
 /// in an overhang's shadow is slowed, how a wall is closed (its gap, its
 /// scarf) and the nozzle wiped off it, and the minimum layer time a layer
-/// with the region on it is paused to make up.
-const WALLS_WRITTEN_BY_REGION: [&str; 24] = [
+/// with the region on it is paused to make up, and whether the way off an
+/// outer wall is always retracted.
+const WALLS_WRITTEN_BY_REGION: [&str; 25] = [
     "seam_gap",
     "seam_slope_type",
     "seam_slope_conditional",
@@ -657,6 +658,7 @@ const WALLS_WRITTEN_BY_REGION: [&str; 24] = [
     "overhang_shadow_distance",
     "overhang_shadow_speed_ratio",
     "min_layer_time_pause",
+    "retract_after_outer_wall",
 ];
 
 /// What the stages worked out region by region read but take from the

@@ -99,6 +99,7 @@ fn layer<'a>(
         paths,
         shelter: &[],
         below: &[],
+        landing: None,
     }
 }
 
