@@ -870,7 +870,10 @@ impl Plan {
         // "seam is on perimeter point": the reference sets a distance
         // squared against the depth, mm² against mm, and so does this.
         let on_point = squared_distance(position, candidate.position) < depth;
-        if on_point && candidate.angle < -1e-4 {
+        // At a hairpin the corner is as good as straight back, and the
+        // overshoot below would throw the place far off: a corner sharper
+        // than about 174 degrees is taken as an outward one.
+        if on_point && candidate.angle < -1e-4 && beta > 0.05 {
             // The outer wall's seam is in an inward corner: the wall
             // behind starts in its own corner, not at the foot of a
             // perpendicular on the nearer edge. The depth is overshot;
@@ -912,6 +915,8 @@ impl Plan {
         if staggered && wall.length_mm() > 0.0 {
             // "fix depth, it is sometimes strongly underestimated"
             let depth = (wall.flow.width as f32).max(depth);
+            // Whole times round end where they started.
+            let depth = depth % (wall.length_mm() as f32);
             (edge, start) = seam::advance(points, edge, start, f64::from(depth) / 1e-6, turned);
         }
         placed((edge, start))
