@@ -175,6 +175,9 @@ fn a_filament_preset_serves_every_filament_of_the_model() {
         let mut loaded = opened.place().unwrap();
         // The project describes two filaments; print part of it in a third.
         loaded.bodies[0].filament = 3;
+        if let Some((object, part)) = loaded.bodies[0].part {
+            loaded.own[object].volumes[part].filament = Some(3);
+        }
         loaded
     };
 
