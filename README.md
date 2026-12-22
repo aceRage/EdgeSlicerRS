@@ -1755,7 +1755,8 @@ Known gap: typed settings (values are text until a stage needs them).
     the speed the tower is laid at (the first layer's, or
     `wipe_tower_max_purge_speed` held to the infill's) up to all of it
     (`toolchange_Wipe`); with `wipe_tower_stagger_toolchange_start` each
-    change starts its rows somewhere else in its block, in turn. The
+    change starts its rows somewhere else in its block, in turn (on
+    Bambu's tower at the next of its block's four corners). The
     tower's lines lay their own cross-section, no flow ratio applied, as
     the reference's tower writes them, at `initial_layer_acceleration` on
     the first layer and `prime_tower_acceleration` above it, or
@@ -2216,6 +2217,17 @@ nozzle's size (EdgeSlicer's per-nozzle processes,
 filament's purge and ramming at its own nozzle's width over a structure
 of the finest nozzle's (WipeTower.cpp `tool_line_width`, 100 % of the
 reference's tower lines on the fixtures where the tool order agrees).
+Where only the larger nozzle prints on the bed, the first layer is half
+its diameter instead of the height set, or the highest from there down to a
+quarter that the finer nozzle's parts clear (2026-12-22;
+AdaptiveLayerMerge.cpp `mixed_plate_bed_first_layer`: 0.3 mm for a 0.6
+nozzle under a 0.4's part, as the reference's file has it), and that is
+said; so is a layer height outside the finest nozzle's range, or of which no
+whole number falls in the larger's. The reference then also lays the
+tower in slabs, each nozzle's at its own width, which is not done: the
+tower stays at the finest nozzle's width there. With both nozzles on the bed
+and a first layer too thin for the larger the reference lays that nozzle's
+first layers as one slab; here they are printed as they are, with a note.
 A filament pinned to a rack nozzle of another size prints the same way,
 with a process of that size (the reference's size tools, "T2:0.6").
 Refused there: an automatic filament map, layers the reference would

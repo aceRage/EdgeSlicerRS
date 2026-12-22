@@ -144,6 +144,9 @@ pub struct Settings {
     /// `prime_tower_line_ironing`, `prime_tower_flat_ironing` (only with
     /// the wall gap), and `prime_tower_ironing_speed` in mm/min.
     pub line_ironing: bool,
+    /// Each purge into a block starts at the next of its corners
+    /// (`wipe_tower_stagger_toolchange_start`).
+    pub stagger: bool,
     pub flat_ironing: bool,
     pub ironing_speed: f32,
     /// `wipe_tower_wall_gap` (Bambu's `prime_tower_skip_points`).
@@ -733,6 +736,7 @@ impl Settings {
             infill_gap,
             framework: flag("prime_tower_enable_framework", false)?,
             line_ironing: flag("prime_tower_line_ironing", true)?,
+            stagger: flag("wipe_tower_stagger_toolchange_start", false)?,
             flat_ironing: flag("prime_tower_flat_ironing", false)? && wall_gap,
             ironing_speed: number("prime_tower_ironing_speed", 10.0)? as f32 * 60.0,
             wall_gap,
