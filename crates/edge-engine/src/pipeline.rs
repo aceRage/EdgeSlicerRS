@@ -4394,6 +4394,14 @@ impl Sliced {
         (Cow::Owned(perimeters), Cow::Owned(fills))
     }
 
+    /// Whether lines of one layer differ in height, so that each says its
+    /// own: objects of their own layer heights, or a prime tower whose
+    /// layers without a change are laid as one (GCode.cpp
+    /// `tower_height_tag`).
+    fn states_heights(&self) -> bool {
+        self.below.is_some() || !self.tower_settings.combined_most.is_empty()
+    }
+
     /// What the settings asked for that is not done, each with what is
     /// done instead.
     pub fn notes(&self) -> impl Iterator<Item = &String> {
@@ -4487,7 +4495,7 @@ impl Sliced {
             print.tower_envelope = self.tower.envelope;
             print.tower_footprint = self.tower.footprint;
             print.tower_mesh_bottom = self.tower.mesh_bottom;
-            print.own_heights = self.below.is_some();
+            print.own_heights = self.states_heights();
             if let Some((plate, x, y)) = self.tower_moved_to {
                 state_tower_place(&mut print.config, plate, x, y);
             }
@@ -4526,7 +4534,7 @@ impl Sliced {
                 Some(region) => {
                     let mut print = PrintSettings::for_filament(&region.settings, filament - 1)?;
                     print.produced_at = Some(produced_at.to_owned());
-                    print.own_heights = self.below.is_some();
+                    print.own_heights = self.states_heights();
                     print.calibration = prints.first().and_then(|first| first.calibration.clone());
                     region_prints.push(print);
                     Some(region_prints.len() - 1)
@@ -4563,7 +4571,7 @@ impl Sliced {
                         None => {
                             let mut print = PrintSettings::for_filament(settings, filament - 1)?;
                             print.produced_at = Some(produced_at.to_owned());
-                            print.own_heights = self.below.is_some();
+                            print.own_heights = self.states_heights();
                             print.calibration =
                                 prints.first().and_then(|first| first.calibration.clone());
                             region_prints.push(print);

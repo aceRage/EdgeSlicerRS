@@ -1684,7 +1684,8 @@ Known gap: typed settings (values are text until a stage needs them).
     `prime_tower_max_speed`) are read for it, as the reference reads
     them from a Bambu project. Not done, each said in a note where set:
     a smooth timelapse's tower on every layer, sparse layers combined
-    into one (`wipe_tower_sparse_layers_combination`), the tower's own
+    into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
+    the tower's own
     acceleration (`prime_tower_acceleration`) and tower interfaces
     (`wipe_tower_interface_*`, `enable_tower_interface_features`). A
     plain (rectangle) wall is laid at the tower's wall speed, as the

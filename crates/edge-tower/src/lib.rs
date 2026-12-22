@@ -265,6 +265,12 @@ pub struct TowerSettings {
     /// unless a smooth timelapse wants a tower on every layer
     /// (WipeTower.cpp `wipe_tower_sparse_layers_skipped`).
     pub skip_sparse: bool,
+    /// A run of the tower's layers with no tool change is laid as one
+    /// thicker layer (`wipe_tower_sparse_layers_combination`), no thicker
+    /// than this, by filament: the `max_layer_height` of its nozzle. Empty
+    /// where they are laid one by one (WipeTower.cpp
+    /// `wipe_tower_sparse_layers_combined`).
+    pub combined_most: Vec<f64>,
     /// Settings present in the input that are not honoured, each with what
     /// is done instead.
     pub unsupported: Vec<String>,
@@ -323,6 +329,7 @@ impl Default for TowerSettings {
             forced_filament: false,
             cone_wall: false,
             skip_sparse: false,
+            combined_most: Vec::new(),
             unsupported: Vec::new(),
         }
     }
@@ -366,6 +373,11 @@ impl TowerSettings {
             && settings
                 .flag("wipe_tower_no_sparse_layers")?
                 .unwrap_or(false)
+            && settings.text("timelapse_type") != Some("1");
+        // Nor are layers laid as one then, or where they are left out.
+        let combined = enabled
+            && !skip_sparse
+            && settings.flag("wipe_tower_sparse_layers_combination")? == Some(true)
             && settings.text("timelapse_type") != Some("1");
         // Print.cpp `is_BBL_printer`, as the command line sets it: the
         // printer model's name, or failing that the preset's.
@@ -469,6 +481,10 @@ impl TowerSettings {
         } else {
             ramming
         };
+        let combined_most = match combined && !bambu_tower {
+            true => most_by_filament(settings, count, single_nozzle)?,
+            false => Vec::new(),
+        };
         let purge_in = settings.flag("purge_in_prime_tower")?.unwrap_or(true);
         let purge_in_tower = single_nozzle && purge_in && !bambu_tower;
         let flush_matrix: Vec<f64> = settings
@@ -535,7 +551,7 @@ impl TowerSettings {
             let on = |key: &str| settings.text(key).is_some_and(|value| value != "0");
             // Leaving the layers out wins over laying them as one
             // (WipeTower.cpp `wipe_tower_sparse_layers_combined`).
-            if on("wipe_tower_sparse_layers_combination") && !skip_sparse {
+            if combined {
                 unsupported.push(
                     "wipe_tower_sparse_layers_combination \"1\": the tower's layers with no tool \
                      change are laid one by one, where the reference lays a run of them as one"
@@ -674,6 +690,7 @@ impl TowerSettings {
             forced_filament: number("wipe_tower_filament", 0.0)? > 0.0,
             cone_wall: wall_kind == Some("cone"),
             skip_sparse,
+            combined_most,
             unsupported,
         })
     }
@@ -2200,6 +2217,61 @@ pub fn plan(
     plan_changes(&changes, heights, settings)
 }
 
+/// The tallest layer the nozzle of each of `count` filaments lays: its
+/// `max_layer_height`, or three quarters of its width where none is given
+/// (WipeTower.cpp `filament_max_layer_height`).
+fn most_by_filament(
+    settings: &Settings,
+    count: usize,
+    single_nozzle: bool,
+) -> Result<Vec<f64>, ConfigError> {
+    let list = |key: &str| settings.floats(key).map(Option::unwrap_or_default);
+    let (most, widths) = (list("max_layer_height")?, list("nozzle_diameter")?);
+    Ok((0..count.max(1))
+        .map(|filament| {
+            let nozzle = if single_nozzle { 0 } else { filament };
+            let of = |all: &[Option<f64>]| all.get(nozzle).or(all.first()).copied().flatten();
+            of(&most)
+                .filter(|most| *most > 0.0)
+                .unwrap_or(0.75 * of(&widths).unwrap_or(0.4))
+        })
+        .collect())
+}
+
+/// Folds each run of layers without a tool change into its last, whose
+/// height becomes the run's, and marks the others as not laid. A run ends
+/// before the layer that would make it higher than `most` for the filament
+/// in hand, and the tower's first layer, which has the brim, is in none
+/// (WipeTower.cpp `combine_sparse_wipe_tower_layers`, WipeTower.hpp
+/// `combine_sparse_wipe_tower_plan`).
+fn combine_sparse(changes: &[Vec<Change>], heights: &mut [f64], laid: &mut [bool], most: &[f64]) {
+    let mut in_hand = (changes.iter().flatten().next())
+        .and_then(|change| change.old)
+        .unwrap_or(0);
+    let mut pending = 0.0;
+    for layer in 0..laid.len() {
+        if let Some(change) = changes[layer].last() {
+            in_hand = change.filament;
+        }
+        if layer == 0 || !changes[layer].is_empty() {
+            pending = 0.0;
+            continue;
+        }
+        let merged = pending + heights[layer];
+        let most = most.get(in_hand).or(most.first()).copied().unwrap_or(0.0);
+        let next_takes_it = laid.get(layer + 1).is_some()
+            && changes[layer + 1].is_empty()
+            && merged + heights[layer + 1] <= most + 1e-4;
+        if next_takes_it {
+            laid[layer] = false;
+            pending = merged;
+        } else {
+            heights[layer] = merged;
+            pending = 0.0;
+        }
+    }
+}
+
 /// [`plan`], with what each change lays down given with it: on a
 /// printer of one nozzle, the flushing volume between the two filaments
 /// ([`TowerSettings::wipe_volume`]). Blocks are planned each from its own
@@ -2231,9 +2303,16 @@ pub fn plan_changes(
     // first layer planned for it; GCode.cpp `is_empty_wipe_tower_gcode`,
     // which leaves it out when it has no change).
     let skip = settings.skip_sparse;
-    let laid: Vec<bool> = (0..=last)
+    let mut laid: Vec<bool> = (0..=last)
         .map(|layer| !skip || !changes[layer].is_empty())
         .collect();
+    // Or a run of those that have none is laid as one, by its last.
+    let own_heights = heights;
+    let mut heights = heights.to_vec();
+    if !settings.combined_most.is_empty() {
+        combine_sparse(changes, &mut heights, &mut laid, &settings.combined_most);
+    }
+    let heights = &heights[..];
     // With a band to each kind of material, those say how deep each layer
     // is and where its changes go.
     let banded_at =
@@ -2306,7 +2385,7 @@ pub fn plan_changes(
     let shape = Shape {
         span,
         blocks: (banded.as_ref()).map_or_else(|| blocks_at(span), |b| f64::from(b.total())),
-        height: heights[..=last].iter().sum(),
+        height: own_heights[..=last].iter().sum(),
         line,
         wall: settings.wall,
         blocks32: most32,
@@ -2375,7 +2454,7 @@ pub fn plan_changes(
     for layer in 0..=last {
         let first = layer == 0;
         let height = heights[layer];
-        top += height;
+        top += own_heights[layer];
         if laid[layer] {
             tower_top += height;
         }
@@ -4856,6 +4935,61 @@ mod tests {
             same.layers[1].changes[1].lines[0].points,
             old.layers[1].changes[1].lines[0].points
         );
+    }
+
+    #[test]
+    fn layers_without_a_change_are_laid_as_one_up_to_the_nozzle_s_most() {
+        let change = |filament: usize| Change {
+            ram: None,
+            volume: 45.0,
+            filament,
+            old: Some(1 - filament),
+        };
+        // Changes on layers 3 and 9, to filament 1 and back.
+        let mut changes = vec![Vec::new(); 10];
+        changes[3] = vec![change(1)];
+        changes[9] = vec![change(0)];
+        let settings = TowerSettings {
+            combined_most: vec![0.32, 0.45],
+            ..on()
+        };
+        let heights = [0.2, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15];
+        let tower = plan_changes(&changes, &heights, &settings).unwrap();
+        let laid: Vec<(usize, f64)> = (tower.layers.iter().enumerate())
+            .filter_map(|(index, layer)| Some((index, layer.finish.first()?.flow.height)))
+            .map(|(index, height)| (index, (height * 1e6).round() / 1e6))
+            .collect();
+        // Two of filament 0's fit under 0.32, three of filament 1's under
+        // 0.45 and the last two are left; the first layer and those with a
+        // change are laid as they are.
+        assert_eq!(
+            laid,
+            [
+                (0, 0.2),
+                (2, 0.3),
+                (3, 0.15),
+                (6, 0.45),
+                (8, 0.3),
+                (9, 0.15)
+            ]
+        );
+        // They stand at the print's own heights, not lower.
+        assert!(tower.layers.iter().all(|layer| layer.z.is_none()));
+
+        let read = |more: &str| {
+            let json = format!(
+                r#"{{"enable_prime_tower": "1", "wipe_tower_sparse_layers_combination": "1",
+                    "filament_colour": ["a", "b"], "nozzle_diameter": ["0.4", "0.6"],
+                    "max_layer_height": ["0.32", "0"], "single_extruder_multi_material": "0"{more}}}"#
+            );
+            let read = TowerSettings::from_settings(&Settings::from_json(&json).unwrap(), 0);
+            read.unwrap().combined_most
+        };
+        let most = read("");
+        assert!((most[0] - 0.32).abs() < 1e-9 && (most[1] - 0.45).abs() < 1e-9);
+        // Left out altogether, or wanted on every layer, none are.
+        assert!(read(r#", "wipe_tower_no_sparse_layers": "1""#).is_empty());
+        assert!(read(r#", "timelapse_type": "1""#).is_empty());
     }
 
     #[test]
