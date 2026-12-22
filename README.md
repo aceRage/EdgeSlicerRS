@@ -874,12 +874,13 @@ Working:
   the objects have a filament in common and stand clear of each other and
   of the tower, and only if the print makes fewer changes for it. The
   nozzle goes from one to the next over the top of the pass. Bambu Lab's
-  tower takes such a plate too, on one nozzle and on two (every tower
-  line the reference's on 26 plates of the X1C, A1, H2D and H2C, but for
-  one thing done otherwise on purpose: where a layer of the tower loads
-  one filament twice, for two layers of the print, the reference flushes
-  and rams both changes as the first, and here each is done for the
-  filament and nozzle it comes from).
+  tower takes such a plate too, on one nozzle and on two (32 plates of
+  the X1C, A1, H2D and H2C lay the reference's tower layer by layer,
+  the brim's lines divided otherwise on some, but for one thing done
+  otherwise on purpose: where a layer of the tower loads one filament
+  twice, for two layers of the print, the reference flushes and rams both
+  changes as the first, and here each is done for the filament and nozzle
+  it comes from).
   Not as the reference: `seam_slope_start_height` given in mm and the height a seam is placed
   at go by the step from the layer before where objects of their own
   heights share a layer. Parity (`edge-parity`, each object's layers and
