@@ -341,3 +341,94 @@ impl Writer<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filled(template: &str, variables: &Variables) -> String {
+        edge_template::expand(template, variables).unwrap()
+    }
+
+    #[test]
+    fn a_template_is_told_the_time_the_file_was_made() {
+        // SOURCE_DATE_EPOCH=1700000000, as the K2's date line has it.
+        let mut variables = Variables::default();
+        time(&mut variables, "2023-11-14 at 22:13:20");
+        assert_eq!(
+            filled(
+                "{year}-{month}-{day} {hour}:{minute}:{second} [timestamp]",
+                &variables
+            ),
+            "2023-11-14 22:13:20 20231114-221320"
+        );
+    }
+
+    #[test]
+    fn a_template_is_told_the_files_name_and_the_copies() {
+        let label = |name: &str, copy: usize| ObjectLabel {
+            name: name.to_owned(),
+            object: 0,
+            copy,
+            unique: copy,
+            identify: 0,
+            centre: [0.0; 2],
+            hull: Vec::new(),
+            bounds: [0.0; 6],
+        };
+        let mut variables = Variables::default();
+        copies(
+            &mut variables,
+            &[label("clip.v2.stl", 0), label("clip.v2.stl", 1)],
+        );
+        assert_eq!(
+            filled(
+                "[input_filename_base] [input_filename] {num_objects} {num_instances}",
+                &variables
+            ),
+            "clip.v2 clip.v2.gcode 1 2"
+        );
+        let mut none = Variables::default();
+        copies(&mut none, &[]);
+        assert!(edge_template::expand("[input_filename_base]", &none).is_err());
+    }
+
+    /// The reference's own figures for a Wondermaker ZR Ultra (the margin
+    /// 5 mm, points 40 mm apart) and a Centauri Carbon 2 (none, 22 mm).
+    #[test]
+    fn the_bed_mesh_is_the_first_layers_part_of_the_bed() {
+        let mesh = |least: &str, most: &str, apart: &str, margin: &str, first: [f64; 4]| {
+            let mut variables = Variables::default();
+            for (name, value) in [
+                ("bed_mesh_min", least),
+                ("bed_mesh_max", most),
+                ("bed_mesh_probe_distance", apart),
+                ("adaptive_bed_mesh_margin", margin),
+                ("gcode_flavor", "klipper"),
+            ] {
+                variables.set(name, Value::text(value));
+            }
+            bed_mesh(&mut variables, first);
+            filled(
+                "{adaptive_bed_mesh_min[0]},{adaptive_bed_mesh_min[1]} \
+                 {adaptive_bed_mesh_max[0]},{adaptive_bed_mesh_max[1]} \
+                 {bed_mesh_probe_count[0]},{bed_mesh_probe_count[1]} [bed_mesh_algo]",
+                &variables,
+            )
+        };
+        assert_eq!(
+            mesh(
+                "10,10",
+                "290,290",
+                "40,40",
+                "5",
+                [12.0, 140.5, 164.0, 233.2]
+            ),
+            "10,135.5 169,238.2 5,4 bicubic"
+        );
+        assert_eq!(
+            mesh("10,10", "243,245", "22,22", "0", [9.0, 118.5, 142.5, 250.0]),
+            "10,118.5 142.5,245 8,7 bicubic"
+        );
+    }
+}

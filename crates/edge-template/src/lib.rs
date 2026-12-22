@@ -617,4 +617,34 @@ mod tests {
         variables.set("bed", Value::Int(20));
         assert_eq!(expand(template, &variables).unwrap(), "cold");
     }
+
+    #[test]
+    fn an_entry_of_a_list_is_told_by_its_number_too() {
+        // PlaceholderParser.cpp `legacy_variable_expansion`.
+        assert_eq!(expanded("M104 S[nozzle_temperature_1]"), "M104 S240");
+        assert!(expand("[nothing_1]", &variables()).is_err());
+    }
+
+    #[test]
+    fn a_switch_is_compared_with_true_and_false() {
+        // Prusa's INDX asks for `enable_prime_tower == false`.
+        let mut variables = variables();
+        for (stored, off) in [("0", "yes"), ("1", "no")] {
+            variables.set("enable_prime_tower", Value::text(stored));
+            let asked = "{if enable_prime_tower == false}yes{else}no{endif}";
+            assert_eq!(expand(asked, &variables).unwrap(), off);
+            let asked = "{if enable_prime_tower != true}yes{else}no{endif}";
+            assert_eq!(expand(asked, &variables).unwrap(), off);
+        }
+    }
+
+    #[test]
+    fn a_global_and_what_a_template_may_set_outlast_it() {
+        let mut variables = variables();
+        let text = "{global tool_ready = 3; layer_z = 9; travel_speed = 1}";
+        expand_outputs(text, &mut variables, &["layer_z"]).unwrap();
+        let later = "{tool_ready} {layer_z} {travel_speed}";
+        let later = expand_outputs(later, &mut variables, &[]).unwrap();
+        assert_eq!(later, "3 9 500");
+    }
 }

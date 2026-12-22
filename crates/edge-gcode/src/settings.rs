@@ -3781,6 +3781,37 @@ mod tests {
     }
 
     #[test]
+    fn a_filaments_own_length_at_a_tool_change_replaces_the_printers() {
+        let read = |own: &str| {
+            let json = format!(
+                r#"{{"retract_length_toolchange": ["1.4"], "filament_retract_length_toolchange": ["{own}"]}}"#
+            );
+            PrintSettings::from_settings(&Settings::from_json(&json).unwrap())
+                .unwrap()
+                .retract_length_toolchange
+        };
+        assert_eq!(read("5.004"), 5.004);
+        assert_eq!(read("nil"), 1.4);
+    }
+
+    #[test]
+    fn templates_are_told_which_presets_were_chosen() {
+        let settings = PrintSettings::from_settings(
+            &Settings::from_json(
+                r#"{"printer_settings_id": "Snapmaker A350 (0.4 nozzle)", "print_settings_id": "0.20 Standard",
+                    "filament_settings_id": ["PLA", "PETG"]}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let text = "[printer_preset]|[print_preset]|{filament_preset[1]}";
+        assert_eq!(
+            edge_template::expand(text, &settings.variables).unwrap(),
+            "Snapmaker A350 (0.4 nozzle)|0.20 Standard|PETG"
+        );
+    }
+
+    #[test]
     fn a_filaments_retraction_is_what_templates_read() {
         let read =
             |json: &str| PrintSettings::from_settings(&Settings::from_json(json).unwrap()).unwrap();

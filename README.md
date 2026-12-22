@@ -1932,15 +1932,23 @@ Known gap: typed settings (values are text until a stage needs them).
   in the reference, the expanded start G-code is identical to the
   reference's on every line. A bare model exports with a printer's own
   G-code when `--machine`, `--process` and `--filament` name its presets.
-  No shipped printer's template is refused for its grammar on a plate of
-  two filaments (the Kobra X's own filament change: 30 of 31 the
+  No shipped printer's template is refused, neither for its grammar nor
+  for a variable: with their own default presets, 1,044 of the 1,048
+  shipped machine presets slice a small box in one filament where it
+  stands (`--arrange 0`; the other four name a filament preset their
+  vendor does not have, and on 29 the arranger finds the box no place), and 1,023 a
+  plate in two (the Kobra X's own filament change: 30 of 31 the
   reference's to the line, the other but for one fan command; a CORE
-  One's `M600`: all 31). `random()` gives the same numbers each time a print
-  is sliced, where the reference's change with the clock. Some variables
-  are not given yet, and a template that names one is refused with its
-  name: `printer_preset` (Snapmaker's older printers), `adaptive_bed_mesh_min`
-  (Centauri Carbon 2), `extruded_weight_total` (Prusa), `extruded_volume`,
-  `e_retracted`, `first_layer_print_min_0`, `input_filename_base`, `year`.
+  One's `M600`: all 31). Templates are told the presets' names, the
+  model's (`input_filename_base`), the ground the bed's mesh is probed on
+  (`adaptive_bed_mesh_min` and the like), the plastic each filament has
+  laid (`extruded_weight`), where the nozzle is (`position`, `zhop`) and
+  how far each filament is pulled back (`e_retracted`), and what one sets
+  of the last three is gone on from. A variable that is not known where a
+  template stands is refused with its name. `random()` gives the same
+  numbers each time a print is sliced, where the reference's change with
+  the clock, and `year` to `second` are the time in the file's first line,
+  in UTC (so `SOURCE_DATE_EPOCH` sets them), not the computer's own.
 - G-code set at layers (the layers slider's "Add Pause", "Add Custom
   G-code", "Add Custom Template" and "Change Filament", kept per plate in
   `Metadata/custom_gcode_per_layer.xml`): read, kept with the plate

@@ -1073,4 +1073,28 @@ mod tests {
         let grouped = group(&mixed, vec![vec![0, 1]], &[], None, false, &[]).unwrap();
         assert_eq!(grouped.grouping.unwrap().filament_map, [2, 1]);
     }
+
+    #[test]
+    fn the_default_flushing_volumes_do_for_any_number_of_filaments() {
+        let four: Vec<f64> = (0..16)
+            .map(|at| if at % 5 == 0 { 0.0 } else { 280.0 })
+            .collect();
+        assert_eq!(for_as_many(four.clone(), 1, 2), [0.0]);
+        assert_eq!(for_as_many(four.clone(), 2, 2), [0.0, 280.0, 280.0, 0.0]);
+        assert_eq!(for_as_many(four.clone(), 4, 2), four);
+        // One that says something of its own is not cut to fit.
+        let mut own = four;
+        own[1] = 199.0;
+        assert_eq!(for_as_many(own.clone(), 2, 2), own);
+    }
+
+    #[test]
+    fn filaments_without_colours_are_counted_too() {
+        let count = |json: &str| filament_count(&Settings::from_json(json).unwrap());
+        assert_eq!(count(r#"{"filament_diameter": ["1.75", "1.75"]}"#), 2);
+        assert_eq!(
+            count(r##"{"filament_colour": ["#FFFFFF"], "filament_diameter": ["1.75", "1.75"]}"##),
+            2
+        );
+    }
 }

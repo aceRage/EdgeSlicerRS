@@ -3899,6 +3899,11 @@ mod tests {
         assert!(reach > 4.5 && reach <= 5.0 + spacing / 2.0);
         // The ground it takes is known, for the skirt and the bed's
         // edge: out to the edge of the outermost line.
+        // To those lines' middles, as the reference tells the skirt.
+        let corners = tower.corners.unwrap();
+        for (corner, side) in corners.iter().zip([min_x, min_y, max_x, max_y]) {
+            assert!((corner - side).abs() < 1e-3, "{corners:?}");
+        }
         let [a, b, c, d] = tower.footprint.unwrap();
         for (ground, line) in [
             (a, min_x - 0.25),
