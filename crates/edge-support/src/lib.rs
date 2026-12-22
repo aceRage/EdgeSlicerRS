@@ -4,7 +4,8 @@
 //!
 //! Two styles: normal supports, here, a first working version of the
 //! reference's rather than a port of it; and tree supports, in `tree/`, a
-//! port of the reference's organic trees.
+//! port of the reference's organic trees and, in `tree/older/`, of its
+//! older styles: `tree_slim`, `tree_strong` and `tree_hybrid`.
 //! They share the gaps above, beside and below a support; overhangs are
 //! found each its own way, as in the reference. Normal supports use:
 //!
@@ -25,8 +26,7 @@
 //! stand on. The grid here is always square to the bed, whatever
 //! `support_angle`.
 //!
-//! Not done: the "snug" and the older tree styles, and bridges left
-//! unsupported.
+//! Not done: the "snug" style, and bridges left unsupported.
 
 mod groups;
 mod loops;

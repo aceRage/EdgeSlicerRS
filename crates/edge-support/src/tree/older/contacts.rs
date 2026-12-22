@@ -249,7 +249,7 @@ fn half_across([x0, y0, x1, y1]: [Coord; 4]) -> f64 {
 }
 
 /// Where a ring turns by more than 45 degrees.
-fn corners(ring: &Polygon) -> impl Iterator<Item = Point2> + '_ {
+pub(super) fn corners(ring: &Polygon) -> impl Iterator<Item = Point2> + '_ {
     let points = &ring.points;
     let count = points.len();
     (0..count)
@@ -268,7 +268,7 @@ fn corners(ring: &Polygon) -> impl Iterator<Item = Point2> + '_ {
 }
 
 /// Points along a ring, from its first one, `step` apart.
-fn evenly(ring: &Polygon, step: Coord) -> Vec<Point2> {
+pub(super) fn evenly(ring: &Polygon, step: Coord) -> Vec<Point2> {
     let points = &ring.points;
     let step = step.max(1) as f64;
     let mut out = Vec::new();

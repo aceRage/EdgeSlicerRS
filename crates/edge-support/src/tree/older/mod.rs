@@ -18,6 +18,8 @@ mod draw;
 mod nodes;
 pub(crate) mod raft;
 mod space;
+#[cfg(test)]
+mod tests;
 
 use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};

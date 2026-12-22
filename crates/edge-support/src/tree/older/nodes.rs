@@ -192,7 +192,7 @@ impl Nodes {
 /// The least tree over some points, as each one's neighbours
 /// (MinimumSpanningTree.cpp `prim`): of two as near, the one further left,
 /// then the lower. `points` are in that order.
-fn spanning_tree(points: &[Point2]) -> Vec<Vec<usize>> {
+pub(super) fn spanning_tree(points: &[Point2]) -> Vec<Vec<usize>> {
     let square = |a: Point2, b: Point2| {
         let (x, y) = (unscaled(b.x - a.x), unscaled(b.y - a.y));
         x * x + y * y
@@ -224,7 +224,7 @@ fn spanning_tree(points: &[Point2]) -> Vec<Vec<usize>> {
 }
 
 /// Whether the line from `a` to `b` meets an outline (`intersection_ln`).
-fn crosses(regions: &[ExPolygon], a: Point2, b: Point2) -> bool {
+pub(super) fn crosses(regions: &[ExPolygon], a: Point2, b: Point2) -> bool {
     let side = |a: Point2, b: Point2, p: Point2| -> i128 {
         (i128::from(b.x - a.x) * i128::from(p.y - a.y)
             - i128::from(b.y - a.y) * i128::from(p.x - a.x))
