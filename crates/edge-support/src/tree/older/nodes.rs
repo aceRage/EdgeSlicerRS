@@ -450,7 +450,7 @@ fn merge(
                 return Ok(Merge::Pair {
                     other: ids[other],
                     position,
-                    to_bed: !contains(&*space.collision(0.0, next)?, position),
+                    to_bed: !contains(&space.collision(0.0, next)?, position),
                 });
             }
             // Not one at the end of a line, which would have to move
@@ -528,7 +528,7 @@ fn fate(
     }
     if node.area {
         let over = std::slice::from_ref(&node.overhang);
-        return Ok(Move::Area(diff(over, &*space.collision(0.0, layer - 1)?)?));
+        return Ok(Move::Area(diff(over, &space.collision(0.0, layer - 1)?)?));
     }
     let near = space.collision(0.0, layer)?;
     if group > 0 && contains(&near, node.position) {

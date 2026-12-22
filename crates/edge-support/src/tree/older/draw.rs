@@ -340,7 +340,12 @@ impl Layer<'_> {
         let (mut base, mut floors) = (base, Polys::new());
         let heights = &self.rules.heights;
         let gap = self.job.settings.bottom_z_distance;
-        let dense = self.job.settings.interface_bottom_layers as f64 * self.rules.layer_height;
+        // As deep as the part that asks for the most.
+        let most = (self.claims.settings.iter())
+            .map(|own| own.interface_bottom_layers)
+            .max()
+            .unwrap_or(0);
+        let dense = most as f64 * self.rules.layer_height;
         // From the lowest that reaches this layer.
         let mut under = self.layer;
         let mut depth = 0.0;
@@ -349,12 +354,13 @@ impl Layer<'_> {
             depth += heights[under];
         }
         let bottom = self.rules.tops[self.layer] - heights[self.layer];
-        for layer in under..self.layer {
+        let below = stands.iter().enumerate().take(self.layer).skip(under);
+        for (layer, stands) in below {
             let from = bottom - self.rules.tops[layer];
             if from < gap - EPSILON {
-                base = diff(&base, &stands[layer])?;
+                base = diff(&base, stands)?;
             } else if from < gap + dense - EPSILON {
-                let floor = intersection(&base, &stands[layer])?;
+                let floor = intersection(&base, stands)?;
                 let floor = self.dense_over(&floor, layer, from - gap)?;
                 base = diff(&base, &floor)?;
                 floors.extend(floor);
