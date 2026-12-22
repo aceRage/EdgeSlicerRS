@@ -427,6 +427,22 @@ fn landings_of(
         .collect()
 }
 
+/// How long a bridge the supports leave to itself, in mm, 0 for none: trees
+/// that find what to hold up for themselves leave out the short ones, and
+/// where they are laid by hand all that is asked for is held up
+/// (PrintObject.cpp `over_support_settings`, `bridgeable` for `stTreeAuto`).
+/// The walls over support go by the same (`bridges_left_out` in
+/// `edge-gcode`).
+fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f64, Failure> {
+    if support.style != edge_support::Style::Tree || !support.auto {
+        return Ok(0.0);
+    }
+    Ok(settings
+        .float("max_bridge_length")?
+        .unwrap_or(10.0)
+        .max(0.0))
+}
+
 /// Supports for each object by itself, laid about its own middle, as the
 /// reference makes them for each object alone (PrintObject.cpp
 /// `generate_support_material`, with the object's layers about its
@@ -1832,14 +1848,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             Vec::new()
         };
-        let bridgeable = if support.style == edge_support::Style::Tree {
-            settings
-                .float("max_bridge_length")?
-                .unwrap_or(10.0)
-                .max(0.0)
-        } else {
-            0.0
-        };
+        let bridgeable = bridges_left_out(settings, &support)?;
         // Which of a filament's or a region's faces do: one that asks for it.
         let over_support_of: Vec<Option<edge_infill::OverSupport<'_>>> = (stages.iter())
             .map(|own| {
@@ -5278,6 +5287,30 @@ mod tests {
             assert_eq!(first, second);
         }
         assert!(held > 0, "the shelves needed supports");
+    }
+
+    #[test]
+    fn only_trees_that_find_their_own_overhangs_leave_short_bridges_out() {
+        for (kind, length) in [
+            ("tree(auto)", 8.0),
+            ("tree(manual)", 0.0),
+            ("normal(auto)", 0.0),
+            ("normal(manual)", 0.0),
+        ] {
+            let settings = Settings::from_json(&format!(
+                r#"{{"enable_support": "1", "support_type": "{kind}", "max_bridge_length": "8"}}"#
+            ))
+            .unwrap();
+            let support = SupportSettings::from_settings(&settings).unwrap();
+            assert_eq!(
+                bridges_left_out(&settings, &support).unwrap(),
+                length,
+                "{kind}"
+            );
+            // As the walls have it.
+            let walls = edge_gcode::PrintSettings::for_filament(&settings, 0).unwrap();
+            assert_eq!(walls.bridges_left_out, length, "{kind}");
+        }
     }
 
     #[test]
