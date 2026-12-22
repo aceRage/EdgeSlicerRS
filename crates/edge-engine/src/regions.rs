@@ -1984,6 +1984,19 @@ pub(crate) fn support_annotations(
     Ok(annotations)
 }
 
+/// Whether supports are painted onto an upright part of an object, which
+/// the reference grows branches to and [`project_down`]
+/// leaves out.
+pub(crate) fn paints_a_wall(object: &crate::OwnObject) -> bool {
+    object.support_paint.iter().any(|(triangle, kind)| {
+        let [a, b, c] = triangle.map(|corner| corner.map(f64::from));
+        let across =
+            |i: usize, j: usize| (b[i] - a[i]) * (c[j] - a[j]) - (b[j] - a[j]) * (c[i] - a[i]);
+        let upright = across(0, 1) == 0.0 && (across(1, 2) != 0.0 || across(2, 0) != 0.0);
+        *kind == edge_3mf::SeamPaint::Enforcer && upright
+    })
+}
+
 /// Whether an object or a part of one names a filament for the supports it
 /// has.
 pub(crate) fn own_support_filament(
@@ -3101,6 +3114,30 @@ pub(crate) mod tests {
         assert!((area(&laid[1]) - 0.4).abs() < 1e-6, "{}", area(&laid[1]));
         let all: f64 = laid.iter().map(|layer| area(layer)).sum();
         assert!((all - 2.0).abs() < 1e-6, "{all}");
+    }
+
+    #[test]
+    fn paint_that_asks_for_supports_on_a_wall_is_seen() {
+        let object = |triangle: [[f32; 3]; 3], kind| OwnObject {
+            object: 0,
+            name: "box".into(),
+            filament: None,
+            settings: Vec::new(),
+            volumes: Vec::new(),
+            ranges: Vec::new(),
+            support_paint: vec![(triangle, kind)],
+            layer_height_profile: None,
+            bottom: 0.0,
+            solid: Mesh::default(),
+        };
+        let wall = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0]];
+        let leaning = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 1.0, 10.0]];
+        assert!(paints_a_wall(&object(wall, edge_3mf::SeamPaint::Enforcer)));
+        assert!(!paints_a_wall(&object(
+            leaning,
+            edge_3mf::SeamPaint::Enforcer
+        )));
+        assert!(!paints_a_wall(&object(wall, edge_3mf::SeamPaint::Blocker)));
     }
 
     #[test]

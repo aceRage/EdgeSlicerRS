@@ -834,7 +834,8 @@ Working:
   settings, so regions that differ only in fuzzy skin get walls of their
   own where the reference lays one set and fuzzes each piece by its
   region; painted triangles that stand upright, which the reference
-  hands tree supports as points to grow a tip from, are not followed;
+  hands tree supports as points to grow a tip from, are not followed
+  (a note says so);
   colour painted on an object with settings of its own prints with the
   plate's settings (a note says so). An object is cut for Z contouring
   where the lowest `zaa_min_z` of its contoured regions asks
@@ -3970,7 +3971,19 @@ G-code; branches 2 mm across, `max_bridge_length` and
 
 | Part | Style | Support, ref / here | Dense, ref / here |
 | --- | --- | --- | --- |
-@@TABLE@@
+| `mushroom` | slim | 11.08 / 11.39 | 2.12 / 2.12 |
+|  | strong | 20.02 / 19.63 | 2.12 / 2.12 |
+|  | hybrid | 20.76 / 20.76 | 2.02 / 2.02 |
+| `onpart`, over the part | slim | 20.19 / 20.08 | 2.65 / 2.65 |
+|  | strong | 22.19 / 21.79 | 2.74 / 2.74 |
+|  | hybrid | 20.81 / 20.70 | 2.71 / 2.71 |
+| 3DBenchy | slim | 44.13 / 43.83 | 1.26 / 1.20 |
+|  | strong | 70.63 / 70.56 | 1.36 / 1.33 |
+|  | hybrid | 47.07 / 46.11 | 1.26 / 1.20 |
+| Stanford bunny | slim | 74.50 / 74.61 | 3.91 / 3.94 |
+|  | strong | 135.81 / 136.00 | 4.02 / 4.04 |
+|  | hybrid | 75.24 / 75.38 | 3.98 / 4.02 |
+
 Tree supports, 2026-11-11, after the port of the organic trees, against
 the C++ slicer (U1 presets unless said; support and dense layers in m,
 from the G-code; "overlap" is the intersection over union of the support

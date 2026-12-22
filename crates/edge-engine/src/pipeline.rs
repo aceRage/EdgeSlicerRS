@@ -1846,6 +1846,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             edge_support::Annotations::default()
         };
+        if support.enabled
+            && support.style.is_tree()
+            && own.iter().any(crate::regions::paints_a_wall)
+        {
+            quality_notes.push(
+                "supports painted on: where an upright wall is painted, no branch is grown to it"
+                    .to_owned(),
+            );
+        }
         let support_groups = if support.enabled {
             crate::regions::support_groups(
                 settings,
