@@ -121,6 +121,19 @@ pub fn colours_without_matrix(project: &Settings) -> Option<Vec<String>> {
         .map(<[String]>::to_vec)
 }
 
+/// The flushing multiplier a print starts with on its printer where no
+/// project holds one: the preset's `printer_flush_multiplier`, or 1 where
+/// it names none from 0 to 3 (PresetBundle.cpp `resolve_flush_multiplier`).
+pub fn printer_multiplier(settings: &Settings) -> f64 {
+    settings
+        .floats("printer_flush_multiplier")
+        .ok()
+        .flatten()
+        .and_then(|values| values.first().copied().flatten())
+        .filter(|multiplier| (0.0..=MAX_MULTIPLIER).contains(multiplier))
+        .unwrap_or(1.0)
+}
+
 /// Plater.cpp `get_min_flush_volumes`: for each filament, the nozzle's
 /// volume less what a long retraction when cutting takes back out of it.
 pub fn min_flush_volumes(settings: &Settings) -> Vec<i32> {

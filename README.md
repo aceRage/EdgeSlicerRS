@@ -1703,19 +1703,22 @@ Known gap: typed settings (values are text until a stage needs them).
     "Flushing volumes" dialog, and a project's own come over a printer
     profile's. A project that names its filaments' colours but holds no
     flushing volumes has them worked out from the colours, with the
-    multiplier 1, as the reference's command line does
-    (Snapmaker_Orca.cpp, "compute the flush volume"); before, it was
+    printer's multiplier (`printer_flush_multiplier`: 0.7 on the shipped
+    Kobra X, 1 where the preset names none), as the reference's command
+    line does (Snapmaker_Orca.cpp, "compute the flush volume"), and a
+    model without a project takes that multiplier too; before, such a
+    project was
     given the 280 mm³ default at 0.3, and an A1 mini's white and black
     project flushed 34.9 mm at each change where the reference flushes
     48.6 mm into black and 231.6 mm into white (9.44 g + 3.70 g of
     filament there, 3.39 g + 3.29 g here, now 9.35 g + 3.70 g; what is
     left is the start G-code's purge line, which the reference counts
     and this engine does not). The desktop app's dialog shows such a
-    project the volumes worked out and the multiplier 1, which a slice
+    project the volumes worked out and that multiplier, which a slice
     uses; an edit of its filaments starts from them and a save writes them
     (`flush_volumes_matrix`, `flush_multiplier`), as the command line's
     project export would. The reference's window instead gives such a
-    project the 280 mm³ default at 0.3 when it opens it, and works volumes
+    project the 280 mm³ default when it opens it, and works volumes
     out only when a colour changes, a filament is added or "Re-calculate"
     is pressed; that under-purge is not followed. Not done, and said in a note:
     flushing into infill, objects or support.

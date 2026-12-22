@@ -122,11 +122,11 @@ impl Session {
     /// an edit starts from what is sliced. None for any other project.
     ///
     /// **Differs** from the reference's window, which gives such a project
-    /// the default 280 mm³ from each to each at a multiplier of 0.3 when it
+    /// the default 280 mm³ from each to each when it
     /// opens it (PresetBundle.cpp `load_config_file_config`, `project_config`
     /// from the defaults) and works volumes out only when a colour changes,
     /// a filament is added or "Re-calculate" is pressed: it shows, slices
-    /// and saves that under-purge. The app slices what the command line
+    /// and saves those. The app slices what the command line
     /// slices (PR 110) and shows and saves the same.
     fn worked_out_flushing(
         &self,

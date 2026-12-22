@@ -887,8 +887,8 @@ mod tests {
             "printer_extruder_id",
             "printer_extruder_variant",
             "printer_flow_support",
-            // The flush_multiplier a project starts with on the printer
-            // (PresetBundle.cpp); the project carries the result.
+            // Read by `prepare` alone, which settles `flush_multiplier`
+            // by it (`flush::printer_multiplier`).
             "printer_flush_multiplier",
             "printer_technology",
             "printhost_authorization_type",
