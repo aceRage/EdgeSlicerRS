@@ -39,7 +39,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
-| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -874,9 +874,24 @@ Working:
   where it changes; what lies under an object's layer is its own layer
   below; sparse fill is spaced by the object's layer height
   (Fill.cpp `group_fills`). Refused with the reference's words
-  (`Print::validate`): a prime tower with objects of different layer
-  heights, of different raft layers or of different variable layer
-  heights, and organic tree supports with a variable layer height.
+  (`Print::validate`): a prime tower with objects of different raft
+  layers, and organic tree supports with a variable layer height.
+  Objects of different layer heights share one prime tower of the
+  reference's Type 2 (`edge-tower` `ladder.rs`, from
+  MixedLayeringTower.cpp): it follows the finest object, and a layer that
+  comes too soon above the tower's last is purged down there, at that
+  height. What the reference refuses of such a plate is refused in its
+  words (a raft, nozzles of two sizes, "No sparse layers", a smooth
+  timelapse, combined sparse layers, Local-Z, by object). Layers of
+  different objects less than the finest layer height apart print in one
+  pass of each filament and share their tool changes
+  (`mixed_layering_shared_pass`, with a tower or without; `edge-tower`
+  `shared.rs`, `shared_pass.rs` in `edge-engine` and `edge-gcode`): where
+  the objects have a filament in common and stand clear of each other and
+  of the tower, and only if the print makes fewer changes for it. The
+  nozzle goes from one to the next over the top of the pass. Not done yet:
+  mixed heights over a Bambu Lab printer's tower, which is refused, and
+  the shared pass on its printers of two nozzles, said in a note.
   Not as the reference: `seam_slope_start_height` given in mm and the height a seam is placed
   at go by the step from the layer before where objects of their own
   heights share a layer. Parity (`edge-parity`, each object's layers and
@@ -1057,8 +1072,9 @@ Known gap: typed settings (values are text until a stage needs them).
   times the square root of two into solid fill, grown in the
   reference's waves within each kind of fill, its touching pieces
   taken as one, so that a surface never jumps a wall into fill it does
-  not touch, and bridges that grow into one another become one
-  (LayerRegion.cpp `process_external_surfaces`,
+  not touch, and bridges that grow into one another become one; the
+  gaps closed in what has grown stay inside the walls, on an object of
+  one region (LayerRegion.cpp `process_external_surfaces`,
   `expand_merge_surfaces`, `expand_bridges_detect_orientations`).
   The bridging options of the reference's Quality tab are followed.
   `bridge_line_width` gives bridges, bridges over infill and
@@ -1417,6 +1433,8 @@ Known gap: typed settings (values are text until a stage needs them).
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
     an overhanging wall.
+    A move between support lines always retracts;
+    the reference leaves it out inside one island of support.
   - Travel round the walls (`reduce_crossing_wall`): every travel whose
     start is known is routed as the reference routes it
     (AvoidCrossingPerimeters.cpp, GCode.cpp `travel_to`). A move in the
@@ -1442,9 +1460,42 @@ Known gap: typed settings (values are text until a stage needs them).
     Layers are made ready to route on in parallel, a stretch of them at
     a time, ahead of being written, and a routed travel that would
     leave the bed is not made.
-  - Cooling: a layer shorter than `slow_down_layer_time` is laid out again
-    with its fastest lines slowed, down to `slow_down_min_speed`; the part
-    fan follows layer time and the auxiliary fan is driven.
+  - A filament's own overhang speeds (`override_process_overhang_speed`)
+    replace the process's all at once: whether walls are slowed over air,
+    the four steps in mm/s, a wall with nothing under it
+    (`filament_overhang_totally_speed`) and bridges
+    (`filament_bridge_speed`).
+  - Adaptive volumetric speed (`filament_adaptive_volumetric_speed`): the
+    most the hot end melts is taken from `volumetric_speed_coefficients`
+    for the line's height and width, where that is less than
+    `filament_max_volumetric_speed`; coefficients that can't be used, or
+    come to nothing for a line, are left aside.
+  - Height slowdown (`enable_height_slowdown`): from
+    `slowdown_start_height` up the speed, acceleration and jerk of the
+    part's lines and of the travel to them are held to a limit that runs
+    evenly to the one at `slowdown_end_height` and stays there; not the
+    skirt's, supports' or the prime tower's, nor the nozzle's way down
+    onto the line (GCode.cpp `height_slowdown_limits`). Bambu Lab's
+    printers are not told the jerk.
+  - Cooling: a layer shorter than `slow_down_layer_time`, timed with
+    acceleration, is laid out again with its fastest lines slowed, down
+    to `slow_down_min_speed` (one of supports alone by itself, where the
+    reference counts it with the next); the part
+    fan follows layer time. Each filament's fans are its own from the
+    change to it on, set ahead of the command that takes it up.
+  - Auxiliary fans: the standard one (`M106 P2`) and, where the printer
+    drives it by itself or along with the first
+    (`aux_fan_independent_control`, `sync_auxiliary_fan_to_second_fan`),
+    the optional one (`P10`), each with its speed on its first layers and
+    a ramp up from there.
+  - The part fan raised ahead of an overhang (`pre_start_fan_time`), where
+    `fan_speedup_time` does not move every rise: so many seconds before
+    it, to the line, not past a change of filament nor into another
+    stretch with a fan speed of its own, and not for a bridge over
+    sparse fill. The reference raises it at the same places ahead of
+    overhanging walls, but never ahead of a bridge laid after fill,
+    whatever the time asked for; why is not known, and it is raised
+    there here.
   - Fan speed-up (`fan_speedup_time`, `fan_speedup_overhangs`,
     `fan_kickstart`, set on every Elegoo Centauri Carbon): each layer's
     finished text is read again as the reference's FanMover reads it. A
@@ -1560,6 +1611,11 @@ Known gap: typed settings (values are text until a stage needs them).
     supports stand on the raft, trees go through it. Every layer has its
     own height here: the reference lays the columns beside the raft's gap
     in one layer with the contact's (0.5 mm from a 0.4 mm nozzle).
+    A prime tower stands on every layer of the raft, and in the gap on as
+    many as it takes for none of its own to be too thick, where the
+    reference puts one half way. With nothing else on the bed the raft is
+    laid in the filament that would go first there without it, and the fans'
+    first layers are the object's and its raft's, not the tower's in the gap.
     `support_angle` turns every layer; there a raft of one layer, and the
     columns through one of two or three, keep their angle. `first_layer_acceleration_over_raft` does nothing in
     either.
@@ -1645,9 +1701,10 @@ Known gap: typed settings (values are text until a stage needs them).
     times `flush_multiplier` (at least `filament_minimal_purge_on_wipe_tower`)
     and each block is planned from its own volume; otherwise the tower
     takes `prime_volume`, the printer's own G-code purging the flush. The
-    tools on a layer are taken in the order that flushes least where the
-    reference orders them so (purging in the tower, or a Bambu Lab
-    printer). The new filament's temperature is set with `M104` and not
+    tools on a layer are taken in the order that flushes least on one
+    nozzle, whoever purges (as the reference orders them since
+    aceRage/EdgeSlicer#1477; before it, only where the tower does), and on
+    a Bambu Lab printer. The new filament's temperature is set with `M104` and not
     waited for: in the tower before the change, on the first layer and
     wherever it differs from the last (`toolchange_Unload`), or after the
     change with no tower; a Bambu Lab printer's tower heats the nozzle
@@ -1691,7 +1748,8 @@ Known gap: typed settings (values are text until a stage needs them).
     change before its block, from a corner that goes round the tower a
     layer at a time, and after the block the frame round the depth no
     change uses and lines across it 10 mm apart (solid on the first
-    layer); a layer with no change laid whole by the nozzle in hand;
+    layer); a layer with no change laid whole by the nozzle in hand, and
+    a layer thinner than the nozzle's least joined to the one below;
     a ribbed tower squared to the purge area it had at the width set,
     and a tower too shallow for its height spread to depth, or with
     ribs, given longer ribs; the brim round the wall, a loop narrower
@@ -1732,6 +1790,18 @@ Known gap: typed settings (values are text until a stage needs them).
     does. The brim follows the wall, and above the first layer steps in
     a loop a layer from at most `prime_tower_brim_chamfer_max_width`
     (WipeTower2.cpp `finish_layer`, `generate_rib_polygon`).
+    The wall and fill are laid by the first filament a layer changes to
+    that is neither soluble nor a support's (`first_toolchange_to_nonsoluble`),
+    and the fill lies close under a soluble one. With
+    `wipe_tower_material_blocks`, as the U1's processes have it, and
+    filaments of more than one kind (PLA and PETG, say) each kind has a
+    band of the tower's depth to itself, in the same place on every
+    layer, so nothing is purged onto another kind: a rammed change
+    between two kinds rams in the one's band and purges in the other's,
+    a band's own filament fills what it has left, one filament lays the
+    wall all the way up where it can, a band is laid only up to its last
+    use, and a purge that lands on another kind all the same starts
+    slowly (WipeTowerBands.hpp, WipeTower2.cpp `plan_material_blocks`).
     A filament set to be rammed (`filament_multitool_ramming`, as most
     of the U1's are) is, by the tool being put away and before the
     change: a line `ramming_line_width_ratio` tower lines wide holding
@@ -1752,7 +1822,9 @@ Known gap: typed settings (values are text until a stage needs them).
     (`toolchange_Wipe`); with `wipe_tower_stagger_toolchange_start` each
     change starts its rows somewhere else in its block, in turn. The
     tower's lines lay their own cross-section, no flow ratio applied, as
-    the reference's tower writes them. A tower whose saved place no
+    the reference's tower writes them, at `initial_layer_acceleration` on
+    the first layer and `prime_tower_acceleration` above it, or
+    `default_acceleration` where that is 0. A tower whose saved place no
     longer fits it is moved onto the bed as the reference's command line
     moves it (`estimate_wipe_tower_polygon`), and said in a note.
 - Printer profiles: the machine's start, end and layer-change G-code and the
@@ -2007,7 +2079,9 @@ routed. Not as the reference, on purpose: it goes in level with where the
 block starts, not through the gap, so it crosses the printed wall beside
 the gap (0.8 mm off it on `splitbands`' layer 15), and it takes the
 shorter way round by the sum of the squares of the stretches; here it
-goes in through the gap, the shorter way by length. A tool changed over
+goes in through the gap, the shorter way by length. A tool changed in
+place keeps the height its change G-code left it at until it is over the
+block (aceRage/EdgeSlicer#1109). A tool changed over
 the tower (`tool_change_on_wipe_tower`, the first change on a layer, one
 nozzle, a rammed filament) is changed where the reference changes it, in
 the corner of the space its block cleans and at the layer's height, the
@@ -2470,10 +2544,8 @@ and paint made with the desktop app's painting tools goes into the model
 Not done in G-code: the older tree styles (`tree_slim`,
 `tree_strong`, `tree_hybrid`: organic-style trees are built, with a note),
 brims inside holes, draft shields, seams put by Precise Seam
-parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, walls
-slowed over curled edges, preview pictures in the file
-(thumbnails). Bridge fill keeps its own speed along its whole
-length, where the reference also slows it near its anchors. A setting that asks for one of these is listed as a
+parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, preview pictures in the file
+(thumbnails). A setting that asks for one of these is listed as a
 note when the file is written. A template that needs a variable not
 provided stops the export with the variable's name.
 
@@ -2493,6 +2565,53 @@ provided stops the export with the variable's name.
   bed levelling and whatever a printer's macros do are in neither. The
   time at commanded speeds is kept on a line of its own. Cooling still
   slows a layer by its time at commanded speeds, as the reference's does.
+- The filament can be counted up instead of said line by line
+  (`use_relative_e_distances` off, `M82`; `crates/edge-gcode/src/absolute.rs`).
+  Every stage works in relative extrusion and the finished text is turned
+  into absolute, the count started again where the reference starts it
+  again. On `steps` both files feed 1300.7 and 1301.0 mm, as they do in
+  relative, and take as long. Not as the reference: it is done with a prime
+  tower as well, and with a `G92 E0` in the layer change G-code, both of
+  which the reference refuses; the first and last layers of a vase keep
+  their tapering; and a template that leaves `M83` in force is followed by
+  an `M82`, where the reference would extrude the whole count each line.
+- A profile's own G-code where one kind of line follows another
+  (`change_extrusion_role_gcode`, `filament_change_extrusion_role_gcode`,
+  `process_change_extrusion_role_gcode`, in that order, told
+  `extrusion_role`, `last_extrusion_role`, `layer_num` and `layer_z`): on
+  `steps` 194 changes against 198, the four where fill is split otherwise.
+  An acceleration or a jerk it sets holds for the path it was run for.
+  Also `file_start_gcode` ahead of the header, `disable_m73`,
+  `gcode_skip_config_block`, and `retract_after_outer_wall` (14 more
+  retractions in both on `comb`, `retraction_minimum_travel` at 6 mm).
+  `print_order` `as_obj_list` prints the copies on each layer as the
+  project lists them: on `mcbrim_test.3mf` plate 1 the same 288 copies in
+  the same order; the reference also labels 56 that lay nothing there.
+- Extrusion rate smoothing (`max_volumetric_extrusion_rate_slope`, its
+  piece length and "only on external features";
+  `crates/edge-gcode/src/smoothing.rs`): lines laid within 3 mm of each
+  other speed up and slow down so that the volume laid a second changes no
+  faster than asked, over the layer change too. On `steps` with the outer
+  wall at 40 mm/s and 20 mm³/s² a layer's three kinds of line come out in
+  the same pieces at the same mean speeds (inner wall 52 pieces at 123.7
+  mm/s, sparse infill 90 at 179.6), except where the travel between them is
+  another; the largest step in rate goes from 21.0 to 0.96 mm³/s in both.
+  It is worked out after the layer has been slowed to cool, not before, its
+  time counted in, so a layer slowed much has fewer pieces than the
+  reference's. Arcs are off with it, as the setting's own text says.
+- Layer times evened out (`layer_time_speed_smoothing` and its five
+  companions; `crates/edge-gcode/src/layer_time.rs`): long layers sped up,
+  with or without their outer walls, or short ones slowed down, until no
+  layer is further from the one beside it than asked, each layer headed by
+  the reference's `; LAYER_TIME_SPEED_SMOOTH` line. Layers with nothing of
+  an object on them, supports alone or the tower's in a raft's gap, count
+  with the next. On `steps` at 10 % the
+  times asked of the layers agree to 0.2 s where the layers took as long
+  before; the whole print goes from 4m 48s at its speeds to 3m 19s against
+  3m 18s sped up, and to 5m 38s against 5m 39s slowed down. A printer's own
+  G-code is not retimed here. With absolute extrusion the reference reads
+  the filament wrongly and slows such a print to 37m 35s; here it takes as
+  long as with relative.
 - Acceleration limits for Klipper are written with both `ACCEL_TO_DECEL`
   and `MINIMUM_CRUISE_RATIO`, as the reference writes them: current
   Klipper reads only the second.
@@ -2500,12 +2619,43 @@ provided stops the export with the variable's name.
 A top surface below the last layer
 keeps only its outer wall, as the reference's `only_one_wall_top` does with
 `top_surface_expansion` at zero (PerimeterGenerator.cpp
-`split_top_surfaces`); the other way of doing it, with an expansion set, is
+`split_top_surfaces`); what stands on that surface and is too narrow for two
+walls a side, such as lettering, has none laid round it. The other way of
+doing it, with an expansion set, is
 not ported. Overhangs are measured as the reference measures them, at the
-same places (see "Walls over overhangs" below), but only walls are: the
-reference measures the lines of a bridge too, and slows a wall over lines
-of the layer beneath that it expects to curl
-(`slowdown_for_curled_perimeters`), which is not estimated here.
+same places (see "Walls over overhangs" below), walls and the lines of a
+bridge alike: a bridge line that ends half over the edge of its anchor is
+slowed there. With `slowdown_for_curled_perimeters` both are slowed as well
+over edges of the layer beneath that are expected to have curled up
+(`edge-gcode` `curled.rs`), and a wall with nothing under it goes at the last
+overhang speed. The estimate is the reference's with two slips put right: it
+looks for bends by lengths that are off by one piece of the wall, and puts a
+curl where a wall happens to start on a corner. On `flare` (a square post
+that widens; inner walls at 150 mm/s) the print takes 4m 00s there and
+4m 03s here at the speeds written, against 2m 42s and 2m 41s with the
+setting off; 131 and 88 mm of inner wall go at 11 mm/s, and with the slips
+copied 131 and 131. Bridge lines slowed at their ends on `counterbore` with
+18 mm/s for a line half supported: 398 mm there, 394 here, of 1546 and 1543.
+With `over_support_surfaces` walls and undersides over air that come to lie
+on support are laid as the wall or bottom they are part of, with
+`over_support_flow` and `over_support_speed`: everywhere with automatic
+supports but under blockers, only in enforcers with manual ones, and not
+where the supports leave out a short bridge. On `mushroom` 1953 mm of fill
+and 233 mm of wall are named so in both, at the same speeds, and on
+`capblocker` and `capenforcer` (half the cap) 962 and 116 mm, and 976 and
+117 mm, in both. With no gap over the supports
+(`support_top_z_distance` 0) the reference lays all undersides on automatic
+supports as plain bottoms, and here they are still bridges.
+With `adaptive_pressure_advance` the filament's measurements give each wall
+and line its own pressure advance, by its flow and acceleration
+(`edge-gcode` `adaptive.rs`), once the layer's speeds are settled. On
+`mushroom` with flow ratios of 1 every feature is laid at the reference's
+values to 0.001; on a plate with tool changes (`mcbrim_test`) 3646 commands
+there and 3776 here. Four things are not as there: a wall's average flow
+counts the flow ratios (0.036 for 0.035 at a ratio of 0.98), a fan command
+before a wall does not make it take the speed of the feature before,
+measurements that can't be used leave the filament its own value where the
+reference writes 0, and a vase gets it too.
 Infill is not all a port yet: solid lines are joined along
 the walls in sweep order, each to its neighbour on the next row no
 further than three spacings, as the reference's rectilinear fill joins
@@ -2648,6 +2798,11 @@ first of the two purposely different below:
   filament: the reference lays the raft, and a prime tower for the photos.
   Rafts are printed since; the tower is not, and a note says so.
 
+The prime tower on the first layer with `first_layer_travel_acceleration`
+set went at that in the reference and at the first layer's own here; since
+2611c93e95 the reference lays it at the first layer's own as well (500
+against 500 mm/s2 on `mcbrim_test.3mf` with it at 6000).
+
 Different on purpose:
 
 - A bridge over an empty inside runs the short way. The reference at the
@@ -2661,8 +2816,6 @@ Not mended:
 
 - `flush_into_objects` on `bands`: the reference lays no prime tower at
   all, here it is laid as before, with no note. Not looked into.
-- `first_layer_travel_acceleration`: the reference's tower is laid at it on
-  the first layer, here at the first layer's own.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
   height of 0.23 mm on `twotone`, overhang walls 0.013 to 0.024 mm apart
   in width on `mushroom` with `wall_generator` arachne and with
@@ -2874,6 +3027,13 @@ this engine, walls in metres:
 | shelf | 4.22 / 4.22 | 3.83 / 3.91 |
 | `mcbrim_test.3mf` plate 2, lettered | 21.08 / 21.12 | 18.13 / 18.19 |
 | `mcbrim_test.3mf` plate 1, painted | 44.18 / 42.34 | 37.18 / 36.28 |
+| small posts (`tools/make_fixture.py`, `studs`) | 1.12 / 1.12 | 0.59 / 0.59 |
+
+The posts are 0.4 to 1.3 mm across. A middle shorter than 0.02 mm that
+runs up to the widest spot is no middle (`filterCentral`): the part gets
+a dot there. The only line of an outline is kept however short, as a dot
+where it is shorter than one (`removeSmallLines`,
+`keep_last_printed_line`), so a nearly square post is not left out.
 
 On the lettered plate a layer's walls are within half a percent of the
 reference's in length on average, and laid over one another the two
@@ -4955,6 +5115,31 @@ What is left:
   Benchy that is 51 s of the reference's layer time at the speeds
   written, which is most of what is left on it (its walls, gap fill
   and sparse fill are 42 s longer here), and all of the cube's 8 s.
+- Cooling, timed with acceleration. Since the pin of 2611c93e95 the
+  reference takes a layer's time from its own estimator, acceleration
+  and all (CoolingBuffer.cpp `slow_down_layer`), and so does this
+  engine (`crates/edge-gcode/src/clock.rs`, over `edge_time::Moves`):
+  from the limits the printer has been told so far, planned as the
+  reference plans even where the print's own time is planned as Klipper
+  does. Small layers are slowed far less for it, or not at all. Without
+  a printer profile, whose limits it needs, a layer is still timed at
+  its lines' speeds. As each file gives it, reference / before / now:
+
+  | Part | Reference | Before | Now | Now, planned alike |
+  |---|---|---|---|---|
+  | cube | 14m 14s | 15m 16s | 14m 22s | 14m 14s / 14m 15s |
+  | steps | 9m 48s | 10m 29s | 10m 03s | 9m 49s / 9m 52s |
+  | dome | 3m 51s | 4m 18s | 3m 57s | 3m 52s / 3m 51s |
+  | funnel | 6m 46s | 7m 04s | 6m 51s | 6m 46s / 6m 45s |
+
+  The walls' top speed is within 2% on every layer of the cube, the
+  steps and a spiral vase, and the fan's is the same on every layer of
+  all of them. On the dome and the funnel it is up to a fifth off on 11
+  layers of 25 and 3 of 50: the search for the speed ends on any layer
+  from 0.2% short to 1% long, and where the moves hardly reach their
+  speed that is a wide range of speeds. A layer is still slowed by the
+  settings of the filament it starts with, where the reference slows
+  each filament's lines by its own.
 - The Benchy's surfaces: 3445 mm of top surface against 3453 and
   3490 mm of internal bridge against 3480 (3867 and 3630 before the
   top surfaces were made the reference's, under Top surfaces on slopes

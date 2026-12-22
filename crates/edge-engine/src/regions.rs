@@ -633,8 +633,9 @@ pub(crate) fn per_region(key: &str) -> bool {
 /// not keep two regions' fill apart ([`written_alike`]): how an inner wall
 /// in an overhang's shadow is slowed, how a wall is closed (its gap, its
 /// scarf) and the nozzle wiped off it, and the minimum layer time a layer
-/// with the region on it is paused to make up.
-const WALLS_WRITTEN_BY_REGION: [&str; 24] = [
+/// with the region on it is paused to make up, and whether the way off an
+/// outer wall is always retracted.
+const WALLS_WRITTEN_BY_REGION: [&str; 25] = [
     "seam_gap",
     "seam_slope_type",
     "seam_slope_conditional",
@@ -659,6 +660,7 @@ const WALLS_WRITTEN_BY_REGION: [&str; 24] = [
     "overhang_shadow_distance",
     "overhang_shadow_speed_ratio",
     "min_layer_time_pause",
+    "retract_after_outer_wall",
 ];
 
 /// What the stages worked out region by region read but take from the
@@ -696,7 +698,7 @@ const CONTOURED_BY_REGION: [&str; 4] = [
 /// its walls and fill (`edge_gcode::Layer::region`): how fast, how hard
 /// and with how much plastic each line is laid, and in what order an
 /// island's walls and fill come.
-const WRITTEN_BY_REGION: [&str; 46] = [
+const WRITTEN_BY_REGION: [&str; 53] = [
     // Object-level: how hard a line may be started and turned, on the
     // first layer too, how the nozzle travels, and whether a round
     // hole's wall is closed with a scarf.
@@ -739,6 +741,13 @@ const WRITTEN_BY_REGION: [&str; 46] = [
     "sparse_infill_acceleration",
     "internal_solid_infill_acceleration",
     "bridge_acceleration",
+    "enable_height_slowdown",
+    "slowdown_start_height",
+    "slowdown_end_height",
+    "slowdown_start_speed",
+    "slowdown_end_speed",
+    "slowdown_start_acc",
+    "slowdown_end_acc",
     "print_flow_ratio",
     "top_solid_infill_flow_ratio",
     "bottom_solid_infill_flow_ratio",

@@ -78,9 +78,10 @@ fn clockwise(points: &mut [Point2]) {
     }
 }
 
-/// The outlines of some islands. Whole, each is a closed path. Hooked, each is cut short of its start and begins
-/// with a hook: from a little way round the next outline in, across to
-/// the wall, so the wall does not start on nothing.
+/// The outlines of some islands. Whole, each is a closed path. Hooked, each
+/// is cut short of its start and begins with a hook: from a little way
+/// round the next outline in, across to the wall, so the wall does not
+/// start on nothing.
 fn loops(
     islands: &[ExPolygon],
     flow: &Flow,

@@ -66,12 +66,14 @@ fn wall(polygon: Polygon, depth: usize, is_hole: bool) -> ExtrusionLoop {
 
 fn layer<'a>(z: f64, loops: &'a [ExtrusionLoop], below: &'a [ExPolygon]) -> Layer<'a> {
     Layer {
+        pass: None,
         region: None,
         z,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -85,6 +87,7 @@ fn layer<'a>(z: f64, loops: &'a [ExtrusionLoop], below: &'a [ExPolygon]) -> Laye
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     }
 }
 

@@ -1,0 +1,346 @@
+//! The layer's fans, set once its time is known: every filament's own
+//! speeds from the change to it on, what is laid over air, support
+//! interfaces and ironing at theirs, and the part fan raised ahead of an
+//! overhang.
+//!
+//! Ported from the reference's CoolingBuffer.cpp (`apply_layer_cooldown`),
+//! which reads the layer's text again for the marks the writer left in it
+//! as this does. The part fan's early start (`pre_start_fan_time`) is taken
+//! to the line; the reference takes it to the path, and so raises the fan
+//! earlier than asked ahead of a long one.
+
+use crate::{
+    FAN_AS_LAYER, FAN_IRONING, FAN_OVER_AIR, FAN_OVER_FILL, PrintSettings, RESUME_FAN_MARK, cooling,
+};
+
+/// The fan speeds of a filament on a layer, as `M106 S` takes them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Speeds {
+    pub(crate) layer: u8,
+    /// For bridges and overhangs, where that is more than the layer's.
+    pub(crate) over_air: Option<u8>,
+    /// Each auxiliary fan's `P` and speed.
+    pub(crate) auxiliary: Vec<(u8, u8)>,
+    /// How many seconds ahead of an overhang its speed is set.
+    pub(crate) early: f64,
+    /// The least the part fan runs at (`cooling::floored`).
+    pub(crate) floor: u8,
+}
+
+impl Speeds {
+    /// Those of a filament's settings on this layer of this many seconds.
+    pub(crate) fn of(s: &PrintSettings, layer: usize, seconds: f64) -> Self {
+        let fan = cooling::Fan {
+            min_speed: s.fan_min_speed,
+            max_speed: s.fan_max_speed,
+            cooling_layer_time: s.fan_cooling_layer_time,
+            slow_down_layer_time: s.slow_down_layer_time,
+            off_layers: s.close_fan_the_first_x_layers,
+            full_speed_layer: s.full_fan_speed_layer,
+            keep_running: s.reduce_fan_stop_start_freq,
+        };
+        let speed = cooling::pwm(fan.percent(layer, seconds));
+        Self {
+            layer: speed,
+            // CoolingBuffer.cpp `overhang_fan_control`.
+            over_air: (s.overhang_fan)
+                .and_then(|wanted| fan.overhang_percent(layer, wanted.speed))
+                .map(cooling::pwm)
+                .filter(|over_air| *over_air > speed),
+            auxiliary: (s.auxiliary_fans.iter())
+                .map(|fan| (fan.index, cooling::auxiliary_pwm(fan.percent(layer))))
+                .collect(),
+            early: s.pre_start_fan_time,
+            floor: s.part_fan_floor,
+        }
+    }
+}
+
+/// The layer speeds last written, none for a fan whose speed is not known.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Running {
+    part: Option<u8>,
+    auxiliary: Vec<(u8, u8)>,
+}
+
+/// The layer's filaments: the one it starts with, how many there are, and
+/// what the command that takes one up starts with.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tools<'a> {
+    pub(crate) first: usize,
+    pub(crate) count: usize,
+    pub(crate) prefix: &'a str,
+}
+
+impl Tools<'_> {
+    /// The filament a line takes up, if it does.
+    fn taken_up(&self, line: &[u8]) -> Option<usize> {
+        let rest = line
+            .trim_ascii_start()
+            .strip_prefix(self.prefix.as_bytes())?;
+        let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        let tool = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
+        (tool < self.count).then_some(tool)
+    }
+}
+
+/// Whether the part fan is told something at this line of its own accord.
+fn tells_the_fan(line: &[u8]) -> bool {
+    line == FAN_OVER_AIR
+        || line == FAN_OVER_FILL
+        || line == FAN_AS_LAYER
+        || line.starts_with(FAN_IRONING)
+        || line.starts_with(RESUME_FAN_MARK)
+}
+
+fn part(out: &mut Vec<u8>, speed: u8, floor: u8) {
+    let speed = cooling::floored(speed, floor);
+    out.extend_from_slice(format!("M106 S{speed}\n").as_bytes());
+}
+
+fn auxiliary(out: &mut Vec<u8>, (index, speed): (u8, u8)) {
+    out.extend_from_slice(format!("M106 P{index} S{speed}\n").as_bytes());
+}
+
+/// The lines ahead of which the fan is raised for an overhang that starts
+/// later: `early` seconds before it at the most, in the same filament and
+/// not before the last thing the fan was told.
+fn raised_early(
+    lines: &[&[u8]],
+    times: &[f64],
+    tools: Tools<'_>,
+    speeds: &dyn Fn(usize) -> Speeds,
+) -> Vec<usize> {
+    let mut found = Vec::new();
+    let (mut tool, mut early) = (tools.first, speeds(tools.first).early);
+    // Since when nothing told the fan, and the time to each line since.
+    let mut since = 0;
+    let mut elapsed = vec![0.0];
+    for (index, line) in lines.iter().enumerate() {
+        if *line == FAN_OVER_AIR && early > 0.0 {
+            let now = elapsed[index - since];
+            let ahead = elapsed.partition_point(|at| now - at > early);
+            if since + ahead < index {
+                found.push(since + ahead);
+            }
+        }
+        let taken_up = tools.taken_up(line).filter(|taken| *taken != tool);
+        if let Some(taken) = taken_up {
+            tool = taken;
+            early = speeds(tool).early;
+        }
+        if taken_up.is_some() || tells_the_fan(line) {
+            since = index + 1;
+            elapsed.clear();
+            elapsed.push(0.0);
+        } else {
+            let at = elapsed.last().copied().unwrap_or(0.0);
+            elapsed.push(at + times.get(index).copied().unwrap_or(0.0));
+        }
+    }
+    found
+}
+
+/// Writes the fan commands of a layer's text: ahead of it and of a change
+/// of filament what is new, after a change everything again, as its G-code
+/// may have touched the fans, and in between where the writer left a mark.
+/// `times` are the seconds each line takes, needed for the early start.
+pub(crate) fn settle(
+    text: &[u8],
+    times: &[f64],
+    tools: Tools<'_>,
+    running: &mut Running,
+    speeds: &dyn Fn(usize) -> Speeds,
+) -> Vec<u8> {
+    let lines: Vec<&[u8]> = text.split_inclusive(|byte| *byte == b'\n').collect();
+    let mut raised = if times.is_empty() {
+        Vec::new()
+    } else {
+        raised_early(&lines, times, tools, speeds)
+    }
+    .into_iter()
+    .peekable();
+    let mut out = Vec::with_capacity(text.len() + 256);
+    let mut tool = tools.first;
+    let mut now = speeds(tool);
+    let mut change = |out: &mut Vec<u8>, now: &Speeds| {
+        if running.part != Some(now.layer) {
+            part(out, now.layer, now.floor);
+            running.part = Some(now.layer);
+        }
+        for fan in &now.auxiliary {
+            if !running.auxiliary.contains(fan) {
+                auxiliary(out, *fan);
+            }
+        }
+        running.auxiliary.clone_from(&now.auxiliary);
+    };
+    change(&mut out, &now);
+    // Raised for an overhang that has not begun yet.
+    let mut waiting = false;
+    for (index, line) in lines.iter().enumerate() {
+        if raised.next_if_eq(&index).is_some()
+            && let Some(speed) = now.over_air
+        {
+            part(&mut out, speed, now.floor);
+            waiting = true;
+        }
+        if *line == FAN_OVER_AIR || *line == FAN_OVER_FILL {
+            if let Some(speed) = now.over_air.filter(|_| !waiting) {
+                part(&mut out, speed, now.floor);
+            }
+            waiting = false;
+        } else if *line == FAN_AS_LAYER {
+            if now.over_air.is_some() {
+                part(&mut out, now.layer, now.floor);
+            }
+        } else if let Some(marked) = line.strip_prefix(FAN_IRONING) {
+            // Nothing where ironing's speed is the layer's.
+            let marked = String::from_utf8_lossy(marked);
+            let mut words = marked.split_whitespace();
+            let on = words.next() == Some("ON");
+            let own: Option<u8> = words.next().and_then(|word| word.parse().ok());
+            if let Some(own) = own.filter(|own| *own != now.layer) {
+                part(&mut out, if on { own } else { now.layer }, now.floor);
+            }
+        } else if line.starts_with(RESUME_FAN_MARK) {
+            for fan in &now.auxiliary {
+                auxiliary(&mut out, *fan);
+            }
+            part(&mut out, now.layer, now.floor);
+        } else {
+            if let Some(taken) = tools.taken_up(line).filter(|taken| *taken != tool) {
+                tool = taken;
+                now = speeds(tool);
+                change(&mut out, &now);
+            }
+            out.extend_from_slice(line);
+            // A skipped object drops what was written inside it, and the
+            // overhang to come would not say it again.
+            if waiting
+                && line.starts_with(b"M624")
+                && let Some(speed) = now.over_air
+            {
+                part(&mut out, speed, now.floor);
+            }
+        }
+    }
+    out
+}
+
+/// The text without the marks for a change's fans.
+pub(crate) fn unmarked(text: &[u8]) -> Vec<u8> {
+    (text.split_inclusive(|byte| *byte == b'\n'))
+        .filter(|line| !line.starts_with(RESUME_FAN_MARK))
+        .flatten()
+        .copied()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn speeds(tool: usize) -> Speeds {
+        [
+            Speeds {
+                layer: 100,
+                over_air: Some(255),
+                auxiliary: vec![(2, 50), (10, 60)],
+                early: 2.0,
+                floor: 0,
+            },
+            Speeds {
+                layer: 30,
+                over_air: None,
+                auxiliary: vec![(2, 50), (10, 0)],
+                early: 0.0,
+                floor: 0,
+            },
+        ][tool]
+            .clone()
+    }
+
+    fn settled(text: &str, times: &[f64], running: &mut Running) -> Vec<String> {
+        let tools = Tools {
+            first: 0,
+            count: 2,
+            prefix: "T",
+        };
+        let out = settle(text.as_bytes(), times, tools, running, &speeds);
+        let out = String::from_utf8(out).unwrap();
+        out.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn each_filament_brings_its_own_speeds() {
+        let mut running = Running::default();
+        let text = "G1 X1\nT1\n;_RESUME_FAN_SPEED\nG1 X2\n;_FAN_OVER_AIR_ON\nG1 X3\nT255\n";
+        assert_eq!(
+            settled(text, &[], &mut running),
+            [
+                "M106 S100",
+                "M106 P2 S50",
+                "M106 P10 S60",
+                "G1 X1",
+                // Only what is new, ahead of the command.
+                "M106 S30",
+                "M106 P10 S0",
+                "T1",
+                // All of it after the change.
+                "M106 P2 S50",
+                "M106 P10 S0",
+                "M106 S30",
+                "G1 X2",
+                // This one has no speed of its own for what is over air.
+                "G1 X3",
+                "T255",
+            ]
+        );
+        // The next layer starts from the last filament's.
+        assert_eq!(
+            settled("G1 X4\n", &[], &mut running),
+            ["M106 S100", "M106 P10 S60", "G1 X4"]
+        );
+        assert_eq!(settled("G1 X5\n", &[], &mut running), ["G1 X5"]);
+    }
+
+    #[test]
+    fn the_fan_is_raised_ahead_of_an_overhang() {
+        let mut running = Running {
+            part: Some(100),
+            auxiliary: vec![(2, 50), (10, 60)],
+        };
+        let text = "G1 X1\nG1 X2\nG1 X3\nM624 A\nG1 X4\n;_FAN_OVER_AIR_ON\nG1 X5\n\
+            ;_FAN_OVER_AIR_OFF\nG1 X6\n;_FAN_OVER_AIR_ON\nG1 X7\n\
+            ;_FAN_OVER_AIR_OFF\nG1 X8\n;_FAN_OVER_FILL_ON\nG1 X9\n";
+        // 1.5 s to go at X4, 2 at X3's start, 3 at X2's.
+        let times = [
+            5.0, 1.0, 0.5, 0.0, 1.5, 0.0, 5.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0,
+        ];
+        assert_eq!(
+            settled(text, &times, &mut running),
+            [
+                "G1 X1",
+                "G1 X2",
+                "M106 S255",
+                "G1 X3",
+                // Again after the start of an object that may be skipped.
+                "M624 A",
+                "M106 S255",
+                "G1 X4",
+                "G1 X5",
+                "M106 S100",
+                // No earlier than the end of the one before.
+                "M106 S255",
+                "G1 X6",
+                "G1 X7",
+                // Not ahead of a bridge over fill.
+                "M106 S100",
+                "G1 X8",
+                "M106 S255",
+                "G1 X9",
+            ]
+        );
+    }
+}

@@ -154,13 +154,6 @@ fn simplify(polys: &mut Vec<Polygon>, smallest_line_segment: i64, allowed_error_
     polys.retain(|poly| poly.points.len() >= 3);
 }
 
-/// The regions covered an odd number of times, as rings: outlines
-/// counter-clockwise, holes clockwise (`ClipperLib::SimplifyPolygons`
-/// with the even-odd rule).
-fn even_odd(polys: &[Polygon]) -> Result<Vec<Polygon>, ClipError> {
-    Ok(rings_of(edge_clip::union_even_odd(polys)?))
-}
-
 pub(crate) fn rings_of(regions: Vec<ExPolygon>) -> Vec<Polygon> {
     let mut rings = Vec::new();
     for region in regions {
@@ -180,12 +173,10 @@ pub(crate) fn rings_of(regions: Vec<ExPolygon>) -> Vec<Polygon> {
 }
 
 /// Moves a point lying within half of `epsilon` of an edge it does not
-/// belong to a little away from it, then unites the lot
-/// (`fixSelfIntersections`).
-fn fix_self_intersections(epsilon: Coord, polys: &mut Vec<Polygon>) -> Result<(), ClipError> {
+/// belong to a little away from it (`fixSelfIntersections`).
+fn fix_self_intersections(epsilon: Coord, polys: &mut [Polygon]) {
     if epsilon < 1 {
-        *polys = even_odd(polys)?;
-        return Ok(());
+        return;
     }
     let half_epsilon = (epsilon + 1) / 2;
     let grid_size: Coord = scaled(2.0);
@@ -243,8 +234,6 @@ fn fix_self_intersections(epsilon: Coord, polys: &mut Vec<Polygon>) -> Result<()
             }
         }
     }
-    *polys = even_odd(polys)?;
-    Ok(())
 }
 
 /// Takes out a point where the outline turns straight back on itself
@@ -485,11 +474,11 @@ pub(crate) fn prepare(
     )?;
     let mut prepared = rings_of(closed);
     simplify(&mut prepared, smallest_segment, allowed_distance);
-    fix_self_intersections(epsilon_offset, &mut prepared)?;
+    fix_self_intersections(epsilon_offset, &mut prepared);
     remove_degenerate_verts(&mut prepared);
     remove_colinear_edges(&mut prepared, 0.005);
     // Which may have made it cross itself again.
-    fix_self_intersections(epsilon_offset, &mut prepared)?;
+    fix_self_intersections(epsilon_offset, &mut prepared);
     remove_degenerate_verts(&mut prepared);
     remove_small_areas(&mut prepared, small_area_length * small_area_length);
     // What is left could still overlap itself, which the skeleton

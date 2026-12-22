@@ -66,12 +66,14 @@ fn routed() -> PrintSettings {
 
 fn layer<'a>(z: f64, paths: &'a [ExtrusionPath], shelter: &'a [ExPolygon]) -> Layer<'a> {
     Layer {
+        pass: None,
         region: None,
         z,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -85,6 +87,7 @@ fn layer<'a>(z: f64, paths: &'a [ExtrusionPath], shelter: &'a [ExPolygon]) -> La
         paths,
         shelter,
         below: &[],
+        landing: None,
     }
 }
 

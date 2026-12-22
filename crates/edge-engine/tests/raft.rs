@@ -21,9 +21,14 @@ const U1: Bed = Bed {
 
 /// Two cubes 12 mm wide and 4 mm tall, 60 mm apart, as two objects.
 fn two_cubes(dir: &Path) -> Model {
-    let soup = [100.0, 160.0]
+    two_blocks(dir, 12.0)
+}
+
+/// The same with the second `long` mm in y.
+fn two_blocks(dir: &Path, long: f32) -> Model {
+    let soup = [(100.0, 12.0), (160.0, long)]
         .into_iter()
-        .flat_map(|x| cuboid([x, 130.0, 0.0], [x + 12.0, 142.0, 4.0]));
+        .flat_map(|(x, long)| cuboid([x, 130.0, 0.0], [x + 12.0, 130.0 + long, 4.0]));
     let path = dir.join("cubes.stl");
     let mesh = Mesh::from_triangle_soup(soup);
     std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
@@ -37,15 +42,30 @@ fn two_cubes(dir: &Path) -> Model {
 /// Sliced for a Snapmaker U1 with PLA, its presets as shipped but for
 /// `set`.
 fn slice(model: &Model, set: &str) -> String {
-    let vendor = Vendor::open(&reference("resources/profiles"), "Snapmaker").unwrap();
+    slice_in(model, 1, set)
+}
+
+/// The same with that PLA loaded `count` times.
+fn slice_in(model: &Model, count: usize, set: &str) -> String {
+    let names = [
+        "Snapmaker",
+        "Snapmaker U1 (0.4 nozzle)",
+        "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+        "Generic PLA @U1 0.4 nozzle",
+    ];
+    slice_on(names, model, count, set)
+}
+
+/// The same with the presets named: the vendor, and its machine, process
+/// and filament.
+fn slice_on(names: [&str; 4], model: &Model, count: usize, set: &str) -> String {
+    let [vendor, machine, process, filament] = names;
+    let vendor = Vendor::open(&reference("resources/profiles"), vendor).unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let chosen = Chosen {
-        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
-        process: Some(preset(
-            Kind::Process,
-            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
-        )),
-        filaments: vec![preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle")],
+        machine: Some(preset(Kind::Machine, machine)),
+        process: Some(preset(Kind::Process, process)),
+        filaments: vec![preset(Kind::Filament, filament); count],
     };
     let overrides = Overrides {
         settings: Settings::from_json(set).unwrap(),
@@ -198,4 +218,84 @@ fn an_object_on_a_raft_has_no_brim() {
         )
         .unwrap();
     assert_eq!(brims(&model), [false, false]);
+}
+
+/// The heights at which a prime tower is laid, which is not the layer's top
+/// where two layers share one of the tower's.
+fn tower_heights(gcode: &str) -> Vec<f64> {
+    let (mut z, mut on, mut found) = (0.0, false, Vec::new());
+    for line in gcode.lines() {
+        let feature = (line.strip_prefix(";TYPE:")).or(line.strip_prefix("; FEATURE: "));
+        on = feature.map_or(on, |kind| kind == "Prime tower");
+        if !line.starts_with("G1 ") {
+            continue;
+        }
+        let code = line.split(';').next().unwrap();
+        let word = |letter: char| {
+            code.split_whitespace()
+                .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+        };
+        z = word('Z').unwrap_or(z);
+        if on && word('X').is_some() && word('E').is_some_and(|e| e > 0.0) {
+            found.push(z);
+        }
+    }
+    found.sort_by(f64::total_cmp);
+    found.dedup();
+    found
+}
+
+/// The prime tower stands on the bed, on every layer of the raft, whatever
+/// the layers over it: also where they are thinner than the nozzle's least,
+/// 0.08 mm, and share the tower's layers by twos. The heights are those of
+/// the reference's G-code for these settings.
+#[test]
+fn the_prime_tower_is_on_the_layers_of_a_raft() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_cubes(dir.path());
+    let other = model.objects()[1].id();
+    model.set_filament(Some(&U1), other, 2).unwrap();
+    let set = |height: &str| {
+        format!(
+            r#"{{"raft_layers": "3", "enable_prime_tower": "1", "layer_height": "{height}",
+                 "raft_contact_distance": "0.1", "independent_support_layer_height": "0"}}"#
+        )
+    };
+    let tower = |height: &str| tower_heights(&slice_in(&model, 2, &set(height)));
+    // The gap of 0.2, a whole layer, and a layer of 0.2 are more than the
+    // nozzle lays at once, so the tower has a layer in the gap.
+    assert_eq!(tower("0.2")[..6], [0.25, 0.55, 0.85, 1.05, 1.25, 1.45]);
+    // The gap, of two layers of 0.06, and a layer of 0.06 are not.
+    assert_eq!(tower("0.06")[..6], [0.25, 0.55, 0.85, 1.03, 1.15, 1.27]);
+    // And Bambu's, which is laid by its own rules on the same layers.
+    let x1c = [
+        "BBL",
+        "Bambu Lab X1 Carbon 0.4 nozzle",
+        "0.20mm Standard @BBL X1C",
+        "Bambu PLA Basic @BBL X1C",
+    ];
+    let tower = |height: &str| tower_heights(&slice_on(x1c, &model, 2, &set(height)));
+    assert_eq!(tower("0.2")[..6], [0.2, 0.5, 0.8, 1.0, 1.2, 1.4]);
+    assert_eq!(tower("0.06")[..6], [0.2, 0.5, 0.8, 0.98, 1.1, 1.22]);
+}
+
+/// Nothing but the raft is on the bed, and it is laid in the filament that
+/// would go first there without one: that of the larger object, which is
+/// not always the lowest on the first layer over the raft.
+#[test]
+fn a_raft_is_laid_in_the_filament_that_would_go_first() {
+    let first = |long: f32| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = two_blocks(dir.path(), long);
+        let other = model.objects()[1].id();
+        model.set_filament(Some(&U1), other, 2).unwrap();
+        let set = r#"{"raft_layers": "2", "enable_prime_tower": "0"}"#;
+        let text = slice_in(&model, 2, set);
+        let layers = text.split_once(";LAYER_CHANGE").unwrap().1;
+        // The other one is what the first tool change is to.
+        let change = layers.lines().find(|line| matches!(*line, "T0" | "T1"));
+        change.unwrap().to_owned()
+    };
+    assert_eq!(first(12.0), "T1");
+    assert_eq!(first(20.0), "T0");
 }

@@ -121,23 +121,30 @@ impl Tools {
         supports: &[Vec<ExtrusionPath>],
         entries: &[(usize, usize)],
     ) -> Vec<Vec<usize>> {
-        let mut from = 0;
+        // Layers printed in one pass take turns, so a layer's need not lie
+        // side by side.
+        let mut of_layer = vec![Vec::new(); supports.len()];
+        for (at, entry) in entries.iter().enumerate() {
+            if let Some(own) = of_layer.get_mut(entry.0) {
+                own.push(at);
+            }
+        }
         let mut turns = Vec::with_capacity(supports.len());
         let mut apart = false;
-        for (layer, lines) in supports.iter().enumerate() {
-            from += entries[from..].partition_point(|entry| entry.0 < layer);
-            let here = &entries[from..];
-            let here = &here[..here.partition_point(|entry| entry.0 == layer)];
+        for ((layer, lines), here) in supports.iter().enumerate().zip(&of_layer) {
+            let first = here.first().copied().unwrap_or(0);
             let on_layer: Vec<usize> = (lines.iter().enumerate())
                 .map(|(at, line)| {
-                    let turn = here.iter().position(|(_, filament)| {
-                        (self.suits(layer, at, line.role, *filament))
-                            .unwrap_or_else(|| self.asked[layer][at] == *filament)
-                    });
-                    from + turn.unwrap_or(0)
+                    (here.iter().copied())
+                        .find(|turn| {
+                            let filament = entries[*turn].1;
+                            (self.suits(layer, at, line.role, filament))
+                                .unwrap_or_else(|| self.asked[layer][at] == filament)
+                        })
+                        .unwrap_or(first)
                 })
                 .collect();
-            apart |= on_layer.iter().any(|turn| *turn != from);
+            apart |= on_layer.iter().any(|turn| *turn != first);
             turns.push(on_layer);
         }
         if !apart {
@@ -201,6 +208,17 @@ mod tests {
         assert_eq!(turns_of(&dense, [0, 2], &entries), [1, 0]);
         // Alone on the layer it lays both.
         assert!(turns_of(&dense, [0, 2], &[(0, 2)]).is_empty());
+    }
+
+    #[test]
+    fn a_layer_printed_in_a_pass_with_another_finds_its_own_turns() {
+        let plate = plate("3", "2", ["0"; 3]);
+        let supports = vec![vec![line(Role::Support, 0), line(Role::SupportInterface, 0)]; 2];
+        let entries = [(0, 2), (1, 2), (0, 3), (1, 3)];
+        let turns = Tools::new(&supports, Vec::new(), vec![vec![3, 2]; 2], &plate, &[])
+            .unwrap()
+            .turns(&supports, &entries);
+        assert_eq!(turns, [[2, 0], [3, 1]]);
     }
 
     #[test]

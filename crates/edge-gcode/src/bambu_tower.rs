@@ -423,11 +423,6 @@ impl Writer<'_> {
         };
         match e {
             Some(e) if e > 0.0 && length > 0.0 => {
-                if !self.extruding {
-                    self.extruding = true;
-                    self.timing.fixed = 0.0;
-                }
-                self.timing.fixed += seconds;
                 self.state.summary.seconds += seconds;
                 let volume = e * self.filament_area;
                 self.state.summary.filament_mm += e;
