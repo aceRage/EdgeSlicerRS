@@ -990,16 +990,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // In vase mode each part is cut above its bottom to its largest
         // outline alone (`crate::spiral`), by its region's bottom layers.
         let largest_from: Vec<Option<usize>> = if vase {
-            let slices: Vec<f64> = planes
-                .iter()
-                .map(|plane| plane - f64::from(min[2]))
-                .collect();
             (body_keys.iter())
                 .map(|key| {
                     let own = regions
                         .own(*key)
                         .map_or(&settings, |region| &region.settings);
-                    crate::spiral::sliced_from(own, &slices).map(Some)
+                    crate::spiral::bottom_layers(own, planes.len(), |index| {
+                        heights.bottom_of(index)
+                    })
+                    .map(Some)
                 })
                 .collect::<Result<_, _>>()?
         } else {
@@ -1437,8 +1436,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let own = regions_ref
                         .own(keys[lays])
                         .map_or(&settings, |region| &region.settings);
-                    let top = heights.top_of(index) - f64::from(min[2]);
-                    if crate::spiral::walls_spiral(own, index, top).map_err(|e| e.to_string())? {
+                    let bottom = crate::spiral::bottom_layers(own, layers.len(), |index| {
+                        heights.bottom_of(index)
+                    })
+                    .map_err(|e| e.to_string())?;
+                    if index >= bottom {
                         params.spiral = true;
                         params.arachne = None;
                         params.over_air = None;
@@ -1705,9 +1707,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 // solid (PrintObject.cpp `detect_surfaces_type`,
                 // `discover_vertical_shells`, `spiral_mode`).
                 if vase {
-                    let (bottom, _) =
-                        crate::spiral::bottom(&settings).map_err(|e| e.to_string())?;
-                    let bottom = bottom.min(surfaces.len());
+                    let own = regions_ref
+                        .own(keys[filament])
+                        .map_or(&settings, |region| &region.settings);
+                    let bottom = crate::spiral::bottom_layers(own, surfaces.len(), |index| {
+                        heights.bottom_of(index)
+                    })
+                    .map_err(|e| e.to_string())?;
                     for (index, layer) in surfaces.iter_mut().enumerate() {
                         let kind = if index >= bottom {
                             edge_infill::SurfaceKind::Sparse
@@ -4078,7 +4084,9 @@ impl Sliced {
                     let turn = &self.entries[*at];
                     let own = (self.regions.own(self.keys[turn.filament]))
                         .map_or(&self.settings, |region| &region.settings);
-                    let (bottom, _) = crate::spiral::bottom(own)?;
+                    let bottom = crate::spiral::bottom_layers(own, self.layers.len(), |index| {
+                        self.heights.bottom_of(index)
+                    })?;
                     let support = match &split {
                         Some(split) => split.support[entry],
                         None => !self.supports[turn.layer].is_empty(),
