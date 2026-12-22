@@ -1650,7 +1650,7 @@ by the engine set on" that kind. The engine's answer, by family (README,
 | `layer_height` (and `precise_z_height` on an object) | followed: the object is cut at its own heights (`edge_engine` `layering`) | not offered | followed: the range's layers at its height |
 | brim type, width, gap | followed | not offered | not offered |
 | supports on or off and their options, `seam_position`, elephant foot, XY compensation, closing radius, `interface_shells`, bridges over sparse fill | followed, as far as the engine does them on the plate (a raft on an object noted) | not offered (the part support keys: noted) | not offered |
-| wall, sparse and solid infill filaments | noted (each prints in the region's own filament) | noted | noted |
+| wall, outer wall, sparse and solid infill filaments | followed | followed | followed |
 | holes to polyholes, `make_overhang_printable`, Z contouring, scarf seams, seam gap, wipes, wall direction, small area flow | followed | followed | followed |
 
 ### Calibration prints

@@ -12,7 +12,7 @@ use edge_clip::Join;
 use edge_config::Value;
 use edge_extrusion::Role;
 use edge_geom::{ExPolygon, Point2, scaled};
-use edge_infill::{InfillSettings, IronedLayer, IroningSettings};
+use edge_infill::{InfillSettings, IronedLayer, IronedSurface, IroningSettings};
 use edge_perimeter::WallSettings;
 use edge_slice::Body;
 
@@ -123,6 +123,7 @@ fn every_solid_layer_is_ironed_inside_its_outline() {
                     ends_here: &|_| index == last,
                 },
                 &ironing,
+                &[IronedSurface::Top],
             )
             .unwrap();
             // What is ironed lies inside the layer, half a nozzle from

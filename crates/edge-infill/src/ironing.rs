@@ -61,6 +61,16 @@ pub enum IroningType {
     Solid,
 }
 
+/// A kind of surface ironing goes over, each of which may be printed in
+/// a filament of its own (the reference's `IronedSurface`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IronedSurface {
+    Top,
+    Bottom,
+    /// Solid infill inside the part.
+    Solid,
+}
+
 /// The lines ironing is done with (`ironing_pattern`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IroningPattern {
@@ -330,6 +340,19 @@ impl IroningSettings {
         self.kind != IroningType::None
     }
 
+    /// The kinds of surface that are ironed.
+    pub fn surfaces(&self) -> Vec<IronedSurface> {
+        match self.kind {
+            IroningType::None => Vec::new(),
+            IroningType::Top | IroningType::Topmost => vec![IronedSurface::Top],
+            IroningType::Solid => vec![
+                IronedSurface::Top,
+                IronedSurface::Bottom,
+                IronedSurface::Solid,
+            ],
+        }
+    }
+
     /// Ironing as filament `filament` (from 1) does it on a print whose
     /// layers are `layer_height` thick: its own spacing, inset and flow
     /// where it sets them, else the process's (PrintConfig.hpp
@@ -476,7 +499,7 @@ pub struct IronedLayer<'a> {
     pub ends_here: &'a dyn Fn(Point2) -> bool,
 }
 
-/// The areas of a layer to iron (Fill.cpp `make_ironing`, from "Create
+/// The areas of a layer to iron, those of `surfaces` (Fill.cpp `make_ironing`, from "Create
 /// the ironing extrusions for regions" on).
 ///
 /// With `top` and `topmost`, where the share faces up; with `solid`,
@@ -488,7 +511,16 @@ pub struct IronedLayer<'a> {
 pub fn ironing_areas(
     layer: &IronedLayer<'_>,
     ironing: &Ironing,
+    surfaces: &[IronedSurface],
 ) -> Result<Vec<ExPolygon>, ClipError> {
+    let irons = |surface: IronedSurface| surfaces.contains(&surface);
+    let all = [
+        IronedSurface::Top,
+        IronedSurface::Bottom,
+        IronedSurface::Solid,
+    ]
+    .into_iter()
+    .all(irons);
     let (top, bottom) = layer.faces;
     if layer.slices.is_empty() {
         return Ok(Vec::new());
@@ -531,12 +563,26 @@ pub fn ironing_areas(
                 // bridge on such a layer is ironed with the rest, as in
                 // the reference, though on any other layer it is left
                 // alone.
-                areas.extend(layer.slices.iter().cloned());
+                if all {
+                    areas.extend(layer.slices.iter().cloned());
+                } else {
+                    // Only what of it is one of the surfaces asked for.
+                    if irons(IronedSurface::Top) {
+                        areas.extend(top.iter().cloned());
+                    }
+                    if irons(IronedSurface::Bottom) {
+                        areas.extend(bottom.iter().cloned());
+                    }
+                    if irons(IronedSurface::Solid) {
+                        let faces: Vec<ExPolygon> = top.iter().chain(bottom).cloned().collect();
+                        areas.extend(edge_clip::difference(layer.slices, &faces)?);
+                    }
+                }
             } else {
-                if ironing.top_shell_layers > 0 {
+                if ironing.top_shell_layers > 0 && irons(IronedSurface::Top) {
                     areas.extend(top.iter().cloned());
                 }
-                if layer.on_bed && ironing.bottom_shell_layers > 0 {
+                if layer.on_bed && irons(IronedSurface::Bottom) && ironing.bottom_shell_layers > 0 {
                     areas.extend(bottom.iter().cloned());
                 }
                 // "Add solid fill surfaces. This may not be ideal, as one
@@ -547,6 +593,7 @@ pub fn ironing_areas(
                         .surfaces
                         .iter()
                         .filter(|surface| surface.kind == SurfaceKind::InternalSolid)
+                        .filter(|_| irons(IronedSurface::Solid))
                         .map(|surface| surface.area.clone()),
                 );
             }

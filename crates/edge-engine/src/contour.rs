@@ -90,6 +90,7 @@ mod tests {
                 solid: Mesh::from_triangle_soup(soup),
                 negative: None,
                 filament: 1,
+                given: true,
                 part: None,
                 object: None,
                 cut: None,

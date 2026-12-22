@@ -130,7 +130,15 @@ fn read_object(
         .map(|own| {
             let mut used: Vec<usize> = (own.volumes.iter())
                 .filter(|volume| volume.kind == crate::PartKind::Normal)
-                .filter_map(|volume| volume.filament)
+                .flat_map(|volume| {
+                    crate::features::Features::of_part(
+                        plate.settings,
+                        (own.filament, &own.settings),
+                        (volume.filament, &volume.settings),
+                    )
+                    .within(crate::regions::filaments_in(plate.settings))
+                    .used()
+                })
                 .collect();
             used.sort_unstable();
             used.dedup();
@@ -1001,6 +1009,7 @@ mod tests {
         crate::OwnObject {
             object: place,
             name: format!("object {place}"),
+            filament: None,
             settings: settings
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))

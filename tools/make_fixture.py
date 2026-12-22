@@ -428,7 +428,9 @@ out, source, shape = sys.argv[1:4]
 # among them; "range:LOW:HIGH:key=value" one of a height range of the object
 # from LOW to HIGH mm (Metadata/layer_config_ranges.xml). "second:key=value"
 # stands a second object of the same shape behind the first, 45 mm further
-# back, and sets that for it; "second:=" sets nothing.
+# back, and sets that for it; "second:=" sets nothing. An object is in
+# filament 1 unless "object:extruder=N"; "object:extruder=" gives it none, as
+# a shape with nothing set on it has none.
 changes, own, ranges, second = {}, {}, {}, None
 for arg in sys.argv[4:]:
     head, _, value = arg.partition("=")
@@ -487,8 +489,11 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             return "".join(f'\n{indent}<metadata key="{k}" value="{v}"/>' for k, v in values.items())
         kinds = KINDS.get(shape, ["normal_part"] * len(solids))
         def twin_config(name, number, values):
-            return (f'  <object id="{number}">\n    <metadata key="name" value="{name}"/>\n'
-                    f'    <metadata key="extruder" value="1"/>' + metadata(values, "    ") + f'{parts}\n  </object>\n')
+            values = {"extruder": "1", **values}
+            if not values["extruder"]:
+                del values["extruder"]
+            return (f'  <object id="{number}">\n    <metadata key="name" value="{name}"/>'
+                    + metadata(values, "    ") + f'{parts}\n  </object>\n')
         parts = "".join(
             f'\n    <part id="{i + 1}" subtype="{kind}">\n      <metadata key="name" value="{shape} {i + 1}"/>'
             + metadata({"extruder": (FILAMENTS.get(shape) or [0] * len(solids))[i], **own.get(i + 1, {})}, "      ")

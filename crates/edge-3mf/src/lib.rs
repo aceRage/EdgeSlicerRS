@@ -633,6 +633,7 @@ impl Project {
                     solid: part.placed(instance),
                     negative: negative.clone(),
                     filament: part.filament,
+                    given: part.own_filament.or(object.filament).is_some(),
                     part: None,
                     object: Some(place),
                     cut: Some(placement.cut(at)),
@@ -958,6 +959,10 @@ pub struct Body {
     pub negative: Option<Mesh>,
     /// Which filament the solid is printed in, counting from 1.
     pub filament: usize,
+    /// Whether its part or its object names that filament. One that
+    /// neither gives a filament stands in the first, but prints in those
+    /// the plate names for its features.
+    pub given: bool,
     /// A tag of whoever made the body from one part by itself, to find
     /// the part again by; none for every body [`Project::bodies`] makes.
     pub part: Option<(usize, usize)>,
