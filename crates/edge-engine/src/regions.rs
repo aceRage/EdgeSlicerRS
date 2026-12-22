@@ -996,7 +996,7 @@ impl Regions {
     }
 
     /// Whether some object has something in both regions.
-    fn share_an_object(&self, a: usize, b: usize) -> bool {
+    pub(crate) fn share_an_object(&self, a: usize, b: usize) -> bool {
         match (self.homes.get(&a), self.homes.get(&b)) {
             (Some(a), Some(b)) => !a.is_disjoint(b),
             _ => true,
@@ -2558,6 +2558,53 @@ pub(crate) mod tests {
         for slot in 0..2 {
             assert_eq!(sliced.walls_by[slot][20].loops.len(), 2);
         }
+    }
+
+    #[test]
+    fn an_object_is_filled_as_it_is_alone_whatever_another_sets() {
+        // Two stepped blocks, 20 mm deep and half as high in front. Three
+        // walls for the second alone or for both: its fill is the same, and
+        // so is the first one's whether the second has two walls or three.
+        // With one wall on the step, how deep the walls are there is not
+        // told by their number.
+        let steps = |x: f32| {
+            let mut soup = primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 20.0, 5.0]);
+            soup.extend(primitives::cuboid([x, 10.0, 4.0], [x + 10.0, 20.0, 10.0]));
+            Mesh::from_triangle_soup(soup)
+        };
+        let solid = |sliced: &Sliced, low: f64, high: f64| -> f64 {
+            (sliced.surfaces_by.iter())
+                .flat_map(|layers| layers.iter().flatten())
+                .filter(|surface| {
+                    surface.kind == edge_infill::SurfaceKind::InternalSolid
+                        || surface.kind == edge_infill::SurfaceKind::InternalBridge
+                })
+                .filter(|surface| {
+                    let x = edge_geom::unscaled(surface.area.contour.points[0].x);
+                    (low..high).contains(&x)
+                })
+                .map(|surface| surface.area.area_mm2())
+                .sum()
+        };
+        let two = |loops: &str, second: &[(&str, &str)]| {
+            two_of(
+                &steps,
+                second,
+                &[],
+                Vec::new(),
+                Vec::new(),
+                &format!(r#"{{"wall_loops": "{loops}", "only_one_wall_top": "1"}}"#),
+            )
+        };
+        let (mixed, twos, threes) = (
+            two("2", &[("wall_loops", "3")]),
+            two("2", &[]),
+            two("3", &[]),
+        );
+        assert_eq!((mixed.keys.len(), twos.keys.len()), (2, 1));
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6 * b && b > 0.0, "{a} {b}");
+        near(solid(&mixed, -1.0, 11.0), solid(&twos, -1.0, 11.0));
+        near(solid(&mixed, 14.0, 26.0), solid(&threes, 14.0, 26.0));
     }
 
     #[test]

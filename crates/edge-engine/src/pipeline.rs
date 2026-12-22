@@ -1879,6 +1879,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let slices: Vec<&[ExPolygon]> = (0..layers.len())
                     .map(|index| share(filament, index))
                     .collect();
+                // The one region of its object is told apart from nothing: the
+                // reference counts regions object by object.
+                let alone = (0..used.len()).all(|other| {
+                    other == filament || !regions_ref.share_an_object(keys[filament], keys[other])
+                });
+                let own_inside = if alone && used.len() > 1 {
+                    Some(
+                        edge_infill::inside_walls(
+                            std::slice::from_ref(inside_walls),
+                            &slices,
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    )
+                } else {
+                    None
+                };
                 let sheltered =
                     edge_infill::internal(&slices, &outlines, shells).map_err(|e| e.to_string())?;
                 // Whatever the filament, a surface is a top or a bottom by
@@ -1887,7 +1904,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     &slices,
                     &outlines,
                     inside_walls,
-                    &inside_all,
+                    own_inside.as_ref().unwrap_or(&inside_all),
                     &thick,
                     shells,
                 )
@@ -1936,7 +1953,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 // Bridges, bottoms and tops reach into the fill beside them,
                 // and each bridge is turned to run from support to support.
-                let inside = (used.len() == 1).then_some(inside_walls.as_slice());
+                let inside = alone.then_some(inside_walls.as_slice());
                 // What of the other regions is carried holds a bridge as well,
                 // when it is turned (LayerRegion.cpp `other_regions_anchors`).
                 let carried: Vec<Vec<ExPolygon>> = (surfaces.par_iter().enumerate())

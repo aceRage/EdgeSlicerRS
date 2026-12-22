@@ -4700,6 +4700,7 @@ object's:
 | cubes, the second 0.15 mm larger, elephant foot 0.3 mm | inner / outer wall / sparse | 14.99 / 15.77 / 29.55 | 14.99 / 15.77 / 29.55 | |
 | holes, the second's 0.1 mm larger and circles made up for | inner / outer wall | 36.21 / 37.55 | 36.22 / 37.55 | |
 | cubes, the second bridged at 60% in two layers, unfiltered | internal bridge / solid | 1.87 / 8.45 | 1.87 / 8.45 | 2.07 / 7.54 both |
+| steps, the second with three walls | internal bridge / solid / sparse | 5.35 / 26.75 / 14.29 | 5.35 / 26.75 / 14.29 | |
 | cubes, seams aligned, the second's at the back | seam, both cubes | 200 starts | within 0.001 mm | |
 | mushrooms, the second's overhangs made printable | inner / outer wall / sparse | 9.13 / 9.80 / 16.50 | 9.13 / 9.80 / 16.21 | 10.61 / 11.28 / 21.06, 10.60 / 11.27 / 20.87 |
 | holes, polyholes in the second | inner / outer wall | 32.64 / 32.88 | 32.64 / 32.88 | 32.85 / 33.05 both |
