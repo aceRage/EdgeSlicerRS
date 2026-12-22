@@ -188,12 +188,14 @@ pub(crate) struct Zone<'a> {
 /// first of them is (LayerRegion.cpp `expand_bridges_detect_orientations`:
 /// `expand_expolygons`, `get_grouped_bridges`, `merge_bridges`).
 /// `angles[i]` is the direction of `bridges[i]`. Gaps narrower than twice
-/// `closing` left in a grown bridge are closed. Each bridge returned is
-/// its area and its direction; two of them do not overlap.
+/// `closing` left in a grown bridge are closed, as far as they lie
+/// `inside` the walls where that is given. Each bridge returned is its
+/// area and its direction; two of them do not overlap.
 pub(crate) fn expand(
     bridges: &[ExPolygon],
     angles: &[f64],
     zones: &[Zone<'_>],
+    inside: Option<&[ExPolygon]>,
     closing: Coord,
 ) -> Result<Vec<(Vec<ExPolygon>, f64)>, ClipError> {
     assert_eq!(bridges.len(), angles.len(), "one direction per bridge");
@@ -240,12 +242,6 @@ pub(crate) fn expand(
             group[a.max(b)] = a.min(b);
         }
     }
-    // A grown bridge stays within what it started from and may grow into.
-    let mut allowed: Vec<ExPolygon> = bridges.to_vec();
-    for zone in zones.iter().filter(|zone| zone.reach > 0) {
-        allowed.extend(zone.area.iter().cloned());
-    }
-    let allowed = edge_clip::union_ex(&allowed)?;
     let mut merged = Vec::new();
     let mut taken: Vec<ExPolygon> = Vec::new();
     for (first, &angle) in angles.iter().enumerate() {
@@ -259,8 +255,10 @@ pub(crate) fn expand(
                 all.extend(gains[member].iter().cloned());
             }
         }
-        let mut area =
-            edge_clip::intersection(&edge_clip::closing(&all, closing, join)?, &allowed)?;
+        let mut area = edge_clip::closing(&all, closing, join)?;
+        if let Some(inside) = inside {
+            area = edge_clip::intersection(&area, inside)?;
+        }
         if !taken.is_empty() {
             area = edge_clip::difference(&area, &taken)?;
         }
@@ -501,6 +499,7 @@ mod tests {
                     reach: scaled(reach),
                     waves: true,
                 }],
+                None,
                 scaled(0.15),
             )
             .unwrap()
@@ -538,6 +537,7 @@ mod tests {
                 reach: scaled(0.4),
                 waves: false,
             }],
+            None,
             scaled(0.15),
         )
         .unwrap();
