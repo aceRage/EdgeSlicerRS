@@ -31,7 +31,9 @@ the second in filament 2 and 4 mm tall, so there is a tool change on every
 layer up to 4 mm and none above; bands is a post in filament 1 with two
 bands of filament 2 round it, 3 to 4 mm and 9 to 10 mm up, for tool changes
 with long stretches of one filament between them, and splitbands the same with
-the bands on one half only, for tool changes in the middle of a layer; comb is a spine with teeth 0.5 to 2 mm
+the bands on one half only, for tool changes in the middle of a layer; span is two
+posts 6 mm tall in filament 1 with a deck of filament 2 between their tops,
+for a bridge in a filament of its own held by what stands beside it; comb is a spine with teeth 0.5 to 2 mm
 wide standing on the bed, and twocomb the same with the teeth in filament 2,
 for the first layer's elephant foot compensation; steps is three tiers with a
 top surface on each, the lowest with a hole through it, for ironing. cylinder
@@ -45,6 +47,11 @@ funnel is for what goes by how far a round wall hangs out (a conditional scarf
 seam's scarf_overhang_threshold): a round post that widens as it rises, straight
 for 2 mm and then each 2 mm more steeply, every 0.2 mm layer's outline lying
 0.06, 0.12, 0.18 and at the top 0.24 mm outside the one beneath.
+
+flare is for walls that curl up at their corners (slowdown_for_curled_perimeters):
+a square post that widens as it rises, straight for 2 mm, then every 0.2 mm
+layer's outline 0.1, 0.2 and 0.3 mm outside the one beneath for 2 mm each, and
+straight again for the last 2 mm.
 
 holes is for the hole options (hole_to_polyhole, enable_circle_compensation):
 a slab 6 mm tall of ten 16 mm cells in two rows. The near row has round
@@ -76,6 +83,11 @@ slopeshelf is for support feet that land on a slope: a block 20 mm square
 whose top rises 15 degrees along x, from 1 mm to 6.4, under a cap 30 x 20
 mm and 3 mm thick from 16 mm up, held by a post at the block's left; the
 supports under the cap stand on the slope.
+
+studs is for walls of changing width (wall_generator=arachne) on outlines
+that hold a line or two: a plate 1 mm thick with rows of posts 2 mm tall on
+it, 0.4 to 1.3 mm across: square, a square 0.02 mm longer than wide, round,
+and a hexagon with one corner 0.01 mm too far out.
 """
 import json, math, sys, zipfile
 
@@ -141,6 +153,17 @@ def funnel():
         r, z = r + grow, z + 2
     return solids
 
+def flare():
+    """Five square sections one on another, each 2 mm tall: the first straight,
+    the next three with every 0.2 mm layer 0.1, 0.2 and 0.3 mm outside the one
+    beneath, the last straight again."""
+    solids, r, z = [], 8.0, 0.0
+    for step in (0.0, 0.1, 0.2, 0.3, 0.0):
+        grow = 10 * step * math.sqrt(2)
+        solids.append(frustum(135.5, 136, r, r + grow, 4, z, 2))
+        r, z = r + grow, z + 2
+    return solids
+
 def curve_outline():
     """A slab about 40 x 16 mm: its far side bows out on a 80 mm radius, its
     right end is a half circle and its left corners are rounded to 1.5 mm."""
@@ -153,6 +176,20 @@ def curve_outline():
     points += circle(x0 + r, y0 + h - r, r, 12, math.pi / 2, math.pi / 2, closed=False)[1:] # far left corner
     return points
 
+def studs():
+    """Posts a line or two across, in four rows of ten on a plate."""
+    solids = [box(115.5, 126, 0, 40, 20, 1)]
+    for i in range(10):
+        x, size = 119.5 + 3.5 * i, 0.4 + 0.1 * i
+        solids.append(box(x - size / 2, 129 - size / 2, 1, size, size, 2))
+        solids.append(box(x - size / 2, 134 - size / 2, 1, size, size + 0.02, 2))
+        solids.append(prism(circle(x, 138, size / 2, 32), 1, 2))
+        hexagon = circle(x, 142, size / 2, 6)
+        hexagon[0] = (hexagon[0][0] + 0.01, hexagon[0][1])
+        solids.append(prism(hexagon, 1, 2))
+    return solids
+
+
 # Shapes that are not boxes: each a list of (vertices, triangles).
 MESHES = {
     # a round post 20 mm across, in 128 sides
@@ -161,6 +198,8 @@ MESHES = {
     "tube": [prism(circle(135.5, 136, 12, 128), 0, 8, circle(135.5, 136, 6, 128))],
     "curve": [prism(curve_outline(), 0, 6)],
     "funnel": funnel(),
+    "studs": studs(),
+    "flare": flare(),
 }
 
 SHAPES = {
@@ -193,6 +232,7 @@ SHAPES = {
     "gaps": [(113, 126, 0, 45, 20, 6)] + [
         (113 + x, 126, 6, w, 20, 3) for x, w in ((0, 8), (9, 6), (17, 6), (26, 6), (37, 8))],
     # two blocks that touch, one in each of two filaments
+    "span": [(120.5, 126, 0, 10, 20, 6), (140.5, 126, 0, 10, 20, 6), (130.5, 126, 5, 10, 20, 1)],
     "twotone": [(115.5, 126, 0, 20, 20, 6), (135.5, 126, 0, 20, 20, 4)],
     # a post 20 mm square and 14 mm tall in filament 1 with two bands of
     # filament 2 round it, from 3 to 4 mm and from 9 to 10 mm: tool changes
@@ -229,7 +269,7 @@ SHAPES = {
 SHAPES["twocomb"] = SHAPES["comb"]
 # The filament each box of a shape is printed in, where it is not all the first.
 FILAMENTS = {"twotone": [1, 2], "twocomb": [1] + [2] * 7, "bands": [1, 2, 1, 2, 1],
-             "splitbands": [1, 1, 2, 1, 1, 2, 1]}
+             "splitbands": [1, 1, 2, 1, 1, 2, 1], "span": [1, 1, 2]}
 
 # Shapes with parts that are not printed, each box's kind as the reference
 # writes it (`subtype`): the cube with a modifier box through its right
@@ -242,10 +282,15 @@ SHAPES["halfmod"] = [(125.5, 126, 0, 20, 20, 20), (135.5, 121, -1, 15, 30, 22)]
 SHAPES["twomod"] = SHAPES["halfmod"] + [(120.5, 121, -1, 30, 15, 22)]
 SHAPES["rangecube"] = [(125.5, 126, 0, 20, 20, 20)]
 SHAPES["blocker"] = SHAPES["mushroom"] + [(110.5, 111, 0, 25, 50, 9.9)]
+# The same with the blocker, or an enforcer, reaching up through the cap.
+SHAPES["capblocker"] = SHAPES["mushroom"] + [(110.5, 111, 0, 25, 50, 20)]
+SHAPES["capenforcer"] = SHAPES["capblocker"]
 KINDS = {
     "halfmod": ["normal_part", "modifier_part"],
     "twomod": ["normal_part", "modifier_part", "modifier_part"],
     "blocker": ["normal_part", "normal_part", "support_blocker"],
+    "capblocker": ["normal_part", "normal_part", "support_blocker"],
+    "capenforcer": ["normal_part", "normal_part", "support_enforcer"],
     "enforcer": ["normal_part", "support_enforcer"],
     "painted": ["normal_part"],
 }

@@ -33,6 +33,8 @@ pub(crate) struct Copy<'a> {
     pub name: &'a str,
     /// Its printed parts where it stands, in mm.
     pub mesh: &'a Mesh,
+    /// How far its raft lifts it off the bed, in mm.
+    pub(crate) lift: f64,
 }
 
 /// Whether the plate prints object by object.
@@ -147,9 +149,9 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
     let heights: Vec<f64> = copies
         .iter()
         .map(|copy| {
-            copy.mesh
-                .bounds()
-                .map_or(0.0, |(lo, hi)| f64::from(hi[2]) - f64::from(lo[2]))
+            copy.mesh.bounds().map_or(0.0, |(lo, hi)| {
+                copy.lift + f64::from(hi[2]) - f64::from(lo[2])
+            })
         })
         .collect();
     // `Print::is_all_objects_are_short`; the skirt round each copy is not
@@ -206,7 +208,7 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
         let mut above: Option<(f64, f64)> = None;
         for triangle in &copy.mesh.triangles {
             let corners = triangle.map(|v| copy.mesh.vertices[v as usize]);
-            if corners.iter().all(|c| f64::from(c[2]) <= rod) {
+            if (corners.iter()).all(|c| copy.lift + f64::from(c[2]) <= rod) {
                 continue;
             }
             for corner in corners {
@@ -398,7 +400,11 @@ mod tests {
     fn said(copies: &[(&str, Mesh)], settings: &Settings) -> Result<Vec<usize>, String> {
         let copies: Vec<Copy<'_>> = copies
             .iter()
-            .map(|(name, mesh)| Copy { name, mesh })
+            .map(|(name, mesh)| Copy {
+                name,
+                mesh,
+                lift: 0.0,
+            })
             .collect();
         order(&copies, settings).map_err(|e| e.to_string())
     }
@@ -469,7 +475,14 @@ mod tests {
     #[test]
     fn what_printing_by_object_refuses() {
         let one = [("A", block(40.0, 20.0, 15.0, 10.0))];
-        let copies: Vec<Copy<'_>> = one.iter().map(|(name, mesh)| Copy { name, mesh }).collect();
+        let copies: Vec<Copy<'_>> = one
+            .iter()
+            .map(|(name, mesh)| Copy {
+                name,
+                mesh,
+                lift: 0.0,
+            })
+            .collect();
         let refused = |extra: &str, calibration: bool| {
             validate(&u1(extra), &copies, calibration)
                 .err()

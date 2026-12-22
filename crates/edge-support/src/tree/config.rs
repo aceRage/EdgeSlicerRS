@@ -222,6 +222,7 @@ mod tests {
             gap_below: 1,
             bed: None,
             annotations: &crate::NO_ANNOTATIONS,
+            raft: None,
         };
         let config = TreeConfig::new(&job).unwrap();
         // The reference's worked example at 0.2 mm layers, 0.42 mm lines.

@@ -23,15 +23,17 @@ const EPSILON: f64 = 1e-4;
 const LAYER_HEIGHT_CHANGE_STEP: f64 = 0.04;
 
 /// What an object's layers are laid by (Slicing.hpp `SlicingParameters`),
-/// as far as its layers' heights go. No raft is printed here, so the
-/// first layer is always the first object layer, at its own height.
+/// as far as its layers' heights go: its own, whatever it stands on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlicingParams {
     /// The object's `layer_height`.
     pub layer_height: f64,
     /// The first layer's height (`initial_layer_print_height`, or the
-    /// layer height where that is 0).
+    /// layer height where that is 0 and on a raft).
     pub first_layer_height: f64,
+    /// Whether the object stands on a raft, whose first layer is the one
+    /// laid on the bed.
+    pub on_raft: bool,
     /// The least and greatest layer height the nozzles in use allow,
     /// never narrower than `layer_height` itself.
     pub min_layer_height: f64,
@@ -45,7 +47,7 @@ impl SlicingParams {
     /// profile says (Slicing.hpp `first_object_layer_height_fixed`):
     /// always, without a raft.
     pub fn first_fixed(&self) -> bool {
-        true
+        !self.on_raft
     }
 }
 
@@ -704,6 +706,7 @@ mod tests {
         SlicingParams {
             layer_height: 0.2,
             first_layer_height: 0.2,
+            on_raft: false,
             min_layer_height: 0.08,
             max_layer_height: 0.32,
             height,

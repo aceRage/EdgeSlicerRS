@@ -5,7 +5,7 @@
 use std::f64::consts::PI;
 
 use edge_config::{ConfigError, FloatOrPercent, Settings};
-use edge_geom::{Coord, Point2, Polygon, UNITS_PER_MM, scaled};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon, UNITS_PER_MM, scaled};
 
 mod bridge_width;
 
@@ -185,6 +185,9 @@ pub enum Role {
     Perimeter,
     /// A stretch of wall with nothing under it, printed as a bridge.
     OverhangPerimeter,
+    /// A stretch of wall over air with support material under it, printed as
+    /// the wall it is part of (`over_support_surfaces`).
+    OverSupportPerimeter,
     /// Partial fill inside the part.
     SparseInfill,
     /// Full fill inside the part, backing up a top or bottom surface.
@@ -193,6 +196,9 @@ pub enum Role {
     TopSolidInfill,
     /// Fill resting on the bed.
     BottomSurface,
+    /// Fill over air with support material under it, laid as a bottom surface
+    /// (`over_support_surfaces`).
+    BottomOverSupport,
     /// Lines laid again over a finished surface, close together and with
     /// next to no plastic, to smooth it (the reference's `erIroning`).
     Ironing,
@@ -215,6 +221,21 @@ pub enum Role {
     PrimeTower,
     /// The first line a fresh nozzle lays on the tower, put down slowly.
     PrimeLine,
+}
+
+/// Which of what hangs over air on a layer comes to lie on support material
+/// (Print.hpp `OverSupportSettings`, `over_support_below`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Landing {
+    /// None of it: every overhang is over air.
+    #[default]
+    Nowhere,
+    /// All of it.
+    Everywhere,
+    /// What lies within these areas.
+    On(Vec<ExPolygon>),
+    /// All but what lies within these areas.
+    Off(Vec<ExPolygon>),
 }
 
 /// An open line: the centre line the nozzle follows and what it extrudes.
@@ -309,6 +330,34 @@ pub enum TowerStroke {
     Retract,
     /// The filament pushed on again by as much.
     Unretract,
+}
+
+/// One move of a filament put away over the prime tower, or of the next one
+/// taken up there, on a printer of one nozzle: rammed out, drawn back up
+/// the tube, cooled, and the other pushed down (WipeTower2.cpp
+/// `toolchange_Unload`, `toolchange_Load`). Speeds are in mm a second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SwapMove {
+    /// A line of this flow to here.
+    Lay(Point2, Flow, f64),
+    /// To here laying nothing, at the speed in force for none.
+    Go(Point2, Option<f64>),
+    /// To here at a speed while so many mm of filament go down, or up where
+    /// it is negative, inside the tube.
+    Ride(Point2, f64, f64),
+    /// So many mm of filament at a speed, the nozzle standing.
+    Push(f64, f64),
+    /// The ram's pressure advance, or the filament's own again.
+    Advance(bool),
+    /// The new filament's temperature, not waited for; where it is the one
+    /// in force only if the flag says so.
+    Heat(bool),
+    /// The old filament's temperature less so many degrees.
+    Cool(f64),
+    /// The printer's filament sensor watched or not (Prusa's `M591`).
+    Watch(bool),
+    /// So many seconds of waiting.
+    Wait(f64),
 }
 
 /// A closed line: the centre line the nozzle follows and what it extrudes.

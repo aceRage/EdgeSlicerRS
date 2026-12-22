@@ -1,35 +1,60 @@
 //! Slowing a layer down so it has time to cool, and choosing its fan speed.
 //!
-//! After the reference's CoolingBuffer.cpp, for one extruder: a layer that
-//! would finish sooner than `slow_down_layer_time` has its fastest lines
-//! slowed first, level by level, until it takes that long or every line is
-//! down to the slowest speed allowed.
+//! After the reference's CoolingBuffer.cpp: a layer that would finish sooner
+//! than `slow_down_layer_time` has its fastest lines slowed first, level by
+//! level, until it takes that long or every line is down to the slowest
+//! speed allowed. Each filament has its own time and its own slowest speed,
+//! and only its own lines are slowed for it, or those of a filament that
+//! asks for longer still.
 
-/// What to do to a layer's extrusion speeds.
+/// What to do to a filament's extrusion speeds on a layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Slowdown {
-    None,
+pub struct Slowdown {
     /// No line goes faster than this, in mm/s.
-    Cap(f64),
-    /// Every line takes this many times as long.
-    Stretch(f64),
+    pub cap: f64,
+    /// Then every line takes this many times as long.
+    pub stretch: f64,
 }
 
 impl Slowdown {
+    pub const NONE: Self = Self {
+        cap: f64::INFINITY,
+        stretch: 1.0,
+    };
+
     pub fn apply(self, speed: f64) -> f64 {
-        match self {
-            Self::None => speed,
-            Self::Cap(cap) => speed.min(cap),
-            Self::Stretch(rate) => speed / rate,
-        }
+        speed.min(self.cap) / self.stretch
     }
+
+    /// `cap` on top of what is asked already.
+    fn capped(&mut self, cap: f64) {
+        self.cap = self.cap.min(cap * self.stretch);
+    }
+}
+
+/// How far a filament's lines may be slowed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cooled {
+    /// Seconds its layers should take (`slow_down_layer_time`).
+    pub layer_time: f64,
+    /// In mm/s, zero for no floor (`slow_down_min_speed`).
+    pub min_speed: f64,
+}
+
+/// A line that may be slowed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line {
+    /// In mm.
+    pub length: f64,
+    /// In mm/s.
+    pub speed: f64,
+    pub filament: usize,
 }
 
 /// How a layer spends its time.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timing {
-    /// Each extruded line's length in mm and speed in mm/s.
-    pub lines: Vec<(f64, f64)>,
+    pub lines: Vec<Line>,
     /// Seconds spent travelling, lifting and retracting once the first line
     /// has started; what comes before it is not counted, as in the reference.
     pub fixed: f64,
@@ -37,74 +62,156 @@ pub struct Timing {
 
 impl Timing {
     pub fn seconds(&self) -> f64 {
+        self.seconds_after(&[])
+    }
+
+    /// How long the layer takes once slowed, each filament by its own; one
+    /// that is not named is left as it is.
+    pub fn seconds_after(&self, slowdowns: &[Slowdown]) -> f64 {
         self.fixed
             + self
                 .lines
                 .iter()
-                .map(|(length, speed)| length / speed)
+                .map(|line| {
+                    let slowdown = slowdowns.get(line.filament).unwrap_or(&Slowdown::NONE);
+                    line.length / slowdown.apply(line.speed)
+                })
                 .sum::<f64>()
     }
 
-    /// How long the layer takes once slowed.
-    pub fn seconds_after(&self, slowdown: Slowdown) -> f64 {
-        self.fixed
-            + self
-                .lines
-                .iter()
-                .map(|(length, speed)| length / slowdown.apply(*speed))
-                .sum::<f64>()
-    }
-
-    /// The slowdown that brings the layer up to `layer_time` seconds, as far
-    /// as `min_speed` (mm/s) allows; zero for no floor.
-    pub fn slowdown(&self, layer_time: f64, min_speed: f64) -> Slowdown {
-        // The reference aims a hair past the limit so rounding cannot leave
-        // the layer just short of it.
-        let target = layer_time * 1.001;
-        let total = self.seconds();
-        if self.lines.is_empty() || total > target {
-            return Slowdown::None;
-        }
-        let mut stretch = target - total;
-
-        // Lines already at or under the floor cannot be slowed.
-        let mut lines: Vec<(f64, f64)> = self
-            .lines
+    /// The filaments whose lines may be slowed, the one asking for the
+    /// shortest time first. A filament without such a line has no say: the
+    /// reference counts one that only retracts before the layer's first
+    /// change of filament, and slows the others for it.
+    pub fn cooled(&self, asked: &[Option<Cooled>]) -> Vec<(usize, Cooled)> {
+        let mut cooled: Vec<(usize, Cooled)> = asked
             .iter()
-            .copied()
-            .filter(|(length, speed)| *length > 0.0 && *speed > min_speed)
+            .enumerate()
+            .filter_map(|(filament, asked)| Some((filament, (*asked)?)))
+            .filter(|(filament, _)| {
+                (self.lines.iter()).any(|line| line.filament == *filament && line.length > 0.0)
+            })
             .collect();
-        if lines.is_empty() {
-            return Slowdown::None;
-        }
-        if min_speed <= 0.0 {
-            let adjustable: f64 = lines.iter().map(|(length, speed)| length / speed).sum();
-            return Slowdown::Stretch((adjustable + stretch) / adjustable);
-        }
+        cooled.sort_by(|a, b| a.1.layer_time.total_cmp(&b.1.layer_time));
+        cooled
+    }
 
-        // Fastest first; lines at one speed are slowed together, each level
-        // down to the next until the time is made up.
-        lines.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let mut current = lines[0].1;
-        let mut length = 0.0;
+    /// The slowdown of each filament of `asked` that brings the layer up to
+    /// `scale` times the seconds it asks for, as far as its slowest speed
+    /// allows (CoolingBuffer.cpp `calculate_layer_slowdown`): first all of
+    /// them together up to the shortest time, then all but that one up to
+    /// the next.
+    ///
+    /// The reference forgets what a slowed filament's travels and waits
+    /// take when it comes to the next time (`slow_down_to_feedrate` leaves
+    /// `time_non_adjustable` out of `time_total`), and slows too much; here
+    /// the layer is always timed whole.
+    pub fn slowdowns(&self, asked: &[Option<Cooled>], scale: f64) -> Vec<Slowdown> {
+        let mut slowdowns = vec![Slowdown::NONE; asked.len()];
+        let cooled = self.cooled(asked);
+        for (at, (_, first)) in cooled.iter().enumerate() {
+            // The reference aims a hair past the limit so rounding cannot
+            // leave the layer just short of it.
+            let target = first.layer_time * scale * 1.001;
+            let total = self.seconds_after(&slowdowns);
+            if total <= target {
+                self.slow(&cooled[at..], target - total, &mut slowdowns);
+            }
+        }
+        slowdowns
+    }
+
+    /// Makes the layer `stretch` seconds longer by slowing the lines of
+    /// `cooled` (CoolingBuffer.cpp `extruder_range_slow_down_non_proportional`):
+    /// the fastest first, whosever they are; lines at one speed are slowed
+    /// together, each level down to the next until the time is made up. A
+    /// filament drops out at its slowest speed.
+    fn slow(&self, cooled: &[(usize, Cooled)], mut stretch: f64, slowdowns: &mut [Slowdown]) {
+        // Lines already at or under the floor cannot be slowed.
+        let floor = |filament: usize| {
+            (cooled.iter())
+                .find(|(own, _)| *own == filament)
+                .map(|(_, cooled)| cooled.min_speed)
+        };
+        let mut lines: Vec<Line> = (self.lines.iter())
+            .map(|line| Line {
+                speed: slowdowns
+                    .get(line.filament)
+                    .map_or(line.speed, |slowdown| slowdown.apply(line.speed)),
+                ..*line
+            })
+            .filter(|line| {
+                line.length > 0.0 && floor(line.filament).is_some_and(|floor| line.speed > floor)
+            })
+            .collect();
+        // Stable, so that the sums come out the same whatever the count.
+        lines.sort_by(|a, b| b.speed.total_cmp(&a.speed));
+        let Some(first) = lines.first() else {
+            return;
+        };
+        // The highest floor first, and those that share one together.
+        let mut floors: Vec<(usize, f64)> = (cooled.iter())
+            .map(|(filament, cooled)| (*filament, cooled.min_speed.max(0.0)))
+            .collect();
+        floors.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        // How much of each filament is at `level`, the speed its fastest
+        // lines are down to.
+        let mut lengths = vec![0.0; slowdowns.len()];
+        let mut level = first.speed;
         let mut next = 0;
         loop {
-            while next < lines.len() && lines[next].1 >= current {
-                length += lines[next].0;
+            while let Some(line) = lines.get(next).filter(|line| line.speed >= level) {
+                lengths[line.filament] += line.length;
                 next += 1;
             }
-            let limit = lines
-                .get(next)
-                .map_or(min_speed, |line| line.1.max(min_speed));
-            let gained = length / limit - length / current;
-            if gained >= stretch {
-                return Slowdown::Cap(length / (length / current + stretch));
+            let below = lines.get(next).map_or(0.0, |line| line.speed);
+            let mut from = 0;
+            while let Some(&(_, floor)) = floors.get(from) {
+                let group = &floors[from..];
+                if floor <= 0.0 {
+                    // No floor: every line that is left stretches alike.
+                    let adjustable: f64 = (self.lines.iter())
+                        .filter(|line| line.length > 0.0 && line.speed > 0.0)
+                        .filter(|line| group.iter().any(|(own, _)| *own == line.filament))
+                        .map(|line| line.length / slowdowns[line.filament].apply(line.speed))
+                        .sum();
+                    for (filament, _) in group {
+                        slowdowns[*filament].stretch *= (adjustable + stretch) / adjustable;
+                    }
+                    return;
+                }
+                let limit = below.max(floor);
+                let length: f64 = group.iter().map(|(own, _)| lengths[*own]).sum();
+                if limit < level && length > 0.0 {
+                    let gained = length / limit - length / level;
+                    let done = gained >= stretch;
+                    let cap = if done {
+                        length / (length / level + stretch)
+                    } else {
+                        limit
+                    };
+                    for (filament, _) in group {
+                        slowdowns[*filament].capped(cap);
+                    }
+                    if done {
+                        return;
+                    }
+                    stretch -= gained;
+                }
+                level = level.min(limit);
+                from += group.iter().take_while(|(_, own)| *own >= floor).count();
             }
-            stretch -= gained;
-            current = limit;
-            if next == lines.len() || limit <= min_speed {
-                return Slowdown::Cap(current);
+            // Those whose floor this is are done.
+            for (filament, floor) in &floors {
+                if *floor >= level {
+                    lengths[*filament] = 0.0;
+                }
             }
+            if next == lines.len() {
+                return;
+            }
+            level = below;
         }
     }
 }
@@ -178,6 +285,40 @@ impl Fan {
     }
 }
 
+/// One of the printer's auxiliary fans as a filament drives it, by the
+/// height of the layer alone. Speeds are whole percentages, as the
+/// reference has them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AuxiliaryFan {
+    /// The `P` of its `M106`: 2 for the standard fan, 10 for the optional.
+    pub index: u8,
+    pub speed: i32,
+    /// Its speed on the first layers, and how many those are.
+    pub first_speed: i32,
+    pub first_layers: i32,
+    /// The layer it reaches `speed` on, ramping up from `first_speed`; no
+    /// ramp where that is no later than the first layers' end.
+    pub full_speed_layer: i32,
+}
+
+impl AuxiliaryFan {
+    /// Its speed in percent on this layer (PrintConfig.hpp
+    /// `calc_aux_fan_speed`).
+    pub fn percent(&self, layer: usize) -> f64 {
+        let layer = i32::try_from(layer).unwrap_or(i32::MAX - 1);
+        if layer < self.first_layers {
+            return f64::from(self.first_speed);
+        }
+        if layer + 1 < self.full_speed_layer && self.full_speed_layer > self.first_layers {
+            let factor = (layer + 1 - self.first_layers) as f32
+                / (self.full_speed_layer - self.first_layers) as f32;
+            let speed = self.first_speed as f32 * (1.0 - factor) + self.speed as f32 * factor;
+            return f64::from((speed + 0.5) as i32).clamp(0.0, 100.0);
+        }
+        f64::from(self.speed)
+    }
+}
+
 /// The value `M106 S` takes for a percentage, as GCodeWriter::set_fan computes it.
 pub fn pwm(percent: f64) -> u8 {
     (255.5 * percent / 100.0) as u8
@@ -205,87 +346,155 @@ pub fn auxiliary_pwm(percent: f64) -> u8 {
 mod tests {
     use super::*;
 
-    fn seconds_after(timing: &Timing, slowdown: Slowdown) -> f64 {
-        timing.fixed
-            + timing
-                .lines
-                .iter()
-                .map(|(length, speed)| length / slowdown.apply(*speed))
-                .sum::<f64>()
+    #[test]
+    fn an_auxiliary_fan_ramps_from_its_first_layers_speed() {
+        let fan = AuxiliaryFan {
+            index: 2,
+            speed: 70,
+            first_speed: 20,
+            first_layers: 3,
+            full_speed_layer: 8,
+        };
+        // Fifths of the way from 20 to 70 from the fourth layer on.
+        let speeds: Vec<f64> = (0..9).map(|layer| fan.percent(layer)).collect();
+        assert_eq!(
+            speeds,
+            [20.0, 20.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 70.0]
+        );
+        // No ramp that would end before the first layers do.
+        let none = AuxiliaryFan {
+            full_speed_layer: 3,
+            ..fan
+        };
+        assert_eq!((none.percent(2), none.percent(3)), (20.0, 70.0));
+    }
+
+    fn line(filament: usize, length: f64, speed: f64) -> Line {
+        Line {
+            length,
+            speed,
+            filament,
+        }
+    }
+
+    fn timing(fixed: f64, lines: &[Line]) -> Timing {
+        Timing {
+            lines: lines.to_vec(),
+            fixed,
+        }
+    }
+
+    fn cooled(layer_time: f64, min_speed: f64) -> Option<Cooled> {
+        Some(Cooled {
+            layer_time,
+            min_speed,
+        })
+    }
+
+    /// The cap of each filament, and the seconds the layer then takes.
+    fn caps(timing: &Timing, asked: &[Option<Cooled>]) -> (Vec<f64>, f64) {
+        let slowdowns = timing.slowdowns(asked, 1.0);
+        assert!(slowdowns.iter().all(|slowdown| slowdown.stretch == 1.0));
+        (
+            slowdowns.iter().map(|slowdown| slowdown.cap).collect(),
+            timing.seconds_after(&slowdowns),
+        )
     }
 
     #[test]
     fn long_layers_are_left_alone() {
-        let timing = Timing {
-            lines: vec![(100.0, 50.0), (300.0, 100.0)],
-            fixed: 1.0,
-        };
+        let timing = timing(1.0, &[line(0, 100.0, 50.0), line(0, 300.0, 100.0)]);
         assert_eq!(timing.seconds(), 6.0);
-        assert_eq!(timing.slowdown(5.0, 10.0), Slowdown::None);
-        assert_eq!(Timing::default().slowdown(5.0, 10.0), Slowdown::None);
+        let asked = [cooled(5.0, 10.0)];
+        assert_eq!(timing.slowdowns(&asked, 1.0), [Slowdown::NONE]);
+        assert_eq!(Timing::default().slowdowns(&asked, 1.0), [Slowdown::NONE]);
     }
 
     #[test]
     fn the_fastest_lines_are_slowed_first() {
         // 2 s at 100 mm/s and 2 s at 50 mm/s. Needing 5 s, only the fast
         // lines give way: 200 mm in 3 s.
-        let timing = Timing {
-            lines: vec![(100.0, 50.0), (200.0, 100.0)],
-            fixed: 0.0,
-        };
-        let slowdown = timing.slowdown(5.0, 10.0);
-        let Slowdown::Cap(cap) = slowdown else {
-            panic!("expected a cap, got {slowdown:?}")
-        };
-        assert!(cap > 50.0 && cap < 100.0, "cap {cap}");
-        assert!((seconds_after(&timing, slowdown) - 5.005).abs() < 1e-9);
+        let timing = timing(0.0, &[line(0, 100.0, 50.0), line(0, 200.0, 100.0)]);
+        let (cap, seconds) = caps(&timing, &[cooled(5.0, 10.0)]);
+        assert!((cap[0] - 200.0 / 3.005).abs() < 1e-9, "{cap:?}");
+        assert!((seconds - 5.005).abs() < 1e-9);
 
         // Needing 10 s, both end up at one speed: 300 mm in 10 s.
-        let slowdown = timing.slowdown(10.0, 10.0);
-        assert!((seconds_after(&timing, slowdown) - 10.01).abs() < 1e-9);
-        let Slowdown::Cap(cap) = slowdown else {
-            panic!()
-        };
-        assert!((cap - 300.0 / 10.01).abs() < 1e-9);
+        let (cap, seconds) = caps(&timing, &[cooled(10.0, 10.0)]);
+        assert!((seconds - 10.01).abs() < 1e-9);
+        assert!((cap[0] - 300.0 / 10.01).abs() < 1e-9);
     }
 
     #[test]
     fn time_spent_travelling_counts_but_cannot_be_stretched() {
-        let timing = Timing {
-            lines: vec![(100.0, 100.0)],
-            fixed: 3.0,
-        };
-        let slowdown = timing.slowdown(8.0, 10.0);
-        assert!((seconds_after(&timing, slowdown) - 8.008).abs() < 1e-9);
+        let timing = timing(3.0, &[line(0, 100.0, 100.0)]);
+        let (_, seconds) = caps(&timing, &[cooled(8.0, 10.0)]);
+        assert!((seconds - 8.008).abs() < 1e-9);
     }
 
     #[test]
     fn nothing_goes_below_the_slowest_speed_allowed() {
-        let timing = Timing {
-            lines: vec![(10.0, 100.0), (10.0, 20.0), (5.0, 8.0)],
-            fixed: 0.0,
-        };
+        let lines = [line(0, 10.0, 100.0), line(0, 10.0, 20.0), line(0, 5.0, 8.0)];
         // 60 s is out of reach: everything faster than the floor drops to it.
-        assert_eq!(timing.slowdown(60.0, 10.0), Slowdown::Cap(10.0));
+        let slowdowns = timing(0.0, &lines).slowdowns(&[cooled(60.0, 10.0)], 1.0);
+        assert_eq!(slowdowns[0].cap, 10.0);
         // A line already slower than the floor keeps its speed.
-        assert_eq!(Slowdown::Cap(10.0).apply(8.0), 8.0);
+        assert_eq!(slowdowns[0].apply(8.0), 8.0);
         // With every line under the floor there is nothing to do.
-        let slow = Timing {
-            lines: vec![(5.0, 8.0)],
-            fixed: 0.0,
-        };
-        assert_eq!(slow.slowdown(60.0, 10.0), Slowdown::None);
+        let slow = timing(0.0, &[line(0, 5.0, 8.0)]);
+        assert_eq!(slow.slowdowns(&[cooled(60.0, 10.0)], 1.0), [Slowdown::NONE]);
     }
 
     #[test]
     fn without_a_floor_every_line_stretches_alike() {
-        let timing = Timing {
-            lines: vec![(100.0, 100.0), (100.0, 50.0)],
-            fixed: 1.0,
-        };
-        let slowdown = timing.slowdown(10.0, 0.0);
-        assert!(matches!(slowdown, Slowdown::Stretch(_)));
-        assert!((seconds_after(&timing, slowdown) - 10.01).abs() < 1e-9);
+        let timing = timing(1.0, &[line(0, 100.0, 100.0), line(0, 100.0, 50.0)]);
+        let slowdowns = timing.slowdowns(&[cooled(10.0, 0.0)], 1.0);
+        assert_eq!(slowdowns[0].cap, f64::INFINITY);
+        assert!((slowdowns[0].stretch - 9.01 / 3.0).abs() < 1e-9);
+        assert!((timing.seconds_after(&slowdowns) - 10.01).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_filament_is_slowed_for_its_own_time_and_for_a_shorter_one() {
+        // 2 s of each at 100 mm/s, and a second between.
+        let timing = timing(1.0, &[line(0, 200.0, 100.0), line(1, 200.0, 100.0)]);
+        // The first asks for 8 s: both take 3.5 s. The second asks for
+        // 12 s, and makes up the rest by itself: 7.5 s.
+        for asked in [
+            [cooled(8.0, 10.0), cooled(12.0, 10.0)],
+            [cooled(12.0, 10.0), cooled(8.0, 10.0)],
+        ] {
+            let (mut cap, seconds) = caps(&timing, &asked);
+            cap.sort_by(f64::total_cmp);
+            assert!((seconds - 12.012).abs() < 1e-9, "{seconds}");
+            assert!((cap[1] - 400.0 / 7.008).abs() < 1e-9, "{cap:?}");
+            assert!((cap[0] - 200.0 / (11.012 - 3.504)).abs() < 1e-9, "{cap:?}");
+        }
+        // One that is not to be slowed only takes its time.
+        let (cap, seconds) = caps(&timing, &[None, cooled(8.0, 10.0)]);
+        assert_eq!(cap[0], f64::INFINITY);
+        assert!((cap[1] - 200.0 / 5.008).abs() < 1e-9);
+        assert!((seconds - 8.008).abs() < 1e-9);
+        // Nor does one with nothing that may be slowed ask for anything.
+        let asked = [cooled(4.0, 10.0), cooled(4.0, 10.0), cooled(60.0, 10.0)];
+        assert_eq!(timing.cooled(&asked).len(), 2);
+        assert_eq!(timing.slowdowns(&asked, 1.0), [Slowdown::NONE; 3]);
+    }
+
+    #[test]
+    fn a_filament_drops_out_at_its_own_slowest_speed() {
+        // Both to 40 mm/s take 10 s; the second alone makes up the other
+        // five, 200 mm in 10 s.
+        let timing = timing(0.0, &[line(0, 200.0, 100.0), line(1, 200.0, 50.0)]);
+        let asked = [cooled(15.0, 40.0), cooled(15.0, 10.0)];
+        let (cap, seconds) = caps(&timing, &asked);
+        assert_eq!(cap[0], 40.0);
+        assert!((cap[1] - 200.0 / 10.015).abs() < 1e-9, "{cap:?}");
+        assert!((seconds - 15.015).abs() < 1e-9);
+        // Out of reach, each ends at its own.
+        let asked = [cooled(60.0, 40.0), cooled(60.0, 10.0)];
+        let (cap, seconds) = caps(&timing, &asked);
+        assert_eq!((cap, seconds), (vec![40.0, 10.0], 25.0));
     }
 
     #[test]

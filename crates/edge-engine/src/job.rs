@@ -259,6 +259,14 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         .and_then(crate::flush::colours_without_matrix);
     // Later sources replace earlier ones: project, then the presets named.
     let mut settings = project_settings.unwrap_or_default();
+    // A preset in the reference holds every setting of its kind, a default
+    // where its file names none, so nothing of the project's shows through
+    // it. Here a setting the preset leaves out keeps the project's value;
+    // `ooze_prevention` may not, for a Bambu printer is refused with it on
+    // and its processes never name it: a U1's project moved to a P1S.
+    if chosen.process.is_some() && settings.get("ooze_prevention").is_some() {
+        settings.insert("ooze_prevention", Value::One("0".to_owned()));
+    }
     for preset in [
         chosen.machine.as_ref().map(|(_, preset)| preset),
         filament.as_ref(),
@@ -289,17 +297,17 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     }
     // What was set by hand comes over all of them.
     settings.overlay(&overrides.settings);
+    // The process's values go by each filament's flow too, where the
+    // project says it and the presets came over the project's settings.
+    if !flows.is_empty() && settings.get("filament_volume_type").is_none() {
+        settings.insert(
+            "filament_volume_type",
+            Value::Many(flows.iter().map(|flow| flow.name().to_owned()).collect()),
+        );
+    }
     // A printer laid out per extruder and nozzle variant: each extruder's
     // own variant's values.
     remarks.extend(variants::for_extruders(&mut settings));
-    if flows.contains(&Flow::HighFlow)
-        && (settings.texts("process_flow_support")).is_some_and(|support| support.len() > 1)
-    {
-        remarks.push(
-            "a filament prints at high flow, but the process preset's high-flow values are not followed: its standard ones are used"
-                .to_owned(),
-        );
-    }
     // The presets are named in the file, as the reference names them, for
     // whoever reads it back.
     if let Some((name, process)) = &chosen.process {
@@ -493,6 +501,27 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_names_no_ooze_prevention_has_it_off() {
+        let ooze = |process: Option<&str>| {
+            let cube = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
+                [0.0; 3], [10.0; 3],
+            ));
+            let mut loaded = crate::load::lone(std::path::Path::new("cube.3mf"), cube).unwrap();
+            loaded.settings = Some(Settings::from_json(r#"{"ooze_prevention": "1"}"#).unwrap());
+            let chosen = Chosen {
+                process: process
+                    .map(|json| ("a process".to_owned(), Settings::from_json(json).unwrap())),
+                ..Chosen::default()
+            };
+            let job = prepare(loaded, &chosen, &Overrides::default()).unwrap();
+            job.settings.flag("ooze_prevention").unwrap()
+        };
+        assert_eq!(ooze(None), Some(true));
+        assert_eq!(ooze(Some(r#"{"wall_loops": "2"}"#)), Some(false));
+        assert_eq!(ooze(Some(r#"{"ooze_prevention": "1"}"#)), Some(true));
+    }
+
+    #[test]
     fn a_project_with_colours_and_no_flushing_volumes_has_them_worked_out() {
         let project = |matrix: bool| {
             let cube = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
@@ -611,12 +640,13 @@ mod tests {
         let texts = |key: &str| job.settings.texts(key).unwrap().to_vec();
         assert_eq!(texts("nozzle_temperature"), ["215", "260"]);
         assert_eq!(texts("filament_flow_ratio"), ["1", "1.01"]);
-        // The process's own high-flow speeds are not followed, and it says so.
-        assert!(
-            job.remarks
-                .iter()
-                .any(|remark| remark.contains("high-flow values"))
-        );
+        // And the process's.
+        let speeds = [0, 1].map(|filament| {
+            let print = edge_gcode::PrintSettings::for_filament(&job.settings, filament).unwrap();
+            (print.outer_wall_speed, print.inner_wall_speed)
+        });
+        assert_eq!(speeds, [(200.0, 300.0), (500.0, 600.0)]);
+        assert!(job.remarks.is_empty(), "{:?}", job.remarks);
         let wrong = Overrides {
             settings: Settings::from_json(r#"{"filament_volume_type": ["fast"]}"#).unwrap(),
             ..Overrides::default()

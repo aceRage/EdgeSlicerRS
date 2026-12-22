@@ -214,6 +214,7 @@ impl Writer<'_> {
                 self.state.retracted_length = s.retract_length_toolchange;
                 self.spend(more / s.retraction_speed);
             }
+            self.state.restart_extra = s.retract_restart_extra_toolchange;
         }
         self.out.extend_from_slice(crate::CHANGE_MARK);
         writeln!(self.out, "T{to} S{:.0}", self.temperature(to, layer == 0))?;
@@ -356,8 +357,7 @@ impl Writer<'_> {
         // back, which are the outgoing one's (`append_tcr` asks the writer
         // for the tool command last).
         if !s.single_nozzle {
-            self.state.parked[from] = (self.state.retracted, self.state.retracted_length);
-            (self.state.retracted, self.state.retracted_length) = self.state.parked[to];
+            self.park(from, to);
         }
         Ok(())
     }
@@ -423,11 +423,6 @@ impl Writer<'_> {
         };
         match e {
             Some(e) if e > 0.0 && length > 0.0 => {
-                if !self.extruding {
-                    self.extruding = true;
-                    self.timing.fixed = 0.0;
-                }
-                self.timing.fixed += seconds;
                 self.state.summary.seconds += seconds;
                 let volume = e * self.filament_area;
                 self.state.summary.filament_mm += e;

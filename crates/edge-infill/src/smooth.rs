@@ -50,6 +50,14 @@ pub(crate) fn sanitize(factor: f64) -> f64 {
     }
 }
 
+/// How far in mm a rounded corner may be from its curve at a G-code
+/// resolution of `resolution` mm: no finer than 5 microns, as corners cut
+/// finer turn unevenly on the G-code's 0.001 mm grid and send more moves
+/// than printers plan in time (`corner_smoothing_tolerance`).
+pub(crate) fn tolerance(resolution: f64) -> f64 {
+    resolution.max(0.005)
+}
+
 type Control = [Vec2; 6];
 
 /// The control points of the corner curve of `reach`, the incoming leg

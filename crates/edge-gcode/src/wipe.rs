@@ -331,24 +331,17 @@ impl Writer<'_> {
             self.width_tag(flow.width)?;
             self.state.width = flow.width;
         }
-        if !self.extruding {
-            self.extruding = true;
-            self.timing.fixed = 0.0;
-        }
+        self.starts_timing();
         let wanted = if first_layer {
             s.initial_layer_speed
         } else {
             self.outer_wall_speed()
         };
         let speed = if role == Role::ExternalPerimeter && s.dont_slow_down_outer_wall {
-            self.timing.fixed += length / wanted;
             wanted
         } else {
-            match self.timing.lines.last_mut() {
-                Some(line) if line.1 == wanted => line.0 += length,
-                _ => self.timing.lines.push((length, wanted)),
-            }
-            self.slowdown.apply(wanted)
+            self.free.push(self.out.len());
+            self.slowed(wanted)
         };
         self.feed(speed);
         let feed_word = self.feed_word();

@@ -62,21 +62,30 @@
 //!
 //! Not done: the cone wall.
 
+mod bands;
+mod blocks;
 mod clearance;
+mod ladder;
 mod place;
+mod shared;
 pub mod type1;
+mod unload;
 
 use std::f64::consts::PI;
 
 use edge_clip::{ClipError, Join};
 use edge_config::{ConfigError, FloatOrPercent, Settings};
-use edge_extrusion::{ExtrusionPath, Flow, FlowError, Role, TowerStroke};
+use edge_extrusion::{ExtrusionPath, Flow, FlowError, Role, SwapMove, TowerStroke};
 use edge_geom::{ExPolygon, Point2, Polygon, scaled, unscaled};
 
+pub use blocks::Kind;
 pub use clearance::{
     CLEARANCE_ERROR, Clearance, Object, estimate_clears, purge_drop_clears, tower_clears,
 };
+pub use ladder::{Ladder, ObjectTops, PlateObject, Stand, members, plan_standing, purge_factor};
 pub use place::{Ground, Moved, PlaceError, estimated_size, placement_box, relocate};
+pub use shared::{SharedLayer, hulls_clear, shared_clearance, shared_groups, shared_tool_changes};
+pub use unload::{Swapped, Swapping};
 
 /// The tower's lines are this many nozzle diameters wide
 /// (WipeTower2.hpp `Width_To_Nozzle_Ratio`).
@@ -179,6 +188,9 @@ pub struct TowerSettings {
     /// How each filament is rammed, in the settings' order; none for one
     /// that is not.
     pub ramming: Vec<Option<Ramming>>,
+    /// On a printer of one nozzle that rams, how it swaps filaments over
+    /// the tower; `ramming` is then what it lays doing so.
+    pub swapping: Option<Swapping>,
     /// Whether the brim goes on above the first layer, a loop narrower
     /// each layer (`prime_tower_brim_chamfer`), and from how wide at most.
     pub brim_chamfer: bool,
@@ -201,8 +213,10 @@ pub struct TowerSettings {
     pub purge_in_tower: bool,
     /// The tools on a layer are taken in the order that flushes least,
     /// by `flush_volumes_matrix`, and not as if every change cost
-    /// `prime_volume` (ToolOrdering.cpp
-    /// `reorder_extruders_for_minimum_flush_volume`).
+    /// `prime_volume`: on one nozzle, whether the flush goes into the
+    /// tower or is purged by the printer's own G-code (as the reference
+    /// orders them since aceRage/EdgeSlicer#1477), and with Bambu's tower
+    /// (ToolOrdering.cpp `reorder_extruders_for_minimum_flush_volume`).
     pub order_by_flush: bool,
     /// `flush_volumes_matrix` as given: mm³ from filament i to filament
     /// j at `i * n + j`; on a printer of two nozzles maybe a matrix to
@@ -233,11 +247,30 @@ pub struct TowerSettings {
     /// How much of the tower each filament irons flat as its nozzle comes
     /// in, in mm² (`filament_tower_ironing_area`).
     pub iron_areas: Vec<f64>,
+    /// Each kind of material has a part of the tower's depth to itself,
+    /// so that nothing is purged onto another kind
+    /// (`wipe_tower_material_blocks`), where the filaments on the tower
+    /// are of more than one.
+    pub material_blocks: bool,
+    /// What kind each filament is.
+    pub kinds: Vec<Kind>,
+    /// `wipe_tower_filament` says which filament lays the tower's wall
+    /// and fill, where a layer changes to it.
+    pub forced_filament: bool,
+    /// The wall is set to be a cone (`wipe_tower_wall_type`), which is
+    /// laid as a box here.
+    pub cone_wall: bool,
     /// The tower leaves out the layers with no tool change, and stands
     /// only as tall as the layers it lays: `wipe_tower_no_sparse_layers`,
     /// unless a smooth timelapse wants a tower on every layer
     /// (WipeTower.cpp `wipe_tower_sparse_layers_skipped`).
     pub skip_sparse: bool,
+    /// A run of the tower's layers with no tool change is laid as one
+    /// thicker layer (`wipe_tower_sparse_layers_combination`), no thicker
+    /// than this, by filament: the `max_layer_height` of its nozzle. Empty
+    /// where they are laid one by one (WipeTower.cpp
+    /// `wipe_tower_sparse_layers_combined`).
+    pub combined_most: Vec<f64>,
     /// Settings present in the input that are not honoured, each with what
     /// is done instead.
     pub unsupported: Vec<String>,
@@ -274,6 +307,7 @@ impl Default for TowerSettings {
             ram_width: 2.0,
             ram_widths: Vec::new(),
             ramming: Vec::new(),
+            swapping: None,
             brim_chamfer: true,
             brim_chamfer_max: 4.0,
             single_nozzle: true,
@@ -290,7 +324,12 @@ impl Default for TowerSettings {
             max_purge_speed: 90.0,
             infill_speed: 100.0,
             iron_areas: Vec::new(),
+            material_blocks: false,
+            kinds: Vec::new(),
+            forced_filament: false,
+            cone_wall: false,
             skip_sparse: false,
+            combined_most: Vec::new(),
             unsupported: Vec::new(),
         }
     }
@@ -335,6 +374,19 @@ impl TowerSettings {
                 .flag("wipe_tower_no_sparse_layers")?
                 .unwrap_or(false)
             && settings.text("timelapse_type") != Some("1");
+        // Nor are layers laid as one then, or where they are left out.
+        let combined = enabled
+            && !skip_sparse
+            && settings.flag("wipe_tower_sparse_layers_combination")? == Some(true)
+            && settings.text("timelapse_type") != Some("1");
+        // Print.cpp `is_BBL_printer`, as the command line sets it: the
+        // printer model's name, or failing that the preset's.
+        let bambu = settings
+            .text("printer_model")
+            .filter(|model| !model.is_empty())
+            .or(settings.text("printer_settings_id"))
+            .is_some_and(|name| name.starts_with("Bambu Lab"));
+        let bambu_tower = bambu || settings.text("wipe_tower_type") == Some("type1");
         let mut unsupported = Vec::new();
         if enabled {
             if let Some(value) = settings.text("wipe_tower_rotation_angle")
@@ -342,6 +394,17 @@ impl TowerSettings {
             {
                 unsupported.push(format!(
                     "wipe_tower_rotation_angle \"{value}\": the tower stands square to the bed"
+                ));
+            }
+            // The reference also changes to that filament on every layer
+            // of the tower (ToolOrdering.cpp).
+            if !bambu_tower
+                && let Some(filament) = settings.text("wipe_tower_filament")
+                && filament != "0"
+            {
+                unsupported.push(format!(
+                    "wipe_tower_filament \"{filament}\": the tower's wall and fill are laid in \
+                     that filament only on the layers that change to it"
                 ));
             }
             // Bambu's tower lays a cone as a box as well, as the
@@ -396,15 +459,33 @@ impl TowerSettings {
         let single_nozzle = settings
             .flag("single_extruder_multi_material")?
             .unwrap_or(defaults.single_nozzle);
+        let count = (settings.texts("filament_colour"))
+            .or(settings.texts("filament_diameter"))
+            .map_or(1, <[String]>::len);
+        let rams = settings
+            .flag("enable_filament_ramming")?
+            .unwrap_or(defaults.printer_ramming);
+        let swapping = match enabled && single_nozzle && rams && !bambu_tower {
+            true => Some(Swapping::from_settings(settings, count)?),
+            false => None,
+        };
+        // One nozzle rams by its printer's switch, not by the filament's.
+        let ramming = if single_nozzle && !bambu_tower {
+            let of = |own: &Swapped| Ramming {
+                volume: own.volume(),
+                flow: own.ram.first().copied().unwrap_or(0.0),
+            };
+            (swapping.iter().flat_map(|all| &all.filaments))
+                .map(|own| Some(of(own)))
+                .collect()
+        } else {
+            ramming
+        };
+        let combined_most = match combined && !bambu_tower {
+            true => most_by_filament(settings, count, single_nozzle)?,
+            false => Vec::new(),
+        };
         let purge_in = settings.flag("purge_in_prime_tower")?.unwrap_or(true);
-        // Print.cpp `is_BBL_printer`, as the command line sets it: the
-        // printer model's name, or failing that the preset's.
-        let bambu = settings
-            .text("printer_model")
-            .filter(|model| !model.is_empty())
-            .or(settings.text("printer_settings_id"))
-            .is_some_and(|name| name.starts_with("Bambu Lab"));
-        let bambu_tower = bambu || settings.text("wipe_tower_type") == Some("type1");
         let purge_in_tower = single_nozzle && purge_in && !bambu_tower;
         let flush_matrix: Vec<f64> = settings
             .floats("flush_volumes_matrix")
@@ -424,13 +505,6 @@ impl TowerSettings {
         if enabled && single_nozzle {
             if bambu_tower {
                 // Said below, with the rest of what that tower leaves out.
-            } else if settings.flag("enable_filament_ramming")?.unwrap_or(true) {
-                unsupported.push(
-                    "enable_filament_ramming \"1\": on a printer of one nozzle the filament is \
-                     not rammed, cooled or loaded on the prime tower; the swap is left to the \
-                     printer's change_filament_gcode"
-                        .to_owned(),
-                );
             }
             // Where the reference would flush into the print instead
             // (ToolOrdering.cpp `mark_wiping_extrusions`).
@@ -477,7 +551,7 @@ impl TowerSettings {
             let on = |key: &str| settings.text(key).is_some_and(|value| value != "0");
             // Leaving the layers out wins over laying them as one
             // (WipeTower.cpp `wipe_tower_sparse_layers_combined`).
-            if on("wipe_tower_sparse_layers_combination") && !skip_sparse {
+            if combined {
                 unsupported.push(
                     "wipe_tower_sparse_layers_combination \"1\": the tower's layers with no tool \
                      change are laid one by one, where the reference lays a run of them as one"
@@ -566,6 +640,7 @@ impl TowerSettings {
                 Vec::new()
             },
             ramming,
+            swapping,
             brim_chamfer: settings
                 .flag("prime_tower_brim_chamfer")?
                 .unwrap_or(defaults.brim_chamfer),
@@ -580,7 +655,7 @@ impl TowerSettings {
                 .unwrap_or(defaults.printer_ramming),
             bambu_tower,
             purge_in_tower,
-            order_by_flush: (single_nozzle && purge_in) || bambu_tower,
+            order_by_flush: single_nozzle || bambu_tower,
             flush_matrix,
             filaments: settings
                 .texts("filament_colour")
@@ -607,7 +682,15 @@ impl TowerSettings {
                 .into_iter()
                 .map(|area| area.unwrap_or(4.0))
                 .collect(),
+            material_blocks: !bambu_tower
+                && settings
+                    .flag("wipe_tower_material_blocks")?
+                    .unwrap_or(false),
+            kinds: kinds(settings)?,
+            forced_filament: number("wipe_tower_filament", 0.0)? > 0.0,
+            cone_wall: wall_kind == Some("cone"),
             skip_sparse,
+            combined_most,
             unsupported,
         })
     }
@@ -720,10 +803,18 @@ impl TowerSettings {
         ram: Option<Ramming>,
         volume: f64,
     ) -> Planned {
-        self.planned_by(span, height, first_layer, ram, volume, self.ram_width)
+        self.planned_by(
+            span,
+            height,
+            first_layer,
+            ram,
+            volume,
+            (self.ram_width, 1.0),
+        )
     }
 
-    /// [`Self::planned`], with a ramming line `ratio` tower lines wide.
+    /// [`Self::planned`], with a ramming line `ratio` tower lines wide and
+    /// its rows `step` of its widths apart.
     fn planned_by(
         &self,
         span: f64,
@@ -731,7 +822,7 @@ impl TowerSettings {
         first_layer: bool,
         ram: Option<Ramming>,
         volume: f64,
-        ratio: f64,
+        (ratio, step): (f64, f64),
     ) -> Planned {
         let line = WIDTH_TO_NOZZLE * self.nozzle_diameter;
         let wide = line * ratio;
@@ -745,9 +836,9 @@ impl TowerSettings {
                 let over = length - (length / across).floor() * across;
                 (
                     length,
-                    rows * wide * self.extra_spacing,
+                    rows * wide * step * self.extra_spacing,
                     across - over,
-                    rows as f32 * wide as f32 * self.extra_spacing as f32,
+                    rows as f32 * wide as f32 * step as f32 * self.extra_spacing as f32,
                 )
             }
             None => (0.0, 0.0, 0.0, 0.0),
@@ -763,6 +854,24 @@ impl TowerSettings {
             ramming32,
             wiping32: rows as f32 * line as f32 * self.row_step32(first_layer),
         }
+    }
+
+    /// What kind filament `tool`, counting from 0, is.
+    fn kind(&self, tool: usize) -> Kind {
+        self.kinds.get(tool).copied().unwrap_or_default()
+    }
+
+    /// How far in the rows of a layer's `index`th change start, of `rows`
+    /// mm of them (WipeTower2.cpp `stagger_offset_for`): never on the
+    /// tower's first layer.
+    fn stagger_in(&self, layer: usize, index: usize, rows: f64) -> f64 {
+        if !self.stagger || layer == 0 {
+            return 0.0;
+        }
+        let line = WIDTH_TO_NOZZLE * self.nozzle_diameter;
+        let step = line * self.row_step(false);
+        let room = (rows - 4.0 * line * self.extra_flow).max(0.0);
+        (stagger_slot(layer, index) as f64 * step).min(room)
     }
 
     /// How much of the tower's depth a tool change with no ramming takes.
@@ -814,6 +923,19 @@ impl TowerSettings {
             .unwrap_or(self.ram_width)
     }
 
+    /// [`Self::ram_ratio`] and [`Self::ram_step`].
+    fn ram_shape(&self, old: Option<usize>) -> (f64, f64) {
+        (self.ram_ratio(old), self.ram_step(old))
+    }
+
+    /// How far apart the ram's rows are, in its line widths: on one nozzle
+    /// the second figure of `filament_ramming_parameters`.
+    fn ram_step(&self, old: Option<usize>) -> f64 {
+        (self.swapping.as_ref().zip(old))
+            .and_then(|(all, old)| all.filaments.get(old))
+            .map_or(1.0, |own| own.row_step)
+    }
+
     /// How far apart a block's rows are, in line widths.
     /// [`Self::row_step`] in single precision (`wipe_planning_spacing`).
     fn row_step32(&self, first_layer: bool) -> f32 {
@@ -831,6 +953,55 @@ impl TowerSettings {
             self.extra_spacing * self.extra_flow
         }
     }
+}
+
+/// Which of the staggered starts a change has
+/// (WipeTower2.cpp `toolchange_entry_stagger_slot`).
+fn stagger_slot(layer: usize, index: usize) -> usize {
+    (layer * 7 + index * 5) % STAGGER_SLOTS
+}
+
+/// What kind each filament is (WipeTower2.cpp `set_extruder`). A list too
+/// short gives its first entry (`ConfigOptionVector::get_at`).
+fn kinds(settings: &Settings) -> Result<Vec<Kind>, ConfigError> {
+    let texts = |key: &str| settings.texts(key).unwrap_or_default();
+    let materials = texts("filament_type");
+    let flag = |key: &str, filament: usize| {
+        let all = texts(key);
+        all.get(filament).or(all.first()).is_some_and(|v| v == "1")
+    };
+    let categories = settings
+        .floats("filament_adhesiveness_category")?
+        .unwrap_or_default();
+    let forced = settings
+        .floats("wipe_tower_filament")?
+        .and_then(|values| values.first().copied().flatten())
+        .unwrap_or(0.0) as usize;
+    let count = texts("filament_colour").len().max(materials.len());
+    Ok((0..count)
+        .map(|filament| {
+            let material = (materials.get(filament).or(materials.first()))
+                .map(String::as_str)
+                .unwrap_or_default();
+            let support = flag("filament_is_support", filament);
+            let configured = (categories.get(filament).or(categories.first()))
+                .copied()
+                .flatten()
+                .unwrap_or(0.0) as i32;
+            let category = type1::adhesiveness_category(configured, material, support);
+            Kind {
+                category,
+                soluble: if forced == 0 {
+                    flag("filament_soluble", filament)
+                } else {
+                    filament != forced - 1
+                },
+                support: forced == 0 && support,
+                flexible: category == 600
+                    || type1::adhesiveness_category(0, material, support) == 600,
+            }
+        })
+        .collect())
 }
 
 /// The room one tool change is given.
@@ -868,6 +1039,9 @@ pub struct Rammed {
     pub lines: Vec<ExtrusionPath>,
     /// How fast it is laid, in mm a second: the filament's ramming flow.
     pub speed: f64,
+    /// On a printer of one nozzle, the filament rammed and put away move by
+    /// move, in place of `lines` at `speed`.
+    pub moves: Vec<SwapMove>,
     /// Where that nozzle is then taken, clear of what it has just laid.
     pub park: Point2,
 }
@@ -885,6 +1059,10 @@ pub struct Block {
     pub lines: Vec<ExtrusionPath>,
     /// How it lays them, move by move.
     pub wipe: Option<Wipe>,
+    /// What the new filament fills of its own band after its rows, where
+    /// the tower has bands and it does not lay the wall there
+    /// ([`TowerLayer::finish`] has that).
+    pub fill: Vec<ExtrusionPath>,
 }
 
 /// What a new nozzle does on the tower, move by move, from where it
@@ -893,6 +1071,9 @@ pub struct Block {
 pub struct Wipe {
     /// Where the nozzle is taken first, to lay from.
     pub start: Point2,
+    /// On a printer of one nozzle that rams, how the new filament is pushed
+    /// down there before the strokes.
+    pub load: Vec<SwapMove>,
     pub strokes: Vec<TowerStroke>,
     /// What each line lays.
     pub flow: Flow,
@@ -905,6 +1086,7 @@ impl Wipe {
     fn new(start: Point2, flow: Flow) -> Self {
         Self {
             start,
+            load: Vec::new(),
             strokes: Vec::new(),
             flow,
             wipe_path: Vec::new(),
@@ -972,8 +1154,15 @@ impl Wipe {
 #[derive(Clone, Debug, Default)]
 pub struct TowerLayer {
     /// What fills the depth no tool change uses, the wall, and the brim.
-    /// Printed once, by whichever nozzle comes first.
+    /// Printed once, by one filament.
     pub finish: Vec<ExtrusionPath>,
+    /// Which of the layer's changes `finish` is laid right after, by the
+    /// nozzle it takes up; none for before them all, by the one in hand,
+    /// and for a layer without a change.
+    pub finish_after: Option<usize>,
+    /// What the filament in hand fills of its own band before the layer's
+    /// changes, where it does not lay `finish` then.
+    pub before: Vec<ExtrusionPath>,
     /// What each tool change on the layer has, in order.
     pub changes: Vec<Block>,
     /// On a layer with no tool change, how `finish` is laid move by move,
@@ -986,11 +1175,13 @@ pub struct TowerLayer {
     /// it (WipeTower.cpp `compute_compacted_wipe_tower_z`). None for a
     /// layer the tower is not laid on, and where nothing is left out.
     pub z: Option<f64>,
-    /// Whether `finish` is laid at the first layer's speed: on the first
-    /// layer, and on a printer's own tower (WipeTower2.cpp) with layers
-    /// left out, wherever no more than one tool change has been made yet
-    /// (`finish_layer`, "it must be still the first layer").
-    pub first_speed: bool,
+    /// How many of the layer's changes, and the time before them, have the
+    /// tower's fill, wall and brim laid at the first layer's speed: what is
+    /// laid after fewer of its changes than this. All on the first layer,
+    /// and on a printer's own tower (WipeTower2.cpp) with layers left out
+    /// those before the tower's second change (`finish_layer`, "it must be
+    /// still the first layer").
+    pub first_speed: usize,
     /// On the tower's last layer: the last filament unloaded over the
     /// tower once the print is done, where it is.
     pub final_purge: Option<FinalPurge>,
@@ -1026,8 +1217,7 @@ pub struct Tower {
 pub struct FinalPurge {
     /// Where the nozzle goes on the tower: the corner of its whole depth.
     pub start: Point2,
-    /// The ram, when the filament is rammed there (a printer of a nozzle
-    /// for each filament; one nozzle's ram on the tower is not done). With
+    /// The ram, when the filament is rammed there. With
     /// it the nozzle goes down onto the tower to lay it, where it clears
     /// the print ([`purge_drop_clears`]); without it the filament is
     /// unloaded where the nozzle is, at the print's height.
@@ -1418,11 +1608,18 @@ impl Shape {
     /// up (WipeTower2.cpp `support_rib_wall_polygon`).
     /// `deep` is what that layer's blocks and those above it take, which
     /// may be less than the tower's: its box is then that much shallower
-    /// and sits in the middle, while the ribs stay where they are.
-    fn wall(&self, z: f64, deep: f64, deep32: f32) -> Result<Vec<(f64, f64)>, ClipError> {
+    /// and sits in the middle, or on a tower with bands `shift` back
+    /// (`m_y_shift`), while the ribs stay where they are.
+    fn wall(
+        &self,
+        z: f64,
+        deep: f64,
+        deep32: f32,
+        shift: Option<f32>,
+    ) -> Result<Vec<(f64, f64)>, ClipError> {
         // The tower's depth is what its blocks take and the wall's line.
         let (span, depth) = (self.span, self.blocks + self.line);
-        let front = self.lift(deep);
+        let front = shift.map_or_else(|| self.lift(deep), f64::from);
         let back = front + deep + self.line;
         let plain = [(0.0, front), (span, front), (span, back), (0.0, back)];
         let Wall::Ribs {
@@ -1467,7 +1664,9 @@ impl Shape {
         let past = (length - (diagonal_length * 1e-6) as f32).max(0.0) / 2.0;
         let (top, z32) = (self.height as f32, z as f32);
         let past = scaled32((top - z32).abs() / top * past) as f32;
-        let shift = if deep32 < self.blocks32 {
+        let shift = if let Some(shift) = shift {
+            scaled32(shift)
+        } else if deep32 < self.blocks32 {
             scaled32((depth32 - deep32 - line32) / 2.0)
         } else {
             scaled32(front as f32)
@@ -2018,6 +2217,61 @@ pub fn plan(
     plan_changes(&changes, heights, settings)
 }
 
+/// The tallest layer the nozzle of each of `count` filaments lays: its
+/// `max_layer_height`, or three quarters of its width where none is given
+/// (WipeTower.cpp `filament_max_layer_height`).
+fn most_by_filament(
+    settings: &Settings,
+    count: usize,
+    single_nozzle: bool,
+) -> Result<Vec<f64>, ConfigError> {
+    let list = |key: &str| settings.floats(key).map(Option::unwrap_or_default);
+    let (most, widths) = (list("max_layer_height")?, list("nozzle_diameter")?);
+    Ok((0..count.max(1))
+        .map(|filament| {
+            let nozzle = if single_nozzle { 0 } else { filament };
+            let of = |all: &[Option<f64>]| all.get(nozzle).or(all.first()).copied().flatten();
+            of(&most)
+                .filter(|most| *most > 0.0)
+                .unwrap_or(0.75 * of(&widths).unwrap_or(0.4))
+        })
+        .collect())
+}
+
+/// Folds each run of layers without a tool change into its last, whose
+/// height becomes the run's, and marks the others as not laid. A run ends
+/// before the layer that would make it higher than `most` for the filament
+/// in hand, and the tower's first layer, which has the brim, is in none
+/// (WipeTower.cpp `combine_sparse_wipe_tower_layers`, WipeTower.hpp
+/// `combine_sparse_wipe_tower_plan`).
+fn combine_sparse(changes: &[Vec<Change>], heights: &mut [f64], laid: &mut [bool], most: &[f64]) {
+    let mut in_hand = (changes.iter().flatten().next())
+        .and_then(|change| change.old)
+        .unwrap_or(0);
+    let mut pending = 0.0;
+    for layer in 0..laid.len() {
+        if let Some(change) = changes[layer].last() {
+            in_hand = change.filament;
+        }
+        if layer == 0 || !changes[layer].is_empty() {
+            pending = 0.0;
+            continue;
+        }
+        let merged = pending + heights[layer];
+        let most = most.get(in_hand).or(most.first()).copied().unwrap_or(0.0);
+        let next_takes_it = laid.get(layer + 1).is_some()
+            && changes[layer + 1].is_empty()
+            && merged + heights[layer + 1] <= most + 1e-4;
+        if next_takes_it {
+            laid[layer] = false;
+            pending = merged;
+        } else {
+            heights[layer] = merged;
+            pending = 0.0;
+        }
+    }
+}
+
 /// [`plan`], with what each change lays down given with it: on a
 /// printer of one nozzle, the flushing volume between the two filaments
 /// ([`TowerSettings::wipe_volume`]). Blocks are planned each from its own
@@ -2042,6 +2296,27 @@ pub fn plan_changes(
         return Ok(tower);
     }
     let line = WIDTH_TO_NOZZLE * settings.nozzle_diameter;
+    // The layers the tower is laid on: every one up to the last tool
+    // change, or with the layers that have none left out, only those that
+    // have one. The tower's first layer stays the print's first all the
+    // same, laid or not (WipeTower2.cpp `plan_toolchange`, which takes the
+    // first layer planned for it; GCode.cpp `is_empty_wipe_tower_gcode`,
+    // which leaves it out when it has no change).
+    let skip = settings.skip_sparse;
+    let mut laid: Vec<bool> = (0..=last)
+        .map(|layer| !skip || !changes[layer].is_empty())
+        .collect();
+    // Or a run of those that have none is laid as one, by its last.
+    let own_heights = heights;
+    let mut heights = heights.to_vec();
+    if !settings.combined_most.is_empty() {
+        combine_sparse(changes, &mut heights, &mut laid, &settings.combined_most);
+    }
+    let heights = &heights[..];
+    // With a band to each kind of material, those say how deep each layer
+    // is and where its changes go.
+    let banded_at =
+        |span: f64| blocks::Blocks::plan(&changes[..=last], heights, &laid, settings, span);
     // What each layer's tool changes take of a tower `span` wide.
     let used_at = |span: f64, layer: usize| -> f64 {
         changes[layer]
@@ -2054,7 +2329,7 @@ pub fn plan_changes(
                         layer == 0,
                         change.ram,
                         change.volume,
-                        settings.ram_ratio(change.old),
+                        settings.ram_shape(change.old),
                     )
                     .depth()
             })
@@ -2071,8 +2346,10 @@ pub fn plan_changes(
     // A tower with a ribbed wall takes the ground of the one set but as
     // a square, to the next whole line (WipeTower2.cpp `generate`).
     if matches!(settings.wall, Wall::Ribs { .. }) {
-        span = (((blocks_at(span) + line) * span).sqrt() / line).ceil() * line;
+        let deep = banded_at(span).map_or_else(|| blocks_at(span), |b| f64::from(b.total()));
+        span = (((deep + line) * span).sqrt() / line).ceil() * line;
     }
+    let banded = banded_at(span);
     // The same, summed as the reference sums them, in single precision
     // (WipeTower2.cpp `toolchanges_depth`, `plan_tower`): the ribs are
     // laid from these to the unit.
@@ -2087,7 +2364,7 @@ pub fn plan_changes(
                         layer == 0,
                         change.ram,
                         change.volume,
-                        settings.ram_ratio(change.old),
+                        settings.ram_shape(change.old),
                     )
                     .depth32()
             })
@@ -2099,10 +2376,16 @@ pub fn plan_changes(
         most32 = most32.max(used32(layer));
         deep32[layer] = most32;
     }
+    if let Some(banded) = &banded {
+        most32 = banded.total();
+        for (layer, deep) in deep32.iter_mut().enumerate() {
+            *deep = banded.layer(layer).0;
+        }
+    }
     let shape = Shape {
         span,
-        blocks: blocks_at(span),
-        height: heights[..=last].iter().sum(),
+        blocks: (banded.as_ref()).map_or_else(|| blocks_at(span), |b| f64::from(b.total())),
+        height: own_heights[..=last].iter().sum(),
         line,
         wall: settings.wall,
         blocks32: most32,
@@ -2115,6 +2398,12 @@ pub fn plan_changes(
         most = most.max(used_at(span, layer));
         deep[layer] = most;
     }
+    if banded.is_some() {
+        deep = deep32.iter().map(|deep| f64::from(*deep)).collect();
+    }
+    // How far back each layer is laid (`m_y_shift`): in the middle of the
+    // tower, or with bands where they stand on their own ground.
+    let shift_of = |layer: usize| banded.as_ref().map(|banded| banded.layer(layer).1);
     // The tower is turned end for end on every other layer, about its
     // middle (WipeTower2.cpp `generate`: `m_internal_rotation += 180`
     // before each layer, starting from 0, so the first layer is turned;
@@ -2135,7 +2424,7 @@ pub fn plan_changes(
     // The tower stands where the wall of its first layer, ribs and all,
     // turned as it is laid, has its corner on the place set
     // (`set_rib_offset`).
-    let first_wall = shape.wall(heights[0], deep[0], deep32[0])?;
+    let first_wall = shape.wall(heights[0], deep[0], deep32[0], shift_of(0))?;
     let corner = first_wall
         .iter()
         .map(|p| turn(turned(0), *p))
@@ -2149,16 +2438,6 @@ pub fn plan_changes(
     // A point of layer `layer`'s, planned in its frame `lift` mm up.
     let place_turned = |layer: usize, lift: f64, x: f64, y: f64| frame.place(layer, lift, x, y);
 
-    // The layers the tower is laid on: every one up to the last tool
-    // change, or with the layers that have none left out, only those that
-    // have one. The tower's first layer stays the print's first all the
-    // same, laid or not (WipeTower2.cpp `plan_toolchange`, which takes the
-    // first layer planned for it; GCode.cpp `is_empty_wipe_tower_gcode`,
-    // which leaves it out when it has no change).
-    let skip = settings.skip_sparse;
-    let laid: Vec<bool> = (0..=last)
-        .map(|layer| !skip || !changes[layer].is_empty())
-        .collect();
     let first_laid = laid.iter().position(|laid| *laid).unwrap_or(0);
     // The layer laid last before each, which a layer is laid on.
     let laid_below = |layer: usize| (0..layer).rev().find(|below| laid[*below]);
@@ -2175,7 +2454,7 @@ pub fn plan_changes(
     for layer in 0..=last {
         let first = layer == 0;
         let height = heights[layer];
-        top += height;
+        top += own_heights[layer];
         if laid[layer] {
             tower_top += height;
         }
@@ -2185,7 +2464,12 @@ pub fn plan_changes(
         // `toolchange_Wipe`, `finish_layer`); their rows stay spaced as
         // the print's first layer has them only on it.
         let slow = |made: usize| first || (skip && made <= 1);
-        let finish_slow = slow(made + usize::from(!changes[layer].is_empty()));
+        // Which change the wall and the fill go after.
+        let finish_after = match &banded {
+            Some(banded) => banded.wall_after(layer),
+            None => blocks::wall_after(&changes[layer], settings),
+        };
+        let finish_slow = slow(made + finish_after.map_or(0, |after| after + 1));
         let flow = settings.flow(height)?;
         let path = |points: Vec<Point2>| ExtrusionPath {
             points,
@@ -2198,7 +2482,7 @@ pub fn plan_changes(
         // What the layer lays is measured from its own front, and turned
         // with the layer.
         let blocks = deep[layer];
-        let lift = shape.lift(blocks);
+        let lift = shift_of(layer).map_or_else(|| shape.lift(blocks), f64::from);
         let place = |x: f64, y: f64| place_turned(layer, lift, x, y);
         let at = |x: f64, y: f64| place(x, y + lift);
 
@@ -2206,13 +2490,150 @@ pub fn plan_changes(
         // (`toolchange_Unload`, `toolchange_Wipe`).
         let step = line * settings.row_step(first);
         let row = line * settings.extra_flow;
-        let mut used = 0.0;
+        let mut taken = 0.0;
         // A block's rows lay `wipe_tower_extra_flow` times a tower line.
         let wipe_flow = flow.with_spacing(flow.spacing * settings.extra_flow)?;
         // Where the wall is left open, the nozzle coming in irons the
         // tower flat first (WipeTower2.cpp `toolchange_Wipe`, with
         // `m_use_gap_wall`).
         let iron = settings.wall_gap;
+        // Lines for what a box `low` to `high` deep, a line in from the
+        // wall's, has no purge in (WipeTower2.cpp `fill_region`): a frame,
+        // and inside it lines solid on the bed, or above it from front to
+        // back close enough together to carry the layer over them; and
+        // where `solid`, for what does not bridge, rows a line and a half
+        // apart. Laid in the reference's order, as given (`TOWER_FILL`):
+        // the frame from its top corner on the side the writer is on,
+        // `rightward`, round, then along its sides to its lower left
+        // (`TOWER_WAY`, from `way`) and the fill. Gives where the writer
+        // ends, in the layer's frame without its lift.
+        let (left, right) = (line, span - line);
+        let fill_path = |points: Vec<Point2>| ExtrusionPath {
+            part: ExtrusionPath::TOWER_FILL,
+            ..path(points)
+        };
+        let way_path = |points: Vec<Point2>| ExtrusionPath {
+            part: ExtrusionPath::TOWER_WAY,
+            ..path(points)
+        };
+        let fill_box = |out: &mut Vec<ExtrusionPath>,
+                        (low, high): (f64, f64),
+                        rightward: bool,
+                        slow: bool,
+                        solid: bool|
+         -> (f64, f64) {
+            let fill = high - low;
+            let begun = if rightward {
+                (right, high)
+            } else {
+                (left, high)
+            };
+            if fill > line - 1e-3 {
+                let corners = [
+                    at(left, low),
+                    at(right, low),
+                    at(right, high),
+                    at(left, high),
+                ];
+                // `rectangle` from that corner.
+                let first = if rightward { 2 } else { 3 };
+                out.push(fill_path(
+                    (0..=4).map(|step| corners[(first + step) % 4]).collect(),
+                ));
+            }
+            let mut way = vec![begun];
+            if begun.0 > left + WT_EPSILON {
+                way.push((left, begun.1));
+            }
+            if begun.1 > low + WT_EPSILON {
+                way.push((left, low));
+            }
+            if way.len() == 1 {
+                way.push(begun);
+            }
+            out.push(way_path(way.into_iter().map(|(x, y)| at(x, y)).collect()));
+            // Where the tower's writer is once the frame and fill are
+            // down: at the fill box's lower left, where it goes after the
+            // frame whether there is one or not, or where the fill ends.
+            let mut ends = (left, low);
+            let room = fill - line;
+            if room > line {
+                let start = left + 2.0 * line;
+                if slow || solid {
+                    // On the bed, lines that touch the frame.
+                    let (inset, factor) = if slow { (1.0, 1.0) } else { (2.0, 1.5) };
+                    let (left, right) = (left + inset * line, right - inset * line);
+                    let count = (room / (line * factor)) as usize;
+                    // The reference divides by nothing for a single row
+                    // (`fill_region`, `n - 1`), which lays it at the first.
+                    let pitch = if count > 1 {
+                        (room - line) / (count - 1) as f64
+                    } else {
+                        0.0
+                    };
+                    let mut points = vec![at(start, low)];
+                    let mut x = start;
+                    for row in 0..count {
+                        let y = low + line + row as f64 * pitch;
+                        points.push(at(x, y));
+                        x = if row % 2 == 1 { left } else { right };
+                        points.push(at(x, y));
+                    }
+                    points.push(at(x, high));
+                    ends = (x, high);
+                    out.push(fill_path(points));
+                } else {
+                    // One line up the left, then one every so far across,
+                    // each from the end the last stopped at.
+                    out.push(fill_path(vec![at(start, low), at(start, high)]));
+                    let (left, right) = (start, right - 2.0 * line);
+                    let count = 1 + ((right - left) / settings.bridging) as usize;
+                    let pitch = (right - left) / count as f64;
+                    let mut from = high;
+                    for column in 1..=count {
+                        let x = left + column as f64 * pitch;
+                        let to = if column % 2 == 1 { low } else { high };
+                        out.push(fill_path(vec![at(x, from), at(x, to)]));
+                        ends = (x, to);
+                        from = to;
+                    }
+                }
+            }
+            ends
+        };
+        // What bands have left, one after another (`finish_layer_impl`
+        // with its `band_fills`): to the nearer top corner of each along
+        // the tower's side first, so that the tower is crossed level.
+        let fill_bands = |out: &mut Vec<ExtrusionPath>,
+                          fills: &[blocks::Fill],
+                          rightward: bool,
+                          slow: bool|
+         -> (f64, f64) {
+            let mut writer: Option<(f64, f64)> = None;
+            for fill in fills {
+                let (low, high) = (f64::from(fill.low), f64::from(fill.high));
+                let mut rightward = rightward;
+                if let Some((x, y)) = writer {
+                    rightward = (x - left).abs() >= (x - right).abs();
+                    let corner = if rightward { right } else { left };
+                    out.push(way_path(vec![at(x, y), at(x, high), at(corner, high)]));
+                }
+                writer = Some(fill_box(out, (low, high), rightward, slow, fill.solid));
+            }
+            // With nothing to fill the writer starts at the tower's corner.
+            writer.unwrap_or((line, line))
+        };
+        // The layer's lines before its first change, by the filament in
+        // hand, where that does not lay the wall as well.
+        let (first_slow, before_right) = (slow(made), left_to_right);
+        if let Some(banded) = banded.as_ref().filter(|_| finish_after.is_some()) {
+            let fills = banded.fills(layer, blocks::FillBy::Start, false, first_slow);
+            if !fills.is_empty() {
+                let mut lines = Vec::new();
+                fill_bands(&mut lines, &fills, before_right, first_slow);
+                tower.layers[layer].before = lines;
+            }
+        }
         // Where each new nozzle comes in: which side, and how far back.
         let mut ways_in: Vec<(bool, f64, Point2)> = Vec::with_capacity(changes[layer].len());
         let mut finish_left_to_right = left_to_right;
@@ -2225,26 +2646,42 @@ pub fn plan_changes(
                 first,
                 *ram,
                 change.volume,
-                settings.ram_ratio(change.old),
+                settings.ram_shape(change.old),
             );
-            // How far in this change's rows start (WipeTower2.cpp
-            // `stagger_offset_for`): never on the tower's first layer.
-            let slot = (layer * 7 + index * 5) % STAGGER_SLOTS;
-            let staggered = if settings.stagger && layer > 0 {
-                (slot as f64 * step).min((planned.depth() - planned.ramming - 4.0 * row).max(0.0))
-            } else {
-                0.0
-            };
+            // With bands the change's box, or its ram, is where its band
+            // has got to, and a split change's rows are in another.
+            let mut used = taken;
+            let mut ramming = planned.ramming;
+            let mut full = used + planned.depth();
+            let mut rows = planned.wiping;
+            let mut first_row = used + step - row / 2.0;
+            let (mut split, mut slow_first) = (false, false);
+            if let Some(banded) = &banded {
+                let change = banded.change(layer, index);
+                used = f64::from(change.at.ram);
+                (ramming, rows) = (f64::from(change.ramming), f64::from(change.rows));
+                full = f64::from(change.at.wipe) + rows;
+                if !change.split {
+                    full += ramming;
+                }
+                first_row = f64::from(banded.first_row(settings, change.at.wipe, first));
+                (split, slow_first) = (change.split, change.slow_first_row);
+            }
+            // How far in this change's rows start.
+            let slot = stagger_slot(layer, index);
+            let staggered = settings.stagger_in(layer, index, rows);
             let mut block = Block::default();
-            let (mut x, mut y, mut rightward) = (1.5 * line, used + step - row / 2.0, true);
+            let (mut x, mut y, mut rightward) = (1.5 * line, first_row, true);
             if let Some(ram) = ram {
                 // The ram: a wide line from the left, turning at the far
                 // side for as long as it lasts.
-                let pitch = wide * settings.extra_spacing;
+                let spacing = wide * settings.ram_step(change.old);
+                let pitch = spacing * settings.extra_spacing;
                 let (left, right) = (1.5 * line, span - 1.5 * line);
                 y = line / 2.0 + used + pitch / 2.0;
                 let mut room = right - left;
                 let mut lines = Vec::new();
+                let mut moves = Vec::new();
                 // Where the ram would end over the open part of the layer
                 // below, a line is laid up to it first for it to rest on.
                 // Below is the tower's layer laid last, under one with
@@ -2256,51 +2693,72 @@ pub fn plan_changes(
                     _ => None,
                 };
                 let lead = planned.first_wipe - wide;
-                if below.is_some_and(|open| used + planned.ramming > open + 0.5 * line)
-                    && lead > 0.0
-                {
-                    lines.push(path(vec![at(x, y), at(x + lead, y)]));
-                    x += lead;
-                    room -= lead;
-                }
+                // On bands no ram ends over nothing.
+                let leads = banded.is_none()
+                    && below.is_some_and(|open| used + planned.ramming > open + 0.5 * line)
+                    && lead > 0.0;
                 let rammed = Flow::new(wide, height, settings.nozzle_diameter)?;
-                let mut left_over = planned.ram_length;
-                let mut points = vec![at(x, y)];
-                while left_over > 1e-4 {
-                    let stretch = left_over.min(room);
-                    x += if rightward { stretch } else { -stretch };
-                    points.push(at(x, y));
-                    left_over -= stretch;
-                    room -= stretch;
-                    if room < 1e-3 {
+                if let Some(swapping) = &settings.swapping {
+                    let site = unload::Site {
+                        left,
+                        right,
+                        y,
+                        line,
+                        flow: rammed,
+                        pitch,
+                        spacing,
+                        lead: if leads { lead } else { 0.0 },
+                        lead_flow: flow,
+                        at: &at,
+                    };
+                    let out = swapping.unload(change.old.unwrap_or(0), &site);
+                    (lines, moves) = (out.lines, out.moves);
+                    (x, y, rightward) = (out.x, out.y, out.rightward);
+                } else {
+                    if leads {
+                        lines.push(path(vec![at(x, y), at(x + lead, y)]));
+                        x += lead;
+                        room -= lead;
+                    }
+                    let mut left_over = planned.ram_length;
+                    let mut points = vec![at(x, y)];
+                    while left_over > 1e-4 {
+                        let stretch = left_over.min(room);
+                        x += if rightward { stretch } else { -stretch };
+                        points.push(at(x, y));
+                        left_over -= stretch;
+                        room -= stretch;
+                        if room < 1e-3 {
+                            lines.push(ExtrusionPath {
+                                points: std::mem::take(&mut points),
+                                role: Role::PrimeTower,
+                                flow: rammed,
+                                in_turn: false,
+                                part: 0,
+                            });
+                            y += pitch;
+                            rightward = !rightward;
+                            room = right - left;
+                            points.push(at(x, y));
+                        }
+                    }
+                    if points.len() >= 2 {
                         lines.push(ExtrusionPath {
-                            points: std::mem::take(&mut points),
+                            points,
                             role: Role::PrimeTower,
                             flow: rammed,
                             in_turn: false,
                             part: 0,
                         });
-                        y += pitch;
-                        rightward = !rightward;
-                        room = right - left;
-                        points.push(at(x, y));
                     }
+                    // The new nozzle's rows carry on in the far half of the
+                    // ram's last, and the old one waits a line beyond that.
+                    y += (wide - line) / 2.0;
                 }
-                if points.len() >= 2 {
-                    lines.push(ExtrusionPath {
-                        points,
-                        role: Role::PrimeTower,
-                        flow: rammed,
-                        in_turn: false,
-                        part: 0,
-                    });
-                }
-                // The new nozzle's rows carry on in the far half of the
-                // ram's last, and the old one waits a line beyond that.
-                y += (wide - line) / 2.0;
                 block.ram = Some(Rammed {
                     lines,
                     speed: ram.flow / per_mm(wide),
+                    moves,
                     park: at(x, y + line),
                 });
             }
@@ -2323,9 +2781,14 @@ pub fn plan_changes(
                 };
                 end < span / 2.0
             };
+            let gap = if banded.is_some() && (split || ram.is_none()) {
+                first_row
+            } else {
+                used + ramming + line / 2.0
+            };
             ways_in.push((
                 from_left,
-                used + planned.ramming + line / 2.0 + staggered,
+                gap + staggered,
                 at(line / 2.0, line / 2.0 + used),
             ));
 
@@ -2335,16 +2798,37 @@ pub fn plan_changes(
             // laid faster than the one before, from a third of the speed
             // the tower is laid at up to all of it.
             let (left, right) = (line / 2.0, span - line / 2.0);
-            let whole = ram.is_none();
+            let whole = ram.is_none() || split;
             let mut owed = change.volume / per_mm(line) / settings.extra_flow;
-            let full = used + planned.depth();
+            if split {
+                // In the new filament's band, from the side the ram ended
+                // nearer, the whole of its first row.
+                rightward = from_left;
+                x = if from_left { left + line } else { right - line };
+                y = first_row;
+            }
+            let split_start = (x, y);
+            // The new filament is pushed down where the old was put away, a
+            // line behind its first row.
+            let load = settings.swapping.as_ref().map(|swapping| {
+                let from = (x, y + line);
+                let sides = (line / 2.0, span - line / 2.0);
+                (from, swapping.load(change.filament, sides, line, from, &at))
+            });
             if (if rightward { right - x } else { x - left }) < 2.5 * row {
                 x = if rightward { right - row } else { left + row };
                 y += step;
                 rightward = !rightward;
             }
             let target = settings.wipe_target(slow(made + index));
-            let mut feed = 0.33 * target;
+            // The first row on another kind of material as slowly as the
+            // tower's first layer begins.
+            let mut feed = 0.33
+                * if slow_first {
+                    target.min(settings.first_layer_speed as f32 * 60.0)
+                } else {
+                    target
+                };
             // A block with nothing rammed starts where the reference's
             // does, in the corner of the space it cleans (WipeTower2.cpp
             // `emit_planned_tool_change`: `cleaning_box.ld` and the depth
@@ -2355,16 +2839,32 @@ pub fn plan_changes(
             // start (`toolchange_Unload` with `m_whole_row_wipe`, the move
             // to the current position in `toolchange_Change`, and
             // `emit_planned_tool_change`'s travel a line down).
-            let mut wipe = if whole {
+            let mut wipe = if split {
+                // The new nozzle is taken to its band before its filament
+                // is pushed on, then a line down to its first row.
+                let (from, first_row) = split_start;
+                let mut wipe = Wipe::new(at(from, first_row + line), wipe_flow);
+                wipe.go(at(from, first_row), None);
+                wipe.go(at(x, y), None);
+                wipe
+            } else if whole {
                 let mut wipe = Wipe::new(at(line / 2.0, line / 2.0 + used), wipe_flow);
-                let first_row = used + step - row / 2.0;
                 wipe.go(at(1.5 * line, first_row + line), None);
                 wipe.go(at(1.5 * line, first_row), None);
+                wipe.go(at(x, y), None);
+                wipe
+            } else if load.is_some() {
+                let (from, first_row) = split_start;
+                let mut wipe = Wipe::new(at(from, first_row + line), wipe_flow);
+                wipe.go(at(from, first_row), None);
                 wipe.go(at(x, y), None);
                 wipe
             } else {
                 Wipe::new(at(x, y), wipe_flow)
             };
+            if let Some((_, load)) = load {
+                wipe.load = load;
+            }
             // Every tool change but the tower's first layer's starts so
             // many rows further in, in turn (`stagger_offset_for`); what
             // it skips is filled at the end.
@@ -2477,7 +2977,9 @@ pub fn plan_changes(
             block.lines.extend(wipe.lines());
             block.wipe = Some(wipe);
             tower.layers[layer].changes.push(block);
-            used += planned.depth();
+            if banded.is_none() {
+                taken += planned.depth();
+            }
             // As the rows left it, turned once more where the layer's
             // last tool is still to come (`toolchange_Wipe`, its end); the
             // frame goes on after the layer's first change.
@@ -2488,113 +2990,49 @@ pub fn plan_changes(
             {
                 left_to_right = !left_to_right;
             }
-            if index == 0 {
+            if finish_after == Some(index) {
                 finish_left_to_right = left_to_right;
+            } else if let Some(banded) = &banded {
+                let fills = banded.fills(layer, blocks::FillBy::Change(index), false, first_slow);
+                if !fills.is_empty() {
+                    let mut lines = Vec::new();
+                    let slow = slow(made + index + 1);
+                    fill_bands(&mut lines, &fills, left_to_right, slow);
+                    if let Some(block) = tower.layers[layer].changes.last_mut() {
+                        block.fill = lines;
+                    }
+                }
             }
         }
 
-        // The depth no tool change uses (`finish_layer`): a frame, and
-        // inside it lines solid on the bed, or above it from front to
-        // back close enough together to carry the layer over them.
+        // The depth no tool change uses, or what of the bands the filament
+        // that lays the wall has to fill (`finish_layer`).
         let mut finish = Vec::new();
-        let (left, right) = (line, span - line);
-        let fill = ((blocks - used).max(0.0) - line).max(0.0);
-        let (low, high) = (blocks - fill, blocks);
-        // Laid in the reference's order, as given (`TOWER_FILL`): the
-        // frame from its top corner on the side the last row went to,
-        // round, then the fill.
-        let fill_path = |points: Vec<Point2>| ExtrusionPath {
-            part: ExtrusionPath::TOWER_FILL,
-            ..path(points)
-        };
-        // The writer starts at the fill box's top corner on the side the
-        // last row went to (`set_initial_position`), which a change before
-        // it goes to (`merge_tcr`); then along the frame's sides to its
-        // lower left before the fill (`finish_layer`).
-        let way_path = |points: Vec<Point2>| ExtrusionPath {
-            part: ExtrusionPath::TOWER_WAY,
-            ..path(points)
-        };
-        let begun = if finish_left_to_right {
-            (right, high)
+        let ends = if let Some(banded) = &banded {
+            let by = finish_after.map_or(blocks::FillBy::Start, blocks::FillBy::Change);
+            let fills = banded.fills(layer, by, true, first_slow);
+            fill_bands(&mut finish, &fills, finish_left_to_right, finish_slow)
         } else {
-            (left, high)
+            let fill = ((blocks - taken).max(0.0) - line).max(0.0);
+            // Under a soluble filament the fill is laid close.
+            let solid = changes
+                .get(layer + 1)
+                .is_some_and(|above| blocks::changes_soluble(above, settings));
+            fill_box(
+                &mut finish,
+                (blocks - fill, blocks),
+                finish_left_to_right,
+                finish_slow,
+                solid,
+            )
         };
-        if fill > line - 1e-3 {
-            let corners = [
-                at(left, low),
-                at(right, low),
-                at(right, high),
-                at(left, high),
-            ];
-            // `rectangle` from that corner.
-            let first = if finish_left_to_right { 2 } else { 3 };
-            finish.push(fill_path(
-                (0..=4).map(|step| corners[(first + step) % 4]).collect(),
-            ));
-        }
-        {
-            let mut way = vec![begun];
-            if begun.0 > left + WT_EPSILON {
-                way.push((left, begun.1));
-            }
-            if begun.1 > low + WT_EPSILON {
-                way.push((left, low));
-            }
-            if way.len() == 1 {
-                way.push(begun);
-            }
-            finish.push(way_path(way.into_iter().map(|(x, y)| at(x, y)).collect()));
-        }
-        // Where the tower's writer is once the frame and fill are down:
-        // at the fill box's lower left, where it goes after the frame
-        // whether there is one or not, or where the fill ends.
-        // In the layer's frame with its lift, as the wall and brim are.
-        let mut writer_at = (left, low + lift);
-        let room = fill - line;
-        if room > line {
-            let start = left + 2.0 * line;
-            if finish_slow {
-                // Lines that touch the frame.
-                let (left, right) = (left + line, right - line);
-                let count = (room / line) as usize;
-                let pitch = if count > 1 {
-                    (room - line) / (count - 1) as f64
-                } else {
-                    0.0
-                };
-                let mut points = vec![at(start, low)];
-                let mut x = start;
-                for row in 0..count {
-                    let y = low + line + row as f64 * pitch;
-                    points.push(at(x, y));
-                    x = if row % 2 == 1 { left } else { right };
-                    points.push(at(x, y));
-                }
-                points.push(at(x, high));
-                writer_at = (x, high + lift);
-                finish.push(fill_path(points));
-            } else {
-                // One line up the left, then one every so far across,
-                // each from the end the last stopped at.
-                finish.push(fill_path(vec![at(start, low), at(start, high)]));
-                let (left, right) = (start, right - 2.0 * line);
-                let count = 1 + ((right - left) / settings.bridging) as usize;
-                let pitch = (right - left) / count as f64;
-                let mut from = high;
-                for column in 1..=count {
-                    let x = left + column as f64 * pitch;
-                    let to = if column % 2 == 1 { low } else { high };
-                    finish.push(fill_path(vec![at(x, from), at(x, to)]));
-                    writer_at = (x, to + lift);
-                    from = to;
-                }
-            }
-        }
+        // Where the writer is then, in the layer's frame with its lift, as
+        // the wall and brim are.
+        let mut writer_at = (ends.0, ends.1 + lift);
 
         // The wall, its line's middle on the outline, left open where a
         // nozzle comes in.
-        let wall = shape.wall(top, blocks, deep32[layer])?;
+        let wall = shape.wall(top, blocks, deep32[layer], shift_of(layer))?;
         let closed = |outline: &[(f64, f64)]| -> Vec<Point2> {
             outline
                 .iter()
@@ -2799,11 +3237,19 @@ pub fn plan_changes(
             });
             ring = vec![region(&outline)];
         }
+        let made_before = made;
         made += changes[layer].len();
         let out = &mut tower.layers[layer];
         if laid[layer] {
             out.finish = finish;
-            out.first_speed = finish_slow;
+            out.finish_after = finish_after;
+            out.first_speed = if first {
+                usize::MAX
+            } else if skip {
+                2usize.saturating_sub(made_before)
+            } else {
+                0
+            };
             out.z = skip.then_some(tower_top);
         } else {
             // Planned like any other layer, and not laid.
@@ -2825,12 +3271,40 @@ pub fn plan_changes(
         let needed = settings.single_nozzle || (settings.printer_ramming && rammed.is_some());
         if needed {
             let height = heights[last];
-            let lift = shape.lift(deep[last]);
+            let lift = shift_of(last).map_or_else(|| shape.lift(deep[last]), f64::from);
             let at = |x: f64, y: f64| place_turned(last, lift, x, y + lift);
-            // Only a printer of a nozzle for each filament rams here: one
-            // nozzle's ram on the tower is not done (said as a note).
-            let ram = match rammed.filter(|_| !settings.single_nozzle) {
-                Some(ram) => {
+            // With bands, on the last filament's own.
+            let cursor = banded.as_ref().map_or(0.0, |b| f64::from(b.last_band()));
+            let ram = match (rammed, &settings.swapping) {
+                (None, _) => None,
+                (Some(_), Some(swapping)) => {
+                    let wide = line * settings.ram_ratio(Some(filament));
+                    let spacing = wide * settings.ram_step(Some(filament));
+                    let pitch = spacing * settings.extra_spacing;
+                    let flow = Flow::new(wide, height, settings.nozzle_diameter)?;
+                    let out = swapping.unload(
+                        filament,
+                        &unload::Site {
+                            left: 1.5 * line,
+                            right: span - 1.5 * line,
+                            y: line / 2.0 + cursor + pitch / 2.0,
+                            line,
+                            flow,
+                            pitch,
+                            spacing,
+                            lead: 0.0,
+                            lead_flow: flow,
+                            at: &at,
+                        },
+                    );
+                    Some(Rammed {
+                        lines: out.lines,
+                        speed: 0.0,
+                        moves: out.moves,
+                        park: at(out.x, out.y + line),
+                    })
+                }
+                (Some(ram), None) => {
                     let ratio = settings.ram_ratio(Some(filament));
                     let wide = line * ratio;
                     let per_mm = |width: f64| height * (width - height * (1.0 - PI / 4.0));
@@ -2838,7 +3312,8 @@ pub fn plan_changes(
                     let (left, right) = (1.5 * line, span - 1.5 * line);
                     let rammed_flow = Flow::new(wide, height, settings.nozzle_diameter)?;
                     let mut left_over = ram.volume / per_mm(wide);
-                    let (mut x, mut y, mut rightward) = (left, line / 2.0 + pitch / 2.0, true);
+                    let (mut x, mut y, mut rightward) =
+                        (left, line / 2.0 + cursor + pitch / 2.0, true);
                     let mut room = right - left;
                     let mut lines = Vec::new();
                     let mut points = vec![at(x, y)];
@@ -2870,13 +3345,13 @@ pub fn plan_changes(
                     Some(Rammed {
                         lines,
                         speed: ram.flow / per_mm(wide),
+                        moves: Vec::new(),
                         park: at(x, y + line),
                     })
                 }
-                None => None,
             };
             tower.layers[last].final_purge = Some(FinalPurge {
-                start: at(line / 2.0, line / 2.0),
+                start: at(line / 2.0, line / 2.0 + cursor),
                 ram,
                 height,
                 layer: last,
@@ -3708,9 +4183,10 @@ mod tests {
                 .final_purge
                 .is_none()
         );
-        // One nozzle always unloads over the tower, without a ram here.
+        // One nozzle always unloads over the tower, rammed or not.
         let one = TowerSettings {
             single_nozzle: true,
+            ramming: Vec::new(),
             ..still
         };
         let purge = plan_changes(&changes(1), &[0.2; 2], &one).unwrap().layers[1]
@@ -3989,7 +4465,7 @@ mod tests {
             },
             blocks32: 28.5,
         };
-        let wall = shape.wall(6.0, 28.5, 28.5).unwrap();
+        let wall = shape.wall(6.0, 28.5, 28.5, None).unwrap();
         let has = |x: f64, y: f64| {
             wall.iter()
                 .any(|p| (p.0 - x).abs() < 1e-9 && (p.1 - y).abs() < 1e-9)
@@ -4231,7 +4707,7 @@ mod tests {
         let rammed = read(
             r#"{"filament_multitool_ramming": ["1", "1"], "filament_multitool_ramming_volume": ["0.5", "0"],
                 "filament_multitool_ramming_flow": ["20", "20"], "ramming_line_width_ratio": "4",
-                "wipe_tower_wall_gap": "0"}"#,
+                "wipe_tower_wall_gap": "0", "single_extruder_multi_material": "0"}"#,
             0,
         );
         assert_eq!(
@@ -4301,14 +4777,14 @@ mod tests {
             "flush_into_support": "0""#;
         // The Centauri Carbon's own setting: its change G-code flushes, and
         // the tower takes prime_volume, whatever the pair; the order of
-        // tools goes by that too.
+        // tools goes by what that G-code flushes.
         let printer = read(&format!(r#"{{{base}, "purge_in_prime_tower": "0"}}"#));
-        assert!(!printer.purge_in_tower && !printer.order_by_flush);
+        assert!(!printer.purge_in_tower && printer.order_by_flush);
         assert_eq!(
             (printer.wipe_volume(0, 1), printer.wipe_volume(1, 0)),
             (45.0, 45.0)
         );
-        assert_eq!(printer.change_cost(0, 1), 45.0);
+        assert_eq!(printer.change_cost(0, 1), 418.0);
         assert!(printer.unsupported.is_empty(), "{:?}", printer.unsupported);
         // Purging in the tower: the flushing volume times the multiplier,
         // and never less than the new filament's least.
@@ -4395,8 +4871,7 @@ mod tests {
         // Not for any other printer.
         let other = read(&format!(r#"{{{base}, "prime_tower_rib_wall": "1"}}"#));
         assert_eq!(other.wall, Wall::Box);
-        // Ramming on one nozzle, and flushing into the print, are not done
-        // and are said.
+        // Flushing into the print is not done and is said.
         let rammed = read(
             r#"{"enable_prime_tower": "1", "enable_filament_ramming": "1", "flush_into_infill": "1"}"#,
         );
@@ -4405,14 +4880,7 @@ mod tests {
             .iter()
             .map(|note| note.split(' ').next().unwrap())
             .collect();
-        assert_eq!(
-            said,
-            [
-                "enable_filament_ramming",
-                "flush_into_infill",
-                "flush_into_support"
-            ]
-        );
+        assert_eq!(said, ["flush_into_infill", "flush_into_support"]);
         // With nothing rammed, pressure advance is left alone as it is there.
         let pressure = read(
             r#"{"enable_prime_tower": "1", "enable_change_pressure_when_wiping": "1",
@@ -4470,6 +4938,61 @@ mod tests {
     }
 
     #[test]
+    fn layers_without_a_change_are_laid_as_one_up_to_the_nozzle_s_most() {
+        let change = |filament: usize| Change {
+            ram: None,
+            volume: 45.0,
+            filament,
+            old: Some(1 - filament),
+        };
+        // Changes on layers 3 and 9, to filament 1 and back.
+        let mut changes = vec![Vec::new(); 10];
+        changes[3] = vec![change(1)];
+        changes[9] = vec![change(0)];
+        let settings = TowerSettings {
+            combined_most: vec![0.32, 0.45],
+            ..on()
+        };
+        let heights = [0.2, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15];
+        let tower = plan_changes(&changes, &heights, &settings).unwrap();
+        let laid: Vec<(usize, f64)> = (tower.layers.iter().enumerate())
+            .filter_map(|(index, layer)| Some((index, layer.finish.first()?.flow.height)))
+            .map(|(index, height)| (index, (height * 1e6).round() / 1e6))
+            .collect();
+        // Two of filament 0's fit under 0.32, three of filament 1's under
+        // 0.45 and the last two are left; the first layer and those with a
+        // change are laid as they are.
+        assert_eq!(
+            laid,
+            [
+                (0, 0.2),
+                (2, 0.3),
+                (3, 0.15),
+                (6, 0.45),
+                (8, 0.3),
+                (9, 0.15)
+            ]
+        );
+        // They stand at the print's own heights, not lower.
+        assert!(tower.layers.iter().all(|layer| layer.z.is_none()));
+
+        let read = |more: &str| {
+            let json = format!(
+                r#"{{"enable_prime_tower": "1", "wipe_tower_sparse_layers_combination": "1",
+                    "filament_colour": ["a", "b"], "nozzle_diameter": ["0.4", "0.6"],
+                    "max_layer_height": ["0.32", "0"], "single_extruder_multi_material": "0"{more}}}"#
+            );
+            let read = TowerSettings::from_settings(&Settings::from_json(&json).unwrap(), 0);
+            read.unwrap().combined_most
+        };
+        let most = read("");
+        assert!((most[0] - 0.32).abs() < 1e-9 && (most[1] - 0.45).abs() < 1e-9);
+        // Left out altogether, or wanted on every layer, none are.
+        assert!(read(r#", "wipe_tower_no_sparse_layers": "1""#).is_empty());
+        assert!(read(r#", "timelapse_type": "1""#).is_empty());
+    }
+
+    #[test]
     fn without_sparse_layers_only_the_layers_with_a_change_are_laid() {
         let mut changes = counts(&[0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
         changes.truncate(10);
@@ -4500,7 +5023,7 @@ mod tests {
             };
             assert_eq!(rows(&tower), rows(&off));
         }
-        assert!(tower.layers[3].first_speed);
+        assert!(tower.layers[3].first_speed > 0);
         assert!(tower.layers[8].finish.len() > off.layers[8].finish.len());
         assert_eq!(
             tower.footprint.map(|f| f[2] - f[0]),

@@ -688,10 +688,29 @@ fn bridges_on(
     Ok(made)
 }
 
+/// Whether two areas share more than what rounding makes of an edge they
+/// meet along.
+fn overlap(a: &[ExPolygon], b: &[ExPolygon]) -> Result<bool, ClipError> {
+    const HAIR: Coord = 10;
+    if a.is_empty() || b.is_empty() {
+        return Ok(false);
+    }
+    let shared = edge_clip::intersection(a, b)?;
+    Ok(!shared.is_empty() && !edge_clip::offset(&shared, -HAIR, Join::MITER)?.is_empty())
+}
+
 /// A layer once its bridges are cut into it, filament by filament (the
 /// fourth part of `PrintObject::bridge_over_infill`): each filament's
-/// surfaces that are neither sparse nor solid fill as they were, then its
-/// sparse fill, its bridges and its solid fill.
+/// surfaces that are neither sparse nor solid fill, then its sparse fill,
+/// its bridges and its solid fill.
+///
+/// Ground that a bridge over infill and another surface both cover, as
+/// where one region's bridge runs out past the edge of the next, is laid
+/// once: a bridge over air has it before one over infill, and that before a
+/// top or a bottom surface. The reference trims them so too when it groups
+/// its fills (Fill.cpp `group_fills`, "Bridges are processed first"), but
+/// of two bridges it favours the one with the greater angle, whichever that
+/// is, so that a bridge over air can lose the strip it is anchored on.
 fn cut_in(
     surfaces: &[Vec<Vec<Surface>>],
     layer: usize,
@@ -699,7 +718,16 @@ fn cut_in(
     spacing: Coord,
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
     let join = Join::MITER;
-    let here = &bridged[layer];
+    let mut here = bridged[layer].clone();
+    let over_air: Vec<ExPolygon> = (surfaces.iter().flat_map(|own| &own[layer]))
+        .filter(|s| s.kind == SurfaceKind::Bridge)
+        .map(|s| s.area.clone())
+        .collect();
+    for bridge in &mut here {
+        if overlap(&bridge.area, &over_air)? {
+            bridge.area = edge_clip::difference(&bridge.area, &over_air)?;
+        }
+    }
     let cut: Vec<ExPolygon> = here.iter().flat_map(|b| b.area.iter().cloned()).collect();
     // The band round the inside of each bridge on the layer above.
     let mut edges = Vec::new();
@@ -746,6 +774,18 @@ fn cut_in(
             .filter(|s| !matches!(s.kind, SurfaceKind::Sparse | SurfaceKind::InternalSolid))
             .cloned()
             .collect();
+        if overlap(
+            &changed.iter().map(|s| s.area.clone()).collect::<Vec<_>>(),
+            &cut,
+        )? {
+            let mut left = Vec::with_capacity(changed.len());
+            for surface in changed {
+                for area in edge_clip::difference(std::slice::from_ref(&surface.area), &cut)? {
+                    left.push(Surface { area, ..surface });
+                }
+            }
+            changed = left;
+        }
         let of = |kind| -> Vec<ExPolygon> {
             own.iter()
                 .filter(|s| s.kind == kind)
@@ -1444,5 +1484,25 @@ mod tests {
         let found = second_internal_bridges(std::slice::from_ref(&stack), &lines).unwrap();
         let angle = found[0][2][0].angle.unwrap();
         assert!((angle - (lines.sparse_angle + FRAC_PI_2 + FRAC_PI_2)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_bridge_over_infill_leaves_one_over_air_whole_and_cuts_a_top() {
+        // Two regions side by side; the first one's bridge over infill
+        // runs 0.5 mm out past its edge.
+        let own = Surface::new(InternalSolid, block(0.0, 0.0, 10.0, 10.0));
+        let run_out = Bridged {
+            filament: 0,
+            area: vec![block(2.0, 0.0, 10.5, 10.0)],
+            angle: 1.0,
+        };
+        let beside = |kind| {
+            let other = Surface::new(kind, block(10.0, 0.0, 20.0, 10.0));
+            let surfaces = [vec![vec![own.clone()]], vec![vec![other]]];
+            let cut = cut_in(&surfaces, 0, &[vec![run_out.clone()]], scaled(0.4)).unwrap();
+            (area(&cut[0], InternalBridge), area(&cut[1], kind))
+        };
+        assert_eq!(beside(SurfaceKind::Bridge), (80.0, 100.0));
+        assert_eq!(beside(SurfaceKind::Top), (85.0, 95.0));
     }
 }

@@ -3,6 +3,8 @@
 //! (`bridge_expansion_extra`), and a second layer of bridge over a bridge
 //! (`enable_extra_bridge_layer`).
 
+use std::borrow::Cow;
+
 use edge_clip::{ClipError, Join};
 use edge_geom::{Coord, ExPolygon, Point2, scaled};
 use rayon::prelude::*;
@@ -22,13 +24,15 @@ use crate::surfaces::Faces;
 /// same layer, where a scrap of bridge would show in the surface.
 ///
 /// Only a first bridge gets a second layer: what is added here does not
-/// get one in turn.
+/// get one in turn. What of the faces comes to lie on support (`landed`)
+/// is no bridge.
 ///
 /// Different from the reference: its clipping grows what it cuts with by
 /// a hundredth of a micron (`ApplySafetyOffset::Yes`), which is not done.
 pub(crate) fn second_bridge_layers(
     slices: &[&[ExPolygon]],
     mut faces: Vec<Faces>,
+    landed: &[Vec<ExPolygon>],
     narrow: Coord,
 ) -> Result<Vec<Faces>, ClipError> {
     let join = Join::MITER;
@@ -38,7 +42,10 @@ pub(crate) fn second_bridge_layers(
             if layer < 2 || faces[layer - 1].1.is_empty() {
                 return Ok(Vec::new());
             }
-            let bridges = &faces[layer - 1].1;
+            let mut bridges = Cow::Borrowed(&faces[layer - 1].1);
+            if !landed[layer - 1].is_empty() {
+                bridges = Cow::Owned(edge_clip::difference(&bridges, &landed[layer - 1])?);
+            }
             let (top, bottom) = &faces[layer];
             let internal = if top.is_empty() && bottom.is_empty() {
                 slices[layer].to_vec()
@@ -47,7 +54,7 @@ pub(crate) fn second_bridge_layers(
                 edge_clip::difference(slices[layer], &exposed)?
             };
             let mut over =
-                edge_clip::opening(&edge_clip::intersection(&internal, bridges)?, narrow, join)?;
+                edge_clip::opening(&edge_clip::intersection(&internal, &bridges)?, narrow, join)?;
             if !top.is_empty() && !over.is_empty() {
                 over = edge_clip::difference(&over, &edge_clip::offset(top, narrow, join)?)?;
             }
@@ -188,12 +195,14 @@ pub(crate) struct Zone<'a> {
 /// first of them is (LayerRegion.cpp `expand_bridges_detect_orientations`:
 /// `expand_expolygons`, `get_grouped_bridges`, `merge_bridges`).
 /// `angles[i]` is the direction of `bridges[i]`. Gaps narrower than twice
-/// `closing` left in a grown bridge are closed. Each bridge returned is
-/// its area and its direction; two of them do not overlap.
+/// `closing` left in a grown bridge are closed, as far as they lie
+/// `inside` the walls where that is given. Each bridge returned is its
+/// area and its direction; two of them do not overlap.
 pub(crate) fn expand(
     bridges: &[ExPolygon],
     angles: &[f64],
     zones: &[Zone<'_>],
+    inside: Option<&[ExPolygon]>,
     closing: Coord,
 ) -> Result<Vec<(Vec<ExPolygon>, f64)>, ClipError> {
     assert_eq!(bridges.len(), angles.len(), "one direction per bridge");
@@ -240,12 +249,6 @@ pub(crate) fn expand(
             group[a.max(b)] = a.min(b);
         }
     }
-    // A grown bridge stays within what it started from and may grow into.
-    let mut allowed: Vec<ExPolygon> = bridges.to_vec();
-    for zone in zones.iter().filter(|zone| zone.reach > 0) {
-        allowed.extend(zone.area.iter().cloned());
-    }
-    let allowed = edge_clip::union_ex(&allowed)?;
     let mut merged = Vec::new();
     let mut taken: Vec<ExPolygon> = Vec::new();
     for (first, &angle) in angles.iter().enumerate() {
@@ -259,8 +262,10 @@ pub(crate) fn expand(
                 all.extend(gains[member].iter().cloned());
             }
         }
-        let mut area =
-            edge_clip::intersection(&edge_clip::closing(&all, closing, join)?, &allowed)?;
+        let mut area = edge_clip::closing(&all, closing, join)?;
+        if let Some(inside) = inside {
+            area = edge_clip::intersection(&area, inside)?;
+        }
         if !taken.is_empty() {
             area = edge_clip::difference(&area, &taken)?;
         }
@@ -304,7 +309,13 @@ mod tests {
             (Vec::new(), Vec::new()),
             (whole.clone(), Vec::new()),
         ];
-        let found = second_bridge_layers(&slices, faces.clone(), scaled(0.87)).unwrap();
+        let found = second_bridge_layers(
+            &slices,
+            faces.clone(),
+            &vec![Vec::new(); slices.len()],
+            scaled(0.87),
+        )
+        .unwrap();
         // The third layer gets the bridge's own area as a bottom face.
         assert!((area(&found[2].1) - 200.0).abs() < 1e-6);
         // The bed's layer gives the second nothing: it is no bridge. And
@@ -320,7 +331,13 @@ mod tests {
             (Vec::new(), Vec::new()),
             (whole.clone(), Vec::new()),
         ];
-        let found = second_bridge_layers(&slices, narrow.clone(), scaled(0.87)).unwrap();
+        let found = second_bridge_layers(
+            &slices,
+            narrow.clone(),
+            &vec![Vec::new(); slices.len()],
+            scaled(0.87),
+        )
+        .unwrap();
         assert_eq!(found, narrow);
 
         // What is a face of its own on the layer above stays that, and
@@ -333,7 +350,13 @@ mod tests {
             (top.clone(), Vec::new()),
             (whole.clone(), Vec::new()),
         ];
-        let found = second_bridge_layers(&slices, stepped, scaled(0.87)).unwrap();
+        let found = second_bridge_layers(
+            &slices,
+            stepped,
+            &vec![Vec::new(); slices.len()],
+            scaled(0.87),
+        )
+        .unwrap();
         assert_eq!(found[2].0, top);
         // From x = 10 to 25 less 0.87 mm.
         assert!(
@@ -501,6 +524,7 @@ mod tests {
                     reach: scaled(reach),
                     waves: true,
                 }],
+                None,
                 scaled(0.15),
             )
             .unwrap()
@@ -538,6 +562,7 @@ mod tests {
                 reach: scaled(0.4),
                 waves: false,
             }],
+            None,
             scaled(0.15),
         )
         .unwrap();

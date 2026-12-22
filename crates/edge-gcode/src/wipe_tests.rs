@@ -72,11 +72,13 @@ fn print(
 ) -> (String, Summary) {
     let layers = [Layer {
         region: None,
+        pass: None,
         z: 0.2,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -90,6 +92,7 @@ fn print(
         paths: &[],
         shelter: &[],
         below: &[],
+        landing: None,
     }];
     let mut out = Vec::new();
     let summary = write(&mut out, &layers, settings).unwrap();

@@ -68,12 +68,14 @@ fn one_layer<'a>(
     paths: &'a [ExtrusionPath],
 ) -> [Layer<'a>; 1] {
     [Layer {
+        pass: None,
         region: None,
         z: 0.2,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -87,6 +89,7 @@ fn one_layer<'a>(
         paths,
         shelter: &[],
         below: &[],
+        landing: None,
     }]
 }
 
@@ -696,12 +699,14 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
     let fill = [line((2.0, 2.0), (8.0, 2.0), Role::SparseInfill)];
     let layers = [
         Layer {
+            pass: None,
             region: None,
             z: 0.2,
             height: 0.2,
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -715,14 +720,17 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            landing: None,
         },
         Layer {
+            pass: None,
             region: None,
             z: 0.4,
             height: 0.2,
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -736,6 +744,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            landing: None,
         },
     ];
     let feed_of = |text: &str, layer: usize, feature: &str| -> f64 {
@@ -788,12 +797,14 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
 fn temperatures_change_after_the_first_layer() {
     let loops = [wall(0.0, 0.0, 10.0, 0)];
     let layer = |z| Layer {
+        pass: None,
         region: None,
         z,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -807,6 +818,7 @@ fn temperatures_change_after_the_first_layer() {
         paths: &[],
         shelter: &[],
         below: &[],
+        landing: None,
     };
     let settings = PrintSettings {
         nozzle_temperature: 210.0,
@@ -904,12 +916,14 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         holes: Vec::new(),
     }];
     let layer = [Layer {
+        pass: None,
         region: None,
         z: 0.2,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -923,6 +937,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         paths: &fill,
         shelter: &area,
         below: &[],
+        landing: None,
     }];
 
     let plain = basic();
@@ -949,6 +964,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
     let layer = [Layer {
         shelter: &holed,
         below: &[],
+        landing: None,
         ..layer[0]
     }];
     assert_eq!(print(&layer, &reduced).1.retractions, 2);
@@ -1369,12 +1385,14 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
     let fill = [line((2.0, 2.0), (8.0, 2.0), Role::SparseInfill)];
     let layers: Vec<Layer<'_>> = (0..count)
         .map(|index| Layer {
+            pass: None,
             region: None,
             z: 0.2 * (index + 1) as f64,
             height: 0.2,
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -1388,9 +1406,327 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             paths: &fill,
             shelter: &[],
             below: &[],
+            landing: None,
         })
         .collect();
     print(&layers, settings)
+}
+
+/// What each move of a file feeds, with where it goes, whichever way the
+/// file counts the filament.
+fn fed(text: &str) -> Vec<(String, f64)> {
+    let (mut at, mut absolute) = (0.0, false);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        match line.split_whitespace().next() {
+            Some("M82") => absolute = true,
+            Some("M83") => absolute = false,
+            Some("G92") => at = word(line, 'E').unwrap_or(at),
+            Some("G1" | "G2" | "G3") => {
+                let Some(e) = word(line, 'E') else { continue };
+                let by = if absolute { e - at } else { e };
+                at = if absolute { e } else { at + e };
+                let to = line
+                    .split_whitespace()
+                    .filter(|word| !word.starts_with('E'));
+                out.push((to.collect::<Vec<_>>().join(" "), (by * 1e5).round() / 1e5));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn absolute_extrusion_feeds_what_relative_does() {
+    let start = [("start", "G28\nM83\nG1 E5 F300"), ("before", "G92 E0")];
+    let relative = profile(&start);
+    let absolute = PrintSettings {
+        absolute_e: true,
+        ..relative.clone()
+    };
+    let (one, as_one) = printed_with_summary(3, &relative);
+    let (other, as_other) = printed_with_summary(3, &absolute);
+    assert!(one.contains("\nM83 ; use relative distances for extrusion\n"));
+    assert!(other.contains("\nM82 ; use absolute distances for extrusion\nG92 E0\n"));
+    assert!(!other.contains("TEMPLATE"));
+    // The template's own line as it is written; the count goes up along
+    // the wall and starts again once the filament is pulled back.
+    assert!(other.contains("\nG1 E5 F300\n"));
+    assert_eq!(fed(&one), fed(&other));
+    let counted: Vec<f64> = (other.lines())
+        .filter(|line| line.starts_with("G1 X"))
+        .filter_map(|line| word(line, 'E'))
+        .collect();
+    // The four sides of the first wall.
+    assert!(
+        counted[..4].windows(2).all(|pair| pair[1] > pair[0] + 0.1),
+        "{counted:?}"
+    );
+    let mut lines = other.lines();
+    while let Some(line) = lines.next() {
+        let pulled = line.starts_with("G1 E") && word(line, 'E').is_some_and(|e| e <= 0.0);
+        assert!(!pulled || lines.next() == Some("G92 E0"), "{line}");
+    }
+    // And takes as long.
+    assert_eq!(as_one.seconds, as_other.seconds);
+    assert_eq!(as_one.retractions, as_other.retractions);
+}
+
+#[test]
+fn a_travel_off_an_outer_wall_is_retracted_however_short_where_asked() {
+    let retracted = |after_wall| {
+        let settings = PrintSettings {
+            retraction_length: 0.8,
+            retraction_minimum_travel: 50.0,
+            retract_after_outer_wall: after_wall,
+            ..basic()
+        };
+        printed_with_summary(3, &settings).1.retractions
+    };
+    // The one at the end alone; and then the one off each wall as well.
+    assert_eq!(retracted(true), retracted(false) + 3);
+}
+
+#[test]
+fn a_travel_off_a_wall_over_support_is_retracted_as_off_an_outer_wall() {
+    // Two walls 10 mm across, 5 mm apart, with nothing under either on the
+    // second layer but supports.
+    let walls = [wall(0.0, 0.0, 10.0, 0), wall(15.0, 0.0, 10.0, 0)];
+    let elsewhere = [ExPolygon {
+        contour: wall(80.0, 80.0, 5.0, 0).polygon,
+        holes: Vec::new(),
+    }];
+    let landing = Landing::Everywhere;
+    let retracted = |after_wall: bool| {
+        let settings = PrintSettings {
+            over_support_surfaces: true,
+            retraction_length: 0.8,
+            retraction_minimum_travel: 50.0,
+            retract_after_outer_wall: after_wall,
+            ..overhanging()
+        };
+        let layers: Vec<Layer> = (0..2)
+            .map(|index| Layer {
+                z: 0.2 * f64::from(index + 1),
+                below: if index == 0 { &[] } else { &elsewhere },
+                landing: Some(&landing),
+                ..one_layer(&walls, &[0..1, 1..2], &[])[0]
+            })
+            .collect();
+        let (text, summary) = print(&layers, &settings);
+        assert!(text.contains(";TYPE:Wall over support"), "{text}");
+        assert!(!text.contains(";TYPE:Overhang wall"), "{text}");
+        summary.retractions
+    };
+    // Off each wall but the last, after which the filament is pulled back
+    // either way.
+    assert_eq!(retracted(true), retracted(false) + 3);
+}
+
+#[test]
+fn a_change_of_line_runs_the_printers_filaments_and_processs_own_gcode() {
+    let settings = PrintSettings {
+        default_acceleration: 1000.0,
+        role_gcode: [
+            Some("; from {last_extrusion_role} to {extrusion_role}".into()),
+            Some("; layer {layer_num} at {layer_z}".into()),
+            Some("M204 S77".into()),
+        ],
+        ..basic()
+    };
+    let text = printed(2, &settings);
+    let said: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("; from "))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "; from Mixed to ExternalPerimeter",
+            "; from ExternalPerimeter to InternalInfill",
+            "; from InternalInfill to ExternalPerimeter",
+            "; from ExternalPerimeter to InternalInfill",
+        ]
+    );
+    // One after another, before the line is named; and an acceleration of
+    // theirs holds for that path and not the next.
+    assert!(text.contains(
+        "; from ExternalPerimeter to InternalInfill\n; layer 2 at 0.4\nM204 S77\n;TYPE:Sparse infill\n"
+    ));
+    let sets = |line: &&str| line.starts_with("M204");
+    let set: Vec<&str> = text.lines().filter(sets).collect();
+    let theirs = set.iter().filter(|line| **line == "M204 S77").count();
+    assert_eq!(theirs, 4, "{set:?}");
+    assert!(
+        set.windows(2)
+            .all(|pair| pair[0] != "M204 S77" || pair[1] != "M204 S77"),
+        "{set:?}"
+    );
+}
+
+#[test]
+fn the_file_starts_and_says_what_the_printer_asks() {
+    let usual = PrintSettings {
+        config: vec![("layer_height".into(), "0.2".into())],
+        ..profile(&[("start", "G28")])
+    };
+    let text = printed(3, &usual);
+    assert!(text.contains("\nM73 P100 R0\n") && text.contains("; layer_height = 0.2\n"));
+    let bare = PrintSettings {
+        file_start_gcode: Some("; for {total_layer_count} layers".into()),
+        progress: false,
+        config_block: false,
+        ..usual
+    };
+    let text = printed(3, &bare);
+    assert!(text.starts_with("; for 3 layers\n; HEADER_BLOCK_START\n"));
+    assert!(!text.contains("M73") && !text.contains("CONFIG_BLOCK"));
+    assert!(text.contains("; total layers count = 3"));
+}
+
+#[test]
+fn figures_known_only_at_the_end_are_filled_in() {
+    let settings = PrintSettings {
+        file_start_gcode: Some(
+            ";TIME:{print_time_total_sec} {print_time_hour}:{print_time_minute}:{print_time_sec} \
+             {print_time}\n;Filament used:{used_filament_length}m {used_filament}m {total_weight}g"
+                .into(),
+        ),
+        filament_density: Some(1.24),
+        ..profile(&[("start", "G28\nM117 {print_time}")])
+    };
+    let (text, summary) = printed_with_summary(40, &settings);
+    let seconds = summary.seconds;
+    let (minutes, rest) = (seconds as u64 / 60, seconds as u64 % 60);
+    let length: f64 = (text.lines())
+        .find_map(|line| line.strip_prefix("; filament used [mm] = "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let grams: f64 = length * std::f64::consts::PI * 0.875 * 0.875 / 1000.0 * 1.24;
+    let said = short_time([0, 0, minutes, rest]);
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(";TIME:{seconds:.2} 0:{minutes}:{rest} {said}")
+    );
+    let metres = length / 1000.0;
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(";Filament used:{metres:.2}m {metres:.2}m {grams:.2}g")
+    );
+    assert!(text.contains(&format!("\nM117 {said}\n")));
+    assert!(!text.contains("_LATE_"));
+    assert_eq!(short_time([0, 1, 59, 30]), "2h0m");
+    assert_eq!(short_time([0, 23, 59, 31]), "1d0h0m");
+    // One that is not worked out here is refused, not left blank.
+    let costs = PrintSettings {
+        file_start_gcode: Some("; {total_cost}".into()),
+        ..basic()
+    };
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let refused = write(&mut Vec::new(), &one_layer(&loops, &[0..1], &[]), &costs);
+    assert!(refused.unwrap_err().to_string().contains("total_cost"));
+}
+
+#[test]
+fn a_change_of_rate_is_smoothed_and_its_time_counts_towards_the_cooling() {
+    // A slow outer wall and a fast inner one beside it, three layers.
+    let loops = [wall(0.0, 0.0, 30.0, 0), wall(0.5, 0.5, 29.0, 1)];
+    let islands: [Range<usize>; 1] = [0..2];
+    let layer = |z: f64| {
+        let [mut layer] = one_layer(&loops, &islands, &[]);
+        layer.z = z;
+        layer
+    };
+    let layers = [layer(0.2), layer(0.4), layer(0.6)];
+    let plain = PrintSettings {
+        outer_wall_speed: 30.0,
+        inner_wall_speed: 200.0,
+        ..basic()
+    };
+    let smooth = PrintSettings {
+        rate_smoothing: Some(RateSmoothing {
+            slope: 20.0,
+            piece: 2.0,
+            outer_only: false,
+        }),
+        ..plain.clone()
+    };
+    let (rough, before) = print(&layers, &plain);
+    let (text, after) = print(&layers, &smooth);
+    assert!(!text.contains("_RATE"), "a mark was left in the file");
+    let moves = |text: &str| text.lines().filter(|line| line.starts_with("G1 X")).count();
+    assert!(moves(&text) > moves(&rough) + 20);
+    // As much plastic, and longer about it.
+    let total = |text: &str| -> f64 { fed(text).iter().map(|(_, by)| by).sum() };
+    assert!((total(&rough) - total(&text)).abs() < 1e-9);
+    assert!(after.seconds > before.seconds + 0.5);
+
+    // Layers slowed to 12 s take 12 s, the smoothing included: speeds are
+    // whole mm/s once smoothed, which moves it by a little.
+    let cooled = PrintSettings {
+        slow_down_for_layer_cooling: true,
+        slow_down_layer_time: 12.0,
+        slow_down_min_speed: 5.0,
+        ..smooth
+    };
+    let (_, summary) = print(&layers, &cooled);
+    assert_eq!(summary.slowed_layers, 3);
+    assert!(
+        (summary.seconds - 36.0).abs() < 1.0,
+        "{} s",
+        summary.seconds
+    );
+}
+
+#[test]
+fn layer_times_are_evened_out_over_the_whole_print() {
+    let small = [wall(0.0, 0.0, 10.0, 1)];
+    let large = [wall(0.0, 0.0, 40.0, 1)];
+    let layers: Vec<Layer<'_>> = (0..6)
+        .map(|index| {
+            let loops = if index == 3 { &large } else { &small };
+            let [mut layer] = one_layer(loops, &[0..1], &[]);
+            layer.z = 0.2 * (index + 1) as f64;
+            layer
+        })
+        .collect();
+    let plain = PrintSettings {
+        inner_wall_speed: 50.0,
+        ..profile(&[("layer", ";layer {layer_num}")])
+    };
+    let even = PrintSettings {
+        layer_times: Some(LayerTimes {
+            mode: LayerTimeMode::SpeedUpAll,
+            variation: 0.25,
+            speedup: 1.0,
+            slowdown: 2.0,
+            increase: 0.2,
+        }),
+        slow_down_layers: 0,
+        ..plain.clone()
+    };
+    let (rough, before) = print(&layers, &plain);
+    let (text, after) = print(&layers, &even);
+    let said: Vec<&str> = (text.lines())
+        .filter(|line| line.starts_with("; LAYER_TIME_SPEED_SMOOTH mode=speed_up_all"))
+        .collect();
+    assert_eq!(said.len(), 6, "{said:?}");
+    let sped = |line: &str| line.contains("factor=2.000");
+    assert_eq!(said.iter().filter(|line| sped(line)).count(), 1);
+    assert!(sped(said[3]), "{said:?}");
+    // 160 mm of wall at 100 mm/s rather than 50, and nothing else.
+    let shorter = before.seconds - after.seconds;
+    assert!((shorter - 1.6).abs() < 0.05, "{shorter} s");
+    let bare = |text: &str| -> Vec<String> {
+        (text.lines())
+            .filter(|line| !line.starts_with("; ") && !line.starts_with("M73"))
+            .map(|line| line.split(" F").next().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(bare(&rough), bare(&text));
 }
 
 fn profile(templates: &[(&str, &str)]) -> PrintSettings {
@@ -1414,7 +1750,7 @@ fn profile(templates: &[(&str, &str)]) -> PrintSettings {
 
 #[test]
 fn the_profiles_templates_replace_the_generic_preamble() {
-    let settings = profile(&[
+    let mut settings = profile(&[
         (
             "start",
             "PRINT_START TOTAL={total_layer_count}\nG1 X185 E15 F360",
@@ -1428,6 +1764,8 @@ fn the_profiles_templates_replace_the_generic_preamble() {
             "{if max_layer_z > 0.5}G1 Z{max_layer_z+2}{endif}\nPRINT_END",
         ),
     ]);
+    // Its start macro sets the temperatures.
+    settings.klipper = true;
     let text = printed(3, &settings);
     // What the printer is given to run before the first layer.
     let start: Vec<&str> = text
@@ -1453,11 +1791,33 @@ fn the_profiles_templates_replace_the_generic_preamble() {
     // starts with, even when it prints in the first alone.
     let two = PrintSettings {
         filaments: 2,
+        single_nozzle: false,
         ..settings.clone()
     };
     let text_for_two = printed(3, &two);
     let before_layers = text_for_two.split(";LAYER_CHANGE").next().unwrap();
     assert!(before_layers.lines().any(|line| line == "T0"));
+    // Before the filament's own start G-code, whose temperature then
+    // stands, and on one nozzle with the temperature set again between.
+    assert!(
+        before_layers.contains("\nT0\n; filament start\n"),
+        "{before_layers}"
+    );
+    let one_nozzle = PrintSettings {
+        single_nozzle: true,
+        ..two.clone()
+    };
+    let text_for_one = printed(3, &one_nozzle);
+    assert!(
+        text_for_one.contains(&format!(
+            "\nT0\nM104 S{:.0} ; set nozzle temperature\n; filament start\n",
+            one_nozzle.nozzle_temperature_initial_layer
+        )),
+        "{text_for_one}"
+    );
+    // A Bambu Lab printer is told of no tool.
+    let bambu = PrintSettings { bambu: true, ..two };
+    assert!(!printed(3, &bambu).lines().any(|line| line == "T0"));
     assert!(!text.contains("NOT PRINTER-READY") && !text.contains("G28"));
 
     // Each layer: the profile's own lines, a retraction between them, then the rise.
@@ -1740,7 +2100,7 @@ fn the_exhaust_fan_runs_as_the_filaments_ask() {
     // In the file: after the start G-code, before the moves are set up,
     // and after the end G-code (GCode.cpp `_do_export`).
     let settings = PrintSettings {
-        machine_start_gcode: Some("; start".into()),
+        machine_start_gcode: Some("M109 S200 ; start".into()),
         machine_end_gcode: Some("; end".into()),
         exhaust_fan: [Some(70), Some(70)],
         ..basic()
@@ -2055,10 +2415,11 @@ fn short_layers_are_slowed_to_give_them_time_to_cool() {
     let feed = feed_of(&text, "Outer wall").unwrap();
     assert_eq!(feed, (120.0 / 5.005 * 60.0_f64).round());
     assert_eq!(summary.slowed_layers, 1);
-    // The time asked for, and the retraction that ends the print.
+    // The time asked for, the move up to the layer in it, and the
+    // retraction that ends the print.
     let seconds = 5.005 + 0.8 / 30.0;
     assert!(
-        (summary.seconds - seconds).abs() < 1e-3,
+        (summary.seconds - seconds).abs() < 3e-3,
         "{}",
         summary.seconds
     );
@@ -2089,11 +2450,20 @@ fn short_layers_are_slowed_to_give_them_time_to_cool() {
     assert_eq!(plain.filament_mm, slowed.filament_mm);
 }
 
+fn auxiliary_fan(speed: i32) -> crate::AuxiliaryFan {
+    crate::AuxiliaryFan {
+        index: 2,
+        speed,
+        first_speed: 0,
+        first_layers: 1,
+        full_speed_layer: 0,
+    }
+}
+
 #[test]
 fn the_auxiliary_fan_comes_on_after_the_first_layers() {
     let settings = PrintSettings {
-        auxiliary_fan: true,
-        additional_cooling_fan_speed: 50.0,
+        auxiliary_fans: vec![auxiliary_fan(50)],
         ..basic()
     };
     let text = printed(3, &settings);
@@ -2397,6 +2767,48 @@ fn a_template_move_to_where_the_head_already_is_is_kept() {
 }
 
 #[test]
+fn each_filament_s_lines_are_slowed_by_its_own_settings() {
+    // CoolingBuffer.cpp `PerExtruderAdjustments`: the second filament asks
+    // for a minute, out of reach, and goes down to its own slowest speed;
+    // the first asks for nothing the layer does not have already.
+    let mut settings = two_tools(None).map(|tool| PrintSettings {
+        slow_down_for_layer_cooling: true,
+        slow_down_layer_time: 0.1,
+        slow_down_min_speed: 5.0,
+        ..tool
+    });
+    let slowest = |text: &str, tool: usize| -> f64 {
+        let layer = text.split(";LAYER_CHANGE").nth(2).unwrap();
+        // The second layer starts with the tool the first ended with.
+        let (one, other) = layer.split_once("\nT0\n").unwrap();
+        let mut feed = 0.0;
+        let mut slowest = f64::INFINITY;
+        for line in [other, one][tool].lines() {
+            feed = word(line, 'F').unwrap_or(feed);
+            if line.starts_with("G1 X") && word(line, 'E').is_some_and(|e| e > 0.0) {
+                slowest = slowest.min(feed);
+            }
+        }
+        slowest
+    };
+    let asked: [&[usize]; 2] = [&[0, 1], &[1, 0]];
+    let (plain, summary) = in_filaments(&asked, &settings);
+    assert_eq!(summary.slowed_layers, 0);
+    settings[1].slow_down_layer_time = 60.0;
+    settings[1].slow_down_min_speed = 7.0;
+    let (slowed, summary) = in_filaments(&asked, &settings);
+    assert_eq!(summary.slowed_layers, 2);
+    assert_eq!(slowest(&slowed, 0), slowest(&plain, 0));
+    assert_eq!(slowest(&slowed, 1), 420.0);
+    // Whichever of them the layer starts with.
+    settings.swap(0, 1);
+    settings[0].slow_down_for_layer_cooling = true;
+    let (slowed, _) = in_filaments(&asked, &settings);
+    assert_eq!(slowest(&slowed, 0), 420.0);
+    assert!(slowest(&slowed, 1) > 420.0);
+}
+
+#[test]
 fn after_a_change_the_fan_is_set_back_to_the_layer_s_speed() {
     // The fan is off on the first layer and on from the second, where the
     // change is made after the first filament's wall.
@@ -2557,6 +2969,7 @@ fn the_prime_tower_is_printed_first_and_its_first_line_slowly() {
             z,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &tower,
             ..one_layer(&part, &[0..1], &[])[0]
@@ -2581,6 +2994,47 @@ fn the_prime_tower_is_printed_first_and_its_first_line_slowly() {
         feed_of(&text, "Prime tower"),
         Some((0.33 * 30.0 * 60.0_f64).round())
     );
+}
+
+#[test]
+fn the_tower_is_laid_at_its_own_acceleration_above_the_first_layer() {
+    // GCode.cpp `append_tcr2`, `tower_acceleration`.
+    let part = [wall(0.0, 0.0, 10.0, 0)];
+    let tower = [line((60.0, 40.6), (40.0, 40.6), Role::PrimeTower)];
+    let layers: Vec<Layer<'_>> = [0.2, 0.4]
+        .into_iter()
+        .map(|z| Layer {
+            z,
+            tower: &tower,
+            ..one_layer(&part, &[0..1], &[])[0]
+        })
+        .collect();
+    let at = |own: f64, default: f64| -> Vec<Option<String>> {
+        let settings = PrintSettings {
+            acceleration_form: AccelerationForm::PrintTravel,
+            default_acceleration: default,
+            initial_layer_acceleration: 500.0,
+            outer_wall_acceleration: 5000.0,
+            travel_acceleration: 12000.0,
+            prime_tower_acceleration: own,
+            ..basic()
+        };
+        let (text, _) = print(&layers, &settings);
+        text.split(";LAYER_CHANGE")
+            .skip(1)
+            .map(|layer| {
+                let tower = layer.split(";TYPE:Prime tower").next().unwrap();
+                (tower.lines().rev())
+                    .find(|line| line.starts_with("M204 P"))
+                    .map(str::to_owned)
+            })
+            .collect()
+    };
+    let said = |value: &str| Some(format!("M204 P{value}"));
+    assert_eq!(at(7000.0, 10000.0)[1], said("7000"));
+    assert_eq!(at(0.0, 10000.0)[1], said("10000"));
+    // Never where the accelerations are the printer's own.
+    assert!(at(7000.0, 0.0)[1].as_deref() != Some("M204 P7000"));
 }
 
 #[test]
@@ -2616,6 +3070,7 @@ fn the_tower_s_own_lines_are_joined_without_pulling_the_filament_back() {
             z,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &tower,
             ..one_layer(&part, &[0..1], &[])[0]
@@ -2666,6 +3121,7 @@ fn a_new_nozzle_lays_its_block_on_the_tower_move_by_move() {
     let layer = Layer {
         wipe: Some(TowerWipe {
             start: at(40.0, 40.0),
+            load: &[],
             strokes: &strokes,
             flow,
             wipe_path: &[],
@@ -2775,6 +3231,7 @@ fn a_tool_changed_where_it_is_goes_round_the_tower_to_its_gap() {
             z: 0.4,
             filament: 1,
             enter: &enter,
+            before: None,
             tower: &tower,
             loops: &[],
             islands: &[],
@@ -2804,6 +3261,96 @@ fn a_tool_changed_where_it_is_goes_round_the_tower_to_its_gap() {
         [(62.0, 38.0), (38.0, 38.0), (38.0, 50.0)],
         "{after:#?}"
     );
+
+    // As high as the change left it all the way in: up 1.5 mm from the
+    // layer's 0.4, which the move after G91 says and not a height of 1.5.
+    let lifting = format!("{CHANGE}\nG91\nG1 Z1.5 F1800\nG90");
+    let settings = settings.map(|tool| PrintSettings {
+        change_filament_gcode: Some(lifting.clone()),
+        ..tool
+    });
+    let mut out = Vec::new();
+    write_tools(&mut out, &plan, &settings).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let heights: Vec<f64> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("; Change Tool0 -> Tool1"))
+        .skip_while(|line| *line != "G90")
+        .take_while(|line| !line.starts_with("G1 X58.000 Y50.000 E"))
+        .filter_map(|line| word(line, 'Z'))
+        .collect();
+    let (down, held) = heights.split_last().unwrap();
+    assert_eq!(*down, 0.4, "{heights:?}");
+    assert!(
+        !held.is_empty() && held.iter().all(|z| (z - 1.9).abs() < 1e-9),
+        "{heights:?}"
+    );
+}
+
+#[test]
+fn what_the_tool_in_use_lays_on_the_tower_first_comes_before_its_change() {
+    let settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+        prime_tower: true,
+        retraction_length: 0.8,
+        retraction_speed: 30.0,
+        ..tool
+    });
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let part = |part: u32, from, to| ExtrusionPath {
+        part,
+        ..line(from, to, Role::PrimeTower)
+    };
+    let fill = part(ExtrusionPath::TOWER_FILL, (41.0, 45.0), (55.0, 45.0));
+    let wall_line = part(ExtrusionPath::TOWER_WALL, (40.0, 40.0), (60.0, 40.0));
+    let ram = [line((42.0, 50.0), (50.0, 50.0), Role::PrimeTower)];
+    let enter = [Point2::from_mm(41.5, 47.0), Point2::from_mm(41.0, 49.0)];
+    let text_of = |before: &[ExtrusionPath]| {
+        let plan = [
+            one_layer(&loops, &[0..1], &[])[0],
+            Layer {
+                filament: 1,
+                ram: Some(Ram {
+                    lines: &ram,
+                    speed: 50.0,
+                    moves: &[],
+                    park: Point2::from_mm(50.0, 51.0),
+                }),
+                enter: &enter,
+                before: Some(crate::TowerBefore {
+                    lines: before,
+                    first_speed: false,
+                }),
+                ..one_layer(&loops, &[0..1], &[])[0]
+            },
+        ];
+        let mut out = Vec::new();
+        write_tools(&mut out, &plan, &settings).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let at = |text: &str, wanted: &str| {
+        text.lines()
+            .position(|line| line.starts_with(wanted))
+            .unwrap_or_else(|| panic!("no line starting {wanted}"))
+    };
+    // In through the gap, the fill, on to the block's corner at 120 mm/s,
+    // the ram, and then the change.
+    let text = text_of(std::slice::from_ref(&fill));
+    let order = [
+        at(&text, "G1 X41.500 Y47.000"),
+        at(&text, "G1 X55.000 Y45.000 E"),
+        at(&text, "G1 X41.000 Y49.000 F7200"),
+        at(&text, "G1 X50.000 Y50.000 E"),
+        at(&text, "; Change Tool0 -> Tool1"),
+    ];
+    assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(order[2], order[1] + 1);
+    // Off the wall the filament is pulled back on the way to the block.
+    let text = text_of(&[fill, wall_line]);
+    let laid = at(&text, "G1 X60.000 Y40.000 E");
+    let after: Vec<&str> = text.lines().skip(laid + 1).take(3).collect();
+    assert!(after[0].starts_with("G1 E-0.8"), "{after:?}");
+    assert!(after[1].starts_with("G1 X41.000 Y49.000"), "{after:?}");
+    assert!(after[2].starts_with("G1 E0.8"), "{after:?}");
 }
 
 #[test]
@@ -2830,9 +3377,11 @@ fn a_rammed_filament_is_laid_by_the_tool_being_put_away() {
             ram: Some(Ram {
                 lines: &ram,
                 speed: 104.0,
+                moves: &[],
                 park: Point2::from_mm(43.35, 41.85),
             }),
             enter: &enter,
+            before: None,
             wipe: None,
             tower: &tower,
             ..one_layer(&loops, &[0..1], &[])[0]
@@ -2995,12 +3544,14 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         holes: Vec::new(),
     }];
     let layer = |z: f64, loops, below| Layer {
+        pass: None,
         region: None,
         z,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -3014,6 +3565,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     };
     let layers = [
         layer(0.2, &plate[..], &[][..]),
@@ -3381,8 +3933,640 @@ fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
     );
 }
 
+/// The speeds and lengths of the lines laid in a feature.
+fn laid_at(text: &str, feature: &str) -> Vec<(f64, f64)> {
+    let (mut kind, mut speed, mut at) = ("", 0.0, (0.0, 0.0));
+    let mut found = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix(";TYPE:") {
+            kind = name;
+        }
+        if line.starts_with("G1 ") {
+            speed = word(line, 'F').unwrap_or(speed);
+            let to = (
+                word(line, 'X').unwrap_or(at.0),
+                word(line, 'Y').unwrap_or(at.1),
+            );
+            let length = (to.0 - at.0).hypot(to.1 - at.1);
+            if kind == feature && length > 0.0 && word(line, 'E').is_some_and(|feed| feed > 0.0) {
+                found.push(((speed / 60.0).round(), length));
+            }
+            at = to;
+        }
+    }
+    found
+}
+
+#[test]
+fn a_wall_that_lands_on_support_is_laid_as_a_wall() {
+    // A square wall 30 mm across; the layer beneath reaches under its first
+    // 20 mm from the left, and 10 mm of it hang over air: 30 mm of wall with
+    // the 0.2 mm under it at both ends that rest on half the nozzle's width.
+    let walls = [wall(0.0, 0.0, 30.0, 0)];
+    let square = |from: f64, side: f64| ExPolygon {
+        contour: wall(from, from, side, 0).polygon,
+        holes: Vec::new(),
+    };
+    let whole = square(-5.0, 40.0);
+    let cut = |x: f64, width: f64| {
+        let mut part = whole.clone();
+        for point in &mut part.contour.points {
+            point.x = scaled(if point.x < scaled(0.0) { x } else { x + width });
+        }
+        vec![part]
+    };
+    let beneath = cut(-5.0, 25.0);
+    let lengths = |landing: Landing, on: bool, left_out: f64| {
+        let settings = PrintSettings {
+            over_support_surfaces: on,
+            over_support_speed: 37.0,
+            over_support_flow: 0.5,
+            bridges_left_out: left_out,
+            detect_overhang_wall: true,
+            ..overhanging()
+        };
+        let layers: Vec<Layer> = (0..2)
+            .map(|index| Layer {
+                z: 0.2 * f64::from(index + 1),
+                below: if index == 0 { &[] } else { &beneath },
+                landing: Some(&landing),
+                ..one_layer(&walls, &[0..1], &[])[0]
+            })
+            .collect();
+        let (text, _) = print(&layers, &settings);
+        let of = |name: &str| -> f64 {
+            (laid_at(&text, name).iter())
+                .map(|(_, length)| length)
+                .sum::<f64>()
+                .round()
+        };
+        (of("Overhang wall"), of("Wall over support"), text)
+    };
+    let is = |found: (f64, f64, String), over_air: f64, on_support: f64| {
+        assert_eq!((found.0, found.1), (over_air, on_support));
+        found.2
+    };
+    let own = is(lengths(Landing::Nowhere, true, 0.0), 50.0, 0.0);
+    // Off, where the support is does not matter.
+    assert_eq!(own, is(lengths(Landing::Everywhere, false, 0.0), 50.0, 0.0));
+    let landed = is(lengths(Landing::Everywhere, true, 0.0), 0.0, 50.0);
+    assert!(
+        (laid_at(&landed, "Wall over support").iter()).all(|(speed, _)| *speed == 37.0),
+        "{landed}"
+    );
+    // Half of what the outer wall lays for each mm.
+    let rate = |feature: &str| {
+        let (mut kind, mut at, mut fed, mut long) = ("", (0.0, 0.0), 0.0, 0.0);
+        for line in landed.lines() {
+            kind = line.strip_prefix(";TYPE:").unwrap_or(kind);
+            if line.starts_with("G1 ") {
+                let to = (
+                    word(line, 'X').unwrap_or(at.0),
+                    word(line, 'Y').unwrap_or(at.1),
+                );
+                let length = f64::hypot(to.0 - at.0, to.1 - at.1);
+                if let Some(feed) = word(line, 'E')
+                    && kind == feature
+                    && length > 1.0
+                {
+                    (fed, long) = (fed + feed, long + length);
+                }
+                at = to;
+            }
+        }
+        fed / long
+    };
+    let share = rate("Wall over support") / rate("Outer wall");
+    assert!((share - 0.5).abs() < 0.01, "{share}");
+    // Only the right 5 mm held up: that side and 5 mm of each beside it.
+    let right = || cut(25.0, 30.0);
+    is(lengths(Landing::On(right()), true, 0.0), 10.0, 40.0);
+    is(lengths(Landing::Off(right()), true, 0.0), 40.0, 10.0);
+    // It turns two corners, so it is no bridge however long one may be.
+    is(lengths(Landing::Everywhere, true, 100.0), 0.0, 50.0);
+}
+
+#[test]
+fn a_straight_wall_short_enough_for_no_support_stays_a_bridge() {
+    // The layer beneath with a slot 8 mm wide across it.
+    let side = |x0: f64, x1: f64| ExPolygon {
+        contour: Polygon {
+            points: [(x0, -5.0), (x1, -5.0), (x1, 35.0), (x0, 35.0)]
+                .map(|(x, y)| Point2::from_mm(x, y))
+                .to_vec(),
+        },
+        holes: Vec::new(),
+    };
+    let below = overhang::Below::new(&[side(-5.0, 10.0), side(18.0, 35.0)], 1.0).unwrap();
+    let ground = overhang::Ground::new(&Landing::Everywhere).unwrap();
+    let points = [Point2::from_mm(10.2, 0.0), Point2::from_mm(17.8, 0.0)];
+    // 7.6 mm, and a line's width of 0.42 mm at each end: 8.44 mm.
+    let landed = |points: &[Point2], bridgeable: f64| {
+        let parts = ground.split(&below, points, 0.42, bridgeable);
+        assert_eq!(parts.len(), 1);
+        parts[0].1
+    };
+    assert!(landed(&points, 0.0));
+    assert!(landed(&points, 8.4));
+    assert!(!landed(&points, 8.5));
+    // Nothing under one of its ends, or bent on the way: no bridge.
+    assert!(landed(
+        &[Point2::from_mm(10.2, 0.0), Point2::from_mm(15.0, 0.0)],
+        8.5
+    ));
+    let bent = [points[0], Point2::from_mm(14.0, 0.3), points[1]];
+    assert!(landed(&bent, 8.5));
+}
+
+#[test]
+fn pressure_advance_goes_by_the_speed_and_flow_of_each_wall() {
+    // 0.05 at no flow, a thousandth less for each mm³/s, 0.03 at 20.
+    let model = AdvanceModel::read("0.05,0.0501,100\n0.03,20.0501,100").unwrap();
+    let wide = |role: Role, at: f64| ExtrusionLoop {
+        role,
+        ..wall(at, at, 20.0, 0)
+    };
+    let walls = [
+        wide(Role::Perimeter, 1.0),
+        wide(Role::ExternalPerimeter, 0.0),
+    ];
+    let advances = |adaptive: bool, ratio: f64| -> Vec<f64> {
+        let settings = PrintSettings {
+            klipper: true,
+            pressure_advance: Some(0.02),
+            adaptive_advance: adaptive.then(|| AdaptiveAdvance {
+                model: Some(model.clone()),
+                bridges: 0.0,
+                within: false,
+            }),
+            filament_flow_ratio: ratio,
+            inner_wall_speed: 150.0,
+            outer_wall_speed: 60.0,
+            initial_layer_speed: 25.0,
+            ..basic()
+        };
+        let layers: Vec<Layer> = (0..3)
+            .map(|index| Layer {
+                z: 0.2 * f64::from(index + 1),
+                ..one_layer(&walls, &[0..2], &[])[0]
+            })
+            .collect();
+        let (text, _) = print(&layers, &settings);
+        assert!(!text.contains(";_ADVANCE"), "{text}");
+        (text.lines())
+            .filter_map(|line| line.strip_prefix("SET_PRESSURE_ADVANCE ADVANCE="))
+            .map(|rest| rest.split(';').next().unwrap().parse().unwrap())
+            .collect()
+    };
+    assert_eq!(advances(false, 1.0), [0.02]);
+    // What a wall lays each second, by the model's straight line.
+    let at = |speed: f64, ratio: f64| {
+        let flow = speed * ratio * walls[0].flow.mm3_per_mm();
+        ((0.05 - (flow - 0.0501) * 0.001) * 1000.0).round() / 1000.0
+    };
+    for ratio in [1.0, 0.8] {
+        let (inner, outer, first) = (at(150.0, ratio), at(60.0, ratio), at(25.0, ratio));
+        assert_eq!(
+            advances(true, ratio),
+            [0.02, first, inner, outer, inner, outer]
+        );
+    }
+}
+
+/// A print object by object, one square wall a copy: each in the filament
+/// named, on `count` layers of its own.
+fn copies_in_filaments(filaments: &[usize], count: usize, settings: &[PrintSettings]) -> String {
+    let walls: Vec<ExtrusionLoop> = (0..filaments.len())
+        .map(|at| wall(30.0 * at as f64, 0.0, 10.0, 0))
+        .collect();
+    let layers: Vec<Layer<'_>> = (filaments.iter().zip(&walls))
+        .flat_map(|(filament, wall)| {
+            (1..=count).map(move |number| Layer {
+                z: 0.2 * number as f64,
+                filament: *filament,
+                loops: std::slice::from_ref(wall),
+                islands: std::slice::from_ref(&(0..1)),
+                ..one_layer(&[], &[], &[])[0]
+            })
+        })
+        .collect();
+    let mut settings = settings.to_vec();
+    for own in &mut settings {
+        own.plate.labels = (0..filaments.len())
+            .map(|at| copy_at("a", at, at as u32 + 1, 30.0 * at as f64))
+            .collect();
+        own.plate.by_object = (0..filaments.len())
+            .map(|copy| ObjectRun {
+                copy,
+                entries: copy * count..(copy + 1) * count,
+            })
+            .collect();
+    }
+    let mut out = Vec::new();
+    write_tools(&mut out, &layers, &settings).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn pressure_advance_is_set_again_after_a_change_between_two_copies() {
+    // The first copy and the third in a filament whose value goes by the
+    // flow, always the same here, and the second in one that has its own.
+    let [mut first, mut other] = two_tools(None);
+    (first.klipper, other.klipper) = (true, true);
+    first.pressure_advance = Some(0.02);
+    first.adaptive_advance = Some(AdaptiveAdvance {
+        model: Some(AdvanceModel::read("0.05,0.0501,100\n0.03,20.0501,100").unwrap()),
+        bridges: 0.0,
+        within: false,
+    });
+    first.outer_wall_speed = 25.0;
+    first.initial_layer_speed = 25.0;
+    other.pressure_advance = Some(0.04);
+    let text = copies_in_filaments(&[0, 1, 0], 2, &[first, other]);
+    let set: Vec<&str> = (text.lines())
+        .filter_map(|line| line.strip_prefix("SET_PRESSURE_ADVANCE ADVANCE="))
+        .map(|rest| rest.split(';').next().unwrap())
+        .collect();
+    let measured = set[1];
+    assert_ne!(measured, "0.02");
+    // Its own value comes with each change to it, and the measured one with
+    // the first line laid after.
+    assert_eq!(set, ["0.02", measured, "0.04", "0.02", measured], "{text}");
+}
+
+#[test]
+fn a_layer_is_sped_up_no_further_than_its_own_filament_melts() {
+    use layer_time::{LayerTimeMode, LayerTimes};
+    let [mut first, mut other] = two_tools(None);
+    first.filament_max_volumetric_speed = 20.0;
+    // What the walls lay at 50 mm/s, and a tenth more.
+    let own = wall(0.0, 0.0, 10.0, 0).flow.mm3_per_mm();
+    other.filament_max_volumetric_speed = 55.0 * own;
+    for settings in [&mut first, &mut other] {
+        settings.filament_flow_ratio = 1.0;
+        settings.outer_wall_speed = 50.0;
+        settings.slow_down_for_layer_cooling = false;
+        settings.layer_times = Some(LayerTimes {
+            mode: LayerTimeMode::SpeedUpAll,
+            variation: 0.0,
+            speedup: 1.0,
+            slowdown: 0.0,
+            increase: 0.0,
+        });
+    }
+    // A short layer, and then one as long as four of them.
+    let fastest = |filaments: &[usize]| -> Vec<f64> {
+        let walls: Vec<[ExtrusionLoop; 2]> = (0..filaments.len())
+            .map(|at| {
+                let x = 60.0 * at as f64;
+                [wall(x, 0.0, 10.0, 0), wall(x, 0.0, 40.0, 0)]
+            })
+            .collect();
+        let layers: Vec<Layer<'_>> = (filaments.iter().zip(&walls))
+            .flat_map(|(filament, walls)| {
+                [0, 0, 1]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, long)| Layer {
+                        z: 0.2 * (index + 1) as f64,
+                        filament: *filament,
+                        loops: &walls[long..long + 1],
+                        islands: std::slice::from_ref(&(0..1)),
+                        ..one_layer(&[], &[], &[])[0]
+                    })
+            })
+            .collect();
+        let mut settings = [first.clone(), other.clone()];
+        for own in &mut settings {
+            own.plate.labels = (0..filaments.len())
+                .map(|at| copy_at("a", at, at as u32 + 1, 60.0 * at as f64))
+                .collect();
+            if filaments.len() > 1 {
+                own.plate.by_object = (0..filaments.len())
+                    .map(|copy| ObjectRun {
+                        copy,
+                        entries: copy * 3..(copy + 1) * 3,
+                    })
+                    .collect();
+            }
+        }
+        let mut out = Vec::new();
+        write_tools(&mut out, &layers, &settings).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        // The fastest wall line of each copy, by where it lies.
+        let mut most = vec![0.0f64; filaments.len()];
+        let (mut speed, mut laying) = (0.0, false);
+        for line in text.lines() {
+            laying = line
+                .strip_prefix(";TYPE:")
+                .map_or(laying, |kind| kind == "Outer wall");
+            if !line.starts_with("G1 ") {
+                continue;
+            }
+            speed = word(line, 'F').unwrap_or(speed);
+            if let (true, Some(x), Some(_)) = (laying, word(line, 'X'), word(line, 'E')) {
+                let copy = ((x / 60.0 + 0.1) as usize).min(most.len() - 1);
+                most[copy] = most[copy].max((speed / 60.0f64).round());
+            }
+        }
+        most
+    };
+    // The first filament's lines may go twice as fast, the other's a tenth
+    // faster, whether the print starts in it or a copy does.
+    assert_eq!(fastest(&[0]), [100.0]);
+    assert_eq!(fastest(&[1]), [55.0]);
+    assert_eq!(fastest(&[0, 1]), [100.0, 55.0]);
+    assert_eq!(fastest(&[1, 0]), [55.0, 100.0]);
+}
+
+#[test]
+fn walls_go_slower_over_corners_that_curled_up() {
+    // Three square walls 0.42 mm wide: the first 20 mm across, the second
+    // 0.3 mm outside it on every side, the third on top of the second.
+    let walls = [
+        [wall(0.3, 0.3, 20.0, 0)],
+        [wall(0.0, 0.0, 20.6, 0)],
+        [wall(0.0, 0.0, 20.6, 0)],
+    ];
+    let outline = |from: f64, side: f64| {
+        [ExPolygon {
+            contour: wall(from, from, side, 0).polygon,
+            holes: Vec::new(),
+        }]
+    };
+    let beneath = [outline(0.09, 20.42), outline(-0.21, 21.02)];
+    let layers: Vec<Layer> = (walls.iter().enumerate())
+        .map(|(index, walls)| Layer {
+            z: 0.2 * (index + 1) as f64,
+            below: index.checked_sub(1).map_or(&[], |below| &beneath[below]),
+            ..one_layer(walls, &[0..1], &[])[0]
+        })
+        .collect();
+    let speeds = |curled: bool| -> Vec<f64> {
+        let settings = PrintSettings {
+            slowdown_for_curled_perimeters: curled,
+            overhang_speeds: [
+                FloatOrPercent::Value(100.0),
+                FloatOrPercent::Value(50.0),
+                FloatOrPercent::Value(30.0),
+                FloatOrPercent::Value(10.0),
+            ],
+            ..overhanging()
+        };
+        let (text, _) = print(&layers, &settings);
+        let third = text.split(";Z:0.600").nth(1).unwrap();
+        // The feature is named where it changes, two layers down.
+        let third = format!(";TYPE:Outer wall\n{third}");
+        (laid_at(&third, "Outer wall").iter())
+            .map(|(speed, _)| *speed)
+            .collect()
+    };
+    // The third lies wholly on the second, and has nothing to slow for
+    // but the second's corners.
+    let own = speeds(false);
+    assert!(own.windows(2).all(|pair| pair[0] == pair[1]), "{own:?}");
+    let careful = speeds(true);
+    assert!(
+        careful.iter().any(|speed| *speed < own[0] - 1.0),
+        "{careful:?}"
+    );
+}
+
+#[test]
+fn an_edge_that_curled_up_waits_for_its_own_object() {
+    // The same three walls, with another object's layer between the second
+    // and the third: the curled corners are still beneath the third.
+    let walls = [
+        [wall(0.3, 0.3, 20.0, 0)],
+        [wall(0.0, 0.0, 20.6, 0)],
+        [wall(60.0, 0.0, 20.0, 0)],
+        [wall(0.0, 0.0, 20.6, 0)],
+    ];
+    let outline = |x: f64, y: f64, side: f64| {
+        [ExPolygon {
+            contour: wall(x, y, side, 0).polygon,
+            holes: Vec::new(),
+        }]
+    };
+    let beneath = [
+        outline(0.09, 0.09, 20.42),
+        outline(59.79, -0.21, 20.42),
+        outline(-0.21, -0.21, 21.02),
+    ];
+    let layers: Vec<Layer> = (walls.iter().zip([0.2, 0.4, 0.5, 0.6]).enumerate())
+        .map(|(index, (walls, z))| Layer {
+            z,
+            below: index.checked_sub(1).map_or(&[], |below| &beneath[below]),
+            ..one_layer(walls, &[0..1], &[])[0]
+        })
+        .collect();
+    let settings = PrintSettings {
+        slowdown_for_curled_perimeters: true,
+        own_heights: true,
+        overhang_speeds: [100.0, 50.0, 30.0, 10.0].map(FloatOrPercent::Value),
+        ..overhanging()
+    };
+    let (text, _) = print(&layers, &settings);
+    let last = text.split(";Z:0.600").nth(1).unwrap();
+    let last = format!(";TYPE:Outer wall\n{last}");
+    let speeds: Vec<f64> = (laid_at(&last, "Outer wall").iter())
+        .map(|(speed, _)| *speed)
+        .collect();
+    assert!(speeds.iter().any(|speed| *speed < 199.0), "{speeds:?}");
+}
+
+#[test]
+fn the_way_to_a_copy_of_a_pass_is_slowed_for_its_height() {
+    let walls = [[wall(0.0, 0.0, 10.0, 0)], [wall(30.0, 0.0, 10.0, 0)]];
+    let pass = Pass {
+        anchor: 0.4,
+        top: 0.45,
+        height: 0.25,
+    };
+    let first = [walls[0][0].clone(), walls[1][0].clone()];
+    let [first] = one_layer(&first, &[0..1, 1..2], &[]);
+    let of_pass = |copy: usize| Layer {
+        z: [0.4, 0.45][copy],
+        pass: Some(pass),
+        ..one_layer(&walls[copy], std::slice::from_ref(&(0..1)), &[])[0]
+    };
+    let mut settings = PrintSettings {
+        travel_speed: 300.0,
+        default_acceleration: 5000.0,
+        travel_acceleration: 6000.0,
+        height_slowdown: Some(crate::HeightSlowdown {
+            start: 0.3,
+            end: 0.4,
+            speeds: [90.0, 50.0],
+            accelerations: [4000.0, 1000.0],
+        }),
+        slow_down_for_layer_cooling: false,
+        ..basic()
+    };
+    settings.plate.labels = vec![copy_at("a", 0, 1, 0.0), copy_at("b", 1, 2, 30.0)];
+    let (text, _) = print(&[first, of_pass(0), of_pass(1)], &settings);
+    let pass = text.split(";LAYER_CHANGE").nth(2).unwrap();
+    // The last lift goes to no line.
+    let (pass, _) = pass.rsplit_once("; stop printing").unwrap();
+    let most = (pass.lines())
+        .filter(|line| line.contains(" X") || line.contains(" Z"))
+        .filter_map(|line| line.split_once(" F")?.1.parse::<f64>().ok())
+        .fold(0.0, f64::max);
+    assert_eq!(most, 3000.0, "{pass}");
+    assert!(pass.contains("1000") && !pass.contains("6000"), "{pass}");
+}
+
+#[test]
+fn the_first_layers_without_a_fan_are_the_objects_own() {
+    // The fan is off for three layers. Those of the file are a raft's two,
+    // the gap over it with nothing of the object on it, and the object's.
+    let walls = [wall(0.0, 0.0, 10.0, 0)];
+    let support = [line((0.0, 5.0), (10.0, 5.0), Role::Support)];
+    let [on] = one_layer(&walls, &[0..1], &[]);
+    let raft = Layer {
+        support: &support,
+        ..one_layer(&[], &[], &[])[0]
+    };
+    let gap = Layer {
+        around: &walls,
+        ..one_layer(&[], &[], &[])[0]
+    };
+    let layers: Vec<Layer> = [raft, raft, gap, on, on, on]
+        .into_iter()
+        .zip(1..)
+        .map(|(layer, number)| Layer {
+            z: 0.2 * f64::from(number),
+            ..layer
+        })
+        .collect();
+    let fan_from = |own_layers: Vec<OwnLayers>| {
+        let settings = PrintSettings {
+            close_fan_the_first_x_layers: 3,
+            fan_min_speed: 40.0,
+            fan_max_speed: 40.0,
+            own_layers,
+            ..basic()
+        };
+        let (text, _) = print(&layers, &settings);
+        // Set just ahead of the layer it is for.
+        let before = text.split("M106 S102").next().unwrap();
+        before.matches(";LAYER_CHANGE").count()
+    };
+    assert_eq!(fan_from(Vec::new()), 3);
+    let own = OwnLayers {
+        raft: 2,
+        tops: [0.8, 1.0, 1.2].into(),
+    };
+    assert_eq!(fan_from(vec![own]), 4);
+}
+
+#[test]
+fn each_copy_of_a_pass_has_its_own_supports_beneath() {
+    // Two copies printed in one pass, over nothing but supports: the lower
+    // one with none noted, so that its wall is a bridge, and the upper one
+    // on them.
+    let walls = [[wall(0.0, 0.0, 10.0, 0)], [wall(30.0, 0.0, 10.0, 0)]];
+    let elsewhere = [ExPolygon {
+        contour: wall(80.0, 80.0, 5.0, 0).polygon,
+        holes: Vec::new(),
+    }];
+    let landings = [Landing::Nowhere, Landing::Everywhere];
+    let pass = Pass {
+        anchor: 0.4,
+        top: 0.45,
+        height: 0.25,
+    };
+    let first = [walls[0][0].clone(), walls[1][0].clone()];
+    let [first] = one_layer(&first, &[0..1, 1..2], &[]);
+    let of_pass = |copy: usize| Layer {
+        z: [0.4, 0.45][copy],
+        below: &elsewhere,
+        landing: Some(&landings[copy]),
+        pass: Some(pass),
+        ..one_layer(&walls[copy], std::slice::from_ref(&(0..1)), &[])[0]
+    };
+    let mut settings = PrintSettings {
+        over_support_surfaces: true,
+        ..overhanging()
+    };
+    settings.plate.labels = vec![copy_at("a", 0, 1, 0.0), copy_at("b", 1, 2, 30.0)];
+    let (text, _) = print(&[first, of_pass(0), of_pass(1)], &settings);
+    let pass = text.split(";LAYER_CHANGE").nth(2).unwrap();
+    let features: Vec<&str> = (pass.lines())
+        .filter_map(|line| line.strip_prefix(";TYPE:"))
+        .collect();
+    assert_eq!(features, ["Overhang wall", "Wall over support"], "{pass}");
+}
+
+#[test]
+fn a_bridge_line_is_slowed_where_it_ends_half_on_its_anchor() {
+    // Two posts 10 mm apart, and lines across that reach either 3 mm onto
+    // them or end right at the edge of the second.
+    let post = |x: f64| {
+        let mut contour = wall(0.0, 0.0, 10.0, 0).polygon;
+        for point in &mut contour.points {
+            point.x += scaled(x);
+        }
+        ExPolygon {
+            contour,
+            holes: Vec::new(),
+        }
+    };
+    let beneath = [post(0.0), post(20.0)];
+    let plate = [wall(0.0, 0.0, 10.0, 0)];
+    let line = |y: f64, to: f64| ExtrusionPath {
+        points: vec![
+            Point2 {
+                x: scaled(7.0),
+                y: scaled(y),
+            },
+            Point2 {
+                x: scaled(to),
+                y: scaled(y),
+            },
+        ],
+        role: Role::BridgeInfill,
+        flow: flow(),
+        in_turn: true,
+        part: 0,
+    };
+    let settings = PrintSettings {
+        bridge_speed: 80.0,
+        ..overhanging()
+    };
+    let bridge = |to: f64| -> Vec<(f64, f64)> {
+        let lines = [line(3.0, to)];
+        let layers = [
+            one_layer(&plate, &[0..1], &[])[0],
+            Layer {
+                z: 0.4,
+                below: &beneath,
+                ..one_layer(&[], &[], &lines)[0]
+            },
+        ];
+        laid_at(&print(&layers, &settings).0, "Bridge")
+    };
+    // Well onto both, the whole of it goes at the bridge's speed.
+    assert_eq!(bridge(23.0), [(80.0, 16.0)]);
+    // Ending at the edge, half of the line there has nothing under it: at
+    // half a width short of full support the speed is that of a line half
+    // over air, for as far as that and a line and a half more.
+    let slowed = bridge(20.0);
+    assert_eq!(slowed.len(), 2, "{slowed:?}");
+    assert_eq!((slowed[0].0, slowed[1].0), (80.0, 50.0));
+    let width = flow().width;
+    assert!((slowed[1].1 - 2.0 * width).abs() < 0.002, "{slowed:?}");
+}
+
 #[test]
 fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
+    let classic = PrintSettings {
+        over_air: crate::OverAirWidth {
+            own: false,
+            ..Default::default()
+        },
+        ..overhanging()
+    };
     // An outer wall 0.42 mm wide with an inner wall of 0.45 mm behind
     // it, over a plate half their size.
     let narrow = Flow::new(0.42, 0.2, 0.4).unwrap();
@@ -3409,7 +4593,7 @@ fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
             ..one_layer(&above, &[0..2], &[])[0]
         },
     ];
-    let (text, _) = print(&layers, &overhanging());
+    let (text, _) = print(&layers, &classic);
     let second = text.split(";Z:0.400").nth(1).unwrap();
     // Every stretch over air is written at the inner wall's width less
     // what the bridge's flow takes off, whichever wall it belongs to.
@@ -3440,7 +4624,7 @@ fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
     // width the bridge's flow thins.
     let sized = PrintSettings {
         bridge_line_width: Some(0.3),
-        ..overhanging()
+        ..classic
     };
     let (text, _) = print(&layers, &sized);
     let second = text.split(";Z:0.400").nth(1).unwrap();
@@ -3460,6 +4644,47 @@ fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
     assert!(
         !widths.is_empty() && widths.iter().all(|width| (width - set).abs() < 1e-3),
         "{widths:?} against {set}"
+    );
+}
+
+/// The reference's overhang walls on `mushroom` (0.42 mm outer and 0.45 mm
+/// inner walls, 0.2 mm layers, a bridge flow of 0.8): 0.3446 and 0.3686 mm
+/// with walls of changing width, and 0.3686 mm for a vase's one outer wall.
+#[test]
+fn a_wall_over_air_keeps_its_own_width_where_widths_change_but_not_in_a_vase() {
+    let outer = Flow::new(0.42, 0.2, 0.4).unwrap();
+    let inner = Flow::new(0.45, 0.2, 0.4).unwrap();
+    let settings = |generator: &str| {
+        let json = format!(
+            r#"{{"wall_generator": "{generator}", "bridge_flow": "0.8", "thick_bridges": "0",
+                "inner_wall_line_width": "0.45", "line_width": "0.42", "nozzle_diameter": ["0.4"]}}"#
+        );
+        PrintSettings::from_settings(&edge_config::Settings::from_json(&json).unwrap()).unwrap()
+    };
+    let width = |generator: &str, flow: &Flow, beside: Option<Flow>, vase: bool| {
+        let width = (settings(generator)
+            .over_air_flow(flow, beside, vase)
+            .unwrap())
+        .width;
+        (width * 1e4).round() / 1e4
+    };
+    assert_eq!(width("arachne", &outer, Some(inner), false), 0.3446);
+    assert_eq!(width("arachne", &inner, Some(inner), false), 0.3686);
+    assert_eq!(width("arachne", &outer, None, true), 0.3686);
+    assert_eq!(width("classic", &outer, Some(inner), false), 0.3686);
+    assert_eq!(width("classic", &outer, None, false), 0.3686);
+    // A round thread is the nozzle's, whichever wall it is.
+    let thick = PrintSettings {
+        thick_bridges: true,
+        ..settings("arachne")
+    };
+    let thread = thick.over_air_flow(&outer, Some(inner), false).unwrap();
+    assert!((thread.width - 0.4 * 0.8f64.sqrt()).abs() < 1e-9);
+    // A line narrower than it is tall is not thinned further.
+    let thin = Flow::new(0.18, 0.2, 0.4).unwrap();
+    assert_eq!(
+        settings("arachne").over_air_flow(&thin, None, false),
+        Ok(thin)
     );
 }
 
@@ -3744,12 +4969,14 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
     }];
     let (plate, above) = ([plate], [above]);
     let layer = |z: f64, loops, below| Layer {
+        pass: None,
         region: None,
         z,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -3763,6 +4990,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     };
     let layers = [
         layer(0.2, &plate[..], &[][..]),
@@ -3832,12 +5060,14 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
     }];
     let above = [above];
     let layer = |z: f64, loops, below| Layer {
+        pass: None,
         region: None,
         z,
         height: 0.2,
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -3851,6 +5081,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         paths: &[],
         shelter: &[],
         below,
+        landing: None,
     };
     let layers = [
         layer(0.2, &plate[..], &[][..]),
@@ -3909,6 +5140,7 @@ fn loops_over_air_go_last_and_those_out_of_reach_after_the_fill() {
     let second = Layer {
         z: 0.4,
         below: &block,
+        landing: None,
         ..one_layer(&loops, &[0..3], &fill)[0]
     };
     let laid = |unsupported_wall_last: bool, infill_first: bool| {
@@ -4090,6 +5322,9 @@ fn one_nozzle_sets_the_new_temperature_without_waiting() {
     assert_eq!(
         temperatures(&text),
         [
+            // Around a start G-code that sets none.
+            "M104 S220 ; set nozzle temperature",
+            "M109 S220 ; set nozzle temperature and wait for it to be reached",
             "M104 S250",
             "M104 S240",
             "M104 S210",
@@ -4120,6 +5355,8 @@ fn one_nozzle_sets_the_new_temperature_without_waiting() {
     assert_eq!(
         temperatures(&text),
         [
+            "M104 S220 ; set nozzle temperature",
+            "M109 S220 ; set nozzle temperature and wait for it to be reached",
             "M104 S220 ; set nozzle temperature",
             "M104 S250 ; set nozzle temperature",
             "M104 S240",
@@ -4967,6 +6204,36 @@ fn a_layer_with_nothing_to_lay_is_not_written_but_still_counted() {
 }
 
 #[test]
+fn a_layer_with_a_visit_to_bambus_tower_alone_is_written() {
+    // The gap over a raft: nothing of an object there, but the tower has a
+    // layer in it that its next one stands on.
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let [first] = one_layer(&loops, &[0..1], &[]);
+    let visits = [TowerVisit {
+        gcode: "G1 X1.000 Y1.000\nG1 X5.000 Y1.000 E0.2000 F3000\n".into(),
+        origin: [100.0, 50.0],
+        start: Point2::from_mm(101.0, 51.0),
+        end: Point2::from_mm(105.0, 51.0),
+        ..TowerVisit::default()
+    }];
+    let gap = Layer {
+        z: 0.4,
+        loops: &[],
+        islands: &[],
+        visits: &visits,
+        ..first
+    };
+    let settings = PrintSettings {
+        bambu_tower: true,
+        prime_tower: true,
+        ..basic()
+    };
+    let (text, _) = print(&[first, gap, Layer { z: 0.6, ..first }], &settings);
+    assert_eq!(text.matches(";LAYER_CHANGE").count(), 3, "{text}");
+    assert!(text.contains("G1 X105.000 Y51.000 E0.2000 F3000"), "{text}");
+}
+
+#[test]
 fn the_z_offset_is_added_to_every_height_the_nozzle_is_sent_to() {
     // Templates are told the layers' own heights, without the offset
     // (GCode.cpp `process_layer`, `layer_z` and `max_layer_z`).
@@ -5024,7 +6291,7 @@ fn the_chamber_is_heated_before_the_start_gcode_and_put_off_at_the_end() {
     let heated = PrintSettings {
         activate_chamber_temp_control: true,
         chamber_temperature: 45.0,
-        auxiliary_fan: true,
+        auxiliary_fans: vec![auxiliary_fan(0)],
         ..profile(&[("start", "START"), ("end", "END")])
     };
     let text = printed(1, &heated);
@@ -5045,20 +6312,32 @@ fn the_chamber_is_heated_before_the_start_gcode_and_put_off_at_the_end() {
     let text = printed(1, &own);
     assert!(!text.contains("M191 S45"));
     assert!(text.contains("M141 S0"));
-    // Without a temperature, or not asked for, nothing.
+    // Without a temperature, or not asked for, or on a printer that has no
+    // such control, nothing.
     for off in [
+        PrintSettings {
+            chamber_controlled: false,
+            ..heated.clone()
+        },
         PrintSettings {
             chamber_temperature: 0.0,
             ..heated.clone()
         },
         PrintSettings {
             activate_chamber_temp_control: false,
-            ..heated
+            ..heated.clone()
         },
     ] {
         let text = printed(1, &off);
         assert!(!text.contains("M191") && !text.contains("M141"));
     }
+    // Bambu Lab's own start G-code heats and waits.
+    let bambu = PrintSettings {
+        bambu: true,
+        ..heated.clone()
+    };
+    let text = printed(1, &bambu);
+    assert!(!text.contains("M191") && text.contains("M141 S0"));
     assert!(sets_chamber("M141 S40") && sets_chamber("\tM191") && !sets_chamber("M1410 S2"));
     assert!(!sets_chamber("; M141 S40") && !sets_chamber("G1 M141"));
 }
@@ -5293,9 +6572,11 @@ fn speeds_climb_from_the_first_layers_over_the_slowed_down_layers() {
         feeds("Sparse infill")[1..],
         [110.0, 140.0, 170.0, 200.0, 200.0]
     );
-    // Above a raft of two layers, from the first layer above it.
+    // Above a raft, the object's layers from the third on: its first takes
+    // the first layer's speeds though it is not on the bed (GCode.cpp
+    // `object_layer_over_raft`), and they climb from there.
     let raft = PrintSettings {
-        raft_layers: 2,
+        over_raft: vec![[0.6, 0.8, 1.0, 1.2].into()],
         ..settings.clone()
     };
     let text = printed(6, &raft);
@@ -5304,7 +6585,7 @@ fn speeds_climb_from_the_first_layers_over_the_slowed_down_layers() {
         .skip(1)
         .map(|layer| feed_of(layer, "Outer wall").unwrap() / 60.0)
         .collect();
-    assert_eq!(walls[1..], [120.0, 120.0, 60.0, 80.0, 100.0]);
+    assert_eq!(walls[1..], [120.0, 40.0, 60.0, 80.0, 100.0]);
     // One layer or none: nothing slowed.
     let text = printed(
         3,
@@ -5488,6 +6769,124 @@ fn a_layer_too_short_even_slowed_is_paused_off_the_print() {
     );
 }
 
+/// A filament swapped over the tower on one nozzle, move by move
+/// (WipeTower2.cpp `toolchange_Unload`, `toolchange_Load`).
+#[test]
+fn one_nozzle_rams_draws_up_and_pushes_down_over_the_tower() {
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let at = |x: f64, y: f64| Point2::from_mm(x, y);
+    let wide = Flow::new(0.6, 0.2, 0.4).unwrap();
+    let mut ram = line((40.75, 40.85), (43.35, 40.85), Role::PrimeTower);
+    ram.flow = wide;
+    let ram = [ram];
+    let unload = [
+        SwapMove::Advance(true),
+        SwapMove::Lay(at(43.35, 40.85), wide, 60.0),
+        SwapMove::Push(-15.0, 100.0),
+        SwapMove::Heat(false),
+        SwapMove::Go(at(43.35, 41.45), None),
+        SwapMove::Ride(at(40.75, 41.45), 5.0, 10.0),
+        SwapMove::Ride(at(43.35, 41.45), -5.0, 10.0),
+        SwapMove::Wait(2.0),
+        SwapMove::Advance(false),
+    ];
+    let load = [
+        SwapMove::Push(17.6, 3.0),
+        SwapMove::Ride(at(40.75, 41.85), 61.6, 10.4),
+        SwapMove::Go(at(43.35, 41.85), None),
+    ];
+    let strokes = [TowerStroke::Lay(at(60.0, 41.35), 29.7)];
+    let written = |moved: bool, change: &dyn Fn(PrintSettings) -> PrintSettings| {
+        let plan = [
+            one_layer(&loops, &[0..1], &[])[0],
+            Layer {
+                filament: 1,
+                ram: Some(Ram {
+                    lines: &ram,
+                    speed: 60.0,
+                    moves: if moved { &unload } else { &[] },
+                    park: at(43.35, 41.85),
+                }),
+                enter: &[],
+                before: None,
+                wipe: Some(TowerWipe {
+                    start: at(43.35, 41.85),
+                    load: if moved { &load } else { &[] },
+                    strokes: &strokes,
+                    flow: Flow::new(0.5, 0.2, 0.4).unwrap(),
+                    wipe_path: &[],
+                }),
+                ..one_layer(&loops, &[0..1], &[])[0]
+            },
+        ];
+        let mut heat = 200.0;
+        let settings = two_tools(Some(CHANGE)).map(|tool| {
+            heat += 10.0;
+            change(PrintSettings {
+                prime_tower: true,
+                swap_current: true,
+                ram_advance: Some(0.0),
+                pressure_advance: Some(0.04),
+                nozzle_temperature_initial_layer: heat,
+                single_nozzle: true,
+                ..tool
+            })
+        });
+        let mut out = Vec::new();
+        let summary = write_tools(&mut out, &plan, &settings).unwrap();
+        (String::from_utf8(out).unwrap(), summary.filament_mm3)
+    };
+    let in_order = |text: &str, wanted: &[&str]| {
+        let mut lines = text.lines();
+        for one in wanted {
+            assert!(
+                lines.any(|line| line.starts_with(one)),
+                "{one} is not there, or not in its place:\n{text}"
+            );
+        }
+    };
+    let (text, used) = written(true, &|settings| settings);
+    in_order(
+        &text,
+        &[
+            "M907 E750",
+            "M900 K0.0000",
+            "G1 X43.350 Y40.850 E",
+            "G1 E-15.00000 F6000",
+            "G4 S0",
+            "M104 S220",
+            "G1 X43.350 Y41.450",
+            "G1 X40.750 Y41.450 E5.00000 F600",
+            "G1 X43.350 Y41.450 E-5.00000",
+            "G4 S2.000",
+            "M900 K0.0400",
+            "G1 X43.350 Y41.850 F2400",
+            "G4 S0",
+            "; Change Tool0 -> Tool1",
+            "G4 S0",
+            "G1 E17.60000 F180",
+            "G1 X40.750 Y41.850 E61.60000 F624",
+            "G1 X43.350 Y41.850",
+            "M907 E550",
+            "G1 X60.000 Y41.350 E",
+        ],
+    );
+    // What goes up and down the tube is not laid.
+    assert!((used - written(false, &|settings| settings).1).abs() < 1e-6);
+    // Klipper waits in milliseconds and has no motor current to set, and
+    // RepRap's command for that is another.
+    let (text, _) = written(true, &|settings| PrintSettings {
+        klipper: true,
+        ..settings
+    });
+    assert!(text.contains("\nG4 P2000\n") && !text.contains("M907"));
+    let (text, _) = written(true, &|settings| PrintSettings {
+        reprap: true,
+        ..settings
+    });
+    in_order(&text, &["M906 E750", "M906 E550"]);
+}
+
 #[test]
 fn the_last_filament_is_unloaded_over_the_tower_once_the_print_is_done() {
     let loops = [wall(0.0, 0.0, 10.0, 0)];
@@ -5500,6 +6899,7 @@ fn the_last_filament_is_unloaded_over_the_tower_once_the_print_is_done() {
             z: 0.4,
             lines: vec![ram],
             speed: 104.0,
+            moves: Vec::new(),
             park: Point2::from_mm(43.35, 41.6),
         }),
     };
@@ -6105,5 +7505,216 @@ fn two_nozzles_without_a_grouping_are_refused() {
     assert!(
         error.to_string().contains("which nozzle each filament"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_part_is_slowed_as_it_grows() {
+    let slowed = PrintSettings {
+        travel_speed: 200.0,
+        inner_wall_speed: 100.0,
+        outer_wall_speed: 100.0,
+        sparse_infill_speed: 100.0,
+        default_acceleration: 5000.0,
+        travel_acceleration: 6000.0,
+        height_slowdown: Some(crate::HeightSlowdown {
+            start: 0.3,
+            end: 0.5,
+            speeds: [90.0, 50.0],
+            accelerations: [4000.0, 1000.0],
+        }),
+        slow_down_for_layer_cooling: false,
+        ..basic()
+    };
+    let text = printed(3, &slowed);
+    // On the layer at 0.4 halfway: 70 mm/s and 2500 mm/s², the way
+    // there as well, but not down onto it, as in the reference.
+    let second = text.split(";LAYER_CHANGE").nth(2).unwrap();
+    let third = text.split(";LAYER_CHANGE").nth(3).unwrap();
+    let most = |layer: &str| {
+        (layer.lines())
+            .filter(|line| line.contains(" X"))
+            .filter_map(|line| line.split_once(" F")?.1.parse::<f64>().ok())
+            .fold(0.0, f64::max)
+    };
+    assert_eq!((most(second), most(third)), (4200.0, 3000.0), "{text}");
+    assert!(
+        second.contains("2500") && !second.contains("6000"),
+        "{second}"
+    );
+    assert!(third.contains("1000") && !third.contains("5000"), "{third}");
+}
+
+#[test]
+fn a_restart_pushes_back_its_extra_after_a_travel_and_after_a_change() {
+    // Extruder.cpp `unretract`: 0.8 mm pulled back and 0.05 more pushed;
+    // after a change of filament 10 mm and 0.2 less.
+    let settings = two_tools(None).map(|tool| PrintSettings {
+        retract_restart_extra: 0.05,
+        retract_restart_extra_toolchange: -0.2,
+        ..tool
+    });
+    let plain = two_tools(None);
+    let (text, summary) = in_filaments(&[&[0, 1], &[1, 0], &[0, 1]], &settings);
+    let (_, without) = in_filaments(&[&[0, 1], &[1, 0], &[0, 1]], &plain);
+    let pushed: Vec<f64> = (text.lines())
+        .filter(|line| line.starts_with("G1 E") && !line.starts_with("G1 E-"))
+        .filter_map(|line| word(line, 'E'))
+        .collect();
+    let usual = settings[0].retraction_length + 0.05;
+    let changed = settings[0].retract_length_toolchange - 0.2;
+    let count = |wanted: f64| {
+        (pushed.iter())
+            .filter(|length| (*length - wanted).abs() < 1e-9)
+            .count()
+    };
+    assert!(count(usual) > 0 && count(changed) == 2, "{pushed:?}");
+    assert_eq!(count(usual) + count(changed), pushed.len(), "{pushed:?}");
+    // What it adds is counted.
+    let more = count(usual) as f64 * 0.05 - count(changed) as f64 * 0.2;
+    assert!((summary.filament_mm - without.filament_mm - more).abs() < 1e-9);
+}
+
+#[test]
+fn a_start_gcode_that_sets_no_temperature_has_it_set_around_it() {
+    let mut settings = two_tools(None).map(|tool| PrintSettings {
+        machine_start_gcode: Some("G28 ; M104 later".into()),
+        klipper: false,
+        bed_temperature_initial_layer: Some(60.0),
+        ..tool
+    });
+    settings[0].nozzle_temperature_initial_layer = 215.0;
+    settings[1].nozzle_temperature_initial_layer = 245.0;
+    let head = |settings: &[PrintSettings]| -> Vec<String> {
+        let (text, _) = in_filaments(&[&[1, 0]], settings);
+        (text.lines())
+            .take_while(|line| *line != "G90")
+            .filter(|line| line.starts_with(['M', 'G', ';']))
+            .filter(|line| {
+                line.starts_with("M1") && !line.starts_with("M106") || line.starts_with("G28")
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    // The one that prints first last, and waited for before it does; the
+    // other kept at what it waits at.
+    assert_eq!(
+        head(&settings),
+        [
+            "M190 S60 ; set bed temperature and wait for it to be reached",
+            "M104 S65 T0 ; set nozzle temperature",
+            "M104 S245 T1 ; set nozzle temperature",
+            "G28 ; M104 later",
+            "M109 S245 T1 ; set nozzle temperature and wait for it to be reached",
+        ]
+    );
+    // What it sets is left to it, and Klipper's macro sets it all.
+    for tool in &mut settings {
+        tool.machine_start_gcode = Some("M140 S60\nG28\nm109 S200".into());
+    }
+    assert_eq!(head(&settings), ["M140 S60", "G28"]);
+    for tool in &mut settings {
+        tool.machine_start_gcode = Some("G28".into());
+        tool.klipper = true;
+    }
+    assert_eq!(head(&settings), ["G28"]);
+}
+
+#[test]
+fn the_head_is_lifted_over_a_taller_copy_before_the_end_gcode() {
+    // The first copy is five layers of 0.2 mm, the last one two.
+    let walls = [wall(30.0, 0.0, 10.0, 0), wall(0.0, 0.0, 10.0, 0)];
+    let printed = |counts: [usize; 2], height: f64| {
+        let layers: Vec<Layer<'_>> = (0..2)
+            .flat_map(|at| (1..=counts[at]).map(move |n| (n, at)))
+            .map(|(n, at)| Layer {
+                z: 0.2 * n as f64,
+                loops: &walls[at..at + 1],
+                islands: std::slice::from_ref(&(0..1)),
+                ..one_layer(&[], &[], &[])[0]
+            })
+            .collect();
+        let mut settings = basic();
+        settings.printable_height = height;
+        settings.machine_end_gcode = Some("; the end".into());
+        settings.plate.labels = vec![copy_at("a", 0, 1, 0.0), copy_at("b", 1, 2, 30.0)];
+        settings.plate.by_object = vec![
+            ObjectRun {
+                copy: 1,
+                entries: 0..counts[0],
+            },
+            ObjectRun {
+                copy: 0,
+                entries: counts[0]..counts[0] + counts[1],
+            },
+        ];
+        let (text, _) = print(&layers, &settings);
+        let last = &text[..text.find("; the end\n").unwrap()];
+        (last.lines().rev())
+            .take_while(|line| !line.contains(" E0"))
+            .filter_map(|line| line.strip_prefix("G1 Z").map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    // 3 mm over the tallest, or as far as the printer reaches; nothing
+    // where the last copy is the tallest.
+    assert_eq!(printed([5, 2], 0.0), ["4.000 F7200"]);
+    assert_eq!(printed([5, 2], 3.5), ["3.500 F7200"]);
+    assert!(printed([2, 5], 0.0).is_empty());
+}
+
+#[test]
+fn an_outer_wall_is_not_slowed_into_the_speeds_the_printer_rings_at() {
+    // Orca #17534. A 10 mm wall at 200 mm/s and one inside it, kept out of
+    // 70 to 120 mm/s.
+    let loops = [wall(0.0, 0.0, 10.0, 0), wall(0.5, 0.5, 9.0, 1)];
+    let islands = [0..2];
+    let speeds = |layer_time: f64, band: Option<(f64, f64)>| -> [f64; 2] {
+        let settings = PrintSettings {
+            outer_wall_speed: 200.0,
+            inner_wall_speed: 200.0,
+            small_perimeter_threshold: 0.0,
+            filament_max_volumetric_speed: 0.0,
+            slow_down_for_layer_cooling: true,
+            slow_down_layer_time: layer_time,
+            slow_down_min_speed: 10.0,
+            resonance_avoidance: band,
+            ..basic()
+        };
+        let layer = one_layer(&loops, &islands, &[])[0];
+        let layers = [layer, Layer { z: 0.4, ..layer }];
+        let (text, _) = print(&layers, &settings);
+        let second = text.split(";LAYER_CHANGE").last().unwrap().to_owned();
+        let (mut wall, mut feed, mut found) = (0, 0.0, [0.0; 2]);
+        for line in second.lines() {
+            match line {
+                ";TYPE:Outer wall" => wall = 0,
+                ";TYPE:Inner wall" => wall = 1,
+                _ => {}
+            }
+            feed = word(line, 'F').unwrap_or(feed);
+            if line.starts_with("G1 X") && word(line, 'E').is_some_and(|e| e > 0.0) {
+                found[wall] = f64::max(found[wall], feed / 60.0);
+            }
+        }
+        found
+    };
+    let band = Some((70.0, 120.0));
+    // Some 0.8 s asked for has both at about 100 mm/s: the outer wall is
+    // held at 120 instead, and the inner one goes the slower for it.
+    let [outer, inner] = speeds(0.8, None);
+    assert!(
+        (outer - inner).abs() < 0.1 && outer > 75.0 && outer < 118.0,
+        "{outer} {inner}"
+    );
+    let [held, slower] = speeds(0.8, band);
+    assert!(
+        (held - 120.0).abs() < 0.1 && slower < inner - 5.0,
+        "{held} {slower}"
+    );
+    // Slowed clear of it, both keep the one speed.
+    let [outer, inner] = speeds(3.0, band);
+    assert!(
+        (outer - inner).abs() < 0.1 && outer < 70.0,
+        "{outer} {inner}"
     );
 }

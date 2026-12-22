@@ -16,7 +16,7 @@ use super::geometry::{
     polyline_length, safe_offset_inc, union, union2,
 };
 use super::volumes::{Avoidance, Volumes};
-use crate::SupportError;
+use crate::{Claims, SupportError};
 
 /// Where a tip can go from where it is (`LineStatus`).
 #[allow(clippy::enum_variant_names)]
@@ -210,15 +210,28 @@ impl Placer<'_> {
         let Ok(regions) = union(area) else {
             return Vec::new();
         };
+        let density = spacing as f64 / pitch as f64;
         let mut out = Vec::new();
         for region in &regions {
-            out.extend(edge_infill::lines::paths(
-                region,
-                pitch,
-                &[angle],
-                0,
-                3 * pitch,
-            ));
+            // The support pattern's own lines, through the middle of the
+            // region, or lines on one grid where they lie too close for it
+            // (SupportParameters.hpp: `ipRectilinear` over 0.95).
+            let lines = if density <= 0.95 {
+                edge_infill::support_lines(
+                    region,
+                    edge_geom::unscaled(spacing),
+                    density,
+                    angle,
+                    None,
+                )
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            out.extend(lines.unwrap_or_else(|| {
+                edge_infill::lines::paths(region, pitch, &[angle], 0, 3 * pitch)
+            }));
         }
         out
     }
@@ -660,6 +673,7 @@ pub(crate) fn place(
     config: &TreeConfig,
     overhangs: &[Polys],
     support_angle: f64,
+    claims: &Claims,
 ) -> Result<Tips, SupportError> {
     let z_distance_delta = config.z_distance_top_layers + 1;
     let layer_count = overhangs.len();
@@ -678,12 +692,9 @@ pub(crate) fn place(
         let inner = (config.min_radius - config.line_width / 2) as f64;
         (r * r - inner * inner).sqrt() as Coord
     };
-    let extra_outset = (config.min_radius - config.line_width / 2).max(0)
-        + if min_xy_dist {
-            config.line_width / 2
-        } else {
-            0
-        };
+    // Not less where tips may come nearer the part (Orca #18228, EdgeSlicer
+    // #1431): the lag that once made up for it is gone.
+    let extra_outset = (config.min_radius - config.line_width / 2).max(0) + config.line_width / 2;
     let placer = Placer {
         volumes,
         config,
@@ -755,22 +766,43 @@ pub(crate) fn place(
                 )?;
             }
             let mut out = Vec::new();
+            // Each part's with its own number of dense layers.
+            let mut sample = |part: ExPolygon, wide: bool| -> Result<(), SupportError> {
+                if !claims.split() {
+                    out.push(placer.sample(
+                        vec![part],
+                        wide,
+                        layer,
+                        roof_layers,
+                        connect_length,
+                    )?);
+                    return Ok(());
+                }
+                let part = [part];
+                for (group, own) in claims.settings.iter().enumerate() {
+                    let roof_layers = own.interface_top_layers;
+                    for piece in union(&claims.piece(&part, layer + z_distance_delta, group)?)? {
+                        out.push(placer.sample(
+                            vec![piece],
+                            wide && roof_layers > 0,
+                            layer,
+                            roof_layers,
+                            connect_length,
+                        )?);
+                    }
+                }
+                Ok(())
+            };
             if roof_enabled {
                 // Wide overhangs get a roof, its lowest layer on tips.
                 let roofs = diff(&union(overhang_raw)?, &forbidden)?;
                 regular = diff_safe(&regular, &roofs)?;
                 for part in union(&roofs)? {
-                    out.push(placer.sample(
-                        vec![part],
-                        true,
-                        layer,
-                        roof_layers,
-                        connect_length,
-                    )?);
+                    sample(part, true)?;
                 }
             }
             for part in union(&regular)? {
-                out.push(placer.sample(vec![part], false, layer, roof_layers, connect_length)?);
+                sample(part, false)?;
             }
             Ok(out)
         })

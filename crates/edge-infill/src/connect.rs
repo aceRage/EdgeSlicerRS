@@ -20,23 +20,23 @@
 use edge_geom::{Coord, Point2, Polygon};
 
 /// libslic3r's `SCALED_EPSILON`, in scaled units (1e-4 mm).
-const SCALED_EPSILON: f64 = 100.0;
-const NONE: usize = usize::MAX;
+pub(crate) const SCALED_EPSILON: f64 = 100.0;
+pub(crate) const NONE: usize = usize::MAX;
 
 /// FillBase.cpp `ContourIntersectionPoint`: where a line end meets the
 /// outline.
 #[derive(Clone, Copy, Debug)]
-struct Cp {
-    contour: usize,
-    point: usize,
-    param: f64,
-    prev: usize,
-    next: usize,
-    not_taken_prev: f64,
-    not_taken_next: f64,
-    consumed: bool,
-    prev_trimmed: bool,
-    next_trimmed: bool,
+pub(crate) struct Cp {
+    pub contour: usize,
+    pub point: usize,
+    pub param: f64,
+    pub prev: usize,
+    pub next: usize,
+    pub not_taken_prev: f64,
+    pub not_taken_next: f64,
+    pub consumed: bool,
+    pub prev_trimmed: bool,
+    pub next_trimmed: bool,
 }
 
 impl Cp {
@@ -56,12 +56,12 @@ impl Cp {
     }
 }
 
-struct Graph {
-    boundary: Vec<Vec<Point2>>,
-    params: Vec<Vec<f64>>,
-    cps: Vec<Cp>,
+pub(crate) struct Graph {
+    pub boundary: Vec<Vec<Point2>>,
+    pub params: Vec<Vec<f64>>,
+    pub cps: Vec<Cp>,
     /// The ends on each ring, in order along it.
-    ring_ends: Vec<Vec<usize>>,
+    pub ring_ends: Vec<Vec<usize>>,
 }
 
 impl Graph {
@@ -77,25 +77,25 @@ impl Graph {
         cp.next_trimmed = true;
         cp.consumed = true;
     }
-    fn trim_prev(&mut self, at: usize, length: f64) {
+    pub fn trim_prev(&mut self, at: usize, length: f64) {
         let cp = &mut self.cps[at];
         if length < cp.not_taken_prev {
             cp.not_taken_prev = length;
             cp.prev_trimmed = true;
         }
     }
-    fn trim_next(&mut self, at: usize, length: f64) {
+    pub fn trim_next(&mut self, at: usize, length: f64) {
         let cp = &mut self.cps[at];
         if length < cp.not_taken_next {
             cp.not_taken_next = length;
             cp.next_trimmed = true;
         }
     }
-    fn could_take_prev(&self, at: usize) -> bool {
+    pub fn could_take_prev(&self, at: usize) -> bool {
         let cp = &self.cps[at];
         !cp.consumed && cp.not_taken_prev > SCALED_EPSILON
     }
-    fn could_take_next(&self, at: usize) -> bool {
+    pub fn could_take_next(&self, at: usize) -> bool {
         let cp = &self.cps[at];
         !cp.consumed && cp.not_taken_next > SCALED_EPSILON
     }
@@ -117,22 +117,22 @@ impl Graph {
     }
 }
 
-fn ccw(param1: f64, param2: f64, length: f64) -> f64 {
+pub(crate) fn ccw(param1: f64, param2: f64, length: f64) -> f64 {
     let d = param2 - param1;
     if d < 0.0 { d + length } else { d }
 }
 
-fn cw(param1: f64, param2: f64, length: f64) -> f64 {
+pub(crate) fn cw(param1: f64, param2: f64, length: f64) -> f64 {
     ccw(param2, param1, length)
 }
 
-fn as_f(p: Point2) -> (f64, f64) {
+pub(crate) fn as_f(p: Point2) -> (f64, f64) {
     (p.x as f64, p.y as f64)
 }
 
 /// libslic3r `lerp` of two points, rounded back to whole units the way
 /// `Point(Vec2d)` does (to nearest).
-fn lerp(a: Point2, b: Point2, t: f64) -> Point2 {
+pub(crate) fn lerp(a: Point2, b: Point2, t: f64) -> Point2 {
     let (ax, ay) = as_f(a);
     let (bx, by) = as_f(b);
     Point2 {
@@ -432,7 +432,7 @@ fn count_joins(graph: &Graph, order: &[(usize, f64)], anchor: f64, anchor_max: f
 /// end put in as a point of its own, each end's place along its ring and
 /// its neighbours either way, and the outline that lines run beside
 /// marked as taken.
-fn boundary_graph(lines: &[Vec<Point2>], boundary: &[&Polygon], spacing: f64) -> Graph {
+pub(crate) fn boundary_graph(lines: &[Vec<Point2>], boundary: &[&Polygon], spacing: f64) -> Graph {
     let mut graph = Graph {
         boundary: vec![Vec::new(); boundary.len()],
         params: vec![Vec::new(); boundary.len()],
@@ -669,7 +669,7 @@ fn liang_barsky(
 /// FillBase.cpp `line_rounded_thick_segment_collision`: where along the
 /// line a→b it comes within `offset` of the segment c→d, as distances
 /// from a.
-fn thick_collision(
+pub(crate) fn thick_collision(
     a: (f64, f64),
     b: (f64, f64),
     c: (f64, f64),
@@ -875,7 +875,7 @@ fn mark_interval(
 
 /// FillBase.cpp `take_cw_full` / `take_ccw_full`: the ring's points after
 /// `start` up to and with `end`.
-fn take_full(
+pub(crate) fn take_full(
     line: &mut Vec<Point2>,
     contour: &[Point2],
     start: usize,
@@ -900,7 +900,7 @@ fn take_full(
 
 /// FillBase.cpp `take`: `second` joined onto the end of `line` round the
 /// ring from `start` to `end`, and the ring between them taken.
-fn take(
+pub(crate) fn take(
     graph: &mut Graph,
     line: &mut Vec<Point2>,
     second: &[Point2],
@@ -940,7 +940,7 @@ fn take(
 }
 
 /// FillBase.cpp `take_cw_limited` / `take_ccw_limited`.
-fn take_limited_run(
+pub(crate) fn take_limited_run(
     line: &mut Vec<Point2>,
     contour: &[Point2],
     params: &[f64],
@@ -986,7 +986,7 @@ fn take_limited_run(
 /// FillBase.cpp `take_limited`: an anchor from `start` towards `end`
 /// along the ring, at most `max_length` long and stopping half a line
 /// short of the next end.
-fn take_limited(
+pub(crate) fn take_limited(
     graph: &mut Graph,
     line: &mut Vec<Point2>,
     start: usize,

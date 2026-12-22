@@ -98,6 +98,9 @@ impl ExtraBridgeLayer {
 pub struct InfillSettings {
     pub top_shell_layers: usize,
     pub bottom_shell_layers: usize,
+    /// Bottoms over air that come to lie on support material are laid as
+    /// bottoms, not as bridges (`over_support_surfaces`).
+    pub over_support_surfaces: bool,
     /// The least a top shell and a bottom shell are to measure, in mm
     /// (`top_shell_thickness`, `bottom_shell_thickness`): layers are
     /// added to the count until it is reached. Zero leaves it to the
@@ -350,6 +353,7 @@ impl Default for InfillSettings {
         Self {
             top_shell_layers: 4,
             bottom_shell_layers: 3,
+            over_support_surfaces: false,
             top_shell_thickness: 0.6,
             bottom_shell_thickness: 0.0,
             sparse_infill_density_percent: 20.0,
@@ -767,6 +771,7 @@ impl InfillSettings {
         Ok(Self {
             top_shell_layers,
             bottom_shell_layers: count("bottom_shell_layers", defaults.bottom_shell_layers)?,
+            over_support_surfaces: settings.flag("over_support_surfaces")?.unwrap_or(false),
             top_shell_thickness: thickness("top_shell_thickness", defaults.top_shell_thickness)?,
             bottom_shell_thickness: thickness(
                 "bottom_shell_thickness",
@@ -962,7 +967,6 @@ impl InfillSettings {
             top_thickness: self.top_shell_thickness,
             bottom_thickness: self.bottom_shell_thickness,
             sparse_density: self.sparse_infill_density_percent / 100.0,
-            minimum_sparse_area: self.minimum_sparse_infill_area,
             opening: scaled(outer.width / 10.0),
             ensure: self.ensure_vertical_shells.then(|| scaled(solid.spacing)),
             outer_spacing: outer.scaled_spacing(),
@@ -986,7 +990,22 @@ impl InfillSettings {
             },
             // Set by the caller where shares are shells of their own.
             interface: false,
+            held_up: false,
         })
+    }
+
+    /// What the walls take of a face's size on both its sides together, as
+    /// the reference counts it off before it looks whether a bridge is
+    /// short (PrintObject.cpp `detect_surfaces_type`, `wall_band`).
+    pub fn wall_band(&self, layer_height: f64) -> Result<Coord, FlowError> {
+        let inner = Flow::from_widths(
+            &self.widths,
+            self.inner_wall_line_width,
+            Flow::auto_width(self.widths.nozzle_diameter),
+            layer_height,
+            false,
+        )?;
+        Ok(2 * self.wall_loops as Coord * inner.scaled_spacing())
     }
 
     /// The one set of walls a layer of this height would have were it
@@ -1234,7 +1253,10 @@ impl InfillSettings {
                         | Pattern::Honeycomb3D
                         | Pattern::CrossHatch
                 ))
-            .then_some((self.smooth_factor, self.resolution)),
+            .then_some((
+                self.smooth_factor,
+                crate::smooth::tolerance(self.resolution),
+            )),
             alternate: !self.steady_direction,
             // Both are shares of the line spacing when given as percentages
             // (Fill.cpp), and an anchor is never longer than a join may be.
@@ -1617,6 +1639,13 @@ mod tests {
                 r#"{"sparse_infill_pattern": "honeycomb", "sparse_infill_smooth_factor": "40%", "resolution": "0.012"}"#
             ),
             Some((0.4, 0.012))
+        );
+        // Corners are cut no finer than 5 microns (OrcaSlicer #17630).
+        assert_eq!(
+            read(
+                r#"{"sparse_infill_pattern": "honeycomb", "sparse_infill_smooth_factor": "40%", "resolution": "0.001"}"#
+            ),
+            Some((0.4, 0.005))
         );
         assert_eq!(read(r#"{"sparse_infill_pattern": "honeycomb"}"#), None);
         // Grid is not rounded in the reference: nothing to tell apart.

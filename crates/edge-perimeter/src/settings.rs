@@ -33,6 +33,11 @@ pub struct WallSettings {
     pub only_one_wall_top: bool,
     /// Print the first layer with a single wall.
     pub only_one_wall_first_layer: bool,
+    /// How many layers of raft the object stands on: none of its layers is
+    /// then on the bed, and those told apart by turns (an extra wall,
+    /// overhangs reversed) are counted from the raft's first, as in the
+    /// reference (`Layer::id`). Set by whoever plans the raft.
+    pub raft_layers: usize,
     /// A top surface narrower than this keeps all its walls, in mm or as
     /// a share of the inner wall's width.
     pub min_width_top_surface: FloatOrPercent,
@@ -205,6 +210,7 @@ impl Default for WallSettings {
             enable_arc_fitting: false,
             only_one_wall_top: false,
             only_one_wall_first_layer: false,
+            raft_layers: 0,
             min_width_top_surface: FloatOrPercent::Percent(300.0),
             sparse_infill_line_width: FloatOrPercent::Value(0.0),
             top_shell_layers: 4,
@@ -500,6 +506,7 @@ impl WallSettings {
             only_one_wall_first_layer: settings
                 .flag("only_one_wall_first_layer")?
                 .unwrap_or(defaults.only_one_wall_first_layer),
+            raft_layers: 0,
             min_width_top_surface: settings
                 .float_or_percent("min_width_top_surface")?
                 .unwrap_or(defaults.min_width_top_surface),
@@ -567,10 +574,11 @@ impl WallSettings {
         index: usize,
         layer_count: usize,
     ) -> Result<Params, FlowError> {
-        let mut params = self.params(layer_height, index == 0)?;
+        let mut params = self.params(layer_height, index == 0 && self.raft_layers == 0)?;
+        let number = index + self.raft_layers;
         // PerimeterGenerator.cpp: "add alternating extra wall", before
         // the layers held to one wall are.
-        if self.alternate_extra_wall && index % 2 == 1 {
+        if self.alternate_extra_wall && number % 2 == 1 {
             params.wall_loops += 1;
         }
         let one_wall = (index == 0
@@ -583,7 +591,7 @@ impl WallSettings {
         // The first layer and the last overlap their walls by the amount
         // set for top and bottom surfaces (PerimeterGenerator.cpp, where
         // `layer_id == 0` or there are no slices above).
-        if index == 0 || index + 1 == layer_count {
+        if number == 0 || index + 1 == layer_count {
             params.infill_overlap_percent = self.top_bottom_infill_wall_overlap_percent;
         }
         // Below the last layer a top surface keeps only its outer wall,
@@ -594,12 +602,12 @@ impl WallSettings {
         // PerimeterGenerator.cpp `traverse_loops`: "only calculate
         // overhang degree on even (from GUI POV) layers", where walls
         // are checked against the layer below at all.
-        if index % 2 == 1 && self.detect_overhang_wall {
+        if index > 0 && number % 2 == 1 && self.detect_overhang_wall {
             params.overhang_reverse = self.overhang_reverse;
         }
         // A fuzzy skin on this layer's walls, where any is asked for.
-        let config = self.fuzzy.config(index);
-        let layer = index as i32;
+        let config = self.fuzzy.config(number);
+        let layer = number as i32;
         if (0..2).any(|depth| {
             edge_fuzzy::should_fuzzify(&config, layer, depth, true)
                 || edge_fuzzy::should_fuzzify(&config, layer, depth, false)

@@ -1,5 +1,10 @@
 use edge_config::{ConfigError, FloatOrPercent, Settings};
-use edge_extrusion::{Flow, FlowError, LineWidths};
+use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
+
+/// Branches whose wall's line goes round more than this, in mm², get a
+/// second wall inside it
+/// (SupportParameters.hpp `tree_branch_diameter_double_wall_area_scaled`).
+pub(crate) const DOUBLE_WALL_AREA: f64 = 0.25 * std::f64::consts::PI * 25.0;
 
 /// How supports are built (`support_type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +50,11 @@ pub struct SupportSettings {
     /// Normal supports: the top contact edged with a loop where it faces
     /// the overhang (`support_interface_loop_pattern`).
     pub interface_loops: bool,
+    /// The filaments of a support's body and of its dense layers, from 1;
+    /// 0 for whichever is in use (`support_filament`,
+    /// `support_interface_filament`).
+    pub filament: usize,
+    pub interface_filament: usize,
     /// How many layers at the foot of a support that stands on the part
     /// are dense, and the gap between their lines.
     pub interface_bottom_layers: usize,
@@ -54,6 +64,14 @@ pub struct SupportSettings {
     /// On the first layer a support is this dense and this much wider.
     pub first_layer_density: f64,
     pub first_layer_expansion: f64,
+    /// How many layers of raft the part stands on, supports or none; the
+    /// air left between the two, and how much wider than the part it is.
+    pub raft_layers: usize,
+    pub raft_contact_distance: f64,
+    pub raft_expansion: f64,
+    /// Whether support layers may keep other heights than the part's.
+    /// Here only the gap over a raft goes by it.
+    pub independent_layer_height: bool,
     /// Tree supports: how thick a branch is at its tip and once grown, how
     /// much thicker it gets on the way down (an angle), how far it may
     /// lean from upright (usually, and at most), how thickly tips are set
@@ -113,11 +131,17 @@ impl Default for SupportSettings {
             interface_top_layers: 3,
             interface_spacing: 0.5,
             interface_loops: false,
+            filament: 0,
+            interface_filament: 0,
             interface_bottom_layers: 0,
             bottom_interface_spacing: 0.5,
             expansion: 0.0,
             first_layer_density: 0.9,
             first_layer_expansion: 2.0,
+            raft_layers: 0,
+            raft_contact_distance: 0.1,
+            raft_expansion: 1.5,
+            independent_layer_height: true,
             tree_tip_diameter: 0.8,
             tree_branch_diameter: 2.0,
             tree_branch_diameter_angle: 5.0,
@@ -164,15 +188,8 @@ impl SupportSettings {
                 .map_or(default, |found| usize::try_from(found).unwrap_or(0)))
         };
 
-        // A raft is laid under the part whether or not it has supports
-        // (Slicing.cpp `create_from_config`), so it is said here for both.
-        if settings.integer("raft_layers")?.unwrap_or(0) > 0
-            && let Some(layers) = settings.text("raft_layers")
-        {
-            unsupported.push(format!("raft_layers \"{layers}\": no raft is printed"));
-        }
-
         let wanted = flag("enable_support", defaults.enabled)?;
+        let raft_layers = count("raft_layers", defaults.raft_layers)?;
         let mut enabled = wanted;
         let mut style = defaults.style;
         let mut auto = defaults.auto;
@@ -195,6 +212,11 @@ impl SupportSettings {
                     enabled = false;
                 }
             }
+        } else if raft_layers > 0
+            && (settings.text("support_type")).is_some_and(|kind| kind.starts_with("tree"))
+        {
+            // A raft with no supports is laid as that kind's.
+            style = Style::Tree;
         }
         if enabled {
             // A style this engine has one answer for is noted when the
@@ -239,16 +261,6 @@ impl SupportSettings {
                     "independent_support_layer_height",
                     &["0"][..],
                     "support layers are the part's layers",
-                ),
-                (
-                    "support_filament",
-                    &["0"][..],
-                    "supports are printed in the part's filament",
-                ),
-                (
-                    "support_interface_filament",
-                    &["0"][..],
-                    "the dense top is printed in the part's filament",
                 ),
                 // With it go `support_ironing_pattern`, `_flow`,
                 // `_spacing`, `_inset`, `_speed` and `_direction`.
@@ -315,6 +327,8 @@ impl SupportSettings {
             )?,
             interface_spacing: number("support_interface_spacing", defaults.interface_spacing)?,
             interface_loops: flag("support_interface_loop_pattern", defaults.interface_loops)?,
+            filament: count("support_filament", defaults.filament)?,
+            interface_filament: count("support_interface_filament", defaults.interface_filament)?,
             // -1 stands for "as many as at the top".
             interface_bottom_layers: match settings.integer("support_interface_bottom_layers")? {
                 Some(-1) => count(
@@ -333,6 +347,15 @@ impl SupportSettings {
             first_layer_expansion: number(
                 "raft_first_layer_expansion",
                 defaults.first_layer_expansion,
+            )?,
+            // A raft is laid under the part whether or not it has supports
+            // (Slicing.cpp `create_from_config`).
+            raft_layers,
+            raft_contact_distance: number("raft_contact_distance", defaults.raft_contact_distance)?,
+            raft_expansion: number("raft_expansion", defaults.raft_expansion)?,
+            independent_layer_height: flag(
+                "independent_support_layer_height",
+                defaults.independent_layer_height,
             )?,
             tree_tip_diameter: number("tree_support_tip_diameter", defaults.tree_tip_diameter)?,
             tree_branch_diameter: number(
@@ -394,6 +417,34 @@ impl SupportSettings {
         })
     }
 
+    /// Whether a bottom surface over air lies on supports without a gap, and
+    /// so is no bridge (PrintObject.cpp `detect_surfaces_type`,
+    /// `bottom_is_fully_supported`): with supports that go everywhere they
+    /// are needed, `settings` leaving no bridge without.
+    pub fn holds_bottoms_up(&self, settings: &Settings) -> Result<bool, ConfigError> {
+        Ok(self.enabled
+            && self.auto
+            && self.top_z_distance == 0.0
+            && match self.style {
+                Style::Normal => settings.flag("bridge_no_support")? != Some(true),
+                Style::Tree => {
+                    self.interface_top_layers > 0
+                        && settings.float("max_bridge_length")?.unwrap_or(10.0) == 0.0
+                        && !self.critical_regions_only
+                }
+            })
+    }
+
+    /// Has `lines`, dense ones, laid in the filament of these settings.
+    pub(crate) fn asks_for(&self, lines: &mut [ExtrusionPath]) {
+        for line in lines {
+            line.part = match self.interface_filament {
+                0 => crate::ANY,
+                filament => filament as u32,
+            };
+        }
+    }
+
     fn widths(&self) -> LineWidths {
         LineWidths {
             line_width: self.line_width,
@@ -413,6 +464,15 @@ impl SupportSettings {
             height,
             first_layer,
         )
+    }
+
+    /// The area, in mm², over which a branch gets a second wall.
+    pub(crate) fn double_wall_over(&self) -> f64 {
+        match self.tree_wall_count {
+            0 => DOUBLE_WALL_AREA,
+            1 => f64::MAX,
+            _ => 0.0,
+        }
     }
 
     /// Width of the part's outer wall, which overhangs are measured against.

@@ -28,6 +28,10 @@ pub(crate) struct Skeleton<'a> {
     pub beading_propagation_transition_dist: Coord,
 }
 
+/// Tips of the middles no longer than this are left out
+/// (`central_filter_dist`), 0.02 mm.
+const CENTRAL_FILTER_DIST: Coord = 20_000;
+
 impl<'a> Skeleton<'a> {
     pub fn new(
         polys: &[Polygon],
@@ -58,8 +62,7 @@ impl<'a> Skeleton<'a> {
         filter_outermost_central_edges: bool,
     ) -> Vec<VariableWidthLines> {
         self.update_is_central();
-        // The reference's `filterCentral` asks for an edge whose end is
-        // and is not a local maximum, so it never does anything.
+        self.filter_central(CENTRAL_FILTER_DIST);
         if filter_outermost_central_edges {
             self.filter_outer_central();
         }

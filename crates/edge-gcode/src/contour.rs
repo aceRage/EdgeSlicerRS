@@ -181,7 +181,7 @@ impl Writer<'_> {
         mm3_per_mm: f64,
     ) -> Option<Contoured> {
         let scaling = self.settings.contour_speed;
-        let max_volumetric = self.settings.filament_max_volumetric_speed;
+        let max_volumetric = self.settings.most_melted(flow);
         let base = self.state.z;
         let laying = self.state.contour.as_mut().filter(|laying| laying.active)?;
         let (start, end) = (laying.profile.at(from), laying.profile.at(to));

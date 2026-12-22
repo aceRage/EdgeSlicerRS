@@ -344,12 +344,14 @@ mod tests {
         paths: &'a [ExtrusionPath],
     ) -> Layer<'a> {
         Layer {
+            pass: None,
             region: None,
             z: 0.2,
             height: 0.2,
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -363,6 +365,7 @@ mod tests {
             paths,
             shelter: &[],
             below: &[],
+            landing: None,
         }
     }
 

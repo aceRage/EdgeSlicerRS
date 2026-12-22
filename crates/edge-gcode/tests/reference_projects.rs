@@ -136,12 +136,14 @@ fn every_reference_project_exports_well_formed_gcode_that_adds_up() {
             .collect();
         let plan: Vec<Layer<'_>> = (0..layers.len())
             .map(|index| Layer {
+                pass: None,
                 region: None,
                 z: 0.2 * (index + 1) as f64,
                 height: 0.2,
                 filament: 0,
                 ram: None,
                 enter: &[],
+                before: None,
                 wipe: None,
                 tower: &[],
                 tower_z: None,
@@ -155,6 +157,7 @@ fn every_reference_project_exports_well_formed_gcode_that_adds_up() {
                 paths: &fills[index],
                 shelter: &perimeters[index].infill,
                 below: &[],
+                landing: None,
             })
             .collect();
 
@@ -362,12 +365,14 @@ fn the_u1s_own_tool_change_gcode_runs() {
         part: 0,
     }];
     let layer = |z: f64, filament: usize| Layer {
+        pass: None,
         region: None,
         z,
         height: 0.2,
         filament,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -381,6 +386,7 @@ fn the_u1s_own_tool_change_gcode_runs() {
         paths: &[],
         shelter: &[],
         below: &[],
+        landing: None,
     };
     let plan = [layer(0.2, 0), layer(0.2, 1), layer(0.4, 1), layer(0.4, 0)];
     let mut out = Vec::new();

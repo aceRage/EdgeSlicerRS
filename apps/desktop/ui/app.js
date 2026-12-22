@@ -1742,6 +1742,8 @@ const featureColours = {
   'Bottom surface': '#665cc7',
   'Internal Bridge': '#4d80ba',
   'Brim': '#003b6e',
+  'Wall over support': '#7de6db',
+  'Bottom surface over support': '#29c2b8',
 };
 const spareColours = ['#ff7d38', '#4da3ff', '#3ddc5a', '#ffe64d', '#e06fd0', '#8fc4e8', '#f04a4a', '#b9e3a8'];
 // From least to most (libvgcode `DEFAULT_RANGES_COLORS`).
