@@ -29,6 +29,7 @@ impl Interlock {
     pub(crate) fn from_settings(
         settings: &Settings,
         top: usize,
+        notes: &mut Vec<String>,
     ) -> Result<Option<Self>, ConfigError> {
         let whole = |key: &str, default: i64| -> Result<i64, ConfigError> {
             Ok(settings.integer(key)?.unwrap_or(default))
@@ -43,7 +44,15 @@ impl Interlock {
         }
         let layers = whole("support_interface_interlock_layers", 2)?.clamp(2, 4) as usize;
         let lines = whole("support_interface_interlock_beam_lines", 2)?.clamp(1, 4) as usize;
-        Ok((top > layers).then_some(Self { layers, lines }))
+        if top <= layers {
+            notes.push(format!(
+                "support_interface_interlock \"1\": {layers} layers woven under the topmost take \
+                 support_interface_top_layers of {} or more; with {top} none is",
+                layers + 1
+            ));
+            return Ok(None);
+        }
+        Ok(Some(Self { layers, lines }))
     }
 }
 
@@ -355,7 +364,7 @@ mod tests {
         {
             settings.insert(*key, Value::One((*value).to_owned()));
         }
-        Interlock::from_settings(&settings, top).unwrap()
+        Interlock::from_settings(&settings, top, &mut Vec::new()).unwrap()
     }
 
     #[test]
@@ -375,6 +384,21 @@ mod tests {
         assert_eq!(asked(&[("support_filament", "2")], 3), None);
         assert_eq!(asked(&[("support_filament", "1")], 3), two);
         assert_eq!(asked(&[("support_filament_matching", "1")], 3), None);
+    }
+
+    #[test]
+    fn too_few_dense_layers_to_weave_are_said() {
+        let settings = Settings::from_json(
+            r#"{"support_interface_interlock": "1", "support_interface_filament": "2"}"#,
+        )
+        .unwrap();
+        let notes = |top: usize| {
+            let mut notes = Vec::new();
+            Interlock::from_settings(&settings, top, &mut notes).unwrap();
+            notes
+        };
+        assert!(notes(3).is_empty());
+        assert!(notes(2)[0].contains("3 or more; with 2 none is"));
     }
 
     #[test]

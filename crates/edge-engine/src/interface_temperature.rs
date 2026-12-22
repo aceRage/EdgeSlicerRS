@@ -14,8 +14,9 @@ struct Asked {
     object: String,
     /// The filament of its dense layers, from 1; 0 for any.
     filament: usize,
-    /// Of its supports' body.
     temperature: i64,
+    /// `support_filament_matching`: the filament is picked wall by wall.
+    matching: bool,
 }
 
 /// Puts the temperatures asked for into `settings`, and says which are not
@@ -52,6 +53,7 @@ pub(crate) fn apply(
                 object: name.clone(),
                 filament: usize::try_from(filament).unwrap_or(0),
                 temperature,
+                matching: set.flag("support_filament_matching")? == Some(true),
             });
         }
     }
@@ -62,10 +64,13 @@ pub(crate) fn apply(
         object,
         filament,
         temperature,
+        matching,
     } in asked
     {
         let why = if filament == 0 || filament > count {
             "no filament of its own is set for the support interface".to_owned()
+        } else if matching {
+            "support_filament_matching picks the filament of the support interface".to_owned()
         } else if model.contains(&filament) {
             format!(
                 "filament {filament} also prints part of a model, so it keeps its own temperatures"
@@ -167,6 +172,9 @@ mod tests {
         };
         let (kept, notes) = said("", &[1]);
         assert!(kept && notes[0].contains("no filament of its own"));
+        let matched = r#", "support_interface_filament": "2", "support_filament_matching": "1""#;
+        let (kept, notes) = said(matched, &[1]);
+        assert!(kept && notes[0].contains("support_filament_matching"));
         let (kept, notes) = said(r#", "support_interface_filament": "2""#, &[1, 2]);
         assert!(kept && notes[0].contains("prints part of a model"));
         let (kept, notes) = said(r#", "support_interface_filament": "1""#, &[2]);

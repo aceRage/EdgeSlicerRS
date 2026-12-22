@@ -370,6 +370,11 @@ impl SupportSettings {
             }
             None => defaults.first_layer_density,
         };
+        let top_layers = count(
+            "support_interface_top_layers",
+            defaults.interface_top_layers,
+        )?;
+        let interlock = crate::Interlock::from_settings(settings, top_layers, &mut unsupported)?;
         Ok(Self {
             enabled,
             style,
@@ -394,13 +399,7 @@ impl SupportSettings {
             interface_loops: flag("support_interface_loop_pattern", defaults.interface_loops)?,
             filament: count("support_filament", defaults.filament)?,
             interface_filament: count("support_interface_filament", defaults.interface_filament)?,
-            interlock: crate::Interlock::from_settings(
-                settings,
-                count(
-                    "support_interface_top_layers",
-                    defaults.interface_top_layers,
-                )?,
-            )?,
+            interlock,
             // -1 stands for "as many as at the top".
             interface_bottom_layers: match settings.integer("support_interface_bottom_layers")? {
                 Some(-1) => count(

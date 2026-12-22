@@ -801,6 +801,12 @@ Working:
     `support_interface_filament`), the plate's or an object's: those lines
     take their turn with that filament, and those any will do for go on in
     the tool in hand (`support_filaments`).
+  - A temperature for a filament that prints nothing but support
+    (`support_interface_nozzle_temperature`, `interface_temperature`): its
+    own for the whole plate, with a note where it cannot be used.
+  - Dense layers woven into the body in stripes of both filaments
+    (`support_interface_interlock`, `edge_support::Interlock`), for normal
+    supports and trees of every style.
   - A part's own dense layers of support (EdgeSlicer's support groups,
     PrintObject.cpp `support_groups`): how many above and below, their
     spacing, their loop and their filament. The supports are built once for

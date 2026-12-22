@@ -645,6 +645,15 @@ pub(super) fn toggles(settled: &Settings, filaments: usize) -> Toggles {
         ],
         have_support_material && have_support_interface,
     );
+    // The dense layers' temperature needs a filament of their own.
+    t.line(
+        "support_interface_nozzle_temperature",
+        config.whole("support_interface_filament") != 0,
+    );
+    t.field(
+        "support_interface_nozzle_temperature",
+        have_support_material && have_support_interface && !config.on("support_filament_matching"),
+    );
 
     let can_over_support = have_support_material && config.number("support_top_z_distance") > 0.0;
     t.field("over_support_surfaces", can_over_support);
@@ -1213,6 +1222,18 @@ mod tests {
 
     fn with(json: &str) -> Toggles {
         toggles(&Settings::from_json(json).unwrap(), 1)
+    }
+
+    #[test]
+    fn the_dense_layers_temperature_needs_a_filament_of_their_own() {
+        let key = "support_interface_nozzle_temperature";
+        assert!(with(r#"{"enable_support": "1"}"#).hidden(key));
+        let own = with(r#"{"enable_support": "1", "support_interface_filament": "2"}"#);
+        assert!(!own.hidden(key) && !own.off(key));
+        assert!(with(r#"{"support_interface_filament": "2"}"#).off(key));
+        let matching = r#"{"enable_support": "1", "support_interface_filament": "2",
+            "support_filament_matching": "1"}"#;
+        assert!(with(matching).off(key));
     }
 
     #[test]
