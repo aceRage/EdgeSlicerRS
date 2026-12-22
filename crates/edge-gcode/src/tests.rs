@@ -2448,11 +2448,20 @@ fn short_layers_are_slowed_to_give_them_time_to_cool() {
     assert_eq!(plain.filament_mm, slowed.filament_mm);
 }
 
+fn auxiliary_fan(speed: i32) -> crate::AuxiliaryFan {
+    crate::AuxiliaryFan {
+        index: 2,
+        speed,
+        first_speed: 0,
+        first_layers: 1,
+        full_speed_layer: 0,
+    }
+}
+
 #[test]
 fn the_auxiliary_fan_comes_on_after_the_first_layers() {
     let settings = PrintSettings {
-        auxiliary_fan: true,
-        additional_cooling_fan_speed: 50.0,
+        auxiliary_fans: vec![auxiliary_fan(50)],
         ..basic()
     };
     let text = printed(3, &settings);
@@ -4320,6 +4329,47 @@ fn an_edge_that_curled_up_waits_for_its_own_object() {
 }
 
 #[test]
+fn the_way_to_a_copy_of_a_pass_is_slowed_for_its_height() {
+    let walls = [[wall(0.0, 0.0, 10.0, 0)], [wall(30.0, 0.0, 10.0, 0)]];
+    let pass = Pass {
+        anchor: 0.4,
+        top: 0.45,
+        height: 0.25,
+    };
+    let first = [walls[0][0].clone(), walls[1][0].clone()];
+    let [first] = one_layer(&first, &[0..1, 1..2], &[]);
+    let of_pass = |copy: usize| Layer {
+        z: [0.4, 0.45][copy],
+        pass: Some(pass),
+        ..one_layer(&walls[copy], std::slice::from_ref(&(0..1)), &[])[0]
+    };
+    let mut settings = PrintSettings {
+        travel_speed: 300.0,
+        default_acceleration: 5000.0,
+        travel_acceleration: 6000.0,
+        height_slowdown: Some(crate::HeightSlowdown {
+            start: 0.3,
+            end: 0.4,
+            speeds: [90.0, 50.0],
+            accelerations: [4000.0, 1000.0],
+        }),
+        slow_down_for_layer_cooling: false,
+        ..basic()
+    };
+    settings.plate.labels = vec![copy_at("a", 0, 1, 0.0), copy_at("b", 1, 2, 30.0)];
+    let (text, _) = print(&[first, of_pass(0), of_pass(1)], &settings);
+    let pass = text.split(";LAYER_CHANGE").nth(2).unwrap();
+    // The last lift goes to no line.
+    let (pass, _) = pass.rsplit_once("; stop printing").unwrap();
+    let most = (pass.lines())
+        .filter(|line| line.contains(" X") || line.contains(" Z"))
+        .filter_map(|line| line.split_once(" F")?.1.parse::<f64>().ok())
+        .fold(0.0, f64::max);
+    assert_eq!(most, 3000.0, "{pass}");
+    assert!(pass.contains("1000") && !pass.contains("6000"), "{pass}");
+}
+
+#[test]
 fn each_copy_of_a_pass_has_its_own_supports_beneath() {
     // Two copies printed in one pass, over nothing but supports: the lower
     // one with none noted, so that its wall is a bridge, and the upper one
@@ -6097,7 +6147,7 @@ fn the_chamber_is_heated_before_the_start_gcode_and_put_off_at_the_end() {
     let heated = PrintSettings {
         activate_chamber_temp_control: true,
         chamber_temperature: 45.0,
-        auxiliary_fan: true,
+        auxiliary_fans: vec![auxiliary_fan(0)],
         ..profile(&[("start", "START"), ("end", "END")])
     };
     let text = printed(1, &heated);
@@ -7181,4 +7231,41 @@ fn two_nozzles_without_a_grouping_are_refused() {
         error.to_string().contains("which nozzle each filament"),
         "{error}"
     );
+}
+
+#[test]
+fn a_part_is_slowed_as_it_grows() {
+    let slowed = PrintSettings {
+        travel_speed: 200.0,
+        inner_wall_speed: 100.0,
+        outer_wall_speed: 100.0,
+        sparse_infill_speed: 100.0,
+        default_acceleration: 5000.0,
+        travel_acceleration: 6000.0,
+        height_slowdown: Some(crate::HeightSlowdown {
+            start: 0.3,
+            end: 0.5,
+            speeds: [90.0, 50.0],
+            accelerations: [4000.0, 1000.0],
+        }),
+        slow_down_for_layer_cooling: false,
+        ..basic()
+    };
+    let text = printed(3, &slowed);
+    // On the layer at 0.4 halfway: 70 mm/s and 2500 mm/s², the way
+    // there as well, but not down onto it, as in the reference.
+    let second = text.split(";LAYER_CHANGE").nth(2).unwrap();
+    let third = text.split(";LAYER_CHANGE").nth(3).unwrap();
+    let most = |layer: &str| {
+        (layer.lines())
+            .filter(|line| line.contains(" X"))
+            .filter_map(|line| line.split_once(" F")?.1.parse::<f64>().ok())
+            .fold(0.0, f64::max)
+    };
+    assert_eq!((most(second), most(third)), (4200.0, 3000.0), "{text}");
+    assert!(
+        second.contains("2500") && !second.contains("6000"),
+        "{second}"
+    );
+    assert!(third.contains("1000") && !third.contains("5000"), "{third}");
 }

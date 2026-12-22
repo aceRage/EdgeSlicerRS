@@ -140,7 +140,19 @@ impl Clock {
         }
     }
 
-    fn pace(&self, start: Start, laid: &Laid<'_>) -> Pace {
+    /// How long each line of a layer's text takes.
+    pub(crate) fn lines(&self, start: Start, text: &[u8]) -> Vec<f64> {
+        let mut before = self.before(start);
+        let head = before.lines().count();
+        before.push_str(&String::from_utf8_lossy(text));
+        let limits = self.limits.unwrap_or_default();
+        edge_time::estimate(&before, &limits, edge_time::Model::Reference)
+            .by_line
+            .split_off(head)
+    }
+
+    /// The G-code that has the estimator start where a layer does.
+    fn before(&self, start: Start) -> String {
         let mut text = format!("T{}\nM83\n", start.tool);
         for (_, line) in &self.told {
             text.push_str(line);
@@ -151,6 +163,11 @@ impl Clock {
             "G92 X{x:.3} Y{y:.3} Z{z:.3} E0\nG1 F{}\n",
             start.feedrate
         ));
+        text
+    }
+
+    fn pace(&self, start: Start, laid: &Laid<'_>) -> Pace {
+        let mut text = self.before(start);
         let mut free = vec![false; text.lines().count()];
         let head = free.len();
         text.push_str(&String::from_utf8_lossy(laid.text));

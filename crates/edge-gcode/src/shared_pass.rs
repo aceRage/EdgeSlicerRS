@@ -196,12 +196,20 @@ impl Writer<'_> {
         if let Some(pass) = &mut self.state.pass {
             (pass.pending, pass.changed) = (false, false);
         }
+        // Slowed towards a line that is for its height, its acceleration too
+        // (the reference holds only the speed down here).
+        let limit = self.limit;
         let acceleration = if s.default_acceleration > 0.0 {
-            s.travel_acceleration
+            limit.map_or(s.travel_acceleration, |limit| {
+                s.travel_acceleration.min(limit.acceleration.round())
+            })
         } else {
             0.0
         };
-        let jerk = s.jerks.map_or(0.0, |jerks| jerks.travel);
+        let jerk = s.jerks.map_or(0.0, |jerks| {
+            let limit = limit.filter(|_| !s.bambu);
+            limit.map_or(jerks.travel, |limit| jerks.travel.min(limit.speed))
+        });
         self.accelerate_and_jerk(true, acceleration, jerk)?;
         self.retract(false)?;
         self.flush_labels()?;
@@ -211,7 +219,7 @@ impl Writer<'_> {
         self.pass_height(safe)?;
         let length = self.state.position.map_or(0.0, |from| distance(from, to));
         if self.state.position != Some(to) {
-            self.go(to, None, s.travel_speed, length)?;
+            self.go(to, None, self.travel_speed(), length)?;
         }
         self.pass_height(target)?;
         Ok(true)
@@ -222,12 +230,12 @@ impl Writer<'_> {
         if self.state.height == Some(z) {
             return Ok(());
         }
-        let s = self.settings;
-        self.feed(s.z_speed);
+        let speed = self.climb_speed();
+        self.feed(speed);
         let feed_word = self.feed_word();
         writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
         if let Some(height) = self.state.height {
-            self.spend((height - z).abs() / s.z_speed);
+            self.spend((height - z).abs() / speed);
         }
         self.state.height = Some(z);
         Ok(())

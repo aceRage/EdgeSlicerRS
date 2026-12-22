@@ -95,6 +95,9 @@ pub struct PrintSettings {
     /// the line hangs over; zero for the wall's own speed.
     pub enable_overhang_speed: bool,
     pub overhang_speeds: [FloatOrPercent; 4],
+    /// The speed of a wall with nothing under it at all, where the
+    /// filament gives one of its own (`filament_overhang_totally_speed`).
+    pub unsupported_speed: Option<f64>,
     /// Outer walls kept out of the printer's resonance band
     /// (`resonance_avoidance`): a wall speed from `min_resonance_avoidance_speed`
     /// up to below `max_resonance_avoidance_speed` is moved to the nearer
@@ -167,6 +170,11 @@ pub struct PrintSettings {
     pub z_speed: f64,
     /// Most plastic the hot end can melt, in mm³/s; zero for no limit.
     pub filament_max_volumetric_speed: f64,
+    /// The same as fitted to a line's height `h` and width `w`, in mm:
+    /// `a·h² + b·w² + c·h·w + d·h + e·w + f`, where the filament is to be
+    /// held to that too (`filament_adaptive_volumetric_speed`,
+    /// `volumetric_speed_coefficients`).
+    pub volumetric_fit: Option<[f64; 6]>,
 
     pub retraction_length: f64,
     pub retraction_speed: f64,
@@ -322,10 +330,12 @@ pub struct PrintSettings {
     /// `circle_compensation_speed`, the speed its compensation was
     /// measured at. Zero leaves them at the walls' own speeds.
     pub circle_compensation_speed: f64,
-    /// Whether the printer has a second, auxiliary fan, and its speed in
-    /// percent once the first layers are down.
-    pub auxiliary_fan: bool,
-    pub additional_cooling_fan_speed: f64,
+    /// The printer's auxiliary fans, the standard one first; none where it
+    /// has none (`auxiliary_fan`).
+    pub auxiliary_fans: Vec<crate::AuxiliaryFan>,
+    /// How many seconds ahead of an overhang the part fan is raised for it
+    /// (`pre_start_fan_time`): 0 where `fan_speedup_time` moves every rise.
+    pub pre_start_fan_time: f64,
     /// The filament is changed by hand (`manual_filament_change`).
     pub manual_filament_change: bool,
     /// The least the part fan is run at where it runs at all, as `M106 S`
@@ -408,6 +418,9 @@ pub struct PrintSettings {
     /// Another for each speed, flow and acceleration
     /// (`adaptive_pressure_advance`); none with the filament's off.
     pub adaptive_advance: Option<crate::AdaptiveAdvance>,
+    /// A part slowed as it grows taller (`enable_height_slowdown`), where
+    /// asked.
+    pub height_slowdown: Option<crate::HeightSlowdown>,
 
     /// The printer's and filament's own G-code, as templates. Without a
     /// start template a generic preamble is written instead.
@@ -594,6 +607,7 @@ impl Default for PrintSettings {
             unsupported_wall_last: false,
             enable_overhang_speed: true,
             overhang_speeds: [FloatOrPercent::Value(0.0); 4],
+            unsupported_speed: None,
             resonance_avoidance: None,
             slowdown_for_curled_perimeters: false,
             overhang_shadow: None,
@@ -621,6 +635,7 @@ impl Default for PrintSettings {
             travel_speed: 120.0,
             z_speed: 120.0,
             filament_max_volumetric_speed: 0.0,
+            volumetric_fit: None,
             retraction_length: 0.8,
             retraction_speed: 30.0,
             deretraction_speed: 0.0,
@@ -690,7 +705,8 @@ impl Default for PrintSettings {
             slow_down_min_speed: 10.0,
             dont_slow_down_outer_wall: false,
             circle_compensation_speed: 200.0,
-            auxiliary_fan: false,
+            auxiliary_fans: Vec::new(),
+            pre_start_fan_time: 0.0,
             manual_filament_change: false,
             part_fan_floor: 0,
             activate_chamber_temp_control: false,
@@ -698,7 +714,6 @@ impl Default for PrintSettings {
             fan_timing: None,
             rate_smoothing: None,
             layer_times: None,
-            additional_cooling_fan_speed: 0.0,
             skirt_speed: 50.0,
             support_speed: 80.0,
             support_interface_speed: 80.0,
@@ -726,6 +741,7 @@ impl Default for PrintSettings {
             limits: None,
             pressure_advance: None,
             adaptive_advance: None,
+            height_slowdown: None,
             machine_start_gcode: None,
             machine_end_gcode: None,
             before_layer_change_gcode: None,
@@ -784,7 +800,47 @@ impl Default for PrintSettings {
     }
 }
 
+/// A filament's own overhang and bridge speeds, in mm/s; 0 leaves the
+/// wall, or the bridge, at its own.
+struct OwnOverhangs {
+    enabled: bool,
+    speeds: [f64; 4],
+    unsupported: f64,
+    bridge: f64,
+}
+
+/// The six numbers of a volumetric speed fit; none where there are more or
+/// fewer, one is no number, or all are 0, which is no fit (PrintConfig.cpp
+/// `parse_volumetric_speed_coefficients`).
+fn volumetric_fit(text: &str) -> Option<[f64; 6]> {
+    let numbers: Vec<f64> = (text.split_whitespace())
+        .map(|word| word.parse().ok().filter(|number: &f64| number.is_finite()))
+        .collect::<Option<_>>()?;
+    let fit: [f64; 6] = numbers.try_into().ok()?;
+    fit.iter().any(|number| *number != 0.0).then_some(fit)
+}
+
 impl PrintSettings {
+    /// The most the hot end can melt for a line of this height and width,
+    /// in mm³/s, 0 for no limit (PrintConfig.hpp
+    /// `adaptive_max_volumetric_speed`). A fit that comes to nothing or
+    /// less is a bad one, and is left aside.
+    pub(crate) fn most_melted(&self, flow: &Flow) -> f64 {
+        let most = self.filament_max_volumetric_speed;
+        let Some([a, b, c, d, e, f]) = self.volumetric_fit else {
+            return most;
+        };
+        let (h, w) = (flow.height, flow.width);
+        let fitted = a * h * h + b * w * w + c * h * w + d * h + e * w + f;
+        if fitted.is_nan() || fitted <= 0.0 {
+            most
+        } else if most > 0.0 {
+            most.min(fitted)
+        } else {
+            fitted
+        }
+    }
+
     /// How the printer is told a pressure advance.
     pub(crate) fn advance_firmware(&self) -> crate::AdvanceFirmware {
         use crate::AdvanceFirmware as Firmware;
@@ -1130,6 +1186,95 @@ impl PrintSettings {
             None => None,
         };
         // PressureEqualizer.cpp, its constructor.
+        // A filament's own overhang speeds in place of the process's, all
+        // of them at once (PrintConfig.cpp `filament_overhang_override`).
+        // `nil` leaves a setting at its default.
+        let given = |key: &str| {
+            first_text(key)
+                .filter(|text| text.trim() != "nil")
+                .is_some()
+        };
+        let own_flag = |key: &str, default: bool| {
+            if given(key) {
+                flag(key, default)
+            } else {
+                Ok(default)
+            }
+        };
+        let overhangs = if own_flag("override_process_overhang_speed", false)? {
+            let speed = |key: &str, default: f64| -> Result<f64, ConfigError> {
+                Ok(first(key)?.unwrap_or(default).clamp(0.0, f64::MAX))
+            };
+            Some(OwnOverhangs {
+                enabled: own_flag("filament_enable_overhang_speed", true)?,
+                speeds: [
+                    speed("filament_overhang_1_4_speed", 0.0)?,
+                    speed("filament_overhang_2_4_speed", 0.0)?,
+                    speed("filament_overhang_3_4_speed", 0.0)?,
+                    speed("filament_overhang_4_4_speed", 0.0)?,
+                ],
+                unsupported: speed("filament_overhang_totally_speed", 10.0)?,
+                bridge: speed("filament_bridge_speed", 25.0)?,
+            })
+        } else {
+            None
+        };
+        // The standard fan, and the optional one where it is driven by
+        // itself or along with the standard one (PrintConfig.cpp
+        // `collect_aux_fan_slots`).
+        let auxiliary_fans = if flag("auxiliary_fan", false)? {
+            let off_layers = match number("close_additional_fan_first_x_layers", -1.0)? {
+                // As many layers as the part fan is kept off for
+                // (PrintConfig.hpp `aux_fan_initial_layers`).
+                layers if layers < 0.0 => number(
+                    "close_fan_the_first_x_layers",
+                    defaults.close_fan_the_first_x_layers as f64,
+                )?
+                .max(0.0),
+                layers => layers,
+            };
+            let standard = crate::AuxiliaryFan {
+                index: 2,
+                speed: number("additional_cooling_fan_speed", 0.0)? as i32,
+                first_speed: number("first_x_layer_fan_speed", 0.0)? as i32,
+                first_layers: off_layers as i32,
+                full_speed_layer: number("additional_fan_full_speed_layer", 0.0)? as i32,
+            };
+            let mut fans = vec![standard];
+            if flag("aux_fan_independent_control", false)? {
+                fans.push(crate::AuxiliaryFan {
+                    index: 10,
+                    speed: number("optional_cooling_fan_speed", 0.0)? as i32,
+                    first_speed: number("first_x_layer_optional_fan_speed", 0.0)? as i32,
+                    first_layers: number("close_optional_fan_first_x_layers", 1.0)? as i32,
+                    full_speed_layer: number("optional_fan_full_speed_layer", 0.0)? as i32,
+                });
+            } else if flag("sync_auxiliary_fan_to_second_fan", false)? {
+                fans.push(crate::AuxiliaryFan {
+                    index: 10,
+                    ..standard
+                });
+            }
+            fans
+        } else {
+            Vec::new()
+        };
+        let height_slowdown = if flag("enable_height_slowdown", false)? {
+            Some(crate::HeightSlowdown {
+                start: number("slowdown_start_height", 0.0)?,
+                end: number("slowdown_end_height", 400.0)?,
+                speeds: [
+                    number("slowdown_start_speed", 1000.0)?,
+                    number("slowdown_end_speed", 1000.0)?,
+                ],
+                accelerations: [
+                    number("slowdown_start_acc", 100_000.0)?,
+                    number("slowdown_end_acc", 100_000.0)?,
+                ],
+            })
+        } else {
+            None
+        };
         let slope = number("max_volumetric_extrusion_rate_slope", 0.0)?;
         let rate_smoothing = if slope > 0.0 {
             Some(RateSmoothing {
@@ -1164,11 +1309,20 @@ impl PrintSettings {
             ironing_fan_speed: first("ironing_fan_speed")?.filter(|speed| *speed >= 0.0),
             support_interface_fan_speed: first("support_material_interface_fan_speed")?
                 .filter(|speed| *speed >= 0.0),
-            bridge_speed: number("bridge_speed", defaults.bridge_speed)?,
+            bridge_speed: match overhangs.as_ref().map(|own| own.bridge) {
+                Some(own) if own >= 0.5 => own,
+                _ => number("bridge_speed", defaults.bridge_speed)?,
+            },
             gap_infill_speed: number("gap_infill_speed", defaults.gap_infill_speed)?,
             detect_overhang_wall: flag("detect_overhang_wall", defaults.detect_overhang_wall)?,
             unsupported_wall_last: flag("unsupported_wall_last", defaults.unsupported_wall_last)?,
-            enable_overhang_speed: flag("enable_overhang_speed", defaults.enable_overhang_speed)?,
+            enable_overhang_speed: match &overhangs {
+                Some(own) => own.enabled,
+                None => flag("enable_overhang_speed", defaults.enable_overhang_speed)?,
+            },
+            unsupported_speed: (overhangs.as_ref())
+                .map(|own| own.unsupported)
+                .filter(|speed| *speed >= 0.5),
             resonance_avoidance: if flag("resonance_avoidance", false)? {
                 Some((
                     number("min_resonance_avoidance_speed", 70.0)?,
@@ -1177,12 +1331,15 @@ impl PrintSettings {
             } else {
                 None
             },
-            overhang_speeds: [
-                listed_share("overhang_1_4_speed", defaults.overhang_speeds[0])?,
-                listed_share("overhang_2_4_speed", defaults.overhang_speeds[1])?,
-                listed_share("overhang_3_4_speed", defaults.overhang_speeds[2])?,
-                listed_share("overhang_4_4_speed", defaults.overhang_speeds[3])?,
-            ],
+            overhang_speeds: match &overhangs {
+                Some(own) => own.speeds.map(FloatOrPercent::Value),
+                None => [
+                    listed_share("overhang_1_4_speed", defaults.overhang_speeds[0])?,
+                    listed_share("overhang_2_4_speed", defaults.overhang_speeds[1])?,
+                    listed_share("overhang_3_4_speed", defaults.overhang_speeds[2])?,
+                    listed_share("overhang_4_4_speed", defaults.overhang_speeds[3])?,
+                ],
+            },
             slowdown_for_curled_perimeters: flag("slowdown_for_curled_perimeters", false)?,
             over_support_surfaces: flag("over_support_surfaces", false)?,
             over_support_flow: number("over_support_flow", 1.0)?,
@@ -1276,6 +1433,14 @@ impl PrintSettings {
                 "filament_max_volumetric_speed",
                 defaults.filament_max_volumetric_speed,
             )?,
+            volumetric_fit: if first_text("filament_adaptive_volumetric_speed")
+                .is_some_and(|text| text.trim() != "nil")
+                && flag("filament_adaptive_volumetric_speed", false)?
+            {
+                first_text("volumetric_speed_coefficients").and_then(|text| volumetric_fit(text))
+            } else {
+                None
+            },
             retraction_length: overridable("retraction_length", defaults.retraction_length)?,
             retraction_speed: overridable("retraction_speed", defaults.retraction_speed)?,
             deretraction_speed: overridable("deretraction_speed", defaults.deretraction_speed)?,
@@ -1286,6 +1451,7 @@ impl PrintSettings {
             z_hop: overridable("z_hop", defaults.z_hop)?,
             z_offset: number("z_offset", 0.0)? + number("filament_z_offset", 0.0)?,
             lift,
+            height_slowdown,
             travel_slope: number("travel_slope", defaults.travel_slope)?,
             retract_lift_above: number("retract_lift_above", 0.0)?,
             retract_lift_below: number("retract_lift_below", 0.0)?,
@@ -1456,12 +1622,16 @@ impl PrintSettings {
                 defaults.circle_compensation_speed,
             )?
             .max(0.0),
-            auxiliary_fan: flag("auxiliary_fan", false)?,
+            auxiliary_fans,
+            pre_start_fan_time: if number("fan_speedup_time", 0.0)? == 0.0 {
+                number("pre_start_fan_time", 0.0)?
+            } else {
+                0.0
+            },
             manual_filament_change: flag("manual_filament_change", false)?,
             part_fan_floor,
             activate_chamber_temp_control: flag("activate_chamber_temp_control", false)?,
             chamber_temperature: number("chamber_temperature", 0.0)?,
-            additional_cooling_fan_speed: number("additional_cooling_fan_speed", 0.0)?,
             fan_timing: FanTiming::of(
                 number("fan_speedup_time", 0.0)?,
                 flag("fan_speedup_overhangs", true)?,
@@ -3104,6 +3274,69 @@ mod tests {
     }
 
     #[test]
+    fn a_filaments_own_overhang_speeds_replace_the_process_s() {
+        let read = |own: &str| {
+            let json = format!(
+                r#"{{"enable_overhang_speed": "1", "bridge_speed": "50",
+                    "overhang_1_4_speed": "80%", "overhang_4_4_speed": "10"{own}}}"#
+            );
+            PrintSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap()
+        };
+        let plain = read(r#", "filament_bridge_speed": ["33"]"#);
+        assert_eq!(plain.bridge_speed, 50.0);
+        assert_eq!(plain.overhang_speeds[0], FloatOrPercent::Percent(80.0));
+        assert_eq!(plain.unsupported_speed, None);
+        // All of them at once, the ones left out at their defaults.
+        let own = read(
+            r#", "override_process_overhang_speed": ["1"], "filament_overhang_1_4_speed": ["60"],
+                "filament_overhang_2_4_speed": ["nil"], "filament_bridge_speed": ["33"]"#,
+        );
+        assert!(own.enable_overhang_speed);
+        assert_eq!(
+            (own.bridge_speed, own.unsupported_speed),
+            (33.0, Some(10.0))
+        );
+        assert_eq!(
+            own.overhang_speeds,
+            [60.0, 0.0, 0.0, 0.0].map(FloatOrPercent::Value)
+        );
+        // Below half a millimetre a second the process's bridge speed.
+        let off = read(
+            r#", "override_process_overhang_speed": ["1"], "filament_bridge_speed": ["0"],
+                "filament_enable_overhang_speed": ["0"], "filament_overhang_totally_speed": ["0"]"#,
+        );
+        assert!(!off.enable_overhang_speed);
+        assert_eq!((off.bridge_speed, off.unsupported_speed), (50.0, None));
+    }
+
+    #[test]
+    fn a_volumetric_limit_fitted_to_the_line_holds_beside_the_plain_one() {
+        let read = |own: &str| {
+            let json = format!(r#"{{"filament_adaptive_volumetric_speed": ["1"]{own}}}"#);
+            PrintSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap()
+        };
+        let line = |width: f64, height: f64| Flow::new(width, height, 0.4).unwrap();
+        let fit = r#", "volumetric_speed_coefficients": ["100 -10 5 1 20 -4"]"#;
+        // 100·0.04 - 10·0.25 + 5·0.1 + 0.2 + 10 - 4.
+        let own = read(fit);
+        assert!((own.most_melted(&line(0.5, 0.2)) - 8.2).abs() < 1e-6);
+        // Nothing left at this width: a bad fit, which holds nothing.
+        assert_eq!(own.most_melted(&line(0.05, 0.05)), 0.0);
+        let both = read(&format!(r#"{fit}, "filament_max_volumetric_speed": ["6"]"#));
+        assert_eq!(both.most_melted(&line(0.5, 0.2)), 6.0);
+        assert_eq!(both.most_melted(&line(0.05, 0.05)), 6.0);
+        for unusable in [
+            "1 2 3 4 5",
+            "1 2 3 4 5 6 7",
+            "0 0 0 0 0 0",
+            "1 2 3 4 5 x",
+            "",
+        ] {
+            assert_eq!(volumetric_fit(unusable), None, "{unusable}");
+        }
+    }
+
+    #[test]
     fn reads_seams_wipe_lift_and_cooling() {
         let read =
             |json: &str| PrintSettings::from_settings(&Settings::from_json(json).unwrap()).unwrap();
@@ -3147,8 +3380,56 @@ mod tests {
             ),
             (false, 40.0)
         );
-        assert!(settings.reduce_fan_stop_start_freq && settings.auxiliary_fan);
-        assert_eq!(settings.additional_cooling_fan_speed, 50.0);
+        assert!(settings.reduce_fan_stop_start_freq);
+        // Off for as many layers as the part fan, unless told otherwise.
+        let fan = crate::AuxiliaryFan {
+            index: 2,
+            speed: 50,
+            first_speed: 0,
+            first_layers: 1,
+            full_speed_layer: 0,
+        };
+        assert_eq!(settings.auxiliary_fans, [fan]);
+        let fans = |own: &str| {
+            let json = format!(
+                r#"{{"auxiliary_fan": "1", "additional_cooling_fan_speed": ["50"],
+                    "close_fan_the_first_x_layers": ["4"], "optional_cooling_fan_speed": ["70"]{own}}}"#
+            );
+            read(&json).auxiliary_fans
+        };
+        let fan = crate::AuxiliaryFan {
+            first_layers: 4,
+            ..fan
+        };
+        assert_eq!(fans(""), [fan]);
+        // The second along with the first, or by itself.
+        let second = crate::AuxiliaryFan { index: 10, ..fan };
+        let synced = r#", "sync_auxiliary_fan_to_second_fan": "1""#;
+        assert_eq!(fans(synced), [fan, second]);
+        let own = fans(&format!(
+            r#"{synced}, "aux_fan_independent_control": "1", "first_x_layer_optional_fan_speed": ["15"],
+                "optional_fan_full_speed_layer": ["9"], "close_additional_fan_first_x_layers": ["0"]"#
+        ));
+        let first = crate::AuxiliaryFan {
+            first_layers: 0,
+            ..fan
+        };
+        let second = crate::AuxiliaryFan {
+            speed: 70,
+            first_speed: 15,
+            first_layers: 1,
+            full_speed_layer: 9,
+            ..second
+        };
+        assert_eq!(own, [first, second]);
+        // Where the printer's own time moves every rise, this one is left.
+        let early = |own: &str| {
+            read(&format!(r#"{{"pre_start_fan_time": ["2"]{own}}}"#)).pre_start_fan_time
+        };
+        assert_eq!(
+            (early(""), early(r#", "fan_speedup_time": "1""#)),
+            (2.0, 0.0)
+        );
         assert!(
             settings.unsupported.is_empty(),
             "{:?}",

@@ -1442,10 +1442,41 @@ Known gap: typed settings (values are text until a stage needs them).
     Layers are made ready to route on in parallel, a stretch of them at
     a time, ahead of being written, and a routed travel that would
     leave the bed is not made.
+  - A filament's own overhang speeds (`override_process_overhang_speed`)
+    replace the process's all at once: whether walls are slowed over air,
+    the four steps in mm/s, a wall with nothing under it
+    (`filament_overhang_totally_speed`) and bridges
+    (`filament_bridge_speed`).
+  - Adaptive volumetric speed (`filament_adaptive_volumetric_speed`): the
+    most the hot end melts is taken from `volumetric_speed_coefficients`
+    for the line's height and width, where that is less than
+    `filament_max_volumetric_speed`; coefficients that can't be used, or
+    come to nothing for a line, are left aside.
+  - Height slowdown (`enable_height_slowdown`): from
+    `slowdown_start_height` up the speed, acceleration and jerk of the
+    part's lines and of the travel to them are held to a limit that runs
+    evenly to the one at `slowdown_end_height` and stays there; not the
+    skirt's, supports' or the prime tower's, nor the nozzle's way down
+    onto the line (GCode.cpp `height_slowdown_limits`). Bambu Lab's
+    printers are not told the jerk.
   - Cooling: a layer shorter than `slow_down_layer_time`, timed with
     acceleration, is laid out again with its fastest lines slowed, down
     to `slow_down_min_speed`; the part
-    fan follows layer time and the auxiliary fan is driven.
+    fan follows layer time. Each filament's fans are its own from the
+    change to it on, set ahead of the command that takes it up.
+  - Auxiliary fans: the standard one (`M106 P2`) and, where the printer
+    drives it by itself or along with the first
+    (`aux_fan_independent_control`, `sync_auxiliary_fan_to_second_fan`),
+    the optional one (`P10`), each with its speed on its first layers and
+    a ramp up from there.
+  - The part fan raised ahead of an overhang (`pre_start_fan_time`), where
+    `fan_speedup_time` does not move every rise: so many seconds before
+    it, to the line, not past a change of filament nor into another
+    stretch with a fan speed of its own, and not for a bridge over
+    sparse fill. The reference raises it at the same places ahead of
+    overhanging walls, but never ahead of a bridge laid after fill,
+    whatever the time asked for; why is not known, and it is raised
+    there here.
   - Fan speed-up (`fan_speedup_time`, `fan_speedup_overhangs`,
     `fan_kickstart`, set on every Elegoo Centauri Carbon): each layer's
     finished text is read again as the reference's FanMover reads it. A
@@ -5074,9 +5105,9 @@ What is left:
   all of them. On the dome and the funnel it is up to a fifth off on 11
   layers of 25 and 3 of 50: the search for the speed ends on any layer
   from 0.2% short to 1% long, and where the moves hardly reach their
-  speed that is a wide range of speeds. One filament's cooling settings,
-  the one the layer starts with, still go for the whole layer, where the
-  reference slows each filament's lines by its own.
+  speed that is a wide range of speeds. A layer is still slowed by the
+  settings of the filament it starts with, where the reference slows
+  each filament's lines by its own.
 - The Benchy's surfaces: 3445 mm of top surface against 3453 and
   3490 mm of internal bridge against 3480 (3867 and 3630 before the
   top surfaces were made the reference's, under Top surfaces on slopes
