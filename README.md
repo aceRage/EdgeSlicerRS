@@ -1042,8 +1042,9 @@ Known gap: typed settings (values are text until a stage needs them).
   times the square root of two into solid fill, grown in the
   reference's waves within each kind of fill, its touching pieces
   taken as one, so that a surface never jumps a wall into fill it does
-  not touch, and bridges that grow into one another become one
-  (LayerRegion.cpp `process_external_surfaces`,
+  not touch, and bridges that grow into one another become one; the
+  gaps closed in what has grown stay inside the walls, on an object of
+  one region (LayerRegion.cpp `process_external_surfaces`,
   `expand_merge_surfaces`, `expand_bridges_detect_orientations`).
   The bridging options of the reference's Quality tab are followed.
   `bridge_line_width` gives bridges, bridges over infill and
@@ -2461,8 +2462,9 @@ provided stops the export with the variable's name.
 A top surface below the last layer
 keeps only its outer wall, as the reference's `only_one_wall_top` does with
 `top_surface_expansion` at zero (PerimeterGenerator.cpp
-`split_top_surfaces`); the other way of doing it, with an expansion set, is
-not ported. Overhangs are measured as the reference measures them, at the
+`split_top_surfaces`); what stands on that surface and is too narrow for two
+walls a side, such as lettering, has none laid round it. The other way of
+doing it, with an expansion set, is not ported. Overhangs are measured as the reference measures them, at the
 same places (see "Walls over overhangs" below), but only walls are: the
 reference measures the lines of a bridge too, and slows a wall over lines
 of the layer beneath that it expects to curl
