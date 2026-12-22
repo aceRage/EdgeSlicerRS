@@ -136,9 +136,13 @@ pub struct PrintSettings {
     pub initial_layer_infill_speed: f64,
     /// Over how many layers the speeds climb from the first layer's to
     /// their own (`slow_down_layers`; 1 or less for none), counted from
-    /// the first layer above the raft's (`raft_layers`).
+    /// the first layer above the raft's (`over_raft`).
     pub slow_down_layers: usize,
-    pub raft_layers: usize,
+    /// The tops of an object's own layers, in mm over the bed, where it
+    /// stands on a raft: what goes by an object's first layers is told by
+    /// these there, and the layers below them are the raft's. One list for
+    /// each cut of layers among the objects printed by these settings.
+    pub over_raft: Vec<std::sync::Arc<[f64]>>,
     pub travel_speed: f64,
     /// Speed of moves that only change height: `travel_speed_z` or else the
     /// travel speed, held to the machine's Z limit.
@@ -557,7 +561,7 @@ impl Default for PrintSettings {
             initial_layer_speed: 30.0,
             initial_layer_infill_speed: 60.0,
             slow_down_layers: 0,
-            raft_layers: 0,
+            over_raft: Vec::new(),
             travel_speed: 120.0,
             z_speed: 120.0,
             filament_max_volumetric_speed: 0.0,
@@ -1099,7 +1103,7 @@ impl PrintSettings {
             )?,
             initial_layer_speed: number("initial_layer_speed", defaults.initial_layer_speed)?,
             slow_down_layers: number("slow_down_layers", 0.0)?.max(0.0) as usize,
-            raft_layers: number("raft_layers", 0.0)?.max(0.0) as usize,
+            over_raft: Vec::new(),
             initial_layer_infill_speed: number(
                 "initial_layer_infill_speed",
                 defaults.initial_layer_infill_speed,

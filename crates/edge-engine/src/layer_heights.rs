@@ -68,6 +68,25 @@ impl LayerHeights {
         }
     }
 
+    /// These layers over those of a raft, whose heights are `under` from
+    /// the bed up.
+    pub(crate) fn over(&self, under: impl Iterator<Item = f64>) -> Self {
+        let mut top = 0.0;
+        let mut tail: Vec<(f64, f64)> = under
+            .map(|height| {
+                top += height;
+                (height, top)
+            })
+            .collect();
+        tail.extend((0..self.count).map(|at| (self.height_of(at), top + self.top_of(at))));
+        Self {
+            first: self.first,
+            rest: self.rest,
+            count: tail.len(),
+            tail,
+        }
+    }
+
     fn changed(&self, index: usize) -> Option<(f64, f64)> {
         let from = self.count - self.tail.len();
         self.tail.get(index.checked_sub(from)?).copied()

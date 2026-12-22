@@ -5293,9 +5293,11 @@ fn speeds_climb_from_the_first_layers_over_the_slowed_down_layers() {
         feeds("Sparse infill")[1..],
         [110.0, 140.0, 170.0, 200.0, 200.0]
     );
-    // Above a raft of two layers, from the first layer above it.
+    // Above a raft, the object's layers from the third on: its first takes
+    // the first layer's speeds though it is not on the bed (GCode.cpp
+    // `object_layer_over_raft`), and they climb from there.
     let raft = PrintSettings {
-        raft_layers: 2,
+        over_raft: vec![[0.6, 0.8, 1.0, 1.2].into()],
         ..settings.clone()
     };
     let text = printed(6, &raft);
@@ -5304,7 +5306,7 @@ fn speeds_climb_from_the_first_layers_over_the_slowed_down_layers() {
         .skip(1)
         .map(|layer| feed_of(layer, "Outer wall").unwrap() / 60.0)
         .collect();
-    assert_eq!(walls[1..], [120.0, 120.0, 60.0, 80.0, 100.0]);
+    assert_eq!(walls[1..], [120.0, 40.0, 60.0, 80.0, 100.0]);
     // One layer or none: nothing slowed.
     let text = printed(
         3,

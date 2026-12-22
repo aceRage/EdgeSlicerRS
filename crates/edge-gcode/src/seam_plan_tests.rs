@@ -269,6 +269,7 @@ fn places_are_measured_from_the_middle_of_the_object_they_are_of() {
         wall(square(150.5, 100.5, 9.0), 1, false),
     ];
     let object = |x: f64, side: f64| SeamObject {
+        lift: 0.0,
         min: Point2::from_mm(x, 100.0),
         max: Point2::from_mm(x + side, 100.0 + side),
         centre: Point2::from_mm(x + side / 2.0, 100.0 + side / 2.0),
@@ -310,6 +311,7 @@ fn an_object_has_its_seams_where_it_asks_for_them() {
         wall(square(150.0, 100.0, 10.0), 0, false),
     ];
     let object = |x: f64, side: f64, seam: Option<Seam>| SeamObject {
+        lift: 0.0,
         min: Point2::from_mm(x, 100.0),
         max: Point2::from_mm(x + side, 100.0 + side),
         centre: Point2::from_mm(x + side / 2.0, 100.0 + side / 2.0),
@@ -922,6 +924,7 @@ fn a_seam_goes_where_the_parts_surface_is_least_seen() {
     );
     fn object(mesh: Option<SeamMesh<'_>>) -> [SeamObject<'_>; 1] {
         [SeamObject {
+            lift: 0.0,
             min: Point2::from_mm(0.0, 0.0),
             max: Point2::from_mm(24.0, 10.0),
             centre: Point2::from_mm(12.0, 5.0),
@@ -1044,6 +1047,7 @@ fn a_seam_goes_where_two_parts_meet() {
         parts: &[SeamPart<'_>],
     ) -> (Plan, Vec<(f64, f64)>) {
         let objects = [SeamObject {
+            lift: 0.0,
             min: Point2::from_mm(0.0, 0.0),
             max: Point2::from_mm(20.0, 10.0),
             centre: Point2::from_mm(10.0, 5.0),
@@ -1199,6 +1203,7 @@ fn seams_go_where_they_are_painted_on_and_not_where_painted_off() {
         blockers: &[[[f32; 3]; 3]],
     ) -> Vec<(f64, f64)> {
         let objects = [SeamObject {
+            lift: 0.0,
             min: Point2::from_mm(0.0, 0.0),
             max: Point2::from_mm(20.0, 20.0),
             centre: Point2::from_mm(10.0, 10.0),

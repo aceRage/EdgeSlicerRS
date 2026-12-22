@@ -76,7 +76,8 @@ pub struct SeamScene<'a> {
     /// The objects on the plate; with none, everything is one object
     /// measured from the bed's corner.
     pub objects: &'a [SeamObject<'a>],
-    /// The height of the bed in the meshes' coordinates, in mm.
+    /// The height of the bed in the meshes' coordinates, in mm, but for
+    /// what an object is lifted by ([`SeamObject::lift`]).
     pub floor: f64,
     /// Whether seams are moved to where the parts of an object meet, for
     /// the positions that line seams up by their score
@@ -97,6 +98,9 @@ pub struct SeamObject<'a> {
     /// Where its seams are reckoned from: the middle of its bounds (the
     /// reference's `PrintObject::center_offset` and instance shift).
     pub centre: Point2,
+    /// How far the raft it stands on lifts it from where its mesh has it,
+    /// in mm.
+    pub lift: f64,
     /// Its surface, for how visible each place on it is; without one,
     /// nothing is known of that.
     pub mesh: Option<SeamMesh<'a>>,
@@ -669,7 +673,7 @@ impl Plan {
                 let middle = [
                     frames[object].centre.x as f64 * 1e-6,
                     frames[object].centre.y as f64 * 1e-6,
-                    scene.floor,
+                    scene.floor - own.lift,
                 ];
                 [own.enforcers, own.blockers].map(|triangles| {
                     Painted::new(triangles.iter().map(|corners| {
@@ -1180,11 +1184,12 @@ pub fn measure_seams(scene: &SeamScene<'_>, setup: Seam) -> SeamMeasures {
             let seen: Vec<Option<Visibility>> = (0..frames.len())
                 .into_par_iter()
                 .map(|object| {
-                    let mesh = scene.objects.get(object)?.mesh?;
+                    let own = scene.objects.get(object)?;
+                    let (mesh, lift) = (own.mesh?, own.lift);
                     let setup = frames[object].seam;
-                    matches!(setup, Seam::Back | Seam::Random)
-                        .not()
-                        .then(|| visibility(&mesh, frames[object].centre, scene.floor, setup))
+                    matches!(setup, Seam::Back | Seam::Random).not().then(|| {
+                        visibility(&mesh, frames[object].centre, scene.floor - lift, setup)
+                    })
                 })
                 .collect();
             (seen, started.elapsed())
@@ -1220,8 +1225,15 @@ fn part_joints_of(scene: &SeamScene<'_>, object: usize, centre: Point2) -> Optio
     if own.parts.is_empty() {
         return None;
     }
-    let middle = [centre.x as f64 * 1e-6, centre.y as f64 * 1e-6, scene.floor];
-    let body = |part: &SeamPart<'_>, own: bool| JointBody {
+    // An object beside it stands on the same floor, lifted by its own raft.
+    let middle = |lift: f64| {
+        [
+            centre.x as f64 * 1e-6,
+            centre.y as f64 * 1e-6,
+            scene.floor - lift,
+        ]
+    };
+    let body = |part: &SeamPart<'_>, own: bool, middle: [f64; 3]| JointBody {
         mesh: Triangles {
             vertices: (part.vertices.iter())
                 .map(|vertex| {
@@ -1232,7 +1244,8 @@ fn part_joints_of(scene: &SeamScene<'_>, object: usize, centre: Point2) -> Optio
         },
         own,
     };
-    let mut parts: Vec<(&SeamPart<'_>, bool)> = own.parts.iter().map(|part| (part, true)).collect();
+    let mut parts: Vec<(&SeamPart<'_>, bool, f64)> =
+        (own.parts.iter().map(|part| (part, true, own.lift))).collect();
     if own.alone {
         // Other objects whose bounds come near this one's; the finder
         // looks closer.
@@ -1246,7 +1259,7 @@ fn part_joints_of(scene: &SeamScene<'_>, object: usize, centre: Point2) -> Optio
         for (_, other) in
             (scene.objects.iter().enumerate()).filter(|(at, other)| *at != object && near(other))
         {
-            parts.extend(other.parts.iter().map(|part| (part, false)));
+            parts.extend((other.parts.iter()).map(|part| (part, false, other.lift)));
         }
     }
     // A part alone meets nothing.
@@ -1254,7 +1267,7 @@ fn part_joints_of(scene: &SeamScene<'_>, object: usize, centre: Point2) -> Optio
         return None;
     }
     let bodies: Vec<JointBody> = (parts.par_iter())
-        .map(|&(part, own)| body(part, own))
+        .map(|&(part, own, lift)| body(part, own, middle(lift)))
         .collect();
     part_joints(&bodies)
 }

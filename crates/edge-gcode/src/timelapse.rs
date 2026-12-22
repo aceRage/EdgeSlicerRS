@@ -60,7 +60,7 @@ fn region(contour: Polygon) -> ExPolygon {
 }
 
 /// A copy's box on the plate, in mm (`get_real_instance_bbox`: the
-/// instance's box; no raft is printed here, so nothing is added for one).
+/// instance's box, as high as it stands on its raft where it has one).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Box3 {
     pub min: [f64; 3],

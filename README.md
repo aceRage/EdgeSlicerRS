@@ -359,8 +359,7 @@ Working:
   50% over one layer 472.5 against 472.5), and on the three plates of
   `mcbrim_test.3mf` at 70% the solid fill is 2.92 m, 1.45 m and 1.45 m
   shorter than at 100% in the reference's files and 2.90 m, 1.46 m and
-  1.45 m here. Not as the reference: it does none of this for a part
-  on a raft, and no raft is printed here, so every part is on the bed.
+  1.45 m here. A part on a raft has none of this.
 - A precise height (`precise_z_height`): layers are laid from the bed
   up for as long as the middle of one is still inside the part, so the
   last ends up to half a layer above or below the part's top; with this
@@ -780,8 +779,8 @@ Working:
     together as those of objects of their own heights are. Their support
     lines go at their object's speeds (`edge_gcode::Layer::support_own`).
     A support option the engine does not do yet is found by asking
-    `edge-support`, so one it learns is followed on an object with it;
-    a raft set on an object stays a note.
+    `edge-support`, so one it learns is followed on an object with it.
+    An object on a raft is a group of its own.
   - An object's own seams (`seam_position`, `seam_prefer_part_joints`,
     `staggered_inner_seams`; SeamPlacer.cpp `init`).
   - `edge_engine::settable(key)` says whether the reference reads a
@@ -2615,7 +2614,7 @@ first of the two purposely different below:
   internal bridge, as in the reference; it was ordinary solid fill.
 - `raft_layers` with supports off, and `timelapse_type` 1 (smooth) in one
   filament: the reference lays the raft, and a prime tower for the photos.
-  Neither is printed here yet, and a note now says so.
+  Rafts are printed since; the tower is not, and a note says so.
 
 Different on purpose:
 
