@@ -3121,6 +3121,7 @@ fn a_new_nozzle_lays_its_block_on_the_tower_move_by_move() {
     let layer = Layer {
         wipe: Some(TowerWipe {
             start: at(40.0, 40.0),
+            load: &[],
             strokes: &strokes,
             flow,
             wipe_path: &[],
@@ -3311,6 +3312,7 @@ fn what_the_tool_in_use_lays_on_the_tower_first_comes_before_its_change() {
                 ram: Some(Ram {
                     lines: &ram,
                     speed: 50.0,
+                    moves: &[],
                     park: Point2::from_mm(50.0, 51.0),
                 }),
                 enter: &enter,
@@ -3375,6 +3377,7 @@ fn a_rammed_filament_is_laid_by_the_tool_being_put_away() {
             ram: Some(Ram {
                 lines: &ram,
                 speed: 104.0,
+                moves: &[],
                 park: Point2::from_mm(43.35, 41.85),
             }),
             enter: &enter,
@@ -6766,6 +6769,124 @@ fn a_layer_too_short_even_slowed_is_paused_off_the_print() {
     );
 }
 
+/// A filament swapped over the tower on one nozzle, move by move
+/// (WipeTower2.cpp `toolchange_Unload`, `toolchange_Load`).
+#[test]
+fn one_nozzle_rams_draws_up_and_pushes_down_over_the_tower() {
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let at = |x: f64, y: f64| Point2::from_mm(x, y);
+    let wide = Flow::new(0.6, 0.2, 0.4).unwrap();
+    let mut ram = line((40.75, 40.85), (43.35, 40.85), Role::PrimeTower);
+    ram.flow = wide;
+    let ram = [ram];
+    let unload = [
+        SwapMove::Advance(true),
+        SwapMove::Lay(at(43.35, 40.85), wide, 60.0),
+        SwapMove::Push(-15.0, 100.0),
+        SwapMove::Heat(false),
+        SwapMove::Go(at(43.35, 41.45), None),
+        SwapMove::Ride(at(40.75, 41.45), 5.0, 10.0),
+        SwapMove::Ride(at(43.35, 41.45), -5.0, 10.0),
+        SwapMove::Wait(2.0),
+        SwapMove::Advance(false),
+    ];
+    let load = [
+        SwapMove::Push(17.6, 3.0),
+        SwapMove::Ride(at(40.75, 41.85), 61.6, 10.4),
+        SwapMove::Go(at(43.35, 41.85), None),
+    ];
+    let strokes = [TowerStroke::Lay(at(60.0, 41.35), 29.7)];
+    let written = |moved: bool, change: &dyn Fn(PrintSettings) -> PrintSettings| {
+        let plan = [
+            one_layer(&loops, &[0..1], &[])[0],
+            Layer {
+                filament: 1,
+                ram: Some(Ram {
+                    lines: &ram,
+                    speed: 60.0,
+                    moves: if moved { &unload } else { &[] },
+                    park: at(43.35, 41.85),
+                }),
+                enter: &[],
+                before: None,
+                wipe: Some(TowerWipe {
+                    start: at(43.35, 41.85),
+                    load: if moved { &load } else { &[] },
+                    strokes: &strokes,
+                    flow: Flow::new(0.5, 0.2, 0.4).unwrap(),
+                    wipe_path: &[],
+                }),
+                ..one_layer(&loops, &[0..1], &[])[0]
+            },
+        ];
+        let mut heat = 200.0;
+        let settings = two_tools(Some(CHANGE)).map(|tool| {
+            heat += 10.0;
+            change(PrintSettings {
+                prime_tower: true,
+                swap_current: true,
+                ram_advance: Some(0.0),
+                pressure_advance: Some(0.04),
+                nozzle_temperature_initial_layer: heat,
+                single_nozzle: true,
+                ..tool
+            })
+        });
+        let mut out = Vec::new();
+        let summary = write_tools(&mut out, &plan, &settings).unwrap();
+        (String::from_utf8(out).unwrap(), summary.filament_mm3)
+    };
+    let in_order = |text: &str, wanted: &[&str]| {
+        let mut lines = text.lines();
+        for one in wanted {
+            assert!(
+                lines.any(|line| line.starts_with(one)),
+                "{one} is not there, or not in its place:\n{text}"
+            );
+        }
+    };
+    let (text, used) = written(true, &|settings| settings);
+    in_order(
+        &text,
+        &[
+            "M907 E750",
+            "M900 K0.0000",
+            "G1 X43.350 Y40.850 E",
+            "G1 E-15.00000 F6000",
+            "G4 S0",
+            "M104 S220",
+            "G1 X43.350 Y41.450",
+            "G1 X40.750 Y41.450 E5.00000 F600",
+            "G1 X43.350 Y41.450 E-5.00000",
+            "G4 S2.000",
+            "M900 K0.0400",
+            "G1 X43.350 Y41.850 F2400",
+            "G4 S0",
+            "; Change Tool0 -> Tool1",
+            "G4 S0",
+            "G1 E17.60000 F180",
+            "G1 X40.750 Y41.850 E61.60000 F624",
+            "G1 X43.350 Y41.850",
+            "M907 E550",
+            "G1 X60.000 Y41.350 E",
+        ],
+    );
+    // What goes up and down the tube is not laid.
+    assert!((used - written(false, &|settings| settings).1).abs() < 1e-6);
+    // Klipper waits in milliseconds and has no motor current to set, and
+    // RepRap's command for that is another.
+    let (text, _) = written(true, &|settings| PrintSettings {
+        klipper: true,
+        ..settings
+    });
+    assert!(text.contains("\nG4 P2000\n") && !text.contains("M907"));
+    let (text, _) = written(true, &|settings| PrintSettings {
+        reprap: true,
+        ..settings
+    });
+    in_order(&text, &["M906 E750", "M906 E550"]);
+}
+
 #[test]
 fn the_last_filament_is_unloaded_over_the_tower_once_the_print_is_done() {
     let loops = [wall(0.0, 0.0, 10.0, 0)];
@@ -6778,6 +6899,7 @@ fn the_last_filament_is_unloaded_over_the_tower_once_the_print_is_done() {
             z: 0.4,
             lines: vec![ram],
             speed: 104.0,
+            moves: Vec::new(),
             park: Point2::from_mm(43.35, 41.6),
         }),
     };

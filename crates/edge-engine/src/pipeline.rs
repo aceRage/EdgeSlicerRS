@@ -4978,6 +4978,14 @@ impl Sliced {
         (Cow::Owned(perimeters), Cow::Owned(fills))
     }
 
+    /// Whether lines of one layer differ in height, so that each says its
+    /// own: objects of their own layer heights, or a prime tower whose
+    /// layers without a change are laid as one (GCode.cpp
+    /// `tower_height_tag`).
+    fn states_heights(&self) -> bool {
+        self.below.is_some() || !self.tower_settings.combined_most.is_empty()
+    }
+
     /// What the settings asked for that is not done, each with what is
     /// done instead.
     pub fn notes(&self) -> impl Iterator<Item = &String> {
@@ -5080,6 +5088,7 @@ impl Sliced {
                     z: below + purge.height,
                     lines: ram.lines.clone(),
                     speed: ram.speed,
+                    moves: ram.moves.clone(),
                     park: ram.park,
                 }),
             })
@@ -5097,7 +5106,7 @@ impl Sliced {
             print.tower_envelope = self.tower.envelope;
             print.tower_footprint = self.tower.footprint;
             print.tower_mesh_bottom = self.tower.mesh_bottom;
-            print.own_heights = self.below.is_some();
+            print.own_heights = self.states_heights();
             print.own_layers.clone_from(&self.own_layers);
             print.over_raft = over_raft(&|raft| raft.group == 0);
             if let Some((plate, x, y)) = self.tower_moved_to {
@@ -5138,7 +5147,7 @@ impl Sliced {
                 Some(region) => {
                     let mut print = print_of(&region.settings, filament - 1)?;
                     print.produced_at = Some(produced_at.to_owned());
-                    print.own_heights = self.below.is_some();
+                    print.own_heights = self.states_heights();
                     print.own_layers.clone_from(&self.own_layers);
                     print.over_raft = over_raft(&|raft| raft.keys.contains(key));
                     print.calibration = prints.first().and_then(|first| first.calibration.clone());
@@ -5183,7 +5192,7 @@ impl Sliced {
                         None => {
                             let mut print = print_of(settings, filament - 1)?;
                             print.produced_at = Some(produced_at.to_owned());
-                            print.own_heights = self.below.is_some();
+                            print.own_heights = self.states_heights();
                             print.own_layers.clone_from(&self.own_layers);
                             print.over_raft = over_raft(&|raft| raft.group == *group);
                             print.calibration =
@@ -5225,6 +5234,7 @@ impl Sliced {
                     ram: turn.ram.as_ref().map(|ram| edge_gcode::Ram {
                         lines: &ram.lines,
                         speed: ram.speed,
+                        moves: &ram.moves,
                         park: ram.park,
                     }),
                     enter: &turn.enter,
@@ -5234,6 +5244,7 @@ impl Sliced {
                     }),
                     wipe: turn.wipe.as_ref().map(|wipe| edge_gcode::TowerWipe {
                         start: wipe.start,
+                        load: &wipe.load,
                         strokes: &wipe.strokes,
                         flow: wipe.flow,
                         wipe_path: &wipe.wipe_path,

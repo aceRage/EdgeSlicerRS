@@ -47,6 +47,7 @@ mod simplify;
 mod small_area;
 mod smoothing;
 mod spiral_vase;
+mod swap;
 mod timelapse;
 mod two_nozzles;
 mod unsupported;
@@ -63,7 +64,7 @@ use std::{
 use cooling::{Cooled, Slowdown};
 use edge_avoid::Kind;
 use edge_config::FloatOrPercent;
-use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Flow, Landing, Role, TowerStroke};
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Flow, Landing, Role, SwapMove, TowerStroke};
 use edge_geom::{ExPolygon, Point2, scaled, unscaled};
 use edge_template::{TemplateError, Value, Variables, stream_double};
 use rayon::prelude::*;
@@ -146,6 +147,9 @@ pub struct Ram<'a> {
     pub lines: &'a [ExtrusionPath],
     /// How fast they are laid, in mm a second.
     pub speed: f64,
+    /// On a printer of one nozzle, the filament rammed and put away move by
+    /// move in place of the lines.
+    pub moves: &'a [SwapMove],
     /// Where the tool is taken once it has laid them.
     pub park: Point2,
 }
@@ -166,6 +170,9 @@ pub struct TowerBefore<'a> {
 pub struct TowerWipe<'a> {
     /// Where the nozzle is taken first.
     pub start: Point2,
+    /// How the new filament is pushed down there first, on a printer of one
+    /// nozzle that rams.
+    pub load: &'a [SwapMove],
     pub strokes: &'a [TowerStroke],
     /// What each line lays.
     pub flow: Flow,
@@ -3303,13 +3310,8 @@ impl Writer<'_> {
                 // aceRage/EdgeSlicer#1002 (WipeTower2.cpp
                 // `toolchange_Unload`, `pressure_advance_reset`); before
                 // it the value was sent regardless and never set back.
-                let scripted = [&s.filament_start_gcode, &s.change_filament_gcode]
-                    .into_iter()
-                    .flatten()
-                    .any(|text| sets_pressure_advance(text));
-                let ram_advance = s
-                    .ram_advance
-                    .filter(|_| s.pressure_advance.is_some() || scripted);
+                let ram_advance = self.ram_advance();
+                let swapped = !ram.moves.is_empty();
                 for (index, line) in (ram.lines.iter())
                     .filter(|line| line.points.len() >= 2)
                     .enumerate()
@@ -3340,6 +3342,13 @@ impl Writer<'_> {
                     // Pressure advance is set for the ram once the nozzle
                     // is at its start (WipeTower2.cpp `toolchange_Unload`,
                     // `disable_linear_advance_value`).
+                    if swapped {
+                        // One nozzle: rammed in pieces, and put away.
+                        self.prime()?;
+                        self.swap_current(true)?;
+                        self.swap_moves(ram.moves, Some(to), layer)?;
+                        break;
+                    }
                     if index == 0
                         && let Some(advance) = ram_advance
                     {
@@ -3349,10 +3358,12 @@ impl Writer<'_> {
                         self.extrude(*point, line.role, &line.flow, motion)?;
                     }
                 }
-                self.tower_temperature(to, layer)?;
+                if !swapped {
+                    self.tower_temperature(to, layer)?;
+                }
                 // The filament's own value back, where the profile has
                 // one and the ram changed it.
-                if let (Some(_), Some(own)) = (ram_advance, s.pressure_advance) {
+                if let (Some(_), Some(own), false) = (ram_advance, s.pressure_advance, swapped) {
                     self.pressure_advance(from, own)?;
                 }
                 let length = self.state.position.map_or(0.0, |at| distance(at, ram.park));
@@ -3398,6 +3409,9 @@ impl Writer<'_> {
                     }
                     self.travel(over, false, None)?;
                     self.prime()?;
+                }
+                if unloads && self.state.primed {
+                    self.swap_current(true)?;
                 }
                 self.tower_temperature(to, layer)?;
                 if unloads {
@@ -3512,6 +3526,13 @@ impl Writer<'_> {
                         ..self.motion(line.role, &line.flow, false)
                     };
                     self.travel(line.points[0], false, None)?;
+                    if !drop.moves.is_empty() {
+                        self.prime()?;
+                        self.swap_current(true)?;
+                        self.swap_moves(&drop.moves, None, 1)?;
+                        self.swap_current(false)?;
+                        break;
+                    }
                     for point in &line.points[1..] {
                         self.extrude(*point, line.role, &line.flow, motion)?;
                     }
@@ -5863,11 +5884,30 @@ impl Writer<'_> {
         let s = self.settings;
         let mut reprime = !s.bambu_tower && self.state.retracted;
         let mut glide = false;
-        if reprime && rammed {
+        // One nozzle pushes the new filament down where it put the old away.
+        let loads = !wipe.load.is_empty();
+        if loads {
+            let watch = wipe.load.iter();
+            let watch = watch.take_while(|step| matches!(step, SwapMove::Watch(_)));
+            let (watch, load) = wipe.load.split_at(watch.count());
+            self.swap_moves(watch, None, 0)?;
+            let length = (self.state.position).map_or(0.0, |at| distance(at, wipe.start));
+            self.go(wipe.start, None, s.travel_speed, length)?;
+            if let Some(tower) = low {
+                self.lower_to_tower(tower)?;
+            }
+            self.prime()?;
+            if !s.klipper {
+                self.sync_planner()?;
+            }
+            self.swap_moves(load, None, 0)?;
+            (reprime, glide) = (false, true);
+        } else if reprime && rammed {
             self.prime()?;
             (reprime, glide) = (false, true);
         }
-        if glide {
+        if loads {
+        } else if glide {
             let length = self
                 .state
                 .position
@@ -5884,6 +5924,7 @@ impl Writer<'_> {
         if let Some(tower) = low {
             self.lower_to_tower(tower)?;
         }
+        self.swap_current(false)?;
         let usual = self.motion(Role::PrimeTower, &wipe.flow, self.state.first_layer);
         let most = if s.filament_max_volumetric_speed > 0.0 {
             s.filament_max_volumetric_speed / wipe.flow.mm3_per_mm()

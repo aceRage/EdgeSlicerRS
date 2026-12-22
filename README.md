@@ -1781,9 +1781,8 @@ Known gap: typed settings (values are text until a stage needs them).
     project export would. The reference's window instead gives such a
     project the 280 mm³ default at 0.3 when it opens it, and works volumes
     out only when a colour changes, a filament is added or "Re-calculate"
-    is pressed; that under-purge is not followed. Not done, and said in a note: ramming, cooling and
-    loading the filament on the tower (`enable_filament_ramming`, which
-    neither printer uses), and flushing into infill, objects or support.
+    is pressed; that under-purge is not followed. Not done, and said in a note:
+    flushing into infill, objects or support.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to
@@ -1819,7 +1818,8 @@ Known gap: typed settings (values are text until a stage needs them).
     `prime_tower_max_speed`) are read for it, as the reference reads
     them from a Bambu project. Not done, each said in a note where set:
     a smooth timelapse's tower on every layer, sparse layers combined
-    into one (`wipe_tower_sparse_layers_combination`), the tower's own
+    into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
+    the tower's own
     acceleration (`prime_tower_acceleration`) and tower interfaces
     (`wipe_tower_interface_*`, `enable_tower_interface_features`). A
     plain (rectangle) wall is laid at the tower's wall speed, as the
@@ -1864,7 +1864,23 @@ Known gap: typed settings (values are text until a stage needs them).
     stopped (`toolchange_Unload`, `set_toolchange`), pushed out at
     `ramming_pressure_advance_value` where `enable_change_pressure_when_wiping`
     asks (`SET_PRESSURE_ADVANCE`, `M572` or `M900` by the firmware, not
-    set back by the tower, as there). The wall is left
+    set back by the tower, as there). On one nozzle with
+    `enable_filament_ramming` (neither the U1's nor the Centauri Carbon's
+    profiles, but many others') the old filament is rammed at the speeds of
+    `filament_ramming_parameters`, a quarter of a second each, drawn up
+    into the cooling tube, stamped and cooled there, and parked, and the
+    new one is pushed down where it was before its rows begin
+    (`toolchange_Unload`, `toolchange_Load`; `unload.rs`, `swap.rs`), with
+    `high_current_on_filament_swap` and Prusa's MK4 with an MMU as there.
+    On eleven Centauri Carbon plates made to ram (30 to 46 layers), every
+    layer has the reference's swap moves and speeds and its tower lines, but
+    for the gap in the wall: the reference guesses the side a ram ends on
+    by counting its speeds, not by its length, and often opens the wall on
+    the far side; here it is open where the ram ends. The line that leads
+    into a ram goes at the ram's speed, there at the last one written. On
+    other firmware than Klipper the reference's `G4 S0` (and a second
+    `M907 E550`) at the end of each block, and everywhere its repeat of the
+    pressure advance already set, are left out. The wall is left
     open for 2.5 mm where each new tool comes in, and the tool comes in
     that way (`wipe_tower_wall_gap`), lays 3 mm, is pulled back and irons
     the tower flat in a square spiral round where it is
@@ -2078,6 +2094,19 @@ with the plate's origin; before it, the chain started from the first
 plate's corner). With labels off
 (`exclude_object` off, not a Bambu Lab printer) and `gcode_label_objects`
 off, nothing changes.
+
+**A prime tower with its sparse layers combined**
+(`wipe_tower_sparse_layers_combination`, off in the shipped profiles): on
+the Type2 tower a run of layers without a tool change is laid by the last of
+them, as high as the run, up to the `max_layer_height` of the nozzle in hand;
+the tower's first layer and those with a change stay as they are, and each
+line's height is said (`;HEIGHT:`). Not with a smooth timelapse, nor where
+sparse layers are left out, as there. On six plates of 79 and 98 layers (U1
+and Centauri Carbon, 0.1 and 0.08 mm, ribbed and plain walls, with and
+without material blocks and ramming) the same layers are laid at the same
+heights with the reference's lines; the few lines that differ on three of
+them (a straight wall written as two halves, a speed after a wait) differ
+the same way without the setting.
 
 **A prime tower without sparse layers** (`wipe_tower_no_sparse_layers`,
 2026-11-12). Both towers leave out the layers with no tool change and

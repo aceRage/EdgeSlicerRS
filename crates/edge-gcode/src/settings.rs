@@ -440,6 +440,9 @@ pub struct PrintSettings {
     /// on the prime tower, where the printer is to change it for that
     /// (`enable_change_pressure_when_wiping`, `ramming_pressure_advance_value`).
     pub ram_advance: Option<f64>,
+    /// The extruder motor is given more current while filaments are swapped
+    /// over the prime tower on one nozzle (`high_current_on_filament_swap`).
+    pub swap_current: bool,
     /// What the machine can do, for timing the print; none without a
     /// printer profile.
     pub limits: Option<edge_time::Limits>,
@@ -595,8 +598,9 @@ pub struct PrintSettings {
     /// When the file is made, as `2026-11-10 at 07:21:37`, for its first
     /// lines; none leaves the time out.
     pub produced_at: Option<String>,
-    /// Objects of their own layer heights are printed on one layer: each
-    /// line's height is said where it changes, as the reference says it
+    /// Objects of their own layer heights are printed on one layer, or the
+    /// prime tower's layers without a change are laid as one: each line's
+    /// height is said where it changes, as the reference says it
     /// (GCode.cpp `_extrude`, the Height tag), not only the layer's.
     pub own_heights: bool,
     /// A calibration print's change from layer to layer (`calib.rs`);
@@ -851,6 +855,7 @@ impl Default for PrintSettings {
             reprap: false,
             // The reference's: on, at 0.
             ram_advance: Some(0.0),
+            swap_current: false,
             limits: None,
             pressure_advance: None,
             adaptive_advance: None,
@@ -1841,6 +1846,10 @@ impl PrintSettings {
                 settings.text("gcode_flavor"),
                 Some("reprapfirmware" | "reprap")
             ),
+            swap_current: settings
+                .flag("single_extruder_multi_material")?
+                .unwrap_or(true)
+                && settings.flag("high_current_on_filament_swap")? == Some(true),
             ram_advance: match settings
                 .flag("enable_change_pressure_when_wiping")?
                 .unwrap_or(true)
@@ -3832,6 +3841,9 @@ pub struct PurgeDrop {
     pub lines: Vec<ExtrusionPath>,
     /// How fast the lines are laid, in mm a second.
     pub speed: f64,
+    /// On a printer of one nozzle, the filament rammed and put away move by
+    /// move in place of the lines.
+    pub moves: Vec<edge_extrusion::SwapMove>,
     /// Where the nozzle then waits, clear of them.
     pub park: Point2,
 }
