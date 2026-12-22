@@ -29,6 +29,7 @@ mod copy_order;
 mod curled;
 mod fan_mover;
 mod flush;
+mod height;
 mod inside;
 mod labels;
 mod layer_time;
@@ -306,6 +307,7 @@ pub struct Summary {
 }
 
 pub use edge_time::Model as TimeModel;
+pub use height::HeightSlowdown;
 
 /// Starts a line the writer leaves for itself where a tool is changed:
 /// the tool taken up and the temperature it prints at.
@@ -765,6 +767,7 @@ pub fn write_timed(
         clock: clock::Clock::new(settings[first].limits),
         free: Vec::new(),
         timed_from: 0,
+        limit: None,
         smoother: settings[first].rate_smoothing.map(|asked| {
             let area = |own: &PrintSettings| PI * (own.filament_diameter / 2.0).powi(2);
             smoothing::Smoother::new(asked, settings.iter().map(area).collect())
@@ -1732,6 +1735,8 @@ struct Writer<'a> {
     free: Vec<usize>,
     /// Where in `out` the layer's timing starts.
     timed_from: usize,
+    /// What holds the travel in hand back for its height (`height.rs`).
+    limit: Option<height::Limit>,
     /// Extrusion rate smoothing, where asked (`smoothing.rs`).
     smoother: Option<smoothing::Smoother>,
     /// Whether the layer has started extruding; time before that is not the layer's.
@@ -6205,6 +6210,11 @@ impl Writer<'_> {
                         reading.speed = motion.speed as f32;
                     }
                 }
+                if let Some(limit) = self.height_limit(role) {
+                    for reading in &mut readings {
+                        reading.speed = reading.speed.min(limit.speed as f32);
+                    }
+                }
                 // "Ignore small speed variations (under 1mm/sec)"
                 let mut varies = readings
                     .iter()
@@ -6224,6 +6234,22 @@ impl Writer<'_> {
                 run
             })
             .collect()
+    }
+
+    /// How a line of `role` on this layer is held back for its height.
+    fn height_limit(&self, role: Role) -> Option<height::Limit> {
+        (self.settings.height_slowdown.as_ref())?.limit(role, self.state.z - self.z_offset)
+    }
+
+    /// How fast the travel in hand goes across, and up and down.
+    fn travel_speed(&self) -> f64 {
+        let own = self.settings.travel_speed;
+        self.limit.map_or(own, |limit| own.min(limit.speed))
+    }
+
+    fn climb_speed(&self) -> f64 {
+        let own = self.settings.z_speed;
+        self.limit.map_or(own, |limit| own.min(limit.speed))
     }
 
     /// The speed of what lies on support material: at 0 the outer wall's.
@@ -6520,12 +6546,21 @@ impl Writer<'_> {
             | Role::PrimeTower
             | Role::PrimeLine => s.default_acceleration,
         };
-        Motion {
-            speed,
-            acceleration: if own > 0.0 {
-                own
-            } else {
-                s.default_acceleration
+        let own = if own > 0.0 {
+            own
+        } else {
+            s.default_acceleration
+        };
+        // The height slowdown last of all, over the first layer's speeds
+        // and what the hot end melts.
+        match self.height_limit(role) {
+            Some(limit) => Motion {
+                speed: speed.min(limit.speed),
+                acceleration: own.min(limit.acceleration),
+            },
+            None => Motion {
+                speed,
+                acceleration: own,
             },
         }
     }
@@ -6790,6 +6825,14 @@ impl Writer<'_> {
     /// unless it leaves an outer wall, which always retracts. `role` is
     /// what the move is to, where it goes to a line.
     fn travel(&mut self, to: Point2, sheltered: bool, role: Option<Role>) -> io::Result<()> {
+        // Towards a line slowed for its height the head is slowed too.
+        self.limit = role.and_then(|role| self.height_limit(role));
+        let gone = self.travel_there(to, sheltered, role);
+        self.limit = None;
+        gone
+    }
+
+    fn travel_there(&mut self, to: Point2, sheltered: bool, role: Option<Role>) -> io::Result<()> {
         let s = self.settings;
         self.forget_motion();
         let from = self.state.position;
@@ -6836,7 +6879,12 @@ impl Writer<'_> {
             match role {
                 Some(Role::OverhangPerimeter) if short => bridge,
                 Some(Role::ExternalPerimeter) if short => s.outer_wall_acceleration,
-                _ => s.travel_acceleration,
+                // To the nearest, as the line's own is: the reference cuts
+                // it off, and a 4900 worked out a hair short is 4899 for
+                // the travel and 4900 again for the line.
+                _ => (self.limit).map_or(s.travel_acceleration, |limit| {
+                    s.travel_acceleration.min(limit.acceleration.round())
+                }),
             }
         } else {
             0.0
@@ -6853,7 +6901,11 @@ impl Writer<'_> {
                 }
             }
             Some(jerks) if to_wall => jerks.outer_wall,
-            Some(jerks) => jerks.travel,
+            // Bambu Lab's own printers are not told of the jerk.
+            Some(jerks) => match self.limit.filter(|_| !s.bambu) {
+                Some(limit) => jerks.travel.min(limit.speed),
+                None => jerks.travel,
+            },
             None => 0.0,
         };
         self.accelerate_and_jerk(true, acceleration, jerk)?;
@@ -6922,16 +6974,16 @@ impl Writer<'_> {
         if let (None, Some(height)) = (from, self.state.height)
             && top > height
         {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{top:.3}{feed_word}")?;
-            self.spend((top - height) / s.z_speed);
+            self.spend((top - height) / self.climb_speed());
             // Timed from where the template left the head, where that is
             // known.
             let across = self.state.left_at.map_or(0.0, |[x, y]| {
                 (self.gcode_x(to) - x).hypot(self.gcode_y(to) - y)
             });
-            self.go(to, None, s.travel_speed, across)?;
+            self.go(to, None, self.travel_speed(), across)?;
             self.state.height = Some(top);
             return Ok(());
         }
@@ -6939,8 +6991,8 @@ impl Writer<'_> {
             // The first move starts wherever the start G-code left the
             // nozzle, which is not known: across at that height, then to
             // this layer's, as the reference does.
-            self.go(to, None, s.travel_speed, 0.0)?;
-            self.feed(s.z_speed);
+            self.go(to, None, self.travel_speed(), 0.0)?;
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{top:.3}{feed_word}")?;
             self.state.height = Some(top);
@@ -6948,23 +7000,26 @@ impl Writer<'_> {
         };
         let rise = top - height;
         // A ramp or spiral climbs no faster than the Z axis can.
-        let climbing = |run: f64, rise: f64| s.travel_speed.min(s.z_speed * run.hypot(rise) / rise);
+        let climbing = |run: f64, rise: f64| {
+            self.travel_speed()
+                .min(self.climb_speed() * run.hypot(rise) / rise)
+        };
         if rise.abs() < 1e-9 {
-            self.go(to, None, s.travel_speed, length)?;
+            self.go(to, None, self.travel_speed(), length)?;
         } else if rise < 0.0 {
-            self.go(to, Some(top), s.travel_speed, length)?;
+            self.go(to, Some(top), self.travel_speed(), length)?;
         } else {
             match lift {
                 Some(Lift::Spiral) if self.spiral_fits(from, to, top - z) => {
                     self.spiral(from, to, top, height)?;
-                    self.go(to, Some(top), s.travel_speed, length)?;
+                    self.go(to, Some(top), self.travel_speed(), length)?;
                 }
                 Some(Lift::Normal | Lift::Spiral) => {
-                    self.feed(s.z_speed);
+                    self.feed(self.climb_speed());
                     let feed_word = self.feed_word();
                     writeln!(self.out, "G1 Z{top:.3}{feed_word}")?;
-                    self.spend(rise / s.z_speed);
-                    self.go(to, None, s.travel_speed, length)?;
+                    self.spend(rise / self.climb_speed());
+                    self.go(to, None, self.travel_speed(), length)?;
                 }
                 // A ramp along the start of the travel, as steep as
                 // `travel_slope`; a travel too short for it climbs all the way.
@@ -6977,7 +7032,7 @@ impl Writer<'_> {
                             y: from.y + ((to.y - from.y) as f64 * share).round() as i64,
                         };
                         self.go(ramp, Some(top), climbing(run, rise), run)?;
-                        self.go(to, Some(top), s.travel_speed, length - run)?;
+                        self.go(to, Some(top), self.travel_speed(), length - run)?;
                     } else {
                         self.go(to, Some(top), climbing(length, rise), length)?;
                     }
@@ -6988,7 +7043,7 @@ impl Writer<'_> {
         let mut at = to;
         for point in rest {
             let length = distance(std::mem::replace(&mut at, point), point);
-            self.go(point, None, s.travel_speed, length)?;
+            self.go(point, None, self.travel_speed(), length)?;
         }
         Ok(())
     }
@@ -7120,7 +7175,9 @@ impl Writer<'_> {
             let (i, j) = (thousandths(-dy * radius), thousandths(dx * radius));
             let around = TAU * i.hypot(j);
             let rise = top - height;
-            let speed = s.travel_speed.min(s.z_speed * around.hypot(rise) / rise);
+            let speed = self
+                .travel_speed()
+                .min(self.climb_speed() * around.hypot(rise) / rise);
             self.feed(speed);
             let feed_word = self.feed_word();
             writeln!(self.out, "G17\nG3 Z{top:.3} I{i:.3} J{j:.3} P1{feed_word}")?;
@@ -7152,9 +7209,9 @@ impl Writer<'_> {
                 }
             };
             let z = base + hop * step as f64 / steps as f64;
-            let speed = s
-                .travel_speed
-                .min(s.z_speed * chord.hypot(z - below) / (z - below));
+            let speed = self
+                .travel_speed()
+                .min(self.climb_speed() * chord.hypot(z - below) / (z - below));
             self.go(point, Some(z), speed, chord)?;
             below = z;
         }
@@ -7208,6 +7265,10 @@ impl Writer<'_> {
         // `set_accel_and_jerk` or `set_print_acceleration`, then the
         // role and width tags).
         let jerk = (s.jerks).map_or(0.0, |jerks| jerks.of_line(role, self.state.first_layer));
+        let jerk = match self.height_limit(role).filter(|_| !s.bambu) {
+            Some(limit) => jerk.min(limit.speed),
+            None => jerk,
+        };
         self.accelerate_and_jerk(false, motion.acceleration, jerk)?;
         self.change_role(role).map_err(io::Error::other)?;
         if self.state.role != Some(role) {

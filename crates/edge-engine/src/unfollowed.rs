@@ -120,19 +120,6 @@ const SILENT: &[Silent] = &[
             "consistent_layer_time_wait_retract",
         ],
     ),
-    // GCode.cpp l.13030 `height_slowdown_limits`.
-    gate(
-        "enable_height_slowdown",
-        Is("0"),
-        &[
-            "slowdown_end_acc",
-            "slowdown_end_height",
-            "slowdown_end_speed",
-            "slowdown_start_acc",
-            "slowdown_start_height",
-            "slowdown_start_speed",
-        ],
-    ),
     // GCode.cpp l.13306 `filament_overhang_override`: the filament's
     // overhang and bridge speeds in place of the process's.
     gate(
@@ -1073,19 +1060,11 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 34] = [
+    const PARTLY: [&str; 27] = [
         // Bambu's templates read them; the fan commands written here do not.
         "additional_fan_full_speed_layer",
         "close_additional_fan_first_x_layers",
         "first_x_layer_fan_speed",
-        // Carried nozzle by nozzle, with the process.
-        "enable_height_slowdown",
-        "slowdown_end_acc",
-        "slowdown_end_height",
-        "slowdown_end_speed",
-        "slowdown_start_acc",
-        "slowdown_start_height",
-        "slowdown_start_speed",
         // The writer reads the process's settings of these names, without
         // "filament_"; not these.
         "filament_bridge_speed",

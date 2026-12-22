@@ -6713,3 +6713,40 @@ fn two_nozzles_without_a_grouping_are_refused() {
         "{error}"
     );
 }
+
+#[test]
+fn a_part_is_slowed_as_it_grows() {
+    let slowed = PrintSettings {
+        travel_speed: 200.0,
+        inner_wall_speed: 100.0,
+        outer_wall_speed: 100.0,
+        sparse_infill_speed: 100.0,
+        default_acceleration: 5000.0,
+        travel_acceleration: 6000.0,
+        height_slowdown: Some(crate::HeightSlowdown {
+            start: 0.3,
+            end: 0.5,
+            speeds: [90.0, 50.0],
+            accelerations: [4000.0, 1000.0],
+        }),
+        slow_down_for_layer_cooling: false,
+        ..basic()
+    };
+    let text = printed(3, &slowed);
+    // On the layer at 0.4 halfway: 70 mm/s and 2500 mm/s², the way
+    // there as well, but not down onto it, as in the reference.
+    let second = text.split(";LAYER_CHANGE").nth(2).unwrap();
+    let third = text.split(";LAYER_CHANGE").nth(3).unwrap();
+    let most = |layer: &str| {
+        (layer.lines())
+            .filter(|line| line.contains(" X"))
+            .filter_map(|line| line.split_once(" F")?.1.parse::<f64>().ok())
+            .fold(0.0, f64::max)
+    };
+    assert_eq!((most(second), most(third)), (4200.0, 3000.0), "{text}");
+    assert!(
+        second.contains("2500") && !second.contains("6000"),
+        "{second}"
+    );
+    assert!(third.contains("1000") && !third.contains("5000"), "{third}");
+}

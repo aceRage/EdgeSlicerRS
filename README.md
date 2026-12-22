@@ -1427,6 +1427,13 @@ Known gap: typed settings (values are text until a stage needs them).
     Layers are made ready to route on in parallel, a stretch of them at
     a time, ahead of being written, and a routed travel that would
     leave the bed is not made.
+  - Height slowdown (`enable_height_slowdown`): from
+    `slowdown_start_height` up the speed, acceleration and jerk of the
+    part's lines and of the travel to them are held to a limit that runs
+    evenly to the one at `slowdown_end_height` and stays there; not the
+    skirt's, supports' or the prime tower's, nor the nozzle's way down
+    onto the line (GCode.cpp `height_slowdown_limits`). Bambu Lab's
+    printers are not told the jerk.
   - Cooling: a layer shorter than `slow_down_layer_time`, timed with
     acceleration, is laid out again with its fastest lines slowed, down
     to `slow_down_min_speed`; the part

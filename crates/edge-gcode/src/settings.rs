@@ -401,6 +401,9 @@ pub struct PrintSettings {
     /// Another for each speed, flow and acceleration
     /// (`adaptive_pressure_advance`); none with the filament's off.
     pub adaptive_advance: Option<crate::AdaptiveAdvance>,
+    /// A part slowed as it grows taller (`enable_height_slowdown`), where
+    /// asked.
+    pub height_slowdown: Option<crate::HeightSlowdown>,
 
     /// The printer's and filament's own G-code, as templates. Without a
     /// start template a generic preamble is written instead.
@@ -718,6 +721,7 @@ impl Default for PrintSettings {
             limits: None,
             pressure_advance: None,
             adaptive_advance: None,
+            height_slowdown: None,
             machine_start_gcode: None,
             machine_end_gcode: None,
             before_layer_change_gcode: None,
@@ -1113,6 +1117,22 @@ impl PrintSettings {
             None => None,
         };
         // PressureEqualizer.cpp, its constructor.
+        let height_slowdown = if flag("enable_height_slowdown", false)? {
+            Some(crate::HeightSlowdown {
+                start: number("slowdown_start_height", 0.0)?,
+                end: number("slowdown_end_height", 400.0)?,
+                speeds: [
+                    number("slowdown_start_speed", 1000.0)?,
+                    number("slowdown_end_speed", 1000.0)?,
+                ],
+                accelerations: [
+                    number("slowdown_start_acc", 100_000.0)?,
+                    number("slowdown_end_acc", 100_000.0)?,
+                ],
+            })
+        } else {
+            None
+        };
         let slope = number("max_volumetric_extrusion_rate_slope", 0.0)?;
         let rate_smoothing = if slope > 0.0 {
             Some(RateSmoothing {
@@ -1269,6 +1289,7 @@ impl PrintSettings {
             z_hop: overridable("z_hop", defaults.z_hop)?,
             z_offset: number("z_offset", 0.0)? + number("filament_z_offset", 0.0)?,
             lift,
+            height_slowdown,
             travel_slope: number("travel_slope", defaults.travel_slope)?,
             retract_lift_above: number("retract_lift_above", 0.0)?,
             retract_lift_below: number("retract_lift_below", 0.0)?,
