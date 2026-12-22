@@ -16,7 +16,7 @@ use super::geometry::{
     polyline_length, safe_offset_inc, union, union2,
 };
 use super::volumes::{Avoidance, Volumes};
-use crate::SupportError;
+use crate::{Claims, SupportError};
 
 /// Where a tip can go from where it is (`LineStatus`).
 #[allow(clippy::enum_variant_names)]
@@ -673,6 +673,7 @@ pub(crate) fn place(
     config: &TreeConfig,
     overhangs: &[Polys],
     support_angle: f64,
+    claims: &Claims,
 ) -> Result<Tips, SupportError> {
     let z_distance_delta = config.z_distance_top_layers + 1;
     let layer_count = overhangs.len();
@@ -765,22 +766,43 @@ pub(crate) fn place(
                 )?;
             }
             let mut out = Vec::new();
+            // Each part's with its own number of dense layers.
+            let mut sample = |part: ExPolygon, wide: bool| -> Result<(), SupportError> {
+                if !claims.split() {
+                    out.push(placer.sample(
+                        vec![part],
+                        wide,
+                        layer,
+                        roof_layers,
+                        connect_length,
+                    )?);
+                    return Ok(());
+                }
+                let part = [part];
+                for (group, own) in claims.settings.iter().enumerate() {
+                    let roof_layers = own.interface_top_layers;
+                    for piece in union(&claims.piece(&part, layer + z_distance_delta, group)?)? {
+                        out.push(placer.sample(
+                            vec![piece],
+                            wide && roof_layers > 0,
+                            layer,
+                            roof_layers,
+                            connect_length,
+                        )?);
+                    }
+                }
+                Ok(())
+            };
             if roof_enabled {
                 // Wide overhangs get a roof, its lowest layer on tips.
                 let roofs = diff(&union(overhang_raw)?, &forbidden)?;
                 regular = diff_safe(&regular, &roofs)?;
                 for part in union(&roofs)? {
-                    out.push(placer.sample(
-                        vec![part],
-                        true,
-                        layer,
-                        roof_layers,
-                        connect_length,
-                    )?);
+                    sample(part, true)?;
                 }
             }
             for part in union(&regular)? {
-                out.push(placer.sample(vec![part], false, layer, roof_layers, connect_length)?);
+                sample(part, false)?;
             }
             Ok(out)
         })

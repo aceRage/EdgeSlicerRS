@@ -1362,3 +1362,175 @@ fn branches_right_by_a_rafts_contact_are_dense_too() {
         "{beside} beside branches, {alone} without"
     );
 }
+
+/// How much dense line each layer has of filament `part`, in x from `low`
+/// to `high`, in mm.
+fn dense_in(found: &[Vec<ExtrusionPath>], part: u32, low: f64, high: f64) -> Vec<f64> {
+    (found.iter())
+        .map(|layer| {
+            (layer.iter())
+                .filter(|line| line.role == Role::SupportInterface && line.part == part)
+                .filter(|line| {
+                    let x = unscaled(line.points[0].x);
+                    x >= low && x <= high
+                })
+                .map(length)
+                .sum()
+        })
+        .collect()
+}
+
+fn length(line: &ExtrusionPath) -> f64 {
+    (line.points.windows(2))
+        .map(|ends| {
+            let (x, y) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+            (unscaled(x).powi(2) + unscaled(y).powi(2)).sqrt()
+        })
+        .sum()
+}
+
+#[test]
+fn parts_have_dense_layers_of_their_own() {
+    // Two caps on stems of their own, each a part; the right one asks for
+    // four dense layers where the object has two, in filament 2.
+    let cap = |x: f64| rect(x - 10.0, -10.0, x + 20.0, 20.0);
+    let stem = |x: f64| rect(x, 0.0, x + 10.0, 10.0);
+    let of = |x: f64| -> Vec<Vec<ExPolygon>> {
+        let mut layers = vec![vec![stem(x)]; 40];
+        layers.extend(vec![vec![cap(x)]; 5]);
+        layers
+    };
+    let (left, right) = (of(0.0), of(40.0));
+    let both: Vec<Vec<ExPolygon>> = (left.iter().zip(&right))
+        .map(|(left, right)| [left.as_slice(), right.as_slice()].concat())
+        .collect();
+    for object in [on(), tree()] {
+        let object = SupportSettings {
+            interface_top_layers: 2,
+            interface_filament: 3,
+            ..object
+        };
+        let own = SupportSettings {
+            interface_top_layers: 4,
+            interface_filament: 2,
+            ..object.clone()
+        };
+        let grouped = |own: &SupportSettings| {
+            let groups = [(&object, &left), (own, &right)]
+                .map(|(settings, mask)| PartGroup {
+                    settings: settings.clone(),
+                    mask: mask.clone(),
+                })
+                .to_vec();
+            let annotations = Annotations {
+                groups,
+                ..Annotations::default()
+            };
+            annotated(&both, &object, &annotations)
+        };
+        let style = object.style;
+        let layers_of = |laid: &[f64]| -> Vec<usize> {
+            (laid.iter().enumerate())
+                .filter(|(_, laid)| **laid > 1.0)
+                .map(|(layer, _)| layer)
+                .collect()
+        };
+        let found = grouped(&own);
+        assert_eq!(
+            layers_of(&dense_in(&found, 3, -15.0, 25.0)),
+            [37, 38],
+            "{style:?}"
+        );
+        assert_eq!(
+            layers_of(&dense_in(&found, 2, 25.0, 65.0)),
+            [35, 36, 37, 38],
+            "{style:?}"
+        );
+        // Neither in the other's filament or place.
+        for (filament, low, high) in [(2, -15.0, 25.0), (3, 25.0, 65.0), (0, -15.0, 65.0)] {
+            assert_eq!(
+                layers_of(&dense_in(&found, filament, low, high)),
+                [0usize; 0],
+                "{style:?}"
+            );
+        }
+        // A part that any filament will do for does not take the object's,
+        // and one with lines twice as far apart has half as many.
+        let sparse = grouped(&SupportSettings {
+            interface_filament: 0,
+            interface_spacing: object.interface_spacing + 1.0,
+            ..own.clone()
+        });
+        let (close, wide) = (
+            dense_in(&found, 2, 25.0, 65.0)[38],
+            dense_in(&sparse, 0, 25.0, 65.0)[38],
+        );
+        assert!(wide > 1.0 && wide < 0.8 * close, "{style:?} {wide} {close}");
+        // Groups that say what the object does change nothing.
+        let same = grouped(&object);
+        let plain = annotated(&both, &object, &Annotations::default());
+        let total =
+            |found: &[Vec<ExtrusionPath>]| -> f64 { found.iter().flatten().map(length).sum() };
+        assert!(
+            (total(&same) - total(&plain)).abs() < 0.01 * total(&plain),
+            "{style:?}"
+        );
+    }
+}
+
+#[test]
+fn a_foot_goes_by_the_part_it_stands_on() {
+    // A shelf on a post over a wide plate: the shelf's support stands on
+    // the plate, a part of its own.
+    let count = 40;
+    let plate: Vec<Vec<ExPolygon>> = (0..count)
+        .map(|layer| match layer {
+            0..10 => vec![rect(0.0, 0.0, 40.0, 30.0)],
+            _ => Vec::new(),
+        })
+        .collect();
+    let shelf: Vec<Vec<ExPolygon>> = (0..count)
+        .map(|layer| match layer {
+            0..10 => Vec::new(),
+            10..35 => vec![rect(5.0, 5.0, 10.0, 25.0)],
+            _ => vec![rect(5.0, 5.0, 32.0, 25.0)],
+        })
+        .collect();
+    let whole: Vec<Vec<ExPolygon>> = (plate.iter().zip(&shelf))
+        .map(|(plate, shelf)| [plate.as_slice(), shelf.as_slice()].concat())
+        .collect();
+    for object in [on(), tree()] {
+        let object = SupportSettings {
+            interface_top_layers: 2,
+            interface_bottom_layers: 2,
+            ..object
+        };
+        let own = SupportSettings {
+            interface_filament: 2,
+            ..object.clone()
+        };
+        let annotations = Annotations {
+            groups: vec![
+                PartGroup {
+                    settings: object.clone(),
+                    mask: shelf.clone(),
+                },
+                PartGroup {
+                    settings: own,
+                    mask: plate.clone(),
+                },
+            ],
+            ..Annotations::default()
+        };
+        let found = annotated(&whole, &object, &annotations);
+        let (feet, tops) = (
+            dense_in(&found, 2, -5.0, 45.0),
+            dense_in(&found, 0, -5.0, 45.0),
+        );
+        let style = object.style;
+        assert!(feet[..15].iter().sum::<f64>() > 1.0, "{style:?}");
+        assert!(feet[15..].iter().all(|laid| *laid == 0.0), "{style:?}");
+        assert!(tops[..15].iter().all(|laid| *laid == 0.0), "{style:?}");
+        assert!(tops[30..].iter().sum::<f64>() > 1.0, "{style:?}");
+    }
+}

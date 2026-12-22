@@ -1,5 +1,5 @@
 use edge_config::{ConfigError, FloatOrPercent, Settings};
-use edge_extrusion::{Flow, FlowError, LineWidths};
+use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
 
 /// Branches whose wall's line goes round more than this, in mm², get a
 /// second wall inside it
@@ -415,6 +415,16 @@ impl SupportSettings {
                 .unwrap_or(defaults.nozzle_diameter),
             unsupported,
         })
+    }
+
+    /// Has `lines`, dense ones, laid in the filament of these settings.
+    pub(crate) fn asks_for(&self, lines: &mut [ExtrusionPath]) {
+        for line in lines {
+            line.part = match self.interface_filament {
+                0 => crate::ANY,
+                filament => filament as u32,
+            };
+        }
     }
 
     fn widths(&self) -> LineWidths {

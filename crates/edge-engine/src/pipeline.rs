@@ -389,10 +389,15 @@ fn supports_by_object(
     layer_height: f64,
     support: &SupportSettings,
     annotations: &edge_support::Annotations,
+    groups: Vec<Vec<edge_support::PartGroup>>,
     raft: Option<&edge_support::Raft>,
 ) -> Result<Vec<Vec<ExtrusionPath>>, edge_support::SupportError> {
     if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
+        let annotations = &edge_support::Annotations {
+            groups: groups.into_iter().next().unwrap_or_default(),
+            ..annotations.clone()
+        };
         return edge_support::generate_with(
             outlines,
             centre,
@@ -423,7 +428,9 @@ fn supports_by_object(
     let own_blocking = split(&as_slices(&annotations.blocking_volumes));
     let under = raft.map_or(0, edge_support::Raft::count);
     let mut supports: Vec<Vec<ExtrusionPath>> = vec![Vec::new(); under + outlines.len()];
+    let mut groups = groups.into_iter();
     for (at, object) in objects.iter().enumerate() {
+        let groups = groups.next().unwrap_or_default();
         // An object with nothing on any layer has nothing to hold up.
         if own_outlines[at].iter().all(Vec::is_empty) {
             continue;
@@ -432,6 +439,7 @@ fn supports_by_object(
             enforcers: own_enforcers[at].clone(),
             blockers: own_blockers[at].clone(),
             blocking_volumes: own_blocking[at].clone(),
+            groups,
         };
         let made = edge_support::generate_with(
             &as_slices(&own_outlines[at]),
@@ -930,6 +938,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             return Err(
                 "nozzles of two sizes: colour painted on a part is not laid with the \
                         process of each colour's nozzle yet; no G-code was written"
+                    .into(),
+            );
+        }
+        // As `crate::nozzle_process` refuses it on the plate.
+        if crate::regions::own_support_filament(&settings, &own)? {
+            return Err(
+                "nozzles of two sizes: support printed in a filament that an object or a part \
+                 asks for is not laid at its nozzle's line width yet; leave its support filaments \
+                 at the default (0)"
                     .into(),
             );
         }
@@ -1731,6 +1748,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             edge_support::Annotations::default()
         };
+        let support_groups = if support.enabled {
+            crate::regions::support_groups(
+                settings,
+                &support,
+                &own,
+                places,
+                bodies,
+                &planes,
+                scaled(closing_radius),
+            )?
+        } else {
+            Vec::new()
+        };
         let mut supports = supports_by_object(
             &outlines,
             &middles,
@@ -1739,10 +1769,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             layer_height,
             &support,
             &annotations,
+            support_groups,
             raft.as_ref(),
         )?;
         let support_filament =
-            crate::support_filaments::taken(&mut supports, crate::regions::filaments_in(&settings));
+            crate::support_filaments::taken(&mut supports, crate::regions::filaments_in(settings));
         heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
         // Supports are laid out for layers of one height: on an object of
         // layers of varying heights the gaps above and below them are
@@ -5082,6 +5113,7 @@ mod tests {
             0.2,
             &support,
             &edge_support::Annotations::default(),
+            Vec::new(),
             None,
         )
         .unwrap();
