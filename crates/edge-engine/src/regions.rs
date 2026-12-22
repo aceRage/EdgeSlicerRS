@@ -2960,6 +2960,85 @@ pub(crate) mod tests {
         assert_eq!(changed(&lines(&none, &on)), (vec![20, 21], vec![]));
     }
 
+    /// Adaptive cubic takes its small cubes from each object's own mesh, at
+    /// each region's own density, and from the object's foot on a raft too.
+    /// The sparse fill of two cubes by layer, laid in `pattern`: both at
+    /// 10%, both at 40%, the second alone at 40%, and the second alone on
+    /// a raft.
+    fn each_objects_own(pattern: &str) -> [[Vec<f64>; 2]; 4] {
+        let cube = |x: f32| {
+            let x = x * 2.0;
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 20.0, 20.0, 10.0]))
+        };
+        let process = |density: &str| {
+            format!(
+                r#"{{"sparse_infill_pattern": "{pattern}",
+                    "sparse_infill_density": "{density}"}}"#
+            )
+        };
+        // Sparse fill by layer, of the first cube and of the second.
+        let lines = |second: &[(&str, &str)], density: &str| -> [Vec<f64>; 2] {
+            let sliced = two_of(
+                &cube,
+                second,
+                &[],
+                Vec::new(),
+                Vec::new(),
+                &process(density),
+            );
+            [0.0, 28.0].map(|low| {
+                let layers = sliced.fills_by.iter().map(Vec::len).max().unwrap();
+                (0..layers)
+                    .map(|layer| -> f64 {
+                        (sliced.fills_by.iter())
+                            .filter_map(|fills| fills.get(layer))
+                            .flatten()
+                            .filter(|path| path.role == edge_extrusion::Role::SparseInfill)
+                            .filter(|path| {
+                                let x = edge_geom::unscaled(path.points[0].x);
+                                (low - 1.0..low + 22.0).contains(&x)
+                            })
+                            .map(edge_extrusion::ExtrusionPath::length_mm)
+                            .sum()
+                    })
+                    .filter(|length| *length > 0.0)
+                    .collect()
+            })
+        };
+        [
+            lines(&[], "10%"),
+            lines(&[], "40%"),
+            lines(&[("sparse_infill_density", "40%")], "10%"),
+            lines(&[("raft_layers", "3")], "10%"),
+        ]
+    }
+
+    #[test]
+    fn the_branches_of_lightning_are_each_objects_own() {
+        let [thin, dense, mixed, raised] = each_objects_own("lightning");
+        assert_eq!(mixed, [thin[0].clone(), dense[1].clone()]);
+        assert_eq!(raised[1], thin[1]);
+        // Most of them right under the top, so that a shift would show.
+        let own = &thin[1];
+        assert!(own[own.len() - 1] > 1.5 * own[own.len() / 2], "{own:?}");
+    }
+
+    #[test]
+    fn the_cubes_of_adaptive_cubic_are_each_objects_own() {
+        let near = |a: &[f64], b: &[f64], share: f64| {
+            assert_eq!(a.len(), b.len());
+            for (layer, (a, b)) in a.iter().zip(b).enumerate() {
+                assert!((a - b).abs() <= share * b, "{layer}: {a} {b}");
+            }
+        };
+        let [thin, dense, mixed, raised] = each_objects_own("adaptivecubic");
+        near(&mixed[0], &thin[0], 1e-6);
+        near(&mixed[1], &dense[1], 1e-6);
+        near(&raised[1], &thin[1], 1e-6);
+        // Densest at half height, so that a shift would show.
+        assert!(thin[1][20] > 1.15 * thin[1][0]);
+    }
+
     #[test]
     fn walls_cut_over_a_top_are_not_laid_with_those_that_go_round_it() {
         // One wall on tops for both cubes, the second one's grown: its

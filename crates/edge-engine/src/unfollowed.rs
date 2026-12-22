@@ -697,8 +697,8 @@ mod tests {
     /// said by another setting's note, by the classes of the settings
     /// audit of 2026-11-16 (each judged from the reference's code).
     mod allowed {
-        /// Said by another setting's note, or refused: lightning, lockedzag, brim ears,
-        /// older tree styles, support filaments, interlocking beams, two-nozzle
+        /// Said by another setting's note, or refused: lockedzag, brim ears, older
+        /// tree styles, support filaments, interlocking beams, two-nozzle
         /// Bambu printers, adaptive bed mesh.
         pub const NOTED: &[&str] = &[
             "adaptive_bed_mesh_margin",
@@ -744,9 +744,6 @@ mod tests {
             "interlocking_boundary_avoidance",
             "interlocking_depth",
             "interlocking_orientation",
-            "lightning_overhang_angle",
-            "lightning_prune_angle",
-            "lightning_straightening_angle",
             "locked_skeleton_infill_pattern",
             "locked_skin_infill_pattern",
             "long_retractions_when_ec",
