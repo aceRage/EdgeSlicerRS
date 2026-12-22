@@ -56,8 +56,6 @@ pub struct Shells {
     pub bottom_thickness: f64,
     /// Sparse fill density from 0 to 1. At 1 everything inside is solid.
     pub sparse_density: f64,
-    /// Sparse areas smaller than this many mm² are filled solid instead.
-    pub minimum_sparse_area: f64,
     /// Exposed strips narrower than twice this are ignored; the reference
     /// uses a tenth of the external wall width.
     pub opening: Coord,
@@ -438,7 +436,7 @@ pub fn classify(
                 }
             }
 
-            let (mut solid, mut sparse) = if shells.sparse_density >= 1.0 {
+            let (solid, sparse) = if shells.sparse_density >= 1.0 {
                 (internal, Vec::new())
             } else if let Some(spacing) = shells.ensure {
                 // What the fill of every layer within a shell of this
@@ -480,14 +478,6 @@ pub fn classify(
                     edge_clip::difference(&internal, &shell)?,
                 )
             };
-            if shells.sparse_density > 0.0 {
-                // Too small to be worth a sparse pattern.
-                let (small, large) = sparse
-                    .into_iter()
-                    .partition(|area| area.area_mm2() < shells.minimum_sparse_area);
-                solid.extend::<Vec<ExPolygon>>(small);
-                sparse = large;
-            }
             // At no density at all what is left is empty, and is kept as a
             // surface nothing is laid on, as the reference keeps it: solid
             // fill over it hangs in the air and is laid as a bridge.
@@ -653,8 +643,8 @@ pub struct Anchoring {
     pub bridge_extra: Coord,
     /// Gaps narrower than twice this left in a grown surface are closed.
     pub closing: Coord,
-    /// What is left of a sparse area is made solid when smaller than
-    /// this many mm².
+    /// What is left of a sparse area is made solid when no larger than
+    /// this many mm². Zero in a vase, which has no solid fill inside.
     pub minimum_sparse_area: f64,
 }
 
@@ -690,7 +680,10 @@ pub fn anchor(
             };
             let (bridges, mut bottoms) = (of(SurfaceKind::Bridge), of(SurfaceKind::Bottom));
             let top = of(SurfaceKind::Top);
-            if bridges.is_empty() && bottoms.is_empty() && top.is_empty() {
+            // Fill too small to be worth a sparse pattern.
+            let small = |area: &ExPolygon| area.area_mm2() <= anchoring.minimum_sparse_area;
+            let faces = !(bridges.is_empty() && bottoms.is_empty() && top.is_empty());
+            if !faces && !of(SurfaceKind::Sparse).iter().any(small) {
                 return Ok(layer.clone());
             }
             // Each kind of fill grown into is taken whole, its touching
@@ -826,12 +819,13 @@ pub fn anchor(
             spread(SurfaceKind::Bottom, &bottoms, &mut solid, &mut sparse)?;
             spread(SurfaceKind::Top, &top, &mut solid, &mut sparse)?;
 
-            // What is left of the sparse fill may be too small to be
-            // worth a pattern.
-            let (small, large): (Vec<ExPolygon>, Vec<ExPolygon>) = sparse
-                .into_iter()
-                .partition(|area| area.area_mm2() < anchoring.minimum_sparse_area);
-            if !small.is_empty() && !of(SurfaceKind::Sparse).is_empty() {
+            // Sparse fill too small to be worth a pattern is made one
+            // with the solid fill it touches, on every layer: left as a
+            // piece of its own it would cut that fill in two, and each
+            // half be judged by itself for a bridge.
+            let (small, large): (Vec<ExPolygon>, Vec<ExPolygon>) =
+                sparse.into_iter().partition(small);
+            if !small.is_empty() {
                 solid.extend(small);
                 solid = edge_clip::union_ex(&solid)?;
             }
@@ -1053,7 +1047,6 @@ mod tests {
             top_thickness: 0.0,
             bottom_thickness: 0.0,
             sparse_density: 0.2,
-            minimum_sparse_area: 15.0,
             opening: scaled(0.045),
             ensure: None,
             outer_spacing: scaled(0.42),
@@ -1202,11 +1195,6 @@ mod tests {
             (&open[0], &open[4]),
             (&vec![(Sparse, 100.0)], &vec![(Sparse, 100.0)])
         );
-        // A sparse pocket under 15 mm² is filled solid.
-        let small = vec![block(0.0, 0.0, 3.0, 3.0); 5];
-        assert_eq!(kinds(&small, &shells(1, 1))[2], [(InternalSolid, 9.0)]);
-        // An empty one stays empty.
-        assert_eq!(kinds(&small, &hollow)[2], [(Sparse, 9.0)]);
     }
 
     #[test]
@@ -1652,6 +1640,40 @@ mod tests {
             .filter(|s| s.kind == kind)
             .map(|s| s.area.area_mm2())
             .sum()
+    }
+
+    #[test]
+    fn a_small_sparse_patch_joins_the_solid_fill_it_touches() {
+        // Solid either side of a 2 x 5 mm strip of sparse fill, 10 mm²,
+        // on a layer with no top, bottom or bridge: one piece of 60 mm².
+        let of = |kind, x0, x1| Surface::new(kind, block(x0, 0.0, x1, 5.0).remove(0));
+        let layer = |x1| {
+            vec![
+                of(InternalSolid, 0.0, 5.0),
+                of(InternalSolid, x1, 12.0),
+                of(Sparse, 5.0, x1),
+            ]
+        };
+        let kinds = |layer: Vec<Surface>, least: f64| -> Vec<(SurfaceKind, f64)> {
+            let anchoring = Anchoring {
+                minimum_sparse_area: least,
+                ..anchoring()
+            };
+            let found = anchor(&[layer], None, &anchoring).unwrap().remove(0);
+            found
+                .iter()
+                .map(|s| (s.kind, s.area.area_mm2().round()))
+                .collect()
+        };
+        assert_eq!(kinds(layer(7.0), 15.0), [(InternalSolid, 60.0)]);
+        // 15 mm² is still small, as in the reference; 20 is not.
+        assert_eq!(kinds(layer(8.0), 15.0), [(InternalSolid, 60.0)]);
+        assert_eq!(
+            kinds(layer(9.0), 15.0),
+            [(InternalSolid, 25.0), (InternalSolid, 15.0), (Sparse, 20.0)]
+        );
+        // With no least size, as where the inside is left empty, it stays.
+        assert_eq!(kinds(layer(7.0), 0.0).len(), 3);
     }
 
     #[test]

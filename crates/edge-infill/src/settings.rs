@@ -962,7 +962,6 @@ impl InfillSettings {
             top_thickness: self.top_shell_thickness,
             bottom_thickness: self.bottom_shell_thickness,
             sparse_density: self.sparse_infill_density_percent / 100.0,
-            minimum_sparse_area: self.minimum_sparse_infill_area,
             opening: scaled(outer.width / 10.0),
             ensure: self.ensure_vertical_shells.then(|| scaled(solid.spacing)),
             outer_spacing: outer.scaled_spacing(),

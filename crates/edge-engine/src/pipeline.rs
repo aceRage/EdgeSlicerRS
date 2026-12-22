@@ -1771,8 +1771,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect::<Result<_, _>>()?;
         let anchoring_of: Vec<edge_infill::Anchoring> = (stages.iter())
-            .map(|own| own.infill.anchoring(layer_height))
-            .collect::<Result<_, _>>()?;
+            .map(|own| {
+                let mut anchoring = own.infill.anchoring(layer_height)?;
+                // Nothing small is made solid in a vase
+                // (`process_external_surfaces`, `spiral_mode`).
+                if vase {
+                    anchoring.minimum_sparse_area = 0.0;
+                }
+                Ok(anchoring)
+            })
+            .collect::<Result<_, Failure>>()?;
         // Filament by filament side by side, each over its layers.
         type Classified = (Vec<Vec<ExPolygon>>, Vec<Vec<Surface>>);
         let classified: Vec<Classified> = inside_by
