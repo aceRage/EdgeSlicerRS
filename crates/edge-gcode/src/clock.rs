@@ -82,6 +82,11 @@ struct Pace {
     moves: Moves,
     /// For each line of the text, whether it may be slowed.
     free: Vec<bool>,
+    /// The waits (`G4`) among the lines, in seconds. The reference
+    /// reckons no other at the lines' speeds, a Bambu Lab printer's
+    /// `M400 P` say, though its estimate counts them; where the search for
+    /// a speed ends within its margin hangs on it.
+    waits: f64,
 }
 
 /// What a line that sets a limit sets; none for any other line.
@@ -150,6 +155,7 @@ impl Clock {
         let head = free.len();
         text.push_str(&String::from_utf8_lossy(laid.text));
         let mut left_out = vec![false; head];
+        let mut waits = vec![false; head];
         let (mut at, mut next, mut paused) = (0, 0, false);
         for line in laid.text.split_inclusive(|byte| *byte == b'\n') {
             paused |= line.starts_with(pause::START);
@@ -159,22 +165,17 @@ impl Clock {
                 next += 1;
             }
             free.push(laid.free.get(next) == Some(&at));
+            waits.push(line.starts_with(b"G4 "));
             at += line.len();
         }
         let limits = self.limits.unwrap_or_default();
         let mut moves = Moves::read(&text, &limits);
         moves.leave_out(|line| left_out.get(line) == Some(&true));
-        let pace = Pace { moves, free };
         if laid.twice {
-            let free = &pace.free;
-            let mut moves = pace.moves;
             moves.repeat(|line| free.get(line) == Some(&true));
-            return Pace {
-                moves,
-                free: pace.free,
-            };
         }
-        pace
+        let waits = moves.waits(|line| waits.get(line) == Some(&true));
+        Pace { moves, free, waits }
     }
 
     /// The slowdown a layer needs, and how long it takes with it.
@@ -283,7 +284,7 @@ impl Pace {
     fn timing(&self) -> Timing {
         let mut timing = Timing {
             lines: Vec::new(),
-            fixed: self.moves.waits(),
+            fixed: self.waits,
         };
         for (line, length, speed) in self.moves.lengths() {
             if self.free[line] {

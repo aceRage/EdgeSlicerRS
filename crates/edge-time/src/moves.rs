@@ -91,11 +91,11 @@ impl Moves {
         })
     }
 
-    /// Seconds spent waiting.
-    pub fn waits(&self) -> f64 {
+    /// Seconds spent waiting on the lines `counted` picks.
+    pub fn waits(&self, counted: impl Fn(usize) -> bool) -> f64 {
         (self.did.iter())
-            .map(|(_, what)| match what {
-                What::Rest(seconds) => *seconds,
+            .map(|(line, what)| match what {
+                What::Rest(seconds) if counted(*line) => *seconds,
                 _ => 0.0,
             })
             .sum()
@@ -134,7 +134,7 @@ mod tests {
         let moves = Moves::read(&format!("M83\n{SQUARE}"), &limits);
         let file = crate::estimate(&format!("M83\n{SQUARE}"), &limits, Model::Reference);
         assert!((moves.seconds(|_, feed| feed) - file.seconds).abs() < 1e-9);
-        assert_eq!(moves.waits(), 0.5);
+        assert_eq!(moves.waits(|_| true), 0.5);
         // 10 mm of travel, 30 in straight lines and half a turn of 5 mm.
         let along: f64 = moves.lengths().map(|(_, length, _)| length).sum();
         assert!((along - 55.0).abs() < 0.8, "{along}");

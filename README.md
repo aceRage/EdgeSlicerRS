@@ -1427,8 +1427,9 @@ Known gap: typed settings (values are text until a stage needs them).
     Layers are made ready to route on in parallel, a stretch of them at
     a time, ahead of being written, and a routed travel that would
     leave the bed is not made.
-  - Cooling: a layer shorter than `slow_down_layer_time` is laid out again
-    with its fastest lines slowed, down to `slow_down_min_speed`; the part
+  - Cooling: a layer shorter than `slow_down_layer_time`, timed with
+    acceleration, is laid out again with its fastest lines slowed, down
+    to `slow_down_min_speed`; the part
     fan follows layer time and the auxiliary fan is driven.
   - Fan speed-up (`fan_speedup_time`, `fan_speedup_overhangs`,
     `fan_kickstart`, set on every Elegoo Centauri Carbon): each layer's
@@ -4940,6 +4941,31 @@ What is left:
   Benchy that is 51 s of the reference's layer time at the speeds
   written, which is most of what is left on it (its walls, gap fill
   and sparse fill are 42 s longer here), and all of the cube's 8 s.
+- Cooling, timed with acceleration. Since the pin of 2611c93e95 the
+  reference takes a layer's time from its own estimator, acceleration
+  and all (CoolingBuffer.cpp `slow_down_layer`), and so does this
+  engine (`crates/edge-gcode/src/clock.rs`, over `edge_time::Moves`):
+  from the limits the printer has been told so far, planned as the
+  reference plans even where the print's own time is planned as Klipper
+  does. Small layers are slowed far less for it, or not at all. Without
+  a printer profile, whose limits it needs, a layer is still timed at
+  its lines' speeds. As each file gives it, reference / before / now:
+
+  | Part | Reference | Before | Now | Now, planned alike |
+  |---|---|---|---|---|
+  | cube | 14m 14s | 15m 16s | 14m 22s | 14m 14s / 14m 15s |
+  | steps | 9m 48s | 10m 29s | 10m 03s | 9m 49s / 9m 52s |
+  | dome | 3m 51s | 4m 18s | 3m 57s | 3m 52s / 3m 51s |
+  | funnel | 6m 46s | 7m 04s | 6m 51s | 6m 46s / 6m 45s |
+
+  The walls' top speed is within 2% on every layer of the cube, the
+  steps and a spiral vase, and the fan's is the same on every layer of
+  all of them. On the dome and the funnel it is up to a fifth off on 11
+  layers of 25 and 3 of 50: the search for the speed ends on any layer
+  from 0.2% short to 1% long, and where the moves hardly reach their
+  speed that is a wide range of speeds. One filament's cooling settings,
+  the one the layer starts with, still go for the whole layer, where the
+  reference slows each filament's lines by its own.
 - The Benchy's surfaces: 3445 mm of top surface against 3453 and
   3490 mm of internal bridge against 3480 (3867 and 3630 before the
   top surfaces were made the reference's, under Top surfaces on slopes
