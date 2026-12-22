@@ -1039,7 +1039,15 @@ pub(crate) enum Laid {
     /// As the reference's support pattern (`ipSupportBase`) lays them,
     /// `gap` mm apart from edge to edge: [`edge_infill::support_lines`].
     Base,
+    /// As the reference's straight fill (`ipRectilinear`) lays them where
+    /// it is not solid: on one grid, joined row by row with no limit.
+    Swept,
 }
+
+/// How far within a region its lines run and turn, in line spacings
+/// (FillRectilinear.cpp `fill_surface_by_lines`).
+const LINES_INSET: f64 = 0.05;
+const TURNS_INSET: f64 = 0.5;
 
 /// Lines `spacing` mm apart at `angle` degrees across each region, joined
 /// into zigzags. A region too narrow for a line to cross still gets its
@@ -1088,7 +1096,35 @@ pub(crate) fn fill(
         }
         return fill(&refused, spacing, angle, role, flow, Laid::Grid, paths);
     }
-    let anchored = laid == Laid::Base;
+    if laid == Laid::Swept && flow.spacing / spacing <= 0.95 {
+        let inset = |by: f64| -scaled(by * flow.spacing);
+        for region in regions {
+            let region = std::slice::from_ref(region);
+            let outer = edge_clip::offset(region, inset(LINES_INSET), Join::MITER)?;
+            let inner = edge_clip::offset(region, inset(TURNS_INSET), Join::MITER)?;
+            paths.extend(
+                edge_infill::lines::paths_turned(
+                    &outer,
+                    &inner,
+                    scaled(spacing) as f64,
+                    0.0,
+                    angle.to_radians(),
+                    i64::MAX / 4,
+                    edge_infill::lines::Order::Sweep,
+                )
+                .into_iter()
+                .map(|points| ExtrusionPath {
+                    points,
+                    role,
+                    flow: *flow,
+                    in_turn: false,
+                    part: 0,
+                }),
+            );
+        }
+        return Ok(());
+    }
+    let anchored = laid != Laid::Grid;
     // Lines stop half a line spacing short of the edge, as the reference's
     // do; areas reach that much past the grid, plus a hair, so a line on
     // the grid's own edge is kept.

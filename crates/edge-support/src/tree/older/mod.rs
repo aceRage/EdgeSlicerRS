@@ -146,7 +146,7 @@ fn toolpaths(
                 flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
                 settings.angle,
                 &flow,
-                Laid::Grid,
+                Laid::Swept,
                 &mut out,
             )?;
         } else if filled == Filled::All || (filled == Filled::Wide && body.wide) {
@@ -197,7 +197,7 @@ fn toolpaths(
                 angle,
                 Role::SupportInterface,
                 &flow,
-                Laid::Grid,
+                Laid::Swept,
                 &mut out,
             )?;
         }
@@ -234,7 +234,7 @@ fn infilled(
     let laid = if settings.tree_wall_count == 0 {
         Laid::Base
     } else {
-        Laid::Grid
+        Laid::Swept
     };
     fill(
         &within,
