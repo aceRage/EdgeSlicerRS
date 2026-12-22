@@ -831,9 +831,26 @@ fn join(
     };
     if joining.order == Order::Monotonic {
         candidates.clear();
-        let turns = monotonic(&crossings, segments, &round);
         // A line is joined to the one laid next when that is on the next
-        // row and its end is the next along the outline.
+        // row and its end is the next along the outline: how far along it
+        // that is, and whether forwards.
+        let turn = |far: usize, to: usize| -> Option<(f64, bool)> {
+            let own = free[far]?;
+            let (here, there) = (&crossings[far], &crossings[to]);
+            if there.direction != here.direction || (there.row - here.row).abs() != 1 {
+                return None;
+            }
+            [
+                (own.to_next, own.next, true),
+                (own.to_prev, own.prev, false),
+            ]
+            .into_iter()
+            .filter(|&(distance, end, _)| end == to && distance <= joining.max_link as f64)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(distance, _, forward)| (distance, forward))
+        };
+        let turns = monotonic(&crossings, segments, &round, &turn);
+        let mut links = Vec::new();
         for pair in turns.windows(2) {
             let ((segment, entry), (_, to)) = (pair[0], pair[1]);
             let [a, b] = segments[segment];
@@ -841,26 +858,14 @@ fn join(
             // On to the next stretch of the same row, round the
             // outline between the two.
             if let Some((_, forward)) = round[far].filter(|&(other, _)| other == to) {
-                crossings[far].link = Some((to, forward));
-                crossings[to].link = Some((far, !forward));
-                continue;
+                links.push((far, to, forward));
+            } else if let Some((_, forward)) = turn(far, to) {
+                links.push((far, to, forward));
             }
-            let Some(own) = free[far] else { continue };
-            let (here, there) = (&crossings[far], &crossings[to]);
-            if there.direction != here.direction || (there.row - here.row).abs() != 1 {
-                continue;
-            }
-            let link = [
-                (own.to_next, own.next, true),
-                (own.to_prev, own.prev, false),
-            ]
-            .into_iter()
-            .filter(|&(distance, end, _)| end == to && distance <= joining.max_link as f64)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((_, _, forward)) = link {
-                crossings[far].link = Some((to, forward));
-                crossings[to].link = Some((far, !forward));
-            }
+        }
+        for (far, to, forward) in links {
+            crossings[far].link = Some((to, forward));
+            crossings[to].link = Some((far, !forward));
         }
         starts = Some(turns.into_iter().map(|(_, entry)| entry).collect());
     }
@@ -1221,12 +1226,17 @@ fn shorten(line: &[(f64, f64)], clip: f64) -> Option<Vec<(f64, f64)>> {
 /// on the row before. A region is laid whole, zigzagging from either end
 /// of its first row, and only once every region beside its first row on
 /// the side already swept is down. Of the orders that allows, the one
-/// with the least travel between regions is taken. The reference looks
-/// for it with an ant colony run on random numbers, from a first guess
-/// that begins at the last region with nothing before it; here it is
-/// worked out exactly for up to [`EXACT_REGIONS`] regions, and for more
-/// the best of the nearest-next orders from every possible start is
-/// kept. So the order can differ from the reference's, never the rule.
+/// that is shortest is taken: the travel between regions, and within each
+/// its turns, which depend on the end it is begun at
+/// (`montonous_region_path_length`: half the way along the outline where
+/// a line is joined to the next, as `turn` tells, and the whole way
+/// straight across where it is not). Where either end does as well, a
+/// region is begun at the one the reference tries first. The reference
+/// looks for the shortest with an ant colony run on random numbers, from
+/// a first guess that begins at the last region with nothing before it;
+/// here it is worked out exactly for up to [`EXACT_REGIONS`] regions, and
+/// for more the best of the nearest-next orders from every possible start
+/// is kept. So the order can differ from the reference's, never the rule.
 ///
 /// Stretches of one row that are joined round the outline between them
 /// ([`joins_round`]) count as one, as the reference's "vertical runs" do.
@@ -1239,10 +1249,15 @@ fn shorten(line: &[(f64, f64)], clip: f64) -> Option<Vec<(f64, f64)>> {
 /// orders grows past a few megabytes.
 const EXACT_REGIONS: usize = 12;
 
+/// How far apart, for each row, two lengths of a region may be and still
+/// count as one, in scaled units: the ends of its lines are whole units.
+const EVEN: f64 = 4.0;
+
 fn monotonic(
     crossings: &[Crossing],
     segments: &[[usize; 2]],
     round: &[Option<(usize, bool)>],
+    turn: &dyn Fn(usize, usize) -> Option<(f64, bool)>,
 ) -> Vec<(usize, usize)> {
     let line_of = |segment: usize| {
         let end = &crossings[segments[segment][0]];
@@ -1365,6 +1380,32 @@ fn monotonic(
         }
     }
     let hop = |from: usize, to: usize| hops[from * 2 * count + to];
+    // How long each region's own turns are, begun at either end.
+    let turns_of = |region: usize, flipped: bool| -> f64 {
+        let mut high = flipped;
+        let mut total = 0.0;
+        for pair in regions[region].windows(2) {
+            let (far, to) = (end(pair[0], !high), end(pair[1], !high));
+            total += turn(far, to).map_or_else(
+                || {
+                    let out = |c: usize| crossings[c].loose.unwrap_or(crossings[c].point);
+                    let (a, b) = (out(far), out(to));
+                    ((a.x - b.x) as f64).hypot((a.y - b.y) as f64)
+                },
+                |(distance, _)| 0.5 * distance,
+            );
+            high = !high;
+        }
+        total
+    };
+    let own: Vec<f64> = (0..count)
+        .flat_map(|region| {
+            let (low, high) = (turns_of(region, false), turns_of(region, true));
+            // Lengths a rounding apart are the same.
+            let same = (low - high).abs() < EVEN * regions[region].len() as f64;
+            [low, if same { low } else { high }]
+        })
+        .collect();
 
     let mut order: Vec<(usize, bool)> = Vec::with_capacity(count);
     if count <= EXACT_REGIONS {
@@ -1380,7 +1421,8 @@ fn monotonic(
         let mut came = vec![usize::MAX; sets * 2 * count];
         for region in (0..count).filter(|&region| needs[region] == 0) {
             for flipped in [false, true] {
-                least[at(1 << region, state(region, flipped))] = 0.0;
+                let first = state(region, flipped);
+                least[at(1 << region, first)] = own[first];
             }
         }
         for set in 1..sets {
@@ -1395,7 +1437,7 @@ fn monotonic(
                     }
                     for flipped in [false, true] {
                         let to = state(next, flipped);
-                        let total = so_far + hop(last, to);
+                        let total = so_far + hop(last, to) + own[to];
                         let slot = at(set | 1 << next, to);
                         if total < least[slot] {
                             (least[slot], came[slot]) = (total, last);
@@ -1423,7 +1465,7 @@ fn monotonic(
         for first in (0..2 * count).filter(|&first| before[first / 2].is_empty()) {
             let mut waiting: Vec<usize> = before.iter().map(Vec::len).collect();
             let mut laid = vec![false; count];
-            let (mut tried, mut total, mut last) = (vec![first], 0.0, first);
+            let (mut tried, mut total, mut last) = (vec![first], own[first], first);
             laid[first / 2] = true;
             loop {
                 for &next in &after[last / 2] {
@@ -1433,7 +1475,7 @@ fn monotonic(
                     .filter(|&next| !laid[next / 2] && waiting[next / 2] == 0)
                     .min_by(|&a, &b| hop(last, a).total_cmp(&hop(last, b)));
                 let Some(next) = next else { break };
-                total += hop(last, next);
+                total += hop(last, next) + own[next];
                 laid[next / 2] = true;
                 tried.push(next);
                 last = next;
@@ -1616,6 +1658,56 @@ mod tests {
                 !under || other < at
             })
         })
+    }
+
+    #[test]
+    fn swept_lines_begin_at_the_end_with_the_shorter_turns() {
+        // Four rows 1 mm apart, the first 2 mm long and the rest 10, all
+        // from x 0: begun at x 0, the first turn goes 8 mm out along the
+        // step; begun at x 2 no turn does.
+        let begun = |points: &[(f64, f64)]| {
+            let area = ExPolygon {
+                contour: Polygon {
+                    points: points.iter().map(|&(x, y)| Point2::from_mm(x, y)).collect(),
+                },
+                holes: Vec::new(),
+            };
+            let (outer, inner) = drawn_in(&area, 0.1);
+            let paths = paths_turned(
+                &outer,
+                &inner,
+                1e6,
+                0.5e6,
+                0.0,
+                scaled(100.0),
+                Order::Monotonic,
+            );
+            assert_eq!(paths.len(), 1);
+            let first = paths[0][0];
+            (first.x as f64 / 1e6, first.y as f64 / 1e6)
+        };
+        let step = [
+            (0.0, 0.0),
+            (2.0, 0.0),
+            (2.0, 1.0),
+            (10.0, 1.0),
+            (10.0, 4.0),
+            (0.0, 4.0),
+        ];
+        assert_eq!(begun(&step), (2.0, 0.5));
+        // The step on the other side: the other end.
+        let other = [
+            (0.0, 1.0),
+            (8.0, 1.0),
+            (8.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 4.0),
+            (0.0, 4.0),
+        ];
+        assert_eq!(begun(&other), (8.0, 0.5));
+        // With nothing to choose between them, at the low end.
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 4.0), (0.0, 4.0)];
+        assert_eq!(begun(&square), (0.0, 0.5));
     }
 
     #[test]
