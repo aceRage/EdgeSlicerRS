@@ -74,6 +74,7 @@ fn one_layer<'a>(
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -702,6 +703,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -723,6 +725,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -794,6 +797,7 @@ fn temperatures_change_after_the_first_layer() {
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -910,6 +914,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -1375,6 +1380,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -2579,6 +2585,7 @@ fn the_prime_tower_is_printed_first_and_its_first_line_slowly() {
             z,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &tower,
             ..one_layer(&part, &[0..1], &[])[0]
@@ -2679,6 +2686,7 @@ fn the_tower_s_own_lines_are_joined_without_pulling_the_filament_back() {
             z,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &tower,
             ..one_layer(&part, &[0..1], &[])[0]
@@ -2838,6 +2846,7 @@ fn a_tool_changed_where_it_is_goes_round_the_tower_to_its_gap() {
             z: 0.4,
             filament: 1,
             enter: &enter,
+            before: None,
             tower: &tower,
             loops: &[],
             islands: &[],
@@ -2894,6 +2903,71 @@ fn a_tool_changed_where_it_is_goes_round_the_tower_to_its_gap() {
 }
 
 #[test]
+fn what_the_tool_in_use_lays_on_the_tower_first_comes_before_its_change() {
+    let settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+        prime_tower: true,
+        retraction_length: 0.8,
+        retraction_speed: 30.0,
+        ..tool
+    });
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let part = |part: u32, from, to| ExtrusionPath {
+        part,
+        ..line(from, to, Role::PrimeTower)
+    };
+    let fill = part(ExtrusionPath::TOWER_FILL, (41.0, 45.0), (55.0, 45.0));
+    let wall_line = part(ExtrusionPath::TOWER_WALL, (40.0, 40.0), (60.0, 40.0));
+    let ram = [line((42.0, 50.0), (50.0, 50.0), Role::PrimeTower)];
+    let enter = [Point2::from_mm(41.5, 47.0), Point2::from_mm(41.0, 49.0)];
+    let text_of = |before: &[ExtrusionPath]| {
+        let plan = [
+            one_layer(&loops, &[0..1], &[])[0],
+            Layer {
+                filament: 1,
+                ram: Some(Ram {
+                    lines: &ram,
+                    speed: 50.0,
+                    park: Point2::from_mm(50.0, 51.0),
+                }),
+                enter: &enter,
+                before: Some(crate::TowerBefore {
+                    lines: before,
+                    first_speed: false,
+                }),
+                ..one_layer(&loops, &[0..1], &[])[0]
+            },
+        ];
+        let mut out = Vec::new();
+        write_tools(&mut out, &plan, &settings).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let at = |text: &str, wanted: &str| {
+        text.lines()
+            .position(|line| line.starts_with(wanted))
+            .unwrap_or_else(|| panic!("no line starting {wanted}"))
+    };
+    // In through the gap, the fill, on to the block's corner at 120 mm/s,
+    // the ram, and then the change.
+    let text = text_of(std::slice::from_ref(&fill));
+    let order = [
+        at(&text, "G1 X41.500 Y47.000"),
+        at(&text, "G1 X55.000 Y45.000 E"),
+        at(&text, "G1 X41.000 Y49.000 F7200"),
+        at(&text, "G1 X50.000 Y50.000 E"),
+        at(&text, "; Change Tool0 -> Tool1"),
+    ];
+    assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(order[2], order[1] + 1);
+    // Off the wall the filament is pulled back on the way to the block.
+    let text = text_of(&[fill, wall_line]);
+    let laid = at(&text, "G1 X60.000 Y40.000 E");
+    let after: Vec<&str> = text.lines().skip(laid + 1).take(3).collect();
+    assert!(after[0].starts_with("G1 E-0.8"), "{after:?}");
+    assert!(after[1].starts_with("G1 X41.000 Y49.000"), "{after:?}");
+    assert!(after[2].starts_with("G1 E0.8"), "{after:?}");
+}
+
+#[test]
 fn a_rammed_filament_is_laid_by_the_tool_being_put_away() {
     let [a, b] = two_tools(Some(CHANGE));
     let settings = [a, b].map(|tool| PrintSettings {
@@ -2920,6 +2994,7 @@ fn a_rammed_filament_is_laid_by_the_tool_being_put_away() {
                 park: Point2::from_mm(43.35, 41.85),
             }),
             enter: &enter,
+            before: None,
             wipe: None,
             tower: &tower,
             ..one_layer(&loops, &[0..1], &[])[0]
@@ -3088,6 +3163,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -3837,6 +3913,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,
@@ -3925,6 +4002,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,

@@ -1694,6 +1694,18 @@ Known gap: typed settings (values are text until a stage needs them).
     does. The brim follows the wall, and above the first layer steps in
     a loop a layer from at most `prime_tower_brim_chamfer_max_width`
     (WipeTower2.cpp `finish_layer`, `generate_rib_polygon`).
+    The wall and fill are laid by the first filament a layer changes to
+    that is neither soluble nor a support's (`first_toolchange_to_nonsoluble`),
+    and the fill lies close under a soluble one. With
+    `wipe_tower_material_blocks`, as the U1's processes have it, and
+    filaments of more than one kind (PLA and PETG, say) each kind has a
+    band of the tower's depth to itself, in the same place on every
+    layer, so nothing is purged onto another kind: a rammed change
+    between two kinds rams in the one's band and purges in the other's,
+    a band's own filament fills what it has left, one filament lays the
+    wall all the way up where it can, a band is laid only up to its last
+    use, and a purge that lands on another kind all the same starts
+    slowly (WipeTowerBands.hpp, WipeTower2.cpp `plan_material_blocks`).
     A filament set to be rammed (`filament_multitool_ramming`, as most
     of the U1's are) is, by the tool being put away and before the
     change: a line `ramming_line_width_ratio` tower lines wide holding
@@ -1971,7 +1983,9 @@ routed. Not as the reference, on purpose: it goes in level with where the
 block starts, not through the gap, so it crosses the printed wall beside
 the gap (0.8 mm off it on `splitbands`' layer 15), and it takes the
 shorter way round by the sum of the squares of the stretches; here it
-goes in through the gap, the shorter way by length. A tool changed over
+goes in through the gap, the shorter way by length. A tool changed in
+place keeps the height its change G-code left it at until it is over the
+block (aceRage/EdgeSlicer#1109). A tool changed over
 the tower (`tool_change_on_wipe_tower`, the first change on a layer, one
 nozzle, a rammed filament) is changed where the reference changes it, in
 the corner of the space its block cleans and at the layer's height, the

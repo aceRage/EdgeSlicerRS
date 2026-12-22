@@ -85,6 +85,7 @@ fn layer<'a>(
         filament: 0,
         ram: None,
         enter: &[],
+        before: None,
         wipe: None,
         tower: &[],
         tower_z: None,

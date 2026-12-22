@@ -218,7 +218,11 @@ pub(crate) fn plan(
         }
         if planned.laid(index) {
             out.z = planned.skip_sparse.then_some(stacked);
-            out.first_speed = index == planned.first_layer;
+            out.first_speed = if index == planned.first_layer {
+                usize::MAX
+            } else {
+                0
+            };
         }
         let height = heights[index];
         let flow = Flow::new(

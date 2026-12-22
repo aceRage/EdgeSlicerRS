@@ -129,6 +129,16 @@ pub struct Ram<'a> {
     pub park: Point2,
 }
 
+/// What the tool in use lays on the prime tower before it is put away,
+/// ahead of the change's own block.
+#[derive(Clone, Copy, Debug)]
+pub struct TowerBefore<'a> {
+    pub lines: &'a [ExtrusionPath],
+    /// Whether they are laid at the first layer's speed
+    /// ([`Layer::tower_first`]).
+    pub first_speed: bool,
+}
+
 /// A new nozzle's block on the prime tower, as the tower lays it out:
 /// every move with its own speed (WipeTower2.cpp `toolchange_Wipe`).
 #[derive(Clone, Copy, Debug)]
@@ -161,6 +171,12 @@ pub struct Layer<'a> {
     /// Where the nozzle goes on its way to the prime tower's lines: in
     /// through the gap left in the tower's wall.
     pub enter: &'a [Point2],
+    /// What the tool in use before this one lays on the prime tower
+    /// first of all, when this part starts with a tool change: its fill of
+    /// its own material's part of the tower, or the tower's wall
+    /// (WipeTower2.cpp `generate`, `merge_in_front`). `enter` is then its
+    /// way in.
+    pub before: Option<TowerBefore<'a>>,
     /// How a nozzle just brought into use lays its block on the prime
     /// tower, move by move, before the tower's other lines.
     pub wipe: Option<TowerWipe<'a>>,
@@ -2834,6 +2850,9 @@ impl Writer<'_> {
                 if unloads {
                     self.sync_planner()?;
                 }
+                // Up to the layer again, where the tower was laid on
+                // before the change.
+                self.leave_tower()?;
             }
         }
         // Pull the filament well back, wiping first as for any retraction.
@@ -3677,16 +3696,26 @@ impl Writer<'_> {
                 // The new filament starts at the layer's fan (CoolingBuffer.cpp
                 // closes the role fans at a tool change).
                 self.interface_fan(None)?;
+                let laid_before = layer.before.is_some_and(|before| !before.lines.is_empty());
+                let enter = match layer.before.filter(|_| laid_before) {
+                    Some(before) => {
+                        self.tower_before(before, layer.enter, layer.ram.is_some(), over, low)?;
+                        &[]
+                    }
+                    None => layer.enter,
+                };
                 let in_place = self.change_tool(
                     layer.filament,
                     index,
                     layer.z,
                     cursor + offset,
                     over,
-                    layer.enter,
+                    enter,
                     layer.ram,
                     low,
-                    offset == 0,
+                    // On the tower already, the change is made there
+                    // (`force_travel`).
+                    offset == 0 || laid_before,
                 )?;
                 // A tool changed where it was comes round the tower and in
                 // through the gap in its wall (GCode.cpp `append_tcr2`, in
@@ -5175,6 +5204,48 @@ impl Writer<'_> {
                 self.tower_move(run[0], way, low, role)?;
                 self.lay_path(run, None, role, &flow, false)?;
                 way = TowerWay::Glide;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the tool in use lays on the tower before it is put away: in
+    /// through the gap in the wall (the first of `enter`, whose last is the
+    /// block's corner for a tool that is `rammed`), its lines, and on to
+    /// where the change starts (that corner, or `over`) at 120 mm/s
+    /// (WipeTower2.cpp `merge_in_front`, `merge_tcr`). Off the tower's
+    /// wall or brim the filament is pulled back on the way, which crosses
+    /// them.
+    fn tower_before(
+        &mut self,
+        before: TowerBefore<'_>,
+        enter: &[Point2],
+        rammed: bool,
+        over: Option<Point2>,
+        low: Option<f64>,
+    ) -> io::Result<()> {
+        if let Some(gap) = enter.first().filter(|_| enter.len() > usize::from(rammed)) {
+            self.tower_route(*gap, self.state.position)?;
+            self.travel(*gap, false, None)?;
+        }
+        self.state.tower_first = before.first_speed;
+        self.tower_lines(before.lines, low, false)?;
+        self.state.tower_first = false;
+        let start = if rammed { enter.last().copied() } else { over };
+        let (Some(start), Some(at)) = (start, self.state.position) else {
+            return Ok(());
+        };
+        let length = distance(at, start);
+        self.state.wipe_path.clear();
+        if length > 0.0 {
+            let walled = (before.lines.iter()).any(|line| line.part == ExtrusionPath::TOWER_WALL)
+                && self.settings.retraction_length > 0.0;
+            if walled {
+                self.tower_pull(true)?;
+            }
+            self.go(start, None, TOWER_MERGE_SPEED, length)?;
+            if walled {
+                self.tower_pull(false)?;
             }
         }
         Ok(())

@@ -119,6 +119,11 @@ pub(crate) struct Entry {
     pub(crate) filament: usize,
     /// What it lays on the prime tower.
     pub(crate) lines: Vec<ExtrusionPath>,
+    /// What the tool before it lays there first of all.
+    pub(crate) before: Vec<ExtrusionPath>,
+    /// Whether `before`, and what of `lines` is not a change's own, go at
+    /// the first layer's speed.
+    pub(crate) first_speed: (bool, bool),
     /// What the tool before it lays there first, when its filament is
     /// rammed before it is put away.
     pub(crate) ram: Option<edge_tower::Rammed>,
@@ -3474,15 +3479,18 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 
     // What each tool prints on the tower when its turn comes: its own
     // block after a change, and once a layer the tower's wall and fill,
-    // by the first tool to arrive, or by the tool in hand when none does.
+    // by the tool the tower says, or by the one in hand when none arrives.
     let mut entries: Vec<Entry> = Vec::new();
     let mut held = (orders.first())
         .and_then(|order| order.first())
         .map(|filament| tool_of[*filament]);
     for (index, order) in orders.iter().enumerate() {
         let mut blocks = tower.layers[index].changes.iter();
-        let mut finish = Some(&tower.layers[index].finish);
+        let laid_tower = &tower.layers[index];
+        let mut finish = Some(&laid_tower.finish);
         let any_change = changes[index] > 0;
+        // How many of the layer's changes are made.
+        let mut made = 0usize;
         // Bambu's: the visits that change nothing (a smooth timelapse's
         // wall, a layer with no change) go to the layer's first turn, each
         // change's to the turn it starts.
@@ -3491,6 +3499,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let mut lines = Vec::new();
             let (mut ram, mut enter, mut wipe, mut laid) = (None, Vec::new(), None, 0);
             let mut mine: Vec<edge_gcode::TowerVisit> = Vec::new();
+            let mut before = Vec::new();
             if turn == 0 {
                 while let Some(visit) = visits.next_if(|visit| !visit.tool_change) {
                     mine.push(visit.clone());
@@ -3509,12 +3518,28 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     if wipe.is_some() {
                         laid = block.lines.len();
                     }
+                    lines.extend(block.fill.iter().cloned());
                 }
+                if made == 0 {
+                    before.clone_from(&laid_tower.before);
+                    // The wall laid before the first change, by the tool
+                    // then put away.
+                    if laid_tower.finish_after.is_none()
+                        && bambu_visits.is_empty()
+                        && let Some(finish) = finish.take()
+                    {
+                        before.extend(finish.iter().cloned());
+                    }
+                }
+                made += 1;
                 held = Some(tool_of[*filament]);
             }
-            if (switched || !any_change)
-                && let Some(finish) = finish.take()
-            {
+            let mine_to_lay = !any_change
+                || (switched
+                    && laid_tower
+                        .finish_after
+                        .is_none_or(|after| after + 1 == made));
+            if mine_to_lay && let Some(finish) = finish.take() {
                 lines.extend(finish.iter().cloned());
                 // A layer the tower lays move by move (WipeTower.cpp's).
                 if !any_change && let Some(sparse) = &tower.layers[index].sparse {
@@ -3530,6 +3555,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 layer: index,
                 filament: *filament,
                 lines,
+                before,
+                first_speed: (laid_tower.first_speed > 0, made < laid_tower.first_speed),
                 ram,
                 enter,
                 wipe,
@@ -4302,6 +4329,10 @@ impl Sliced {
                         park: ram.park,
                     }),
                     enter: &turn.enter,
+                    before: (!turn.before.is_empty()).then_some(edge_gcode::TowerBefore {
+                        lines: &turn.before,
+                        first_speed: turn.first_speed.0,
+                    }),
                     wipe: turn.wipe.as_ref().map(|wipe| edge_gcode::TowerWipe {
                         start: wipe.start,
                         strokes: &wipe.strokes,
@@ -4310,11 +4341,7 @@ impl Sliced {
                     }),
                     tower: &turn.lines[turn.laid..],
                     tower_z: self.tower.layers.get(index).and_then(|layer| layer.z),
-                    tower_first: self
-                        .tower
-                        .layers
-                        .get(index)
-                        .is_some_and(|layer| layer.first_speed),
+                    tower_first: turn.first_speed.1,
                     visits: &turn.visits,
                     around: match shared.get(entry) {
                         Some((around, _)) => around,
@@ -4460,6 +4487,10 @@ impl Sliced {
                             .flat_map(|line| &line.points),
                     )
                     .chain(ram)
+                    .chain(
+                        (layer.before.iter())
+                            .flat_map(|before| before.lines.iter().flat_map(|line| &line.points)),
+                    )
                     .chain(layer.enter)
                     .chain(layer.wipe.iter().flat_map(|wipe| {
                         std::iter::once(&wipe.start).chain(wipe.strokes.iter().filter_map(

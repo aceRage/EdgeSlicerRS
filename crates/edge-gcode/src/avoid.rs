@@ -76,6 +76,7 @@ impl Writer<'_> {
                     outside: parts.iter().any(|part| {
                         !(part.around.is_empty() && part.tower.is_empty() && part.enter.is_empty())
                             || part.ram.is_some()
+                            || part.before.is_some()
                     }),
                 };
                 edge_avoid::Layer::new(&slices[group.start], needs).map_err(|error| {
