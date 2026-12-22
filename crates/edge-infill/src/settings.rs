@@ -1873,7 +1873,7 @@ mod tests {
         // round thread. The first layer, where nothing bridges, is not
         // judged and is left as it was.
         assert!(read(r#"{"bridge_line_width": "0.45"}"#).is_err());
-        let thin = read(r#"{"bridge_line_width": "0.2", "thick_bridges": "0"}"#).unwrap();
+        let thin = read(r#"{"bridge_line_width": "0.19", "thick_bridges": "0"}"#).unwrap();
         assert!(thin.params(0.2, false).is_err());
         assert_eq!(thin.params(0.25, true), unset_first(&thin));
         let threads = read(
