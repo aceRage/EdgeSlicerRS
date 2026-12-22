@@ -248,6 +248,24 @@ pub fn out_of_place(matrix: &[f64], nozzles: usize) -> bool {
     (0..blocks).any(|block| (0..n).any(|i| matrix[block * n * n + i * n + i].abs() > 0.5))
 }
 
+/// A project's one matrix made the size of `count` filaments where it is
+/// for fewer, or is no square at all ([`resized`]): a project saved before
+/// filaments were added to it. A pair it says nothing of would be flushed
+/// with nothing, one colour running into the next.
+pub fn filled_out(
+    matrix: &[f64],
+    vector: &[f64],
+    nozzles: usize,
+    count: usize,
+) -> Option<Vec<f64>> {
+    let short = match layout(matrix.len(), nozzles) {
+        Some((n, 1)) => n < count,
+        Some(_) => false,
+        None => true,
+    };
+    (short && count > 1 && !matrix.is_empty()).then(|| resized(matrix, vector, count).0)
+}
+
 /// The flushing volumes made the size of `count` filaments as the
 /// reference makes them when filaments are added (PresetBundle.cpp
 /// `update_multi_material_filament_presets`): two numbers of the vector for
@@ -424,6 +442,28 @@ mod tests {
         assert!(!out_of_place(&scrambled, 2));
         // One filament never flushes.
         assert!(!out_of_place(&[140.0], 2));
+    }
+
+    #[test]
+    fn a_matrix_for_fewer_filaments_is_filled_out() {
+        let two = [0.0, 100.0, 200.0, 0.0];
+        let vector = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+        // What it says is kept; the rest is what is flushed out of the one
+        // and into the other.
+        assert_eq!(
+            filled_out(&two, &vector, 1, 3).unwrap(),
+            [0.0, 100.0, 70.0, 200.0, 0.0, 90.0, 70.0, 90.0, 0.0]
+        );
+        // Not even a square: nothing of it can be told apart.
+        assert_eq!(
+            filled_out(&two[..3], &[], 1, 2).unwrap(),
+            [0.0, 280.0, 280.0, 0.0]
+        );
+        // One for as many or more, one to each nozzle, and none.
+        assert_eq!(filled_out(&two, &vector, 1, 2), None);
+        assert_eq!(filled_out(&[0.0; 16], &vector, 1, 3), None);
+        assert_eq!(filled_out(&[0.0; 8], &vector, 2, 3), None);
+        assert_eq!(filled_out(&[], &vector, 1, 3), None);
     }
 
     #[test]

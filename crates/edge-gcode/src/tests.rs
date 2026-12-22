@@ -84,6 +84,7 @@ fn one_layer<'a>(
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops,
         islands,
         paths,
@@ -715,6 +716,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             around: &[],
             support: &[],
             support_own: &[],
+            support_islands: &[],
             loops: &loops,
             islands: &[0..1],
             paths: &fill,
@@ -739,6 +741,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             around: &[],
             support: &[],
             support_own: &[],
+            support_islands: &[],
             loops: &loops,
             islands: &[0..1],
             paths: &fill,
@@ -813,6 +816,7 @@ fn temperatures_change_after_the_first_layer() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops: &loops,
         islands: &[0..1],
         paths: &[],
@@ -932,6 +936,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops: &[],
         islands: &[],
         paths: &fill,
@@ -1113,7 +1118,7 @@ fn lines_laid_in_turn_keep_their_order_and_direction() {
 }
 
 #[test]
-fn a_grids_lines_are_reordered_but_not_turned_unless_the_area_is() {
+fn a_grids_lines_are_reordered_but_not_turned() {
     // (where each line starts, in the order laid)
     let laid = |fill: &[ExtrusionPath]| -> Vec<(f64, f64)> {
         let (text, _) = print(&one_layer(&[], &[], fill), &basic());
@@ -1140,9 +1145,10 @@ fn a_grids_lines_are_reordered_but_not_turned_unless_the_area_is() {
         ..line((1.0, y), (9.0, y), Role::SparseInfill)
     });
     assert_eq!(laid(&rows), [(1.0, 1.0), (1.0, 5.0), (1.0, 9.0)]);
-    // Begun at its far end, the area has every line turned
-    // (ExtrusionEntityCollection.cpp `reverse`): an area of solid fill
-    // ending beside the grid's last line sends the nozzle in there.
+    // Coming from the right, the nozzle still goes to the left end of each
+    // (changed from the right end, when an area was taken whole and could
+    // be begun at its far end): the reference hands each line on by itself
+    // (GCode.cpp `Region::append`), and none of a grid's may be turned.
     let fill = [
         ExtrusionPath {
             part: 2,
@@ -1157,10 +1163,13 @@ fn a_grids_lines_are_reordered_but_not_turned_unless_the_area_is() {
             ..line((1.0, 3.0), (9.0, 3.0), Role::SparseInfill)
         },
     ];
-    assert_eq!(laid(&fill), [(20.0, 3.0), (9.0, 3.0), (9.0, 1.0)]);
-    // A grid area of a single line may be begun at either end too.
+    let starts = laid(&fill);
+    assert!(
+        starts.contains(&(1.0, 1.0)) && starts.contains(&(1.0, 3.0)),
+        "{starts:?}"
+    );
     let single = [fill[0].clone(), fill[2].clone()];
-    assert_eq!(laid(&single), [(20.0, 3.0), (9.0, 3.0)]);
+    assert!(laid(&single).contains(&(1.0, 3.0)));
 }
 
 #[test]
@@ -1226,7 +1235,7 @@ fn an_areas_own_gap_fill_is_chained_with_its_lines() {
 }
 
 #[test]
-fn fill_is_laid_area_by_area_whatever_its_kind() {
+fn fill_is_chained_line_by_line_whatever_its_area_and_kind() {
     // Three areas in a row: top fill on the left and on the right, solid
     // fill between them, two lines each. Given kind by kind.
     let area = |x: f64, role: Role, part: u32| {
@@ -1242,8 +1251,9 @@ fn fill_is_laid_area_by_area_whatever_its_kind() {
     ]
     .concat();
     let (text, _) = print(&one_layer(&[], &[], &fill), &basic());
-    // Left to right, the solid area in its place between the two tops,
-    // and both lines of an area before the next area is begun.
+    // Left to right and back again: the ends of lines of neighbouring areas
+    // lie 5 mm apart and those of one area 1 mm, so the lines of an area go
+    // together here, and the solid area in its place between the two tops.
     let xs: Vec<f64> = moves(&text)
         .filter(|line| word(line, 'E').is_some_and(|e| e > 0.0))
         .filter_map(|line| word(line, 'X'))
@@ -1271,6 +1281,24 @@ fn fill_is_laid_area_by_area_whatever_its_kind() {
             "Gap infill",
             "Top surface"
         ]
+    );
+    // An area is left and come back to where that travels less: two rows,
+    // each half of one area and half of the next. (Changed from an area at
+    // a time, where the nozzle went back over the first row.)
+    let rows = [
+        (0.0, 1.0, Role::TopSolidInfill, 1),
+        (0.0, 9.0, Role::TopSolidInfill, 1),
+        (6.0, 1.0, Role::SolidInfill, 2),
+        (6.0, 9.0, Role::SolidInfill, 2),
+    ]
+    .map(|(x, y, role, part)| ExtrusionPath {
+        part,
+        ..line((x, y), (x + 5.0, y), role)
+    });
+    let (text, _) = print(&one_layer(&[], &[], &rows), &basic());
+    assert_eq!(
+        features(&text),
+        ["Top surface", "Internal solid infill", "Top surface"]
     );
     // Other lines that are no part of an area keep to their kind.
     let mut with_bridge = fill;
@@ -1316,18 +1344,28 @@ fn walls_are_laid_from_the_inside_out_each_next_to_its_neighbour() {
         ring(0.5, 39.0, 1, false),
         ring(14.5, 11.0, 1, true),
     ];
+    let order = |walls: &[ExtrusionLoop], nozzle: Option<Point2>, outward: bool| {
+        let begun: Vec<Point2> = walls.iter().map(|wall| wall.polygon.points[0]).collect();
+        nested(walls, &begun, nozzle, outward)
+    };
     // The hole's inner wall and then its outer, and the same for the
     // outline: never the two inner walls one after the other.
-    assert_eq!(nested(&loops), [3, 1, 2, 0]);
+    assert_eq!(order(&loops, None, true), [3, 1, 2, 0]);
     // A second hole is finished before the outline is begun.
     let more = [
         loops.to_vec(),
         vec![ring(30.0, 4.0, 0, true), ring(29.5, 5.0, 1, true)],
     ]
     .concat();
-    assert_eq!(nested(&more), [3, 1, 5, 4, 2, 0]);
+    assert_eq!(order(&more, None, true), [3, 1, 5, 4, 2, 0]);
+    // The hole nearer the nozzle goes first; and where the order is turned
+    // about afterwards, the one nearer the outline's start goes last, to be
+    // laid first (the outline's walls start at their corner by the origin).
+    let far = Some(Point2::from_mm(40.0, 40.0));
+    assert_eq!(order(&more, far, true), [5, 4, 3, 1, 2, 0]);
+    assert_eq!(order(&more, far, false), [5, 4, 3, 1, 2, 0]);
     // A wall with nothing round it is still laid.
-    assert_eq!(nested(&loops[1..2]), [0]);
+    assert_eq!(order(&loops[1..2], None, true), [0]);
 
     let (text, _) = print(&one_layer(&loops, &[0..4], &[]), &basic());
     assert_eq!(
@@ -1401,6 +1439,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             around: &[],
             support: &[],
             support_own: &[],
+            support_islands: &[],
             loops: &loops,
             islands: &[0..1],
             paths: &fill,
@@ -2535,8 +2574,11 @@ fn supports_go_down_before_the_part_at_their_own_speeds() {
             "Support",
             "Support interface",
             "Outer wall",
-            "Support",
+            // Chained together, whatever they are: the dense line lies
+            // nearer where the wall ended. (Changed from each kind by
+            // itself; GCode.cpp `extrude_support` with `erMixed`.)
             "Support interface",
+            "Support",
             "Outer wall"
         ]
     );
@@ -3591,6 +3633,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops,
         islands: &[0..1],
         paths: &[],
@@ -4113,14 +4156,7 @@ fn a_straight_wall_short_enough_for_no_support_stays_a_bridge() {
 fn pressure_advance_goes_by_the_speed_and_flow_of_each_wall() {
     // 0.05 at no flow, a thousandth less for each mm³/s, 0.03 at 20.
     let model = AdvanceModel::read("0.05,0.0501,100\n0.03,20.0501,100").unwrap();
-    let wide = |role: Role, at: f64| ExtrusionLoop {
-        role,
-        ..wall(at, at, 20.0, 0)
-    };
-    let walls = [
-        wide(Role::Perimeter, 1.0),
-        wide(Role::ExternalPerimeter, 0.0),
-    ];
+    let walls = [wall(1.0, 1.0, 18.0, 1), wall(0.0, 0.0, 20.0, 0)];
     let advances = |adaptive: bool, ratio: f64| -> Vec<f64> {
         let settings = PrintSettings {
             klipper: true,
@@ -5016,6 +5052,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops,
         islands: &[0..1],
         paths: &[],
@@ -5107,6 +5144,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops,
         islands: &[0..1],
         paths: &[],
@@ -6470,10 +6508,10 @@ fn support_interfaces_have_a_fan_speed_of_their_own_once_the_fan_is_on() {
     assert_eq!(
         order,
         [
-            ";TYPE:Support",
             "M106 S76",
             ";TYPE:Support interface",
             "M106 S255",
+            ";TYPE:Support",
             ";TYPE:Outer wall",
             "M106 S0"
         ],
@@ -7806,4 +7844,33 @@ fn an_outer_wall_is_not_slowed_into_the_speeds_the_printer_rings_at() {
         (outer - inner).abs() < 0.1 && outer < 70.0,
         "{outer} {inner}"
     );
+}
+
+/// GCode.cpp `needs_retraction`: a move to a line of a support's body goes
+/// unretracted inside one support island, whatever lies between; one to a
+/// line of a dense layer, and one from island to island, retract.
+#[test]
+fn moves_within_one_island_of_support_are_not_retracted() {
+    let island = |x: f64| ExPolygon {
+        contour: wall(x, 0.0, 10.0, 0).polygon,
+        holes: Vec::new(),
+    };
+    let islands = [island(0.0), island(20.0)];
+    let retracted = |role: Role, to: f64, islands: &[ExPolygon]| {
+        let lines = [
+            line((1.0, 1.0), (1.0, 9.0), Role::Support),
+            line((to, 9.0), (to, 1.0), role),
+        ];
+        let layer = [Layer {
+            support: &lines,
+            support_islands: islands,
+            ..one_layer(&[], &[], &[])[0]
+        }];
+        // Off the last line the filament is pulled back in any case.
+        print(&layer, &basic()).1.retractions - 1
+    };
+    assert_eq!(retracted(Role::Support, 9.0, &[]), 1);
+    assert_eq!(retracted(Role::Support, 9.0, &islands), 0);
+    assert_eq!(retracted(Role::SupportInterface, 9.0, &islands), 1);
+    assert_eq!(retracted(Role::Support, 21.0, &islands), 1);
 }

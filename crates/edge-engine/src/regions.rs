@@ -1007,7 +1007,7 @@ impl Regions {
     }
 
     /// Whether some object has something in both regions.
-    fn share_an_object(&self, a: usize, b: usize) -> bool {
+    pub(crate) fn share_an_object(&self, a: usize, b: usize) -> bool {
         match (self.homes.get(&a), self.homes.get(&b)) {
             (Some(a), Some(b)) => !a.is_disjoint(b),
             _ => true,
@@ -1460,7 +1460,7 @@ fn all_alike(keys: &[&str], a: &Settings, b: &Settings) -> bool {
 /// settings (PerimeterGenerator.cpp); walls here are fuzzed by one set of
 /// settings, so regions that differ in it keep walls of their own. The
 /// filaments of the walls are among it too ([`wall_groups`]).
-const PERIMETER_KEYS: [&str; 52] = [
+const PERIMETER_KEYS: [&str; 53] = [
     "wall_loops",
     "wall_sequence",
     "is_infill_first",
@@ -1490,6 +1490,7 @@ const PERIMETER_KEYS: [&str; 52] = [
     "infill_wall_overlap",
     "top_bottom_infill_wall_overlap",
     "only_one_wall_first_layer",
+    "only_one_wall_bottom",
     "only_one_wall_top",
     "min_width_top_surface",
     "seam_slope_type",
@@ -1531,6 +1532,14 @@ pub(crate) fn wall_groups(
             .own(keys[slot])
             .map_or(plate, |region| &region.settings)
     };
+    // Whether inner walls are cut away over top surfaces or go round them.
+    // The reference leaves this out, and lays both regions' walls by the
+    // first one's setting.
+    let cuts_inner = |settings: &Settings| {
+        settings.flag("only_one_wall_top").ok().flatten() == Some(true)
+            && (settings.float("top_surface_expansion").ok().flatten())
+                .is_some_and(|distance| distance > 0.0)
+    };
     let alike = |a: usize, b: usize| {
         let (own, other) = (regions.features(keys[a]), regions.features(keys[b]));
         used[a] == used[b]
@@ -1539,6 +1548,7 @@ pub(crate) fn wall_groups(
                 || (written_alike(settings_of(a), settings_of(b))
                     && all_alike(&WALLS_WRITTEN_BY_REGION, settings_of(a), settings_of(b))))
             && all_alike(&PERIMETER_KEYS, settings_of(a), settings_of(b))
+            && cuts_inner(settings_of(a)) == cuts_inner(settings_of(b))
     };
     let mut groups: Vec<usize> = Vec::with_capacity(keys.len());
     for slot in 0..keys.len() {
@@ -2851,6 +2861,124 @@ pub(crate) mod tests {
         assert_eq!(loops_within(&sliced, 20, -1.0, 26.0), 4);
         for slot in 0..2 {
             assert_eq!(sliced.walls_by[slot][20].loops.len(), 2);
+        }
+    }
+
+    #[test]
+    fn an_object_is_filled_as_it_is_alone_whatever_another_sets() {
+        // Two stepped blocks, 20 mm deep and half as high in front. Three
+        // walls for the second alone or for both: its fill is the same, and
+        // so is the first one's whether the second has two walls or three.
+        // With one wall on the step, how deep the walls are there is not
+        // told by their number.
+        let steps = |x: f32| {
+            let mut soup = primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 20.0, 5.0]);
+            soup.extend(primitives::cuboid([x, 10.0, 4.0], [x + 10.0, 20.0, 10.0]));
+            Mesh::from_triangle_soup(soup)
+        };
+        let solid = |sliced: &Sliced, low: f64, high: f64| -> f64 {
+            (sliced.surfaces_by.iter())
+                .flat_map(|layers| layers.iter().flatten())
+                .filter(|surface| {
+                    surface.kind == edge_infill::SurfaceKind::InternalSolid
+                        || surface.kind == edge_infill::SurfaceKind::InternalBridge
+                })
+                .filter(|surface| {
+                    let x = edge_geom::unscaled(surface.area.contour.points[0].x);
+                    (low..high).contains(&x)
+                })
+                .map(|surface| surface.area.area_mm2())
+                .sum()
+        };
+        let two = |loops: &str, second: &[(&str, &str)]| {
+            two_of(
+                &steps,
+                second,
+                &[],
+                Vec::new(),
+                Vec::new(),
+                &format!(r#"{{"wall_loops": "{loops}", "only_one_wall_top": "1"}}"#),
+            )
+        };
+        let (mixed, twos, threes) = (
+            two("2", &[("wall_loops", "3")]),
+            two("2", &[]),
+            two("3", &[]),
+        );
+        assert_eq!((mixed.keys.len(), twos.keys.len()), (2, 1));
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6 * b && b > 0.0, "{a} {b}");
+        near(solid(&mixed, -1.0, 11.0), solid(&twos, -1.0, 11.0));
+        near(solid(&mixed, 14.0, 26.0), solid(&threes, 14.0, 26.0));
+    }
+
+    #[test]
+    fn each_object_has_its_own_denser_fill_below_its_own_tops() {
+        // The first cube half as high as the second: each has a highest top.
+        let cube = |x: f32| {
+            let high = if x < 5.0 { 5.0 } else { 10.0 };
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, high]))
+        };
+        let lines = |second: &[(&str, &str)], process: &str| -> Vec<(f64, f64)> {
+            let sliced = two_of(&cube, second, &[], Vec::new(), Vec::new(), process);
+            let at = |layer: usize, low: f64| -> f64 {
+                (sliced.fills_by.iter().flat_map(|fills| &fills[layer]))
+                    .filter(|path| path.role == edge_extrusion::Role::SparseInfill)
+                    .filter(|path| {
+                        let x = edge_geom::unscaled(path.points[0].x);
+                        (low..low + 12.0).contains(&x)
+                    })
+                    .map(edge_extrusion::ExtrusionPath::length_mm)
+                    .sum()
+            };
+            (0..50)
+                .map(|layer| (at(layer, -1.0), at(layer, 14.0)))
+                .collect()
+        };
+        let base = r#""top_shell_layers": "3", "top_shell_thickness": "0",
+            "sparse_infill_density": "15%""#;
+        let plain = lines(&[], &format!("{{{base}}}"));
+        let on = format!(
+            r#"{{{base}, "under_top_infill_layers": "2", "under_top_infill_density": "60%",
+                "under_top_infill_scope": "topmost"}}"#
+        );
+        // Layers 0 to 24 and 0 to 49, the top three solid.
+        let changed = |found: &[(f64, f64)]| -> (Vec<usize>, Vec<usize>) {
+            let more = |one: fn(&(f64, f64)) -> f64| -> Vec<usize> {
+                (0..50)
+                    .filter(|&at| one(&found[at]) > 2.0 * one(&plain[at]))
+                    .collect()
+            };
+            (more(|pair| pair.0), more(|pair| pair.1))
+        };
+        assert_eq!(changed(&lines(&[], &on)), (vec![20, 21], vec![45, 46]));
+        // The second one's own, and none of its own.
+        let own = [("under_top_infill_layers", "4")];
+        assert_eq!(
+            changed(&lines(&own, &on)),
+            (vec![20, 21], vec![43, 44, 45, 46])
+        );
+        let none = [("under_top_infill_layers", "0")];
+        assert_eq!(changed(&lines(&none, &on)), (vec![20, 21], vec![]));
+    }
+
+    #[test]
+    fn walls_cut_over_a_top_are_not_laid_with_those_that_go_round_it() {
+        // One wall on tops for both cubes, the second one's grown: its
+        // inner walls are cut there, and the first one's are not. Were
+        // there no single wall, growing would leave the walls alone.
+        for (one_wall, groups) in [("1", 2), ("0", 1)] {
+            let sliced = two_cubes(
+                &[],
+                &[("top_surface_expansion", "1")],
+                Vec::new(),
+                Vec::new(),
+                &format!(r#"{{"only_one_wall_top": "{one_wall}"}}"#),
+            );
+            assert_eq!(sliced.keys.len(), 2);
+            let apart = (sliced.walls_by.iter())
+                .filter(|walls| !walls[20].loops.is_empty())
+                .count();
+            assert_eq!(apart, groups, "{one_wall}");
         }
     }
 

@@ -979,6 +979,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut planes = Vec::with_capacity(count);
     let mut shelter = Vec::with_capacity(count);
     let mut supports = Vec::with_capacity(count);
+    let mut support_islands = Vec::with_capacity(count);
     let mut support_group = Vec::with_capacity(count);
     let mut support_filament = Vec::with_capacity(count);
     let mut shares: Vec<Vec<Vec<ExPolygon>>> = vec![Vec::with_capacity(count); keys.len()];
@@ -1011,7 +1012,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         let (mut model, mut under, mut shelters, mut support) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut on_support: Vec<ExPolygon> = Vec::new();
-        let mut support_by = Vec::new();
+        let (mut support_by, mut islands_of) = (Vec::new(), Vec::new());
         let mut support_in = Vec::new();
         for &(group, index) in members {
             let stage = &stages[group];
@@ -1053,6 +1054,12 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             support.extend(stage.supports[index].iter().cloned());
             support_by.extend(stage.support_group[index].iter().copied());
             support_in.extend(stage.support_filament[index].iter().copied());
+            // Without them moves only retract more.
+            if crate::pipeline::unite(&mut islands_of, stage.support_islands[index].clone())
+                .is_err()
+            {
+                islands_of.clear();
+            }
         }
         if one_region {
             layer.by_filament.clear();
@@ -1112,6 +1119,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         supports.push(support);
         support_group.push(support_by);
         support_filament.push(support_in);
+        support_islands.push(islands_of);
     }
     if one_region && stages.iter().all(|stage| stage.shares.is_empty()) {
         shares.clear();
@@ -1223,6 +1231,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         shelter,
         contours,
         supports,
+        support_islands,
         support_group,
         support_filament,
         support: first.support,

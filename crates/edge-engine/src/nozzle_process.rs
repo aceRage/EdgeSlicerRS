@@ -1394,6 +1394,18 @@ fn band_size(diameter: f64, finest: f64, base: f64, min: f64, max: f64) -> usize
     }
 }
 
+/// Whether a plate prints from nozzles of two sizes at all, `used` being
+/// the filaments (from 1) that print (Print.cpp
+/// `uses_multiple_nozzle_diameters`).
+pub(crate) fn two_sizes(settings: &Settings, used: &[usize]) -> Result<bool, Failure> {
+    let Some(tools) = mixed(settings)? else {
+        return Ok(false);
+    };
+    let mut sizes = used.iter().map(|filament| tools.size_of(*filament));
+    let first = sizes.next().unwrap_or(0.0);
+    Ok(sizes.any(|size| (size - first).abs() > EPSILON))
+}
+
 /// The layer heights a nozzle of `diameter` lays well
 /// (AdaptiveLayerMerge.cpp `adaptive_layer_height_range`).
 fn nozzle_range(diameter: f64) -> (f64, f64) {
@@ -1620,18 +1632,6 @@ pub(crate) fn first_layer(
             )
         }),
     })
-}
-
-/// Whether a plate prints from nozzles of two sizes at all, `used` being
-/// the filaments (from 1) that print (Print.cpp
-/// `uses_multiple_nozzle_diameters`).
-pub(crate) fn two_sizes(settings: &Settings, used: &[usize]) -> Result<bool, Failure> {
-    let Some(tools) = mixed(settings)? else {
-        return Ok(false);
-    };
-    let mut sizes = used.iter().map(|filament| tools.size_of(*filament));
-    let first = sizes.next().unwrap_or(0.0);
-    Ok(sizes.any(|size| (size - first).abs() > EPSILON))
 }
 
 /// Refuses a plate whose filaments print from nozzles of two sizes where

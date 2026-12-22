@@ -87,6 +87,7 @@ fn print(
         around: &[],
         support: &[],
         support_own: &[],
+        support_islands: &[],
         loops,
         islands,
         paths: &[],

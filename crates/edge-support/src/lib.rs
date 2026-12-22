@@ -356,6 +356,18 @@ fn drop_small(overhangs: &mut [Vec<ExPolygon>], wall_width: f64) -> Result<(), S
     Ok(())
 }
 
+/// A part's supports, layer by layer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Supports {
+    pub lines: Vec<Vec<ExtrusionPath>>,
+    /// What they cover, bodies and dense layers united: a move to a line
+    /// of a body that stays within one piece of it needs no retraction
+    /// (Layer.hpp `SupportLayer::support_islands`, SupportCommon.cpp
+    /// `generate_support_toolpaths`). None on the layers of a raft under
+    /// its contact layer, as there.
+    pub islands: Vec<Vec<ExPolygon>>,
+}
+
 /// The support for every layer of a part. `slices` are the part's layers
 /// from the bed up, the first `first_layer_height` mm thick and the rest
 /// `layer_height`; the result has a layer's support lines at the same index.
@@ -380,6 +392,7 @@ pub fn generate(
         &Annotations::default(),
         None,
     )
+    .map(|supports| supports.lines)
 }
 
 /// Where supports are asked for and kept off, layer by layer, whatever
@@ -453,11 +466,14 @@ pub fn generate_with(
     settings: &SupportSettings,
     annotations: &Annotations,
     raft: Option<&Raft>,
-) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
+) -> Result<Supports, SupportError> {
     let supported = settings.enabled && slices.len() >= 2;
     let under = raft.map_or(0, Raft::count);
     if !supported && raft.is_none() || slices.is_empty() {
-        return Ok(vec![Vec::new(); under + slices.len()]);
+        return Ok(Supports {
+            lines: vec![Vec::new(); under + slices.len()],
+            islands: vec![Vec::new(); under + slices.len()],
+        });
     }
     let moved = |polygon: &Polygon| Polygon {
         points: polygon
@@ -535,7 +551,7 @@ pub fn generate_with(
         &annotations,
         raft,
     )?;
-    for path in supports.iter_mut().flatten() {
+    for path in supports.lines.iter_mut().flatten() {
         if path.part == 0 {
             path.part = match path.role {
                 Role::SupportInterface => settings.interface_filament,
@@ -544,10 +560,14 @@ pub fn generate_with(
         } else if path.part == ANY {
             path.part = 0;
         }
-        for point in &mut path.points {
-            point.x += centre.x;
-            point.y += centre.y;
-        }
+    }
+    let lines = (supports.lines.iter_mut().flatten()).flat_map(|path| &mut path.points);
+    let islands = (supports.islands.iter_mut().flatten())
+        .flat_map(|island| std::iter::once(&mut island.contour).chain(&mut island.holes))
+        .flat_map(|ring| &mut ring.points);
+    for point in lines.chain(islands) {
+        point.x += centre.x;
+        point.y += centre.y;
     }
     Ok(supports)
 }
@@ -623,7 +643,7 @@ fn about_origin(
     bed: Option<ExPolygon>,
     annotations: &Annotations,
     raft: Option<&Raft>,
-) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
+) -> Result<Supports, SupportError> {
     let groups = &annotations.groups;
     let whole = groups::shared(settings, groups);
     let settings = &whole;
@@ -642,7 +662,7 @@ fn about_origin(
         annotations,
         raft,
     };
-    let (mut lines, reaching) = if !settings.enabled || slices.len() < job.ground() + 2 {
+    let (mut lines, mut reaching) = if !settings.enabled || slices.len() < job.ground() + 2 {
         (vec![Vec::new(); slices.len()], Reaching::default())
     } else {
         let claims = if groups.len() < 2 {
@@ -655,18 +675,22 @@ fn about_origin(
             Style::Tree => tree::build(&job, &claims)?,
         }
     };
+    let mut islands = std::mem::take(&mut reaching.islands);
+    islands.resize(slices.len(), Vec::new());
     if let Some(raft) = raft {
-        for (layer, paths) in (lines.iter_mut()).zip(raft::lay(
+        let (laid, contact) = raft::lay(
             raft,
             slices[job.ground()],
             &reaching,
             layer_height,
             settings,
-        )?) {
+        )?;
+        islands[laid.len() - 1] = contact;
+        for (layer, paths) in lines.iter_mut().zip(laid) {
             *layer = paths;
         }
     }
-    Ok(lines)
+    Ok(Supports { lines, islands })
 }
 
 /// What every layer of the part needs holding up.
@@ -851,7 +875,7 @@ fn normal(
 
     // What of it lies in the raft is drawn with the raft.
     let in_raft = job.raft_layers();
-    let reaching = match in_raft.checked_sub(1) {
+    let mut reaching = match in_raft.checked_sub(1) {
         None => Reaching::default(),
         Some(last) => Reaching {
             contacts: contacts[last].clone(),
@@ -863,14 +887,15 @@ fn normal(
             beside: Vec::new(),
             bodies: columns[..in_raft].to_vec(),
             trees: false,
+            islands: Vec::new(),
         },
     };
 
-    let lines = (0..count)
+    let (lines, islands): (Vec<_>, Vec<_>) = (0..count)
         .into_par_iter()
-        .map(|index| -> Result<Vec<ExtrusionPath>, SupportError> {
+        .map(|index| -> Result<_, SupportError> {
             if index < in_raft || columns[index].is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             }
             let keep_off = job.keep_off(index)?;
             let first = index == 0;
@@ -898,7 +923,7 @@ fn normal(
                     Laid::Grid,
                     &mut paths,
                 )?;
-                return Ok(paths);
+                return Ok((paths, area));
             }
 
             // The contact and the layers just under it are dense, so the
@@ -1023,9 +1048,12 @@ fn normal(
                 )?;
                 own.asks_for(&mut paths[from..]);
             }
-            Ok(paths)
+            Ok((paths, area))
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .unzip();
+    reaching.islands = islands;
     Ok((lines, reaching))
 }
 

@@ -224,6 +224,9 @@ pub struct Sliced {
     /// contouring. And whether a contoured move is slowed for its height.
     contours: Vec<Vec<edge_contour::LayerProfiles>>,
     pub supports: Vec<Vec<ExtrusionPath>>,
+    /// Where on each layer a move to a line of a support's body needs no
+    /// retraction.
+    pub support_islands: Vec<Vec<ExPolygon>>,
     /// The group of objects each support line is of, and the settings
     /// each group is sliced by where they are not the plate's
     /// (`crate::layering::Layering::groups`, from 1).
@@ -294,6 +297,79 @@ fn frame_of(
             origin: middle,
             bounds: Some((low, high)),
         })
+}
+
+/// Where each layer's sparse fill is made denser below top shells
+/// (`under_top_infill_layers`), object by object, as each is set and has
+/// its own highest top. `spacing` is a region's sparse line spacing on a
+/// layer. Empty layers where nothing asks for it.
+fn reinforced_layers(
+    surfaces: &[Vec<Vec<edge_infill::Surface>>],
+    settings: &[&edge_infill::InfillSettings],
+    objects: &[(Point2, Point2, Point2)],
+    outlines: &[&[ExPolygon]],
+    spacing: &dyn Fn(usize, usize) -> Result<f64, Failure>,
+) -> Result<Vec<Vec<ExPolygon>>, Failure> {
+    use edge_infill::SurfaceKind::{InternalSolid, Sparse, Top};
+    let mut masks = vec![Vec::new(); outlines.len()];
+    if settings.iter().all(|own| own.reinforcement.is_none()) {
+        return Ok(masks);
+    }
+    // Each object by its bounds; anything in none of them together.
+    let object_of = |surface: &edge_infill::Surface| {
+        frame_of(objects, surface.area.contour.points.first().copied())
+            .map(|frame| (frame.origin, frame.bounds))
+    };
+    let mut found = Vec::new();
+    for surface in surfaces.iter().flatten().flatten() {
+        let object = object_of(surface);
+        if !found.contains(&object) {
+            found.push(object);
+        }
+    }
+    for object in found {
+        let mut how = None;
+        let mut columns = vec![edge_infill::Column::default(); outlines.len()];
+        for (slot, layers) in surfaces.iter().enumerate() {
+            let own = settings[slot];
+            let density = own.sparse_infill_density_percent / 100.0;
+            let shelled = own.top_shell_layers > 0 && own.top_surface_density > 0.0;
+            for (index, layer) in layers.iter().enumerate() {
+                let column = &mut columns[index];
+                let mut any = false;
+                for surface in layer.iter().filter(|surface| object_of(surface) == object) {
+                    any = true;
+                    let area = || surface.area.clone();
+                    match surface.kind {
+                        Top if shelled => column.tops.push(area()),
+                        InternalSolid => column.solid.push(area()),
+                        Sparse if own.can_reinforce && density > 0.0 => {
+                            column.sparse.push(area());
+                            if (own.reinforcement).is_some_and(|how| density >= how.density) {
+                                column.dense.push(area());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if any {
+                    // One for all its regions: a part cannot set it.
+                    how = how.or(own.reinforcement);
+                    column.outline = Some(outlines[index]);
+                    if own.can_reinforce && density > 0.0 {
+                        column.spacing = column.spacing.max(spacing(slot, index)?);
+                    }
+                }
+            }
+        }
+        if let Some(how) = how {
+            let own = edge_infill::reinforced(&columns, &how)?;
+            for (mask, own) in masks.iter_mut().zip(own) {
+                mask.extend(own);
+            }
+        }
+    }
+    Ok(masks)
 }
 
 /// An object's first layer as the brim sees it: its number, its
@@ -486,7 +562,7 @@ fn supports_by_object(
     annotations: &edge_support::Annotations,
     groups: Vec<Vec<edge_support::PartGroup>>,
     raft: Option<&edge_support::Raft>,
-) -> Result<Vec<Vec<ExtrusionPath>>, edge_support::SupportError> {
+) -> Result<edge_support::Supports, edge_support::SupportError> {
     if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
         let annotations = &edge_support::Annotations {
@@ -522,7 +598,10 @@ fn supports_by_object(
     let own_blockers = split(&as_slices(&annotations.blockers));
     let own_blocking = split(&as_slices(&annotations.blocking_volumes));
     let under = raft.map_or(0, edge_support::Raft::count);
-    let mut supports: Vec<Vec<ExtrusionPath>> = vec![Vec::new(); under + outlines.len()];
+    let mut supports = edge_support::Supports {
+        lines: vec![Vec::new(); under + outlines.len()],
+        islands: vec![Vec::new(); under + outlines.len()],
+    };
     let mut groups = groups.into_iter();
     for (at, object) in objects.iter().enumerate() {
         let groups = groups.next().unwrap_or_default();
@@ -545,11 +624,28 @@ fn supports_by_object(
             &own_annotations,
             raft,
         )?;
-        for (layer, paths) in supports.iter_mut().zip(made) {
+        for (layer, paths) in supports.lines.iter_mut().zip(made.lines) {
             layer.extend(paths);
+        }
+        for (layer, islands) in supports.islands.iter_mut().zip(made.islands) {
+            unite(layer, islands)?;
         }
     }
     Ok(supports)
+}
+
+/// Adds one object's support islands to a layer's. Where those of two
+/// objects overlap they are made one, as they are asked about together.
+pub(crate) fn unite(
+    layer: &mut Vec<ExPolygon>,
+    islands: Vec<ExPolygon>,
+) -> Result<(), edge_clip::ClipError> {
+    let apart = layer.is_empty() || islands.is_empty();
+    layer.extend(islands);
+    if !apart {
+        *layer = edge_clip::union_ex(layer)?;
+    }
+    Ok(())
 }
 
 /// A layer's outlines moved out by `contour` and its holes made larger
@@ -1989,7 +2085,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             Vec::new()
         };
-        let mut supports = supports_by_object(
+        let edge_support::Supports {
+            lines: mut supports,
+            islands: support_islands,
+        } = supports_by_object(
             &outlines,
             &middles,
             middle,
@@ -2096,13 +2195,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let held_up = support.holds_bottoms_up(settings)?;
         let shells_of: Vec<edge_infill::Shells> = (stages.iter())
             .map(|own| {
-                own.infill
-                    .shells(layer_height)
-                    .map(|shells| edge_infill::Shells {
-                        interface: interfaces,
-                        held_up,
-                        ..shells
-                    })
+                let shells = own.infill.shells(layer_height)?;
+                let [top_growth, bottom_growth] =
+                    own.infill
+                        .growth(first_layer_height, layer_height, raft.is_none())?;
+                Ok::<_, edge_extrusion::FlowError>(edge_infill::Shells {
+                    interface: interfaces,
+                    held_up,
+                    top_growth,
+                    bottom_growth,
+                    ..shells
+                })
             })
             .collect::<Result<_, _>>()?;
         let anchoring_of: Vec<edge_infill::Anchoring> = (stages.iter())
@@ -2127,6 +2230,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let slices: Vec<&[ExPolygon]> = (0..layers.len())
                     .map(|index| share(filament, index))
                     .collect();
+                // The one region of its object is told apart from nothing: the
+                // reference counts regions object by object.
+                let alone = (0..used.len()).all(|other| {
+                    other == filament || !regions_ref.share_an_object(keys[filament], keys[other])
+                });
+                let own_inside = if alone && used.len() > 1 {
+                    Some(
+                        edge_infill::inside_walls(
+                            std::slice::from_ref(inside_walls),
+                            &slices,
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    )
+                } else {
+                    None
+                };
                 let sheltered =
                     edge_infill::internal(&slices, &outlines, shells, over_support.as_ref())
                         .map_err(|e| e.to_string())?;
@@ -2136,7 +2256,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     &slices,
                     &outlines,
                     inside_walls,
-                    &inside_all,
+                    own_inside.as_ref().unwrap_or(&inside_all),
                     &thick,
                     shells,
                     over_support.as_ref(),
@@ -2186,7 +2306,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 // Bridges, bottoms and tops reach into the fill beside them,
                 // and each bridge is turned to run from support to support.
-                let inside = (used.len() == 1).then_some(inside_walls.as_slice());
+                let inside = alone.then_some(inside_walls.as_slice());
                 // What of the other regions is carried holds a bridge as well,
                 // when it is turned (LayerRegion.cpp `other_regions_anchors`).
                 let carried: Vec<Vec<ExPolygon>> = (surfaces.par_iter().enumerate())
@@ -2286,6 +2406,24 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let tops: Vec<f64> = (0..layers.len())
             .map(|index| heights.top_of(index))
             .collect();
+        // Where the sparse fill is made denser below top shells
+        // (`under_top_infill_layers`): the lines a bridge is run out to are
+        // those that are then laid.
+        let reinforced = reinforced_layers(
+            &anchored_by,
+            &stages.iter().map(|stage| &stage.infill).collect::<Vec<_>>(),
+            &middles,
+            &outlines,
+            &|slot, index| {
+                Ok(if index == 0 {
+                    params_of(slot, 0)?.sparse_spacing
+                } else {
+                    (stages[slot].infill)
+                        .sparse_flow(heights.height_of(index))?
+                        .spacing
+                })
+            },
+        )?;
         let sparse_lines = |index: usize| -> Result<Vec<Vec<Point2>>, Failure> {
             let mut lines = Vec::new();
             for (filament, surfaces) in anchored_by.iter().enumerate() {
@@ -2299,9 +2437,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 let params = params_of(filament, index)?;
                 lines.extend(
-                    edge_infill::fill_within(&sparse, number(index), &params, &frame, &[])?
-                        .into_iter()
-                        .map(|path| path.points),
+                    edge_infill::fill_layer(
+                        &sparse,
+                        &[],
+                        &reinforced[index],
+                        number(index),
+                        &params,
+                        &frame,
+                        &[],
+                    )?
+                    .into_iter()
+                    .map(|path| path.points),
                 );
             }
             Ok(lines)
@@ -2333,7 +2479,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 Some(most) => {
                     let plan = edge_infill::combination_plan(&layer_heights, most, raft.is_none());
                     let (clearance, least) = own.combination_clearance(layer_height)?;
-                    edge_infill::combine_infill(surfaces, &layer_heights, &plan, clearance, least)?
+                    edge_infill::combine_infill(
+                        surfaces,
+                        &layer_heights,
+                        &plan,
+                        &reinforced,
+                        clearance,
+                        least,
+                    )?
                 }
                 None => vec![None; surfaces.len()],
             });
@@ -2436,9 +2589,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     Vec::new()
                 };
                 if alike.len() == 1 {
-                    let mut paths = edge_infill::fill_under_tops(
+                    let mut paths = edge_infill::fill_layer(
                         &bridged_by[filament][index],
                         &upper_tops,
+                        &reinforced[index],
                         number(index),
                         &params,
                         &frame,
@@ -2457,9 +2611,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map(|slot| walls_by[*slot][index].infill_no_overlap.as_slice()),
                 )
                 .map_err(|e| e.to_string())?;
-                let mut paths = edge_infill::fill_under_tops(
+                let mut paths = edge_infill::fill_layer(
                     &merged,
                     &upper_tops,
+                    &reinforced[index],
                     number(index),
                     &params,
                     &frame,
@@ -2721,6 +2876,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             contours,
             support_group: Vec::new(),
             support_filament,
+            support_islands,
             supports,
             support,
             infill,
@@ -2767,6 +2923,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         shelter,
         contours,
         supports,
+        support_islands,
         support_group,
         support_filament,
         support,
@@ -4459,6 +4616,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         shelter,
         contours,
         supports,
+        support_islands,
         around,
         skirt_loops,
         brim_shares,
@@ -4546,6 +4704,7 @@ pub(crate) struct ObjectStage {
     pub(crate) shelter: Vec<Vec<ExPolygon>>,
     pub(crate) contours: Vec<Vec<edge_contour::LayerProfiles>>,
     pub(crate) supports: Vec<Vec<ExtrusionPath>>,
+    pub(crate) support_islands: Vec<Vec<ExPolygon>>,
     /// The group (`crate::layering::Layering::groups`, from 1; 0 the
     /// plate's) each support line is of. Empty where there is one.
     pub(crate) support_group: Vec<Vec<usize>>,
@@ -5376,6 +5535,7 @@ impl Sliced {
                         None => &[],
                     },
                     support_own: &support_own[entry],
+                    support_islands: &self.support_islands[index],
                     loops: if turn.flushes { &[] } else { &own.loops },
                     islands: if turn.flushes { &[] } else { &own.islands },
                     paths: match turn.flushes {
@@ -5662,8 +5822,9 @@ fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Ve
 /// Everything of a plate that prints, with the height above its object's
 /// bottom it starts at (AdaptiveLayerMerge.cpp
 /// `mixed_plate_bed_first_layer`): parts, modifiers and height ranges with
-/// filaments of their own, colour painted on, and the prime tower where a
-/// filament is set for it. A sunk object is measured from the bed.
+/// filaments of their own, colour painted on, supports and rafts in a
+/// filament chosen for them, which start on the bed, and the prime tower
+/// where a filament is set for it. A sunk object is measured from the bed.
 fn printing(
     plate: &Settings,
     own: &[crate::OwnObject],
@@ -5736,6 +5897,16 @@ fn printing(
                 from: f64::from(low.fold(f32::INFINITY, f32::min)) - base,
             });
         }
+    }
+    let mut objects: Vec<Option<usize>> = bodies.iter().map(|body| body.object).collect();
+    objects.sort_unstable();
+    objects.dedup();
+    for object in objects {
+        let set = own.iter().find(|own| Some(own.object) == object);
+        all.push(Printing {
+            filaments: support_filaments(plate, set),
+            from: 0.0,
+        });
     }
     let whole = |key: &str| (plate.text(key)).and_then(|text| text.trim().parse::<usize>().ok());
     if whole("enable_prime_tower") == Some(1)
@@ -6023,6 +6194,20 @@ mod tests {
             ));
             assert_eq!(printing(&tower, &[], &bodies, &[]).len(), count);
         }
+        // So do supports in filaments chosen for them, each object's, where
+        // it has any.
+        for (on, count) in [("1", 6), ("0", 4)] {
+            let supported = settings(&format!(
+                r#"{{"filament_diameter": ["1.75", "1.75", "1.75"],
+                    "enable_support": "{on}", "support_filament": "0",
+                    "support_interface_filament": "3"}}"#
+            ));
+            let found = printing(&supported, &[], &bodies, &[]);
+            assert_eq!(found.len(), count);
+            for one in &found[4..] {
+                assert_eq!((&one.filaments, one.from), (&vec![3], 0.0));
+            }
+        }
     }
 
     #[test]
@@ -6220,7 +6405,8 @@ mod tests {
             Vec::new(),
             None,
         )
-        .unwrap();
+        .unwrap()
+        .lines;
         // Each shelf's supports are the same, moved with it.
         let (dx, dy) = (
             objects[1].2.x - objects[0].2.x,

@@ -876,6 +876,7 @@ fn annotated(
         None,
     )
     .unwrap()
+    .lines
 }
 
 #[test]
@@ -1039,6 +1040,7 @@ fn an_enforcer_over_the_part_is_left_out_on_the_build_plate_only() {
             None,
         )
         .unwrap()
+        .lines
         .iter()
         .map(Vec::len)
         .sum::<usize>()
@@ -1072,6 +1074,7 @@ fn on_raft(layers: &[Vec<ExPolygon>], settings: &SupportSettings) -> Vec<Vec<Ext
         Some(&plan(settings)),
     )
     .unwrap()
+    .lines
 }
 
 /// How much line of a role a layer has, in mm.
@@ -1562,4 +1565,41 @@ fn a_bottom_lies_on_supports_that_touch_it() {
     assert!(!held(
         r#""support_type": "tree(auto)", "max_bridge_length": "0", "support_interface_top_layers": "0""#
     ));
+}
+
+/// A move from line to line of a support needs no retraction within what
+/// the support covers (SupportCommon.cpp `support_islands`): every line is
+/// in it, the part and its gap are not, and only the contact layer of a
+/// raft has any.
+#[test]
+fn a_supports_islands_are_what_its_lines_cover() {
+    let area = |regions: &[ExPolygon]| -> f64 { regions.iter().map(ExPolygon::area_mm2).sum() };
+    let layers = tall_mushroom();
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    let centre = Point2::from_mm(5.0, 5.0);
+    let made = |settings: &SupportSettings, raft: Option<&Raft>| {
+        let none = Annotations::default();
+        generate_with(&slices, centre, 0.2, 0.2, settings, &none, raft).unwrap()
+    };
+    for settings in [on(), tree()] {
+        let supports = made(&settings, None);
+        assert_eq!(supports.islands.len(), layers.len());
+        for (index, (lines, islands)) in supports.lines.iter().zip(&supports.islands).enumerate() {
+            assert_eq!(lines.is_empty(), islands.is_empty(), "layer {index}");
+            let near = edge_clip::offset(islands, scaled(0.01), Join::MITER).unwrap();
+            for point in lines.iter().flat_map(|line| &line.points) {
+                assert!(
+                    tree::geometry::contains(&near, *point),
+                    "{point:?} on layer {index} of {:?}",
+                    settings.style
+                );
+            }
+            let on_part = edge_clip::intersection(islands, slices[index]).unwrap();
+            assert!(area(&on_part) < 1e-3, "layer {index}");
+        }
+    }
+    let raft = plan(&rafted(3));
+    let supports = made(&rafted(3), Some(&raft));
+    assert!(supports.islands[..2].iter().all(Vec::is_empty));
+    assert!(area(&supports.islands[2]) > 100.0);
 }
