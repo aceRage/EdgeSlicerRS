@@ -27,7 +27,7 @@ mod geometry;
 mod nodes;
 mod overhangs;
 mod pathing;
-mod paths;
+pub(crate) mod paths;
 mod tips;
 mod volumes;
 
@@ -36,13 +36,10 @@ use edge_extrusion::{ExtrusionPath, Role};
 use edge_geom::{ExPolygon, scaled};
 use rayon::prelude::*;
 
-use crate::{Job, SupportError, fill};
+use crate::raft::{Raft, Reaching, sheathed, spread_out};
+use crate::{Job, Laid, SupportError, fill};
 use config::{EPSILON, SCALED_EPSILON, TreeConfig};
 use geometry::{Polys, diff, intersection, offset, simplify, union};
-
-/// An island of branches larger than this, in mm², gets a second wall
-/// (SupportParameters.hpp `tree_branch_diameter_double_wall_area_scaled`).
-const DOUBLE_WALL_AREA: f64 = 0.25 * std::f64::consts::PI * 25.0;
 
 /// What the trees put on each layer, before it is turned into lines.
 struct Layers {
@@ -55,9 +52,9 @@ struct Layers {
     bottom_interfaces: Vec<Polys>,
 }
 
-pub(crate) fn build(job: &Job<'_>) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
+pub(crate) fn build(job: &Job<'_>) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching), SupportError> {
     let count = job.slices.len();
-    let none = || vec![Vec::new(); count];
+    let none = || (vec![Vec::new(); count], Reaching::default());
     let mut clock = Clock::new();
     let config = TreeConfig::new(job)?;
     let overhangs = overhangs::detect(job)?;
@@ -83,7 +80,7 @@ pub(crate) fn build(job: &Job<'_>) -> Result<Vec<Vec<ExtrusionPath>>, SupportErr
         .collect();
     volumes.precalculate(&config, max_layer)?;
     clock.lap("volumes");
-    let tips = tips::place(
+    let mut tips = tips::place(
         &volumes,
         &config,
         &overhangs,
@@ -92,18 +89,71 @@ pub(crate) fn build(job: &Job<'_>) -> Result<Vec<Vec<ExtrusionPath>>, SupportErr
     clock.lap("tips");
     let mut elements = tips.layers;
     elements.resize(max_layer, Vec::new());
+    let reaching = match job.raft {
+        Some(raft) => over_raft(job, raft, &mut elements, &mut tips.roofs)?,
+        None => Reaching::default(),
+    };
     pathing::create_layer_pathing(&volumes, &config, &mut elements)?;
     clock.lap("pathing");
     nodes::create_nodes_from_area(&volumes, &config, &mut elements)?;
     clock.lap("nodes");
     let drawn = branch::draw(job, &volumes, &config, &mut elements)?;
     clock.lap("draw");
-    let layers = finish(job, &config, drawn, tips.roofs)?;
+    let mut layers = finish(job, &config, drawn, tips.roofs)?;
+    // The branches in the raft are drawn with it.
+    let reaching = Reaching {
+        bodies: (layers.base.iter_mut())
+            .take(job.raft_layers())
+            .map(std::mem::take)
+            .collect(),
+        ..reaching
+    };
     clock.lap("interfaces");
     let mut out = toolpaths(job, &config, &layers)?;
     clock.lap("toolpaths");
     out.resize(count, Vec::new());
-    Ok(out)
+    Ok((out, reaching))
+}
+
+/// Takes the tips and roofs out of a raft that would start in it, and
+/// gives what of the roofs is to be made part of it (TreeSupport3D.cpp
+/// `finalize_raft_contact`): tips under its contact layer are dropped,
+/// and those on it wherever they are inside it.
+fn over_raft(
+    job: &Job<'_>,
+    raft: &Raft,
+    elements: &mut [Vec<element::Element>],
+    roofs: &mut tips::Roofs,
+) -> Result<Reaching, SupportError> {
+    let contact_layer = raft.layers.len() - 1;
+    let contact = offset(
+        job.slices[job.ground()],
+        scaled(job.settings.raft_expansion.max(0.0)),
+        Join::MITER,
+    )?;
+    for (layer, tips) in elements.iter_mut().enumerate().take(contact_layer + 1) {
+        if layer < contact_layer {
+            tips.clear();
+        } else {
+            tips.retain(|tip| !geometry::contains(&contact, tip.state.target_position));
+        }
+    }
+    let taken = |layers: &mut Vec<Polys>| -> Polys {
+        let mut out = Polys::new();
+        for (layer, polys) in layers.iter_mut().enumerate().take(contact_layer + 1) {
+            let polys = std::mem::take(polys);
+            if layer == contact_layer {
+                out.extend(polys);
+            }
+        }
+        out
+    };
+    Ok(Reaching {
+        contacts: taken(&mut roofs.contacts),
+        dense: taken(&mut roofs.interfaces),
+        bodies: Vec::new(),
+        trees: true,
+    })
 }
 
 /// Times each step when `EDGE_TREE_TIMES` is set, to stderr.
@@ -188,12 +238,10 @@ fn finish(
     let island_bottom = (spacing as f64 / bottom_density) as i64;
     let num_top = config.roof_layers.saturating_sub(1);
     // A foot is printed as the first of its dense layers and projected
-    // onto the rest. The reference leaves an organic foot unprinted, as a
-    // seed for the dense layers over it (SupportCommon.cpp
-    // `generate_interface_layers`), having set a branch carried down onto
-    // the part a layer lower (branch.rs, `draw`): with dense bottom layers
-    // its printed layers come where these do, the bottom gap over the
-    // part; without them its foot is printed on the part.
+    // onto the rest. The reference comes to the same by another way: its
+    // organic feet are seeds that are not printed (SupportCommon.cpp
+    // `generate_interface_layers`), and lie a layer under the foot
+    // (TreeSupport3D.cpp `organic_draw_branches`).
     let num_bottom = config.floor_layers.saturating_sub(1);
     let present: Vec<usize> = (0..count)
         .filter(|layer| !base[*layer].is_empty())
@@ -291,7 +339,8 @@ fn toolpaths(
     (0..count)
         .into_par_iter()
         .map(|layer| -> Result<Vec<ExtrusionPath>, SupportError> {
-            let first = layer == 0;
+            // Over a raft no layer of theirs is on the bed.
+            let first = layer == 0 && job.raft.is_none();
             let flow = settings.flow(job.height_of(layer), first)?;
             let mut paths = Vec::new();
             let mut base = layers.base[layer].clone();
@@ -308,16 +357,7 @@ fn toolpaths(
                 if !base.is_empty() {
                     let part = job.slices.first().copied().unwrap_or(&[]);
                     let trimming = offset(part, scaled(settings.first_layer_gap), Join::Square)?;
-                    if inflate > SCALED_EPSILON {
-                        let steps =
-                            5.max((inflate as f64 / flow.scaled_width() as f64).ceil() as i64);
-                        let step = inflate / steps;
-                        for _ in 0..steps {
-                            base = diff(&offset(&base, step, Join::MITER)?, &trimming)?;
-                        }
-                    } else {
-                        base = diff(&base, &trimming)?;
-                    }
+                    base = spread_out(base, inflate, &flow, &trimming)?;
                     if !dense.is_empty() {
                         base = diff(&base, &dense)?;
                     }
@@ -326,36 +366,16 @@ fn toolpaths(
                     }
                 }
                 // Outlined, and filled at the first layer's density.
-                paths::walls(&base, &flow, false, false, &mut paths)?;
-                let spacing = flow.scaled_spacing();
-                let inner = offset(
-                    &edge_clip::offset2(
-                        &base,
-                        SCALED_EPSILON,
-                        -(SCALED_EPSILON + flow.scaled_width() / 2),
-                        Join::MITER,
-                    )?,
-                    -(0.4 * spacing as f64) as i64,
-                    Join::MITER,
-                )?;
-                fill(
-                    &inner,
+                sheathed(
+                    &base,
                     flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
                     settings.angle + 90.0,
-                    Role::Support,
                     &flow,
-                    false,
+                    Laid::Grid,
                     &mut paths,
                 )?;
-            } else if settings.tree_wall_count >= 2 {
-                paths::walls(&base, &flow, true, true, &mut paths)?;
             } else {
-                let (wide, slight): (Vec<ExPolygon>, Vec<ExPolygon>) =
-                    base.iter().cloned().partition(|island| {
-                        settings.tree_wall_count == 0 && island.area_mm2() > DOUBLE_WALL_AREA
-                    });
-                paths::walls(&wide, &flow, true, true, &mut paths)?;
-                paths::walls(&slight, &flow, false, true, &mut paths)?;
+                paths::walls(&base, &flow, settings.double_wall_over(), true, &mut paths)?;
             }
             if let Some(bed) = &job.bed {
                 contacts = intersection(&contacts, std::slice::from_ref(bed))?;
@@ -368,7 +388,7 @@ fn toolpaths(
                 settings.angle + 90.0,
                 Role::SupportInterface,
                 &flow,
-                true,
+                Laid::Base,
                 &mut paths,
             )?;
             let dense = geometry::union2(&contacts, &interfaces)?;
@@ -378,7 +398,7 @@ fn toolpaths(
                 settings.angle + 90.0,
                 Role::SupportInterface,
                 &flow,
-                true,
+                Laid::Base,
                 &mut paths,
             )?;
             Ok(paths)

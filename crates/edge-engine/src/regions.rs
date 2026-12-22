@@ -1167,8 +1167,8 @@ fn on_an_object(key: &str) -> bool {
 /// The object-level settings supports are made by, which an object may
 /// set for itself: those `edge_support` reads and follows, found by
 /// asking it. One it answers with a note, that it is not done, is not
-/// among them, and a slice says it was set and is not followed; nor is
-/// the raft, which would lift the object's layers.
+/// among them, and a slice says it was set and is not followed. The raft
+/// is among them: it lifts the object's layers.
 fn support_keys() -> &'static BTreeSet<String> {
     static KEYS: OnceLock<BTreeSet<String>> = OnceLock::new();
     KEYS.get_or_init(|| {
@@ -1211,9 +1211,7 @@ fn support_keys() -> &'static BTreeSet<String> {
             })
         };
         (reads.keys().into_iter())
-            .filter(|key| {
-                scope(key) == Scope::Object && !key.starts_with("raft_") && !not_done(key)
-            })
+            .filter(|key| scope(key) == Scope::Object && !not_done(key))
             .collect()
     })
 }
@@ -2237,6 +2235,7 @@ pub(crate) mod tests {
             &[
                 ("seam_position", "back"),
                 ("raft_layers", "2"),
+                ("support_base_pattern", "honeycomb"),
                 ("travel_speed", "50"),
             ],
             &[("brim_width", "9")],
@@ -2247,10 +2246,11 @@ pub(crate) mod tests {
         let gaps = noted.gaps();
         assert!(
             gaps.iter()
-                .any(|gap| gap.starts_with("raft_layers: set on object \"second\"")),
+                .any(|gap| gap.starts_with("support_base_pattern: set on object \"second\"")),
             "{gaps:?}"
         );
         assert!(!gaps.iter().any(|gap| gap.starts_with("seam_position")));
+        assert!(!gaps.iter().any(|gap| gap.starts_with("raft_layers")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("travel_speed")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("brim_width")));
     }

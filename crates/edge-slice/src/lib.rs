@@ -82,6 +82,7 @@ pub fn layer_planes_for(
     let params = layering::SlicingParams {
         layer_height,
         first_layer_height,
+        on_raft: false,
         min_layer_height,
         max_layer_height: layer_height.max(min_layer_height),
         height: z_max - z_min,

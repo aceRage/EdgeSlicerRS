@@ -1730,6 +1730,8 @@ struct State {
     /// change G-code is given as `max_layer_z` (GCode.cpp
     /// `m_max_layer_z`).
     max_z: f64,
+    /// The top of the layer being laid (`Layer::z`).
+    top: f64,
     /// The support interfaces' own fan speed, while it is on.
     interface_fan: Option<u8>,
     /// The temperature a one-nozzle printer's tower last set, which it
@@ -3442,6 +3444,7 @@ impl Writer<'_> {
         }
         self.state.first_layer = own == 0;
         self.state.layer = index;
+        self.state.top = layer.z;
         self.ways.clear();
         self.shelters.clear();
         // The nozzle itself moves up with the layer's first travel.
@@ -5719,8 +5722,10 @@ impl Writer<'_> {
     pub(crate) fn clear_of(&self) -> Option<(&overhang::Below, f64)> {
         let s = self.settings;
         let below = self.below.as_ref()?;
-        (s.detect_overhang_wall && !self.state.first_layer)
-            .then_some((below, 0.5 * s.nozzle_diameter))
+        (s.detect_overhang_wall
+            && !self.state.first_layer
+            && !self.first_over_raft(Role::Perimeter))
+        .then_some((below, 0.5 * s.nozzle_diameter))
     }
 
     /// A wall measured against the layer beneath: cut into the stretches
@@ -6024,10 +6029,45 @@ impl Writer<'_> {
             .map_or(0, |(index, _)| index)
     }
 
+    /// The number of the layer among its object's own, from 0, where the
+    /// object stands on a raft; none on the raft's layers and without one.
+    fn over_raft(&self) -> Option<usize> {
+        // Layers of several objects are laid together where their tops
+        // are within libslic3r's `EPSILON`.
+        (self.settings.over_raft.iter())
+            .filter_map(|tops| {
+                let at = tops.partition_point(|top| *top < self.state.top - 1.5e-4);
+                ((tops.get(at)? - self.state.top).abs() <= 1.5e-4).then_some(at)
+            })
+            .min()
+    }
+
+    /// Whether the line is of an object's first layer over its raft, which
+    /// is laid with the care of a first layer (GCode.cpp
+    /// `object_layer_over_raft`); supports beside it are not.
+    fn first_over_raft(&self, role: Role) -> bool {
+        !self.settings.over_raft.is_empty()
+            && !matches!(
+                role,
+                Role::Support
+                    | Role::SupportInterface
+                    | Role::Skirt
+                    | Role::Brim
+                    | Role::PrimeTower
+                    | Role::PrimeLine
+            )
+            && self.over_raft() == Some(0)
+    }
+
     /// Speed and acceleration for a line. The speed is held to what the hot
     /// end can melt.
     fn motion(&self, role: Role, flow: &Flow, first_layer: bool) -> Motion {
         let s = self.settings;
+        // The reference keeps the acceleration over a raft the layer's
+        // usual one: what read `first_layer_acceleration_over_raft` there
+        // is switched off.
+        let on_bed = first_layer;
+        let first_layer = first_layer || self.first_over_raft(role);
         let is_wall = matches!(role, Role::ExternalPerimeter | Role::Perimeter);
         let wanted = match role {
             // As WipeTower2.cpp has it; a fresh nozzle's first line goes
@@ -6095,7 +6135,7 @@ impl Writer<'_> {
             _ => speed,
         };
         let own = match role {
-            _ if first_layer && s.initial_layer_acceleration > 0.0 => s.initial_layer_acceleration,
+            _ if on_bed && s.initial_layer_acceleration > 0.0 => s.initial_layer_acceleration,
             // Anything laid over air, before its kind is looked at.
             Role::BridgeInfill | Role::InternalBridge | Role::OverhangPerimeter
                 if s.bridge_acceleration.resolve(s.outer_wall_acceleration) > 0.0 =>
@@ -6168,14 +6208,17 @@ impl Writer<'_> {
     /// A speed on the layers `slow_down_layers` covers: no more than the
     /// first layer's speed (the walls', or the fill's for the rest) part
     /// of the way to its own, as far along as the layer is (GCode.cpp
-    /// `_extrude`, l.11433; above a raft from the first layer on it).
+    /// `_extrude`, l.13481; above a raft from the first layer on it).
     fn slowed_down(&self, role: Role, speed: f64) -> f64 {
         let s = self.settings;
-        let layer = self
-            .object_layer
-            .map_or(self.state.layer, |(number, _)| number);
-        let Some(above) = layer.checked_sub(s.raft_layers) else {
-            return speed;
+        let above = if !s.over_raft.is_empty() {
+            let Some(above) = self.over_raft() else {
+                return speed;
+            };
+            above
+        } else {
+            self.object_layer
+                .map_or(self.state.layer, |(number, _)| number)
         };
         if s.slow_down_layers <= 1 || above == 0 || above >= s.slow_down_layers {
             return speed;

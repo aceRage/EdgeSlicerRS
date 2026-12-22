@@ -1,0 +1,201 @@
+//! A raft under an object, sliced and written: the object stands on it at
+//! the reference's heights, prints there as it does on the bed, and
+//! another object on the plate stays on the bed beside it.
+
+use std::path::{Path, PathBuf};
+
+use edge_config::{Kind, Settings, Vendor};
+use edge_engine::{Bed, Chosen, Model, Overrides, Unwatched};
+use edge_mesh::{Mesh, primitives::cuboid};
+
+fn reference(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../reference/EdgeSlicer")
+        .join(path)
+}
+
+const U1: Bed = Bed {
+    min: [0.5, 1.0],
+    max: [270.5, 271.0],
+};
+
+/// Two cubes 12 mm wide and 4 mm tall, 60 mm apart, as two objects.
+fn two_cubes(dir: &Path) -> Model {
+    let soup = [100.0, 160.0]
+        .into_iter()
+        .flat_map(|x| cuboid([x, 130.0, 0.0], [x + 12.0, 142.0, 4.0]));
+    let path = dir.join("cubes.stl");
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_objects(Some(&U1), object).unwrap();
+    assert_eq!(model.objects().len(), 2);
+    model
+}
+
+/// Sliced for a Snapmaker U1 with PLA, its presets as shipped but for
+/// `set`.
+fn slice(model: &Model, set: &str) -> String {
+    let vendor = Vendor::open(&reference("resources/profiles"), "Snapmaker").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let chosen = Chosen {
+        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
+        process: Some(preset(
+            Kind::Process,
+            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+        )),
+        filaments: vec![preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle")],
+    };
+    let overrides = Overrides {
+        settings: Settings::from_json(set).unwrap(),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
+    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+    String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap()
+}
+
+/// A line laid down: the layer's top, its feature, its end and speed in
+/// mm/s.
+struct Laid {
+    top: f64,
+    feature: String,
+    x: f64,
+    speed: f64,
+}
+
+fn laid(gcode: &str) -> Vec<Laid> {
+    let (mut top, mut feature, mut speed, mut x) = (0.0, String::new(), 0.0, 0.0);
+    let mut out = Vec::new();
+    for line in gcode.lines() {
+        if let Some(value) = line.strip_prefix(";Z:") {
+            top = value.parse().unwrap();
+        } else if let Some(name) = line.strip_prefix(";TYPE:") {
+            feature = name.to_owned();
+        } else if line.starts_with("G1 ") {
+            let code = line.split(';').next().unwrap_or("");
+            let word = |letter: char| {
+                code.split_whitespace()
+                    .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+            };
+            speed = word('F').map_or(speed, |f| f / 60.0);
+            let to = word('X');
+            x = to.unwrap_or(x);
+            if top > 0.0
+                && word('E').is_some_and(|e| e > 0.0)
+                && (to.is_some() || word('Y').is_some())
+            {
+                out.push(Laid {
+                    top,
+                    feature: feature.clone(),
+                    x,
+                    speed,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The tops of the layers lines were laid on, bottom to top.
+fn tops<'a>(lines: impl Iterator<Item = &'a Laid>) -> Vec<f64> {
+    let mut tops: Vec<f64> = lines.map(|line| line.top).collect();
+    tops.sort_by(f64::total_cmp);
+    tops.dedup();
+    tops
+}
+
+/// The heights the reference's G-code has for these settings: the first
+/// layer 0.25 mm, two of 0.3 over it, the object's first one ending at
+/// 1.25 after a gap as thick as a layer, and every one of its layers 0.2,
+/// the first as well.
+#[test]
+fn an_object_on_a_raft_prints_as_on_the_bed_and_the_one_beside_it_stays_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_cubes(dir.path());
+    let plain = laid(&slice(&model, "{}"));
+    // The object at the larger x.
+    let on_raft = (model.objects().iter())
+        .find(|object| {
+            let copy = object.copies()[0].id();
+            model.in_scene(Some(&U1), copy).unwrap().1.unwrap()[0][0] > 140.0
+        })
+        .unwrap()
+        .id();
+    model
+        .set_object_settings(
+            Some(&U1),
+            on_raft,
+            &[("raft_layers".into(), Some("3".into()))],
+        )
+        .unwrap();
+    let gcode = slice(&model, "{}");
+    let found = laid(&gcode);
+    let (raised, other): (Vec<&Laid>, Vec<&Laid>) = found.iter().partition(|line| line.x > 136.0);
+    let raft = |line: &&&Laid| line.feature.starts_with("Support");
+
+    // The cube on the bed has the layers it has with no raft beside it.
+    assert!(!other.iter().any(|line| raft(&line)));
+    let bed = tops(other.iter().copied());
+    assert_eq!(bed, tops(plain.iter().filter(|line| line.x < 136.0)));
+    assert_eq!(bed[..3], [0.25, 0.45, 0.65]);
+
+    // The other's raft, then the gap, then the cube.
+    assert_eq!(
+        tops(raised.iter().filter(raft).copied()),
+        [0.25, 0.55, 0.85]
+    );
+    let own = tops(raised.iter().filter(|line| !raft(line)).copied());
+    assert_eq!(own[..3], [1.25, 1.45, 1.65]);
+    // 4 mm in layers of 0.2 from 1.05 up: the first is no thicker.
+    assert_eq!((own.len(), *own.last().unwrap()), (20, 5.05));
+
+    // Its first layer goes at the first layer's speeds; the next does not.
+    let speed = |top: f64| {
+        (raised.iter())
+            .filter(|line| line.top == top && line.feature == "Outer wall")
+            .map(|line| line.speed)
+            .fold(0.0, f64::max)
+    };
+    assert!((speed(1.25) - 50.0).abs() < 0.5, "{}", speed(1.25));
+    assert!(speed(1.45) > 60.0, "{}", speed(1.45));
+}
+
+/// The reference draws no brim round an object on a raft (Print.hpp
+/// `has_brim`), and does round the one beside it.
+#[test]
+fn an_object_on_a_raft_has_no_brim() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_cubes(dir.path());
+    let brimmed = r#"{"brim_type": "outer_only", "brim_width": "5"}"#;
+    let brims = |model: &Model| -> Vec<bool> {
+        let lines = laid(&slice(model, brimmed));
+        [true, false]
+            .map(|low| (lines.iter()).any(|line| line.feature == "Brim" && (line.x < 136.0) == low))
+            .to_vec()
+    };
+    assert_eq!(brims(&model), [true, true]);
+    let ids: Vec<u64> = model.objects().iter().map(|object| object.id()).collect();
+    model
+        .set_object_settings(
+            Some(&U1),
+            ids[0],
+            &[("raft_layers".into(), Some("2".into()))],
+        )
+        .unwrap();
+    assert_eq!(
+        brims(&model).iter().filter(|has| **has).count(),
+        1,
+        "one object of two keeps its brim"
+    );
+    // On the raft itself, both have none.
+    model
+        .set_object_settings(
+            Some(&U1),
+            ids[1],
+            &[("raft_layers".into(), Some("2".into()))],
+        )
+        .unwrap();
+    assert_eq!(brims(&model), [false, false]);
+}

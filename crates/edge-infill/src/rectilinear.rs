@@ -15,10 +15,10 @@
 use edge_geom::{Coord, ExPolygon, Point2, Polygon};
 
 /// libslic3r's `SCALED_EPSILON`, in scaled units.
-const SCALED_EPSILON: Coord = 100;
+pub(crate) const SCALED_EPSILON: Coord = 100;
 
 /// `MultiPoint::rotate(cos, sin)` / `Point::rotate(cos, sin)`.
-fn rotate(p: Point2, cos: f64, sin: f64) -> Point2 {
+pub(crate) fn rotate(p: Point2, cos: f64, sin: f64) -> Point2 {
     let (x, y) = (p.x as f64, p.y as f64);
     Point2 {
         x: (cos * x - sin * y).round() as Coord,
@@ -78,7 +78,7 @@ pub(crate) struct Sweep {
 /// for the lines, `polygons_outer`), in the reference's order: one sweep
 /// after the other, the rows in order across, along each row from its
 /// low end in the turned frame. `src` is the area itself, whose extent
-/// keeps the rows a line's width off its edge; `refpt` the point the rows
+/// keeps the rows `x_margin` off its edge; `refpt` the point the rows
 /// are laid through. `None` where the reference gives up on the area
 /// (`slice_region_by_vertical_lines` finds the crossings of a row do not
 /// pair up and throws `InfillFailedException`).
@@ -87,7 +87,7 @@ pub(crate) fn fill_lines(
     outer: &[&Polygon],
     refpt: Point2,
     line_spacing: Coord,
-    line_width: Coord,
+    x_margin: Coord,
     sweeps: &[Sweep],
 ) -> Option<Vec<Vec<Point2>>> {
     let mut lines = Vec::new();
@@ -145,7 +145,6 @@ pub(crate) fn fill_lines(
             (min.x, min.y) = (min.x.min(p.x), min.y.min(p.y));
             (max.x, max.y) = (max.x.max(p.x), max.y.max(p.y));
         }
-        let x_margin = line_width + SCALED_EPSILON;
         let (x_min, x_max) = (min.x + x_margin, max.x - x_margin);
         let mut refpt = rotate(refpt, cos_in, sin_in);
         let shift = sweep.shift % line_spacing;

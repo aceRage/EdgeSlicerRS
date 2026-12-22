@@ -889,7 +889,7 @@ mod tests {
     /// audit of 2026-11-16 (each judged from the reference's code).
     mod allowed {
         /// Said by another setting's note, or refused: lightning, lockedzag, brim ears,
-        /// raft, older tree styles, support filaments, interlocking beams, two-nozzle
+        /// older tree styles, support filaments, interlocking beams, two-nozzle
         /// Bambu printers, adaptive bed mesh.
         pub const NOTED: &[&str] = &[
             "adaptive_bed_mesh_margin",
@@ -949,8 +949,6 @@ mod tests {
             "nozzle_temperature_range_high",
             "override_paint",
             "physical_extruder_map",
-            "raft_contact_distance",
-            "raft_expansion",
             "retraction_distances_when_ec",
             "skeleton_infill_density",
             "skeleton_infill_line_width",

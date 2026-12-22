@@ -359,8 +359,7 @@ Working:
   50% over one layer 472.5 against 472.5), and on the three plates of
   `mcbrim_test.3mf` at 70% the solid fill is 2.92 m, 1.45 m and 1.45 m
   shorter than at 100% in the reference's files and 2.90 m, 1.46 m and
-  1.45 m here. Not as the reference: it does none of this for a part
-  on a raft, and no raft is printed here, so every part is on the bed.
+  1.45 m here. A part on a raft has none of this.
 - A precise height (`precise_z_height`): layers are laid from the bed
   up for as long as the middle of one is still inside the part, so the
   last ends up to half a layer above or below the part's top; with this
@@ -780,8 +779,8 @@ Working:
     together as those of objects of their own heights are. Their support
     lines go at their object's speeds (`edge_gcode::Layer::support_own`).
     A support option the engine does not do yet is found by asking
-    `edge-support`, so one it learns is followed on an object with it;
-    a raft set on an object stays a note.
+    `edge-support`, so one it learns is followed on an object with it.
+    An object on a raft is a group of its own.
   - An object's own seams (`seam_position`, `seam_prefer_part_joints`,
     `staggered_inner_seams`; SeamPlacer.cpp `init`).
   - `edge_engine::settable(key)` says whether the reference reads a
@@ -1513,7 +1512,16 @@ Known gap: typed settings (values are text until a stage needs them).
   air gap above, its gaps beside and below the part, and dense layers at
   the top and at a foot that stands on the part.
   - Normal (`normal(auto)`): a column down to the bed or to the part,
-    squared off to the reference's grid, with a wider, denser first layer.
+    squared off to the reference's grid, with a wider, denser first layer
+    that has an edge round it. `tree_support_wall_count` over 0 puts a
+    wall round the rest of the column too, one whatever the number, as
+    the reference does.
+    `support_expansion` grows it in steps that stop at the part's walls,
+    and with `support_on_build_plate_only` an enforcer over the part
+    holds nothing up.
+  - The lines of columns and dense layers are joined along the region's
+    edge as the reference's support pattern joins them (FillBase.cpp
+    `connect_base_support`, `crates/edge-infill/src/support_base.rs`).
   - Tree (`tree(auto)`, which the U1 profiles use): a port of the
     reference's organic trees (TreeSupport3D.cpp, TreeModelVolumes.cpp),
     what `tree(auto)` with the default style builds. Overhangs as
@@ -1528,10 +1536,25 @@ Known gap: typed settings (values are text until a stage needs them).
     built as a tube of circles with round ends and sliced, so it thickens
     towards the bed and spreads to 7.5 mm there. Branches are hollow
     loops, each started from a hook laid inside it
-    (SupportCommon.cpp `tree_supports_generate_paths`); a foot on the
+    (SupportCommon.cpp `tree_supports_generate_paths`) unless it is under
+    four line widths across, with a second wall in a branch over 5 mm
+    across; a foot on the
     part is dense; on the bed the trunks spread out in steps by
     `raft_first_layer_expansion`. The code is in
     `crates/edge-support/src/tree/`, one module a step.
+  - Rafts (`raft_layers`), with supports or without, on the whole plate
+    or under one object while another stands on the bed beside it
+    (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
+    A solid first layer, open base layers and dense layers under the
+    object, each crossing the one below, then `raft_contact_distance` of
+    air. The object's first layer is as thick as the others and prints at
+    the first layer's speeds; it has no elephant foot and no brim. Normal
+    supports stand on the raft, trees go through it. Every layer has its
+    own height here: the reference lays the columns beside the raft's gap
+    in one layer with the contact's (0.5 mm from a 0.4 mm nozzle).
+    `support_angle` turns every layer; there a raft of one layer, and the
+    columns through one of two or three, keep their angle. `first_layer_acceleration_over_raft` does nothing in
+    either.
 - Placement: each plate of a 3MF is moved to bed coordinates, and a bare
   model is centred on the bed of the machine preset. Export refuses
   toolpaths that leave the bed, and writes the file whole or not at all.
@@ -2455,7 +2478,7 @@ and paint made with the desktop app's painting tools goes into the model
 
 Not done in G-code: the older tree styles (`tree_slim`,
 `tree_strong`, `tree_hybrid`: organic-style trees are built, with a note),
-rafts, brims inside holes, draft shields, seams put by Precise Seam
+brims inside holes, draft shields, seams put by Precise Seam
 parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, walls
 slowed over curled edges, preview pictures in the file
 (thumbnails). Bridge fill keeps its own speed along its whole
@@ -2527,13 +2550,8 @@ built, with a note); a tip wider than the smallest roof does not turn
 the branch's top layers back into roof (EdgeSlicer's
 `recover_pending_branch_roofs`); `smooth_outward` is a closing; the
 areas are merged in groups of neighbours ordered as the reference's
-bounding box tree orders them, not by that tree itself; a branch carried
-down onto the part is cut on each layer by that layer's collision and
-its foot printed, where the reference cuts the first layer down by the
-collision of the layer above and leaves the foot unprinted: the same
-with dense bottom layers, while without them the reference's feet sit on
-the part (the bottom gap is held here in both, 0.2 mm on the 3DBenchy
-and on a slope); and a second overhang on a layer joining a cluster is
+bounding box tree orders them, not by that tree itself;
+and a second overhang on a layer joining a cluster is
 supported, as in the reference since aceRage/EdgeSlicer#984
 (TreeSupport.cpp `detect_overhangs`; before it, never). The smoothing pushes a ball clear of the part by the
 square of the distance, as the reference does (it reads like a slip,
@@ -2637,7 +2655,7 @@ first of the two purposely different below:
   internal bridge, as in the reference; it was ordinary solid fill.
 - `raft_layers` with supports off, and `timelapse_type` 1 (smooth) in one
   filament: the reference lays the raft, and a prime tower for the photos.
-  Neither is printed here yet, and a note now says so.
+  Rafts are printed since; the tower is not, and a note says so.
 
 Different on purpose:
 
@@ -2719,8 +2737,8 @@ Supports and the automatic brim are compared on parts written by
 
 | Part | Support body | Dense layers | Brim |
 | --- | --- | --- | --- |
-| `mushroom` (a cap on a stem), normal | -1.6%, same extents | -3.6% | none in either |
-| `shelf` (a shelf over a plate), normal | -1.5%, same extents | -5.0% | none in either |
+| `mushroom` (a cap on a stem), normal | -0.1%, same extents | +0.0% | none in either |
+| `shelf` (a shelf over a plate), normal | -0.1%, same extents | -1.1% | none in either |
 | `tower` (6 x 6 x 80 mm) | | | same length, same reach (5.63 mm) |
 | `bar` (200 x 10 x 30 mm, PLA) | | | same length, same reach (7.42 mm) |
 
@@ -3825,6 +3843,53 @@ the port (best of five, the two builds taking turns on a busy machine),
 and 93 against 109 ms on `mcbrim_test.3mf` plate 1 with supports on.
 `EDGE_TREE_TIMES` set prints each step's time.
 
+Supports again, 2026-12-22, against the reference at 2611c93e95 (U1
+presets, metres of line; "before" is this engine before it followed what
+that version turns on for everyone: tips that reach out further, no hook
+in a small loop, expansion that stops at walls, enforcers held to the
+build plate, and the support pattern's own way of joining lines):
+
+| Part | Support, ref / before / now | Dense, ref / before / now |
+| --- | --- | --- |
+| `mushroom`, tree | 21.80 / 23.89 / 22.63 (+3.8%) | 1.91 / 1.79 / 1.90 |
+| `shelf`, tree | 3.81 / 4.57 / 3.84 (+0.8%) | 0.62 / 0.58 / 0.62 |
+| `shelf`, tree, no dense bottom | 3.92 / 4.71 / 3.95 (+0.8%) | 0.48 / 0.46 / 0.48 |
+| `shelf`, tree, build plate only | 6.59 / 6.95 / 6.50 (-1.4%) | 0.30 / 0.28 / 0.30 |
+| `bridge`, tree | 7.55 / 8.99 / 8.23 (+9.1%) | 0.69 / 0.69 / 0.69 |
+| `ledge`, tree | 6.68 / 6.15 / 7.46 (+11.8%) | 0.19 / 0.15 / 0.19 |
+| `funnel`, tree, 60 degrees | 14.26 / 14.11 / 15.02 (+5.4%) | none |
+| `mushroom`, normal | 24.14 / 23.75 / 24.10 (-0.1%) | 2.68 / 2.58 / 2.68 |
+| `shelf`, normal | 5.54 / 5.46 / 5.53 (-0.1%) | 1.32 / 1.25 / 1.30 |
+| `bridge`, normal | 7.17 / 7.27 / 7.14 (-0.4%) | 0.89 / 0.84 / 0.90 |
+| `ledge`, normal | 4.17 / 2.93 / 4.10 (-1.7%) | 0.58 / 0.53 / 0.57 |
+| `funnel`, normal, 60 degrees | 13.10 / 11.28 / 12.60 (-3.8%) | none |
+
+Rafts, 2026-12-22, the same way (`raft_layers` in the name; "base" is
+every open line, the supports standing on the raft with it):
+
+| Part | Layers, ref / here | Base, ref / here | Dense, ref / here |
+| --- | --- | --- | --- |
+| `cube`, 1 | 101 / 101 | none | 0.63 / 0.63 |
+| `cube`, 3 | 103 / 103 | 1.49 / 1.49 | 1.31 / 1.32 |
+| `cube`, 5 | 105 / 105 | 1.82 / 1.77 (-2.5%) | 2.00 / 2.00 |
+| two filaments with a tower, 3 | 34 / 34 | 2.50 / 2.50 | 2.41 / 2.41 |
+| `mushroom`, normal supports, 1 | 71 / 72 | 24.19 / 24.61 (+1.7%) | 3.06 / 3.06 |
+| `mushroom`, normal supports, 3 | 74 / 74 | 25.62 / 25.92 (+1.2%) | 3.47 / 3.48 |
+| `mushroom`, tree, 3 | 74 / 74 | 22.31 / 22.78 (+2.1%) | 2.43 / 2.31 (-4.9%) |
+
+What is on the raft has the reference's own length feature for feature,
+and the tower its 21.45 m. Of two cubes with one on a raft each is as it
+is alone, at the reference's heights; the reference has to be told not
+to check for crossing paths to print that plate, though the two are far
+apart. Beside a tree the contact layer reaches 0.9 mm less far here. In 24
+random cases of the raft's and the supports' settings on three of these,
+14 came out the same but for what the projects differ in already.
+
+What the trees still have over the reference is low down, where the
+branches here join into trunks a little later (24 against 18 of them
+2.45 mm up the `mushroom`). Paint that calls for normal supports gets no
+dense layers here (1.32 m in the reference on `painted`).
+
 Arcs, 2026-11-11, on three round parts from `tools/make_fixture.py`
 (`cylinder`, `tube`, `curve`) with the Centauri Carbon's presets, which
 have arc fitting on. The length of every feature is what it was as
@@ -4652,9 +4717,9 @@ object's:
 
 | Fixture | Feature | Reference | Here | The setting on the whole plate |
 | --- | --- | ---: | ---: | --- |
-| mushrooms, supports on the second alone, 0.4 mm gap, 40 mm/s | support / interface | 23.67 / 2.68 | 23.30 / 2.58 | -1.6% / -3.6% there too |
+| mushrooms, supports on the second alone, 0.4 mm gap, 40 mm/s (before 2026-12-22) | support / interface | 23.67 / 2.68 | 23.30 / 2.58 | then -1.6% / -3.6% there too |
 | mushrooms, supports off on the second | support / interface | 24.14 / 2.68 | 23.75 / 2.58 | the same |
-| mushrooms, tree supports on the second alone | support / interface | 21.80 / 1.91 | 23.89 / 1.79 | +9.6% / -6.0% there too |
+| mushrooms, tree supports on the second alone (before 2026-12-22) | support / interface | 21.80 / 1.91 | 23.89 / 1.79 | then +9.6% / -6.0% there too |
 | cubes, the second 0.15 mm larger, elephant foot 0.3 mm | inner / outer wall / sparse | 14.99 / 15.77 / 29.55 | 14.99 / 15.77 / 29.55 | |
 | holes, the second's 0.1 mm larger and circles made up for | inner / outer wall | 36.21 / 37.55 | 36.22 / 37.55 | |
 | cubes, the second bridged at 60% in two layers, unfiltered | internal bridge / solid | 1.87 / 8.45 | 1.87 / 8.45 | 2.07 / 7.54 both |

@@ -276,7 +276,8 @@ impl FillParams {
     /// full; the first layer has no such fill, it is all bottom surface.
     ///
     /// The reference does this only for a part that stands on the bed,
-    /// not on a raft. No raft is printed here, so every part does.
+    /// not on a raft, for which whoever plans the raft sets
+    /// `elephant_foot_density` to 1.
     pub fn solid_density(&self, layer_index: usize) -> f64 {
         let (density, layers) = (self.elephant_foot_density, self.elephant_foot_layers.max(1));
         // libslic3r's `is_approx`: within `EPSILON` of full is full.
@@ -983,7 +984,7 @@ pub fn fill_within(
                         &rings,
                         origin,
                         line_spacing,
-                        line_width,
+                        line_width + rectilinear::SCALED_EPSILON,
                         &ref_sweeps,
                     )
                 };
