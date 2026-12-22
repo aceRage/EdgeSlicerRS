@@ -663,14 +663,24 @@ pub struct Anchoring {
 /// support to support (`LayerRegion::process_external_surfaces`). The
 /// reference grows in waves that cannot leave the area they start in, and
 /// so does this.
+///
+/// `inside` is each layer's area inside its walls where the part is of
+/// one region. The gaps closed in a grown surface stay inside it, so that
+/// fills on the two sides of a wall are not made one (aceRage/EdgeSlicer
+/// #1471, `fill_boundaries`). With several regions it is none: a sliver
+/// between two of them is in the fill of neither, and only a surface
+/// closed over it covers it.
 pub fn anchor(
     surfaces: &[Vec<Surface>],
+    inside: Option<&[&[ExPolygon]]>,
     anchoring: &Anchoring,
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
     let join = Join::MITER;
     surfaces
         .par_iter()
-        .map(|layer| {
+        .enumerate()
+        .map(|(index, layer)| {
+            let inside = inside.map(|inside| inside[index]);
             let of = |kind: SurfaceKind| -> Vec<ExPolygon> {
                 layer
                     .iter()
@@ -693,7 +703,7 @@ pub fn anchor(
             let mut out = Vec::with_capacity(layer.len());
 
             // A surface with what it gains from each kind of fill beside
-            // it, closed up and kept to what it started from and gained.
+            // it, closed up and kept inside the walls.
             // It grows as the reference grows it (`expand_merge_surfaces`,
             // LayerRegion.cpp, by `propagate_waves`,
             // Algorithm/RegionExpansion.cpp): a step at a time within each
@@ -703,7 +713,6 @@ pub fn anchor(
                          into: &[(&[ExPolygon], Coord)]|
              -> Result<Vec<ExPolygon>, ClipError> {
                 let mut all = surface.to_vec();
-                let mut allowed = surface.to_vec();
                 for (zone, reach) in into {
                     if zone.is_empty() || *reach <= 0 {
                         continue;
@@ -714,15 +723,12 @@ pub fn anchor(
                             all.extend(crate::bridges::wave(source, piece, &steps)?);
                         }
                     }
-                    allowed.extend(zone.iter().cloned());
                 }
-                if all.len() == surface.len() {
-                    return edge_clip::union_ex(surface);
+                let closed = edge_clip::closing(&all, anchoring.closing, join)?;
+                match inside {
+                    Some(inside) => edge_clip::intersection(&closed, inside),
+                    None => Ok(closed),
                 }
-                edge_clip::intersection(
-                    &edge_clip::closing(&all, anchoring.closing, join)?,
-                    &edge_clip::union_ex(&allowed)?,
-                )
             };
 
             // Bridges first, each with its own direction, judged by the
@@ -736,7 +742,10 @@ pub fn anchor(
             // beside them as well. Different from the reference: a
             // bridge's direction is found from the edges with no fill
             // beside them (`bridge_direction`), and the gaps closed in a
-            // grown bridge stay inside the fill.
+            // grown bridge stay inside the walls as those in any other
+            // surface do. The reference keeps only a bridge of a fixed
+            // direction there (`expand_merge_surfaces`), not one it turns
+            // itself (`merge_bridges`).
             if !bridges.is_empty() {
                 let extra = anchoring.bridge_extra > 0;
                 if extra {
@@ -777,7 +786,8 @@ pub fn anchor(
                         waves: true,
                     });
                 }
-                let grown = crate::bridges::expand(&bridges, &angles, &zones, anchoring.closing)?;
+                let grown =
+                    crate::bridges::expand(&bridges, &angles, &zones, inside, anchoring.closing)?;
                 for (area, angle) in grown {
                     solid = edge_clip::difference(&solid, &area)?;
                     sparse = edge_clip::difference(&sparse, &area)?;
@@ -1633,7 +1643,7 @@ mod tests {
         let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
         let surfaces =
             classify(&slices, &slices, &slices, &[], &flat(slices.len()), shells).unwrap();
-        anchor(&surfaces, &anchoring()).unwrap()
+        anchor(&surfaces, None, &anchoring()).unwrap()
     }
 
     fn area_of(surfaces: &[Surface], kind: SurfaceKind) -> f64 {
@@ -1708,7 +1718,7 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            anchor(&surfaces, &anchoring).unwrap().swap_remove(3)
+            anchor(&surfaces, None, &anchoring).unwrap().swap_remove(3)
         };
         // With none, the gap and 1.4 mm onto the fill over each post.
         let plain = grown(0.0);
@@ -1754,7 +1764,7 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            area_of(&anchor(&surfaces, &anchoring).unwrap()[3], Bridge)
+            area_of(&anchor(&surfaces, None, &anchoring).unwrap()[3], Bridge)
         };
         assert!((onto_sparse(2.0) - onto_sparse(0.0)).abs() < 1e-3);
     }
@@ -1771,7 +1781,7 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            anchor(std::slice::from_ref(&layer), &anchoring)
+            anchor(std::slice::from_ref(&layer), None, &anchoring)
                 .unwrap()
                 .remove(0)
         };
@@ -1820,7 +1830,7 @@ mod tests {
             Surface::new(Top, block(0.0, 0.0, 3.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.5, 0.0, 13.5, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
             .unwrap()
             .remove(0);
         assert!((area_of(&found, Top) - 30.0).abs() < 1e-6);
@@ -1830,7 +1840,7 @@ mod tests {
             Surface::new(Top, block(0.0, 0.0, 3.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.0, 0.0, 13.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
             .unwrap()
             .remove(0);
         assert!((area_of(&found, Top) - 44.0).abs() < 0.05);
@@ -1841,10 +1851,34 @@ mod tests {
             Surface::new(InternalSolid, block(3.0, 0.0, 3.5, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.5, 0.0, 13.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
             .unwrap()
             .remove(0);
         assert!((area_of(&found, Top) - 44.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_grown_top_closes_gaps_inside_the_walls_and_none_across_them() {
+        let area = |inside: Option<&[&[ExPolygon]]>, tops: &[ExPolygon]| {
+            let layer: Vec<Surface> = tops
+                .iter()
+                .map(|area| Surface::new(Top, area.clone()))
+                .collect();
+            let found = anchor(std::slice::from_ref(&layer), inside, &anchoring()).unwrap();
+            area_of(&found[0], Top)
+        };
+        let tops = [
+            block(0.0, 0.0, 3.0, 10.0).remove(0),
+            block(3.2, 0.0, 6.0, 10.0).remove(0),
+        ];
+        // 0.2 mm apart, with fill between them that is no surface's (the
+        // shell's own tidying leaves such slivers): the tops take it.
+        let whole = block(0.0, 0.0, 6.0, 10.0);
+        assert!((area(Some(&[&whole]), &tops) - 60.0).abs() < 0.01);
+        // With a wall there, it stays bare.
+        assert!((area(Some(&[&tops]), &tops) - 58.0).abs() < 0.01);
+        // Of several regions, the sliver may be in none's fill.
+        assert!((area(None, &tops) - 60.0).abs() < 0.01);
     }
 
     #[test]
@@ -1856,7 +1890,7 @@ mod tests {
             Surface::new(Bridge, block(0.0, 0.0, 10.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(10.0, 0.0, 20.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
             .unwrap()
             .remove(0);
         // 1.4 mm onto the fill it touches, none onto the other.

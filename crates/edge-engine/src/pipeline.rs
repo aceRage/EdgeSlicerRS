@@ -1905,8 +1905,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 // Bridges, bottoms and tops reach into the fill beside them,
                 // and each bridge is turned to run from support to support.
+                let inside = (used.len() == 1).then_some(inside_walls.as_slice());
                 let mut anchored =
-                    edge_infill::anchor(&surfaces, anchoring).map_err(|e| e.to_string())?;
+                    edge_infill::anchor(&surfaces, inside, anchoring).map_err(|e| e.to_string())?;
                 // What the walls left to be bridged over a hole that narrows
                 // is a bridge as it stands, walls between it and the rest.
                 if let Some(bore) = &stages[filament].walls.counterbore {

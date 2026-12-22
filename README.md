@@ -39,7 +39,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
-| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -1049,8 +1049,9 @@ Known gap: typed settings (values are text until a stage needs them).
   times the square root of two into solid fill, grown in the
   reference's waves within each kind of fill, its touching pieces
   taken as one, so that a surface never jumps a wall into fill it does
-  not touch, and bridges that grow into one another become one
-  (LayerRegion.cpp `process_external_surfaces`,
+  not touch, and bridges that grow into one another become one; the
+  gaps closed in what has grown stay inside the walls, on an object of
+  one region (LayerRegion.cpp `process_external_surfaces`,
   `expand_merge_surfaces`, `expand_bridges_detect_orientations`).
   The bridging options of the reference's Quality tab are followed.
   `bridge_line_width` gives bridges, bridges over infill and
@@ -2509,8 +2510,9 @@ provided stops the export with the variable's name.
 A top surface below the last layer
 keeps only its outer wall, as the reference's `only_one_wall_top` does with
 `top_surface_expansion` at zero (PerimeterGenerator.cpp
-`split_top_surfaces`); the other way of doing it, with an expansion set, is
-not ported. Overhangs are measured as the reference measures them, at the
+`split_top_surfaces`); what stands on that surface and is too narrow for two
+walls a side, such as lettering, has none laid round it. The other way of
+doing it, with an expansion set, is not ported. Overhangs are measured as the reference measures them, at the
 same places (see "Walls over overhangs" below), but only walls are: the
 reference measures the lines of a bridge too, and slows a wall over lines
 of the layer beneath that it expects to curl
@@ -2883,6 +2885,13 @@ this engine, walls in metres:
 | shelf | 4.22 / 4.22 | 3.83 / 3.91 |
 | `mcbrim_test.3mf` plate 2, lettered | 21.08 / 21.12 | 18.13 / 18.19 |
 | `mcbrim_test.3mf` plate 1, painted | 44.18 / 42.34 | 37.18 / 36.28 |
+| small posts (`tools/make_fixture.py`, `studs`) | 1.12 / 1.12 | 0.59 / 0.59 |
+
+The posts are 0.4 to 1.3 mm across. A middle shorter than 0.02 mm that
+runs up to the widest spot is no middle (`filterCentral`): the part gets
+a dot there. The only line of an outline is kept however short, as a dot
+where it is shorter than one (`removeSmallLines`,
+`keep_last_printed_line`), so a nearly square post is not left out.
 
 On the lettered plate a layer's walls are within half a percent of the
 reference's in length on average, and laid over one another the two
