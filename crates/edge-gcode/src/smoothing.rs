@@ -15,7 +15,7 @@
 //! the layer and here it is done after: the ramps up from the slow lines are
 //! the same, and a cap on every speed cuts them off at the same place. What
 //! the smoothing costs is counted into the layer's time beforehand
-//! ([`Smoother::measured`]), so that a layer is not slowed for more than it
+//! ([`Smoother::ahead`]), so that a layer is not slowed for more than it
 //! lacks.
 //!
 //! Not as the reference has it, on purpose:
@@ -154,10 +154,10 @@ impl Smoother {
         self.said = self.speed;
     }
 
-    /// Each marked line of a layer with the cooling free to slow it, as
-    /// length and speed, once smoothed, and how much longer the ones it
-    /// leaves alone take.
-    pub(crate) fn measured(&self, text: &[u8]) -> (Vec<(f64, f64)>, f64) {
+    /// A layer as it comes out by itself, before the cooling has slowed
+    /// it: its text, where in that each line starts that the cooling is
+    /// free to slow, and where what starts at `from` in `text` is now.
+    pub(crate) fn ahead(&self, text: &[u8], from: usize) -> (Vec<u8>, Vec<usize>, usize) {
         let mut own = Self {
             lines: Vec::new(),
             areas: self.areas.clone(),
@@ -165,31 +165,24 @@ impl Smoother {
         };
         own.read(text);
         own.smooth();
-        let mut lines = Vec::new();
-        let mut longer = 0.0;
-        for line in own.lines.iter().filter(|line| line.marked && line.lays) {
-            let length = line.length();
-            if !line.changed {
-                if !line.held {
-                    lines.push((length, line.speed));
-                }
-                continue;
+        let lines = std::mem::take(&mut own.lines);
+        let first = text[..from].iter().filter(|byte| **byte == b'\n').count();
+        let mut out = Vec::new();
+        let mut free = Vec::new();
+        let mut now = 0;
+        for (number, line) in lines.iter().enumerate() {
+            if number == first {
+                now = out.len();
             }
-            if line.held {
-                longer -= length / line.speed;
-            }
-            let mut from = 0.0;
-            for (until, speed) in own.pieces(line) {
-                let piece = (until - from) * length;
-                from = until;
-                if line.held {
-                    longer += piece / speed;
-                } else {
-                    lines.push((piece, speed));
-                }
+            let head = out.len();
+            own.write(line, &mut out);
+            if line.marked && !line.held {
+                free.push(head);
+                let ends = (head..out.len() - 1).filter(|at| out[*at] == b'\n');
+                free.extend(ends.map(|at| at + 1));
             }
         }
-        (lines, longer)
+        (out, free, now)
     }
 
     fn read(&mut self, text: &[u8]) {
@@ -480,51 +473,56 @@ impl Smoother {
         let mut out = Vec::new();
         let lines: Vec<Line> = self.lines.drain(..count).collect();
         for line in &lines {
-            if !line.changed {
-                out.extend_from_slice(&line.text);
-                // After a slowed line the speed has to be said again.
-                if line.moves {
-                    let says = line.text.split(|byte| *byte == b';').next();
-                    let says = says.is_some_and(|code| code.contains(&b'F'));
-                    if !says && self.said != line.speed {
-                        out.extend_from_slice(format!(" F{:.0}", line.speed * 60.0).as_bytes());
-                    }
-                    self.said = line.speed;
-                }
-                out.push(b'\n');
-                continue;
-            }
-            let says_z = line.to[2] != line.from[2]
-                || line
-                    .text
-                    .split(|byte| *byte == b' ')
-                    .any(|word| word.first() == Some(&b'Z'));
-            let mut from = 0.0;
-            let mut fed = 0;
-            let total = (line.feed * 1e5).round() as i64;
-            for (until, speed) in self.pieces(line) {
-                let at = |axis: usize| line.from[axis] + (line.to[axis] - line.from[axis]) * until;
-                let mut text = format!("G1 X{:.3} Y{:.3}", at(0), at(1));
-                if says_z {
-                    text.push_str(&format!(" Z{:.3}", at(2)));
-                }
-                // What is fed adds up to what the line asked for.
-                let so_far = (line.feed * until * 1e5).round() as i64;
-                let so_far = if until >= 1.0 { total } else { so_far };
-                text.push_str(&format!(" E{:.5}", (so_far - fed) as f64 / 1e5));
-                fed = so_far;
-                if self.said != speed {
-                    text.push_str(&format!(" F{:.0}", speed * 60.0));
-                    self.said = speed;
-                }
-                text.push('\n');
-                out.extend_from_slice(text.as_bytes());
-                self.longer += (until - from) * line.length() / speed;
-                from = until;
-            }
-            self.longer -= line.length() / line.speed;
+            self.write(line, &mut out);
         }
         out
+    }
+
+    /// Writes one line out, in its pieces where it was slowed.
+    fn write(&mut self, line: &Line, out: &mut Vec<u8>) {
+        if !line.changed {
+            out.extend_from_slice(&line.text);
+            // After a slowed line the speed has to be said again.
+            if line.moves {
+                let says = line.text.split(|byte| *byte == b';').next();
+                let says = says.is_some_and(|code| code.contains(&b'F'));
+                if !says && self.said != line.speed {
+                    out.extend_from_slice(format!(" F{:.0}", line.speed * 60.0).as_bytes());
+                }
+                self.said = line.speed;
+            }
+            out.push(b'\n');
+            return;
+        }
+        let says_z = line.to[2] != line.from[2]
+            || line
+                .text
+                .split(|byte| *byte == b' ')
+                .any(|word| word.first() == Some(&b'Z'));
+        let mut from = 0.0;
+        let mut fed = 0;
+        let total = (line.feed * 1e5).round() as i64;
+        for (until, speed) in self.pieces(line) {
+            let at = |axis: usize| line.from[axis] + (line.to[axis] - line.from[axis]) * until;
+            let mut text = format!("G1 X{:.3} Y{:.3}", at(0), at(1));
+            if says_z {
+                text.push_str(&format!(" Z{:.3}", at(2)));
+            }
+            // What is fed adds up to what the line asked for.
+            let so_far = (line.feed * until * 1e5).round() as i64;
+            let so_far = if until >= 1.0 { total } else { so_far };
+            text.push_str(&format!(" E{:.5}", (so_far - fed) as f64 / 1e5));
+            fed = so_far;
+            if self.said != speed {
+                text.push_str(&format!(" F{:.0}", speed * 60.0));
+                self.said = speed;
+            }
+            text.push('\n');
+            out.extend_from_slice(text.as_bytes());
+            self.longer += (until - from) * line.length() / speed;
+            from = until;
+        }
+        self.longer -= line.length() / line.speed;
     }
 }
 
@@ -605,7 +603,8 @@ mod tests {
         let wall = Role::Perimeter;
         let text = lines(&[(1.0, 20.0, wall), (20.0, 100.0, wall), (1.0, 20.0, wall)]);
         let mut smoother = smoother(100.0, 5.0, false);
-        let (measured, held) = smoother.measured(text.as_bytes());
+        let end = text.find("G1 X22").unwrap();
+        let (ahead, free, last) = smoother.ahead(text.as_bytes(), end);
         let out = smoothed(&mut smoother, &text);
         assert_eq!(
             out,
@@ -618,12 +617,13 @@ mod tests {
         );
         // 9.6 mm at 60 mm/s rather than at 100.
         assert!((smoother.longer - 9.6 * (1.0 / 60.0 - 1.0 / 100.0)).abs() < 1e-9);
-        assert_eq!(held, 0.0);
-        let seconds: f64 = measured.iter().map(|(length, speed)| length / speed).sum();
-        assert!(
-            (seconds - (0.1 + 0.104 + 0.16)).abs() < 1e-9,
-            "{measured:?}"
-        );
+        // Seen ahead, the layer is the same text, each piece of it the
+        // cooling's to slow.
+        assert_eq!(String::from_utf8_lossy(&ahead), out);
+        assert_eq!(&out[last..], "G1 X22.000 Y0.000 E0.10000 F1200\n");
+        assert_eq!(free.len(), 5);
+        assert!(free.iter().all(|at| out[*at..].starts_with("G1 X")));
+        assert_eq!((free[0], free[4]), (15, last));
     }
 
     #[test]

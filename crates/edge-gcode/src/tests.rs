@@ -2337,10 +2337,11 @@ fn short_layers_are_slowed_to_give_them_time_to_cool() {
     let feed = feed_of(&text, "Outer wall").unwrap();
     assert_eq!(feed, (120.0 / 5.005 * 60.0_f64).round());
     assert_eq!(summary.slowed_layers, 1);
-    // The time asked for, and the retraction that ends the print.
+    // The time asked for, the move up to the layer in it, and the
+    // retraction that ends the print.
     let seconds = 5.005 + 0.8 / 30.0;
     assert!(
-        (summary.seconds - seconds).abs() < 1e-3,
+        (summary.seconds - seconds).abs() < 3e-3,
         "{}",
         summary.seconds
     );

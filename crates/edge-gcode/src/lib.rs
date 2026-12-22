@@ -22,6 +22,7 @@ pub mod calib;
 mod calib_draw;
 mod chain;
 mod circle;
+mod clock;
 mod contour;
 mod cooling;
 mod copy_order;
@@ -56,7 +57,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cooling::{Slowdown, Timing};
+use cooling::Slowdown;
 use edge_avoid::Kind;
 use edge_config::FloatOrPercent;
 use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Flow, Landing, Role, TowerStroke};
@@ -756,12 +757,15 @@ pub fn write_timed(
             flushed: flush::Flushed::new(settings.len()),
             ..State::default()
         },
-        timing: Timing::default(),
+        clock: clock::Clock::new(settings[first].limits),
+        free: Vec::new(),
+        timed_from: 0,
         smoother: settings[first].rate_smoothing.map(|asked| {
             let area = |own: &PrintSettings| PI * (own.filament_diameter / 2.0).powi(2);
             smoothing::Smoother::new(asked, settings.iter().map(area).collect())
         }),
         extruding: false,
+        tool_changes_before: 0,
         slowdown: Slowdown::None,
         last_use,
         file: FileInfo {
@@ -911,6 +915,7 @@ pub fn write_timed(
         }),
         longer: vec![0.0; groups.len()],
     };
+    writer.clock.remember(&writer.out);
     output.between(&std::mem::take(&mut writer.out));
     let mut reached: Vec<(usize, f64)> = Vec::with_capacity(groups.len() + 1);
     if let Some(start) = find(&output.whole, EXECUTABLE_START) {
@@ -960,6 +965,7 @@ pub fn write_timed(
                 if let Some(smoother) = &mut writer.smoother {
                     smoother.pass(&writer.out);
                 }
+                writer.clock.remember(&writer.out);
                 output.between(&writer.out);
                 writer.out.clear();
             }
@@ -1715,11 +1721,19 @@ struct Writer<'a> {
     z_offset: f64,
     state: State,
     /// How the layer being written spends its time.
-    timing: Timing,
+    /// Times each layer for its cooling (`clock.rs`).
+    clock: clock::Clock,
+    /// Where in `out` each of the layer's lines starts that the cooling
+    /// may slow.
+    free: Vec<usize>,
+    /// Where in `out` the layer's timing starts.
+    timed_from: usize,
     /// Extrusion rate smoothing, where asked (`smoothing.rs`).
     smoother: Option<smoothing::Smoother>,
     /// Whether the layer has started extruding; time before that is not the layer's.
     extruding: bool,
+    /// How many tool changes there had been when the layer started.
+    tool_changes_before: usize,
     /// What the layer's extrusion speeds are held to.
     slowdown: Slowdown,
     /// For each filament, the last entry of the print that uses it.
@@ -3806,39 +3820,45 @@ impl Writer<'_> {
                 Some((number, count)) => number + 1 == count,
                 None => index + 1 == self.laid_layers,
             };
-        // The smoothing's share of the layer's time counts before it is
-        // slowed, as in the reference.
-        if let Some(smoother) = &self.smoother {
-            let (lines, longer) = smoother.measured(&self.out[head..]);
-            self.timing.lines = lines;
-            self.timing.fixed += longer;
+        let start = clock::Start {
+            tool: before.tool,
+            at: self.starts_at(&before),
+            feedrate: before.feedrate.abs(),
+        };
+        // What the smoothing does to the layer counts before it is slowed,
+        // as in the reference.
+        let smoothed =
+            (self.smoother.as_ref()).map(|smoother| smoother.ahead(&self.out, self.timed_from));
+        let (text, free, from) = match &smoothed {
+            Some((text, free, from)) => (text.as_slice(), free.as_slice(), *from),
+            None => (self.out.as_slice(), self.free.as_slice(), self.timed_from),
+        };
+        let laid = clock::Laid {
+            text,
+            free,
+            from,
+            twice: doubled,
+        };
+        let layer_time = (s.slow_down_for_layer_cooling).then_some(s.slow_down_layer_time);
+        let asked = clock::Asked {
+            layer_time,
+            min_speed: s.slow_down_min_speed,
+            longest: (layer_time.unwrap_or(0.0))
+                .max(s.fan_cooling_layer_time)
+                .max(self.pause_target),
+        };
+        let (slowdown, seconds) = self.clock.cool(start, &laid, &asked);
+        if slowdown != Slowdown::None {
+            self.out.truncate(head);
+            self.state = before;
+            self.settings = &self.all[self.state.tool];
+            self.filament_area = PI * (self.settings.filament_diameter / 2.0).powi(2);
+            self.slowdown = slowdown;
+            self.measured_used = 0;
+            self.body(own, parts, cursor)?;
+            self.state.summary.slowed_layers += 1;
         }
-        let smoothed = self.smoother.is_some().then(|| self.timing.clone());
-        if doubled {
-            self.timing.lines.extend_from_within(..);
-        }
-        if s.slow_down_for_layer_cooling {
-            let slowdown = self
-                .timing
-                .slowdown(s.slow_down_layer_time, s.slow_down_min_speed);
-            if slowdown != Slowdown::None {
-                self.out.truncate(head);
-                self.state = before;
-                self.settings = &self.all[self.state.tool];
-                self.filament_area = PI * (self.settings.filament_diameter / 2.0).powi(2);
-                self.slowdown = slowdown;
-                self.measured_used = 0;
-                self.body(own, parts, cursor)?;
-                if let Some(smoothed) = smoothed {
-                    self.timing = smoothed;
-                }
-                if doubled {
-                    self.timing.lines.extend_from_within(..);
-                }
-                self.state.summary.slowed_layers += 1;
-            }
-        }
-        let seconds = self.timing.seconds_after(self.slowdown);
+        self.clock.remember(&self.out);
         if self.pause_target > 0.0 && pause::settle(&mut self.out, head, seconds) {
             self.state.summary.paused_layers += 1;
         }
@@ -3912,7 +3932,9 @@ impl Writer<'_> {
 
     /// Everything the layer prints, each filament's part in turn.
     fn body(&mut self, index: usize, parts: &[Layer<'_>], cursor: usize) -> Result<(), GcodeError> {
-        self.timing = Timing::default();
+        self.free.clear();
+        self.timed_from = 0;
+        self.tool_changes_before = self.state.tool_changes;
         self.extruding = false;
         // GCode.cpp `process_layer`: a layer with work on the prime tower
         // has its timelapse picture before the first tool's.
@@ -7000,12 +7022,30 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Where the nozzle was in `state`, in the file's coordinates.
+    fn starts_at(&self, state: &State) -> [f64; 3] {
+        let [x, y] = match (state.left_at, state.position) {
+            (Some(at), _) => at,
+            (None, Some(at)) => [self.gcode_x(at), self.gcode_y(at)],
+            (None, None) => [0.0; 2],
+        };
+        [x, y, state.height.unwrap_or(0.0)]
+    }
+
+    /// Notes where the layer's first line starts: one that begins with a
+    /// change of filament is timed from there (`clock.rs`).
+    fn starts_timing(&mut self) {
+        if !self.extruding {
+            self.extruding = true;
+            if self.state.tool_changes != self.tool_changes_before {
+                self.timed_from = self.out.len();
+            }
+        }
+    }
+
     /// Counts time that passes without extruding.
     fn spend(&mut self, seconds: f64) {
         self.state.summary.seconds += seconds;
-        if self.extruding {
-            self.timing.fixed += seconds;
-        }
     }
 
     /// Radius of a spiral lift of `hop` mm, as GCodeWriter::travel_to_xyz has it.
@@ -7165,10 +7205,9 @@ impl Writer<'_> {
             writeln!(self.out, "{tag}{}", stream_double(flow.height))?;
             self.state.height_tag = flow.height;
         }
-        // A layer's time is counted from its first line, as in the reference.
-        if !self.extruding {
-            self.extruding = true;
-            self.timing.fixed = 0.0;
+        // The reference does not mark the prime tower's lines as lines.
+        if !matches!(role, Role::PrimeTower | Role::PrimeLine) {
+            self.starts_timing();
         }
         // On a scarf seam the move climbs as it goes, and lays a share
         // of the line (`scarf.rs`).
@@ -7217,16 +7256,7 @@ impl Writer<'_> {
         let held = role == Role::ExternalPerimeter && s.dont_slow_down_outer_wall
             || matches!(role, Role::PrimeTower | Role::PrimeLine)
             || self.circle_wall_held(role);
-        let speed = if held {
-            self.timing.fixed += moved / own;
-            own
-        } else {
-            match self.timing.lines.last_mut() {
-                Some(line) if line.1 == own => line.0 += moved,
-                _ => self.timing.lines.push((moved, own)),
-            }
-            self.slowdown.apply(own)
-        };
+        let speed = if held { own } else { self.slowdown.apply(own) };
         let short = s.small_area.as_ref().filter(|_| self.state.short_lines);
         let share = share
             * short.map_or(1.0, |model| model.share(length))
@@ -7235,6 +7265,9 @@ impl Writer<'_> {
         let feed = volume / self.filament_area;
         self.mark_advance(role, flow, motion);
         self.feed(speed);
+        if !held {
+            self.free.push(self.out.len());
+        }
         let mut feed_word = self.feed_word();
         if self.smoother.is_some() && !matches!(role, Role::PrimeTower | Role::PrimeLine) {
             feed_word.push_str(&smoothing::mark(role, self.state.tool, held));
