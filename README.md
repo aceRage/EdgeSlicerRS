@@ -859,9 +859,17 @@ Working:
   where it changes; what lies under an object's layer is its own layer
   below; sparse fill is spaced by the object's layer height
   (Fill.cpp `group_fills`). Refused with the reference's words
-  (`Print::validate`): a prime tower with objects of different layer
-  heights, of different raft layers or of different variable layer
-  heights, and organic tree supports with a variable layer height.
+  (`Print::validate`): a prime tower with objects of different raft
+  layers, and organic tree supports with a variable layer height.
+  Objects of different layer heights share one prime tower of the
+  reference's Type 2 (`edge-tower` `ladder.rs`, from
+  MixedLayeringTower.cpp): it follows the finest object, and a layer that
+  comes too soon above the tower's last is purged down there, at that
+  height. What the reference refuses of such a plate is refused in its
+  words (a raft, nozzles of two sizes, "No sparse layers", a smooth
+  timelapse, combined sparse layers, Local-Z, by object). Not done yet:
+  the same over a Bambu Lab printer's tower, which is refused, and the
+  shared tool pass (`mixed_layering_shared_pass`), said in a note.
   Not as the reference: `seam_slope_start_height` given in mm and the height a seam is placed
   at go by the step from the layer before where objects of their own
   heights share a layer. Parity (`edge-parity`, each object's layers and

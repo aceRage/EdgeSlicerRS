@@ -65,6 +65,7 @@
 mod bands;
 mod blocks;
 mod clearance;
+mod ladder;
 mod place;
 pub mod type1;
 
@@ -79,6 +80,7 @@ pub use blocks::Kind;
 pub use clearance::{
     CLEARANCE_ERROR, Clearance, Object, estimate_clears, purge_drop_clears, tower_clears,
 };
+pub use ladder::{Ladder, ObjectTops, PlateObject, Stand, plan_standing, purge_factor};
 pub use place::{Ground, Moved, PlaceError, estimated_size, placement_box, relocate};
 
 /// The tower's lines are this many nozzle diameters wide

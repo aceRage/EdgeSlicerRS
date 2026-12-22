@@ -626,21 +626,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if vase {
         let copies = instance_labels.len().max(objects.len()).max(1);
         let mut materials: Vec<usize> = (bodies.iter())
-            .flat_map(|body| {
-                let features = match body.part.map(|(at, volume)| (&own[at], volume)) {
-                    Some((object, volume)) => {
-                        let volume = &object.volumes[volume];
-                        Features::of_part(
-                            &settings,
-                            (object.filament, &object.settings),
-                            (volume.filament, &volume.settings),
-                        )
-                    }
-                    None if body.given => Features::all_in(body.filament),
-                    None => Features::of_plate(&settings),
-                };
-                (features.within(crate::regions::filaments_in(&settings))).used()
-            })
+            .flat_map(|body| body_filaments(&settings, &own, body))
             .collect();
         materials.extend(
             (painted.iter())
@@ -883,7 +869,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map_or(0.0, |(low, high)| f64::from(high[2] - low[2]))
         })
         .collect();
-    let layering = crate::layering::settle(
+    let mut layering = crate::layering::settle(
         &crate::layering::PlateLayers {
             settings: &settings,
             layer_height,
@@ -892,6 +878,29 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         },
         &own,
     )?;
+    if let Some(mixed) = &mut layering.mixed {
+        let painted: Vec<usize> = (painted.iter())
+            .flat_map(|object| &object.facets)
+            .map(|facet| usize::from(facet.filament))
+            .collect();
+        for (place, object) in mixed.objects.iter_mut().enumerate() {
+            let of_it = |body: &&Body| body.object.unwrap_or(0) == place;
+            let mut used: Vec<usize> = (bodies.iter().filter(of_it))
+                .flat_map(|body| body_filaments(&settings, &own, body))
+                // Which object the paint is on is not kept: each may have it.
+                .chain(painted.iter().copied())
+                .chain(support_filaments(
+                    &settings,
+                    own.iter().find(|own| own.object == place),
+                ))
+                .filter(|filament| *filament > 0)
+                .map(|filament| filament - 1)
+                .collect();
+            used.sort_unstable();
+            used.dedup();
+            object.filaments = used;
+        }
+    }
     // An object's own supports are refused in vase mode as the plate's.
     if vase {
         for group in &layering.groups {
@@ -2534,17 +2543,35 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let tower_source: &Settings = tower_view.as_ref().unwrap_or(&settings);
     let mut tower_settings = TowerSettings::from_settings(&settings, plate)?;
     if settings.flag("ooze_prevention")? == Some(true)
-        && (print.bambu || (print.single_nozzle && tower_settings.enabled && used.len() > 1))
+        && (print.bambu || (print.single_nozzle && tower_settings.enabled && tools.len() > 1))
     {
         return Err(OOZE_PREVENTION_UNSUPPORTED.into());
     }
+    // Objects of different layer heights share the tower: its layers follow
+    // the finest one's.
+    let ladder = tower_ladder(&settings, layering.mixed.as_ref())?;
+    if layering.mixed.is_some() && tower_settings.bambu_tower && tools.len() > 1 {
+        return Err(
+            "objects of different layer heights over a Bambu Lab printer's prime tower: not done \
+             yet; no G-code was written. Turn the prime tower off, or give all objects the same \
+             layer height."
+                .into(),
+        );
+    }
+    let (finest_layer, purge_factor) = match &layering.mixed {
+        Some(mixed) => (
+            mixed.finest,
+            edge_tower::purge_factor(&ladder, &mixed.objects),
+        ),
+        None => (layer_height, 1.0),
+    };
     let mut tower_moved: Option<String> = None;
     // A tower whose saved place no longer fits it is moved onto the bed
     // as the reference's command line moves it before slicing
     // (Snapmaker_Orca.cpp, PartPlate.cpp `estimate_wipe_tower_polygon`).
     if let Some(bed) = print
         .bed
-        .filter(|_| tower_settings.enabled && used.len() > 1)
+        .filter(|_| tower_settings.enabled && tools.len() > 1)
     {
         let meshes: Vec<&Mesh> = if objects.is_empty() {
             bodies.iter().map(|body| &body.solid).collect()
@@ -2553,10 +2580,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         let ground = edge_tower::Ground {
             bed,
-            filaments: used.iter().map(|filament| filament - 1).collect(),
-            layer_height,
+            filaments: tools.iter().map(|filament| filament - 1).collect(),
+            layer_height: finest_layer,
             first_layer_height,
             height: f64::from(max[2] - min[2]),
+            purge_factor,
         };
         let obstacles = || -> Result<Vec<Polygon>, edge_clip::ClipError> {
             let mut obstacles = Vec::with_capacity(meshes.len());
@@ -2616,7 +2644,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // refuses it before slicing (Print.cpp
     // `compacted_wipe_tower_clearance_valid`), and once the tower is
     // planned by what it lays (below).
-    let clearance = (tower_settings.skip_sparse && used.len() > 1)
+    let clearance = (tower_settings.skip_sparse && tools.len() > 1)
         .then(|| edge_tower::Clearance::from_settings(&settings))
         .transpose()?;
     // Each object's outline on the bed and height, for what the toolhead
@@ -2648,10 +2676,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if let Some(clearance) = &clearance {
         let ground = edge_tower::Ground {
             bed: print.bed.unwrap_or_default(),
-            filaments: used.iter().map(|filament| filament - 1).collect(),
-            layer_height,
+            filaments: tools.iter().map(|filament| filament - 1).collect(),
+            layer_height: finest_layer,
             first_layer_height,
             height: f64::from(max[2] - min[2]),
+            purge_factor,
         };
         if let Some(size) = edge_tower::estimated_size(&settings, &tower_settings, &ground)?
             && !edge_tower::estimate_clears(
@@ -2742,7 +2771,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // unprintable; one copy with the tower is grouped as by layer.
     let mut nozzles: Option<edge_gcode::NozzleMap> = None;
     let mut grouped_for_watch: Option<crate::grouping::Grouped> = None;
-    let tower_on = tower_settings.enabled && used.len() > 1;
+    let tower_on = tower_settings.enabled && tools.len() > 1;
     let by_plate_map = crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
     if let Some(lists) = grouping_lists
         && settings.texts("nozzle_diameter").map_or(0, <[String]>::len) == 2
@@ -2770,10 +2799,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let tower = if tower_on && !by_plate_map {
             let ground = edge_tower::Ground {
                 bed: print.bed.unwrap_or_default(),
-                filaments: used.iter().map(|filament| filament - 1).collect(),
-                layer_height,
+                filaments: tools.iter().map(|filament| filament - 1).collect(),
+                layer_height: finest_layer,
                 first_layer_height,
                 height: f64::from(max[2] - min[2]),
+                purge_factor,
             };
             edge_tower::estimated_size(&settings, &tower_settings, &ground)?.map(
                 |(width, depth, brim)| {
@@ -3043,7 +3073,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .to_owned(),
         );
     }
-    if used.len() > 1 {
+    if tools.len() > 1 {
         if let Some(kind) = settings.text("toolchange_ordering")
             && kind != "default"
             && kind != "cyclic"
@@ -3137,7 +3167,43 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         bambu_visits = laid.visits;
         laid.tower
     } else {
-        edge_tower::plan_changes(&rams, &heights.all(), &tower_settings)?
+        let tops: Vec<f64> = (0..layers.len())
+            .map(|index| heights.top_of(index))
+            .collect();
+        // The layers the tower is on: those of an object up to the last
+        // change, and any other that changes filament (ToolOrdering.cpp
+        // `fill_wipe_tower_partitions`).
+        let last = rams.iter().rposition(|changes| !changes.is_empty());
+        let on: Vec<(f64, bool)> = (tops.iter().enumerate())
+            .map(|(index, top)| {
+                let printed = !layers[index].regions.is_empty() || !rams[index].is_empty();
+                (*top, Some(index) <= last && printed)
+            })
+            .collect();
+        let stands = ladder.stands(&on);
+        if layering.mixed.is_some() {
+            // Print.cpp `mixed_layering_extra_tool_changes`,
+            // `warn_mixed_layering`.
+            let extra: usize = (rams.iter().zip(&stands))
+                .filter(|(_, stand)| **stand == edge_tower::Stand::Joins)
+                .map(|(changes, _)| changes.len())
+                .sum();
+            if extra > 0 {
+                let all: usize = rams.iter().map(Vec::len).sum();
+                order_notes.push(format!(
+                    "The objects have different layer heights, so they cannot share their tool \
+                     changes. This plate needs {extra} extra tool changes ({all} in all), which \
+                     add purging and make the prime tower larger."
+                ));
+            }
+        }
+        if (stands.iter().zip(&on)).all(|(stand, (_, on))| !on || *stand == edge_tower::Stand::Own)
+            && layering.mixed.is_none()
+        {
+            edge_tower::plan_changes(&rams, &heights.all(), &tower_settings)?
+        } else {
+            edge_tower::plan_standing(&rams, &tops, &stands, &tower_settings)?
+        }
     };
     // And by what the tower lays, layer by layer (Print.cpp
     // `validate_compacted_wipe_tower_clearance`).
@@ -4585,6 +4651,75 @@ impl Sliced {
             timings,
         })
     }
+}
+
+/// The filaments, from 1, that a body's walls, fill and surfaces print in.
+fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Vec<usize> {
+    let features = match body.part {
+        Some((object, volume)) => {
+            let object = &own[object];
+            let volume = &object.volumes[volume];
+            Features::of_part(
+                plate,
+                (object.filament, &object.settings),
+                (volume.filament, &volume.settings),
+            )
+        }
+        None if body.given => Features::all_in(body.filament),
+        None => Features::of_plate(plate),
+    };
+    features.within(crate::regions::filaments_in(plate)).used()
+}
+
+/// The filaments, from 1, chosen for an object's supports where it has
+/// any (MixedFilamentCliGates.cpp `append_support_filament_ids`).
+fn support_filaments(plate: &Settings, own: Option<&crate::OwnObject>) -> Vec<usize> {
+    let number = |key: &str| -> usize {
+        (own.and_then(|own| own.settings.iter().find(|(name, _)| name == key)))
+            .map(|(_, value)| value.as_str())
+            .or_else(|| plate.text(key))
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    if number("enable_support") == 0 && number("raft_layers") == 0 {
+        return Vec::new();
+    }
+    ["support_filament", "support_interface_filament"]
+        .map(number)
+        .into_iter()
+        .filter(|filament| *filament > 0)
+        .collect()
+}
+
+/// The rule by which the print's layers make up the prime tower's: from the
+/// printer's limits on a layer's height, and the heights of objects whose
+/// layers differ (`mixed_layering_tower_params`).
+fn tower_ladder(
+    settings: &Settings,
+    mixed: Option<&crate::layering::Mixed>,
+) -> Result<edge_tower::Ladder, Failure> {
+    let list = |key: &str| -> Result<Vec<f64>, Failure> {
+        Ok((settings.floats(key)?.unwrap_or_default().into_iter())
+            .map(|value| value.unwrap_or(0.0))
+            .collect())
+    };
+    let (finest, coarsest) = mixed.map_or((0.0, 0.0), |mixed| (mixed.finest, mixed.coarsest));
+    let mut ladder = edge_tower::Ladder::new(
+        &list("nozzle_diameter")?,
+        &list("min_layer_height")?,
+        &list("max_layer_height")?,
+        finest,
+        coarsest,
+    );
+    if let Some(mixed) = mixed.filter(|mixed| mixed.local) {
+        ladder.objects = (mixed.objects.iter())
+            .map(|object| edge_tower::ObjectTops {
+                bottom: 0.0,
+                tops: object.tops.clone(),
+            })
+            .collect();
+    }
+    Ok(ladder)
 }
 
 /// Whether the printer is one the reference groups filaments onto

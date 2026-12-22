@@ -38,6 +38,10 @@ pub struct Ground {
     pub first_layer_height: f64,
     /// The tallest object, in mm.
     pub height: f64,
+    /// How many times as much the tower's worst layer holds as one layer
+    /// of the finest object's ([`crate::purge_factor`]); 1 where the
+    /// objects' layers do not differ.
+    pub purge_factor: f64,
 }
 
 /// A tower moved.
@@ -122,6 +126,20 @@ fn footprint(
     let semm_flush = tower.purge_in_tower;
     if semm_flush {
         volume = semm_flush_volume(tower, count);
+    }
+    // Objects of different layer heights: each purge grows by what the
+    // worst layer holds more, and a row is added for each change beyond one
+    // layer's, which the tower rounds up on its own (`mixed_rows`).
+    let factor = ground.purge_factor;
+    let mixed = factor > 1.0 + 1e-9;
+    let mut mixed_rows = 0.0f32;
+    if mixed {
+        if semm_flush && count > 2 {
+            volume *= 2.0 * (count - 1) as f32 / count as f32;
+        }
+        volume = (f64::from(volume) * factor) as f32;
+        mixed_rows =
+            ((factor - 1.0) * purges.max(1) as f64 - 1e-6).ceil() as f32 * pw * spacing.max(1.0);
     }
     let min_depth = least_depth(f64::from(height)) as f32;
     let (w, depth) = if type1 {
@@ -239,7 +257,10 @@ fn footprint(
                 let side = rib_side(square, depth, rib_width, extra, height);
                 (side, side)
             }
-            None => (width, bands.depth(width, layer, spacing).max(min_depth)),
+            None => (
+                width,
+                (bands.depth(width, layer, spacing) + mixed_rows).max(min_depth),
+            ),
         }
     } else {
         match rib {
@@ -258,7 +279,7 @@ fn footprint(
                 if !semm_flush {
                     depth *= spacing;
                 }
-                (width, depth.max(min_depth))
+                (width, (depth + mixed_rows).max(min_depth))
             }
         }
     };
@@ -443,6 +464,10 @@ impl Bands {
             } else {
                 let own = tower.ramming.get(*new).or(tower.ramming.last());
                 share.ram = own.copied().flatten().map_or(0.0, |ram| ram.volume as f32);
+            }
+            if ground.purge_factor > 1.0 + 1e-9 {
+                let grown = |volume: f32| (f64::from(volume) * ground.purge_factor) as f32;
+                (share.purge, share.ram) = (grown(share.purge), grown(share.ram));
             }
             shares.push(share);
         }
@@ -868,6 +893,7 @@ mod tests {
             layer_height: 0.2,
             first_layer_height: 0.2,
             height: 6.0,
+            purge_factor: 1.0,
         }
     }
 
