@@ -2867,6 +2867,30 @@ fn a_tool_changed_where_it_is_goes_round_the_tower_to_its_gap() {
         [(62.0, 38.0), (38.0, 38.0), (38.0, 50.0)],
         "{after:#?}"
     );
+
+    // As high as the change left it all the way in: up 1.5 mm from the
+    // layer's 0.4, which the move after G91 says and not a height of 1.5.
+    let lifting = format!("{CHANGE}\nG91\nG1 Z1.5 F1800\nG90");
+    let settings = settings.map(|tool| PrintSettings {
+        change_filament_gcode: Some(lifting.clone()),
+        ..tool
+    });
+    let mut out = Vec::new();
+    write_tools(&mut out, &plan, &settings).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let heights: Vec<f64> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("; Change Tool0 -> Tool1"))
+        .skip_while(|line| *line != "G90")
+        .take_while(|line| !line.starts_with("G1 X58.000 Y50.000 E"))
+        .filter_map(|line| word(line, 'Z'))
+        .collect();
+    let (down, held) = heights.split_last().unwrap();
+    assert_eq!(*down, 0.4, "{heights:?}");
+    assert!(
+        !held.is_empty() && held.iter().all(|z| (z - 1.9).abs() < 1e-9),
+        "{heights:?}"
+    );
 }
 
 #[test]

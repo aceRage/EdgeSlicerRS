@@ -1201,6 +1201,9 @@ struct TemplateMoves {
     /// rate in mm/min.
     end: [f64; 2],
     feedrate: f64,
+    /// The height they leave it at, a move after `G91` counted from where
+    /// it was (GCodeProcessor.cpp `get_last_z_from_gcode`).
+    height: f64,
 }
 
 /// [`TemplateMoves`] of a template. `from` is where the nozzle starts, at
@@ -1284,6 +1287,7 @@ fn template_seconds(text: &str, from: [f64; 2], height: f64, feedrate: f64) -> T
         seconds,
         end: [at[0], at[1]],
         feedrate: last_feedrate,
+        height: at[2],
     }
 }
 
@@ -1657,6 +1661,9 @@ struct State {
     /// the next travel's time is reckoned from, as the reference's
     /// cooling follows the template's moves (CoolingBuffer.cpp `parse`).
     left_at: Option<[f64; 2]>,
+    /// The height the last tool change's template left the head at, as far
+    /// as its moves say.
+    changed_at: Option<f64>,
     /// Where a change on Bambu's tower leaves the head for its template:
     /// where the purge starts (`tool_change_start_pos`).
     after_change: Option<Point2>,
@@ -2585,6 +2592,9 @@ impl Writer<'_> {
                     name: "change_filament_gcode",
                     source,
                 })?;
+                let height = (self.state.height).unwrap_or(self.state.z);
+                self.state.changed_at =
+                    Some(template_seconds(&text, [0.0, 0.0], height, 0.0).height);
                 writeln!(self.out, "; custom gcode start")?;
                 self.state.flushed.read(&text, self.all);
                 self.out.write_all(text.as_bytes())?;
@@ -3663,6 +3673,7 @@ impl Writer<'_> {
                         .and_then(|line| line.points.first().copied())
                 });
                 let before = self.state.position;
+                self.state.changed_at = None;
                 // The new filament starts at the layer's fan (CoolingBuffer.cpp
                 // closes the role fans at a tool change).
                 self.interface_fan(None)?;
@@ -3687,6 +3698,17 @@ impl Writer<'_> {
                 // in level with the block's first row, across the wall
                 // beside the gap.
                 if in_place {
+                    // At the height the change left it at, where that is
+                    // over the layer, until it is over the block
+                    // (aceRage/EdgeSlicer#1109). Not as the reference where
+                    // the template also puts `position[2]` up for its lift,
+                    // as the U1's does: that is the same lift told twice,
+                    // and the reference goes up by it once more.
+                    if let Some(height) = self.state.changed_at
+                        && height > self.state.z + self.settings.z_hop
+                    {
+                        self.state.height = Some(height);
+                    }
                     let first =
                         (layer.enter.first().copied()).or(layer.wipe.map(|wipe| wipe.start));
                     // From where the change was made, where the change
@@ -6351,7 +6373,8 @@ impl Writer<'_> {
         let lift = self.state.pending_lift.take();
         let z = self.state.z;
         let top = match (lift, self.state.height) {
-            (Some(_), _) => z + s.z_hop,
+            // A tool change may have left it higher than a lift goes.
+            (Some(_), height) => (z + s.z_hop).max(height.unwrap_or(z)),
             // Already up from an earlier lift: stay there. Never down
             // on the way: a contoured line that ends lower than the next
             // starts goes up to it as it travels, and one that ends
