@@ -2695,6 +2695,48 @@ fn a_template_move_to_where_the_head_already_is_is_kept() {
 }
 
 #[test]
+fn each_filament_s_lines_are_slowed_by_its_own_settings() {
+    // CoolingBuffer.cpp `PerExtruderAdjustments`: the second filament asks
+    // for a minute, out of reach, and goes down to its own slowest speed;
+    // the first asks for nothing the layer does not have already.
+    let mut settings = two_tools(None).map(|tool| PrintSettings {
+        slow_down_for_layer_cooling: true,
+        slow_down_layer_time: 0.1,
+        slow_down_min_speed: 5.0,
+        ..tool
+    });
+    let slowest = |text: &str, tool: usize| -> f64 {
+        let layer = text.split(";LAYER_CHANGE").nth(2).unwrap();
+        // The second layer starts with the tool the first ended with.
+        let (one, other) = layer.split_once("\nT0\n").unwrap();
+        let mut feed = 0.0;
+        let mut slowest = f64::INFINITY;
+        for line in [other, one][tool].lines() {
+            feed = word(line, 'F').unwrap_or(feed);
+            if line.starts_with("G1 X") && word(line, 'E').is_some_and(|e| e > 0.0) {
+                slowest = slowest.min(feed);
+            }
+        }
+        slowest
+    };
+    let asked: [&[usize]; 2] = [&[0, 1], &[1, 0]];
+    let (plain, summary) = in_filaments(&asked, &settings);
+    assert_eq!(summary.slowed_layers, 0);
+    settings[1].slow_down_layer_time = 60.0;
+    settings[1].slow_down_min_speed = 7.0;
+    let (slowed, summary) = in_filaments(&asked, &settings);
+    assert_eq!(summary.slowed_layers, 2);
+    assert_eq!(slowest(&slowed, 0), slowest(&plain, 0));
+    assert_eq!(slowest(&slowed, 1), 420.0);
+    // Whichever of them the layer starts with.
+    settings.swap(0, 1);
+    settings[0].slow_down_for_layer_cooling = true;
+    let (slowed, _) = in_filaments(&asked, &settings);
+    assert_eq!(slowest(&slowed, 0), 420.0);
+    assert!(slowest(&slowed, 1) > 420.0);
+}
+
+#[test]
 fn after_a_change_the_fan_is_set_back_to_the_layer_s_speed() {
     // The fan is off on the first layer and on from the second, where the
     // change is made after the first filament's wall.

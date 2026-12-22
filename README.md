@@ -1447,7 +1447,10 @@ Known gap: typed settings (values are text until a stage needs them).
   - Cooling: a layer shorter than `slow_down_layer_time`, timed with
     acceleration, is laid out again with its fastest lines slowed, down
     to `slow_down_min_speed`; the part
-    fan follows layer time. Each filament's fans are its own from the
+    fan follows layer time. On a layer of several filaments each has its
+    own time, slowest speed and `dont_slow_down_outer_wall`: all are
+    slowed together up to the shortest time asked for, then the others
+    up to the next. Each filament's fans are its own from the
     change to it on, set ahead of the command that takes it up.
   - Auxiliary fans: the standard one (`M106 P2`) and, where the printer
     drives it by itself or along with the first
@@ -4994,9 +4997,28 @@ What is left:
   all of them. On the dome and the funnel it is up to a fifth off on 11
   layers of 25 and 3 of 50: the search for the speed ends on any layer
   from 0.2% short to 1% long, and where the moves hardly reach their
-  speed that is a wide range of speeds. A layer is still slowed by the
-  settings of the filament it starts with, where the reference slows
-  each filament's lines by its own.
+  speed that is a wide range of speeds.
+- Plates of three and four filaments that ask for 8, 40, 25 and 60 s a
+  layer and go no slower than 20, 30, 10 and 15 mm/s; the times are
+  those the file gives, before and after each filament was slowed by its
+  own settings, and the pairs of a layer and a filament whose top speed
+  is within 2% of the reference's:
+
+  | plate | before | now | reference | pairs |
+  |---|---|---|---|---|
+  | U1, no tower | 16m 06s | 21m 15s | 21m 36s | 39 of 85 |
+  | U1, tower | 29m 46s | 31m 04s | 30m 52s | 90 of 100 |
+  | U1, seven filaments, tower | 68m 56s | 69m 10s | 66m 26s | 41 of 43 |
+  | Centauri Carbon, no tower | 42m 48s | 42m 51s | 42m 39s | 96 of 100 |
+  | Centauri Carbon, tower | 57m 46s | 57m 46s | 57m 34s | 100 of 100 |
+
+  The pairs that differ are of two kinds. The reference
+  forgets what a slowed filament's travels take when it comes to the
+  filament that asks for the next longer time, and slows that one too
+  much: to 10 mm/s where 11 will do. And it lifts the U1's head 2 mm
+  more than needed after a change made in place, which takes time that
+  the layer's first filament is then not slowed for: 99 mm/s there, 92
+  here.
 - The Benchy's surfaces: 3445 mm of top surface against 3453 and
   3490 mm of internal bridge against 3480 (3867 and 3630 before the
   top surfaces were made the reference's, under Top surfaces on slopes

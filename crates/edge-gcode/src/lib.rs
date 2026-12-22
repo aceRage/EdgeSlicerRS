@@ -59,7 +59,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cooling::Slowdown;
+use cooling::{Cooled, Slowdown};
 use edge_avoid::Kind;
 use edge_config::FloatOrPercent;
 use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Flow, Landing, Role, TowerStroke};
@@ -776,7 +776,7 @@ pub fn write_timed(
         }),
         extruding: false,
         tool_changes_before: 0,
-        slowdown: Slowdown::None,
+        slowdowns: Vec::new(),
         last_use,
         file: FileInfo {
             layers: total_layers,
@@ -1034,7 +1034,7 @@ pub fn write_timed(
         let mut layer = Some(LaidLayer {
             index,
             own: writer.object_layer.map_or(index, |(number, _)| number),
-            slowed: writer.slowdown != Slowdown::None,
+            slowed: !writer.slowdowns.is_empty(),
         });
         // Extrusion rate smoothing holds each layer until it has seen the
         // next (GCode.cpp `process_layers`, the `pressure_equalizer`
@@ -1745,8 +1745,9 @@ struct Writer<'a> {
     extruding: bool,
     /// How many tool changes there had been when the layer started.
     tool_changes_before: usize,
-    /// What the layer's extrusion speeds are held to.
-    slowdown: Slowdown,
+    /// What the layer's extrusion speeds are held to, for each filament;
+    /// empty if the layer is not slowed.
+    slowdowns: Vec<Slowdown>,
     /// For each filament, the last entry of the print that uses it.
     last_use: Vec<usize>,
     /// What the file's first and last lines say about the print.
@@ -3827,7 +3828,7 @@ impl Writer<'_> {
         let head = self.out.len();
         let changes_before = self.state.tool_changes;
         let before = self.state.clone();
-        self.slowdown = Slowdown::None;
+        self.slowdowns.clear();
         self.measured.clear();
         self.measured_used = 0;
         self.body(own, parts, cursor)?;
@@ -3843,6 +3844,16 @@ impl Writer<'_> {
             at: self.starts_at(&before),
             feedrate: before.feedrate.abs(),
         };
+        let all = self.all;
+        let tools = fans::Tools {
+            first: start.tool,
+            count: all.len(),
+            prefix: if s.manual_filament_change {
+                MANUAL_TOOL_CHANGE
+            } else {
+                "T"
+            },
+        };
         // What the smoothing does to the layer counts before it is slowed,
         // as in the reference.
         let smoothed =
@@ -3856,29 +3867,34 @@ impl Writer<'_> {
             free,
             from,
             twice: doubled,
+            tools,
         };
-        let layer_time = (s.slow_down_for_layer_cooling).then_some(s.slow_down_layer_time);
-        let asked = clock::Asked {
-            layer_time,
-            min_speed: s.slow_down_min_speed,
-            longest: (layer_time.unwrap_or(0.0))
-                .max(if self.state.tool_changes == changes_before {
-                    s.fan_cooling_layer_time
-                } else {
-                    // Each filament's fan goes by the layer's time.
-                    (self.all.iter())
-                        .map(|s| s.fan_cooling_layer_time)
-                        .fold(0.0, f64::max)
+        // Each filament's lines are slowed by its own settings, and its fan
+        // goes by the layer's time.
+        let filaments: Vec<Option<Cooled>> = (all.iter())
+            .map(|s| {
+                s.slow_down_for_layer_cooling.then_some(Cooled {
+                    layer_time: s.slow_down_layer_time,
+                    min_speed: s.slow_down_min_speed,
                 })
-                .max(self.pause_target),
-        };
-        let (slowdown, seconds) = self.clock.cool(start, &laid, &asked);
-        if slowdown != Slowdown::None {
+            })
+            .collect();
+        let changed = self.state.tool_changes != changes_before;
+        let longest = (all.iter().zip(&filaments).enumerate())
+            .filter(|(tool, _)| changed || *tool == start.tool)
+            .map(|(_, (s, cooled))| {
+                let layer_time = cooled.map_or(0.0, |cooled| cooled.layer_time);
+                s.fan_cooling_layer_time.max(layer_time)
+            })
+            .fold(self.pause_target, f64::max);
+        let asked = clock::Asked { filaments, longest };
+        let (slowdowns, seconds) = self.clock.cool(start, &laid, &asked);
+        if slowdowns.iter().any(|slowdown| *slowdown != Slowdown::NONE) {
             self.out.truncate(head);
             self.state = before;
             self.settings = &self.all[self.state.tool];
             self.filament_area = PI * (self.settings.filament_diameter / 2.0).powi(2);
-            self.slowdown = slowdown;
+            self.slowdowns = slowdowns;
             self.measured_used = 0;
             self.body(own, parts, cursor)?;
             self.state.summary.slowed_layers += 1;
@@ -3890,7 +3906,6 @@ impl Writer<'_> {
 
         // The fans, now that the layer's time is known: its first
         // filament's ahead of the layer, where the reference sets them.
-        let all = self.all;
         let early = (all.iter()).any(|s| s.pre_start_fan_time > 0.0 && s.overhang_fan.is_some());
         let times = if early && find(&self.out, FAN_OVER_AIR).is_some() {
             self.clock.lines(start, &self.out)
@@ -3898,23 +3913,8 @@ impl Writer<'_> {
             Vec::new()
         };
         let speeds = |tool: usize| fans::Speeds::of(&all[tool], own, seconds);
-        let prefix = if s.manual_filament_change {
-            MANUAL_TOOL_CHANGE
-        } else {
-            "T"
-        };
         let text = std::mem::take(&mut self.out);
-        self.out = fans::settle(
-            &text,
-            &times,
-            fans::Tools {
-                first: start.tool,
-                count: all.len(),
-                prefix,
-            },
-            &mut self.state.fans,
-            &speeds,
-        );
+        self.out = fans::settle(&text, &times, tools, &mut self.state.fans, &speeds);
         Ok(())
     }
 
@@ -7058,6 +7058,11 @@ impl Writer<'_> {
         }
     }
 
+    /// `speed` as far as the filament in use is slowed on this layer.
+    fn slowed(&self, speed: f64) -> f64 {
+        (self.slowdowns.get(self.state.tool)).map_or(speed, |slowdown| slowdown.apply(speed))
+    }
+
     /// Counts time that passes without extruding.
     fn spend(&mut self, seconds: f64) {
         self.state.summary.seconds += seconds;
@@ -7277,7 +7282,7 @@ impl Writer<'_> {
         let held = role == Role::ExternalPerimeter && s.dont_slow_down_outer_wall
             || matches!(role, Role::PrimeTower | Role::PrimeLine)
             || self.circle_wall_held(role);
-        let speed = if held { own } else { self.slowdown.apply(own) };
+        let speed = if held { own } else { self.slowed(own) };
         let short = s.small_area.as_ref().filter(|_| self.state.short_lines);
         let share = share
             * short.map_or(1.0, |model| model.share(length))

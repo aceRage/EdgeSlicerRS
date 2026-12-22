@@ -74,7 +74,7 @@ pub(crate) struct Tools<'a> {
 
 impl Tools<'_> {
     /// The filament a line takes up, if it does.
-    fn taken_up(&self, line: &[u8]) -> Option<usize> {
+    pub(crate) fn taken_up(&self, line: &[u8]) -> Option<usize> {
         let rest = line
             .trim_ascii_start()
             .strip_prefix(self.prefix.as_bytes())?;
