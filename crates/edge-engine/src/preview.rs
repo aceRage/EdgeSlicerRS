@@ -43,14 +43,11 @@ impl Sliced {
                 }));
             }
             let own = &self.walls_by[*filament][index];
-            // Skirt, brim and supports go to whichever tool starts the layer.
-            let (around, supports) = if turn == 0 {
-                (
-                    self.around[index].as_slice(),
-                    self.supports[index].as_slice(),
-                )
+            // Skirt and brim go to whichever tool starts the layer.
+            let around = if turn == 0 {
+                self.around[index].as_slice()
             } else {
-                (&[][..], &[][..])
+                &[]
             };
             let open = |line: &edge_extrusion::ExtrusionPath| Stroke {
                 role: line.role,
@@ -68,8 +65,7 @@ impl Sliced {
                 points: wall.polygon.points.clone(),
             }));
             strokes.extend(
-                supports
-                    .iter()
+                self.supports_in(from + turn)
                     .chain(&self.fills_by[*filament][index])
                     .map(open),
             );

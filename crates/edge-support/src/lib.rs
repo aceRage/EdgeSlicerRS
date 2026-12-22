@@ -430,6 +430,9 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
 /// the part stands on: the result then has the lines of the raft's layers
 /// and of those in the gap over it ([`Raft::count`]) before those of the
 /// part's own, all of which are `layer_height` thick.
+///
+/// Each line's [`ExtrusionPath::part`] is the filament it is asked to be
+/// laid in, from 1, and 0 where any will do.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_with(
     slices: &[&[ExPolygon]],
@@ -515,13 +518,17 @@ pub fn generate_with(
         &annotations,
         raft,
     )?;
-    for point in supports
-        .iter_mut()
-        .flatten()
-        .flat_map(|path| &mut path.points)
-    {
-        point.x += centre.x;
-        point.y += centre.y;
+    for path in supports.iter_mut().flatten() {
+        if path.part == 0 {
+            path.part = match path.role {
+                Role::SupportInterface => settings.interface_filament,
+                _ => settings.filament,
+            } as u32;
+        }
+        for point in &mut path.points {
+            point.x += centre.x;
+            point.y += centre.y;
+        }
     }
     Ok(supports)
 }

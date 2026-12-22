@@ -50,6 +50,11 @@ pub struct SupportSettings {
     /// Normal supports: the top contact edged with a loop where it faces
     /// the overhang (`support_interface_loop_pattern`).
     pub interface_loops: bool,
+    /// The filaments of a support's body and of its dense layers, from 1;
+    /// 0 for whichever is in use (`support_filament`,
+    /// `support_interface_filament`).
+    pub filament: usize,
+    pub interface_filament: usize,
     /// How many layers at the foot of a support that stands on the part
     /// are dense, and the gap between their lines.
     pub interface_bottom_layers: usize,
@@ -126,6 +131,8 @@ impl Default for SupportSettings {
             interface_top_layers: 3,
             interface_spacing: 0.5,
             interface_loops: false,
+            filament: 0,
+            interface_filament: 0,
             interface_bottom_layers: 0,
             bottom_interface_spacing: 0.5,
             expansion: 0.0,
@@ -255,16 +262,6 @@ impl SupportSettings {
                     &["0"][..],
                     "support layers are the part's layers",
                 ),
-                (
-                    "support_filament",
-                    &["0"][..],
-                    "supports are printed in the part's filament",
-                ),
-                (
-                    "support_interface_filament",
-                    &["0"][..],
-                    "the dense top is printed in the part's filament",
-                ),
                 // With it go `support_ironing_pattern`, `_flow`,
                 // `_spacing`, `_inset`, `_speed` and `_direction`.
                 (
@@ -330,6 +327,8 @@ impl SupportSettings {
             )?,
             interface_spacing: number("support_interface_spacing", defaults.interface_spacing)?,
             interface_loops: flag("support_interface_loop_pattern", defaults.interface_loops)?,
+            filament: count("support_filament", defaults.filament)?,
+            interface_filament: count("support_interface_filament", defaults.interface_filament)?,
             // -1 stands for "as many as at the top".
             interface_bottom_layers: match settings.integer("support_interface_bottom_layers")? {
                 Some(-1) => count(

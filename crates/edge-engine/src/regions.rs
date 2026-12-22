@@ -1191,8 +1191,6 @@ fn support_keys() -> &'static BTreeSet<String> {
             ("enforce_support_layers", "3"),
             ("independent_support_layer_height", "1"),
             ("support_base_pattern", "honeycomb"),
-            ("support_filament", "2"),
-            ("support_interface_filament", "2"),
             ("support_interface_pattern", "concentric"),
             ("support_ironing", "1"),
         ];

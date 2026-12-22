@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -207,6 +208,10 @@ pub struct Sliced {
     /// (`crate::layering::Layering::groups`, from 1).
     pub(crate) support_group: Vec<Vec<usize>>,
     pub(crate) group_settings: Vec<Arc<Settings>>,
+    support_tools: crate::support_filaments::Tools,
+    /// The turn, an index into `entries`, each support line is laid in;
+    /// empty where all of a layer's go with the turn that starts it.
+    support_turn: Vec<Vec<usize>>,
     /// The groups of objects that stand on a raft.
     pub(crate) rafts: Vec<OverRaft>,
     /// Whether any object on the plate asks for supports (PrintApply.cpp
@@ -1736,6 +1741,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &annotations,
             raft.as_ref(),
         )?;
+        let support_filament =
+            crate::support_filaments::taken(&mut supports, crate::regions::filaments_in(&settings));
         heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
         // Supports are laid out for layers of one height: on an object of
         // layers of varying heights the gaps above and below them are
@@ -2392,6 +2399,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             shelter,
             contours,
             support_group: Vec::new(),
+            support_filament,
             supports,
             support,
             infill,
@@ -2437,6 +2445,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         contours,
         supports,
         support_group,
+        support_filament,
         support,
         infill,
         object_filaments,
@@ -2530,22 +2539,32 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .collect::<Result<_, Failure>>()?
     };
     let brim_chosen = brims_in.iter().any(Option::is_some);
+    let mut lineless = |filament: usize| {
+        if used.contains(&filament) {
+            return;
+        }
+        if shares.is_empty() {
+            shares.push(layers.iter().map(|layer| layer.regions.clone()).collect());
+        }
+        keys.push(filament);
+        used.push(filament);
+        shares.push(vec![Vec::new(); layers.len()]);
+        stages.push(plate_stages.clone());
+        walls_by.push(vec![Perimeters::default(); layers.len()]);
+        surfaces_by.push(vec![Vec::new(); layers.len()]);
+        fills_by.push(vec![Vec::new(); layers.len()]);
+    };
     if brim_chosen && sequence.is_none() {
         for filament in brims_in.iter().copied().flatten() {
-            if used.contains(&filament) {
-                continue;
-            }
-            if shares.is_empty() {
-                shares.push(layers.iter().map(|layer| layer.regions.clone()).collect());
-            }
-            keys.push(filament);
-            used.push(filament);
-            shares.push(vec![Vec::new(); layers.len()]);
-            stages.push(plate_stages.clone());
-            walls_by.push(vec![Perimeters::default(); layers.len()]);
-            surfaces_by.push(vec![Vec::new(); layers.len()]);
-            fills_by.push(vec![Vec::new(); layers.len()]);
+            lineless(filament);
         }
+    }
+    // So has a filament only supports are laid in.
+    let supports_in: BTreeSet<usize> = (support_filament.iter().flatten().copied())
+        .filter(|filament| *filament != 0)
+        .collect();
+    for filament in supports_in {
+        lineless(filament);
     }
     // The tools: each filament in use once, in order, and the tool each
     // region is printed with.
@@ -2575,6 +2594,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let lays_brim =
                     index == 0 && sequence.is_none() && brims_in.contains(&Some(tools[*tool]));
                 lays_brim
+                    || (support_filament.get(index))
+                        .is_some_and(|lines| lines.contains(&tools[*tool]))
                     || (0..used.len())
                         .any(|filament| tool_of[filament] == *tool && on_layer(filament, index))
             })
@@ -2771,14 +2792,29 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // A raft under everything is laid in the first tool that prints on it,
     // which then goes first there (ToolOrdering.cpp `reorder_extruders`:
     // "The initial print extruder has not been decided yet").
+    // Of the objects' tools: one that only lays supports has no say.
+    let mut to_first = 0;
     if !rafts.is_empty()
-        && on_bed.is_empty()
-        && let Some(first) = later.iter().position(|tools| !tools.is_empty())
+        && let Some((first, tool)) = (1..layers.len()).find_map(|index| {
+            (0..tools.len())
+                .find(|tool| {
+                    (0..used.len()).any(|slot| tool_of[slot] == *tool && on_layer(slot, index))
+                })
+                .map(|tool| (index - 1, tool))
+        })
     {
-        let tool = later[first][0];
-        on_bed.push(tool);
-        for under in &mut later[..first] {
-            under.push(tool);
+        if on_bed.is_empty() {
+            on_bed.push(tool);
+        }
+        to_first = first + 1;
+        // Supports that ask for none go on in the tool in hand.
+        let mut held = on_bed.last().copied().unwrap_or(tool);
+        for (under, lines) in later[..first].iter_mut().zip(&supports[1..]) {
+            match under.last() {
+                Some(last) => held = *last,
+                None if lines.is_empty() => {}
+                None => under.push(held),
+            }
         }
     }
     // What a change costs: on a printer with a nozzle for each filament
@@ -2982,13 +3018,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     }
     // A layer with nothing of the part on it still has its place, for
-    // the tool in hand.
+    // the tool in hand; in the gap over a raft, where the tower alone
+    // stands, for the one the layer over it starts with
+    // (`fill_wipe_tower_partitions`).
     let mut in_hand: Option<usize> = None;
-    for order in &mut orders {
-        if order.is_empty() {
-            order.push(in_hand.unwrap_or(0));
+    for index in 0..orders.len() {
+        if orders[index].is_empty() {
+            let over = (index < to_first)
+                .then(|| (orders[index..].iter()).find_map(|order| order.first()))
+                .flatten();
+            let tool = over.copied().or(in_hand).unwrap_or(0);
+            orders[index].push(tool);
         }
-        in_hand = order.last().copied();
+        in_hand = orders[index].last().copied();
     }
     if let Some(mut grouped) = grouped_for_watch {
         let filaments = |order: &[usize]| -> Vec<u32> {
@@ -3104,6 +3146,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     {
         order_notes.push(
             "timelapse_type \"1\": no prime tower is printed for the photos of a print in one filament"
+                .to_owned(),
+        );
+    }
+    if tower_on
+        && !tower_settings.bambu_tower
+        && let Some(soluble) = settings.texts("filament_soluble")
+        && (tools.iter()).any(|filament| soluble.get(filament - 1).is_some_and(|own| own == "1"))
+    {
+        order_notes.push(
+            "filament_soluble \"1\": the prime tower is laid as for a filament that does not dissolve"
                 .to_owned(),
         );
     }
@@ -3626,6 +3678,24 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     }
 
+    // The turn each support line is laid in.
+    let group_settings: Vec<Arc<Settings>> = (layering.groups.iter())
+        .map(|group| Arc::clone(&group.settings))
+        .collect();
+    let support_tools = crate::support_filaments::Tools::new(
+        &supports,
+        support_group.clone(),
+        support_filament,
+        &settings,
+        &group_settings,
+    )?;
+    let support_turn = support_tools.turns(
+        &supports,
+        &(entries.iter())
+            .map(|entry| (entry.layer, used[entry.filament]))
+            .collect::<Vec<_>>(),
+    );
+
     // What is written at each printed layer, from the items set there.
     let mut printed: Vec<(f64, Vec<usize>)> = Vec::new();
     for entry in &entries {
@@ -3680,9 +3750,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         support_used,
         rafts,
         support_group,
-        group_settings: (layering.groups.iter())
-            .map(|group| Arc::clone(&group.settings))
-            .collect(),
+        group_settings,
+        support_tools,
+        support_turn,
         support,
         adhesion,
         tower_settings,
@@ -3789,6 +3859,9 @@ pub(crate) struct ObjectStage {
     /// The group (`crate::layering::Layering::groups`, from 1; 0 the
     /// plate's) each support line is of. Empty where there is one.
     pub(crate) support_group: Vec<Vec<usize>>,
+    /// The filament each support line is asked to be laid in, from 1, and
+    /// 0 where any will do.
+    pub(crate) support_filament: Vec<Vec<usize>>,
     pub(crate) support: SupportSettings,
     pub(crate) infill: InfillSettings,
     pub(crate) object_filaments: Vec<usize>,
@@ -4210,10 +4283,27 @@ impl Sliced {
                 edge_adhesion::BrimPiece::Stretch(line) => parts[at].1.push(line.clone()),
             }
         }
-        if let (Some((_, support)), Some(lines)) = (parts.first_mut(), self.supports.first()) {
-            support.extend(lines.iter().cloned());
+        for (entry, (_, support)) in parts.iter_mut().enumerate() {
+            support.extend(self.supports_in(entry).cloned());
         }
         parts
+    }
+
+    /// Which of its layer's support lines are laid in turn `entry`.
+    fn support_lines_in(&self, entry: usize) -> impl Iterator<Item = usize> + '_ {
+        let layer = self.entries[entry].layer;
+        let starts = entry == 0 || self.entries[entry - 1].layer != layer;
+        let turns = self.support_turn.get(layer);
+        (0..self.supports[layer].len()).filter(move |line| match turns {
+            Some(turns) => turns[*line] == entry,
+            None => starts,
+        })
+    }
+
+    /// The support lines laid in turn `entry`.
+    pub(crate) fn supports_in(&self, entry: usize) -> impl Iterator<Item = &ExtrusionPath> + '_ {
+        let lines = &self.supports[self.entries[entry].layer];
+        self.support_lines_in(entry).map(move |line| &lines[line])
     }
 
     /// The part's outline on each layer as modelled.
@@ -4425,15 +4515,21 @@ impl Sliced {
         let mut support_own: Vec<Vec<Option<usize>>> = vec![Vec::new(); self.entries.len()];
         let mut prints_of: std::collections::BTreeMap<(usize, usize), usize> = Default::default();
         for (entry, turn) in self.entries.iter().enumerate() {
-            let starts = entry == 0 || self.entries[entry - 1].layer != turn.layer;
-            let Some(groups) = (self.support_group.get(turn.layer)).filter(|_| starts) else {
+            let Some(groups) = self.support_group.get(turn.layer) else {
                 continue;
             };
+            let groups: Vec<usize> = self
+                .support_lines_in(entry)
+                .map(|line| groups[line])
+                .collect();
+            if groups.is_empty() {
+                continue;
+            }
             let filament = self.slots[turn.filament];
             let ahead = (shared.get(entry))
                 .map_or(0, |(_, lines)| lines.len().saturating_sub(groups.len()));
             support_own[entry].resize(ahead, None);
-            for group in groups {
+            for group in &groups {
                 let own = match group
                     .checked_sub(1)
                     .and_then(|at| self.group_settings.get(at))
@@ -4457,9 +4553,18 @@ impl Sliced {
                 support_own[entry].push(own);
             }
         }
+        // Where supports have a filament of their own, each turn's.
+        let supports: Vec<Vec<ExtrusionPath>> = if self.support_turn.is_empty() {
+            Vec::new()
+        } else {
+            (0..self.entries.len())
+                .map(|entry| self.supports_in(entry).cloned().collect())
+                .collect()
+        };
         // Layer tops, measured from the bottom of the model as the bed.
         // Skirt, brim and supports go to whichever tool starts the layer,
-        // but for a brim shared out by filament (`shared_brim`).
+        // but for a brim shared out by filament (`shared_brim`) and
+        // supports in one of their own.
         let base: Vec<edge_gcode::Layer<'_>> = self
             .entries
             .iter()
@@ -4499,6 +4604,7 @@ impl Sliced {
                     },
                     support: match shared.get(entry) {
                         Some((_, support)) => support,
+                        None if !supports.is_empty() => &supports[entry],
                         None if starts => &self.supports[index],
                         None => &[],
                     },
@@ -4544,12 +4650,26 @@ impl Sliced {
                     (0..labels.len()).collect()
                 };
                 let layer_of: Vec<usize> = self.entries.iter().map(|turn| turn.layer).collect();
+                let lines_in: Vec<Vec<usize>> = (0..self.entries.len())
+                    .map(|entry| self.support_lines_in(entry).collect())
+                    .collect();
+                // Whether a filament, from 0, does for a support line that
+                // may be laid in any.
+                let suits = |entry: usize, at: usize, filament: usize| -> Option<bool> {
+                    let mine = &lines_in[entry];
+                    let ahead = (shared.get(entry)).map_or(0, |own| own.1.len() - mine.len());
+                    let line = *mine.get(at.checked_sub(ahead)?)?;
+                    let layer = self.entries[entry].layer;
+                    let role = self.supports[layer][line].role;
+                    (self.support_tools).suits(layer, line, role, filament + 1)
+                };
                 Some(crate::by_object::Split::new(
                     &base,
                     &layer_of,
                     &order,
                     labels,
                     &base_profiles,
+                    (!self.support_turn.is_empty()).then_some(&suits),
                 ))
             }
             None => None,

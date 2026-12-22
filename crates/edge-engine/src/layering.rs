@@ -845,6 +845,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut shelter = Vec::with_capacity(count);
     let mut supports = Vec::with_capacity(count);
     let mut support_group = Vec::with_capacity(count);
+    let mut support_filament = Vec::with_capacity(count);
     let mut shares: Vec<Vec<Vec<ExPolygon>>> = vec![Vec::with_capacity(count); keys.len()];
     let mut walls_by: Vec<Vec<Perimeters>> = vec![Vec::with_capacity(count); keys.len()];
     let mut surfaces_by: Vec<Vec<Vec<edge_infill::Surface>>> =
@@ -875,6 +876,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         let (mut model, mut under, mut shelters, mut support) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut support_by = Vec::new();
+        let mut support_in = Vec::new();
         for &(group, index) in members {
             let stage = &stages[group];
             let own = &stage.layers[index];
@@ -905,6 +907,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             shelters.extend(stage.shelter[index].iter().cloned());
             support.extend(stage.supports[index].iter().cloned());
             support_by.extend(stage.support_group[index].iter().copied());
+            support_in.extend(stage.support_filament[index].iter().copied());
         }
         if one_region {
             layer.by_filament.clear();
@@ -956,6 +959,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         shelter.push(shelters);
         supports.push(support);
         support_group.push(support_by);
+        support_filament.push(support_in);
     }
     if one_region && stages.iter().all(|stage| stage.shares.is_empty()) {
         shares.clear();
@@ -1052,6 +1056,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         contours,
         supports,
         support_group,
+        support_filament,
         support: first.support,
         infill: first.infill,
         object_filaments,
