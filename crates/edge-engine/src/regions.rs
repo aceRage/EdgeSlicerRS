@@ -1214,11 +1214,13 @@ fn wants_no_gap(volume: &crate::OwnVolume) -> bool {
 /// What an object may set for itself that the G-code writer reads for the
 /// object: where its seams go and whether to where its parts meet
 /// (SeamPlacer.cpp `init`), and whether the walls behind the outer one
-/// start on round from it.
-const OBJECT_WRITTEN: [&str; 3] = [
+/// start on round from it; and what its supports' dense layers are printed
+/// at ([`crate::interface_temperature`]).
+const OBJECT_WRITTEN: [&str; 4] = [
     "seam_position",
     "seam_prefer_part_joints",
     "staggered_inner_seams",
+    "support_interface_nozzle_temperature",
 ];
 
 /// Whether `key`, object-level, is followed set on an object for the
@@ -1240,13 +1242,19 @@ fn on_an_object(key: &str) -> bool {
 fn support_keys() -> &'static BTreeSet<String> {
     static KEYS: OnceLock<BTreeSet<String>> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let supported = |kind: &str| {
+        let supported = |(kind, style): (&str, &str)| {
             let mut settings = edge_config::reference_defaults().clone();
             settings.insert("enable_support", Value::One("1".to_owned()));
             settings.insert("support_type", Value::One(kind.to_owned()));
+            settings.insert("support_style", Value::One(style.to_owned()));
             settings
         };
-        let kinds = ["normal(auto)", "tree(auto)"];
+        // The older tree styles have branch settings of their own.
+        let kinds = [
+            ("normal(auto)", "default"),
+            ("tree(auto)", "default"),
+            ("tree(auto)", "tree_slim"),
+        ];
         let reads = Reads::default();
         for kind in kinds {
             let mut settings = supported(kind);
@@ -1264,7 +1272,7 @@ fn support_keys() -> &'static BTreeSet<String> {
         ];
         let not_done = |key: &str| {
             (asked.iter().filter(|(own, _)| *own == key)).any(|(key, value)| {
-                kinds.iter().any(|kind| {
+                kinds.into_iter().any(|kind| {
                     let mut settings = supported(kind);
                     settings.insert(*key, Value::One((*value).to_owned()));
                     edge_support::SupportSettings::from_settings(&settings).is_ok_and(|read| {
@@ -1992,6 +2000,19 @@ pub(crate) fn support_annotations(
         }
     }
     Ok(annotations)
+}
+
+/// Whether supports are painted onto an upright part of an object, which
+/// the reference grows branches to and [`project_down`]
+/// leaves out.
+pub(crate) fn paints_a_wall(object: &crate::OwnObject) -> bool {
+    object.support_paint.iter().any(|(triangle, kind)| {
+        let [a, b, c] = triangle.map(|corner| corner.map(f64::from));
+        let across =
+            |i: usize, j: usize| (b[i] - a[i]) * (c[j] - a[j]) - (b[j] - a[j]) * (c[i] - a[i]);
+        let upright = across(0, 1) == 0.0 && (across(1, 2) != 0.0 || across(2, 0) != 0.0);
+        *kind == edge_3mf::SeamPaint::Enforcer && upright
+    })
 }
 
 /// Whether an object or a part of one names a filament for the supports it
@@ -3308,6 +3329,45 @@ pub(crate) mod tests {
         assert!((area(&laid[1]) - 0.4).abs() < 1e-6, "{}", area(&laid[1]));
         let all: f64 = laid.iter().map(|layer| area(layer)).sum();
         assert!((all - 2.0).abs() < 1e-6, "{all}");
+    }
+
+    #[test]
+    fn paint_that_asks_for_supports_on_a_wall_is_seen() {
+        let object = |triangle: [[f32; 3]; 3], kind| OwnObject {
+            object: 0,
+            name: "box".into(),
+            filament: None,
+            settings: Vec::new(),
+            volumes: Vec::new(),
+            ranges: Vec::new(),
+            support_paint: vec![(triangle, kind)],
+            layer_height_profile: None,
+            bottom: 0.0,
+            solid: Mesh::default(),
+        };
+        let wall = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0]];
+        let leaning = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 1.0, 10.0]];
+        assert!(paints_a_wall(&object(wall, edge_3mf::SeamPaint::Enforcer)));
+        assert!(!paints_a_wall(&object(
+            leaning,
+            edge_3mf::SeamPaint::Enforcer
+        )));
+        assert!(!paints_a_wall(&object(wall, edge_3mf::SeamPaint::Blocker)));
+    }
+
+    #[test]
+    fn an_object_may_set_what_its_supports_of_any_tree_style_are_made_by() {
+        for key in [
+            "tree_support_branch_angle",
+            "tree_support_branch_angle_organic",
+            "tree_support_branch_diameter",
+            "tree_support_branch_distance",
+            "tree_support_auto_brim",
+            "tree_support_brim_width",
+            "support_interface_nozzle_temperature",
+        ] {
+            assert!(on_an_object(key), "{key}");
+        }
     }
 
     #[test]

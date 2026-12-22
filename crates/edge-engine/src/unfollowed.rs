@@ -244,19 +244,6 @@ const SILENT: &[Silent] = &[
     // settings.
     silent("handle_hotend_as_extruder", Is("0")),
     // Support.
-    // Print.cpp `resolve_support_interface_temperatures`: the interface
-    // filament printed at this temperature, only where it prints nothing
-    // but support, so never with one filament printing.
-    silent("support_interface_nozzle_temperature", Is("0")).many(Many::Printing),
-    // SupportParameters.hpp l.237: woven interface layers.
-    gate(
-        "support_interface_interlock",
-        Is("0"),
-        &[
-            "support_interface_interlock_beam_lines",
-            "support_interface_interlock_layers",
-        ],
-    ),
     // Stabilizers.cpp: read here only to keep vase mode and arranging
     // right; no stabilizer is built.
     gate(
@@ -592,8 +579,8 @@ mod tests {
     #[test]
     fn the_older_tree_styles_brim_is_not_said_for_organic_trees() {
         // The reference reads them only in the older styles' generator,
-        // which support_style's own note covers (measured: the same
-        // G-code for tree(auto) with either set otherwise).
+        // as this engine does (measured: the same G-code for tree(auto)
+        // with either set otherwise).
         let set = Settings::from_json(
             r#"{"tree_support_auto_brim": "0", "tree_support_brim_width": "10"}"#,
         )
@@ -775,15 +762,6 @@ mod tests {
             // WipeTower2.cpp: with enable_pre_heating and
             // filament_pre_cooling_temperature.
             "tower_precool_max_time",
-            // Read only by the older tree styles' generator
-            // (TreeSupport.cpp l.2500, `draw_circles`), which organic
-            // trees never reach (`TreeSupport::generate` hands them to
-            // TreeSupport3D first): said by support_style's note.
-            "tree_support_auto_brim",
-            "tree_support_branch_angle",
-            "tree_support_branch_diameter",
-            "tree_support_branch_distance",
-            "tree_support_brim_width",
         ];
         /// Changing nothing in the G-code or the slice: the GUI, the network, preset
         /// choice, showcase rendering, file names, cost and time estimates, warnings.

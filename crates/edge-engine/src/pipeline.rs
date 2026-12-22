@@ -166,6 +166,9 @@ pub struct Sliced {
     pub tower_settings: TowerSettings,
     /// Where the prime tower was moved to, on which plate, if it was.
     pub(crate) tower_moved_to: Option<(usize, f64, f64)>,
+    /// The filaments' own temperatures, where supports print at another
+    /// ([`crate::interface_temperature`]): what the file's settings name.
+    pub(crate) own_temperatures: std::collections::BTreeMap<String, String>,
     /// Where on the bed a bare model was put, when it was.
     pub centred: Option<(f64, f64)>,
     /// Elephant foot compensation in mm, and the layers it is spread over.
@@ -481,7 +484,7 @@ fn landings_of(
     let all = support.auto
         && match support.style {
             edge_support::Style::Normal => !settings.flag("bridge_no_support")?.unwrap_or(false),
-            edge_support::Style::Tree => {
+            edge_support::Style::Tree | edge_support::Style::OlderTree(_) => {
                 support.interface_top_layers > 0 && !support.critical_regions_only
             }
         };
@@ -843,6 +846,28 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             layer_height,
         )?);
     }
+
+    // What only supports print is printed at the temperature set for their
+    // dense layers (`crate::interface_temperature`).
+    let supported: Vec<(String, Option<&crate::OwnObject>)> = (0..objects.len().max(1))
+        .map(|at| {
+            let own = own.iter().find(|own| own.object == at);
+            let name = (own.map(|own| &own.name))
+                .or_else(|| instance_labels.get(at).map(|label| &label.name));
+            (name.cloned().unwrap_or_default(), own)
+        })
+        .collect();
+    let model: std::collections::BTreeSet<usize> = (bodies.iter())
+        .flat_map(|body| body_filaments(&settings, &own, body))
+        .chain(
+            (painted.iter())
+                .flat_map(|object| &object.facets)
+                .map(|facet| usize::from(facet.filament)),
+        )
+        .collect();
+    let (own_temperatures, unused) =
+        crate::interface_temperature::apply(&mut settings, &supported, &model)?;
+    remarks.extend(unused);
 
     let mut print = PrintSettings::from_settings(&settings)?;
     // What vase mode refuses (`crate::spiral`): the copies on the plate
@@ -2061,6 +2086,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             edge_support::Annotations::default()
         };
+        if support.enabled
+            && support.style.is_tree()
+            && own.iter().any(crate::regions::paints_a_wall)
+        {
+            quality_notes.push(
+                "supports painted on: where an upright wall is painted, no branch is grown to it"
+                    .to_owned(),
+            );
+        }
         let support_groups = if support.enabled {
             crate::regions::support_groups(
                 settings,
@@ -2088,8 +2122,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             support_groups,
             raft.as_ref(),
         )?;
-        let support_filament =
-            crate::support_filaments::taken(&mut supports, crate::regions::filaments_in(settings));
+        let support_filament = crate::support_filaments::taken(
+            &mut supports,
+            crate::regions::filaments_in(settings),
+            crate::support_filaments::weaves_with(
+                settings,
+                (bodies.iter()).flat_map(|body| body_filaments(settings, &own, body)),
+            )?,
+        );
         heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
         // Supports are laid out for layers of one height: on an object of
         // layers of varying heights the gaps above and below them are
@@ -4632,6 +4672,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         code_notes,
         plate_facts,
         tower_moved_to,
+        own_temperatures,
     })
 }
 
@@ -5367,6 +5408,11 @@ impl Sliced {
             print.own_heights = self.states_heights();
             print.own_layers.clone_from(&self.own_layers);
             print.over_raft = over_raft(&|raft| raft.group == 0);
+            for (key, value) in &mut print.config {
+                if let Some(own) = self.own_temperatures.get(key) {
+                    value.clone_from(own);
+                }
+            }
             if let Some((plate, x, y)) = self.tower_moved_to {
                 state_tower_place(&mut print.config, plate, x, y);
             }

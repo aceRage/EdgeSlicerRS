@@ -801,6 +801,12 @@ Working:
     `support_interface_filament`), the plate's or an object's: those lines
     take their turn with that filament, and those any will do for go on in
     the tool in hand (`support_filaments`).
+  - A temperature for a filament that prints nothing but support
+    (`support_interface_nozzle_temperature`, `interface_temperature`): its
+    own for the whole plate, with a note where it cannot be used.
+  - Dense layers woven into the body in stripes of both filaments
+    (`support_interface_interlock`, `edge_support::Interlock`), for normal
+    supports and trees of every style.
   - A part's own dense layers of support (EdgeSlicer's support groups,
     PrintObject.cpp `support_groups`): how many above and below, their
     spacing, their loop and their filament. The supports are built once for
@@ -850,7 +856,8 @@ Working:
   settings, so regions that differ only in fuzzy skin get walls of their
   own where the reference lays one set and fuzzes each piece by its
   region; painted triangles that stand upright, which the reference
-  hands tree supports as points to grow a tip from, are not followed;
+  hands tree supports as points to grow a tip from, are not followed
+  (a note says so);
   colour painted on an object with settings of its own prints with the
   plate's settings (a note says so). An object is cut for Z contouring
   where the lowest `zaa_min_z` of its contoured regions asks
@@ -1661,6 +1668,19 @@ Known gap: typed settings (values are text until a stage needs them).
     part is dense; on the bed the trunks spread out in steps by
     `raft_first_layer_expansion`. The code is in
     `crates/edge-support/src/tree/`, one module a step.
+  - The older tree styles, `tree_slim`, `tree_strong` and `tree_hybrid`
+    (`crates/edge-support/src/tree/older/`, a port of the reference's
+    TreeSupport.cpp): points under every overhang at its corners, along
+    its outline and on a turned grid, each let down a layer at a time
+    towards its neighbours and away from the part, those that meet
+    merged; the branches straightened; then circles on every layer, dense
+    layers over and under them, walls and, in the wide columns
+    `tree_hybrid` puts under big overhangs, a fill. They follow
+    `tree_support_branch_angle`, `_diameter` and `_distance`,
+    `tree_support_auto_brim`, `tree_support_brim_width` and
+    `support_base_pattern`, stand on a raft of their own kind, and go by
+    each part's number of dense layers, where the reference goes by the
+    object's for all.
   - Rafts (`raft_layers`), with supports or without, on the whole plate
     or under one object while another stands on the bed beside it
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
@@ -2661,9 +2681,7 @@ is read through one reader of the codes (`edge_mesh::selector::code`),
 and paint made with the desktop app's painting tools goes into the model
 (`Model::set_paint`) and is saved as the reference saves it.
 
-Not done in G-code: the older tree styles (`tree_slim`,
-`tree_strong`, `tree_hybrid`: organic-style trees are built, with a note),
-brims inside holes, draft shields, seams put by Precise Seam
+Not done in G-code: brims inside holes, draft shields, seams put by Precise Seam
 parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, preview pictures in the file
 (thumbnails). A setting that asks for one of these is listed as a
 note when the file is written. A template that needs a variable not
@@ -2803,11 +2821,14 @@ Supports are a first working version, not a port: the grid of normal
 supports is always square to the bed, a support's lines are not sheltered
 from retraction, bridges are supported like any overhang, and where a brim
 and a support meet on the first layer neither gives way. Tree supports
-are a port of the reference's organic trees. What still differs: the
+are a port of the reference's organic trees and of its older styles.
+What still differs in the older ones: where two branches run into one can
+be elsewhere, by where an outline starts; they are laid on the part's
+layers alone; and points painted to be held up on a wall get no branch of
+their own. What still differs in the organic ones: the
 support under bridges shorter than `max_bridge_length` is kept (the
 reference leaves it out, which needs the walls and the fill's bridges;
-a note says so); the older tree styles are not ported (organic trees are
-built, with a note); a tip wider than the smallest roof does not turn
+a note says so); a tip wider than the smallest roof does not turn
 the branch's top layers back into roof (EdgeSlicer's
 `recover_pending_branch_roofs`); `smooth_outward` is a closing; the
 areas are merged in groups of neighbours ordered as the reference's
@@ -4183,6 +4204,26 @@ Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`,
 middle) are noted and
 not followed, and `line` is noted as laid like `rectilinear`; the
 adaptive forms of the gyroid and corner smoothing are not looked at.
+
+The older tree styles, 2026-12-22, against the C++ slicer at the pin
+(four-filament U1 project; support and dense layers in m, from the
+G-code; branches 2 mm across, `max_bridge_length` and
+`independent_support_layer_height` 0, which both slicers then lay alike):
+
+| Part | Style | Support, ref / here | Dense, ref / here |
+| --- | --- | --- | --- |
+| `mushroom` | slim | 11.08 / 11.39 | 2.12 / 2.12 |
+|  | strong | 20.02 / 19.63 | 2.12 / 2.12 |
+|  | hybrid | 20.76 / 20.76 | 2.02 / 2.02 |
+| `onpart`, over the part | slim | 20.19 / 20.08 | 2.65 / 2.65 |
+|  | strong | 22.19 / 21.79 | 2.74 / 2.74 |
+|  | hybrid | 20.81 / 20.70 | 2.71 / 2.71 |
+| 3DBenchy | slim | 44.13 / 43.83 | 1.26 / 1.20 |
+|  | strong | 70.63 / 70.56 | 1.36 / 1.33 |
+|  | hybrid | 47.07 / 46.11 | 1.26 / 1.20 |
+| Stanford bunny | slim | 74.50 / 74.61 | 3.91 / 3.94 |
+|  | strong | 135.81 / 136.00 | 4.02 / 4.04 |
+|  | hybrid | 75.24 / 75.38 | 3.98 / 4.02 |
 
 Tree supports, 2026-11-11, after the port of the organic trees, against
 the C++ slicer (U1 presets unless said; support and dense layers in m,

@@ -65,10 +65,31 @@ struct Cluster {
     cantilever: bool,
 }
 
-/// The overhangs organic trees hold up, layer by layer, and which of them
-/// are sharp tails (grown by 0.2 mm before their tips are placed, as the
-/// reference does in `generate_support_areas`).
+/// What of a layer trees hold up: from `tails_from` on, sharp tails.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Overhangs {
+    pub areas: Polys,
+    pub tails_from: usize,
+}
+
+/// The overhangs organic trees hold up, layer by layer; the sharp tails
+/// among them are grown by 0.2 mm before their tips are placed, as the
+/// reference does in `generate_support_areas`.
 pub(crate) fn detect(job: &Job<'_>) -> Result<Vec<Polys>, SupportError> {
+    detect_typed(job)?
+        .into_iter()
+        .map(|mut held| {
+            let tails = held.areas.split_off(held.tails_from);
+            if !tails.is_empty() {
+                held.areas.extend(offset(&tails, scaled(0.2), Join::MITER)?);
+            }
+            Ok(held.areas)
+        })
+        .collect()
+}
+
+/// The overhangs trees of any style hold up, layer by layer.
+pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError> {
     let settings = job.settings;
     let count = job.slices.len();
     // The part's own first layer, which hangs over nothing.
@@ -359,10 +380,10 @@ pub(crate) fn detect(job: &Job<'_>) -> Result<Vec<Polys>, SupportError> {
         }
     }
 
-    let overhangs: Vec<Polys> = kept
+    let overhangs: Vec<Overhangs> = kept
         .into_par_iter()
         .enumerate()
-        .map(|(layer, mut out)| -> Result<Polys, SupportError> {
+        .map(|(layer, mut out)| -> Result<Overhangs, SupportError> {
             // Blockers take away what they cover, grown by the collision
             // resolution (`radius_sample_resolution`, 0.2 mm), from the
             // overhangs, the cantilevers and the sharp tails.
@@ -426,10 +447,12 @@ pub(crate) fn detect(job: &Job<'_>) -> Result<Vec<Polys>, SupportError> {
             } else {
                 diff(&tails, &blocker)?
             };
-            if !tails.is_empty() {
-                out.extend(offset(&tails, scaled(0.2), Join::MITER)?);
-            }
-            Ok(out)
+            let tails_from = out.len();
+            out.extend(tails);
+            Ok(Overhangs {
+                areas: out,
+                tails_from,
+            })
         })
         .collect::<Result<_, _>>()?;
     Ok(overhangs)
