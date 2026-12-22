@@ -791,9 +791,6 @@ mod tests {
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
             "master_extruder_id",
-            // Where it is not done, on printers of two nozzles
-            // (`crate::shared_pass::not_done`).
-            "mixed_layering_shared_pass",
             "nozzle_temperature_range_high",
             "override_paint",
             "physical_extruder_map",

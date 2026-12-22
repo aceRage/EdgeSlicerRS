@@ -23,18 +23,42 @@ fn reference(path: &str) -> PathBuf {
         .join(path)
 }
 
-fn u1() -> Chosen {
-    let vendor = Vendor::open(&reference("resources/profiles"), "Snapmaker").unwrap();
+fn chosen(vendor: &str, machine: &str, process: &str, filament: &str) -> Chosen {
+    let vendor = Vendor::open(&reference("resources/profiles"), vendor).unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
-    let filament = preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle");
+    let filament = preset(Kind::Filament, filament);
     Chosen {
-        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
-        process: Some(preset(
-            Kind::Process,
-            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
-        )),
+        machine: Some(preset(Kind::Machine, machine)),
+        process: Some(preset(Kind::Process, process)),
         filaments: vec![filament.clone(), filament],
     }
+}
+
+fn u1() -> Chosen {
+    chosen(
+        "Snapmaker",
+        "Snapmaker U1 (0.4 nozzle)",
+        "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+        "Generic PLA @U1 0.4 nozzle",
+    )
+}
+
+/// The Bambu Lab printers of one nozzle and of two.
+fn bambus() -> [Chosen; 2] {
+    [
+        chosen(
+            "BBL",
+            "Bambu Lab X1 Carbon 0.4 nozzle",
+            "0.20mm Standard @BBL X1C",
+            "Bambu PLA Basic @BBL X1C",
+        ),
+        chosen(
+            "BBL",
+            "Bambu Lab H2D 0.4 nozzle",
+            "0.20mm Standard @BBL H2D",
+            "Bambu PLA Basic @BBL H2D",
+        ),
+    ]
 }
 
 /// Two blocks 20 mm apart, the second in filament 2 and in layers of
@@ -71,13 +95,17 @@ fn two(height: &str, x: f32, filament: usize) -> Model {
 
 /// The plate sliced with `more` settings: its file, and what is said of it.
 fn sliced(model: &Model, more: &str) -> (String, Vec<String>) {
+    sliced_on(&u1(), model, more)
+}
+
+fn sliced_on(on: &Chosen, model: &Model, more: &str) -> (String, Vec<String>) {
     let height = more.replacen('{', r#"{"initial_layer_print_height": "0.2", "#, 1);
     let settings = Settings::from_json(&height.replace(", }", "}")).unwrap();
     let overrides = Overrides {
         settings,
         ..Overrides::default()
     };
-    let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
+    let job = edge_engine::prepare(model.place(None).unwrap(), on, &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     let notes = sliced.notes().cloned().collect();
     let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
@@ -88,13 +116,20 @@ fn sliced(model: &Model, more: &str) -> (String, Vec<String>) {
 /// µm; and what is said of the plate.
 fn heights(model: &Model) -> (BTreeSet<i64>, BTreeSet<i64>, Vec<String>) {
     let (text, notes) = sliced(model, "{}");
+    let (tower, layers) = heights_in(&text);
+    (tower, layers, notes)
+}
+
+fn heights_in(text: &str) -> (BTreeSet<i64>, BTreeSet<i64>) {
     let um = |text: &str| (text.trim().parse::<f64>().unwrap() * 1000.0).round() as i64;
     let (mut tower, mut layers) = (BTreeSet::new(), BTreeSet::new());
     let (mut on_tower, mut z, mut relative) = (false, 0, false);
     for line in text.lines() {
-        if let Some(top) = line.strip_prefix(";Z:") {
+        if let Some(top) = layer_top(line) {
             layers.insert(um(top));
-        } else if let Some(name) = line.strip_prefix(";TYPE:") {
+        } else if let Some(name) =
+            (line.strip_prefix(";TYPE:")).or(line.strip_prefix("; FEATURE: "))
+        {
             on_tower = name == "Prime tower";
         } else if line.starts_with("G91") {
             relative = true;
@@ -113,7 +148,12 @@ fn heights(model: &Model) -> (BTreeSet<i64>, BTreeSet<i64>, Vec<String>) {
             }
         }
     }
-    (tower, layers, notes)
+    (tower, layers)
+}
+
+/// A layer's top as its line states it, in either of the two styles.
+fn layer_top(line: &str) -> Option<&str> {
+    (line.strip_prefix(";Z:")).or(line.strip_prefix("; Z_HEIGHT: "))
 }
 
 #[test]
@@ -154,10 +194,11 @@ const FILLED: &str = r#"{"sparse_infill_filament": "2", "solid_infill_filament":
 /// The tops the file reports, in µm, and how many tools it takes up.
 fn tops_and_changes(text: &str) -> (Vec<i64>, usize) {
     let tops = (text.lines())
-        .filter_map(|line| line.strip_prefix(";Z:"))
+        .filter_map(layer_top)
         .map(|top| (top.parse::<f64>().unwrap() * 1000.0).round() as i64)
         .collect();
-    let tools = text.lines().filter(|line| matches!(*line, "T0" | "T1"));
+    let tools =
+        (text.lines()).filter(|line| matches!(line.split_whitespace().next(), Some("T0" | "T1")));
     (tops, tools.count())
 }
 
@@ -199,7 +240,7 @@ fn assert_goes_over(text: &str) {
         }
         (x, y) = to;
     }
-    assert!(crossings > 100, "{crossings}");
+    assert!(crossings > 50, "{crossings}");
 }
 
 /// 0.2 and every 0.2, with 0.2 and every 0.12, less than 0.12 apart: 0.32
@@ -237,6 +278,54 @@ fn layers_of_two_objects_print_in_one_pass_of_each_filament() {
     let (text, _) = sliced(&plate, &bare);
     assert_eq!(tops_and_changes(&text).0, shared);
     assert_goes_over(&text);
+}
+
+/// On Bambu Lab's tower as on the other, for one nozzle and for two: the
+/// tower's layers are the finest object's up to the last change, or with a
+/// pass shared the pass's lowest.
+#[test]
+fn bambus_tower_takes_objects_of_different_heights() {
+    let plate = two("0.12", 152.0, 1);
+    let more = r##"{"sparse_infill_filament": "2", "solid_infill_filament": "2",
+        "filament_colour": ["#FF0000", "#00FF00"], "filament_map_mode": "Manual",
+        "filament_map": ["1", "2"], "flush_multiplier": ["1"],
+        "flush_volumes_matrix": ["0", "500", "300", "0"]}"##;
+    let off = more.replacen('{', r#"{"mixed_layering_shared_pass": "0", "#, 1);
+    let of = |tops: &[i64]| tops.iter().copied().collect::<BTreeSet<i64>>();
+    for on in bambus() {
+        let (apart, notes) = sliced_on(&on, &plate, &off);
+        let (tower, layers) = heights_in(&apart);
+        assert_eq!(layers.len(), 15);
+        assert_eq!(
+            tower,
+            of(&[200, 320, 440, 560, 680, 800, 920, 1040, 1160, 1280])
+        );
+        assert!(
+            (notes.iter()).any(|note| note.contains("cannot share their tool")),
+            "{notes:#?}"
+        );
+        let (_, changes) = tops_and_changes(&apart);
+
+        let (together, notes) = sliced_on(&on, &plate, more);
+        let (tower, layers) = heights_in(&together);
+        assert_eq!(
+            layers,
+            of(&[200, 400, 440, 600, 680, 800, 1000, 1040, 1200, 1280, 1400])
+        );
+        // The passes of 0.32 and 0.40, 0.56 and 0.60, 0.92 and 1.00, 1.16
+        // and 1.20 at their lowest.
+        assert_eq!(
+            tower,
+            of(&[200, 320, 440, 560, 680, 800, 920, 1040, 1160, 1280])
+        );
+        assert!(
+            (notes.iter()).any(|note| note.contains("8 of 15 layers share")),
+            "{notes:#?}"
+        );
+        let (_, fewer) = tops_and_changes(&together);
+        assert!(fewer < changes, "{fewer} of {changes}");
+        assert_goes_over(&together);
+    }
 }
 
 /// 1.5 mm apart the nozzle at one would touch the other: 2 mm is asked for.

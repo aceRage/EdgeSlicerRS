@@ -40,6 +40,14 @@ pub struct Timings {
     pub seams_wait: Duration,
 }
 
+/// Every layer's order of tools, and on a printer of two nozzles the
+/// nozzle of each filament it goes by.
+struct Settled {
+    nozzles: Option<edge_gcode::NozzleMap>,
+    grouped: Option<crate::grouping::Grouped>,
+    orders: Vec<Vec<usize>>,
+}
+
 /// The objects on the plate as seams are placed by them: each one's
 /// bounds across the bed and their middle; its surface, with where in it
 /// the triangles of what is cut out of it start (a bare model's surface
@@ -2762,14 +2770,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // the finest one's.
     let ladder = tower_ladder(&settings, layering.mixed.as_ref())?;
     let mixed_tower = layering.mixed.as_ref().filter(|mixed| mixed.tower);
-    if mixed_tower.is_some() && tower_settings.bambu_tower && tools.len() > 1 {
-        return Err(
-            "objects of different layer heights over a Bambu Lab printer's prime tower: not done \
-             yet; no G-code was written. Turn the prime tower off, or give all objects the same \
-             layer height."
-                .into(),
-        );
-    }
     let (finest_layer, purge_factor) = match mixed_tower {
         Some(mixed) => (
             mixed.finest,
@@ -2780,7 +2780,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Layers of different objects printed in one pass (`crate::shared_pass`).
     let may_share = layering.mixed.is_some()
         && sequence.is_none()
-        && crate::shared_pass::allowed(&settings, tools.len())?;
+        && crate::shared_pass::allowed(&settings, tools.len(), print.bambu)?;
     let codes_at: Vec<f64> = (custom_gcode.iter())
         .flat_map(|info| &info.items)
         .map(|item| item.print_z)
@@ -3045,147 +3045,154 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             under.push(tool);
         }
     }
-    // What a change costs: on a printer with a nozzle for each filament
-    // every change costs the tower the same; on one of one nozzle that
-    // flushes in the tower, and on a Bambu Lab printer, what it flushes.
-    // What the solver will be handed, kept for the filament grouping.
-    let grouping_lists = groups_onto_nozzles(&settings).then(|| {
-        let mut lists = vec![on_bed.clone()];
-        if settings.text("toolchange_ordering") == Some("cyclic") {
-            // Cyclic tool changes turn no list (`reorder_extruders`).
-            lists.extend(later.iter().cloned());
-        } else {
-            lists.extend(crate::order::handed(&on_bed, &later));
-        }
-        lists
-    });
-    // On a printer of two nozzles of different kinds (the H2D), which
-    // nozzle each filament prints from (ToolOrdering.cpp
-    // `reorder_extruders_for_minimum_flush_volume`): worked out from the
-    // lists the solver was handed, before it puts them in order (each
-    // layer's order reads it, below). Printing object by object with
-    // several copies, or with no tower, the plate's own `filament_map` is
-    // taken whatever the mode (GCode.cpp `_do_export`,
-    // `group_by_plate_map`): nothing is worked out, nor anything
-    // unprintable; one copy with the tower is grouped as by layer.
-    let mut nozzles: Option<edge_gcode::NozzleMap> = None;
-    let mut grouped_for_watch: Option<crate::grouping::Grouped> = None;
     let tower_on = tower_settings.enabled && tools.len() > 1;
     let by_plate_map = crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
-    if let Some(lists) = grouping_lists
-        && settings.texts("nozzle_diameter").map_or(0, <[String]>::len) == 2
-    {
-        let filaments = |tools_of: &[usize]| -> Vec<u32> {
-            tools_of
-                .iter()
-                .map(|tool| (tools[*tool] - 1) as u32)
-                .collect()
-        };
-        let meshes: Vec<&Mesh> = if objects.is_empty() {
-            bodies.iter().map(|body| &body.solid).collect()
-        } else {
-            objects.iter().collect()
-        };
-        let outlines: Vec<(Vec<[f64; 2]>, f64)> = (meshes.iter())
-            .filter_map(|mesh| {
-                let (low, high) = mesh.bounds()?;
-                let points = (mesh.vertices.iter())
-                    .map(|v| [f64::from(v[0]), f64::from(v[1])])
-                    .collect();
-                Some((points, f64::from(high[2] - low[2])))
-            })
-            .collect();
-        let tower = if tower_on && !by_plate_map {
-            let ground = ground_with(purge_factor);
-            edge_tower::estimated_size(&settings, &tower_settings, &ground)?.map(
-                |(width, depth, brim)| {
-                    let (x, y) = (tower_settings.x, tower_settings.y);
-                    [x - brim, y - brim, x + width + brim, y + depth + brim]
-                },
-            )
-        } else {
-            None
-        };
-        // Printed object by object, each body's filament and outline, for
-        // the reach of a map the rack pin rules move (`grouping::group`).
-        let reach: Vec<(u32, Vec<[f64; 2]>, f64, usize)> = if by_plate_map {
-            (bodies.iter())
-                .filter_map(|body| {
-                    let (low, high) = body.solid.bounds()?;
-                    let points = (body.solid.vertices.iter())
-                        .map(|v| [f64::from(v[0]), f64::from(v[1])])
-                        .collect();
-                    Some((
-                        body.filament.checked_sub(1)? as u32,
-                        points,
-                        f64::from(high[2] - low[2]),
-                        body.object.unwrap_or(0),
-                    ))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let grouped = crate::grouping::group(
-            &settings,
-            lists.iter().map(|list| filaments(list)).collect(),
-            if by_plate_map { &[] } else { &outlines },
-            tower,
-            by_plate_map,
-            &reach,
-        )?;
-        nozzles = grouped
-            .grouping
-            .as_ref()
-            .map(|grouping| crate::grouping::nozzle_map(&settings, grouping));
-        grouped_for_watch = Some(grouped);
-    }
-    // On two nozzles a project may carry a flush matrix to each (2 × n × n
-    // values, as Bambu Studio writes an H2D project): a change is priced
-    // at the matrix of the nozzle the new filament prints from, as the
-    // reference does (`flush_matrix_for_changes`).
-    //
-    // Where the grouping placed the filaments on two extruders and the
-    // order goes by the matrix (a Bambu tower, on or off, or purging in
-    // the tower on one nozzle), the layers are instead ordered by the
-    // routine Bambu Studio orders the printer with (`crate::order::by_nozzle`):
-    // extruder by extruder, looking one layer ahead, on the H2D and X2D
-    // (ToolOrderUtils.cpp `reorder_filaments_for_minimum_flush_volume`);
-    // nozzle by nozzle, as the grouping scores its maps, where an extruder
-    // has a nozzle rack (the H2C, `reorder_filaments_for_multi_nozzle_extruder`).
-    // As the reference orders them since aceRage/EdgeSlicer#1169.
-    // The chain stays for every other plate: one extruder, a toolchanger
-    // (the U1: no grouping), cyclic tool changes (every layer fixed, so
-    // the order is the cyclic one either way), and every plate printed
-    // object by object, one object or several, whatever the matrix (the
-    // reference's own by-object G-code takes each object's
-    // `ToolOrdering(const PrintObject&)`, GCode.cpp l.4139, and PR 1169
-    // keeps the chain for the tower and the export alike).
     let filament_count = settings.texts("filament_colour").map_or(0, <[String]>::len);
     let cyclic = settings.text("toolchange_ordering") == Some("cyclic");
-    let nozzle_orders = match &grouped_for_watch {
-        Some(grouped)
-            if tower_settings.order_by_flush
-                && !cyclic
-                && !crate::sequential::by_object(&settings) =>
-        {
-            (grouped.grouping.as_ref()).and_then(|grouping| {
-                crate::order::by_nozzle(
-                    &grouping.result,
-                    &grouped.input.flush,
-                    &grouped.input.layer_filaments,
-                    grouped.machine.multi_nozzle,
-                )
-            })
-        }
-        _ => None,
-    };
-    let mut pass_note: Option<String> = None;
-    // Printed as they stand, and again with each pass's layers as one at its
-    // lowest, the others then left without an order of their own.
+    // The nozzle of each filament and every layer's order: as the layers
+    // stand, and again with each pass's as one at its lowest, the others
+    // then left without a list, or an order, of their own (the reference
+    // builds its `ToolOrdering` anew from the groups).
     let settle = |later: &[Vec<usize>],
                   passes: Option<&crate::shared_pass::Passes>|
-     -> Result<Vec<Vec<usize>>, Failure> {
+     -> Result<Settled, Failure> {
+        let begins = |index: usize| passes.is_none_or(|passes| passes.anchor(index) == index);
+        let count = later.len() + 1;
+        let later: Vec<Vec<usize>> = (later.iter().enumerate())
+            .filter(|(index, _)| begins(index + 1))
+            .map(|(_, tools)| tools.clone())
+            .collect();
+        // What a change costs: on a printer with a nozzle for each filament
+        // every change costs the tower the same; on one of one nozzle that
+        // flushes in the tower, and on a Bambu Lab printer, what it flushes.
+        // What the solver will be handed, kept for the filament grouping.
+        let grouping_lists = groups_onto_nozzles(&settings).then(|| {
+            let mut lists = vec![on_bed.clone()];
+            if settings.text("toolchange_ordering") == Some("cyclic") {
+                // Cyclic tool changes turn no list (`reorder_extruders`).
+                lists.extend(later.iter().cloned());
+            } else {
+                lists.extend(crate::order::handed(&on_bed, &later));
+            }
+            lists
+        });
+        // On a printer of two nozzles of different kinds (the H2D), which
+        // nozzle each filament prints from (ToolOrdering.cpp
+        // `reorder_extruders_for_minimum_flush_volume`): worked out from the
+        // lists the solver was handed, before it puts them in order (each
+        // layer's order reads it, below). Printing object by object with
+        // several copies, or with no tower, the plate's own `filament_map` is
+        // taken whatever the mode (GCode.cpp `_do_export`,
+        // `group_by_plate_map`): nothing is worked out, nor anything
+        // unprintable; one copy with the tower is grouped as by layer.
+        let mut nozzles: Option<edge_gcode::NozzleMap> = None;
+        let mut grouped_for_watch: Option<crate::grouping::Grouped> = None;
+        if let Some(lists) = grouping_lists
+            && settings.texts("nozzle_diameter").map_or(0, <[String]>::len) == 2
+        {
+            let filaments = |tools_of: &[usize]| -> Vec<u32> {
+                tools_of
+                    .iter()
+                    .map(|tool| (tools[*tool] - 1) as u32)
+                    .collect()
+            };
+            let meshes: Vec<&Mesh> = if objects.is_empty() {
+                bodies.iter().map(|body| &body.solid).collect()
+            } else {
+                objects.iter().collect()
+            };
+            let outlines: Vec<(Vec<[f64; 2]>, f64)> = (meshes.iter())
+                .filter_map(|mesh| {
+                    let (low, high) = mesh.bounds()?;
+                    let points = (mesh.vertices.iter())
+                        .map(|v| [f64::from(v[0]), f64::from(v[1])])
+                        .collect();
+                    Some((points, f64::from(high[2] - low[2])))
+                })
+                .collect();
+            let tower = if tower_on && !by_plate_map {
+                let ground = ground_with(purge_factor);
+                edge_tower::estimated_size(&settings, &tower_settings, &ground)?.map(
+                    |(width, depth, brim)| {
+                        let (x, y) = (tower_settings.x, tower_settings.y);
+                        [x - brim, y - brim, x + width + brim, y + depth + brim]
+                    },
+                )
+            } else {
+                None
+            };
+            // Printed object by object, each body's filament and outline, for
+            // the reach of a map the rack pin rules move (`grouping::group`).
+            let reach: Vec<(u32, Vec<[f64; 2]>, f64, usize)> = if by_plate_map {
+                (bodies.iter())
+                    .filter_map(|body| {
+                        let (low, high) = body.solid.bounds()?;
+                        let points = (body.solid.vertices.iter())
+                            .map(|v| [f64::from(v[0]), f64::from(v[1])])
+                            .collect();
+                        Some((
+                            body.filament.checked_sub(1)? as u32,
+                            points,
+                            f64::from(high[2] - low[2]),
+                            body.object.unwrap_or(0),
+                        ))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let grouped = crate::grouping::group(
+                &settings,
+                lists.iter().map(|list| filaments(list)).collect(),
+                if by_plate_map { &[] } else { &outlines },
+                tower,
+                by_plate_map,
+                &reach,
+            )?;
+            nozzles = grouped
+                .grouping
+                .as_ref()
+                .map(|grouping| crate::grouping::nozzle_map(&settings, grouping));
+            grouped_for_watch = Some(grouped);
+        }
+        // On two nozzles a project may carry a flush matrix to each (2 × n × n
+        // values, as Bambu Studio writes an H2D project): a change is priced
+        // at the matrix of the nozzle the new filament prints from, as the
+        // reference does (`flush_matrix_for_changes`).
+        //
+        // Where the grouping placed the filaments on two extruders and the
+        // order goes by the matrix (a Bambu tower, on or off, or purging in
+        // the tower on one nozzle), the layers are instead ordered by the
+        // routine Bambu Studio orders the printer with (`crate::order::by_nozzle`):
+        // extruder by extruder, looking one layer ahead, on the H2D and X2D
+        // (ToolOrderUtils.cpp `reorder_filaments_for_minimum_flush_volume`);
+        // nozzle by nozzle, as the grouping scores its maps, where an extruder
+        // has a nozzle rack (the H2C, `reorder_filaments_for_multi_nozzle_extruder`).
+        // As the reference orders them since aceRage/EdgeSlicer#1169.
+        // The chain stays for every other plate: one extruder, a toolchanger
+        // (the U1: no grouping), cyclic tool changes (every layer fixed, so
+        // the order is the cyclic one either way), and every plate printed
+        // object by object, one object or several, whatever the matrix (the
+        // reference's own by-object G-code takes each object's
+        // `ToolOrdering(const PrintObject&)`, GCode.cpp l.4139, and PR 1169
+        // keeps the chain for the tower and the export alike).
+        let nozzle_orders = match &grouped_for_watch {
+            Some(grouped)
+                if tower_settings.order_by_flush
+                    && !cyclic
+                    && !crate::sequential::by_object(&settings) =>
+            {
+                (grouped.grouping.as_ref()).and_then(|grouping| {
+                    crate::order::by_nozzle(
+                        &grouping.result,
+                        &grouped.input.flush,
+                        &grouped.input.layer_filaments,
+                        grouped.machine.multi_nozzle,
+                    )
+                })
+            }
+            _ => None,
+        };
         let mut orders: Vec<Vec<usize>> = match &nozzle_orders {
             Some(sequences) => (sequences.iter())
                 .map(|layer| {
@@ -3194,7 +3201,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .collect()
                 })
                 .collect(),
-            None => crate::order::layers(on_bed.clone(), later, |from, to| {
+            None => crate::order::layers(on_bed.clone(), &later, |from, to| {
                 let (old, new) = (tools[from] - 1, tools[to] - 1);
                 match &nozzles {
                     Some(map) => {
@@ -3241,11 +3248,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
         }
+        // Back among all the layers.
+        let mut settled = orders.into_iter();
+        let mut orders: Vec<Vec<usize>> = (0..count)
+            .map(|index| match begins(index) {
+                true => settled.next().unwrap_or_default(),
+                false => Vec::new(),
+            })
+            .collect();
         // A layer with nothing of the part on it still has its place, for
         // the tool in hand.
         let mut in_hand: Option<usize> = None;
         for (index, order) in orders.iter_mut().enumerate() {
-            if passes.is_some_and(|passes| passes.anchor(index) != index) {
+            if !begins(index) {
                 continue;
             }
             if order.is_empty() {
@@ -3253,9 +3268,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             in_hand = order.last().copied();
         }
-        Ok(orders)
+        Ok(Settled {
+            nozzles,
+            grouped: grouped_for_watch,
+            orders,
+        })
     };
-    let mut orders = settle(&later, None)?;
+    let mut pass_note: Option<String> = None;
+    let mut settled = settle(&later, None)?;
     let mut passes = crate::shared_pass::Passes::alone(layers.len());
     if let Some(mixed) = layering.mixed.as_ref().filter(|_| may_share) {
         let tower = apart_size.map(|size| {
@@ -3298,8 +3318,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let merged = planned.merged(&every);
             let together = settle(merged.get(1..).unwrap_or_default(), Some(&planned))?;
             let (without, with) = (
-                crate::shared_pass::changes(&orders),
-                crate::shared_pass::changes(&together),
+                crate::shared_pass::changes(&settled.orders),
+                crate::shared_pass::changes(&together.orders),
             );
             if with < without {
                 pass_note = Some(format!(
@@ -3310,18 +3330,26 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     planned.sharing(),
                     layers.len()
                 ));
-                (orders, passes) = (together, planned);
+                (settled, passes) = (together, planned);
             }
         }
     }
-    if let Some(mut grouped) = grouped_for_watch {
+    let Settled {
+        nozzles,
+        grouped,
+        orders,
+    } = settled;
+    if let Some(mut grouped) = grouped {
         let filaments = |order: &[usize]| -> Vec<u32> {
             order.iter().map(|tool| (tools[*tool] - 1) as u32).collect()
         };
         crate::grouping::set_orders(
             &settings,
             &mut grouped,
-            orders.iter().map(|order| filaments(order)).collect(),
+            (orders.iter().enumerate())
+                .filter(|(index, _)| passes.anchor(*index) == *index)
+                .map(|(_, order)| filaments(order))
+                .collect(),
         )?;
         watch.grouped(&grouped);
     }
@@ -3340,9 +3368,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             "brim_filament_id: not followed printing object by object; the brim is laid in the filament the first object starts with"
                 .to_owned(),
         );
-    }
-    if layering.mixed.is_some() && sequence.is_none() {
-        order_notes.extend(crate::shared_pass::not_done(&settings, tools.len()));
     }
     order_notes.extend(crate::spiral::object_notes(
         &settings,
@@ -3534,6 +3559,45 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let up_to = last.map_or(0, |last| last + 1);
     ladder.close_gaps(&mut on[..up_to], |index| passes.anchor(index) == index);
     let stands = ladder.stands(&on);
+    if mixed_tower.is_some() {
+        // Print.cpp `mixed_layering_extra_tool_changes`,
+        // `warn_mixed_layering`.
+        let extra: usize = (rams.iter().zip(&stands))
+            .filter(|(_, stand)| **stand == edge_tower::Stand::Joins)
+            .map(|(changes, _)| changes.len())
+            .sum();
+        if passes.sharing() > 0 {
+            let mut left = match extra {
+                0 => String::new(),
+                1 => " 1 tool change could not be shared.".to_owned(),
+                _ => format!(" {extra} tool changes could not be shared."),
+            };
+            if extra > 0 && passes.crowded {
+                left.push_str(
+                    " Some objects stand too close to each other or to the prime tower to \
+                     share them.",
+                );
+            }
+            if let Some(note) = pass_note.as_mut() {
+                note.push_str(&left);
+            }
+        } else if extra > 0 {
+            let all: usize = rams.iter().map(Vec::len).sum();
+            let apart = match passes.crowded {
+                true => format!(
+                    " Objects at least {} mm apart from each other and from the prime tower \
+                     would share them.",
+                    crate::shared_pass::clearance(&settings)?
+                ),
+                false => String::new(),
+            };
+            order_notes.push(format!(
+                "The objects have different layer heights, so they cannot share their tool \
+                 changes. This plate needs {extra} extra tool changes ({all} in all), which \
+                 add purging and make the prime tower larger.{apart}"
+            ));
+        }
+    }
     let mut tower = if bambus {
         let start = (orders.first())
             .and_then(|order| order.first())
@@ -3551,45 +3615,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         bambu_visits = laid.visits;
         laid.tower
     } else {
-        if mixed_tower.is_some() {
-            // Print.cpp `mixed_layering_extra_tool_changes`,
-            // `warn_mixed_layering`.
-            let extra: usize = (rams.iter().zip(&stands))
-                .filter(|(_, stand)| **stand == edge_tower::Stand::Joins)
-                .map(|(changes, _)| changes.len())
-                .sum();
-            if passes.sharing() > 0 {
-                let mut left = match extra {
-                    0 => String::new(),
-                    1 => " 1 tool change could not be shared.".to_owned(),
-                    _ => format!(" {extra} tool changes could not be shared."),
-                };
-                if extra > 0 && passes.crowded {
-                    left.push_str(
-                        " Some objects stand too close to each other or to the prime tower to \
-                         share them.",
-                    );
-                }
-                if let Some(note) = pass_note.as_mut() {
-                    note.push_str(&left);
-                }
-            } else if extra > 0 {
-                let all: usize = rams.iter().map(Vec::len).sum();
-                let apart = match passes.crowded {
-                    true => format!(
-                        " Objects at least {} mm apart from each other and from the prime tower \
-                         would share them.",
-                        crate::shared_pass::clearance(&settings)?
-                    ),
-                    false => String::new(),
-                };
-                order_notes.push(format!(
-                    "The objects have different layer heights, so they cannot share their tool \
-                     changes. This plate needs {extra} extra tool changes ({all} in all), which \
-                     add purging and make the prime tower larger.{apart}"
-                ));
-            }
-        }
         if (stands[..up_to].iter()).all(|stand| *stand == edge_tower::Stand::Own)
             && mixed_tower.is_none()
         {

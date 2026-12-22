@@ -226,7 +226,7 @@ impl Layer<'_> {
             .is_some_and(|(start, end)| y > start && y < end)
     }
 
-    /// `next_layer_purges_into`.
+    /// `next_layer_purges_into`: or rams, on the way to another nozzle.
     fn next_layer_purges_into(&self, category: i32) -> bool {
         if self.plan.blocks.len() < 2 || self.index + 1 >= self.plan.layers.len() {
             return false;
@@ -234,7 +234,12 @@ impl Layer<'_> {
         self.plan.layers[self.index + 1]
             .changes
             .iter()
-            .any(|change| self.category(change.new) == category)
+            .any(|change| {
+                let rams =
+                    change.nozzle_change.is_some() && f64::from(change.nozzle_change_depth) > 1e-4;
+                self.category(change.new) == category
+                    || (rams && self.category(change.old) == category)
+            })
     }
 
     /// `block_row_pitch`.
@@ -1027,35 +1032,32 @@ impl Layer<'_> {
 
     /// `tool_change_new`: onto another nozzle the outgoing filament's
     /// ramming first, then the new filament's purge in its category's
-    /// block, from the corner the layer picks.
+    /// block, from the corner the layer picks. `nth` of the layer's changes:
+    /// where layers of the print of different heights are one of the
+    /// tower's, it may load a filament more than once. Not as the
+    /// reference, which looks a change up by the filament it loads and
+    /// finds the first: a later one is then flushed, and rammed or not, as
+    /// that one was, whatever filament and nozzle it comes from.
     fn tool_change(
         &mut self,
-        new_tool: usize,
+        nth: usize,
         solid: bool,
         solid_nozzle_change: bool,
     ) -> Result<Visit, PlanError> {
         let old_tool = self.current_tool;
-        let planned = self.plan.layers[self.index]
-            .changes
-            .iter()
-            .find(|change| change.new == new_tool)
-            .copied();
-        self.phase = planned.map_or(self.index % 4, |c| c.phase);
-        let wipe_length = planned.map_or(0.0, |c| c.wipe_length);
-        let wipe_depth = planned.map_or(0.0, |c| c.required_depth - c.nozzle_change_depth);
-        let purge_volume = planned.map_or(0.0, |c| c.purge_volume);
+        let planned = self.plan.layers[self.index].changes[nth];
+        let new_tool = planned.new;
+        self.phase = planned.phase;
+        let wipe_length = planned.wipe_length;
+        let wipe_depth = planned.required_depth - planned.nozzle_change_depth;
+        let purge_volume = planned.purge_volume;
         // The ramming, unless the outgoing filament's extruder is past its
         // printable height on its last layer.
-        let nozzle_change = match planned {
-            Some(change)
-                if change.nozzle_change.is_some()
-                    && old_tool < self.settings.filaments.len()
-                    && self.valid_last_layer(old_tool) =>
-            {
-                Some(self.ramming(old_tool, new_tool, &change, solid_nozzle_change))
-            }
-            _ => None,
-        };
+        let rams = planned.nozzle_change.is_some()
+            && old_tool < self.settings.filaments.len()
+            && self.valid_last_layer(old_tool);
+        let nozzle_change =
+            rams.then(|| self.ramming(old_tool, new_tool, &planned, solid_nozzle_change));
         let block = self.block_of(new_tool).ok_or_else(|| {
             PlanError::Unsupported(format!("no block planned for filament {}", new_tool + 1))
         })?;
@@ -1764,7 +1766,7 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
                     .is_some_and(|b| plan.blocks[b].layer_types[index] == LayerType::Contact)
             };
             let (solid, solid_nozzle_change) = (contact(change.new), contact(change.old));
-            visits.push(state.tool_change(change.new, solid, solid_nozzle_change)?);
+            visits.push(state.tool_change(i, solid, solid_nozzle_change)?);
             if !wall_by_first && Some(change.new) == wall_idx {
                 finish = Some(state.finish_layer(!only_wall, false, false)?);
                 insert_at = Some(i);
@@ -2068,6 +2070,84 @@ mod tests {
                 .iter()
                 .any(|v| v.gcode.contains("CP EMPTY GRID START"))
         );
+    }
+
+    #[test]
+    fn a_filament_loaded_twice_on_a_layer_is_purged_for_what_each_change_leaves() {
+        // Layers of the print of different heights on one of the tower's:
+        // onto filament 1 from 2 on the other nozzle, back, and onto it
+        // again on its own. The reference takes the first change's purge
+        // and ramming for the last one's too.
+        let s = Settings::from_settings(
+            &Config::from_json(super::super::plan::tests::H2D_TWO).unwrap(),
+            0,
+        )
+        .unwrap();
+        let mut input = super::super::plan::tests::across(layers(4));
+        let across = input[1].changes[0];
+        let (old, new) = (across.old, across.new);
+        input[1].changes = vec![
+            across,
+            ChangeIn {
+                old: new,
+                new: old,
+                purge_volume: 30.0,
+                nozzle_change: None,
+            },
+            ChangeIn {
+                old,
+                new,
+                purge_volume: 77.0,
+                nozzle_change: None,
+            },
+        ];
+        input[2].changes[0].old = new;
+        input[2].changes[0].new = old;
+        let planned = plan(&s, &input, 0).unwrap();
+        let visits = lay(&planned, &s).unwrap();
+        let laid: Vec<(f32, bool)> = (visits[1].iter())
+            .filter(|visit| visit.is_tool_change)
+            .map(|visit| (visit.purge_volume, visit.nozzle_change.is_some()))
+            .collect();
+        assert_eq!(
+            laid,
+            [(across.purge_volume, true), (30.0, false), (77.0, false)]
+        );
+    }
+
+    #[test]
+    fn a_block_the_next_layer_rams_into_gets_rows_to_ram_onto() {
+        // Its fill lies along the rows laid on it, as where the next layer
+        // purges into it, not across them (`next_layer_purges_into`).
+        let json = super::super::plan::tests::H2D_TWO.replace(
+            r#""filament_type": ["PLA", "PLA"]"#,
+            r#""filament_type": ["PLA", "PETG"]"#,
+        );
+        let s = Settings::from_settings(&Config::from_json(&json).unwrap(), 0).unwrap();
+        let mut input = super::super::plan::tests::across(layers(12));
+        // A layer above with twice the changes: those below have room left.
+        let more = [input[8].changes[0], input[9].changes[0]];
+        input[8].changes.splice(..0, more);
+        let planned = plan(&s, &input, 0).unwrap();
+        assert_eq!(planned.blocks.len(), 2);
+        // Onto the PETG, and from it to the PLA next: rammed in the one's
+        // block, purged in the other's.
+        let visits = lay(&planned, &s).unwrap();
+        let mut fills = 0;
+        for visit in &visits[6] {
+            for fill in visit.gcode.split("; CP EMPTY GRID START").skip(1) {
+                let fill = fill.split("; CP EMPTY GRID END").next().unwrap();
+                fills += 1;
+                assert!(fill.contains(" E"), "{fill}");
+                assert!(
+                    (fill.lines())
+                        .filter(|line| line.contains(" E"))
+                        .all(|line| line.contains(" X") && !line.contains(" Y")),
+                    "{fill}"
+                );
+            }
+        }
+        assert_eq!(fills, 2);
     }
 
     #[test]

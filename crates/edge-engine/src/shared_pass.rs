@@ -99,7 +99,7 @@ pub(crate) struct SharingLayer {
 
 /// Whether the settings let layers share a pass at all, before it is asked
 /// where the objects stand.
-pub(crate) fn allowed(settings: &Settings, tools: usize) -> Result<bool, Failure> {
+pub(crate) fn allowed(settings: &Settings, tools: usize, bambu: bool) -> Result<bool, Failure> {
     if settings.flag("mixed_layering_shared_pass")? == Some(false) || tools < 2 {
         return Ok(false);
     }
@@ -110,46 +110,28 @@ pub(crate) fn allowed(settings: &Settings, tools: usize) -> Result<bool, Failure
     if settings.integer("skirt_loops")?.unwrap_or(1) > 0 && (adhesion.skirt_height > 1 || shield) {
         return Ok(false);
     }
-    Ok(printer_allows(settings))
+    Ok(printer_allows(settings, bambu))
 }
 
 /// A second nozzle may stay at the print's height while the first goes
 /// between the objects: only printers known to park the idle tools
-/// (`mixed_layering_shared_printer_allows`), the Snapmaker U1's family and
-/// the Prusa XL. Not done yet on a Bambu Lab printer of two nozzles, which
-/// the reference allows ([`not_done`]).
-fn printer_allows(settings: &Settings) -> bool {
+/// (WipeTowerEstimate.cpp `mixed_layering_shared_printer_allows`): Bambu
+/// Lab's, the Snapmaker U1's family and the Prusa XL.
+fn printer_allows(settings: &Settings, bambu: bool) -> bool {
+    let nozzles = if settings.flag("single_extruder_multi_material").ok() == Some(Some(true)) {
+        1
+    } else {
+        settings.texts("nozzle_diameter").map_or(1, <[String]>::len)
+    };
     let model = settings
         .text("printer_model")
         .unwrap_or("")
         .to_ascii_lowercase();
     let notes = settings.text("printer_notes").unwrap_or("");
-    nozzles(settings) <= 1
+    nozzles <= 1
+        || bambu
         || (model.contains("snapmaker") && model.contains("u1"))
         || (notes.contains("PRINTER_VENDOR_PRUSA3D") && notes.contains("PRINTER_MODEL_XL"))
-}
-
-fn nozzles(settings: &Settings) -> usize {
-    if settings.flag("single_extruder_multi_material").ok() == Some(Some(true)) {
-        1
-    } else {
-        settings.texts("nozzle_diameter").map_or(1, <[String]>::len)
-    }
-}
-
-/// Said where the reference would have layers share a pass on a printer
-/// this does not do it for.
-pub(crate) fn not_done(settings: &Settings, tools: usize) -> Option<String> {
-    let model = settings.text("printer_model").unwrap_or("");
-    (settings.flag("mixed_layering_shared_pass").ok().flatten() != Some(false)
-        && tools > 1
-        && nozzles(settings) > 1
-        && model.starts_with("Bambu Lab"))
-    .then(|| {
-        "mixed_layering_shared_pass \"1\": not followed on a printer of two nozzles; objects of \
-         different layer heights each make their own tool changes"
-            .to_owned()
-    })
 }
 
 /// How far a side scrape reaches from the prime tower
