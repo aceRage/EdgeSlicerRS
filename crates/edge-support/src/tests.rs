@@ -1137,6 +1137,10 @@ fn dense_layers_of_a_raft_cross_each_other() {
 #[test]
 fn a_raft_is_wide_and_solid_at_the_bed_and_dense_at_the_top() {
     let cube = vec![vec![rect(-10.0, -10.0, 10.0, 10.0)]; 10];
+    let rafted = |layers| SupportSettings {
+        style: Style::Tree,
+        ..rafted(layers)
+    };
     let found = on_raft(&cube, &rafted(3));
     // Three layers of raft, the gap, and the part's ten, bare.
     assert_eq!(found.len(), 14);
@@ -1182,6 +1186,19 @@ fn a_raft_is_wide_and_solid_at_the_bed_and_dense_at_the_top() {
     let four = on_raft(&cube, &rafted(4));
     assert!((four[1].iter()).all(|path| path.role == Role::Support));
     assert!(laid(&four[1], Role::Support) < 0.5 * laid(&four[2], Role::SupportInterface));
+    // With normal supports it is squared off to their grid: five squares
+    // each way hold the part and its 1.5 mm.
+    let normal = SupportSettings {
+        style: Style::Normal,
+        ..rafted(3)
+    };
+    let cell = normal.flow(0.2, false).unwrap().spacing + normal.base_spacing;
+    let edge = (11.5 / cell).ceil() * cell;
+    assert!(edge > 11.9, "{edge}");
+    let widest = points(&on_raft(&cube, &normal)[2])
+        .map(|(x, y)| x.abs().max(y.abs()))
+        .fold(0.0, f64::max);
+    assert!((widest - edge).abs() < 0.1, "{widest}, not {edge}");
 }
 
 #[test]

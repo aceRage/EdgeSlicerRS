@@ -591,7 +591,7 @@ impl WallSettings {
         // The first layer and the last overlap their walls by the amount
         // set for top and bottom surfaces (PerimeterGenerator.cpp, where
         // `layer_id == 0` or there are no slices above).
-        if index == 0 || index + 1 == layer_count {
+        if number == 0 || index + 1 == layer_count {
             params.infill_overlap_percent = self.top_bottom_infill_wall_overlap_percent;
         }
         // Below the last layer a top surface keeps only its outer wall,
@@ -606,8 +606,8 @@ impl WallSettings {
             params.overhang_reverse = self.overhang_reverse;
         }
         // A fuzzy skin on this layer's walls, where any is asked for.
-        let config = self.fuzzy.config(index);
-        let layer = index as i32;
+        let config = self.fuzzy.config(number);
+        let layer = number as i32;
         if (0..2).any(|depth| {
             edge_fuzzy::should_fuzzify(&config, layer, depth, true)
                 || edge_fuzzy::should_fuzzify(&config, layer, depth, false)

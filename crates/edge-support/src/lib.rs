@@ -612,9 +612,13 @@ fn about_origin(
         }
     };
     if let Some(raft) = raft {
-        for (layer, paths) in
-            (lines.iter_mut()).zip(raft::lay(raft, slices[job.ground()], &reaching, settings)?)
-        {
+        for (layer, paths) in (lines.iter_mut()).zip(raft::lay(
+            raft,
+            slices[job.ground()],
+            &reaching,
+            layer_height,
+            settings,
+        )?) {
             *layer = paths;
         }
     }

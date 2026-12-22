@@ -15,8 +15,9 @@ use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{ExPolygon, scaled};
 
+use crate::settings::Style;
 use crate::tree::paths::walls;
-use crate::{Laid, SupportError, SupportSettings, fill};
+use crate::{GRID_MARGIN, Laid, SupportError, SupportSettings, fill, snap};
 
 /// How far a raft's dense layers reach past its contact layer, in mm, on
 /// a raft of more than one layer (`inflate_factor_fine`).
@@ -152,22 +153,35 @@ pub(crate) struct Reaching {
     pub trees: bool,
 }
 
-/// The lines of the raft under a part whose first layer is `stands`, with
-/// what reaches into it of its supports; the part's middle at the origin.
+/// The lines of the raft under a part whose first layer is `stands` and
+/// whose layers are `layer_height` thick, with what reaches into it of its
+/// supports; the part's middle at the origin.
 pub(crate) fn lay(
     raft: &Raft,
     stands: &[ExPolygon],
     reaching: &Reaching,
+    layer_height: f64,
     settings: &SupportSettings,
 ) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
     let union = |a: &[ExPolygon], b: &[ExPolygon]| edge_clip::union_ex(&[a, b].concat());
     let count = raft.layers.len();
     let body = |index: usize| reaching.bodies.get(index).map_or(&[][..], Vec::as_slice);
     let expansion = settings.raft_expansion.max(0.0);
-    let contact = union(
+    let mut contact = union(
         &edge_clip::offset(stands, scaled(expansion), Join::MITER)?,
         &reaching.contacts,
     )?;
+    if settings.style == Style::Normal {
+        // Squared off to the grid their columns stand on, as every contact
+        // of normal supports is (SupportMaterial.cpp `fill_contact_layer`).
+        let open = settings.flow(layer_height, false)?;
+        let cell = scaled(open.spacing + settings.base_spacing);
+        contact = edge_clip::offset(
+            &snap(&contact, cell)?,
+            open.scaled_spacing() / 2 + GRID_MARGIN,
+            Join::MITER,
+        )?;
+    }
     let fine = scaled(if count > 1 { FINE } else { EPSILON });
     let dense = edge_clip::offset(&union(&contact, &reaching.dense)?, fine, Join::Square)?;
     let spread = (scaled(settings.first_layer_expansion) - fine).max(0);

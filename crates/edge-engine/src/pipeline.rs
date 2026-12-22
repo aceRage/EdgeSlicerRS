@@ -977,6 +977,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &filaments,
         )?;
         let lift = raft.as_ref().map_or(0.0, edge_support::Raft::top);
+        // What fill takes turns by counts the raft's layers too (`Layer::id`),
+        // so the first lines on the raft cross its last.
+        let number = |index: usize| index + support.raft_layers;
         let (bed_layer_height, first_layer_height) = match &raft {
             Some(_) => (first_layer_height, layer_height),
             None => (first_layer_height, first_layer_height),
@@ -1978,7 +1981,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 let params = params_of(filament, index)?;
                 lines.extend(
-                    edge_infill::fill_within(&sparse, index, &params, &frame, &[])?
+                    edge_infill::fill_within(&sparse, number(index), &params, &frame, &[])?
                         .into_iter()
                         .map(|path| path.points),
                 );
@@ -2010,7 +2013,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let own = &stages[slot].infill;
             combined_by.push(match own.combination {
                 Some(most) => {
-                    let plan = edge_infill::combination_plan(&layer_heights, most);
+                    let plan = edge_infill::combination_plan(&layer_heights, most, raft.is_none());
                     let (clearance, least) = own.combination_clearance(layer_height)?;
                     edge_infill::combine_infill(surfaces, &layer_heights, &plan, clearance, least)?
                 }
@@ -2055,7 +2058,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map_err(|e| e.to_string())?;
                     let mut paths = edge_infill::fill_within(
                         &surfaces,
-                        index / combined.layers,
+                        number(index) / combined.layers,
                         &params,
                         &frame,
                         &[],
@@ -2118,7 +2121,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let mut paths = edge_infill::fill_under_tops(
                         &bridged_by[filament][index],
                         &upper_tops,
-                        index,
+                        number(index),
                         &params,
                         &frame,
                         // What is inside this filament's walls on the layer,
@@ -2139,7 +2142,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let mut paths = edge_infill::fill_under_tops(
                     &merged,
                     &upper_tops,
-                    index,
+                    number(index),
                     &params,
                     &frame,
                     &no_overlap,
@@ -2302,11 +2305,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             });
                             match ramp {
                                 Some(ramp) => edge_infill::iron_ramped(
-                                    &areas, index, &own, &origin_of, first_part, &ramp,
+                                    &areas,
+                                    number(index),
+                                    &own,
+                                    &origin_of,
+                                    first_part,
+                                    &ramp,
                                 ),
-                                None => {
-                                    edge_infill::iron(&areas, index, &own, &origin_of, first_part)
-                                }
+                                None => edge_infill::iron(
+                                    &areas,
+                                    number(index),
+                                    &own,
+                                    &origin_of,
+                                    first_part,
+                                ),
                             }
                             .map_err(|e| e.to_string())
                         })
