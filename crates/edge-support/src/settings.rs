@@ -164,6 +164,14 @@ impl SupportSettings {
                 .map_or(default, |found| usize::try_from(found).unwrap_or(0)))
         };
 
+        // A raft is laid under the part whether or not it has supports
+        // (Slicing.cpp `create_from_config`), so it is said here for both.
+        if settings.integer("raft_layers")?.unwrap_or(0) > 0
+            && let Some(layers) = settings.text("raft_layers")
+        {
+            unsupported.push(format!("raft_layers \"{layers}\": no raft is printed"));
+        }
+
         let wanted = flag("enable_support", defaults.enabled)?;
         let mut enabled = wanted;
         let mut style = defaults.style;
@@ -217,7 +225,6 @@ impl SupportSettings {
                     &["auto", "rectilinear"][..],
                     "the dense top is straight lines across the support's",
                 ),
-                ("raft_layers", &["0"][..], "no raft is printed"),
                 (
                     "enforce_support_layers",
                     &["0"][..],

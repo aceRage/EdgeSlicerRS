@@ -244,3 +244,31 @@ fn shells_come_out_the_same_on_one_thread_and_on_many() {
         "the file differs with the number of threads"
     );
 }
+
+#[test]
+fn solid_layers_over_an_empty_inside_are_bridges() {
+    // No sparse fill: the first solid layer of the top hangs over the
+    // empty inside, held by the walls alone, and is laid as a bridge; the
+    // ones over it rest on it.
+    let made = sliced(4.0, 0.2, &[("sparse_infill_density", "0%")]);
+    let kinds = |layer: usize| -> Vec<SurfaceKind> {
+        let mut kinds: Vec<SurfaceKind> = Vec::new();
+        for surface in &made.surfaces_by[0][layer] {
+            if !kinds.contains(&surface.kind) {
+                kinds.push(surface.kind);
+            }
+        }
+        kinds
+    };
+    let hung = *solid(&made)
+        .iter()
+        .find(|layer| **layer > made.layers.len() / 2)
+        .unwrap();
+    assert!(kinds(hung).contains(&SurfaceKind::InternalBridge));
+    assert_eq!(kinds(hung + 1), [SurfaceKind::InternalSolid]);
+    assert!(kinds(hung - 1).contains(&SurfaceKind::Sparse));
+    // Nothing is laid in the empty inside.
+    let text = gcode(&made);
+    assert!(text.contains(";TYPE:Internal Bridge"));
+    assert!(!text.contains(";TYPE:Sparse infill"));
+}

@@ -2554,18 +2554,26 @@ right. The third was not named, because no draw put it above 3: a batch
 speaks only for the values it drew.
 
 The first two batches, 2026-12-22, ten small parts with the U1's presets,
-250 cases: 221 the same. What differed, none of it mended yet:
+250 cases: 221 the same. Mended since, which makes it 227:
 
-- `raft_layers` with supports off: the reference lays the raft, here there
-  is none, and no note says so (the note is given only with supports on).
-- `timelapse_type` 1 (smooth) in one filament: the reference lays its
-  tower, here there is none, and no note says so.
-- `sparse_infill_density` 0: the reference lays the solid fill over the
-  empty inside as an internal bridge, here it is ordinary solid fill.
+- `sparse_infill_density` 0: solid fill over the empty inside is laid as an
+  internal bridge, as in the reference; it was ordinary solid fill.
+- `raft_layers` with supports off, and `timelapse_type` 1 (smooth) in one
+  filament: the reference lays the raft, and a prime tower for the photos.
+  Neither is printed here yet, and a note now says so.
+
+Not mended:
+
+- Which way a bridge over an empty inside runs can differ (0 against 90
+  degrees on two layers of `steps`). The reference's vote on the direction
+  (`determine_bridging_angle`) leaves out the outline's last edge, so on a
+  plain rectangle it goes by the corner the outline starts from, which
+  here is a guess at the reference's.
+- `preload_all_filaments` in one filament: refused by the reference at the
+  pin, which turns the tower off itself and then asks for it (mended there
+  since, aceRage/EdgeSlicer#1095); sliced here on purpose.
 - `flush_into_objects` on `bands`: the reference lays no prime tower at
   all, here it is laid as before, with no note. Not looked into.
-- `preload_all_filaments` with no prime tower: the reference refuses, this
-  engine slices.
 - `first_layer_travel_acceleration`: the reference's tower is laid at it on
   the first layer, here at the first layer's own.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer

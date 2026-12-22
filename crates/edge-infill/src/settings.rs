@@ -1043,7 +1043,13 @@ impl InfillSettings {
             into_solid: scaled(shell * std::f64::consts::SQRT_2),
             bridge_extra: scaled(self.bridge_expansion_extra),
             closing: scaled(0.55 * 0.65 * 1.05 * solid.spacing),
-            minimum_sparse_area: self.minimum_sparse_infill_area,
+            // An empty inside is not filled however small it is
+            // (LayerRegion.cpp `process_external_surfaces`).
+            minimum_sparse_area: if self.sparse_infill_density_percent > 0.0 {
+                self.minimum_sparse_infill_area
+            } else {
+                0.0
+            },
         })
     }
 

@@ -66,14 +66,12 @@ struct Square {
 impl Square {
     fn areas(&self, ironing: &Ironing) -> Vec<ExPolygon> {
         let whole = [block(0.0, 0.0, 20.0, 20.0)];
-        let infill = [block(1.0, 1.0, 19.0, 19.0)];
         ironing_areas(
             &IronedLayer {
                 slices: &whole,
                 faces: &self.faces,
                 on_bed: self.on_bed,
                 surfaces: &self.surfaces,
-                infill: &infill,
                 outline: &whole,
                 ends_here: &|_| self.last,
             },
@@ -425,15 +423,15 @@ fn solid_irons_a_solid_layer_whole_and_the_solid_part_of_any_other() {
     let mut dense = solid;
     dense.sparse_density = 96.0;
     assert!((area(&through(SurfaceKind::Sparse).areas(&dense)) - whole).abs() < 1e-6);
-    // With no sparse fill at all the inside is left empty, and shows
-    // as fill area no surface covers.
+    // With no sparse fill at all the inside is left empty, a sparse
+    // surface nothing is laid on: not whole either.
     let mut hollow = solid;
     hollow.sparse_density = 0.0;
     let shelled = Square {
-        surfaces: vec![surface(
-            SurfaceKind::InternalSolid,
-            block(1.0, 1.0, 19.0, 3.0),
-        )],
+        surfaces: vec![
+            surface(SurfaceKind::InternalSolid, block(1.0, 1.0, 19.0, 3.0)),
+            surface(SurfaceKind::Sparse, block(1.0, 3.0, 19.0, 19.0)),
+        ],
         ..middle()
     };
     let found = shelled.areas(&hollow);
@@ -495,7 +493,6 @@ fn each_filament_irons_its_own_share_up_to_where_they_meet() {
                     faces: &faces,
                     on_bed: false,
                     surfaces: &[],
-                    infill: &[],
                     outline: &whole,
                     ends_here: &|_| true,
                 },
@@ -521,7 +518,6 @@ fn each_filament_irons_its_own_share_up_to_where_they_meet() {
             faces: &(Vec::new(), Vec::new()),
             on_bed: false,
             surfaces: &[],
-            infill: &[],
             outline: &whole,
             ends_here: &|_| true,
         },

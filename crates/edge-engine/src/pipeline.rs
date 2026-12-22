@@ -6,7 +6,7 @@ use std::{
 
 use edge_3mf::Body;
 use edge_adhesion::{AdhesionSettings, BrimKind, Footing};
-use edge_config::{ConfigError, FloatOrPercent, Settings};
+use edge_config::{ConfigError, FloatOrPercent, Settings, Value};
 use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_gcode::{PrintSettings, Summary};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled, unscaled};
@@ -1973,7 +1973,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map(|index| share(filament, index))
                     .collect();
                 let faces = edge_infill::exposed(&slices, &outlines, &shells_of[filament])?;
-                let (surfaces, perimeters) = (&surfaces_by[filament], &walls_by[filament]);
+                let surfaces = &surfaces_by[filament];
                 let ironed = (0..layers.len())
                     .into_par_iter()
                     .map(|index| {
@@ -2000,7 +2000,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 faces: &faces[index],
                                 on_bed: index == 0,
                                 surfaces: &surfaces[index],
-                                infill: &perimeters[index].infill,
                                 // As modelled: the reference keeps a layer
                                 // shrunk against elephant foot its outline
                                 // from before (PrintObjectSlice.cpp,
@@ -2717,6 +2716,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     {
         order_notes.push(
             "preload_all_filaments \"1\": not followed; the print is made as if it were \"0\""
+                .to_owned(),
+        );
+    }
+    // A smooth timelapse is photographed over the prime tower, which the
+    // reference lays on every layer for it, in one filament as well
+    // (Print.cpp `has_wipe_tower`, ToolOrdering.cpp
+    // `fill_wipe_tower_partitions`). Here only a print in several has one.
+    if tower_settings.enabled
+        && !tower_on
+        && matches!(settings.unnoted("timelapse_type"), Some(Value::One(kind)) if kind == "1")
+    {
+        order_notes.push(
+            "timelapse_type \"1\": no prime tower is printed for the photos of a print in one filament"
                 .to_owned(),
         );
     }

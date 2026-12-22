@@ -467,8 +467,6 @@ pub struct IronedLayer<'a> {
     pub on_bed: bool,
     /// What its fill is made of, as it is filled.
     pub surfaces: &'a [Surface],
-    /// The whole of its area inside the walls.
-    pub infill: &'a [ExPolygon],
     /// The outline of everything on the layer, in whatever filament, as
     /// modelled: ironing keeps back from the edge of this.
     pub outline: &'a [ExPolygon],
@@ -520,27 +518,13 @@ pub fn ironing_areas(
         ),
         IroningType::Solid => {
             // "Check whether there is any non-solid hole in the regions."
+            // An inside left empty (no density at all) is one too.
             let sparse_is_solid = ironing.sparse_density > SOLID_DENSITY;
-            let mut hollow = layer.surfaces.iter().any(|surface| match surface.kind {
+            let hollow = layer.surfaces.iter().any(|surface| match surface.kind {
                 SurfaceKind::Sparse => !sparse_is_solid,
                 SurfaceKind::InternalBridge => true,
                 _ => false,
             });
-            // At no density at all the sparse areas are not among the
-            // surfaces, being left empty: they show as fill area that
-            // no surface covers.
-            if !hollow && ironing.sparse_density <= 0.0 {
-                let covered: Vec<ExPolygon> = layer
-                    .surfaces
-                    .iter()
-                    .map(|surface| surface.area.clone())
-                    .collect();
-                let bare: f64 = edge_clip::difference(layer.infill, &covered)?
-                    .iter()
-                    .map(ExPolygon::area_mm2)
-                    .sum();
-                hollow = bare > 0.01;
-            }
             if !hollow {
                 // "Iron everything. This is likely only good for solid
                 // transparent objects." Everything is everything: a

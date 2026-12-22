@@ -409,9 +409,13 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     // A type there is no answer for is said louder.
     let odd = read(r#"{"enable_support": "1", "support_type": "hybrid(auto)"}"#);
     assert!(!odd.enabled && odd.unsupported[0].contains("NO supports"));
-    // With supports off nothing is noted.
-    let off = read(r#"{"enable_support": "0", "support_type": "tree(auto)", "raft_layers": "2"}"#);
+    // With supports off nothing is noted of them.
+    let off = read(r#"{"enable_support": "0", "support_type": "tree(auto)", "raft_layers": "0"}"#);
     assert!(!off.enabled && off.unsupported.is_empty());
+    // A raft is laid without supports too, so it is noted all the same.
+    let off = read(r#"{"enable_support": "0", "support_type": "tree(auto)", "raft_layers": "2"}"#);
+    assert!(!off.enabled);
+    assert_eq!(off.unsupported, ["raft_layers \"2\": no raft is printed"]);
 }
 
 #[test]
