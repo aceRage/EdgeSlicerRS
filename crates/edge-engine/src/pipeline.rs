@@ -1763,7 +1763,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // What comes to lie on them, where that is laid as walls and bottoms
         // rather than as bridges.
         let landings = if (stages.iter()).any(|own| own.infill.over_support_surfaces) {
-            landings_of(&settings, &support, &annotations, layers.len())?
+            landings_of(settings, &support, &annotations, layers.len())?
         } else {
             Vec::new()
         };
@@ -4934,7 +4934,7 @@ mod tests {
                 blockers: layers(blocked, 5.0),
                 ..Default::default()
             };
-            landings_of(&settings, &support, &annotations, 3).unwrap()
+            landings_of(settings, &support, &annotations, 3).unwrap()
         };
         use Landing::{Everywhere, Nowhere};
         let normal = r#"{"enable_support": "1", "support_type": "normal(auto)"}"#;
