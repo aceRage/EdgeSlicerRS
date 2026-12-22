@@ -116,9 +116,12 @@ fn each_kind_of_item_offers_the_references_options() {
     }
     // An object's layer height is followed (`edge_engine::layering`).
     assert!(!has(&on_object["unread"], "layer_height"));
-    // A part's support interface is the reference's to set on a part
-    // (`part_support_keys`), not followed per part here: said.
-    assert!(has(&on_part["unread"], "support_interface_top_layers"));
+    // Of the supports' options the reference has a part set
+    // (`part_support_keys`), the dense layers' are followed; the others,
+    // the object's there too, are said not to be.
+    assert!(!has(&on_part["unread"], "support_interface_top_layers"));
+    assert!(!has(&on_part["unread"], "support_interface_filament"));
+    assert!(has(&on_part["unread"], "support_threshold_angle"));
 }
 
 #[test]

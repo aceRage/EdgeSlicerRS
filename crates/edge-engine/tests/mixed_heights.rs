@@ -69,9 +69,15 @@ fn blocks(height: &str) -> Model {
 
 /// The same with the second from `x` on, in `filament`.
 fn two(height: &str, x: f32, filament: usize) -> Model {
-    let dir = tempfile::tempdir().unwrap();
     let mut soup = cuboid([120.0, 120.0, 0.0], [132.0, 135.0, 1.4]).to_vec();
     soup.extend(cuboid([x, 120.0, 0.0], [x + 12.0, 135.0, 1.4]));
+    two_of(soup, height, filament)
+}
+
+/// Two objects of `soup`, the second in `filament` and in layers of
+/// `height`.
+fn two_of(soup: Vec<[[f32; 3]; 3]>, height: &str, filament: usize) -> Model {
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("blocks.stl");
     std::fs::write(
         &path,
@@ -325,6 +331,72 @@ fn bambus_tower_takes_objects_of_different_heights() {
         let (_, fewer) = tops_and_changes(&together);
         assert!(fewer < changes, "{fewer} of {changes}");
         assert_goes_over(&together);
+    }
+}
+
+/// How much plastic goes into each feature with each tool, in mm.
+fn laid_with(text: &str) -> std::collections::BTreeMap<(String, String), f64> {
+    let mut laid = std::collections::BTreeMap::new();
+    let (mut tool, mut feature) = ("T0", "");
+    for line in text.lines() {
+        if matches!(line, "T0" | "T1") {
+            tool = line;
+        } else if let Some(name) = line.strip_prefix(";TYPE:") {
+            feature = name;
+        } else if line.starts_with("G1 ") && line.contains(" X") {
+            let e = (line.split_whitespace())
+                .find_map(|word| word.strip_prefix('E')?.parse::<f64>().ok());
+            *laid
+                .entry((feature.to_owned(), tool.to_owned()))
+                .or_default() += e.unwrap_or(0.0).max(0.0);
+        }
+    }
+    laid.retain(|_, length| *length > 0.0);
+    laid
+}
+
+/// Two objects whose supports have their dense layers in a filament nothing
+/// else on the plate is in. In a pass as out of one those are laid in it,
+/// every line once.
+#[test]
+fn supports_in_a_filament_of_their_own_keep_it_in_a_shared_pass() {
+    // Narrow at the foot, so that its sides lean out far enough.
+    let table = |x: f32| {
+        let mut soup = cuboid([x, 120.0, 0.0], [x + 16.0, 135.0, 3.0]).to_vec();
+        for point in soup.iter_mut().flatten() {
+            if point[2] == 0.0 {
+                point[0] = x + 8.0 + (point[0] - x - 8.0) / 4.0;
+            }
+        }
+        soup
+    };
+    let plate = two_of([table(120.0), table(152.0)].concat(), "0.12", 1);
+    let held = r#"{"enable_support": "1", "support_type": "normal(auto)",
+        "support_interface_filament": "2", "support_interface_top_layers": "3""#;
+    let (together, notes) = sliced(&plate, &format!("{held}}}"));
+    let (apart, _) = sliced(
+        &plate,
+        &format!(r#"{held}, "mixed_layering_shared_pass": "0"}}"#),
+    );
+    assert!(
+        notes.iter().any(|note| note.contains("layers share")),
+        "{notes:#?}"
+    );
+    let (together, apart) = (laid_with(&together), laid_with(&apart));
+    let supports = |laid: &std::collections::BTreeMap<(String, String), f64>| -> Vec<_> {
+        (laid.iter())
+            .filter(|((feature, _), _)| feature.starts_with("Support"))
+            .map(|((feature, tool), length)| (format!("{feature} {tool}"), *length))
+            .collect()
+    };
+    let (together, apart) = (supports(&together), supports(&apart));
+    assert_eq!(together.len(), 2, "{together:?}, apart {apart:?}");
+    for ((what, laid), (same, alone)) in together.iter().zip(&apart) {
+        assert_eq!(what, same);
+        assert!(
+            (laid / alone - 1.0).abs() < 0.01,
+            "{together:?}, apart {apart:?}"
+        );
     }
 }
 

@@ -60,69 +60,13 @@ use std::{
     path::Path,
 };
 
+pub(crate) use edge_config::variants::PER_NOZZLE_PROCESS_KEYS as PER_NOZZLE_KEYS;
 use edge_config::{Kind, Settings, Value, Vendor};
 
 use crate::Failure;
 
 /// The reference's `EPSILON`.
 const EPSILON: f64 = 1e-4;
-
-/// PrintConfig.cpp `per_nozzle_process_options`: `process_flow_variant_options`
-/// but the four read once for the whole print.
-pub(crate) const PER_NOZZLE_KEYS: [&str; 52] = [
-    "outer_wall_speed",
-    "inner_wall_speed",
-    "sparse_infill_speed",
-    "internal_solid_infill_speed",
-    "top_surface_speed",
-    "gap_infill_speed",
-    "bridge_speed",
-    "internal_bridge_speed",
-    "ironing_speed",
-    "small_perimeter_speed",
-    "small_perimeter_threshold",
-    "support_speed",
-    "small_support_perimeter_speed",
-    "small_support_perimeter_threshold",
-    "support_interface_speed",
-    "initial_layer_speed",
-    "initial_layer_infill_speed",
-    "initial_layer_travel_speed",
-    "travel_speed",
-    "overhang_1_4_speed",
-    "overhang_2_4_speed",
-    "overhang_3_4_speed",
-    "overhang_4_4_speed",
-    "enable_overhang_speed",
-    "enable_height_slowdown",
-    "slowdown_start_height",
-    "slowdown_start_speed",
-    "slowdown_start_acc",
-    "slowdown_end_height",
-    "slowdown_end_speed",
-    "slowdown_end_acc",
-    "slowdown_for_curled_perimeters",
-    "default_acceleration",
-    "outer_wall_acceleration",
-    "inner_wall_acceleration",
-    "top_surface_acceleration",
-    "initial_layer_acceleration",
-    "bridge_acceleration",
-    "travel_acceleration",
-    "initial_layer_travel_acceleration",
-    "sparse_infill_acceleration",
-    "internal_solid_infill_acceleration",
-    "accel_to_decel_enable",
-    "accel_to_decel_factor",
-    "default_jerk",
-    "outer_wall_jerk",
-    "inner_wall_jerk",
-    "infill_jerk",
-    "top_surface_jerk",
-    "initial_layer_jerk",
-    "travel_jerk",
-    "default_junction_deviation",
-];
 
 fn per_nozzle_keys() -> impl Iterator<Item = &'static str> {
     PER_NOZZLE_KEYS.iter().copied()
@@ -565,34 +509,6 @@ fn filament_modes(settings: &Settings, count: usize) -> Vec<Mode> {
             },
         )
         .collect()
-}
-
-/// PrintConfig.cpp `process_config_idx` with `process_extruder_values` on:
-/// the entry of a per-nozzle list of `size` filament `filament` (from 0)
-/// reads, on extruder `extruder`.
-fn slot_of(layout: &Layout, size: usize, extruder: usize, mode: Mode) -> usize {
-    let legacy = layout.column(size, mode);
-    if size < 2 || size != layout.ids.len() || layout.extruder_count() < 2 {
-        return legacy;
-    }
-    if layout.ids[legacy] == extruder + 1 {
-        return legacy;
-    }
-    let wanted = flow_mode(&layout.variants[legacy]);
-    let (mut first, mut named) = (None, None);
-    for (slot, id) in layout.ids.iter().enumerate() {
-        if *id != extruder + 1 {
-            continue;
-        }
-        first.get_or_insert(slot);
-        if wanted.is_some() && flow_mode(&layout.variants[slot]) == wanted {
-            return slot;
-        }
-        if named.is_none() && layout.variants[slot] == layout.variants[legacy] {
-            named = Some(slot);
-        }
-    }
-    named.or(first).unwrap_or(legacy)
 }
 
 /// One vendor's presets, each read once.
@@ -1386,12 +1302,11 @@ fn slots_differ(settings: &Settings) -> bool {
 
 /// What each filament's regions print with over the plate's settings,
 /// from what [`fill`] worked out (NozzleProcess.cpp `stamp_nozzle_line_widths`,
-/// `stamp_nozzle_region_values`, PrintRegion.cpp's first-layer width and the
-/// speeds of `process_config_idx`): its widths, its nozzle's size, its
-/// process's region settings and speeds, each only where it differs from
-/// what the plate's settings give that filament. None where nothing was
-/// filled. A per-nozzle setting the engine reads for the whole plate and
-/// not per region that would differ per filament is refused.
+/// `stamp_nozzle_region_values`, PrintRegion.cpp's first-layer width): its
+/// widths, its nozzle's size and its process's region settings, each only
+/// where it differs from the plate's. None where nothing was filled. Its
+/// speeds the writer reads at the filament's own slot
+/// (`edge_config::variants::process_entry`).
 pub(crate) fn filament_overrides(
     settings: &Settings,
 ) -> Result<Option<Vec<BTreeMap<String, String>>>, Failure> {
@@ -1410,23 +1325,9 @@ pub(crate) fn filament_overrides(
     if count == 0 || !filled("nozzle_outer_wall_line_width") {
         return Ok(None);
     }
-    let extruders = &tools.extruders;
-    let modes = filament_modes(settings, count);
-    let layout = Layout::of(settings);
-    let split = settings.flag("process_extruder_values")? == Some(true);
-    // A filament of a rack size with a process of its own reads its own
-    // slot (PrintConfig.cpp `process_config_idx`, P9), whatever
-    // `process_extruder_values` says.
-    let own_slots: Vec<i64> = (settings.texts("nozzle_filament_process_slot"))
-        .unwrap_or_default()
-        .iter()
-        .map(|slot| slot.trim().parse().unwrap_or(-1))
-        .collect();
     let regions = settings.texts("nozzle_region_values").unwrap_or_default();
-    let mut unfollowed = Vec::new();
     let mut out = Vec::with_capacity(count);
     for filament in 0..count {
-        let extruder = extruders[filament];
         let mut own = BTreeMap::new();
         for (array, key) in WIDTH_ARRAYS {
             // Support is laid with the object's width by the support's
@@ -1467,45 +1368,7 @@ pub(crate) fn filament_overrides(
                 }
             }
         }
-        let own_slot = own_slots
-            .get(filament)
-            .and_then(|slot| usize::try_from(*slot).ok());
-        if split || own_slot.is_some() {
-            for key in per_nozzle_keys() {
-                let Some(values) = settings.texts(key) else {
-                    continue;
-                };
-                let slot = match own_slot {
-                    Some(slot) if slot < values.len() && values.len() == layout.ids.len() => slot,
-                    _ if !split => continue,
-                    _ => slot_of(&layout, values.len(), extruder, modes[filament]),
-                };
-                let value = &values[slot];
-                // What the G-code writer reads for the filament otherwise
-                // (`edge_gcode::PrintSettings::for_filament`).
-                let read = values
-                    .get(filament)
-                    .or(values.last())
-                    .map_or("", String::as_str);
-                if same_text(value, read) {
-                    continue;
-                }
-                if crate::regions::per_region(key) {
-                    own.insert(key.to_owned(), value.clone());
-                } else if !unfollowed.contains(&key) {
-                    unfollowed.push(key);
-                }
-            }
-        }
         out.push(own);
-    }
-    if !unfollowed.is_empty() {
-        return Err(format!(
-            "nozzles of two sizes: {} differ from nozzle to nozzle, and are not followed per \
-             nozzle yet; no G-code was written",
-            unfollowed.join(", ")
-        )
-        .into());
     }
     Ok(Some(out))
 }
@@ -1759,6 +1622,18 @@ pub(crate) fn first_layer(
     })
 }
 
+/// Whether a plate prints from nozzles of two sizes at all, `used` being
+/// the filaments (from 1) that print (Print.cpp
+/// `uses_multiple_nozzle_diameters`).
+pub(crate) fn two_sizes(settings: &Settings, used: &[usize]) -> Result<bool, Failure> {
+    let Some(tools) = mixed(settings)? else {
+        return Ok(false);
+    };
+    let mut sizes = used.iter().map(|filament| tools.size_of(*filament));
+    let first = sizes.next().unwrap_or(0.0);
+    Ok(sizes.any(|size| (size - first).abs() > EPSILON))
+}
+
 /// Refuses a plate whose filaments print from nozzles of two sizes where
 /// the reference would lay the larger nozzle's walls as slabs of several
 /// layers (PrintObject.cpp `compute_adaptive_merge_groups`), which is not
@@ -1774,10 +1649,7 @@ pub(crate) fn check_merging(
         return Ok(());
     };
     let size_of = |filament: usize| tools.size_of(filament);
-    // Print.cpp `uses_multiple_nozzle_diameters`: the plate prints from
-    // nozzles of two sizes at all.
-    let sizes: Vec<f64> = used.iter().map(|filament| size_of(*filament)).collect();
-    if sizes.iter().all(|size| (size - sizes[0]).abs() <= EPSILON) {
+    if !two_sizes(settings, used)? {
         return Ok(());
     }
     let finest = walls
@@ -1943,8 +1815,17 @@ mod tests {
         assert_eq!(own[1]["outer_wall_line_width"], "0.62");
         assert_eq!(own[1]["nozzle_diameter"], "0.6");
         assert_eq!(own[1]["top_shell_layers"], "3");
-        // Read at its own slot (Right, Standard), not at its number's.
-        assert_eq!(own[1]["inner_wall_speed"], "300");
+        // The speeds are read at its own slot (Right, Standard), not at its
+        // number's.
+        assert_eq!(inner_wall_speed(&settings, 1), ["300"]);
+    }
+
+    /// What the writer lays a filament's inner walls at.
+    fn inner_wall_speed(settings: &Settings, filament: usize) -> Vec<String> {
+        edge_config::variants::process_for(settings, filament)
+            .texts("inner_wall_speed")
+            .unwrap()
+            .to_vec()
     }
 
     /// A filament the map puts on the other nozzle takes that nozzle's
@@ -2040,7 +1921,7 @@ mod tests {
         // The left's filaments keep their widths and read their own slot's
         // speeds (Left, Standard), not their number's.
         assert!(!own[1].contains_key("outer_wall_line_width"), "{own:?}");
-        assert_eq!(own[1]["inner_wall_speed"], "300");
+        assert_eq!(inner_wall_speed(&settings, 1), ["300"]);
         // Nothing pinned: every filament prints 0.4 and nothing is filled.
         let mut plain = settings.clone();
         plain.insert("filament_rack_nozzle_diameter", many(&["0"]));
@@ -2155,8 +2036,6 @@ mod tests {
             flow_support: Vec::new(),
         };
         assert_eq!(layout.extruder_count(), 2);
-        assert_eq!(slot_of(&layout, 7, 0, Mode::Standard), 0);
-        assert_eq!(slot_of(&layout, 7, 1, Mode::Standard), 3);
         assert_eq!(
             layout.index(7, 1, fill_mode("Direct Drive TPU High Flow")),
             3

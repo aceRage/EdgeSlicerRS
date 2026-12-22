@@ -468,7 +468,6 @@ pub fn exposed(
             top_thickness: 0.0,
             bottom_thickness: 0.0,
             sparse_density: 0.0,
-            minimum_sparse_area: 0.0,
             ensure: None,
             outer_spacing: 0,
             second_bridge: None,

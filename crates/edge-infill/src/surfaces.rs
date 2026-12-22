@@ -60,8 +60,6 @@ pub struct Shells {
     pub bottom_thickness: f64,
     /// Sparse fill density from 0 to 1. At 1 everything inside is solid.
     pub sparse_density: f64,
-    /// Sparse areas smaller than this many mm² are filled solid instead.
-    pub minimum_sparse_area: f64,
     /// Exposed strips narrower than twice this are ignored; the reference
     /// uses a tenth of the external wall width.
     pub opening: Coord,
@@ -91,6 +89,9 @@ pub struct Shells {
     /// is, and a face that rests on another share is a bottom and not a
     /// bridge (PrintObject.cpp `detect_surfaces_type`).
     pub interface: bool,
+    /// Whether what has nothing below it sits right on supports, no gap
+    /// between: it is laid as a bottom then, not as a bridge.
+    pub held_up: bool,
 }
 
 /// The one set of walls a layer would have were it all in one filament.
@@ -475,6 +476,14 @@ pub fn classify_over(
                 }
             };
             push(SurfaceKind::Top, within(top)?);
+            // What sits right on supports is a plain bottom, whether what
+            // lands on supports is told apart or not: the reference takes
+            // only bridges for that (`stBottomOverSupport`).
+            let (over_air, landed) = if shells.held_up {
+                (SurfaceKind::Bottom, &[][..])
+            } else {
+                (SurfaceKind::Bridge, landed[layer].as_slice())
+            };
             if layer == 0 {
                 push(SurfaceKind::Bottom, within(bottom)?);
             } else if shells.interface && !bottom.is_empty() {
@@ -482,26 +491,23 @@ pub fn classify_over(
                 // rests on nothing is a bridge.
                 let bottom = within(bottom)?;
                 let mut air = edge_clip::difference(&bottom, outlines[layer - 1])?;
-                if !landed[layer].is_empty() {
+                if !landed.is_empty() {
                     push(
                         SurfaceKind::OverSupport,
-                        edge_clip::intersection(&air, &landed[layer])?,
+                        edge_clip::intersection(&air, landed)?,
                     );
-                    air = edge_clip::difference(&air, &landed[layer])?;
+                    air = edge_clip::difference(&air, landed)?;
                 }
-                push(SurfaceKind::Bridge, air);
+                push(over_air, air);
                 push(
                     SurfaceKind::Bottom,
                     edge_clip::intersection(&bottom, outlines[layer - 1])?,
                 );
-            } else if !landed[layer].is_empty() {
-                push(SurfaceKind::OverSupport, within(&landed[layer])?);
-                push(
-                    SurfaceKind::Bridge,
-                    edge_clip::difference(&within(bottom)?, &landed[layer])?,
-                );
+            } else if !landed.is_empty() {
+                push(SurfaceKind::OverSupport, within(landed)?);
+                push(over_air, edge_clip::difference(&within(bottom)?, landed)?);
             } else {
-                push(SurfaceKind::Bridge, within(bottom)?);
+                push(over_air, within(bottom)?);
             }
 
             let internal = if top.is_empty() && bottom.is_empty() {
@@ -547,7 +553,7 @@ pub fn classify_over(
                 }
             }
 
-            let (mut solid, mut sparse) = if shells.sparse_density >= 1.0 {
+            let (solid, sparse) = if shells.sparse_density >= 1.0 {
                 (internal, Vec::new())
             } else if let Some(spacing) = shells.ensure {
                 // What the fill of every layer within a shell of this
@@ -589,14 +595,6 @@ pub fn classify_over(
                     edge_clip::difference(&internal, &shell)?,
                 )
             };
-            if shells.sparse_density > 0.0 {
-                // Too small to be worth a sparse pattern.
-                let (small, large) = sparse
-                    .into_iter()
-                    .partition(|area| area.area_mm2() < shells.minimum_sparse_area);
-                solid.extend::<Vec<ExPolygon>>(small);
-                sparse = large;
-            }
             // At no density at all what is left is empty, and is kept as a
             // surface nothing is laid on, as the reference keeps it: solid
             // fill over it hangs in the air and is laid as a bridge.
@@ -762,8 +760,8 @@ pub struct Anchoring {
     pub bridge_extra: Coord,
     /// Gaps narrower than twice this left in a grown surface are closed.
     pub closing: Coord,
-    /// What is left of a sparse area is made solid when smaller than
-    /// this many mm².
+    /// What is left of a sparse area is made solid when no larger than
+    /// this many mm². Zero in a vase, which has no solid fill inside.
     pub minimum_sparse_area: f64,
 }
 
@@ -779,9 +777,15 @@ pub struct Anchoring {
 /// #1471, `fill_boundaries`). With several regions it is none: a sliver
 /// between two of them is in the fill of neither, and only a surface
 /// closed over it covers it.
+///
+/// `carried` is, for each layer, what of the other regions lies on the
+/// layer below: a bridge is held by it as by the fill beside it when its
+/// direction is chosen (aceRage/EdgeSlicer#1194). None at all, or an empty
+/// list, for a part of one region.
 pub fn anchor(
     surfaces: &[Vec<Surface>],
     inside: Option<&[&[ExPolygon]]>,
+    carried: &[Vec<ExPolygon>],
     anchoring: &Anchoring,
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
     let join = Join::MITER;
@@ -799,7 +803,11 @@ pub fn anchor(
             };
             let (bridges, mut bottoms) = (of(SurfaceKind::Bridge), of(SurfaceKind::Bottom));
             let (top, over) = (of(SurfaceKind::Top), of(SurfaceKind::OverSupport));
-            if bridges.is_empty() && bottoms.is_empty() && top.is_empty() && over.is_empty() {
+            // Fill too small to be worth a sparse pattern.
+            let small = |area: &ExPolygon| area.area_mm2() <= anchoring.minimum_sparse_area;
+            let faces =
+                !(bridges.is_empty() && bottoms.is_empty() && top.is_empty() && over.is_empty());
+            if !faces && !of(SurfaceKind::Sparse).iter().any(small) {
                 return Ok(layer.clone());
             }
             // Each kind of fill grown into is taken whole, its touching
@@ -865,6 +873,7 @@ pub fn anchor(
                 if extra {
                     beside.extend(bottoms.iter().cloned());
                 }
+                beside.extend(carried.get(index).into_iter().flatten().cloned());
                 let beside = edge_clip::offset(&beside, BESIDE, join)?;
                 let angles: Vec<f64> = bridges
                     .iter()
@@ -936,12 +945,13 @@ pub fn anchor(
             spread(SurfaceKind::OverSupport, &over, &mut solid, &mut sparse)?;
             spread(SurfaceKind::Top, &top, &mut solid, &mut sparse)?;
 
-            // What is left of the sparse fill may be too small to be
-            // worth a pattern.
-            let (small, large): (Vec<ExPolygon>, Vec<ExPolygon>) = sparse
-                .into_iter()
-                .partition(|area| area.area_mm2() < anchoring.minimum_sparse_area);
-            if !small.is_empty() && !of(SurfaceKind::Sparse).is_empty() {
+            // Sparse fill too small to be worth a pattern is made one
+            // with the solid fill it touches, on every layer: left as a
+            // piece of its own it would cut that fill in two, and each
+            // half be judged by itself for a bridge.
+            let (small, large): (Vec<ExPolygon>, Vec<ExPolygon>) =
+                sparse.into_iter().partition(small);
+            if !small.is_empty() {
                 solid.extend(small);
                 solid = edge_clip::union_ex(&solid)?;
             }
@@ -1163,13 +1173,13 @@ mod tests {
             top_thickness: 0.0,
             bottom_thickness: 0.0,
             sparse_density: 0.2,
-            minimum_sparse_area: 15.0,
             opening: scaled(0.045),
             ensure: None,
             outer_spacing: scaled(0.42),
             outer_width: scaled(0.45),
             second_bridge: None,
             interface: false,
+            held_up: false,
         }
     }
 
@@ -1377,11 +1387,6 @@ mod tests {
             (&open[0], &open[4]),
             (&vec![(Sparse, 100.0)], &vec![(Sparse, 100.0)])
         );
-        // A sparse pocket under 15 mm² is filled solid.
-        let small = vec![block(0.0, 0.0, 3.0, 3.0); 5];
-        assert_eq!(kinds(&small, &shells(1, 1))[2], [(InternalSolid, 9.0)]);
-        // An empty one stays empty.
-        assert_eq!(kinds(&small, &hollow)[2], [(Sparse, 9.0)]);
     }
 
     #[test]
@@ -1818,7 +1823,7 @@ mod tests {
         let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
         let surfaces =
             classify(&slices, &slices, &slices, &[], &flat(slices.len()), shells).unwrap();
-        anchor(&surfaces, None, &anchoring()).unwrap()
+        anchor(&surfaces, None, &[], &anchoring()).unwrap()
     }
 
     fn area_of(surfaces: &[Surface], kind: SurfaceKind) -> f64 {
@@ -1827,6 +1832,40 @@ mod tests {
             .filter(|s| s.kind == kind)
             .map(|s| s.area.area_mm2())
             .sum()
+    }
+
+    #[test]
+    fn a_small_sparse_patch_joins_the_solid_fill_it_touches() {
+        // Solid either side of a 2 x 5 mm strip of sparse fill, 10 mm²,
+        // on a layer with no top, bottom or bridge: one piece of 60 mm².
+        let of = |kind, x0, x1| Surface::new(kind, block(x0, 0.0, x1, 5.0).remove(0));
+        let layer = |x1| {
+            vec![
+                of(InternalSolid, 0.0, 5.0),
+                of(InternalSolid, x1, 12.0),
+                of(Sparse, 5.0, x1),
+            ]
+        };
+        let kinds = |layer: Vec<Surface>, least: f64| -> Vec<(SurfaceKind, f64)> {
+            let anchoring = Anchoring {
+                minimum_sparse_area: least,
+                ..anchoring()
+            };
+            let found = anchor(&[layer], None, &[], &anchoring).unwrap().remove(0);
+            found
+                .iter()
+                .map(|s| (s.kind, s.area.area_mm2().round()))
+                .collect()
+        };
+        assert_eq!(kinds(layer(7.0), 15.0), [(InternalSolid, 60.0)]);
+        // 15 mm² is still small, as in the reference; 20 is not.
+        assert_eq!(kinds(layer(8.0), 15.0), [(InternalSolid, 60.0)]);
+        assert_eq!(
+            kinds(layer(9.0), 15.0),
+            [(InternalSolid, 25.0), (InternalSolid, 15.0), (Sparse, 20.0)]
+        );
+        // With no least size, as where the inside is left empty, it stays.
+        assert_eq!(kinds(layer(7.0), 0.0).len(), 3);
     }
 
     #[test]
@@ -1893,7 +1932,9 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            anchor(&surfaces, None, &anchoring).unwrap().swap_remove(3)
+            anchor(&surfaces, None, &[], &anchoring)
+                .unwrap()
+                .swap_remove(3)
         };
         // With none, the gap and 1.4 mm onto the fill over each post.
         let plain = grown(0.0);
@@ -1939,7 +1980,10 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            area_of(&anchor(&surfaces, None, &anchoring).unwrap()[3], Bridge)
+            area_of(
+                &anchor(&surfaces, None, &[], &anchoring).unwrap()[3],
+                Bridge,
+            )
         };
         assert!((onto_sparse(2.0) - onto_sparse(0.0)).abs() < 1e-3);
     }
@@ -1956,7 +2000,7 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            anchor(std::slice::from_ref(&layer), None, &anchoring)
+            anchor(std::slice::from_ref(&layer), None, &[], &anchoring)
                 .unwrap()
                 .remove(0)
         };
@@ -2005,7 +2049,7 @@ mod tests {
             Surface::new(Top, block(0.0, 0.0, 3.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.5, 0.0, 13.5, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
             .unwrap()
             .remove(0);
         assert!((area_of(&found, Top) - 30.0).abs() < 1e-6);
@@ -2015,7 +2059,7 @@ mod tests {
             Surface::new(Top, block(0.0, 0.0, 3.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.0, 0.0, 13.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
             .unwrap()
             .remove(0);
         assert!((area_of(&found, Top) - 44.0).abs() < 0.05);
@@ -2026,7 +2070,7 @@ mod tests {
             Surface::new(InternalSolid, block(3.0, 0.0, 3.5, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.5, 0.0, 13.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
             .unwrap()
             .remove(0);
         assert!((area_of(&found, Top) - 44.0).abs() < 0.05);
@@ -2039,7 +2083,7 @@ mod tests {
                 .iter()
                 .map(|area| Surface::new(Top, area.clone()))
                 .collect();
-            let found = anchor(std::slice::from_ref(&layer), inside, &anchoring()).unwrap();
+            let found = anchor(std::slice::from_ref(&layer), inside, &[], &anchoring()).unwrap();
             area_of(&found[0], Top)
         };
         let tops = [
@@ -2065,7 +2109,7 @@ mod tests {
             Surface::new(Bridge, block(0.0, 0.0, 10.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(10.0, 0.0, 20.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &anchoring())
+        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
             .unwrap()
             .remove(0);
         // 1.4 mm onto the fill it touches, none onto the other.
@@ -2166,5 +2210,24 @@ mod tests {
         // On the first layer it stays a bottom.
         let first = vec![block(11.0, 0.0, 12.0, 10.0)];
         assert_eq!(share_faces(&first, &first, &shells(3, 3))[0], (0.0, 10.0));
+    }
+
+    #[test]
+    fn what_carries_the_other_regions_turns_a_bridge() {
+        // A bridge 10 x 30 mm with no fill of its own beside it, between
+        // two posts of another region: across, from one to the other.
+        let layer = [vec![Surface::new(
+            Bridge,
+            block(10.0, 0.0, 20.0, 30.0).remove(0),
+        )]];
+        let turned = |carried: &[Vec<ExPolygon>]| {
+            anchor(&layer, None, carried, &anchoring()).unwrap()[0][0]
+                .angle
+                .unwrap()
+        };
+        let posts = [block(0.0, 0.0, 10.0, 30.0), block(20.0, 0.0, 30.0, 30.0)].concat();
+        assert!(turned(&[posts]).abs() < 1e-9);
+        // Held by nothing it runs along its longer edges.
+        assert!((turned(&[]) - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
     }
 }

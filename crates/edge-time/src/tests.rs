@@ -520,6 +520,13 @@ fn a_bambu_lab_file_is_timed_as_the_reference_times_it() {
     assert!(close(timed("G29 A\n", &other), 0.0));
     // Waiting for a warm chamber: 720 s above 40 °C.
     assert!(close(timed("M191 S45\nM191 S35\n", &other), 720.0));
+    // On Klipper too; the nozzle and the bed take no time on either.
+    let heats = "M190 S60\nM109 S220\nM191 S45\nM191 S35\n";
+    assert!(close(
+        estimate(heats, &other, Model::Klipper).seconds,
+        720.0
+    ));
+    assert!(close(timed(heats, &other), 720.0));
     // Bambu's own tool commands take up no filament.
     assert!(close(timed("T1000\nT255\nT65535\n", &bambu), 0.0));
     assert!(close(timed("T1\n", &bambu), 54.0));

@@ -61,16 +61,20 @@ fn h2d() -> Chosen {
     }
 }
 
-/// The filaments (from 0) each layer takes up, in turn, the tool in hand
-/// at a layer's start not counted again.
-fn layer_tools(model: &Model, set: &str) -> Vec<Vec<u32>> {
+fn gcode(model: &Model, set: &str) -> String {
     let overrides = Overrides {
         settings: Settings::from_json(set).unwrap(),
         ..Overrides::default()
     };
     let job = edge_engine::prepare(model.place(None).unwrap(), &h2d(), &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
-    let text = String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap();
+    String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap()
+}
+
+/// The filaments (from 0) each layer takes up, in turn, the tool in hand
+/// at a layer's start not counted again.
+fn layer_tools(model: &Model, set: &str) -> Vec<Vec<u32>> {
+    let text = gcode(model, set);
     let mut layers: Vec<Vec<u32>> = Vec::new();
     for line in text.lines() {
         if line.starts_with("; CHANGE_LAYER") {
@@ -122,4 +126,61 @@ fn each_nozzle_is_ordered_from_the_filament_it_holds() {
         assert!(switches <= 1, "layer {index}: {layers:?}");
         in_hand = taken.last().copied();
     }
+}
+
+/// The fastest each filament's outer walls are laid at, in mm/s.
+fn outer_walls(text: &str) -> [f64; 3] {
+    let mut fastest = [0.0_f64; 3];
+    let (mut tool, mut feed, mut outer) = (0, 0.0, false);
+    for line in text.lines() {
+        if let Some(role) = line.strip_prefix("; FEATURE: ") {
+            outer = role == "Outer wall";
+        } else if let Some(rest) = line.strip_prefix('T')
+            && let Some(taken) = rest.split_whitespace().next().and_then(|n| n.parse().ok())
+            && taken < 3
+        {
+            tool = taken;
+        } else if line.starts_with("G1 ") {
+            let word = |letter: char| {
+                (line.split_whitespace())
+                    .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+            };
+            feed = word('F').unwrap_or(feed);
+            if outer && word('X').is_some() && word('E').is_some_and(|e| e > 0.0) {
+                fastest[tool] = fastest[tool].max((feed / 60.0).round());
+            }
+        }
+    }
+    fastest
+}
+
+/// The H2D's process lists seven speeds, for each extruder's kinds of
+/// nozzle, and nothing says which nozzles are fitted: every filament prints
+/// at the first, whatever its number (PrintConfig.cpp `process_config_idx`).
+#[test]
+fn a_filament_does_not_read_the_speed_at_its_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = three_blocks(dir.path());
+    let set = |more: &str| {
+        format!(
+            r##"{{"filament_colour": ["#FF0000", "#00FF00", "#0000FF"],
+                "slow_down_for_layer_cooling": ["0", "0", "0"], "enable_prime_tower": "0",
+                "flush_volumes_matrix": ["0", "500", "300", "100", "0", "300", "10", "1000", "0"],
+                "flush_multiplier": ["1"],
+                "outer_wall_speed": ["100", "220", "210", "60", "190", "180", "170"]{more}}}"##
+        )
+    };
+    assert_eq!(outer_walls(&gcode(&model, &set(""))), [100.0; 3]);
+    // With values for each extruder, that of the one the grouping put it on.
+    let text = gcode(&model, &set(r#", "process_extruder_values": "1""#));
+    let map = text
+        .lines()
+        .find_map(|line| line.strip_prefix("; filament_map = "))
+        .unwrap();
+    let wanted: Vec<f64> = map
+        .split(',')
+        .map(|extruder| if extruder == "2" { 60.0 } else { 100.0 })
+        .collect();
+    assert!(wanted.contains(&60.0) && wanted.contains(&100.0), "{map}");
+    assert_eq!(outer_walls(&text).to_vec(), wanted, "{map}");
 }

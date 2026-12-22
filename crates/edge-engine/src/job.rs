@@ -323,17 +323,17 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
                 .to_owned(),
         );
     }
+    // The process's values go by each filament's flow too, where the
+    // project says it and the presets came over the project's settings.
+    if !flows.is_empty() && settings.get("filament_volume_type").is_none() {
+        settings.insert(
+            "filament_volume_type",
+            Value::Many(flows.iter().map(|flow| flow.name().to_owned()).collect()),
+        );
+    }
     // A printer laid out per extruder and nozzle variant: each extruder's
     // own variant's values.
     remarks.extend(variants::for_extruders(&mut settings));
-    if flows.contains(&Flow::HighFlow)
-        && (settings.texts("process_flow_support")).is_some_and(|support| support.len() > 1)
-    {
-        remarks.push(
-            "a filament prints at high flow, but the process preset's high-flow values are not followed: its standard ones are used"
-                .to_owned(),
-        );
-    }
     // The presets are named in the file, as the reference names them, for
     // whoever reads it back.
     if let Some((name, process)) = &chosen.process {
@@ -726,12 +726,13 @@ mod tests {
         let texts = |key: &str| job.settings.texts(key).unwrap().to_vec();
         assert_eq!(texts("nozzle_temperature"), ["215", "260"]);
         assert_eq!(texts("filament_flow_ratio"), ["1", "1.01"]);
-        // The process's own high-flow speeds are not followed, and it says so.
-        assert!(
-            job.remarks
-                .iter()
-                .any(|remark| remark.contains("high-flow values"))
-        );
+        // And the process's.
+        let speeds = [0, 1].map(|filament| {
+            let print = edge_gcode::PrintSettings::for_filament(&job.settings, filament).unwrap();
+            (print.outer_wall_speed, print.inner_wall_speed)
+        });
+        assert_eq!(speeds, [(200.0, 300.0), (500.0, 600.0)]);
+        assert!(job.remarks.is_empty(), "{:?}", job.remarks);
         let wrong = Overrides {
             settings: Settings::from_json(r#"{"filament_volume_type": ["fast"]}"#).unwrap(),
             ..Overrides::default()

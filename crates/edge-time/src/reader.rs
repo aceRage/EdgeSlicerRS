@@ -630,13 +630,14 @@ pub(crate) fn read<P: Planner>(
                 levelled = true;
                 planner.rest(line, 260.0);
             }
-            // Waiting for the chamber to warm, 720 s above 40 °C
-            // (GCodeProcessor.cpp `process_M191`).
-            "M191" if !klipper && word(&words, 'S').is_some_and(|heat| heat > 40.0) => {
+            // Waiting for the chamber to warm, 720 s above 40 °C, on any
+            // firmware (GCodeProcessor.cpp `process_M191`).
+            "M191" if word(&words, 'S').is_some_and(|heat| heat > 40.0) => {
                 planner.rest(line, 720.0);
             }
             // Klipper finishes its moves before it waits on a temperature
-            // or homes. How long the wait is, no file says.
+            // or homes. How long the wait is, no file says, and the
+            // reference counts none for the nozzle or the bed either.
             "M109" | "M190" | "G28" | "M1" | "M01" if klipper => planner.rest(line, 0.0),
             "SYNC" if flushing => {
                 if let Some(seconds) = word(&words, 'T').filter(|seconds| *seconds > 0.0) {

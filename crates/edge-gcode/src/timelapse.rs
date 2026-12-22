@@ -1007,6 +1007,32 @@ pub(crate) fn photos(
     }))
 }
 
+/// Whether a timelapse's G-code may leave the head somewhere else
+/// (GCodeProcessor.cpp `gcode_moves_toolhead`): a move with an axis or an
+/// arc's centre in it, a homing, probing or parking command, Bambu Lab's
+/// photo that parks (`M9711`), or anything that is no numbered `G` or `M`
+/// command, as a macro may do anything. Its shutter (`M971`), flags and
+/// comments do not.
+pub(crate) fn moves_the_head(text: &str) -> bool {
+    text.lines().any(|line| {
+        let code = line.split(';').next().unwrap_or_default().trim();
+        let Some(letter) = code.chars().next() else {
+            return false;
+        };
+        let rest = &code[letter.len_utf8()..];
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let number: Option<u32> = rest[..digits].parse().ok();
+        match (letter.to_ascii_uppercase(), number) {
+            ('M', Some(number)) => number == 9711,
+            ('G', Some(28 | 29 | 38 | 39 | 150 | 387)) => true,
+            ('G', Some(0..=3)) => (rest[digits..].split_whitespace())
+                .any(|word| word.starts_with(|c: char| "XYZIJK".contains(c.to_ascii_uppercase()))),
+            ('G', Some(_)) => false,
+            _ => true,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1058,6 +1084,34 @@ mod tests {
     /// Where the head already is when that is safe; nothing when nothing
     /// is; else along the edges, in 5 mm steps, the point nearest the
     /// farthest point (L1), or nearest the start and away from the camera.
+    #[test]
+    fn only_a_timelapse_that_may_move_the_head_loses_its_place() {
+        // As GCodeProcessor.cpp `gcode_moves_toolhead` tells them apart.
+        for moves in [
+            "M971 S11\nG1 X10",
+            "G1X10",
+            " g2 I3",
+            "G150.3",
+            "G28",
+            "M9711 M0 E0",
+            "TIMELAPSE_TAKE_FRAME",
+            "T1",
+        ] {
+            assert!(moves_the_head(moves), "{moves}");
+        }
+        for still in [
+            "",
+            "; G1 X10",
+            "M622.1 S1 ; X\nM1002 judge_flag timelapse\nM971 S11 C10 O0\nM623",
+            "G1 E-1 F1800",
+            "G0",
+            "G10",
+            "G92 E0",
+        ] {
+            assert!(!moves_the_head(still), "{still}");
+        }
+    }
+
     #[test]
     fn the_best_spot_is_the_nearest_safe_point() {
         let safe = [square([100.0, 100.0], [200.0, 200.0])];
