@@ -247,10 +247,6 @@ const SILENT: &[Silent] = &[
     // settings.
     silent("handle_hotend_as_extruder", Is("0")),
     // Support.
-    // Print.cpp `resolve_support_interface_temperatures`: the interface
-    // filament printed at this temperature, only where it prints nothing
-    // but support, so never with one filament printing.
-    silent("support_interface_nozzle_temperature", Is("0")).many(Many::Printing),
     // SupportParameters.hpp l.237: woven interface layers.
     gate(
         "support_interface_interlock",

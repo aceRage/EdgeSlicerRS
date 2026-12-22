@@ -178,7 +178,7 @@ impl Default for SupportSettings {
             raft_layers: 0,
             raft_contact_distance: 0.1,
             raft_expansion: 1.5,
-            independent_layer_height: true,
+            independent_layer_height: false,
             tree_tip_diameter: 0.8,
             tree_branch_diameter: 2.0,
             tree_branch_diameter_angle: 5.0,

@@ -166,6 +166,9 @@ pub struct Sliced {
     pub tower_settings: TowerSettings,
     /// Where the prime tower was moved to, on which plate, if it was.
     pub(crate) tower_moved_to: Option<(usize, f64, f64)>,
+    /// The filaments' own temperatures, where supports print at another
+    /// ([`crate::interface_temperature`]): what the file's settings name.
+    pub(crate) own_temperatures: std::collections::BTreeMap<String, String>,
     /// Where on the bed a bare model was put, when it was.
     pub centred: Option<(f64, f64)>,
     /// Elephant foot compensation in mm, and the layers it is spread over.
@@ -706,7 +709,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         closing_radius: (closing_radius, _),
         wall_loops,
         bed_type: _,
-        remarks,
+        mut remarks,
         calibration,
     } = job;
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
@@ -719,6 +722,28 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let custom_gcode = loaded.custom_gcode;
     let own = loaded.own;
     let (min, max) = loaded.bounds;
+
+    // What only supports print is printed at the temperature set for their
+    // dense layers (`crate::interface_temperature`).
+    let supported: Vec<(String, Option<&crate::OwnObject>)> = (0..objects.len().max(1))
+        .map(|at| {
+            let own = own.iter().find(|own| own.object == at);
+            let name = (own.map(|own| &own.name))
+                .or_else(|| instance_labels.get(at).map(|label| &label.name));
+            (name.cloned().unwrap_or_default(), own)
+        })
+        .collect();
+    let model: std::collections::BTreeSet<usize> = (bodies.iter())
+        .flat_map(|body| body_filaments(&settings, &own, body))
+        .chain(
+            (painted.iter())
+                .flat_map(|object| &object.facets)
+                .map(|facet| usize::from(facet.filament)),
+        )
+        .collect();
+    let (own_temperatures, unused) =
+        crate::interface_temperature::apply(&mut settings, &supported, &model)?;
+    remarks.extend(unused);
 
     let mut print = PrintSettings::from_settings(&settings)?;
     // What vase mode refuses (`crate::spiral`): the copies on the plate
@@ -4263,6 +4288,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         code_notes,
         plate_facts,
         tower_moved_to,
+        own_temperatures,
     })
 }
 
@@ -4968,6 +4994,11 @@ impl Sliced {
             print.own_heights = self.below.is_some();
             print.own_layers.clone_from(&self.own_layers);
             print.over_raft = over_raft(&|raft| raft.group == 0);
+            for (key, value) in &mut print.config {
+                if let Some(own) = self.own_temperatures.get(key) {
+                    value.clone_from(own);
+                }
+            }
             if let Some((plate, x, y)) = self.tower_moved_to {
                 state_tower_place(&mut print.config, plate, x, y);
             }
