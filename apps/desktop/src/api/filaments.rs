@@ -21,9 +21,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use edge_config::Settings;
 use edge_engine::{FlushBasis, Model, NEXT_COLOURS};
 use serde_json::{Value, json};
 
+use super::flushing::{self, Multiplier};
+use super::printers::machine_of;
 use super::{Choices, File, Project, Session, lock, needed, settings, whole};
 
 /// The calls answered here.
@@ -35,6 +38,10 @@ pub(super) const JSON: [&str; 3] = ["filament_edit", "flush_volumes", "flush_cal
 pub(super) struct FilamentChoices {
     pub(super) presets: Vec<String>,
     pub(super) over: Vec<BTreeMap<String, String>>,
+    /// For a step that set the flushing multiplier, the printer it was set
+    /// on and where the multiplier came from: put back only on that
+    /// printer, as another has its own.
+    pub(super) flushing: Option<(Option<String>, Multiplier)>,
 }
 
 impl FilamentChoices {
@@ -42,12 +49,21 @@ impl FilamentChoices {
         Self {
             presets: project.choices.filaments.clone(),
             over: project.choices.filament_over.clone(),
+            flushing: None,
         }
     }
 
     /// Puts these in the project's choices and answers what was there.
     pub(super) fn swap_into(self, project: &mut Project) -> Self {
-        let was = Self::of(project);
+        let mut was = Self::of(project);
+        if let Some((machine, multiplier)) = self.flushing {
+            if machine == machine_of(project) {
+                was.flushing = Some((machine, project.choices.flushing));
+                project.choices.flushing = multiplier;
+            } else {
+                was.flushing = Some((machine, multiplier));
+            }
+        }
         project.choices.filaments = self.presets;
         project.choices.filament_over = self.over;
         was
@@ -74,6 +90,12 @@ fn tidied(mut over: Vec<BTreeMap<String, String>>) -> Vec<BTreeMap<String, Strin
     over
 }
 
+/// The flushing multiplier of the settings a slice reads.
+fn multiplier_of(settled: &Settings) -> Option<f64> {
+    let values = settled.floats("flush_multiplier").ok().flatten()?;
+    values.first().copied().flatten()
+}
+
 impl Session {
     pub(super) fn filaments_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
@@ -84,15 +106,24 @@ impl Session {
         }
     }
 
+    /// The settings a slice would read now; none while they cannot be put
+    /// together (a preset is missing).
+    fn sliced_with(&self, choices: &Choices, file: Option<&File>) -> Option<Settings> {
+        let basis = self.basis(choices, file).ok()?;
+        let overrides = settings::overrides(choices, &basis);
+        edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref()).ok()
+    }
+
     /// What working out flushing volumes needs of each filament, from the
     /// settings a slice would read now; a filament past their end reads
     /// the last, as one added does.
-    fn flush_basis(&self, choices: &Choices, file: Option<&File>, count: usize) -> FlushBasis {
-        let settled = self.basis(choices, file).ok().and_then(|basis| {
-            let overrides = settings::overrides(choices, &basis);
-            edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref()).ok()
-        });
-        let Some(settled) = settled else {
+    pub(super) fn flush_basis(
+        &self,
+        choices: &Choices,
+        file: Option<&File>,
+        count: usize,
+    ) -> FlushBasis {
+        let Some(settled) = self.sliced_with(choices, file) else {
             return FlushBasis {
                 minimums: vec![0; count],
                 support: vec![false; count],
@@ -122,8 +153,7 @@ impl Session {
     /// an edit starts from what is sliced. None for any other project.
     ///
     /// **Differs** from the reference's window, which gives such a project
-    /// the default 280 mm³ from each to each at a multiplier of 0.3 when it
-    /// opens it (PresetBundle.cpp `load_config_file_config`, `project_config`
+    /// the default 280 mm³ from each to each when it opens it (PresetBundle.cpp `load_config_file_config`, `project_config`
     /// from the defaults) and works volumes out only when a colour changes,
     /// a filament is added or "Re-calculate" is pressed: it shows, slices
     /// and saves that under-purge. The app slices what the command line
@@ -137,10 +167,7 @@ impl Session {
         if !model.flushing_from_colours() {
             return None;
         }
-        let basis = self.basis(choices, file).ok()?;
-        let overrides = settings::overrides(choices, &basis);
-        let settled =
-            edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref()).ok()?;
+        let settled = self.sliced_with(choices, file)?;
         let matrix: Vec<f64> = settled
             .floats("flush_volumes_matrix")
             .ok()
@@ -148,11 +175,7 @@ impl Session {
             .into_iter()
             .map(|volume| volume.unwrap_or(0.0))
             .collect();
-        let multiplier = settled
-            .floats("flush_multiplier")
-            .ok()
-            .flatten()
-            .and_then(|values| values.first().copied().flatten())?;
+        let multiplier = multiplier_of(&settled)?;
         // A filament past the colours named (one an object prints in) as
         // the list is laid out for it.
         let (_, vector) = model.flush_volumes();
@@ -184,19 +207,10 @@ impl Session {
             Some((matrix, multiplier)) => (matrix, Some(multiplier)),
             None => (model.flush_volumes().0, model.flush_multiplier()),
         };
-        // What a slice reads: the project's own, else the presets', else
-        // the reference's default.
-        let multiplier = held.or_else(|| {
-            let basis = self.basis(&choices, stage.file.as_deref()).ok()?;
-            let overrides = settings::overrides(&choices, &basis);
-            let settled =
-                edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref()).ok()?;
-            settled
-                .floats("flush_multiplier")
-                .ok()
-                .flatten()
-                .and_then(|values| values.first().copied().flatten())
-        });
+        let multiplier = self
+            .sliced_with(&choices, stage.file.as_deref())
+            .and_then(|settled| multiplier_of(&settled))
+            .or(held);
         Ok(json!({
             "count": count,
             "colours": model.filament_colours(),
@@ -296,6 +310,8 @@ impl Session {
                 .map_err(|e| e.to_string())?;
         }
         let mut used_colour = false;
+        // What the dialog sets the multiplier to is kept with the printer.
+        let mut set_multiplier = None;
         let done = match op {
             "add" => {
                 let colour = match args.get("colour").and_then(Value::as_str) {
@@ -361,16 +377,29 @@ impl Session {
                     .get("multiplier")
                     .and_then(Value::as_f64)
                     .ok_or("multiplier: a number is needed")?;
-                let (now, held) = match &worked_out {
-                    Some((matrix, multiplier)) => (matrix.clone(), Some(*multiplier)),
-                    None => (model.flush_volumes().0, model.flush_multiplier()),
+                let settled = self.sliced_with(&choices, stage.file.as_deref());
+                let held = settled.as_ref().and_then(multiplier_of);
+                let now = match &worked_out {
+                    Some((matrix, _)) => matrix.clone(),
+                    None => model.flush_volumes().0,
                 };
-                if now == matrix && held == Some(multiplier) {
+                if now == matrix && held.or(model.flush_multiplier()) == Some(multiplier) {
                     return self.edited(stage.id, json!({ "done": null }));
                 }
-                model
-                    .set_flush_volumes(bed.as_ref(), &matrix, multiplier)
-                    .map_err(|e| e.to_string())?;
+                // Sliced with presets, the multiplier is the printer's: the
+                // project's own stays for its own settings.
+                let own = model.flush_multiplier().filter(|_| choices.from_presets);
+                for multiplier in [Some(multiplier), own].into_iter().flatten() {
+                    model
+                        .set_flush_volumes(bed.as_ref(), &matrix, multiplier)
+                        .map_err(|e| e.to_string())?;
+                }
+                let now = if choices.from_presets {
+                    Multiplier::Kept(multiplier)
+                } else {
+                    Multiplier::Own
+                };
+                set_multiplier = Some((now, flushing::kept(multiplier, settled.as_ref())));
                 "Flushing volumes"
             }
             "apply_all" => {
@@ -405,6 +434,10 @@ impl Session {
                 state.next_colour += 1;
             }
             let project = &mut state.projects[at];
+            let machine = machine_of(project);
+            if let Some((now, _)) = &set_multiplier {
+                wanted.flushing = Some((machine.clone(), *now));
+            }
             let still = match (&project.file, &stage.file) {
                 (Some(now), Some(then)) => Arc::ptr_eq(now, then),
                 (None, None) => true,
@@ -434,6 +467,11 @@ impl Session {
                 json!({ "colours": true })
             };
             super::printers::remember(&mut state, at, &presets);
+            if let (Some((_, multiplier)), Some(machine)) = (set_multiplier, machine) {
+                super::printers::keep(&mut state, |data| {
+                    data.printers.entry(machine).or_default().flush_multiplier = multiplier;
+                });
+            }
         }
         self.edited(stage.id, json!({ "done": done }))
     }

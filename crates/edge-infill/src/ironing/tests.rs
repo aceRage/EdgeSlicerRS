@@ -330,9 +330,9 @@ fn faces_are_what_has_nothing_over_it_and_nothing_under_it() {
         outer_width: 0,
         second_bridge: None,
         interface: false,
+        held_up: false,
         top_growth: None,
         bottom_growth: None,
-        held_up: false,
     };
     let faces = exposed(&slices, &slices, &shells).unwrap();
     let sizes: Vec<(f64, f64)> = faces

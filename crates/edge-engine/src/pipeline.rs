@@ -213,6 +213,9 @@ pub struct Sliced {
     /// contouring. And whether a contoured move is slowed for its height.
     contours: Vec<Vec<edge_contour::LayerProfiles>>,
     pub supports: Vec<Vec<ExtrusionPath>>,
+    /// Where on each layer a move to a line of a support's body needs no
+    /// retraction.
+    pub support_islands: Vec<Vec<ExPolygon>>,
     /// The group of objects each support line is of, and the settings
     /// each group is sliced by where they are not the plate's
     /// (`crate::layering::Layering::groups`, from 1).
@@ -548,7 +551,7 @@ fn supports_by_object(
     annotations: &edge_support::Annotations,
     groups: Vec<Vec<edge_support::PartGroup>>,
     raft: Option<&edge_support::Raft>,
-) -> Result<Vec<Vec<ExtrusionPath>>, edge_support::SupportError> {
+) -> Result<edge_support::Supports, edge_support::SupportError> {
     if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
         let annotations = &edge_support::Annotations {
@@ -584,7 +587,10 @@ fn supports_by_object(
     let own_blockers = split(&as_slices(&annotations.blockers));
     let own_blocking = split(&as_slices(&annotations.blocking_volumes));
     let under = raft.map_or(0, edge_support::Raft::count);
-    let mut supports: Vec<Vec<ExtrusionPath>> = vec![Vec::new(); under + outlines.len()];
+    let mut supports = edge_support::Supports {
+        lines: vec![Vec::new(); under + outlines.len()],
+        islands: vec![Vec::new(); under + outlines.len()],
+    };
     let mut groups = groups.into_iter();
     for (at, object) in objects.iter().enumerate() {
         let groups = groups.next().unwrap_or_default();
@@ -607,11 +613,28 @@ fn supports_by_object(
             &own_annotations,
             raft,
         )?;
-        for (layer, paths) in supports.iter_mut().zip(made) {
+        for (layer, paths) in supports.lines.iter_mut().zip(made.lines) {
             layer.extend(paths);
+        }
+        for (layer, islands) in supports.islands.iter_mut().zip(made.islands) {
+            unite(layer, islands)?;
         }
     }
     Ok(supports)
+}
+
+/// Adds one object's support islands to a layer's. Where those of two
+/// objects overlap they are made one, as they are asked about together.
+pub(crate) fn unite(
+    layer: &mut Vec<ExPolygon>,
+    islands: Vec<ExPolygon>,
+) -> Result<(), edge_clip::ClipError> {
+    let apart = layer.is_empty() || islands.is_empty();
+    layer.extend(islands);
+    if !apart {
+        *layer = edge_clip::union_ex(layer)?;
+    }
+    Ok(())
 }
 
 /// A layer's outlines moved out by `contour` and its holes made larger
@@ -775,11 +798,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         placed,
         mut settings,
         layer_height: (layer_height, _),
-        first_layer_height: (first_layer_height, _),
+        first_layer_height: (mut first_layer_height, _),
         closing_radius: (closing_radius, _),
         wall_loops,
         bed_type: _,
-        remarks,
+        mut remarks,
         calibration,
     } = job;
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
@@ -792,6 +815,34 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let custom_gcode = loaded.custom_gcode;
     let own = loaded.own;
     let (min, max) = loaded.bounds;
+
+    // Nozzles of two sizes: a first layer only the larger prints on the bed
+    // is sized for it, here, so that slicing, brim, skirt, the prime tower
+    // and the G-code all read one height (PrintApply.cpp).
+    if calibration.is_none() && crate::nozzle_process::mixed(&settings)?.is_some() {
+        let printing = printing(&settings, &own, &bodies, &painted);
+        let rafts = (own.iter().flat_map(|object| &object.settings))
+            .any(|(key, value)| key == "raft_layers" && value.trim() != "0")
+            || settings.integer("raft_layers")?.unwrap_or(0) > 0;
+        let first =
+            crate::nozzle_process::first_layer(&settings, &printing, first_layer_height, rafts)?;
+        if let Some(height) = first.raised {
+            first_layer_height = height;
+            settings.insert(
+                "initial_layer_print_height",
+                edge_config::Value::One(format!("{}", (height * 100.0).round() / 100.0)),
+            );
+        }
+        remarks.extend(first.note);
+        let used: Vec<usize> = (printing.into_iter())
+            .flat_map(|one| one.filaments)
+            .collect();
+        remarks.extend(crate::nozzle_process::layer_height_notes(
+            &settings,
+            &used,
+            layer_height,
+        )?);
+    }
 
     let mut print = PrintSettings::from_settings(&settings)?;
     // What vase mode refuses (`crate::spiral`): the copies on the plate
@@ -2023,7 +2074,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             Vec::new()
         };
-        let mut supports = supports_by_object(
+        let edge_support::Supports {
+            lines: mut supports,
+            islands: support_islands,
+        } = supports_by_object(
             &outlines,
             &middles,
             middle,
@@ -2880,6 +2934,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             contours,
             support_group: Vec::new(),
             support_filament,
+            support_islands,
             supports,
             support,
             infill,
@@ -2926,6 +2981,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         shelter,
         contours,
         supports,
+        support_islands,
         support_group,
         support_filament,
         support,
@@ -3496,12 +3552,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
     // On two nozzles a project may carry a flush matrix to each (2 × n × n
     // values, as Bambu Studio writes an H2D project): a change is priced
-    // at the matrix of the nozzle the new filament prints from. The
-    // reference reads those values as one square of floor(sqrt(2 n²))
-    // filaments (ToolOrdering.cpp `reorder_extruders_for_minimum_flush_volume`:
-    // `number_of_extruders = sqrt(flush_matrix.size())`), rows out of
-    // place; that is a flaw and is not followed. With one matrix for
-    // both the two read the same.
+    // at the matrix of the nozzle the new filament prints from, as the
+    // reference does (`flush_matrix_for_changes`).
     //
     // Where the grouping placed the filaments on two extruders and the
     // order goes by the matrix (a Bambu tower, on or off, or purging in
@@ -4552,6 +4604,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         shelter,
         contours,
         supports,
+        support_islands,
         around,
         skirt_loops,
         brim_shares,
@@ -4639,6 +4692,7 @@ pub(crate) struct ObjectStage {
     pub(crate) shelter: Vec<Vec<ExPolygon>>,
     pub(crate) contours: Vec<Vec<edge_contour::LayerProfiles>>,
     pub(crate) supports: Vec<Vec<ExtrusionPath>>,
+    pub(crate) support_islands: Vec<Vec<ExPolygon>>,
     /// The group (`crate::layering::Layering::groups`, from 1; 0 the
     /// plate's) each support line is of. Empty where there is one.
     pub(crate) support_group: Vec<Vec<usize>>,
@@ -5469,6 +5523,7 @@ impl Sliced {
                         None => &[],
                     },
                     support_own: &support_own[entry],
+                    support_islands: &self.support_islands[index],
                     loops: &own.loops,
                     islands: &own.islands,
                     paths: &self.fills_by[*filament][index],
@@ -5748,6 +5803,108 @@ fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Ve
     features.within(crate::regions::filaments_in(plate)).used()
 }
 
+/// Everything of a plate that prints, with the height above its object's
+/// bottom it starts at (AdaptiveLayerMerge.cpp
+/// `mixed_plate_bed_first_layer`): parts, modifiers and height ranges with
+/// filaments of their own, colour painted on, supports and rafts in a
+/// filament chosen for them, which start on the bed, and the prime tower
+/// where a filament is set for it. A sunk object is measured from the bed.
+fn printing(
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> Vec<crate::nozzle_process::Printing> {
+    use crate::nozzle_process::Printing;
+    let bottom = |mesh: &Mesh| mesh.bounds().map(|(low, _)| f64::from(low[2]));
+    let base_of = |object: Option<usize>| -> f64 {
+        (bodies.iter().filter(|body| body.object == object))
+            .filter_map(|body| bottom(&body.solid))
+            .reduce(f64::min)
+            .unwrap_or(0.0)
+            .max(0.0)
+    };
+    // What a modifier or a height range prints in filaments of its own.
+    let theirs = |filament: Option<usize>, settings: &[(String, String)]| -> Vec<usize> {
+        const FEATURES: [&str; 6] = [
+            "wall_filament",
+            "outer_wall_filament",
+            "sparse_infill_filament",
+            "solid_infill_filament",
+            "top_surface_filament",
+            "bottom_surface_filament",
+        ];
+        let named = (settings.iter())
+            .filter(|(key, _)| key == "extruder" || FEATURES.contains(&key.as_str()))
+            .filter_map(|(_, value)| value.trim().parse().ok());
+        (filament.into_iter().chain(named))
+            .filter(|filament| *filament > 0)
+            .collect()
+    };
+    let mut all: Vec<Printing> = Vec::new();
+    for body in bodies {
+        if let Some(low) = bottom(&body.solid) {
+            all.push(Printing {
+                filaments: body_filaments(plate, own, body),
+                from: low - base_of(body.object),
+            });
+        }
+    }
+    for object in own {
+        let base = base_of(Some(object.object));
+        for volume in &object.volumes {
+            if volume.kind == edge_3mf::PartKind::Modifier
+                && let Some(low) = bottom(&volume.mesh)
+            {
+                all.push(Printing {
+                    filaments: theirs(volume.filament, &volume.settings),
+                    from: low - base,
+                });
+            }
+        }
+        for range in &object.ranges {
+            all.push(Printing {
+                filaments: theirs(None, &range.settings),
+                from: range.min_z - base,
+            });
+        }
+    }
+    for object in painted {
+        let base = (object.parts.iter().filter_map(bottom))
+            .reduce(f64::min)
+            .unwrap_or(0.0)
+            .max(0.0);
+        for facet in object.facets.iter().filter(|facet| facet.filament > 0) {
+            let low = facet.corners.iter().map(|corner| corner[2]);
+            all.push(Printing {
+                filaments: vec![usize::from(facet.filament)],
+                from: f64::from(low.fold(f32::INFINITY, f32::min)) - base,
+            });
+        }
+    }
+    let mut objects: Vec<Option<usize>> = bodies.iter().map(|body| body.object).collect();
+    objects.sort_unstable();
+    objects.dedup();
+    for object in objects {
+        let set = own.iter().find(|own| Some(own.object) == object);
+        all.push(Printing {
+            filaments: support_filaments(plate, set),
+            from: 0.0,
+        });
+    }
+    let whole = |key: &str| (plate.text(key)).and_then(|text| text.trim().parse::<usize>().ok());
+    if whole("enable_prime_tower") == Some(1)
+        && let Some(filament) = whole("wipe_tower_filament").filter(|filament| *filament > 0)
+    {
+        all.push(Printing {
+            filaments: vec![filament],
+            from: 0.0,
+        });
+    }
+    all.retain(|one| !one.filaments.is_empty());
+    all
+}
+
 /// The filaments, from 1, chosen for an object's supports where it has
 /// any (MixedFilamentCliGates.cpp `append_support_filament_ids`).
 fn support_filaments(plate: &Settings, own: Option<&crate::OwnObject>) -> Vec<usize> {
@@ -5976,6 +6133,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_prints_is_measured_from_its_objects_bottom() {
+        let block = |low: f32, high: f32| Mesh {
+            vertices: vec![[0.0, 0.0, low], [9.0, 0.0, low], [0.0, 9.0, high]],
+            triangles: vec![[0, 1, 2]],
+        };
+        let body = |filament: usize, object: usize, low: f32| Body {
+            solid: block(low, low + 3.0),
+            cut: None,
+            negative: None,
+            filament,
+            given: true,
+            part: None,
+            object: Some(object),
+            negative_cut: None,
+        };
+        // A part on another, both 1 mm up; an object sunk 2 mm in the bed
+        // whose second part starts at 0.5 mm.
+        let bodies = [
+            body(1, 0, 1.0),
+            body(2, 0, 4.0),
+            body(1, 1, -2.0),
+            body(3, 1, 0.5),
+        ];
+        let settings = |json: &str| Settings::from_json(json).unwrap();
+        let plain = settings(r#"{"filament_diameter": ["1.75", "1.75", "1.75"]}"#);
+        let found: Vec<(Vec<usize>, f64)> = (printing(&plain, &[], &bodies, &[]).into_iter())
+            .map(|one| (one.filaments, one.from))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (vec![1], 0.0),
+                (vec![2], 3.0),
+                (vec![1], -2.0),
+                (vec![3], 0.5)
+            ]
+        );
+        // The filament set for the tower prints from the bed, with a tower.
+        for (on, count) in [("1", 5), ("0", 4)] {
+            let tower = settings(&format!(
+                r#"{{"filament_diameter": ["1.75", "1.75", "1.75"],
+                    "enable_prime_tower": "{on}", "wipe_tower_filament": "2"}}"#
+            ));
+            assert_eq!(printing(&tower, &[], &bodies, &[]).len(), count);
+        }
+        // So do supports in filaments chosen for them, each object's, where
+        // it has any.
+        for (on, count) in [("1", 6), ("0", 4)] {
+            let supported = settings(&format!(
+                r#"{{"filament_diameter": ["1.75", "1.75", "1.75"],
+                    "enable_support": "{on}", "support_filament": "0",
+                    "support_interface_filament": "3"}}"#
+            ));
+            let found = printing(&supported, &[], &bodies, &[]);
+            assert_eq!(found.len(), count);
+            for one in &found[4..] {
+                assert_eq!((&one.filaments, one.from), (&vec![3], 0.0));
+            }
+        }
+    }
+
+    #[test]
     fn the_first_layers_hull_reaches_out_to_the_skirt_with_or_without_loops() {
         // A 20 mm cube in the middle of a 256 mm bed, Bambu Lab's
         // settings: a skirt one layer high with no loops, 2 mm off. The
@@ -6170,7 +6389,8 @@ mod tests {
             Vec::new(),
             None,
         )
-        .unwrap();
+        .unwrap()
+        .lines;
         // Each shelf's supports are the same, moved with it.
         let (dx, dy) = (
             objects[1].2.x - objects[0].2.x,

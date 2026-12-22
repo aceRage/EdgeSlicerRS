@@ -153,18 +153,21 @@ pub(crate) struct Reaching {
     /// Whether those are a tree's branches, drawn as walls down to the
     /// bed, and not the columns of normal supports.
     pub trees: bool,
+    /// What the supports cover on every layer, those over the raft too.
+    pub islands: Vec<Vec<ExPolygon>>,
 }
 
 /// The lines of the raft under a part whose first layer is `stands` and
 /// whose layers are `layer_height` thick, with what reaches into it of its
-/// supports; the part's middle at the origin.
+/// supports; the part's middle at the origin. And what is covered on the
+/// contact layer, the raft's last ([`crate::Supports::islands`]).
 pub(crate) fn lay(
     raft: &Raft,
     stands: &[ExPolygon],
     reaching: &Reaching,
     layer_height: f64,
     settings: &SupportSettings,
-) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
+) -> Result<(Vec<Vec<ExtrusionPath>>, Vec<ExPolygon>), SupportError> {
     let union = |a: &[ExPolygon], b: &[ExPolygon]| edge_clip::union_ex(&[a, b].concat());
     let count = raft.layers.len();
     let body = |index: usize| reaching.bodies.get(index).map_or(&[][..], Vec::as_slice);
@@ -217,8 +220,9 @@ pub(crate) fn lay(
                 &mut out[0],
             )?;
         }
+        let top = union(&contact, &reaching.beside)?;
         fill(
-            &union(&contact, &reaching.beside)?,
+            &top,
             close,
             raft.dense_angle(0, angle),
             Role::SupportInterface,
@@ -226,7 +230,7 @@ pub(crate) fn lay(
             Laid::Base,
             &mut out[0],
         )?;
-        return Ok(out);
+        return Ok((out, union(&top, &columns)?));
     }
 
     // Columns stand on the raft: its base is under them as under the
@@ -306,7 +310,8 @@ pub(crate) fn lay(
             )?;
         }
     }
-    Ok(out)
+    let covered = union(&union(&contact, &reaching.beside)?, body(count - 1))?;
+    Ok((out, covered))
 }
 
 /// The body of a support on the bed grown by `spread`, off `trimming`: in

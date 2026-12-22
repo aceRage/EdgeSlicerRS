@@ -424,6 +424,7 @@ mod tests {
             around: &[],
             support: &[],
             support_own: &[],
+            support_islands: &[],
             loops: &[],
             islands: &[],
             paths,

@@ -1428,23 +1428,29 @@ Known gap: typed settings (values are text until a stage needs them).
     filament's is on (GCode.cpp `set_extruders`). One thing is narrower: the walls looked for beside a seam are
     the island's loops, where the reference also has the walls of thin
     parts that are not loops among them.
-  - Order of fill and supports: the fill of an island comes in parts,
-    one for each area filled, of whatever kind. The parts are chained by
-    their closest ends from where the nozzle is, the shortest hop
-    between two ends first, and then the lines of each part the same
-    way, so an area is finished before the next is begun
-    (ShortestPath.cpp `chain_segments_greedy_constrained_reversals_`,
-    which `chain_and_reorder_extrusion_entities` orders with). Where
+  - Order of fill and supports: the lines of an island's fill are
+    chained by their closest ends from where the nozzle is, the shortest
+    hop between two ends first, whichever areas they fill: an area is
+    left and come back to where that travels less (GCode.cpp
+    `ObjectByExtruder::Island::Region::append` hands them on one by one,
+    ShortestPath.cpp `chain_segments_greedy_constrained_reversals_`
+    chains them). A grid's lines are never turned round, so the way they
+    are laid changes from layer to layer as they are made. Where
     that chain would turn round a line that may not be turned, a swept
     surface or a tree branch's wall, the lines are taken nearest first
     instead, as there. The gap fill of a top or bottom surface whose
-    lines may be reordered is one more of its lines, chained with them
-    (FillBase.cpp `_create_gap_fill` adds it to the surface's
-    collection); that of a surface laid in turn (monotonic) is a part of
-    its own, where the reference slips each gap line in among the
-    surface's lines (`insert_gap_fill`, not followed yet). Gap fill
-    between walls and supports are chained the same way, each kind by
-    itself. Islands are taken nearest first from the nozzle, on purpose:
+    lines may be reordered is one more line among them; that of a surface
+    laid in turn (monotonic) goes in among the surface's lines. Supports
+    are chained the same way, bodies and dense layers together.
+    Holes side by side in an island are taken in the order that travels
+    little between their seams, from the nozzle, on purpose: the reference
+    chains them from the middle of the object by the first point of each
+    loop (PerimeterGenerator.cpp `traverse_loops`, `zero_point`); on the
+    U1's `holes` the nozzle travels 14.1 m where the reference's travels
+    17.0 m. A round part can still travel further here, 64 m against 43 on
+    a 78 mm cylinder with a grid: many joins between its fill lines are
+    equally long, and which of them are taken falls out differently.
+    Islands are taken nearest first from the nozzle, on purpose:
     the reference takes an object's islands in the order of its layer's
     `lslices` (GCode.cpp `process_layer`, "FIXME order islands?"), a
     chain of their outlines' first points that does not start from the
@@ -1460,8 +1466,10 @@ Known gap: typed settings (values are text until a stage needs them).
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
     an overhanging wall.
-    A move between support lines always retracts;
-    the reference leaves it out inside one island of support.
+    A move to a line of a support's body goes unretracted inside one
+    island of support, dense layers and all, on any layer but those of a
+    raft under its contact layer (`support_islands`); a move to a dense
+    line always retracts, as there.
   - Travel round the walls (`reduce_crossing_wall`): every travel whose
     start is known is routed as the reference routes it
     (AvoidCrossingPerimeters.cpp, GCode.cpp `travel_to`). A move in the
@@ -1891,7 +1899,8 @@ Known gap: typed settings (values are text until a stage needs them).
     the speed the tower is laid at (the first layer's, or
     `wipe_tower_max_purge_speed` held to the infill's) up to all of it
     (`toolchange_Wipe`); with `wipe_tower_stagger_toolchange_start` each
-    change starts its rows somewhere else in its block, in turn. The
+    change starts its rows somewhere else in its block, in turn (on
+    Bambu's tower at the next of its block's four corners). The
     tower's lines lay their own cross-section, no flow ratio applied, as
     the reference's tower writes them, at `initial_layer_acceleration` on
     the first layer and `prime_tower_acceleration` above it, or
@@ -2331,8 +2340,23 @@ its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
 PreCoolingInjector, placed by the file's time); copies printed one after
 another take the plate's own `filament_map` (GCode.cpp `_do_export`,
-`group_by_plate_map`); a matrix to each nozzle (2 × n × n) is read per
-nozzle everywhere, where the reference reads it as one square. Nozzles
+`group_by_plate_map`); a flush matrix to each nozzle (2 × n × n) is read
+per nozzle everywhere, and a matrix whose diagonal is not nought, as one
+saved out of place by an earlier EdgeSlicer, is reported on the
+command line, with the advice to have the flushing volumes worked out
+again (2026-12-22; the reference's desktop app does that on loading); one
+for fewer filaments than the project has is filled out from the
+filaments' own volumes (`flush_volumes_vector`), with a note, where the
+reference takes the largest volume the matrix has. What
+the firmware flushes, here and on the H2S, P2S and A2L (`;VG1 E` between
+`; VFLUSH_START` and `; VFLUSH_END`) is counted in the time, for the file's
+total and not for when to pre-heat, and in the filament used; each extruder's
+hotend cools and heats at the rate of its own nozzle variant
+(`hotend_cooling_rate`, `hotend_heating_rate`: on the H2C the right
+one's 3.4 and 13.3 °C/s), in the change G-code's waits (`SYNC T`), in the
+pre-heating and on the tower. On the H2C the templates read each rack
+nozzle's own diameter and kind (`nozzle_diameter_at_nozzle_id`), and the
+start G-code those of the nozzle the first filament prints from. Nozzles
 of two sizes (0.4 + 0.6) print each filament with a system process of its
 nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
@@ -2340,6 +2364,17 @@ nozzle's size (EdgeSlicer's per-nozzle processes,
 filament's purge and ramming at its own nozzle's width over a structure
 of the finest nozzle's (WipeTower.cpp `tool_line_width`, 100 % of the
 reference's tower lines on the fixtures where the tool order agrees).
+Where only the larger nozzle prints on the bed, the first layer is half
+its diameter instead of the height set, or the highest from there down to a
+quarter that the finer nozzle's parts clear (2026-12-22;
+AdaptiveLayerMerge.cpp `mixed_plate_bed_first_layer`: 0.3 mm for a 0.6
+nozzle under a 0.4's part, as the reference's file has it), and that is
+said; so is a layer height outside the finest nozzle's range, or of which no
+whole number falls in the larger's. The reference then also lays the
+tower in slabs, each nozzle's at its own width, which is not done: the
+tower stays at the finest nozzle's width there. With both nozzles on the bed
+and a first layer too thin for the larger the reference lays that nozzle's
+first layers as one slab; here they are printed as they are, with a note.
 A filament pinned to a rack nozzle of another size prints the same way,
 with a process of that size (the reference's size tools, "T2:0.6").
 Refused there: an automatic filament map, layers the reference would

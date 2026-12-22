@@ -38,9 +38,9 @@
 mod filament_rules;
 pub(super) mod items;
 pub(super) mod kept;
+mod needs;
 mod printer_rules;
 mod rules;
-mod spiral;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,6 +51,8 @@ use std::{
 use edge_config::{Settings, Value as Setting};
 use edge_engine::{Chosen, Overrides};
 use serde_json::{Value, json};
+
+pub(super) use needs::Pair;
 
 use super::{
     Choices, File, Session,
@@ -631,6 +633,11 @@ pub(super) fn overrides(choices: &Choices, basis: &Basis) -> Overrides {
             }
         }
     }
+    let printer = basis.chosen.machine.as_ref().map(|(_, printer)| printer);
+    let project = basis.project.as_deref();
+    if let Some(multiplier) = choices.flushing.over(choices, printer, project) {
+        settings.insert("flush_multiplier", multiplier);
+    }
     let filaments = choices
         .filament_over
         .iter()
@@ -779,7 +786,7 @@ impl Session {
     /// filament's) back (`reset`). A value the option does not take, or
     /// one the engine would stop at, is refused and nothing is changed.
     pub(super) fn settings_set(&self, args: &Value, book: Book) -> Result<Value, String> {
-        let (id, mut choices, file, filaments) = {
+        let (id, mut choices, file, filaments, declined) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
             (
@@ -787,8 +794,11 @@ impl Session {
                 project.choices.clone(),
                 project.file.clone(),
                 project.filament_count(),
+                project.kept_gaps.clone(),
             )
         };
+        // A No to the offer of no gap under the support's interface.
+        let mut declines = None;
         let asked = Self::asked(args, book, filaments)?;
         let was = choices.clone();
         let basis = self.basis(&choices, file.as_deref())?;
@@ -837,37 +847,32 @@ impl Session {
                     over_mut(&mut choices, book, asked.filament).remove(name);
                 }
                 Some(value) => {
-                    let mut value = checked(option, value)?;
-                    // Vase mode turned on where the settings do not suit
-                    // it: the person is asked first (`spiral`), and the
-                    // answer, given with the same call again, changes
-                    // them or leaves vase mode off.
-                    let mut forced: Vec<(&str, &str)> = Vec::new();
-                    if book == Book::Process && name == "spiral_mode" && value == "1" {
-                        let mut off = choices.clone();
-                        over_mut(&mut off, book, asked.filament)
-                            .insert(name.to_owned(), "0".to_owned());
-                        let settled = edge_engine::settled(
-                            &basis.chosen,
-                            &overrides(&off, &basis),
-                            basis.project.as_deref(),
-                        )
-                        .map_err(|e| e.to_string())?;
-                        if !spiral::suits(&settled) {
-                            match args.get("answer").and_then(Value::as_str) {
-                                None => {
-                                    return Ok(json!({
-                                        "question": {
-                                            "key": name,
-                                            "text": spiral::question(&settled),
-                                            "answers": ["yes", "no"],
-                                        }
-                                    }));
+                    let value = checked(option, value)?;
+                    // The settings that need one another: what the
+                    // reference changes with this one, by itself or once
+                    // the person has answered (`needs`). A question goes
+                    // back in place of the change; the same call again
+                    // with one answer more goes on from there.
+                    let mut brought = BTreeMap::new();
+                    if book == Book::Process {
+                        let answers = needs::answers(args)?;
+                        let edit = process_edit(name, option, &value, &choices, &basis);
+                        if let Some((settled, preset_style)) = edit {
+                            let edit = needs::Edit {
+                                key: name,
+                                settled,
+                                scope: needs::Scope::Global,
+                                filaments,
+                                preset_style,
+                                declined: &declined,
+                            };
+                            match needs::settle(edit, &answers) {
+                                Ok(outcome) => {
+                                    brought = outcome.changes;
+                                    declines = outcome.declined;
                                 }
-                                Some("yes") => forced = spiral::FORCED.to_vec(),
-                                Some("no") => value = "0".to_owned(),
-                                Some(other) => {
-                                    return Err(format!("{other} is not an answer to it"));
+                                Err(question) => {
+                                    return Ok(json!({ "question": question.json(name) }));
                                 }
                             }
                         }
@@ -877,7 +882,9 @@ impl Session {
                     let options = &pages(book).options;
                     let own = over_mut(&mut choices, book, asked.filament);
                     let wanted = std::iter::once((name, value.as_str())).chain(
-                        (forced.iter().copied()).filter(|(key, _)| options.contains_key(*key)),
+                        (brought.iter())
+                            .map(|(key, value)| (key.as_str(), value.as_str()))
+                            .filter(|(key, _)| options.contains_key(*key)),
                     );
                     for (name, value) in wanted {
                         if preset.get(name).is_some_and(|preset| preset == value) {
@@ -930,9 +937,44 @@ impl Session {
                 project.forget();
             }
             project.choices = current;
+            project.kept_gaps.extend(declines);
         }
         Ok(described(id, asked, &choices, &basis, filaments))
     }
+}
+
+/// The settings with a process option set to `value`, over the reference's
+/// defaults, and the support style the preset has: what [`needs`] goes by.
+/// None where the option has that value already (nothing is changed), or
+/// the settings do not come together without it.
+fn process_edit(
+    key: &str,
+    option: &Described,
+    value: &str,
+    choices: &Choices,
+    basis: &Basis,
+) -> Option<(Settings, Option<String>)> {
+    let settled = edge_engine::settled(
+        &basis.chosen,
+        &overrides(choices, basis),
+        basis.project.as_deref(),
+    )
+    .ok()?;
+    let mut complete = edge_config::reference_defaults().clone();
+    complete.overlay(&settled);
+    let was = complete.get(key).cloned();
+    if was.as_ref().is_some_and(|was| shown(option, was) == value) {
+        return None;
+    }
+    complete.insert(key.to_owned(), held(option, value, was.as_ref()));
+    let unset = Overrides {
+        bed_type: choices.bed_type.clone(),
+        ..Overrides::default()
+    };
+    let style = edge_engine::settled(&basis.chosen, &unset, basis.project.as_deref())
+        .ok()
+        .and_then(|preset| preset.text("support_style").map(str::to_owned));
+    Some((complete, style))
 }
 
 /// The names the pages give a book's options: an extruder's own once for
@@ -1075,7 +1117,7 @@ fn worked_out(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filaments
         .unwrap_or_else(|_| set.settings.clone());
     let extruders = printer_rules::extruders(&settled);
     let (toggles, labels) = match asked.book {
-        Book::Process => (rules::toggles(&settled, filaments), BTreeMap::new()),
+        Book::Process => (rules::toggles(&settled, filaments, true), BTreeMap::new()),
         Book::Filament => filament_rules::toggles(&settled, asked.filament),
         Book::Printer => (printer_rules::toggles(&settled), BTreeMap::new()),
     };

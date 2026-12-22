@@ -119,52 +119,34 @@ pub struct Grouping {
 /// `flush_volumes_matrix`, `multiplier` `flush_multiplier`, `fast`
 /// `flush_multiplier_fast` where `prime_volume_mode` is "Fast".
 ///
-/// The reference cuts `values` into one equal part per nozzle, whatever
-/// its length (PrintConfig.hpp `get_flush_volumes_matrix`), and pads a
-/// part shorter than `filaments` × `filaments` with 0. A project that
-/// carries one matrix for all nozzles (as this fork's projects for the H2D
-/// do) is thereby read as half a matrix on each nozzle, rows out of place,
-/// the rest 0: with one filament used, the right nozzle's "matrix" makes
-/// every layer cost 639 mm³ and the filament goes to the left nozzle
-/// (measured on fx/m_one against fx/h2d_cube). That is not followed:
-/// `as_reference` false gives every nozzle the one matrix, and refuses a
-/// length that is neither one matrix nor one to each nozzle. With
-/// `as_reference` the reference's reading is kept, to check the port.
+/// One `filaments` × `filaments` matrix (as this fork's projects for the
+/// H2D carry) is every nozzle's; a list of one to each nozzle (Bambu
+/// Studio's) is cut nozzle by nozzle. Any other length is refused, where
+/// the reference reads the largest square in it. What is on the diagonal
+/// reads as 0.
 pub fn prepare_flush_matrices(
     values: &[f64],
     extruders: usize,
     filaments: usize,
     multiplier: f64,
     fast: Option<&[f64]>,
-    as_reference: bool,
 ) -> Result<Vec<FlushMatrix>, String> {
     let square = filaments * filaments;
-    let part = |nozzle: usize| -> Vec<f32> {
-        let (from, to) = if extruders == 1 {
-            (0, values.len())
-        } else {
-            let each = values.len() / extruders;
-            (each * nozzle, each * (nozzle + 1))
-        };
-        values[from..to].iter().map(|v| *v as f32).collect()
-    };
+    let per_nozzle = values.len() == extruders * square;
+    if !per_nozzle && values.len() != square {
+        return Err(format!(
+            "flush_volumes_matrix has {} values, neither {square} ({filaments} filaments) nor \
+             {} (one matrix to each of {extruders} nozzles): the filament grouping cannot read it",
+            values.len(),
+            extruders * square
+        ));
+    }
     let mut matrices = Vec::with_capacity(extruders);
     for nozzle in 0..extruders {
-        let mut flat = if as_reference || values.len() == extruders * square {
-            part(nozzle)
-        } else if values.len() == square {
-            values.iter().map(|v| *v as f32).collect()
-        } else {
-            return Err(format!(
-                "flush_volumes_matrix has {} values, neither {square} ({filaments} filaments) nor \
-                 {} (one matrix to each of {extruders} nozzles): the filament grouping cannot read it",
-                values.len(),
-                extruders * square
-            ));
-        };
-        if flat.len() < square {
-            flat.resize(square, 0.0);
-        }
+        let from = if per_nozzle { nozzle * square } else { 0 };
+        let flat: Vec<f32> = (values[from..from + square].iter())
+            .map(|v| *v as f32)
+            .collect();
         matrices.push(
             (0..filaments)
                 .map(|row| flat[row * filaments..(row + 1) * filaments].to_vec())
@@ -174,6 +156,14 @@ pub fn prepare_flush_matrices(
     let mut multipliers = fast.map(<[f64]>::to_vec).unwrap_or_default();
     multipliers.resize(extruders, multiplier);
     for (matrix, multiplier) in matrices.iter_mut().zip(multipliers) {
+        // Nothing is flushed from a filament to itself, whatever the
+        // project's list says there (a Bambu Studio project once read as
+        // one square and saved again holds hundreds of mm³ on its
+        // diagonal): counted, it made a rack nozzle to itself cost a
+        // filament more than sharing one.
+        for (filament, row) in matrix.iter_mut().enumerate() {
+            row[filament] = 0.0;
+        }
         for value in matrix.iter_mut().flatten() {
             *value = (f64::from(*value) * multiplier) as f32;
         }
@@ -808,19 +798,20 @@ mod tests {
     fn flush_matrices_are_cut_per_nozzle() {
         // One matrix to each nozzle.
         let values = [0.0, 1.0, 2.0, 0.0, 0.0, 3.0, 4.0, 0.0];
-        let matrices = prepare_flush_matrices(&values, 2, 2, 1.0, None, false).unwrap();
+        let matrices = prepare_flush_matrices(&values, 2, 2, 1.0, None).unwrap();
         assert_eq!(matrices[1], [vec![0.0, 3.0], vec![4.0, 0.0]]);
-        // One for all: each nozzle has it, where the reference cuts it in
-        // halves and pads them with 0.
+        // One for all: each nozzle has it.
         let one = [0.0, 199.0, 639.0, 0.0];
-        let matrices = prepare_flush_matrices(&one, 2, 2, 0.5, None, false).unwrap();
+        let matrices = prepare_flush_matrices(&one, 2, 2, 0.5, None).unwrap();
         assert_eq!(matrices[1], [vec![0.0, 99.5], vec![319.5, 0.0]]);
-        let halves = prepare_flush_matrices(&one, 2, 2, 1.0, None, true).unwrap();
-        assert_eq!(halves[0], [vec![0.0, 199.0], vec![0.0, 0.0]]);
-        assert_eq!(halves[1], [vec![639.0, 0.0], vec![0.0, 0.0]]);
+        // What a list says of a filament onto itself is never flushed.
+        let scrambled = [647.0, 199.0, 639.0, 334.0];
+        let matrices = prepare_flush_matrices(&scrambled, 2, 2, 1.0, None).unwrap();
+        assert_eq!(matrices[0], [vec![0.0, 199.0], vec![639.0, 0.0]]);
+        assert_eq!(matrices[1], matrices[0]);
         // The fast multiplier for the nozzles it names, the plain one after.
-        let fast = prepare_flush_matrices(&one, 2, 2, 1.0, Some(&[2.0]), false).unwrap();
+        let fast = prepare_flush_matrices(&one, 2, 2, 1.0, Some(&[2.0])).unwrap();
         assert_eq!((fast[0][0][1], fast[1][0][1]), (398.0, 199.0));
-        assert!(prepare_flush_matrices(&one[..3], 2, 2, 1.0, None, false).is_err());
+        assert!(prepare_flush_matrices(&one[..3], 2, 2, 1.0, None).is_err());
     }
 }

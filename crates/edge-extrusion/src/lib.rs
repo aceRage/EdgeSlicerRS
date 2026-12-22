@@ -250,11 +250,11 @@ pub struct ExtrusionPath {
     /// A path without this may be taken in any order and from either end.
     pub in_turn: bool,
     /// Which area of its layer the path helps to fill, from 1; 0 for a
-    /// path that stands by itself. Paths with the same number, next to
-    /// each other in a list, are laid together: the nozzle finishes one
-    /// area before it goes to another (the reference's collection of
-    /// extrusions for a surface). Numbers from [`Self::LOOPED`] up are
-    /// kept for areas filled with loops.
+    /// path that stands by itself (the reference's collection of
+    /// extrusions for a surface). The lines of an island are chained
+    /// whatever their areas; the number says which gap lines belong among
+    /// lines laid in turn. Numbers from [`Self::LOOPED`] up are kept for
+    /// areas filled with loops.
     pub part: u32,
 }
 
@@ -283,8 +283,7 @@ impl ExtrusionPath {
     /// order but each only from its first point: a sparse grid, whose
     /// lines the reference marks as not to be turned (Fill.cpp
     /// `make_fills`, `params.can_reverse = false` for `ipGrid`, and
-    /// FillBase.cpp `set_reverse`). The area itself may still be begun
-    /// at its far end, which turns every line in it.
+    /// FillBase.cpp `set_reverse`).
     pub const KEPT_WAY: u32 = 1 << 30;
 
     /// Whether the path is one of the loops an area is filled with

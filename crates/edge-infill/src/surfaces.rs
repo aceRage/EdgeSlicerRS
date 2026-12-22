@@ -89,14 +89,14 @@ pub struct Shells {
     /// is, and a face that rests on another share is a bottom and not a
     /// bridge (PrintObject.cpp `detect_surfaces_type`).
     pub interface: bool,
+    /// Whether what has nothing below it sits right on supports, no gap
+    /// between: it is laid as a bottom then, not as a bridge.
+    pub held_up: bool,
     /// How far top faces are grown over what lies beside them
     /// (`top_surface_expansion`), and bottom ones above the first layer
     /// (`bottom_surface_expansion`).
     pub top_growth: Option<crate::Growth>,
     pub bottom_growth: Option<crate::Growth>,
-    /// Whether what has nothing below it sits right on supports, no gap
-    /// between: it is laid as a bottom then, not as a bridge.
-    pub held_up: bool,
 }
 
 /// The one set of walls a layer would have were it all in one filament.
@@ -1237,9 +1237,9 @@ mod tests {
             outer_width: scaled(0.45),
             second_bridge: None,
             interface: false,
+            held_up: false,
             top_growth: None,
             bottom_growth: None,
-            held_up: false,
         }
     }
 

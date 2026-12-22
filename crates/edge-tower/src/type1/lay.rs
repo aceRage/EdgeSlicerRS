@@ -92,6 +92,9 @@ struct Layer<'a> {
     blocks: Vec<BlockState>,
     current_tool: usize,
     left_to_right: bool,
+    /// The corner the change being laid starts its purge at
+    /// (`entry_phase`): [`super::plan::Change::phase`].
+    phase: usize,
     tool_changes: usize,
     layer_changes: usize,
     /// The layer being laid, its top, thickness and flow.
@@ -704,7 +707,8 @@ impl Layer<'_> {
     }
 
     /// `get_next_pos`: the purge's first row, at a corner that goes round
-    /// with the layers.
+    /// with the layers, or with the block's visits
+    /// (`wipe_tower_stagger_toolchange_start`).
     fn next_pos(&self, cleaning: &Box2, wipe_length: f32, tool: usize, solid: bool) -> V2 {
         let (xl, xr) = (cleaning.left, cleaning.right);
         let dy = self.row_spacing(tool, solid);
@@ -714,7 +718,7 @@ impl Layer<'_> {
             let lines = 1.max((wipe_length / (xr - xl)).ceil() as i32);
             y_offset = ((lines - 1) as f32 * dy).min(y_offset);
         }
-        match self.index % 4 {
+        match self.phase {
             0 => (cleaning.left, cleaning.bottom),
             1 => (cleaning.right, cleaning.bottom + y_offset),
             2 => (cleaning.right, cleaning.bottom),
@@ -1036,6 +1040,7 @@ impl Layer<'_> {
             .iter()
             .find(|change| change.new == new_tool)
             .copied();
+        self.phase = planned.map_or(self.index % 4, |c| c.phase);
         let wipe_length = planned.map_or(0.0, |c| c.wipe_length);
         let wipe_depth = planned.map_or(0.0, |c| c.required_depth - c.nozzle_change_depth);
         let purge_volume = planned.map_or(0.0, |c| c.purge_volume);
@@ -1197,8 +1202,8 @@ impl Layer<'_> {
             map
         });
         let mut wipe_speed = 0.0f32;
-        self.left_to_right = (self.index + 3) % 4 >= 2;
-        let from_up = self.index % 2 == 1;
+        self.left_to_right = (self.phase + 3) % 4 >= 2;
+        let from_up = self.phase % 2 == 1;
         for i in 0usize.. {
             wipe_speed = match &curve {
                 Some(map) => map.get(i).copied().unwrap_or(wipe_speed),
@@ -1655,6 +1660,7 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
             .collect(),
         current_tool: plan.start_tool,
         left_to_right: true,
+        phase: 0,
         tool_changes: 0,
         layer_changes: 0,
         index: 0,
