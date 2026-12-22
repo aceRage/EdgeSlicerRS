@@ -2344,7 +2344,10 @@ another take the plate's own `filament_map` (GCode.cpp `_do_export`,
 per nozzle everywhere, and a matrix whose diagonal is not nought, as one
 saved out of place by an earlier EdgeSlicer, is reported on the
 command line, with the advice to have the flushing volumes worked out
-again (2026-12-22; the reference's desktop app does that on loading). What
+again (2026-12-22; the reference's desktop app does that on loading); one
+for fewer filaments than the project has is filled out from the
+filaments' own volumes (`flush_volumes_vector`), with a note, where the
+reference takes the largest volume the matrix has. What
 the firmware flushes, here and on the H2S, P2S and A2L (`;VG1 E` between
 `; VFLUSH_START` and `; VFLUSH_END`) is counted in the time, for the file's
 total and not for when to pre-heat, and in the filament used; each extruder's

@@ -324,6 +324,21 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
                 .to_owned(),
         );
     }
+    let filaments = crate::regions::filaments_in(&settings);
+    if let Some(matrix) = crate::flush::filled_out(
+        &volumes("flush_volumes_matrix"),
+        &volumes("flush_volumes_vector"),
+        volumes("nozzle_diameter").len(),
+        filaments,
+    ) {
+        remarks.push(format!(
+            "the project's flushing volumes are not for all of its {filaments} filaments: the changes they leave out are flushed by each filament's own volumes (flush_volumes_vector, 140 mm³ out and in where it has none); recalculate the flushing volumes to have them by colour"
+        ));
+        settings.insert(
+            "flush_volumes_matrix",
+            Value::Many(matrix.iter().map(|volume| format!("{volume}")).collect()),
+        );
+    }
     // A printer laid out per extruder and nozzle variant: each extruder's
     // own variant's values.
     remarks.extend(variants::for_extruders(&mut settings));
@@ -542,7 +557,7 @@ mod tests {
 
     #[test]
     fn a_project_with_colours_and_no_flushing_volumes_has_them_worked_out() {
-        let project = |matrix: bool| {
+        let project = |matrix: &[&str]| {
             let cube = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
                 [0.0; 3], [10.0; 3],
             ));
@@ -561,22 +576,28 @@ mod tests {
                 "filament_retraction_distances_when_cut",
                 many(&["18", "18"]),
             );
-            if matrix {
-                settings.insert("flush_volumes_matrix", many(&["0", "5", "6", "0"]));
+            if !matrix.is_empty() {
+                settings.insert("flush_volumes_matrix", many(matrix));
             }
             loaded.settings = Some(settings);
             let job = prepare(loaded, &Chosen::default(), &Overrides::default()).unwrap();
             let read = |key: &str| job.settings.texts(key).map(<[String]>::to_vec);
-            (read("flush_volumes_matrix"), read("flush_multiplier"))
+            let said = (job.remarks.iter()).any(|remark| remark.contains("flushing volumes"));
+            (read("flush_volumes_matrix"), read("flush_multiplier"), said)
         };
         // What the reference's command line wrote for this project.
-        let (matrix, multiplier) = project(false);
+        let (matrix, multiplier, _) = project(&[]);
         assert_eq!(matrix.unwrap(), ["0", "117", "557", "0"]);
         assert_eq!(multiplier.unwrap(), ["1"]);
         // One the project holds is kept.
-        let (matrix, multiplier) = project(true);
+        let (matrix, multiplier, said) = project(&["0", "5", "6", "0"]);
         assert_eq!(matrix.unwrap(), ["0", "5", "6", "0"]);
-        assert_eq!(multiplier, None);
+        assert_eq!((multiplier, said), (None, false));
+        // One saved before the second filament was added flushes it all the
+        // same, and says so.
+        let (matrix, _, said) = project(&["0"]);
+        assert_eq!(matrix.unwrap(), ["0", "280", "280", "0"]);
+        assert!(said);
     }
 
     /// Two blocks side by side, the second in filament 2, with the U1's
