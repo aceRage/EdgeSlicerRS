@@ -449,9 +449,6 @@ const SILENT: &[Silent] = &[
         ],
     ),
     // Fill.
-    // Flow.cpp l.49 (`use_initial_layer_infill_width`): the first layer's
-    // fill at a width of its own.
-    silent("initial_layer_infill_line_width", Is("0")),
     // Fill.cpp l.1526: one pattern over a layer's whole surface.
     silent("top_surface_global_fill", Is("0")),
     silent("bottom_surface_global_fill", Is("0")),

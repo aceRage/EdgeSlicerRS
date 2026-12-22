@@ -181,6 +181,7 @@ pub(crate) fn connect_infill(
     }
     // The reference's `std::sort`, ties and all.
     crate::cxx_sort::sort_by(&mut arches, |a, b| a.1 < b.1);
+    let arches = best_order(&graph, arches, spacing, anchor, anchor_max);
 
     for &(cp1, arc_length) in &arches {
         let cp2 = graph.cps[cp1].next;
@@ -314,6 +315,117 @@ pub(crate) fn connect_infill(
     }
     lines.retain(|line| !line.is_empty());
     lines
+}
+
+/// The arcs in the order that joins the most lines, of three: `arches` as
+/// they are, shortest first, or those within half a line spacing of each
+/// other in their order along the outline, one way round or the other
+/// (FillBase.cpp `connect_infill`, `count_joins`). Along a straight wall
+/// the arcs are about equally long, and taken in an order that follows
+/// their last digits they can be joined in two runs that meet out of step
+/// and leave the fill in several paths.
+fn best_order(
+    graph: &Graph,
+    arches: Vec<(usize, f64)>,
+    spacing: f64,
+    anchor: f64,
+    anchor_max: f64,
+) -> Vec<(usize, f64)> {
+    let mut most = count_joins(graph, &arches, anchor, anchor_max);
+    let mut best = None;
+    let bucket = |length: f64| (length / (0.5 * spacing)).round();
+    for backwards in [false, true] {
+        let mut along = arches.clone();
+        crate::cxx_sort::sort_by(&mut along, |l, r| {
+            let (bucket_l, bucket_r) = (bucket(l.1), bucket(r.1));
+            let (cp_l, cp_r) = (&graph.cps[l.0], &graph.cps[r.0]);
+            if bucket_l != bucket_r {
+                bucket_l < bucket_r
+            } else if cp_l.contour != cp_r.contour {
+                cp_l.contour < cp_r.contour
+            } else if backwards {
+                cp_l.param > cp_r.param
+            } else {
+                cp_l.param < cp_r.param
+            }
+        });
+        let joins = count_joins(graph, &along, anchor, anchor_max);
+        if joins > most {
+            most = joins;
+            best = Some(along);
+        }
+    }
+    best.unwrap_or(arches)
+}
+
+/// How many joins [`connect_infill`] would about make taking the arcs in
+/// this `order`, reckoned on the ends alone (FillBase.cpp `count_joins`).
+fn count_joins(graph: &Graph, order: &[(usize, f64)], anchor: f64, anchor_max: f64) -> usize {
+    fn find(parent: &mut [usize], mut at: usize) -> usize {
+        while parent[at] != at {
+            parent[at] = parent[parent[at]];
+            at = parent[at];
+        }
+        at
+    }
+    let cps = &graph.cps;
+    let mut consumed: Vec<bool> = cps.iter().map(|cp| cp.consumed).collect();
+    let mut parent: Vec<usize> = (0..cps.len() / 2).collect();
+    let mut joins = 0;
+    for &(end1, arc_length) in order {
+        let end2 = cps[end1].next;
+        if consumed[end1] || consumed[end2] {
+            continue;
+        }
+        let (line1, line2) = (find(&mut parent, end1 / 2), find(&mut parent, end2 / 2));
+        if line1 == line2 {
+            continue;
+        }
+        if arc_length < anchor_max {
+            parent[line2] = line1;
+            joins += 1;
+        } else if anchor <= SCALED_EPSILON {
+            continue;
+        }
+        consumed[end1] = true;
+        consumed[end2] = true;
+    }
+    // The pass that joins the ends left open to a neighbour.
+    for end in 0..cps.len() {
+        let cp = &cps[end];
+        if consumed[end] || cp.contour == NONE {
+            continue;
+        }
+        let length = *graph.params[cp.contour].last().expect("parametrised");
+        let open = |other: usize, trimmed: bool| other != end && !consumed[other] && !trimmed;
+        let lprev = if open(cp.prev, cp.prev_trimmed || cps[cp.prev].next_trimmed) {
+            ccw(cps[cp.prev].param, cp.param, length)
+        } else {
+            f64::MAX
+        };
+        let lnext = if open(cp.next, cp.next_trimmed || cps[cp.next].prev_trimmed) {
+            ccw(cp.param, cps[cp.next].param, length)
+        } else {
+            f64::MAX
+        };
+        consumed[end] = anchor > SCALED_EPSILON;
+        for l in [lprev.min(lnext), lprev.max(lnext)] {
+            if l == f64::MAX || l > anchor_max {
+                break;
+            }
+            let other = if l == lprev { cp.prev } else { cp.next };
+            let (line1, line2) = (find(&mut parent, end / 2), find(&mut parent, other / 2));
+            if line1 == line2 {
+                continue;
+            }
+            parent[line2] = line1;
+            consumed[end] = true;
+            consumed[other] = true;
+            joins += 1;
+            break;
+        }
+    }
+    joins
 }
 
 /// FillBase.cpp `create_boundary_infill_graph`: the rings with every line
@@ -797,13 +909,18 @@ pub(crate) fn take(
     clockwise: bool,
 ) {
     let contour = graph.cps[start].contour;
-    take_full(
-        line,
-        &graph.boundary[contour],
-        graph.cps[start].point,
-        graph.cps[end].point,
-        clockwise,
-    );
+    // Both ends on one point of the ring (the crest of a gyroid on the
+    // outline) are joined there, not all the way round it; two lines there
+    // and back over each other still go round, as in the reference.
+    if graph.cps[start].point != graph.cps[end].point || line.iter().eq(second.iter().rev()) {
+        take_full(
+            line,
+            &graph.boundary[contour],
+            graph.cps[start].point,
+            graph.cps[end].point,
+            clockwise,
+        );
+    }
     line.extend_from_slice(&second[1..]);
     let (start, end) = if clockwise {
         (end, start)
@@ -1019,6 +1136,59 @@ mod tests {
                 (0.0, 4.0),
             ]
         );
+    }
+
+    /// FillBase.cpp `connect_infill`, `count_joins`.
+    #[test]
+    fn arcs_about_as_long_are_taken_in_the_order_that_joins_the_most() {
+        // Eight rows 2 mm apart whose arcs differ by a few units: shortest
+        // first, the bottom of the third and fourth rows, the top of the
+        // sixth and seventh and what lies between them would be joined out
+        // of step.
+        let ring = rectangle(16.0, 4.0);
+        let xs = [
+            1.0, 3.00001, 5.0, 7.00001, 9.00003, 11.00002, 13.00004, 15.0,
+        ];
+        let lines: Vec<Vec<Point2>> = xs.iter().map(|&x| vec![p(x, 4.0), p(x, 0.0)]).collect();
+        let graph = boundary_graph(&lines, &[&ring], 0.4e6);
+        let mut arches: Vec<(usize, f64)> = (0..graph.cps.len())
+            .filter(|at| graph.could_connect_next(*at))
+            .map(|at| {
+                let cp = graph.cps[at];
+                (at, ccw(cp.param, graph.cps[cp.next].param, 40.0e6))
+            })
+            .collect();
+        crate::cxx_sort::sort_by(&mut arches, |a, b| a.1 < b.1);
+        let joins = |order: &[(usize, f64)]| count_joins(&graph, order, 1.0e6, 2.5e6);
+        let best = best_order(&graph, arches.clone(), 0.4e6, 1.0e6, 2.5e6);
+        assert!(joins(&arches) < 7, "{}", joins(&arches));
+        assert_eq!(joins(&best), 7);
+        let out = connect_infill(lines, &[&ring], 0.4e6, 1.0e6, 2.5e6);
+        assert_eq!(out.len(), 1);
+    }
+
+    /// OrcaSlicer #18228.
+    #[test]
+    fn two_lines_that_end_on_one_point_of_the_outline_are_joined_there() {
+        let ring = rectangle(10.0, 4.0);
+        let lines = vec![
+            vec![p(3.0, 2.0), p(5.0, 0.0)],
+            vec![p(5.0, 0.0), p(7.0, 2.0)],
+        ];
+        let mut graph = boundary_graph(&lines, &[&ring], 0.4e6);
+        let at = graph.boundary[0]
+            .iter()
+            .position(|q| *q == p(5.0, 0.0))
+            .unwrap();
+        let mut line = lines[0].clone();
+        for end in [1, 2] {
+            graph.cps[end].contour = 0;
+            graph.cps[end].point = at;
+        }
+        graph.cps[1].next = 2;
+        graph.cps[2].prev = 1;
+        take(&mut graph, &mut line, &lines[1], 1, 2, false);
+        assert_eq!(mm(&line), [(3.0, 2.0), (5.0, 0.0), (7.0, 2.0)]);
     }
 
     #[test]
