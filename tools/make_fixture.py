@@ -50,6 +50,11 @@ seam's scarf_overhang_threshold): a round post that widens as it rises, straight
 for 2 mm and then each 2 mm more steeply, every 0.2 mm layer's outline lying
 0.06, 0.12, 0.18 and at the top 0.24 mm outside the one beneath.
 
+flare is for walls that curl up at their corners (slowdown_for_curled_perimeters):
+a square post that widens as it rises, straight for 2 mm, then every 0.2 mm
+layer's outline 0.1, 0.2 and 0.3 mm outside the one beneath for 2 mm each, and
+straight again for the last 2 mm.
+
 holes is for the hole options (hole_to_polyhole, enable_circle_compensation):
 a slab 6 mm tall of ten 16 mm cells in two rows. The near row has round
 holes straight down through it, 2, 3, 5, 8 and 12 mm across, each in 64
@@ -150,6 +155,17 @@ def funnel():
         r, z = r + grow, z + 2
     return solids
 
+def flare():
+    """Five square sections one on another, each 2 mm tall: the first straight,
+    the next three with every 0.2 mm layer 0.1, 0.2 and 0.3 mm outside the one
+    beneath, the last straight again."""
+    solids, r, z = [], 8.0, 0.0
+    for step in (0.0, 0.1, 0.2, 0.3, 0.0):
+        grow = 10 * step * math.sqrt(2)
+        solids.append(frustum(135.5, 136, r, r + grow, 4, z, 2))
+        r, z = r + grow, z + 2
+    return solids
+
 def curve_outline():
     """A slab about 40 x 16 mm: its far side bows out on a 80 mm radius, its
     right end is a half circle and its left corners are rounded to 1.5 mm."""
@@ -185,6 +201,7 @@ MESHES = {
     "curve": [prism(curve_outline(), 0, 6)],
     "funnel": funnel(),
     "studs": studs(),
+    "flare": flare(),
 }
 
 SHAPES = {
@@ -271,10 +288,15 @@ SHAPES["halfmod"] = [(125.5, 126, 0, 20, 20, 20), (135.5, 121, -1, 15, 30, 22)]
 SHAPES["twomod"] = SHAPES["halfmod"] + [(120.5, 121, -1, 30, 15, 22)]
 SHAPES["rangecube"] = [(125.5, 126, 0, 20, 20, 20)]
 SHAPES["blocker"] = SHAPES["mushroom"] + [(110.5, 111, 0, 25, 50, 9.9)]
+# The same with the blocker, or an enforcer, reaching up through the cap.
+SHAPES["capblocker"] = SHAPES["mushroom"] + [(110.5, 111, 0, 25, 50, 20)]
+SHAPES["capenforcer"] = SHAPES["capblocker"]
 KINDS = {
     "halfmod": ["normal_part", "modifier_part"],
     "twomod": ["normal_part", "modifier_part", "modifier_part"],
     "blocker": ["normal_part", "normal_part", "support_blocker"],
+    "capblocker": ["normal_part", "normal_part", "support_blocker"],
+    "capenforcer": ["normal_part", "normal_part", "support_enforcer"],
     "enforcer": ["normal_part", "support_enforcer"],
     "painted": ["normal_part"],
 }

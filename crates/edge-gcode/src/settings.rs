@@ -4,7 +4,14 @@ use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
 use edge_geom::Point2;
 use edge_template::{Value, Variables};
 
-use crate::{fan_mover::FanTiming, scarf::Scarf, seam::Seam, small_area::SmallArea};
+use crate::{
+    fan_mover::FanTiming,
+    layer_time::{LayerTimeMode, LayerTimes},
+    scarf::Scarf,
+    seam::Seam,
+    small_area::SmallArea,
+    smoothing::RateSmoothing,
+};
 
 /// How the nozzle rises before a travel (`z_hop_types`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +60,16 @@ pub struct OverhangFan {
     pub at: Option<f64>,
 }
 
+/// The layers of objects cut at the same heights.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnLayers {
+    /// How many layers the raft under them has, 0 without one. What is laid
+    /// in the gap over it is none.
+    pub raft: usize,
+    /// The tops of the layers above, in mm over the bed.
+    pub tops: std::sync::Arc<[f64]>,
+}
+
 /// The settings G-code export depends on, read once per print. Defaults
 /// are the reference's (PrintConfig.cpp). Speeds are in mm/s, lengths in mm,
 /// temperatures in °C.
@@ -88,15 +105,18 @@ pub struct PrintSettings {
     /// the line hangs over; zero for the wall's own speed.
     pub enable_overhang_speed: bool,
     pub overhang_speeds: [FloatOrPercent; 4],
+    /// The speed of a wall with nothing under it at all, where the
+    /// filament gives one of its own (`filament_overhang_totally_speed`).
+    pub unsupported_speed: Option<f64>,
     /// Outer walls kept out of the printer's resonance band
     /// (`resonance_avoidance`): a wall speed from `min_resonance_avoidance_speed`
     /// up to below `max_resonance_avoidance_speed` is moved to the nearer
     /// end of it (GCode.cpp `_extrude`, "resonance-avoidance").
     pub resonance_avoidance: Option<(f64, f64)>,
-    /// With this on, the reference prints a wall with nothing under it
-    /// at the last of the overhang speeds, not at the bridge's
-    /// (`slowdown_for_curled_perimeters`). Slowing over edges that have
-    /// curled up, which the setting is named for, is not done.
+    /// Walls and bridges go slower over edges of the layer beneath that are
+    /// expected to have curled up (`slowdown_for_curled_perimeters`,
+    /// `curled.rs`), and a wall with nothing under it goes at the last of
+    /// the overhang speeds, not at the bridge's.
     pub slowdown_for_curled_perimeters: bool,
     /// EdgeSlicer's overhang shadow (`overhang_shadow_inner_wall`): an
     /// inner wall is graded as if it were further out over the layer
@@ -105,6 +125,17 @@ pub struct PrintSettings {
     /// line's width), so the wall an overhang is laid against is slowed
     /// and cooled as part of it. None when off.
     pub overhang_shadow: Option<(f64, f64)>,
+    /// What hangs over air but comes to lie on support material is laid as
+    /// the wall or the bottom it is part of (`over_support_surfaces`), with
+    /// its own share of the plastic (`over_support_flow`) and its own speed
+    /// (`over_support_speed`, 0 for the outer wall's).
+    pub over_support_surfaces: bool,
+    pub over_support_flow: f64,
+    pub over_support_speed: f64,
+    /// The supports leave out a straight wall over air no longer than this
+    /// between two that hold it up (`max_bridge_length` with tree supports);
+    /// 0 for none left out.
+    pub bridges_left_out: f64,
     /// The fan for bridges and overhangs; none when they get the layer's.
     pub overhang_fan: Option<OverhangFan>,
     /// A bridge's plastic as a share of a normal line's, and whether it
@@ -139,15 +170,28 @@ pub struct PrintSettings {
     pub initial_layer_infill_speed: f64,
     /// Over how many layers the speeds climb from the first layer's to
     /// their own (`slow_down_layers`; 1 or less for none), counted from
-    /// the first layer above the raft's (`raft_layers`).
+    /// the first layer above the raft's (`over_raft`).
     pub slow_down_layers: usize,
-    pub raft_layers: usize,
+    /// The tops of an object's own layers, in mm over the bed, where it
+    /// stands on a raft: what goes by an object's first layers is told by
+    /// these there, and the layers below them are the raft's. One list for
+    /// each cut of layers among the objects printed by these settings.
+    pub over_raft: Vec<std::sync::Arc<[f64]>>,
+    /// The layers of the plate's objects, by the heights they are cut at,
+    /// where they are not simply the file's: over a raft, or with objects
+    /// of different layer heights.
+    pub own_layers: Vec<OwnLayers>,
     pub travel_speed: f64,
     /// Speed of moves that only change height: `travel_speed_z` or else the
     /// travel speed, held to the machine's Z limit.
     pub z_speed: f64,
     /// Most plastic the hot end can melt, in mm³/s; zero for no limit.
     pub filament_max_volumetric_speed: f64,
+    /// The same as fitted to a line's height `h` and width `w`, in mm:
+    /// `a·h² + b·w² + c·h·w + d·h + e·w + f`, where the filament is to be
+    /// held to that too (`filament_adaptive_volumetric_speed`,
+    /// `volumetric_speed_coefficients`).
+    pub volumetric_fit: Option<[f64; 6]>,
 
     pub retraction_length: f64,
     pub retraction_speed: f64,
@@ -303,10 +347,12 @@ pub struct PrintSettings {
     /// `circle_compensation_speed`, the speed its compensation was
     /// measured at. Zero leaves them at the walls' own speeds.
     pub circle_compensation_speed: f64,
-    /// Whether the printer has a second, auxiliary fan, and its speed in
-    /// percent once the first layers are down.
-    pub auxiliary_fan: bool,
-    pub additional_cooling_fan_speed: f64,
+    /// The printer's auxiliary fans, the standard one first; none where it
+    /// has none (`auxiliary_fan`).
+    pub auxiliary_fans: Vec<crate::AuxiliaryFan>,
+    /// How many seconds ahead of an overhang the part fan is raised for it
+    /// (`pre_start_fan_time`): 0 where `fan_speedup_time` moves every rise.
+    pub pre_start_fan_time: f64,
     /// The filament is changed by hand (`manual_filament_change`).
     pub manual_filament_change: bool,
     /// The least the part fan is run at where it runs at all, as `M106 S`
@@ -321,6 +367,13 @@ pub struct PrintSettings {
     /// The part fan told early and kick-started (`fan_speedup_time`,
     /// `fan_speedup_overhangs`, `fan_kickstart`), where asked.
     pub fan_timing: Option<FanTiming>,
+    /// How quickly the volume laid a second may change
+    /// (`max_volumetric_extrusion_rate_slope`), where asked; without arcs
+    /// then, which could not be cut up.
+    pub rate_smoothing: Option<RateSmoothing>,
+    /// How far apart the times of neighbouring layers may be
+    /// (`layer_time_speed_smoothing`), where asked; not in spiral vase mode.
+    pub layer_times: Option<LayerTimes>,
     /// Speed of the skirt; zero for the usual speeds.
     pub skirt_speed: f64,
     /// Speeds of a support's sparse body and of its dense top.
@@ -331,6 +384,9 @@ pub struct PrintSettings {
 
     /// Accelerations in mm/s²; zero means "leave it as it is".
     pub default_acceleration: f64,
+    /// What the prime tower is laid at above the first layer
+    /// (`prime_tower_acceleration`), rounded; 0 for the default one.
+    pub prime_tower_acceleration: f64,
     pub outer_wall_acceleration: f64,
     pub inner_wall_acceleration: f64,
     pub initial_layer_acceleration: f64,
@@ -376,6 +432,12 @@ pub struct PrintSettings {
     pub limits: Option<edge_time::Limits>,
 
     pub pressure_advance: Option<f64>,
+    /// Another for each speed, flow and acceleration
+    /// (`adaptive_pressure_advance`); none with the filament's off.
+    pub adaptive_advance: Option<crate::AdaptiveAdvance>,
+    /// A part slowed as it grows taller (`enable_height_slowdown`), where
+    /// asked.
+    pub height_slowdown: Option<crate::HeightSlowdown>,
 
     /// The printer's and filament's own G-code, as templates. Without a
     /// start template a generic preamble is written instead.
@@ -439,6 +501,27 @@ pub struct PrintSettings {
     /// (`gcode_label_objects`), whether or not it is labelled for
     /// cancelling (GCode.cpp `process_layer`).
     pub label_comments: bool,
+    /// Whether the file counts the filament up instead of saying what each
+    /// line feeds (`use_relative_e_distances` off): `absolute.rs`.
+    pub absolute_e: bool,
+    /// Whether a travel off an outer wall pulls the filament back however
+    /// short it is (`retract_after_outer_wall`).
+    pub retract_after_outer_wall: bool,
+    /// The printer's, the filament's and the process's own G-code for a
+    /// change from one kind of line to another, in the order they are run
+    /// (`change_extrusion_role_gcode` and its two companions).
+    pub role_gcode: [Option<String>; 3],
+    /// Lines of the printer's put ahead of everything else in the file
+    /// (`file_start_gcode`).
+    pub file_start_gcode: Option<String>,
+    /// Whether the file says how far through the print is (`M73`), and
+    /// whether it lists the settings it was made with (`disable_m73`,
+    /// `gcode_skip_config_block`).
+    pub progress: bool,
+    pub config_block: bool,
+    /// Whether the copies on a layer are printed as the project lists
+    /// them, not nearest first (`print_order` `as_obj_list`).
+    pub listed_order: bool,
     /// Where each tool's nozzle sits off the first's, in mm
     /// (`extruder_offset`): every position written is taken back by it
     /// (GCode.cpp `point_to_gcode`). Bambu Lab's P1 and X1 have 0x2.
@@ -618,9 +701,14 @@ impl Default for PrintSettings {
             unsupported_wall_last: false,
             enable_overhang_speed: true,
             overhang_speeds: [FloatOrPercent::Value(0.0); 4],
+            unsupported_speed: None,
             resonance_avoidance: None,
             slowdown_for_curled_perimeters: false,
             overhang_shadow: None,
+            over_support_surfaces: false,
+            over_support_flow: 1.0,
+            over_support_speed: 0.0,
+            bridges_left_out: 0.0,
             overhang_fan: Some(OverhangFan {
                 speed: 100.0,
                 at: Some(0.05),
@@ -638,10 +726,12 @@ impl Default for PrintSettings {
             initial_layer_speed: 30.0,
             initial_layer_infill_speed: 60.0,
             slow_down_layers: 0,
-            raft_layers: 0,
+            over_raft: Vec::new(),
+            own_layers: Vec::new(),
             travel_speed: 120.0,
             z_speed: 120.0,
             filament_max_volumetric_speed: 0.0,
+            volumetric_fit: None,
             retraction_length: 0.8,
             retraction_speed: 30.0,
             deretraction_speed: 0.0,
@@ -711,18 +801,21 @@ impl Default for PrintSettings {
             slow_down_min_speed: 10.0,
             dont_slow_down_outer_wall: false,
             circle_compensation_speed: 200.0,
-            auxiliary_fan: false,
+            auxiliary_fans: Vec::new(),
+            pre_start_fan_time: 0.0,
             manual_filament_change: false,
             part_fan_floor: 0,
             activate_chamber_temp_control: false,
             chamber_temperature: 0.0,
             fan_timing: None,
-            additional_cooling_fan_speed: 0.0,
+            rate_smoothing: None,
+            layer_times: None,
             skirt_speed: 50.0,
             support_speed: 80.0,
             support_interface_speed: 80.0,
             wipe_tower_max_purge_speed: 90.0,
             default_acceleration: 0.0,
+            prime_tower_acceleration: 0.0,
             outer_wall_acceleration: 0.0,
             inner_wall_acceleration: 0.0,
             initial_layer_acceleration: 0.0,
@@ -743,6 +836,8 @@ impl Default for PrintSettings {
             ram_advance: Some(0.0),
             limits: None,
             pressure_advance: None,
+            adaptive_advance: None,
+            height_slowdown: None,
             machine_start_gcode: None,
             machine_end_gcode: None,
             before_layer_change_gcode: None,
@@ -764,6 +859,13 @@ impl Default for PrintSettings {
             bambu: false,
             labels: None,
             label_comments: true,
+            absolute_e: false,
+            retract_after_outer_wall: false,
+            role_gcode: [None, None, None],
+            file_start_gcode: None,
+            progress: true,
+            config_block: true,
+            listed_order: false,
             extruder_offset: [0.0, 0.0],
             plate: Plate::default(),
             machine_envelope: None,
@@ -794,7 +896,66 @@ impl Default for PrintSettings {
     }
 }
 
+/// A filament's own overhang and bridge speeds, in mm/s; 0 leaves the
+/// wall, or the bridge, at its own.
+struct OwnOverhangs {
+    enabled: bool,
+    speeds: [f64; 4],
+    unsupported: f64,
+    bridge: f64,
+}
+
+/// The six numbers of a volumetric speed fit; none where there are more or
+/// fewer, one is no number, or all are 0, which is no fit (PrintConfig.cpp
+/// `parse_volumetric_speed_coefficients`).
+fn volumetric_fit(text: &str) -> Option<[f64; 6]> {
+    let numbers: Vec<f64> = (text.split_whitespace())
+        .map(|word| word.parse().ok().filter(|number: &f64| number.is_finite()))
+        .collect::<Option<_>>()?;
+    let fit: [f64; 6] = numbers.try_into().ok()?;
+    fit.iter().any(|number| *number != 0.0).then_some(fit)
+}
+
 impl PrintSettings {
+    /// The most the hot end can melt for a line of this height and width,
+    /// in mm³/s, 0 for no limit (PrintConfig.hpp
+    /// `adaptive_max_volumetric_speed`). A fit that comes to nothing or
+    /// less is a bad one, and is left aside.
+    pub(crate) fn most_melted(&self, flow: &Flow) -> f64 {
+        let most = self.filament_max_volumetric_speed;
+        let Some([a, b, c, d, e, f]) = self.volumetric_fit else {
+            return most;
+        };
+        let (h, w) = (flow.height, flow.width);
+        let fitted = a * h * h + b * w * w + c * h * w + d * h + e * w + f;
+        if fitted.is_nan() || fitted <= 0.0 {
+            most
+        } else if most > 0.0 {
+            most.min(fitted)
+        } else {
+            fitted
+        }
+    }
+
+    /// How the printer is told a pressure advance.
+    pub(crate) fn advance_firmware(&self) -> crate::AdvanceFirmware {
+        use crate::AdvanceFirmware as Firmware;
+        if self.bambu {
+            Firmware::Bambu
+        } else if self.klipper {
+            Firmware::Klipper
+        } else if self.reprap {
+            Firmware::RepRapFirmware
+        } else {
+            Firmware::Marlin
+        }
+    }
+
+    /// Whether lines are slowed over edges expected to have curled up.
+    pub(crate) fn slows_over_curls(&self) -> bool {
+        self.enable_overhang_speed && self.slowdown_for_curled_perimeters
+    }
+
     /// Reads what is present; anything absent keeps its default. Lists are
     /// per extruder or filament and the first entry is used.
     pub fn from_settings(settings: &Settings) -> Result<Self, ConfigError> {
@@ -884,24 +1045,12 @@ impl PrintSettings {
                 Seam::Aligned
             }),
         };
-        // Present and not the value that turns the feature off.
-        for (key, off, instead) in [
-            (
-                "retract_lift_enforce",
-                "All Surfaces",
-                "the nozzle lifts over every surface",
-            ),
-            (
-                "slowdown_for_curled_perimeters",
-                "0",
-                "walls are not slowed over edges that have curled up",
-            ),
-        ] {
-            if let Some(value) = first_text(key)
-                && value != off
-            {
-                unsupported.push(format!("{key} \"{value}\": {instead}"));
-            }
+        if let Some(value) = first_text("retract_lift_enforce")
+            && value != "All Surfaces"
+        {
+            unsupported.push(format!(
+                "retract_lift_enforce \"{value}\": the nozzle lifts over every surface"
+            ));
         }
         if settings.flag("exclude_object")?.unwrap_or(false) && labelling(settings)?.is_none() {
             unsupported.push(format!(
@@ -950,6 +1099,27 @@ impl PrintSettings {
                     });
                 }
             })
+        };
+        let adaptive_advance = if settings.flag("enable_pressure_advance")?.unwrap_or(false)
+            && flag("adaptive_pressure_advance", false)?
+        {
+            let measured = first_text("adaptive_pressure_advance_model")
+                .map(|text| unescaped(text))
+                .unwrap_or_default();
+            let model = crate::AdvanceModel::read(&measured)
+                .map_err(|wrong| {
+                    unsupported.push(format!(
+                        "adaptive_pressure_advance_model: {wrong}; the filament's one pressure advance is used"
+                    ));
+                })
+                .ok();
+            Some(crate::AdaptiveAdvance {
+                model,
+                bridges: number("adaptive_pressure_advance_bridges", 0.0)?,
+                within: flag("adaptive_pressure_advance_overhangs", false)?,
+            })
+        } else {
+            None
         };
         // This filament's entry of a list of numbers that may each be a
         // percentage.
@@ -1072,6 +1242,145 @@ impl PrintSettings {
             .filter(|model| !model.is_empty())
             .or(settings.text("printer_settings_id"))
             .is_some_and(|name| name.starts_with("Bambu Lab"));
+        // Idle tools kept cooler, on a printer with a nozzle for each
+        // filament: not on one nozzle, nor on any Bambu Lab printer, whose
+        // own firmware cools the nozzle it leaves (Print.hpp
+        // `ooze_prevention_unsupported`, aceRage/EdgeSlicer#1487).
+        let ooze_prevention = settings.flag("ooze_prevention")? == Some(true)
+            && !bambu
+            && !settings
+                .flag("single_extruder_multi_material")?
+                .unwrap_or(defaults.single_nozzle);
+        // LayerTimeSpeedSmoothingFilter.cpp, its constructor.
+        let layer_times = match settings.text("layer_time_speed_smoothing") {
+            _ if flag("spiral_mode", false)? => None,
+            Some("speed_up_exclude_outer") => Some(LayerTimeMode::SpeedUpExcludeOuter),
+            Some("speed_up_all") => Some(LayerTimeMode::SpeedUpAll),
+            Some("slow_down") => Some(LayerTimeMode::SlowDown {
+                outer: settings.text("layer_time_speed_slowdown_scope") == Some("all"),
+            }),
+            _ => None,
+        };
+        let layer_times = match layer_times {
+            Some(mode) => {
+                let share = |key: &str, default: f64| -> Result<f64, ConfigError> {
+                    Ok(match settings.float_or_percent(key)? {
+                        Some(FloatOrPercent::Percent(value) | FloatOrPercent::Value(value)) => {
+                            value / 100.0
+                        }
+                        None => default,
+                    })
+                };
+                Some(LayerTimes {
+                    mode,
+                    variation: share("layer_time_speed_max_variation", 0.25)?,
+                    speedup: share("layer_time_speed_max_speedup", 1.0)?,
+                    slowdown: share("layer_time_speed_max_slowdown", 2.0)?,
+                    increase: share("layer_time_speed_max_time_increase", 0.2)?,
+                })
+            }
+            None => None,
+        };
+        // PressureEqualizer.cpp, its constructor.
+        // A filament's own overhang speeds in place of the process's, all
+        // of them at once (PrintConfig.cpp `filament_overhang_override`).
+        // `nil` leaves a setting at its default.
+        let given = |key: &str| {
+            first_text(key)
+                .filter(|text| text.trim() != "nil")
+                .is_some()
+        };
+        let own_flag = |key: &str, default: bool| {
+            if given(key) {
+                flag(key, default)
+            } else {
+                Ok(default)
+            }
+        };
+        let overhangs = if own_flag("override_process_overhang_speed", false)? {
+            let speed = |key: &str, default: f64| -> Result<f64, ConfigError> {
+                Ok(first(key)?.unwrap_or(default).clamp(0.0, f64::MAX))
+            };
+            Some(OwnOverhangs {
+                enabled: own_flag("filament_enable_overhang_speed", true)?,
+                speeds: [
+                    speed("filament_overhang_1_4_speed", 0.0)?,
+                    speed("filament_overhang_2_4_speed", 0.0)?,
+                    speed("filament_overhang_3_4_speed", 0.0)?,
+                    speed("filament_overhang_4_4_speed", 0.0)?,
+                ],
+                unsupported: speed("filament_overhang_totally_speed", 10.0)?,
+                bridge: speed("filament_bridge_speed", 25.0)?,
+            })
+        } else {
+            None
+        };
+        // The standard fan, and the optional one where it is driven by
+        // itself or along with the standard one (PrintConfig.cpp
+        // `collect_aux_fan_slots`).
+        let auxiliary_fans = if flag("auxiliary_fan", false)? {
+            let off_layers = match number("close_additional_fan_first_x_layers", -1.0)? {
+                // As many layers as the part fan is kept off for
+                // (PrintConfig.hpp `aux_fan_initial_layers`).
+                layers if layers < 0.0 => number(
+                    "close_fan_the_first_x_layers",
+                    defaults.close_fan_the_first_x_layers as f64,
+                )?
+                .max(0.0),
+                layers => layers,
+            };
+            let standard = crate::AuxiliaryFan {
+                index: 2,
+                speed: number("additional_cooling_fan_speed", 0.0)? as i32,
+                first_speed: number("first_x_layer_fan_speed", 0.0)? as i32,
+                first_layers: off_layers as i32,
+                full_speed_layer: number("additional_fan_full_speed_layer", 0.0)? as i32,
+            };
+            let mut fans = vec![standard];
+            if flag("aux_fan_independent_control", false)? {
+                fans.push(crate::AuxiliaryFan {
+                    index: 10,
+                    speed: number("optional_cooling_fan_speed", 0.0)? as i32,
+                    first_speed: number("first_x_layer_optional_fan_speed", 0.0)? as i32,
+                    first_layers: number("close_optional_fan_first_x_layers", 1.0)? as i32,
+                    full_speed_layer: number("optional_fan_full_speed_layer", 0.0)? as i32,
+                });
+            } else if flag("sync_auxiliary_fan_to_second_fan", false)? {
+                fans.push(crate::AuxiliaryFan {
+                    index: 10,
+                    ..standard
+                });
+            }
+            fans
+        } else {
+            Vec::new()
+        };
+        let height_slowdown = if flag("enable_height_slowdown", false)? {
+            Some(crate::HeightSlowdown {
+                start: number("slowdown_start_height", 0.0)?,
+                end: number("slowdown_end_height", 400.0)?,
+                speeds: [
+                    number("slowdown_start_speed", 1000.0)?,
+                    number("slowdown_end_speed", 1000.0)?,
+                ],
+                accelerations: [
+                    number("slowdown_start_acc", 100_000.0)?,
+                    number("slowdown_end_acc", 100_000.0)?,
+                ],
+            })
+        } else {
+            None
+        };
+        let slope = number("max_volumetric_extrusion_rate_slope", 0.0)?;
+        let rate_smoothing = if slope > 0.0 {
+            Some(RateSmoothing {
+                slope,
+                piece: number("max_volumetric_extrusion_rate_slope_segment_length", 3.0)?.max(0.1),
+                outer_only: flag("extrusion_rate_smoothing_external_perimeter_only", false)?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             outer_wall_speed: number("outer_wall_speed", defaults.outer_wall_speed)?,
             inner_wall_speed: number("inner_wall_speed", defaults.inner_wall_speed)?,
@@ -1096,11 +1405,20 @@ impl PrintSettings {
             ironing_fan_speed: first("ironing_fan_speed")?.filter(|speed| *speed >= 0.0),
             support_interface_fan_speed: first("support_material_interface_fan_speed")?
                 .filter(|speed| *speed >= 0.0),
-            bridge_speed: number("bridge_speed", defaults.bridge_speed)?,
+            bridge_speed: match overhangs.as_ref().map(|own| own.bridge) {
+                Some(own) if own >= 0.5 => own,
+                _ => number("bridge_speed", defaults.bridge_speed)?,
+            },
             gap_infill_speed: number("gap_infill_speed", defaults.gap_infill_speed)?,
             detect_overhang_wall: flag("detect_overhang_wall", defaults.detect_overhang_wall)?,
             unsupported_wall_last: flag("unsupported_wall_last", defaults.unsupported_wall_last)?,
-            enable_overhang_speed: flag("enable_overhang_speed", defaults.enable_overhang_speed)?,
+            enable_overhang_speed: match &overhangs {
+                Some(own) => own.enabled,
+                None => flag("enable_overhang_speed", defaults.enable_overhang_speed)?,
+            },
+            unsupported_speed: (overhangs.as_ref())
+                .map(|own| own.unsupported)
+                .filter(|speed| *speed >= 0.5),
             resonance_avoidance: if flag("resonance_avoidance", false)? {
                 Some((
                     number("min_resonance_avoidance_speed", 70.0)?,
@@ -1109,13 +1427,24 @@ impl PrintSettings {
             } else {
                 None
             },
-            overhang_speeds: [
-                listed_share("overhang_1_4_speed", defaults.overhang_speeds[0])?,
-                listed_share("overhang_2_4_speed", defaults.overhang_speeds[1])?,
-                listed_share("overhang_3_4_speed", defaults.overhang_speeds[2])?,
-                listed_share("overhang_4_4_speed", defaults.overhang_speeds[3])?,
-            ],
+            overhang_speeds: match &overhangs {
+                Some(own) => own.speeds.map(FloatOrPercent::Value),
+                None => [
+                    listed_share("overhang_1_4_speed", defaults.overhang_speeds[0])?,
+                    listed_share("overhang_2_4_speed", defaults.overhang_speeds[1])?,
+                    listed_share("overhang_3_4_speed", defaults.overhang_speeds[2])?,
+                    listed_share("overhang_4_4_speed", defaults.overhang_speeds[3])?,
+                ],
+            },
             slowdown_for_curled_perimeters: flag("slowdown_for_curled_perimeters", false)?,
+            over_support_surfaces: flag("over_support_surfaces", false)?,
+            over_support_flow: number("over_support_flow", 1.0)?,
+            over_support_speed: number("over_support_speed", 0.0)?,
+            bridges_left_out: if settings.text("support_type") == Some("tree(auto)") {
+                number("max_bridge_length", 10.0)?.max(0.0)
+            } else {
+                0.0
+            },
             overhang_shadow: if flag("overhang_shadow_inner_wall", false)? {
                 let percent = |key: &str, default: f64| -> Result<f64, ConfigError> {
                     Ok(match settings.float_or_percent(key)? {
@@ -1181,7 +1510,8 @@ impl PrintSettings {
             )?,
             initial_layer_speed: number("initial_layer_speed", defaults.initial_layer_speed)?,
             slow_down_layers: number("slow_down_layers", 0.0)?.max(0.0) as usize,
-            raft_layers: number("raft_layers", 0.0)?.max(0.0) as usize,
+            over_raft: Vec::new(),
+            own_layers: Vec::new(),
             initial_layer_infill_speed: number(
                 "initial_layer_infill_speed",
                 defaults.initial_layer_infill_speed,
@@ -1201,6 +1531,14 @@ impl PrintSettings {
                 "filament_max_volumetric_speed",
                 defaults.filament_max_volumetric_speed,
             )?,
+            volumetric_fit: if first_text("filament_adaptive_volumetric_speed")
+                .is_some_and(|text| text.trim() != "nil")
+                && flag("filament_adaptive_volumetric_speed", false)?
+            {
+                first_text("volumetric_speed_coefficients").and_then(|text| volumetric_fit(text))
+            } else {
+                None
+            },
             retraction_length: overridable("retraction_length", defaults.retraction_length)?,
             retraction_speed: overridable("retraction_speed", defaults.retraction_speed)?,
             deretraction_speed: overridable("deretraction_speed", defaults.deretraction_speed)?,
@@ -1211,6 +1549,7 @@ impl PrintSettings {
             z_hop: overridable("z_hop", defaults.z_hop)?,
             z_offset: number("z_offset", 0.0)? + number("filament_z_offset", 0.0)?,
             lift,
+            height_slowdown,
             travel_slope: number("travel_slope", defaults.travel_slope)?,
             retract_lift_above: number("retract_lift_above", 0.0)?,
             retract_lift_below: number("retract_lift_below", 0.0)?,
@@ -1268,7 +1607,8 @@ impl PrintSettings {
             scarf,
             resolution: number("resolution", defaults.resolution)?,
             arc_fitting: flag("enable_arc_fitting", defaults.arc_fitting)?
-                && !flag("spiral_mode", false)?,
+                && !flag("spiral_mode", false)?
+                && rate_smoothing.is_none(),
             // GCode.cpp `_do_export` (`SpiralVase`, `set_max_xy_smoothing`
             // over the nozzle's diameter) and PrintConfig.cpp.
             spiral: if flag("spiral_mode", false)? {
@@ -1380,18 +1720,24 @@ impl PrintSettings {
                 defaults.circle_compensation_speed,
             )?
             .max(0.0),
-            auxiliary_fan: flag("auxiliary_fan", false)?,
+            auxiliary_fans,
+            pre_start_fan_time: if number("fan_speedup_time", 0.0)? == 0.0 {
+                number("pre_start_fan_time", 0.0)?
+            } else {
+                0.0
+            },
             manual_filament_change: flag("manual_filament_change", false)?,
             part_fan_floor,
             activate_chamber_temp_control: flag("activate_chamber_temp_control", false)?,
             chamber_temperature: number("chamber_temperature", 0.0)?,
-            additional_cooling_fan_speed: number("additional_cooling_fan_speed", 0.0)?,
             fan_timing: FanTiming::of(
                 number("fan_speedup_time", 0.0)?,
                 flag("fan_speedup_overhangs", true)?,
                 number("fan_kickstart", 0.0)?,
             )
             .map(|timing| timing.with_floor(part_fan_floor)),
+            rate_smoothing,
+            layer_times,
             skirt_speed: number("skirt_speed", defaults.skirt_speed)?,
             support_speed: number("support_speed", defaults.support_speed)?,
             support_interface_speed: number(
@@ -1403,6 +1749,7 @@ impl PrintSettings {
                 defaults.wipe_tower_max_purge_speed,
             )?,
             default_acceleration: number("default_acceleration", 0.0)?,
+            prime_tower_acceleration: (number("prime_tower_acceleration", 0.0)? + 0.5).floor(),
             outer_wall_acceleration: number("outer_wall_acceleration", 0.0)?,
             inner_wall_acceleration: number("inner_wall_acceleration", 0.0)?,
             initial_layer_acceleration: number("initial_layer_acceleration", 0.0)?,
@@ -1470,6 +1817,7 @@ impl PrintSettings {
                 Some(true) => Some(number("pressure_advance", 0.02)?),
                 _ => None,
             },
+            adaptive_advance,
             machine_start_gcode: template("machine_start_gcode"),
             machine_end_gcode: template("machine_end_gcode"),
             before_layer_change_gcode: template("before_layer_change_gcode"),
@@ -1485,14 +1833,14 @@ impl PrintSettings {
                 "retract_length_toolchange",
                 defaults.retract_length_toolchange,
             )?,
-            standby_temperature_delta: match settings.flag("ooze_prevention")? {
-                Some(true) => Some(settings.float("standby_temperature_delta")?.unwrap_or(-5.0))
+            standby_temperature_delta: match ooze_prevention {
+                true => Some(settings.float("standby_temperature_delta")?.unwrap_or(-5.0))
                     .filter(|delta| *delta != 0.0),
-                _ => None,
+                false => None,
             },
-            idle_temperature: match settings.flag("ooze_prevention")? {
-                Some(true) => first("idle_temperature")?.filter(|idle| *idle > 0.0),
-                _ => None,
+            idle_temperature: match ooze_prevention {
+                true => first("idle_temperature")?.filter(|idle| *idle > 0.0),
+                false => None,
             },
             preheat_time: settings
                 .float("preheat_time")?
@@ -1520,6 +1868,27 @@ impl PrintSettings {
             bambu,
             labels: labelling(settings)?,
             label_comments: settings.flag("gcode_label_objects")?.unwrap_or(true),
+            absolute_e: !settings.flag("use_relative_e_distances")?.unwrap_or(true),
+            retract_after_outer_wall: settings.flag("retract_after_outer_wall")?.unwrap_or(false),
+            role_gcode: [
+                gcode_template(settings, "change_extrusion_role_gcode"),
+                template("filament_change_extrusion_role_gcode"),
+                gcode_template(settings, "process_change_extrusion_role_gcode"),
+            ],
+            file_start_gcode: gcode_template(settings, "file_start_gcode"),
+            progress: !settings.flag("disable_m73")?.unwrap_or(false),
+            config_block: !settings.flag("gcode_skip_config_block")?.unwrap_or(false),
+            listed_order: match settings.text("print_order") {
+                None | Some("default") => false,
+                Some("as_obj_list") => true,
+                Some(other) => {
+                    return Err(ConfigError::BadValue {
+                        key: "print_order".into(),
+                        found: other.to_owned(),
+                        expected: "default or as_obj_list",
+                    });
+                }
+            },
             extruder_offset: settings
                 .texts("extruder_offset")
                 // As `ConfigOptionVector::get_at`: past the end, the first.
@@ -2125,7 +2494,7 @@ impl Jerks {
         })
         .or_else(|| match role {
             BridgeInfill | InternalBridge | SparseInfill | SolidInfill | TopSolidInfill
-            | BottomSurface | Ironing => set(self.infill),
+            | BottomSurface | BottomOverSupport | Ironing => set(self.infill),
             _ => None,
         })
         .unwrap_or(self.default)
@@ -3003,6 +3372,69 @@ mod tests {
     }
 
     #[test]
+    fn a_filaments_own_overhang_speeds_replace_the_process_s() {
+        let read = |own: &str| {
+            let json = format!(
+                r#"{{"enable_overhang_speed": "1", "bridge_speed": "50",
+                    "overhang_1_4_speed": "80%", "overhang_4_4_speed": "10"{own}}}"#
+            );
+            PrintSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap()
+        };
+        let plain = read(r#", "filament_bridge_speed": ["33"]"#);
+        assert_eq!(plain.bridge_speed, 50.0);
+        assert_eq!(plain.overhang_speeds[0], FloatOrPercent::Percent(80.0));
+        assert_eq!(plain.unsupported_speed, None);
+        // All of them at once, the ones left out at their defaults.
+        let own = read(
+            r#", "override_process_overhang_speed": ["1"], "filament_overhang_1_4_speed": ["60"],
+                "filament_overhang_2_4_speed": ["nil"], "filament_bridge_speed": ["33"]"#,
+        );
+        assert!(own.enable_overhang_speed);
+        assert_eq!(
+            (own.bridge_speed, own.unsupported_speed),
+            (33.0, Some(10.0))
+        );
+        assert_eq!(
+            own.overhang_speeds,
+            [60.0, 0.0, 0.0, 0.0].map(FloatOrPercent::Value)
+        );
+        // Below half a millimetre a second the process's bridge speed.
+        let off = read(
+            r#", "override_process_overhang_speed": ["1"], "filament_bridge_speed": ["0"],
+                "filament_enable_overhang_speed": ["0"], "filament_overhang_totally_speed": ["0"]"#,
+        );
+        assert!(!off.enable_overhang_speed);
+        assert_eq!((off.bridge_speed, off.unsupported_speed), (50.0, None));
+    }
+
+    #[test]
+    fn a_volumetric_limit_fitted_to_the_line_holds_beside_the_plain_one() {
+        let read = |own: &str| {
+            let json = format!(r#"{{"filament_adaptive_volumetric_speed": ["1"]{own}}}"#);
+            PrintSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap()
+        };
+        let line = |width: f64, height: f64| Flow::new(width, height, 0.4).unwrap();
+        let fit = r#", "volumetric_speed_coefficients": ["100 -10 5 1 20 -4"]"#;
+        // 100·0.04 - 10·0.25 + 5·0.1 + 0.2 + 10 - 4.
+        let own = read(fit);
+        assert!((own.most_melted(&line(0.5, 0.2)) - 8.2).abs() < 1e-6);
+        // Nothing left at this width: a bad fit, which holds nothing.
+        assert_eq!(own.most_melted(&line(0.05, 0.05)), 0.0);
+        let both = read(&format!(r#"{fit}, "filament_max_volumetric_speed": ["6"]"#));
+        assert_eq!(both.most_melted(&line(0.5, 0.2)), 6.0);
+        assert_eq!(both.most_melted(&line(0.05, 0.05)), 6.0);
+        for unusable in [
+            "1 2 3 4 5",
+            "1 2 3 4 5 6 7",
+            "0 0 0 0 0 0",
+            "1 2 3 4 5 x",
+            "",
+        ] {
+            assert_eq!(volumetric_fit(unusable), None, "{unusable}");
+        }
+    }
+
+    #[test]
     fn reads_seams_wipe_lift_and_cooling() {
         let read =
             |json: &str| PrintSettings::from_settings(&Settings::from_json(json).unwrap()).unwrap();
@@ -3046,8 +3478,56 @@ mod tests {
             ),
             (false, 40.0)
         );
-        assert!(settings.reduce_fan_stop_start_freq && settings.auxiliary_fan);
-        assert_eq!(settings.additional_cooling_fan_speed, 50.0);
+        assert!(settings.reduce_fan_stop_start_freq);
+        // Off for as many layers as the part fan, unless told otherwise.
+        let fan = crate::AuxiliaryFan {
+            index: 2,
+            speed: 50,
+            first_speed: 0,
+            first_layers: 1,
+            full_speed_layer: 0,
+        };
+        assert_eq!(settings.auxiliary_fans, [fan]);
+        let fans = |own: &str| {
+            let json = format!(
+                r#"{{"auxiliary_fan": "1", "additional_cooling_fan_speed": ["50"],
+                    "close_fan_the_first_x_layers": ["4"], "optional_cooling_fan_speed": ["70"]{own}}}"#
+            );
+            read(&json).auxiliary_fans
+        };
+        let fan = crate::AuxiliaryFan {
+            first_layers: 4,
+            ..fan
+        };
+        assert_eq!(fans(""), [fan]);
+        // The second along with the first, or by itself.
+        let second = crate::AuxiliaryFan { index: 10, ..fan };
+        let synced = r#", "sync_auxiliary_fan_to_second_fan": "1""#;
+        assert_eq!(fans(synced), [fan, second]);
+        let own = fans(&format!(
+            r#"{synced}, "aux_fan_independent_control": "1", "first_x_layer_optional_fan_speed": ["15"],
+                "optional_fan_full_speed_layer": ["9"], "close_additional_fan_first_x_layers": ["0"]"#
+        ));
+        let first = crate::AuxiliaryFan {
+            first_layers: 0,
+            ..fan
+        };
+        let second = crate::AuxiliaryFan {
+            speed: 70,
+            first_speed: 15,
+            first_layers: 1,
+            full_speed_layer: 9,
+            ..second
+        };
+        assert_eq!(own, [first, second]);
+        // Where the printer's own time moves every rise, this one is left.
+        let early = |own: &str| {
+            read(&format!(r#"{{"pre_start_fan_time": ["2"]{own}}}"#)).pre_start_fan_time
+        };
+        assert_eq!(
+            (early(""), early(r#", "fan_speedup_time": "1""#)),
+            (2.0, 0.0)
+        );
         assert!(
             settings.unsupported.is_empty(),
             "{:?}",

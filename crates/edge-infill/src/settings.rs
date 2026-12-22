@@ -98,6 +98,9 @@ impl ExtraBridgeLayer {
 pub struct InfillSettings {
     pub top_shell_layers: usize,
     pub bottom_shell_layers: usize,
+    /// Bottoms over air that come to lie on support material are laid as
+    /// bottoms, not as bridges (`over_support_surfaces`).
+    pub over_support_surfaces: bool,
     /// The least a top shell and a bottom shell are to measure, in mm
     /// (`top_shell_thickness`, `bottom_shell_thickness`): layers are
     /// added to the count until it is reached. Zero leaves it to the
@@ -367,6 +370,7 @@ impl Default for InfillSettings {
         Self {
             top_shell_layers: 4,
             bottom_shell_layers: 3,
+            over_support_surfaces: false,
             top_shell_thickness: 0.6,
             bottom_shell_thickness: 0.0,
             sparse_infill_density_percent: 20.0,
@@ -866,6 +870,7 @@ impl InfillSettings {
         Ok(Self {
             top_shell_layers,
             bottom_shell_layers: count("bottom_shell_layers", defaults.bottom_shell_layers)?,
+            over_support_surfaces: settings.flag("over_support_surfaces")?.unwrap_or(false),
             top_shell_thickness: thickness("top_shell_thickness", defaults.top_shell_thickness)?,
             bottom_shell_thickness: thickness(
                 "bottom_shell_thickness",
@@ -1109,19 +1114,21 @@ impl InfillSettings {
             },
             // Set by the caller where shares are shells of their own.
             interface: false,
-            top_growth: self.growth(layer_height, layer_height)?[0],
-            bottom_growth: self.growth(layer_height, layer_height)?[1],
+            top_growth: self.growth(layer_height, layer_height, true)?[0],
+            bottom_growth: self.growth(layer_height, layer_height, true)?[1],
         })
     }
 
     /// How top surfaces are grown and how bottom ones, if they are, given
-    /// the heights of the first layer and of the others. A top surface with
+    /// the heights of the first layer and of the others, and whether the
+    /// first is laid on the bed and not on a raft. A top surface with
     /// no fill has nothing to grow, and one without shell layers is none
     /// (PrintObject.cpp `detect_surfaces_type`).
     pub fn growth(
         &self,
         first_layer_height: f64,
         layer_height: f64,
+        on_bed: bool,
     ) -> Result<[Option<crate::Growth>; 2], FlowError> {
         let nozzle = self.widths.nozzle_diameter;
         let grown = [
@@ -1146,6 +1153,7 @@ impl InfillSettings {
                 } else {
                     layer_height
                 };
+                let first = first && on_bed;
                 let mut widths = self.widths;
                 let wall = |width| {
                     Flow::from_widths(&self.widths, width, Flow::auto_width(nozzle), height, first)
@@ -1181,6 +1189,20 @@ impl InfillSettings {
             });
         }
         Ok(found)
+    }
+
+    /// What the walls take of a face's size on both its sides together, as
+    /// the reference counts it off before it looks whether a bridge is
+    /// short (PrintObject.cpp `detect_surfaces_type`, `wall_band`).
+    pub fn wall_band(&self, layer_height: f64) -> Result<Coord, FlowError> {
+        let inner = Flow::from_widths(
+            &self.widths,
+            self.inner_wall_line_width,
+            Flow::auto_width(self.widths.nozzle_diameter),
+            layer_height,
+            false,
+        )?;
+        Ok(2 * self.wall_loops as Coord * inner.scaled_spacing())
     }
 
     /// The one set of walls a layer of this height would have were it
@@ -2317,7 +2339,7 @@ mod tests {
         let growth = |json: &str| {
             InfillSettings::from_settings(&Settings::from_json(json).unwrap())
                 .unwrap()
-                .growth(0.2, 0.2)
+                .growth(0.2, 0.2, true)
                 .unwrap()
         };
         assert_eq!(growth("{}"), [None, None]);

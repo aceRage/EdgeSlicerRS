@@ -285,7 +285,8 @@ impl FillParams {
     /// full; the first layer has no such fill, it is all bottom surface.
     ///
     /// The reference does this only for a part that stands on the bed,
-    /// not on a raft. No raft is printed here, so every part does.
+    /// not on a raft, for which whoever plans the raft sets
+    /// `elephant_foot_density` to 1.
     pub fn solid_density(&self, layer_index: usize) -> f64 {
         let (density, layers) = (self.elephant_foot_density, self.elephant_foot_layers.max(1));
         // libslic3r's `is_approx`: within `EPSILON` of full is full.
@@ -597,9 +598,14 @@ pub fn fill_within(
                     .angle
                     .unwrap_or_else(|| params.internal_bridge_angle(layer_index))],
             ),
-            SurfaceKind::Bottom => (
+            // On support it is a bottom in all but its role.
+            SurfaceKind::Bottom | SurfaceKind::OverSupport => (
                 params.solid,
-                Role::BottomSurface,
+                if surface.kind == SurfaceKind::OverSupport {
+                    Role::BottomOverSupport
+                } else {
+                    Role::BottomSurface
+                },
                 params.solid.spacing,
                 Lay::Turned {
                     joined: params.bottom_joined,
@@ -1016,7 +1022,7 @@ pub fn fill_within(
                         &rings,
                         origin,
                         line_spacing,
-                        line_width,
+                        line_width + rectilinear::SCALED_EPSILON,
                         &ref_sweeps,
                     )
                 };
@@ -1178,8 +1184,10 @@ pub fn fill_within(
             // (FillBase.cpp `_create_gap_fill`, `params.density >= 1`).
             (_, SurfaceKind::InternalSolid) if params.solid_density(layer_index) < 1.0 => false,
             (_, SurfaceKind::Top) if params.top_density < 1.0 => false,
-            (_, SurfaceKind::Bottom) if params.bottom_density < 1.0 => false,
-            (_, SurfaceKind::Top | SurfaceKind::Bottom) => true,
+            (_, SurfaceKind::Bottom | SurfaceKind::OverSupport) if params.bottom_density < 1.0 => {
+                false
+            }
+            (_, SurfaceKind::Top | SurfaceKind::Bottom | SurfaceKind::OverSupport) => true,
             (GapFillTarget::Everywhere, SurfaceKind::InternalSolid) => true,
             _ => false,
         };

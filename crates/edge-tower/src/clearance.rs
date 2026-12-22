@@ -293,7 +293,8 @@ pub fn tower_clears(
         let rams =
             (layer.changes.iter()).flat_map(|block| block.ram.iter().flat_map(|ram| &ram.lines));
         (layer.finish.iter())
-            .chain(layer.changes.iter().flat_map(|block| &block.lines))
+            .chain(&layer.before)
+            .chain((layer.changes.iter()).flat_map(|block| block.lines.iter().chain(&block.fill)))
             .chain(rams)
             .flat_map(|line| line.points.iter().copied())
     });
@@ -341,7 +342,10 @@ pub fn purge_drop_clears(
             let rams = (layer.changes.iter())
                 .flat_map(|block| block.ram.iter().flat_map(|ram| &ram.lines));
             (layer.finish.iter())
-                .chain(layer.changes.iter().flat_map(|block| &block.lines))
+                .chain(&layer.before)
+                .chain(
+                    (layer.changes.iter()).flat_map(|block| block.lines.iter().chain(&block.fill)),
+                )
                 .chain(rams)
                 .flat_map(|line| line.points.iter().copied())
         });

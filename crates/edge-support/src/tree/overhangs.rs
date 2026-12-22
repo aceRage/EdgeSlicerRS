@@ -71,6 +71,8 @@ struct Cluster {
 pub(crate) fn detect(job: &Job<'_>) -> Result<Vec<Polys>, SupportError> {
     let settings = job.settings;
     let count = job.slices.len();
+    // The part's own first layer, which hangs over nothing.
+    let ground = job.ground();
     let width = settings.line_width.resolve(settings.nozzle_diameter);
     let width_scaled = scaled(width);
     let threshold = if settings.threshold_angle > 1e-4 {
@@ -97,7 +99,7 @@ pub(crate) fn detect(job: &Job<'_>) -> Result<Vec<Polys>, SupportError> {
         .into_par_iter()
         .map(|layer| -> Result<Found, SupportError> {
             let current = &printable[layer];
-            if layer == 0 {
+            if layer <= ground {
                 // On the bed, anything small is the start of a sharp tail.
                 let sharp_tails = current
                     .iter()
@@ -105,7 +107,7 @@ pub(crate) fn detect(job: &Job<'_>) -> Result<Vec<Polys>, SupportError> {
                         let (x, y) = size(std::slice::from_ref(slice));
                         !(x > length_well_supported && y > length_well_supported)
                     })
-                    .map(|slice| (slice.clone(), job.height_of(0)))
+                    .map(|slice| (slice.clone(), job.height_of(layer)))
                     .collect();
                 return Ok(Found {
                     overhangs: Vec::new(),
@@ -388,7 +390,7 @@ pub(crate) fn detect(job: &Job<'_>) -> Result<Vec<Polys>, SupportError> {
             // `detect_overhangs`: "a hack to make enforcers work on steep
             // overhangs", STUDIO-7538).
             let enforcer = job.annotations.enforcer(layer);
-            if layer > 0 && !enforcer.is_empty() {
+            if layer > ground && !enforcer.is_empty() {
                 let enforced =
                     intersection(&diff(&printable[layer], &printable[layer - 1])?, enforcer)?;
                 if !enforced.is_empty() {
@@ -397,8 +399,13 @@ pub(crate) fn detect(job: &Job<'_>) -> Result<Vec<Polys>, SupportError> {
                 }
             }
             // Sharp tails get a tip every half millimetre of height.
-            let tails: Polys = if layer == 0 {
-                sharp_tails[0].iter().map(|t| t.0.clone()).collect()
+            let tails: Polys = if layer <= ground {
+                // Nothing to hold up of a part that stands on a raft.
+                if job.raft.is_some() {
+                    Vec::new()
+                } else {
+                    sharp_tails[layer].iter().map(|t| t.0.clone()).collect()
+                }
             } else {
                 let due: Vec<&ExPolygon> = sharp_tails[layer]
                     .iter()

@@ -152,11 +152,13 @@ mod tests {
         let islands: Vec<Range<usize>> = (0..loops.len()).map(|at| at..at + 1).collect();
         let layer = |z: f64, below| Layer {
             region: None,
+            pass: None,
             z,
             height: 0.2,
             filament: 0,
             ram: None,
             enter: &[],
+            before: None,
             wipe: None,
             tower: &[],
             tower_z: None,
@@ -170,6 +172,7 @@ mod tests {
             paths: &[],
             shelter: &[],
             below,
+            landing: None,
         };
         let mut out = Vec::new();
         let summary = write(&mut out, &[layer(0.2, &[]), layer(0.4, below)], settings).unwrap();

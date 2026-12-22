@@ -740,7 +740,7 @@ impl Settings {
             )? as f32,
             prime_volume,
             prime_volume_mode,
-            flush_multiplier: first_of("flush_multiplier", 0.3)? as f32,
+            flush_multiplier: first_of("flush_multiplier", 1.0)? as f32,
             skip_sparse,
             combine_sparse,
             smooth_timelapse: timelapse_smooth,
