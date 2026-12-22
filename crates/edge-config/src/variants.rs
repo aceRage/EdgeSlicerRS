@@ -51,9 +51,13 @@
 //!   `nozzle_volume_type` ("Direct Drive Standard"), its first slot when it
 //!   has no such variant. Other slot lists (`nozzle_volume`,
 //!   `hotend_heating_rate`) are left as they are.
-//! - **Process presets** keep their own per-variant lists
-//!   (`process_flow_support`); they are not resolved here.
+//! - **Process presets** keep their own per-variant lists: one entry per
+//!   flow mode (`process_flow_support`, the U1's), or per extruder and
+//!   nozzle variant (`print_extruder_id` / `print_extruder_variant`,
+//!   Bambu's H2D and H2C). Which one a filament reads is [`process_entry`];
+//!   the file lists them whole.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::{Settings, Value};
@@ -470,6 +474,211 @@ pub fn for_extruders(settings: &mut Settings) -> Vec<String> {
         settings.insert(key, Value::Many(values));
     }
     notes
+}
+
+/// PrintConfig.cpp `per_nozzle_process_options`: `process_flow_variant_options`
+/// but the four read once for the whole print
+/// ([`PRINT_WIDE_PROCESS_KEYS`]).
+pub const PER_NOZZLE_PROCESS_KEYS: [&str; 52] = [
+    "outer_wall_speed",
+    "inner_wall_speed",
+    "sparse_infill_speed",
+    "internal_solid_infill_speed",
+    "top_surface_speed",
+    "gap_infill_speed",
+    "bridge_speed",
+    "internal_bridge_speed",
+    "ironing_speed",
+    "small_perimeter_speed",
+    "small_perimeter_threshold",
+    "support_speed",
+    "small_support_perimeter_speed",
+    "small_support_perimeter_threshold",
+    "support_interface_speed",
+    "initial_layer_speed",
+    "initial_layer_infill_speed",
+    "initial_layer_travel_speed",
+    "travel_speed",
+    "overhang_1_4_speed",
+    "overhang_2_4_speed",
+    "overhang_3_4_speed",
+    "overhang_4_4_speed",
+    "enable_overhang_speed",
+    "enable_height_slowdown",
+    "slowdown_start_height",
+    "slowdown_start_speed",
+    "slowdown_start_acc",
+    "slowdown_end_height",
+    "slowdown_end_speed",
+    "slowdown_end_acc",
+    "slowdown_for_curled_perimeters",
+    "default_acceleration",
+    "outer_wall_acceleration",
+    "inner_wall_acceleration",
+    "top_surface_acceleration",
+    "initial_layer_acceleration",
+    "bridge_acceleration",
+    "travel_acceleration",
+    "initial_layer_travel_acceleration",
+    "sparse_infill_acceleration",
+    "internal_solid_infill_acceleration",
+    "accel_to_decel_enable",
+    "accel_to_decel_factor",
+    "default_jerk",
+    "outer_wall_jerk",
+    "inner_wall_jerk",
+    "infill_jerk",
+    "top_surface_jerk",
+    "initial_layer_jerk",
+    "travel_jerk",
+    "default_junction_deviation",
+];
+
+/// The process's per-variant settings the reference reads at the first
+/// entry whatever prints.
+pub const PRINT_WIDE_PROCESS_KEYS: [&str; 4] = [
+    "slow_down_layers",
+    "max_volumetric_extrusion_rate_slope",
+    "max_volumetric_extrusion_rate_slope_segment_length",
+    "extrusion_rate_smoothing_external_perimeter_only",
+];
+
+/// The nozzle a process slot's variant names is of this flow mode
+/// (PrintConfig.cpp `process_variant_flow_mode`).
+fn flow_mode(variant: &str) -> Option<&'static str> {
+    let nozzle = (["Direct Drive ", "Bowden "].iter())
+        .find_map(|drive| variant.strip_prefix(drive))
+        .unwrap_or("");
+    match nozzle {
+        "Standard" => Some("standard"),
+        "High Flow" => Some("high_flow"),
+        _ => None,
+    }
+}
+
+/// The extruder, from 0, whose process values a filament reads
+/// (PrintConfig.cpp `process_extruder_for_filament`).
+fn process_extruder(settings: &Settings, extruders: usize, filament: usize) -> usize {
+    let at = |key: &str| {
+        (settings
+            .texts(key)?
+            .get(filament)?
+            .trim()
+            .parse::<usize>()
+            .ok())
+        .filter(|extruder| (1..=extruders).contains(extruder))
+        .map(|extruder| extruder - 1)
+    };
+    if let Some(assigned) = at("filament_nozzle_assignment") {
+        return assigned;
+    }
+    let filaments = settings
+        .texts("filament_diameter")
+        .map_or(0, <[String]>::len);
+    // `is_bambu_grouping_machine`: at most two extruders with more than
+    // one nozzle variant between them.
+    let grouping = || {
+        let mut names = (settings.texts("extruder_variant_list").unwrap_or_default())
+            .iter()
+            .take(extruders)
+            .flat_map(|list| list.split(','))
+            .filter(|name| !name.is_empty());
+        let first = names.next();
+        extruders <= 2 && names.any(|name| Some(name) != first)
+    };
+    if (filaments > extruders || grouping())
+        && let Some(mapped) = at("filament_map")
+    {
+        return mapped;
+    }
+    if filament < extruders { filament } else { 0 }
+}
+
+/// Which of a process setting's `size` entries a filament (from 0) reads:
+/// PrintConfig.cpp `process_config_idx`. That of its flow mode
+/// (`filament_volume_type` among `process_flow_support`), the first where
+/// the process does not say or the filament prints at standard flow; what
+/// kind of nozzle the printer has fitted (`nozzle_volume_type`) plays no
+/// part. Where the extruders have values of their own
+/// (`process_extruder_values`), the one of that mode among its extruder's.
+/// A filament on a rack nozzle with a process of its own reads that one's
+/// (`nozzle_filament_process_slot`).
+pub fn process_entry(settings: &Settings, size: usize, filament: usize) -> usize {
+    if size < 2 {
+        return 0;
+    }
+    let texts = |key: &str| settings.texts(key).unwrap_or_default();
+    let (ids, variants) = (texts("print_extruder_id"), texts("print_extruder_variant"));
+    if ids.len() == size
+        && let Some(own) = (texts("nozzle_filament_process_slot").get(filament))
+            .and_then(|slot| slot.trim().parse::<usize>().ok())
+        && own < size
+    {
+        return own;
+    }
+    let mode = match texts("filament_volume_type")
+        .get(filament)
+        .map(|kind| kind.trim())
+    {
+        Some("high_flow") => "high_flow",
+        _ => "standard",
+    };
+    let column = (texts("process_flow_support").iter())
+        .position(|declared| declared == mode)
+        // ConfigOptionVector::get_at.
+        .filter(|column| *column < size)
+        .unwrap_or(0);
+    let split = settings.flag("process_extruder_values").ok().flatten() == Some(true);
+    if !split || ids.len() != size || variants.len() != size {
+        return column;
+    }
+    // `process_extruder_variant_slots`: 1, 1, .., 2, .., n.
+    let ids: Vec<usize> = (ids.iter())
+        .map(|id| id.trim().parse().unwrap_or(0))
+        .collect();
+    let mut extruders = 0;
+    for id in &ids {
+        if *id == extruders + 1 {
+            extruders += 1;
+        } else if extruders == 0 || *id != extruders {
+            return column;
+        }
+    }
+    if extruders < 2 {
+        return column;
+    }
+    let extruder = process_extruder(settings, extruders, filament) + 1;
+    if ids[column] == extruder {
+        return column;
+    }
+    let wanted = flow_mode(&variants[column]);
+    let own = || (0..size).filter(|slot| ids[*slot] == extruder);
+    own()
+        .find(|slot| wanted.is_some() && flow_mode(&variants[*slot]) == wanted)
+        .or_else(|| own().find(|slot| variants[*slot] == variants[column]))
+        .or_else(|| own().next())
+        .unwrap_or(column)
+}
+
+/// The settings with each per-variant process setting down to the value
+/// this filament (from 0) reads.
+pub fn process_for(settings: &Settings, filament: usize) -> Cow<'_, Settings> {
+    let mut own = Cow::Borrowed(settings);
+    let keys = (PER_NOZZLE_PROCESS_KEYS.iter().map(|key| (key, false)))
+        .chain(PRINT_WIDE_PROCESS_KEYS.iter().map(|key| (key, true)));
+    for (key, wide) in keys {
+        if let Some(Value::Many(values)) = settings.get(key)
+            && values.len() > 1
+        {
+            let entry = if wide {
+                0
+            } else {
+                process_entry(settings, values.len(), filament)
+            };
+            own.to_mut().insert(*key, Value::One(values[entry].clone()));
+        }
+    }
+    own
 }
 
 #[cfg(test)]

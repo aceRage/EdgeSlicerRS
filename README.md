@@ -39,7 +39,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
-| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -449,6 +449,22 @@ Working:
   lines that start from what holds it up and work inward, each against
   the one before, laid as overhang walls ahead of the island's loops. A
   port of the reference's `generate_extra_perimeters_over_overhangs`.
+- Bridges beside another region (`edge_engine`'s `neighbours`): a bridge
+  that is a colour or a part of its own takes a strip of each region it
+  hangs from, as wide as that one's outer wall, to hold on to, and is
+  turned with those regions counted as holding it. It has no walls along
+  them: its walls are laid round it and them together and then taken off
+  them, and the same is done with the walls of a region that gave a
+  strip. What is left of those walls follows the island's whole loops in
+  the order of `wall_sequence`, begun at whichever end is nearer (the
+  reference keeps each in its loop's place and direction). No strip is taken from a top surface, which would show it, nor
+  on the last layer or on a plate that prints from nozzles of two sizes.
+  A port of the reference's `anchor_bridges_in_neighbours` and
+  `neighbours_along_overhangs`. Where bridges of two regions overlap the
+  one over air has the ground; in the reference the one of the greater
+  angle, which can take the strip away again (0.51 m of bridge there
+  against 0.53 on `span` with the deck in the posts' filament and a
+  sparse density of its own).
 - Fuzzy skin (`fuzzy_skin` at `external`, `hole`, `all` or `allwalls`):
   a point every `fuzzy_skin_point_distance` or so along a wall, moved up
   to `fuzzy_skin_thickness` to one side (`displacement`), or the wall
@@ -781,6 +797,21 @@ Working:
     A support option the engine does not do yet is found by asking
     `edge-support`, so one it learns is followed on an object with it.
     An object on a raft is a group of its own.
+  - Supports in filaments of their own (`support_filament`,
+    `support_interface_filament`), the plate's or an object's: those lines
+    take their turn with that filament, and those any will do for go on in
+    the tool in hand (`support_filaments`).
+  - A part's own dense layers of support (EdgeSlicer's support groups,
+    PrintObject.cpp `support_groups`): how many above and below, their
+    spacing, their loop and their filament. The supports are built once for
+    the object, and each spot of their dense layers goes by the part it
+    holds up or stands on (`edge_support::PartGroup`). A part that asks for
+    no gap over its supports has all of its object's touch, as there. What
+    lies on supports without a gap is laid as a bottom and not as a bridge
+    (`detect_surfaces_type`). Not as
+    the reference: a part's loop is followed, which it leaves at the
+    object's, and a tree's dense layers are laid once where only one of two
+    parts has some at that height, which it lays twice.
   - An object's own seams (`seam_position`, `seam_prefer_part_joints`,
     `staggered_inner_seams`; SeamPlacer.cpp `init`).
   - `edge_engine::settable(key)` says whether the reference reads a
@@ -809,7 +840,8 @@ Working:
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
-  | EdgeSlicer support groups (`support_group` on a part) | | noted | | |
+  | dense layers of supports: how many, spacing, loop, filament | yes | yes | noted (`support_group`) | ignored |
+  | gap over supports, threshold angle, style | yes | noted (the object's, as the reference; a gap of 0 is followed) | noted (`support_group`) | ignored |
 
   Not as the reference, each marked in the code: where parts of one
   object with settings of their own overlap, the region with the
@@ -913,15 +945,22 @@ Working:
   2: 1708.5 and 1708.3 mm; two objects' brims in filaments 2 and 3:
   2602.1 and 2601.9 mm. With one wall on top surfaces, outer walls 2:
   4796.3 mm there and 4230.1 here, for the reason above.
-  Not explained yet, and not of the filaments: the internal bridge under
-  a sloped top (the `wedge` of `tools/make_fixture.py`) is 1.56 m here
-  against 1.52, 1.61 against 1.57 with Z contouring.
+  A deck in filament 2 between two posts in filament 1 (`span`): every
+  feature's length as the reference's to 10 mm, with walls of either
+  kind (the bridge was 27% short before it was anchored on the posts).
+  The internal bridge under a sloped top (the `wedge` of
+  `tools/make_fixture.py`) is 1.63 m here against 1.66: the same to
+  0.1 mm on the first three bridged layers, then up to a tenth longer or
+  shorter from layer to layer, each bridge being cut from the lines
+  beneath it. Not explained yet: the first layer where that starts.
 
 Known gap: typed settings (values are text until a stage needs them).
 
 - Infill: each layer's inside is split into top, bottom, bridge, solid
   shell and sparse areas (`top_shell_layers`, `bottom_shell_layers`,
-  `sparse_infill_density`, `minimum_sparse_infill_area`) and filled with
+  `sparse_infill_density`, `minimum_sparse_infill_area`; a sparse patch
+  too small to keep becomes one with the solid fill it touches, so a
+  bridge over it is judged whole) and filled with
   lines, or for sparse areas one of nineteen patterns (below). Solid lines run to the edge of their
   area and, where one is joined to the next, turn half a line spacing
   inside it, as the reference's do. A row that a hole parts in two is
@@ -956,7 +995,10 @@ Known gap: typed settings (values are text until a stage needs them).
   shows on a surface: the area falls into regions that can each be
   zigzagged in one go, and a region waits for everything beside its
   first row on the side already swept (FillRectilinear.cpp
-  `generate_montonous_regions`). The writer lays such lines in the
+  `generate_montonous_regions`). Of the two ends of its first row a
+  region begins at the one from which the turns between its rows come
+  out shorter, as the reference's order by length does; plain joined
+  lines begin at the first row's far end. The writer lays such lines in the
   order given and never turns one round. Top and bottom surfaces and solid fill inside the part are fitted to their area: the lines are
   spread, by up to a fifth, so that a whole number of them fills the
   width, and each is made as wide as its share. They overlap their walls
@@ -1064,7 +1106,8 @@ Known gap: typed settings (values are text until a stage needs them).
   `bridge_line_width` gives bridges, bridges over infill and
   walls over air a width of their own: a round thread is that thick in
   place of the nozzle's bore, a flattened line that wide before
-  `bridge_flow` thins it; wider than the nozzle, or no wider than the
+  `bridge_flow` thins it (a flat wall of changing width keeps its own);
+  wider than the nozzle, or no wider than the
   layer is tall while either kind of bridge is flat, is an error, as in
   the reference (`LayerRegion::bridging_flow`, `Print::validate`).
   `bridge_expansion_extra` carries a bridge that many millimetres
@@ -1465,8 +1508,33 @@ Known gap: typed settings (values are text until a stage needs them).
     acceleration, is laid out again with its fastest lines slowed, down
     to `slow_down_min_speed` (one of supports alone by itself, where the
     reference counts it with the next); the part
-    fan follows layer time. Each filament's fans are its own from the
+    fan follows layer time. On a layer of several filaments each has its
+    own time, slowest speed and `dont_slow_down_outer_wall`: all are
+    slowed together up to the shortest time asked for, then the others
+    up to the next. Each filament's fans are its own from the
     change to it on, set ahead of the command that takes it up.
+    On Klipper, tools with part fans of their own (`tool_part_fan_name`,
+    Sovol M1D) hand the speed over at the change with `SET_FAN_SPEED`, and
+    the other tools' fans stop.
+    With `resonance_avoidance`, outer walls the slowdown would bring into
+    the printer's range are held at the top of it and the rest of the layer
+    is slowed more, or held at the bottom where that falls short.
+  - The extra filament pushed on a restart (`retract_restart_extra`, less
+    where negative), and after a change of filament
+    `retract_restart_extra_toolchange`, which the reference drops: the
+    ordinary retraction asked for before the next travel puts its own
+    extra in its place.
+  - A start G-code that sets no temperature, on any firmware but Klipper:
+    the bed is waited for and every nozzle in use set ahead of it, as in
+    the reference, and the first filament's nozzle waited for after it,
+    which the reference does for Bambu Lab's printers only.
+  - The chamber is heated only on a printer that can
+    (`support_chamber_temp_control`), and not waited for on Bambu Lab's;
+    a note says so where a filament asks for it.
+  - Object by object, the head goes 3 mm over the tallest copy before the
+    end G-code where the last one is lower.
+  - The first travel after a timelapse picture that moves nothing goes
+    round walls like any other (`reduce_crossing_wall`).
   - Auxiliary fans: the standard one (`M106 P2`) and, where the printer
     drives it by itself or along with the first
     (`aux_fan_independent_control`, `sync_auxiliary_fan_to_second_fan`),
@@ -1653,9 +1721,12 @@ Known gap: typed settings (values are text until a stage needs them).
     values side by side (`filament_flow_step_size`) is read the same way,
     and a printer laid out per extruder and nozzle variant (Bambu's H2D)
     has each extruder read its own nozzle's retraction values. A
-    filament set to high flow whose preset has no high-flow values, and
-    a process preset's own high-flow speeds, which are not followed, are
-    noted. A model printed in a
+    process's speeds and accelerations listed per flow mode (the U1) or
+    per extruder and nozzle variant (H2D, H2C) are read at the filament's
+    flow mode, and at its own extruder's where the extruders have values
+    of their own (`process_extruder_values`), never by the filament's
+    number; the prime tower takes the first. A filament set to high flow
+    whose preset has no high-flow values is noted. A model printed in a
     filament its settings say nothing of gets no G-code and a sentence
     saying which. Printer scripts are given a bed temperature for every
     filament.
@@ -1712,9 +1783,8 @@ Known gap: typed settings (values are text until a stage needs them).
     project export would. The reference's window instead gives such a
     project the 280 mm³ default at 0.3 when it opens it, and works volumes
     out only when a colour changes, a filament is added or "Re-calculate"
-    is pressed; that under-purge is not followed. Not done, and said in a note: ramming, cooling and
-    loading the filament on the tower (`enable_filament_ramming`, which
-    neither printer uses), and flushing into infill, objects or support.
+    is pressed; that under-purge is not followed. Not done, and said in a note:
+    flushing into infill, objects or support.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to
@@ -1750,7 +1820,8 @@ Known gap: typed settings (values are text until a stage needs them).
     `prime_tower_max_speed`) are read for it, as the reference reads
     them from a Bambu project. Not done, each said in a note where set:
     a smooth timelapse's tower on every layer, sparse layers combined
-    into one (`wipe_tower_sparse_layers_combination`), the tower's own
+    into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
+    the tower's own
     acceleration (`prime_tower_acceleration`) and tower interfaces
     (`wipe_tower_interface_*`, `enable_tower_interface_features`). A
     plain (rectangle) wall is laid at the tower's wall speed, as the
@@ -1795,7 +1866,23 @@ Known gap: typed settings (values are text until a stage needs them).
     stopped (`toolchange_Unload`, `set_toolchange`), pushed out at
     `ramming_pressure_advance_value` where `enable_change_pressure_when_wiping`
     asks (`SET_PRESSURE_ADVANCE`, `M572` or `M900` by the firmware, not
-    set back by the tower, as there). The wall is left
+    set back by the tower, as there). On one nozzle with
+    `enable_filament_ramming` (neither the U1's nor the Centauri Carbon's
+    profiles, but many others') the old filament is rammed at the speeds of
+    `filament_ramming_parameters`, a quarter of a second each, drawn up
+    into the cooling tube, stamped and cooled there, and parked, and the
+    new one is pushed down where it was before its rows begin
+    (`toolchange_Unload`, `toolchange_Load`; `unload.rs`, `swap.rs`), with
+    `high_current_on_filament_swap` and Prusa's MK4 with an MMU as there.
+    On eleven Centauri Carbon plates made to ram (30 to 46 layers), every
+    layer has the reference's swap moves and speeds and its tower lines, but
+    for the gap in the wall: the reference guesses the side a ram ends on
+    by counting its speeds, not by its length, and often opens the wall on
+    the far side; here it is open where the ram ends. The line that leads
+    into a ram goes at the ram's speed, there at the last one written. On
+    other firmware than Klipper the reference's `G4 S0` (and a second
+    `M907 E550`) at the end of each block, and everywhere its repeat of the
+    pressure advance already set, are left out. The wall is left
     open for 2.5 mm where each new tool comes in, and the tool comes in
     that way (`wipe_tower_wall_gap`), lays 3 mm, is pulled back and irons
     the tower flat in a square spiral round where it is
@@ -2009,6 +2096,19 @@ with the plate's origin; before it, the chain started from the first
 plate's corner). With labels off
 (`exclude_object` off, not a Bambu Lab printer) and `gcode_label_objects`
 off, nothing changes.
+
+**A prime tower with its sparse layers combined**
+(`wipe_tower_sparse_layers_combination`, off in the shipped profiles): on
+the Type2 tower a run of layers without a tool change is laid by the last of
+them, as high as the run, up to the `max_layer_height` of the nozzle in hand;
+the tower's first layer and those with a change stay as they are, and each
+line's height is said (`;HEIGHT:`). Not with a smooth timelapse, nor where
+sparse layers are left out, as there. On six plates of 79 and 98 layers (U1
+and Centauri Carbon, 0.1 and 0.08 mm, ribbed and plain walls, with and
+without material blocks and ramming) the same layers are laid at the same
+heights with the reference's lines; the few lines that differ on three of
+them (a straight wall written as two halves, a speed after a wait) differ
+the same way without the setting.
 
 **A prime tower without sparse layers** (`wipe_tower_no_sparse_layers`,
 2026-11-12). Both towers leave out the layers with no tool change and
@@ -2248,7 +2348,8 @@ H2C's firmware refuses that change; the reference only warns), and the
 rest `nozzle_process.rs` and `rack.rs` list. The timelapse picture on two nozzles is taken as the reference
 takes it (`crates/edge-gcode/src/timelapse.rs`, below). The time
 estimate reads what the reference's does: `G28` as a move home, Bambu's
-`G29` as 260 s once, `M191` above 40 °C as 720 s, Bambu's own tool
+`G29` as 260 s once, `M191` above 40 °C as 720 s (on Klipper too, and
+no time for the nozzle's or the bed's own heating), Bambu's own tool
 commands (`T1000`, `T255`) as nothing, and the waits of a Bambu Lab
 printer's end G-code as after the print.
 
@@ -2781,6 +2882,10 @@ first of the two purposely different below:
 - `raft_layers` with supports off, and `timelapse_type` 1 (smooth) in one
   filament: the reference lays the raft, and a prime tower for the photos.
   Rafts are printed since; the tower is not, and a note says so.
+- A wall over air was as wide as the inner walls, whatever laid it. With
+  walls of changing width it now keeps its own, less what `bridge_flow`
+  takes off, and a vase's is as wide as an inner wall would be, though it
+  has none (0.013 to 0.024 mm on `mushroom`).
 
 The prime tower on the first layer with `first_layer_travel_acceleration`
 set went at that in the reference and at the first layer's own here; since
@@ -2801,10 +2906,8 @@ Not mended:
 - `flush_into_objects` on `bands`: the reference lays no prime tower at
   all, here it is laid as before, with no note. Not looked into.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
-  height of 0.23 mm on `twotone`, overhang walls 0.013 to 0.024 mm apart
-  in width on `mushroom` with `wall_generator` arachne and with
-  `spiral_mode`, longer travel in the reference in three cases, and the
-  print time (4%) at a `travel_speed` of 1 mm/s.
+  height of 0.23 mm on `twotone`, longer travel in the reference in three
+  cases, and the print time (4%) at a `travel_speed` of 1 mm/s.
 - With its own settings `bands` has walls at 42 mm/s in the reference and
   68 here, above the first layer. Not looked into.
 
@@ -5121,9 +5224,28 @@ What is left:
   all of them. On the dome and the funnel it is up to a fifth off on 11
   layers of 25 and 3 of 50: the search for the speed ends on any layer
   from 0.2% short to 1% long, and where the moves hardly reach their
-  speed that is a wide range of speeds. A layer is still slowed by the
-  settings of the filament it starts with, where the reference slows
-  each filament's lines by its own.
+  speed that is a wide range of speeds.
+- Plates of three and four filaments that ask for 8, 40, 25 and 60 s a
+  layer and go no slower than 20, 30, 10 and 15 mm/s; the times are
+  those the file gives, before and after each filament was slowed by its
+  own settings, and the pairs of a layer and a filament whose top speed
+  is within 2% of the reference's:
+
+  | plate | before | now | reference | pairs |
+  |---|---|---|---|---|
+  | U1, no tower | 16m 06s | 21m 15s | 21m 36s | 39 of 85 |
+  | U1, tower | 29m 46s | 31m 04s | 30m 52s | 90 of 100 |
+  | U1, seven filaments, tower | 68m 56s | 69m 10s | 66m 26s | 41 of 43 |
+  | Centauri Carbon, no tower | 42m 48s | 42m 51s | 42m 39s | 96 of 100 |
+  | Centauri Carbon, tower | 57m 46s | 57m 46s | 57m 34s | 100 of 100 |
+
+  The pairs that differ are of two kinds. The reference
+  forgets what a slowed filament's travels take when it comes to the
+  filament that asks for the next longer time, and slows that one too
+  much: to 10 mm/s where 11 will do. And it lifts the U1's head 2 mm
+  more than needed after a change made in place, which takes time that
+  the layer's first filament is then not slowed for: 99 mm/s there, 92
+  here.
 - The Benchy's surfaces: 3445 mm of top surface against 3453 and
   3490 mm of internal bridge against 3480 (3867 and 3630 before the
   top surfaces were made the reference's, under Top surfaces on slopes

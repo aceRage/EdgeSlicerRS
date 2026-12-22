@@ -12,7 +12,8 @@
 //! Without a printer profile nothing is known of its acceleration, and the
 //! time at the lines' speeds is all there is.
 
-use crate::cooling::{Slowdown, Timing};
+use crate::cooling::{Cooled, Line, Slowdown, Timing};
+use crate::fans::Tools;
 use crate::pause;
 use edge_time::{Limits, Moves};
 
@@ -60,16 +61,15 @@ pub(crate) struct Laid<'a> {
     pub(crate) from: usize,
     /// Its lines are run twice (the last layer of a spiral).
     pub(crate) twice: bool,
+    pub(crate) tools: Tools<'a>,
 }
 
 /// What is asked of a layer's time.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Asked {
-    /// Seconds to slow it to (`slow_down_layer_time`), if it is to be
-    /// slowed at all.
-    pub(crate) layer_time: Option<f64>,
-    /// In mm/s (`slow_down_min_speed`).
-    pub(crate) min_speed: f64,
+    /// What each filament is to be slowed to, if it may be slowed at all
+    /// (`slow_down_for_layer_cooling`).
+    pub(crate) filaments: Vec<Option<Cooled>>,
     /// The longest time in seconds that decides anything. A layer well
     /// past it at its lines' speeds is not timed any closer:
     /// acceleration only makes it longer.
@@ -77,11 +77,18 @@ pub(crate) struct Asked {
 }
 
 /// A layer's moves, ready to be timed at any slowdown.
+impl Asked {
+    /// The longest any filament asks for.
+    pub(crate) fn longest_layer_time(&self) -> f64 {
+        (self.filaments.iter().flatten()).fold(0.0, |longest, own| longest.max(own.layer_time))
+    }
+}
+
 #[derive(Debug)]
 struct Pace {
     moves: Moves,
-    /// For each line of the text, whether it may be slowed.
-    free: Vec<bool>,
+    /// For each line of the text, whose it is if it may be slowed.
+    free: Vec<Option<usize>>,
     /// The waits (`G4`) among the lines, in seconds. The reference
     /// reckons no other at the lines' speeds, a Bambu Lab printer's
     /// `M400 P` say, though its estimate counts them; where the search for
@@ -168,12 +175,13 @@ impl Clock {
 
     fn pace(&self, start: Start, laid: &Laid<'_>) -> Pace {
         let mut text = self.before(start);
-        let mut free = vec![false; text.lines().count()];
+        let mut free = vec![None; text.lines().count()];
         let head = free.len();
         text.push_str(&String::from_utf8_lossy(laid.text));
         let mut left_out = vec![false; head];
         let mut waits = vec![false; head];
         let (mut at, mut next, mut paused) = (0, 0, false);
+        let mut tool = laid.tools.first;
         for line in laid.text.split_inclusive(|byte| *byte == b'\n') {
             paused |= line.starts_with(pause::START);
             left_out.push(paused || at < laid.from);
@@ -181,7 +189,8 @@ impl Clock {
             while laid.free.get(next).is_some_and(|start| *start < at) {
                 next += 1;
             }
-            free.push(laid.free.get(next) == Some(&at));
+            tool = laid.tools.taken_up(line).unwrap_or(tool);
+            free.push((laid.free.get(next) == Some(&at)).then_some(tool));
             waits.push(line.starts_with(b"G4 "));
             at += line.len();
         }
@@ -189,30 +198,36 @@ impl Clock {
         let mut moves = Moves::read(&text, &limits);
         moves.leave_out(|line| left_out.get(line) == Some(&true));
         if laid.twice {
-            moves.repeat(|line| free.get(line) == Some(&true));
+            moves.repeat(|line| free.get(line).is_some_and(Option::is_some));
         }
         let waits = moves.waits(|line| waits.get(line) == Some(&true));
         Pace { moves, free, waits }
     }
 
-    /// The slowdown a layer needs, and how long it takes with it.
-    pub(crate) fn cool(&self, start: Start, laid: &Laid<'_>, asked: &Asked) -> (Slowdown, f64) {
+    /// The slowdown each filament of a layer needs, and how long the layer
+    /// takes with it (CoolingBuffer.cpp `slow_down_layer`).
+    pub(crate) fn cool(
+        &self,
+        start: Start,
+        laid: &Laid<'_>,
+        asked: &Asked,
+    ) -> (Vec<Slowdown>, f64) {
+        let none = || vec![Slowdown::NONE; asked.filaments.len()];
         let pace = self.pace(start, laid);
         let timing = pace.timing();
         let at_speeds = timing.seconds();
         if at_speeds > 1.1 * asked.longest {
-            return (Slowdown::None, at_speeds);
+            return (none(), at_speeds);
         }
         // The slowdown for `scale` times the time asked for, reckoned at
         // the lines' speeds, and the time it then comes to so reckoned.
         let slow = |scale: f64| {
-            let slowdown = (asked.layer_time).map_or(Slowdown::None, |layer_time| {
-                timing.slowdown(layer_time * scale, asked.min_speed)
-            });
-            (slowdown, timing.seconds_after(slowdown))
+            let slowdowns = timing.slowdowns(&asked.filaments, scale);
+            let seconds = timing.seconds_after(&slowdowns);
+            (slowdowns, seconds)
         };
         let own = if self.limits.is_some() {
-            pace.seconds(Slowdown::None)
+            pace.seconds(&none())
         } else {
             0.0
         };
@@ -220,10 +235,11 @@ impl Clock {
             return slow(1.0);
         }
         // A hair past what is asked, so that rounding cannot leave the
-        // layer just short of it.
-        let target = asked.layer_time.unwrap_or(0.0) * 1.001;
+        // layer just short of it. The longest any of its filaments asks for.
+        let target = (timing.cooled(&asked.filaments).last())
+            .map_or(0.0, |(_, cooled)| cooled.layer_time * 1.001);
         if own >= target {
-            return (Slowdown::None, own);
+            return (none(), own);
         }
 
         // The reckoning at the lines' speeds comes out short of the time,
@@ -236,14 +252,14 @@ impl Clock {
         let mut high: Option<(f64, f64)> = None;
         let mut scale = at_speeds / own;
         let mut reckoned = at_speeds;
-        let mut slowed = (Slowdown::None, own);
+        let mut slowed = (none(), own);
         let (mut was_long, mut stayed) = (None, 0);
         for _ in 0..8 {
             let before = reckoned;
-            let slowdown;
-            (slowdown, reckoned) = slow(scale);
-            let seconds = pace.seconds(slowdown);
-            slowed = (slowdown, seconds);
+            let slowdowns;
+            (slowdowns, reckoned) = slow(scale);
+            let seconds = pace.seconds(&slowdowns);
+            slowed = (slowdowns, seconds);
             // A little longer than asked only cools the layer more.
             if (0.998 * target..=1.01 * target).contains(&seconds) {
                 return slowed;
@@ -304,10 +320,16 @@ impl Pace {
             fixed: self.waits,
         };
         for (line, length, speed) in self.moves.lengths() {
-            if self.free[line] {
+            if let Some(filament) = self.free[line] {
                 match timing.lines.last_mut() {
-                    Some(last) if last.1 == speed => last.0 += length,
-                    _ => timing.lines.push((length, speed)),
+                    Some(last) if last.speed == speed && last.filament == filament => {
+                        last.length += length;
+                    }
+                    _ => timing.lines.push(Line {
+                        length,
+                        speed,
+                        filament,
+                    }),
                 }
             } else {
                 timing.fixed += length / speed;
@@ -318,12 +340,12 @@ impl Pace {
 
     /// Seconds it takes with acceleration, slowed, each speed the whole
     /// number of mm/min it is written as.
-    fn seconds(&self, slowdown: Slowdown) -> f64 {
+    fn seconds(&self, slowdowns: &[Slowdown]) -> f64 {
         self.moves.seconds(|line, speed| {
-            if self.free[line] && slowdown.apply(speed) < speed {
-                (60.0 * slowdown.apply(speed)).round() / 60.0
-            } else {
-                speed
+            let slowdown = self.free[line].and_then(|filament| slowdowns.get(filament));
+            match slowdown.map(|slowdown| slowdown.apply(speed)) {
+                Some(slowed) if slowed < speed => (60.0 * slowed).round() / 60.0,
+                _ => speed,
             }
         })
     }
@@ -374,13 +396,20 @@ mod tests {
             free,
             from: 0,
             twice: false,
+            tools: Tools {
+                first: 0,
+                count: 2,
+                prefix: "T",
+            },
         }
     }
 
     fn asked(layer_time: f64) -> Asked {
         Asked {
-            layer_time: Some(layer_time),
-            min_speed: 10.0,
+            filaments: vec![Some(Cooled {
+                layer_time,
+                min_speed: 10.0,
+            })],
             longest: layer_time,
         }
     }
@@ -421,11 +450,11 @@ mod tests {
         let (text, free) = lines(10);
         let laid = laid(&text, &free);
         let (slowdown, seconds) = clock(1000.0).cool(HERE, &laid, &asked(2.8));
-        assert_eq!(slowdown, Slowdown::None);
+        assert_eq!(slowdown, [Slowdown::NONE]);
         assert!((seconds - 3.0).abs() < 0.01, "{seconds}");
         // At its lines' speeds it takes two seconds and would be slowed.
         let (slowdown, seconds) = Clock::new(None).cool(HERE, &laid, &asked(2.8));
-        assert!(matches!(slowdown, Slowdown::Cap(cap) if (cap - 200.0 / 2.8028).abs() < 1e-6));
+        assert!((slowdown[0].cap - 200.0 / 2.8028).abs() < 1e-6);
         assert!((seconds - 2.8028).abs() < 1e-6);
     }
 
@@ -442,9 +471,7 @@ mod tests {
                 );
                 // A line of 20 mm from rest to rest at `cap` takes
                 // 20 / cap + cap / acceleration.
-                let Slowdown::Cap(cap) = slowdown else {
-                    panic!("{slowdown:?}")
-                };
+                let cap = slowdown[0].cap;
                 let by_hand = 10.0 * (20.0 / cap + cap / acceleration);
                 assert!((by_hand - seconds).abs() < 0.02, "{by_hand} {seconds}");
             }
@@ -452,8 +479,50 @@ mod tests {
         // Past what the slowest speed allows it stays short.
         let (text, free) = lines(10);
         let (slowdown, seconds) = clock(1000.0).cool(HERE, &laid(&text, &free), &asked(60.0));
-        assert_eq!(slowdown, Slowdown::Cap(10.0));
+        assert_eq!(slowdown[0].cap, 10.0);
         assert!((seconds - 20.1).abs() < 0.01, "{seconds}");
+    }
+
+    #[test]
+    fn each_filament_is_slowed_by_its_own_settings() {
+        // Ten lines of 20 mm with each of two filaments, 0.3 s a line, and
+        // two seconds to change.
+        let (text, free) = lines(10);
+        let change = "T1\nG4 S2\n";
+        let second = text.len() + change.len();
+        let mut both = free.clone();
+        both.extend(free.iter().map(|at| at + second));
+        let text = [text.as_str(), change, text.as_str()].concat();
+        let laid = laid(&text, &both);
+        let clock = clock(1000.0);
+        let cooled = |layer_time, min_speed| {
+            Some(Cooled {
+                layer_time,
+                min_speed,
+            })
+        };
+        let slowed = |filaments: [Option<Cooled>; 2]| {
+            let asked = Asked {
+                filaments: filaments.to_vec(),
+                longest: 60.0,
+            };
+            clock.cool(HERE, &laid, &asked)
+        };
+        // As written it takes eight seconds, which is all either asks for.
+        let (slowdowns, seconds) = slowed([cooled(7.9, 10.0), cooled(7.0, 10.0)]);
+        assert_eq!(slowdowns, [Slowdown::NONE; 2]);
+        assert!((seconds - 8.0).abs() < 0.02, "{seconds}");
+        // Only the second wants 14 s, so only it is slowed: 20 / v + v / a
+        // is 0.9 s at 22.8 mm/s.
+        for first in [None, cooled(5.0, 10.0)] {
+            let (slowdowns, seconds) = slowed([first, cooled(14.0, 10.0)]);
+            assert_eq!(slowdowns[0], Slowdown::NONE);
+            assert!((slowdowns[1].cap - 22.8).abs() < 0.3, "{slowdowns:?}");
+            assert!((13.97..14.15).contains(&seconds), "{seconds}");
+        }
+        // Nor is the first held to the second's slowest speed.
+        let (slowdowns, _) = slowed([cooled(60.0, 20.0), cooled(60.0, 50.0)]);
+        assert_eq!((slowdowns[0].cap, slowdowns[1].cap), (20.0, 50.0));
     }
 
     #[test]

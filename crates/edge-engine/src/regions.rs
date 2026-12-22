@@ -538,13 +538,15 @@ pub fn settable(key: &str) -> Settable {
     let followed = per_region(key);
     Settable {
         on_object: scope != Scope::Plate,
-        on_part: region,
+        on_part: region
+            || PART_SUPPORT_FOLLOWED.contains(&key)
+            || PART_SUPPORT_OTHER.contains(&key),
         // A height range is laid over the object's parts as a region's
         // config is (`region_config_from_model_volume`), and its
         // `layer_height` sets the range's layers' height.
         on_range: region || key == "layer_height",
         followed_on_object: scope != Scope::Plate && (followed || on_an_object(key)),
-        followed_on_part: region && followed,
+        followed_on_part: (region && followed) || PART_SUPPORT_FOLLOWED.contains(&key),
         followed_on_range: (region && followed) || key == "layer_height",
     }
 }
@@ -1051,13 +1053,30 @@ pub(crate) fn part_overrides(
     lay_over(&mut overrides, plate, &volume.settings, |key| {
         scope(key) == Scope::Region
     });
+    let part = format!("{PART}\"{}\" of \"{}\"", volume.name, object.name);
     note_set(
         set,
         plate,
         &volume.settings,
-        |key| scope(key) == Scope::Region || key == "support_group",
-        &format!("part \"{}\" of \"{}\"", volume.name, object.name),
+        |key| scope(key) == Scope::Region,
+        &part,
     );
+    // Its supports' settings lie over its object's.
+    let whole = |key: &str| {
+        (object.settings.iter().rev().find(|(own, _)| own == key))
+            .map(|(_, value)| value.clone())
+            .or_else(|| plate_text(plate, key))
+    };
+    if whole("enable_support").is_some_and(|on| same_value(&on, "1")) {
+        for (key, value) in &volume.settings {
+            if PART_SUPPORT_OTHER.contains(&key.as_str())
+                && !(key == "support_top_z_distance" && wants_no_gap(volume))
+                && !whole(key).is_some_and(|own| same_value(&own, value))
+            {
+                set.entry(key.clone()).or_default().insert(part.clone());
+            }
+        }
+    }
     let features = Features::of_part(
         plate,
         (object.filament, &object.settings),
@@ -1067,6 +1086,9 @@ pub(crate) fn part_overrides(
     features.store(&mut overrides);
     (features.wall, overrides)
 }
+
+/// How a part is named in what is said of its settings ([`unfollowed`]).
+const PART: &str = "part ";
 
 /// How many filaments the plate's settings describe.
 pub(crate) fn filaments_in(plate: &Settings) -> usize {
@@ -1152,6 +1174,43 @@ const OBJECT_WIDE: [&str; 23] = [
     "xy_hole_compensation",
 ];
 
+/// What a part may set of its supports that is followed for the dense
+/// layers that hold it up or stand on it ([`support_groups`]).
+const PART_SUPPORT_FOLLOWED: [&str; 6] = [
+    "support_bottom_interface_spacing",
+    "support_interface_bottom_layers",
+    "support_interface_filament",
+    "support_interface_loop_pattern",
+    "support_interface_spacing",
+    "support_interface_top_layers",
+];
+
+/// The rest of what the reference has a part set of its supports
+/// (PrintConfig.cpp `part_support_keys`; `over_support_surfaces` and its
+/// like are followed region by region): object-wide there too, but for the
+/// pattern and the ironing, which are not done here at all.
+const PART_SUPPORT_OTHER: [&str; 8] = [
+    "support_interface_pattern",
+    "support_ironing",
+    "support_ironing_flow",
+    "support_ironing_pattern",
+    "support_ironing_spacing",
+    "support_style",
+    "support_threshold_angle",
+    "support_top_z_distance",
+];
+
+/// Whether a part of `object` asks for its supports to touch it
+/// (PrintObject.cpp `support_groups_want_soluble`): all of the object's do
+/// then.
+fn wants_no_gap(volume: &crate::OwnVolume) -> bool {
+    volume.kind == crate::PartKind::Normal
+        && volume.settings.iter().any(|(key, value)| {
+            key == "support_top_z_distance"
+                && (value.trim().parse::<f64>()).is_ok_and(|gap| gap < 1e-4)
+        })
+}
+
 /// What an object may set for itself that the G-code writer reads for the
 /// object: where its seams go and whether to where its parts meet
 /// (SeamPlacer.cpp `init`), and whether the walls behind the outer one
@@ -1200,8 +1259,6 @@ fn support_keys() -> &'static BTreeSet<String> {
             ("enforce_support_layers", "3"),
             ("independent_support_layer_height", "1"),
             ("support_base_pattern", "honeycomb"),
-            ("support_filament", "2"),
-            ("support_interface_filament", "2"),
             ("support_interface_pattern", "concentric"),
             ("support_ironing", "1"),
         ];
@@ -1232,6 +1289,14 @@ pub(crate) fn object_wide(plate: &Settings, object: &crate::OwnObject) -> BTreeM
     lay_over(&mut overrides, plate, &object.settings, |key| {
         OBJECT_WIDE.contains(&key) || support_keys().contains(key)
     });
+    if object.volumes.iter().any(wants_no_gap) {
+        lay_over(
+            &mut overrides,
+            plate,
+            &[("support_top_z_distance".to_owned(), "0".to_owned())],
+            |_| true,
+        );
+    }
     overrides
 }
 
@@ -1323,13 +1388,25 @@ pub(crate) fn object_brim(plate: &Settings, object: &crate::OwnObject) -> Option
 pub(crate) fn unfollowed(set: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
     set.iter()
         .filter_map(|(key, on)| {
-            let on: Vec<&str> = on.iter().map(String::as_str).collect();
+            // What of its supports a part sets goes over its object's.
+            let part_support = PART_SUPPORT_OTHER.contains(&key.as_str());
+            let (parts, on): (Vec<&str>, Vec<&str>) = (on.iter().map(String::as_str))
+                .partition(|on| part_support && on.starts_with(PART));
+            let parts = (!parts.is_empty()).then(|| {
+                format!(
+                    "{key}: set on {}, not followed there; the object's value is used",
+                    parts.join(", ")
+                )
+            });
+            if on.is_empty() {
+                return parts;
+            }
             let on = on.join(", ");
-            // EdgeSlicer's support groups: a part named into one is
-            // supported by the group's own settings.
+            // EdgeSlicer's support groups: a modifier named into one has
+            // what it meets supported by its own settings.
             if key == "support_group" {
                 return Some(format!(
-                    "support_group: set on {on}, not followed; the part is supported by its object's settings"
+                    "support_group: set on {on}, not followed; what it covers is supported by its part's settings"
                 ));
             }
             match scope(key) {
@@ -1605,7 +1682,7 @@ pub(crate) fn lay_over_parts(
                 set,
                 plate,
                 &modifier.settings,
-                |key| scope(key) == Scope::Region,
+                |key| scope(key) == Scope::Region || key == "support_group",
                 &format!("modifier \"{}\" of \"{}\"", modifier.name, object.name),
             );
             let mut becomes = BTreeMap::new();
@@ -1828,6 +1905,7 @@ pub(crate) fn support_annotations(
         enforcers: vec![Vec::new(); planes.len()],
         blockers: vec![Vec::new(); planes.len()],
         blocking_volumes: vec![Vec::new(); planes.len()],
+        groups: Vec::new(),
     };
     for (at, object) in own.iter().enumerate() {
         let volumes: Vec<&crate::OwnVolume> = (object.volumes.iter())
@@ -1904,6 +1982,101 @@ pub(crate) fn support_annotations(
         }
     }
     Ok(annotations)
+}
+
+/// Whether an object or a part of one names a filament for the supports it
+/// has.
+pub(crate) fn own_support_filament(
+    plate: &Settings,
+    own: &[crate::OwnObject],
+) -> Result<bool, edge_config::ConfigError> {
+    let names = |pairs: &[(String, String)]| {
+        pairs.iter().any(|(key, value)| {
+            ["support_filament", "support_interface_filament"].contains(&key.as_str())
+                && value
+                    .trim()
+                    .parse::<i64>()
+                    .is_ok_and(|filament| filament > 0)
+        })
+    };
+    for object in own {
+        let settings = laid_over(plate, &object_wide(plate, object));
+        let held = settings.flag("enable_support")? == Some(true)
+            || settings.integer("raft_layers")?.unwrap_or(0) > 0;
+        let parts = (object.volumes.iter()).filter(|part| part.kind == crate::PartKind::Normal);
+        if held && (names(&object.settings) || parts.into_iter().any(|part| names(&part.settings)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The parts of each object, by its place among `places`, whose supports'
+/// dense layers have settings of their own, first the object's others
+/// (PrintObject.cpp `support_groups`, `support_group_masks`); none for an
+/// object whose parts all go by its settings.
+pub(crate) fn support_groups(
+    settings: &Settings,
+    support: &edge_support::SupportSettings,
+    own: &[crate::OwnObject],
+    places: &[usize],
+    bodies: &[edge_3mf::Body],
+    planes: &[f64],
+    closing_radius: i64,
+) -> Result<Vec<Vec<edge_support::PartGroup>>, crate::Failure> {
+    let of_object = |place: &usize| -> Result<Vec<edge_support::PartGroup>, crate::Failure> {
+        let Some((at, object)) = (own.iter().enumerate()).find(|(_, own)| own.object == *place)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut found = vec![support.clone()];
+        let mut group_of = vec![0; object.volumes.len()];
+        for (volume, group) in object.volumes.iter().zip(&mut group_of) {
+            let mut theirs = BTreeMap::new();
+            if volume.kind == crate::PartKind::Normal {
+                lay_over(&mut theirs, settings, &volume.settings, |key| {
+                    PART_SUPPORT_FOLLOWED.contains(&key)
+                });
+            }
+            if theirs.is_empty() {
+                continue;
+            }
+            let theirs =
+                edge_support::SupportSettings::from_settings(&laid_over(settings, &theirs))?;
+            *group = match found.iter().position(|seen| *seen == theirs) {
+                Some(seen) => seen,
+                None => {
+                    found.push(theirs);
+                    found.len() - 1
+                }
+            };
+        }
+        if found.len() < 2 {
+            return Ok(Vec::new());
+        }
+        (found.into_iter().enumerate())
+            .map(|(group, settings)| {
+                let parts: Vec<edge_slice::Body<'_>> = (bodies.iter())
+                    .filter(|body| {
+                        (body.part).is_some_and(|(of, part)| of == at && group_of[part] == group)
+                    })
+                    .map(|body| edge_slice::Body {
+                        solid: &body.solid,
+                        negative: body.negative.as_ref(),
+                        filament: 1,
+                        cut: body.cuts(),
+                    })
+                    .collect();
+                let mask = edge_slice::slice_regions(&parts, planes, closing_radius)?
+                    .into_iter()
+                    .map(|layer| layer.regions)
+                    .collect();
+                Ok(edge_support::PartGroup { settings, mask })
+            })
+            .collect()
+    };
+    places.iter().map(of_object).collect()
 }
 
 #[cfg(test)]
@@ -2283,6 +2456,127 @@ pub(crate) mod tests {
                 x >= low && x <= high
             })
             .count()
+    }
+
+    /// The filaments the dense layers of supports are laid in, and how many
+    /// layers have some, in x from `low` to `high`.
+    fn dense_within(sliced: &Sliced, low: f64, high: f64) -> (BTreeSet<usize>, usize) {
+        let (mut filaments, mut layers) = (BTreeSet::new(), BTreeSet::new());
+        for (at, entry) in sliced.entries.iter().enumerate() {
+            for line in sliced.supports_in(at) {
+                let x = edge_geom::unscaled(line.points[0].x);
+                if line.role == edge_extrusion::Role::SupportInterface && x >= low && x <= high {
+                    filaments.insert(sliced.slots[entry.filament]);
+                    layers.insert(entry.layer);
+                }
+            }
+        }
+        (filaments, layers.len())
+    }
+
+    const HELD: &str = r#"{"enable_support": "1", "support_type": "normal(auto)",
+        "support_top_z_distance": "0.2", "support_interface_top_layers": "2",
+        "slow_down_for_layer_cooling": ["0", "0", "0"],
+        "filament_max_volumetric_speed": ["30", "30", "30"],
+        "filament_diameter": ["1.75", "1.75", "1.75"]}"#;
+
+    #[test]
+    fn dense_layers_are_a_filament_of_their_objects_or_parts() {
+        let sliced = |object: &[(&str, &str)], part: &[(&str, &str)]| {
+            two_of(&table, object, part, Vec::new(), Vec::new(), HELD)
+        };
+        let filament = [("support_interface_filament", "2")];
+        for own in [sliced(&filament, &[]), sliced(&[], &filament)] {
+            // The first's go in whichever is in hand.
+            assert_eq!(dense_within(&own, -5.0, 13.0).1, 2);
+            assert_eq!(dense_within(&own, 13.0, 30.0), (BTreeSet::from([2]), 2));
+            assert_eq!(own.used, [1, 2]);
+            assert!(!own.gaps().iter().any(|gap| gap.contains("_filament")));
+        }
+        // A part's over its object's; what lies under them stays in the
+        // tool in hand.
+        let both = sliced(&filament, &[("support_interface_filament", "3")]);
+        assert_eq!(dense_within(&both, 13.0, 30.0).0, BTreeSet::from([3]));
+        assert_eq!(both.used, [1, 3]);
+    }
+
+    #[test]
+    fn a_part_sets_the_dense_layers_that_hold_it_up() {
+        let sliced =
+            |part: &[(&str, &str)]| two_of(&table, &[], part, Vec::new(), Vec::new(), HELD);
+        let more = sliced(&[("support_interface_top_layers", "4")]);
+        assert_eq!(dense_within(&more, -5.0, 13.0).1, 2);
+        assert_eq!(dense_within(&more, 13.0, 30.0).1, 4);
+        // The gap over supports is an object's: one part that wants none
+        // has none left anywhere in its object, and in no other
+        // (PrintObject.cpp `support_groups_want_soluble`).
+        let highest = |sliced: &Sliced, low: f64, high: f64| {
+            (0..sliced.supports.len())
+                .rfind(|layer| {
+                    sliced.supports[*layer].iter().any(|line| {
+                        let x = edge_geom::unscaled(line.points[0].x);
+                        x >= low && x <= high
+                    })
+                })
+                .unwrap()
+        };
+        let touching = sliced(&[("support_top_z_distance", "0")]);
+        assert_eq!(
+            highest(&touching, 13.0, 30.0),
+            highest(&touching, -5.0, 13.0) + 1
+        );
+        // Its bottom then lies on them and is no bridge.
+        let bridges = |sliced: &Sliced, low: f64, high: f64| {
+            (sliced.fills_by.iter().flatten().flatten()).any(|line| {
+                let x = edge_geom::unscaled(line.points[0].x);
+                line.role == edge_extrusion::Role::BridgeInfill && x >= low && x <= high
+            })
+        };
+        assert!(bridges(&more, 13.0, 30.0));
+        assert!(bridges(&touching, -5.0, 13.0));
+        assert!(!bridges(&touching, 13.0, 30.0));
+        // At the speed of the first layer's fill, 60 mm/s unless set.
+        let speeds = |sliced: &Sliced| -> BTreeSet<String> {
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let (mut layer, mut role, mut speed) = (0, String::new(), String::new());
+            let mut found = BTreeSet::new();
+            for line in text.lines() {
+                layer += usize::from(line.starts_with(";LAYER_CHANGE"));
+                if let Some(name) = line.strip_prefix(";TYPE:") {
+                    role = name.to_owned();
+                }
+                if line.starts_with("G1 ")
+                    && let Some(own) = line.split(' ').find_map(|word| word.strip_prefix('F'))
+                {
+                    speed = own.to_owned();
+                }
+                let lays = line.contains(" X") && line.contains(" E");
+                if layer > 1 && role == "Bottom surface" && lays {
+                    found.insert(speed.clone());
+                }
+            }
+            found
+        };
+        assert_eq!(speeds(&more), BTreeSet::new());
+        assert_eq!(speeds(&touching), BTreeSet::from(["3600".to_owned()]));
+        // What is an object's in the reference too is said to be.
+        let said = |sliced: &Sliced, key: &str| {
+            (sliced.gaps().iter())
+                .any(|gap| gap.starts_with(key) && gap.contains("the object's value is used"))
+        };
+        let wider = sliced(&[
+            ("support_top_z_distance", "0.4"),
+            ("support_threshold_angle", "50"),
+            ("support_interface_spacing", "1"),
+        ]);
+        assert!(said(&wider, "support_top_z_distance"));
+        assert!(said(&wider, "support_threshold_angle"));
+        assert!(!said(&wider, "support_interface_spacing"));
+        assert!(!said(&touching, "support_top_z_distance"));
+        assert!(settable("support_interface_spacing").followed_on_part);
+        assert!(settable("support_threshold_angle").on_part);
+        assert!(!settable("support_threshold_angle").followed_on_part);
+        assert!(!settable("enable_support").on_part);
     }
 
     #[test]

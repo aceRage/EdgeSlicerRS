@@ -225,3 +225,72 @@ fn a_printer_with_a_value_per_extruder_is_left_as_it_is() {
         assert_eq!(same, printer);
     }
 }
+
+#[test]
+fn a_filament_reads_the_process_at_its_flow_mode() {
+    // A Snapmaker U1 process, as the presets have it.
+    let mut u1 = settings(
+        r#"{"process_flow_support": ["standard", "high_flow", "high_flow", "high_flow"],
+            "outer_wall_speed": ["200", "500", "500", "500"], "slow_down_layers": ["1", "2", "3", "4"],
+            "filament_diameter": ["1.75", "1.75", "1.75", "1.75"], "travel_speed": "500"}"#,
+    );
+    let speed = |settings: &Settings, filament: usize| {
+        texts(&process_for(settings, filament), "outer_wall_speed")
+    };
+    for filament in 0..4 {
+        assert_eq!(speed(&u1, filament), ["200"]);
+        assert_eq!(
+            texts(&process_for(&u1, filament), "slow_down_layers"),
+            ["1"]
+        );
+    }
+    u1.insert(
+        "filament_volume_type",
+        Value::Many(vec!["standard".into(), "high_flow".into()]),
+    );
+    assert_eq!(
+        (speed(&u1, 0), speed(&u1, 1)),
+        (vec!["200".into()], vec!["500".into()])
+    );
+    assert_eq!(speed(&u1, 2), ["200"]);
+    // One value for all: nothing to choose.
+    let one = settings(r#"{"outer_wall_speed": ["200"]}"#);
+    assert!(matches!(process_for(&one, 3), Cow::Borrowed(_)));
+}
+
+#[test]
+fn a_filament_reads_its_own_extruders_process_values() {
+    // The H2D's seven slots, with nothing said of the nozzles fitted.
+    let mut h2d = settings(
+        r#"{"print_extruder_id": ["1", "1", "1", "2", "2", "2", "2"],
+            "print_extruder_variant": ["Direct Drive Standard", "Direct Drive High Flow",
+                "Direct Drive E3D High Flow", "Direct Drive Standard", "Direct Drive High Flow",
+                "Direct Drive TPU High Flow", "Direct Drive E3D High Flow"],
+            "extruder_variant_list": ["Direct Drive Standard,Direct Drive High Flow",
+                "Direct Drive Standard,Direct Drive High Flow"],
+            "filament_diameter": ["1.75", "1.75"], "filament_map": ["2", "1"]}"#,
+    );
+    // Every filament reads the first, on whichever extruder.
+    let entries = |settings: &Settings| [0, 1].map(|filament| process_entry(settings, 7, filament));
+    assert_eq!(entries(&h2d), [0, 0]);
+    // With values for each extruder, its own of the same mode.
+    h2d.insert("process_extruder_values", Value::One("1".into()));
+    assert_eq!(entries(&h2d), [3, 0]);
+    h2d.insert(
+        "process_flow_support",
+        Value::Many(vec!["standard".into(), "high_flow".into()]),
+    );
+    h2d.insert(
+        "filament_volume_type",
+        Value::Many(vec!["high_flow".into(), "high_flow".into()]),
+    );
+    assert_eq!(entries(&h2d), [4, 1]);
+    // A list that is not one per slot goes by the mode alone.
+    assert_eq!(process_entry(&h2d, 2, 0), 1);
+    // A rack nozzle's own process.
+    h2d.insert(
+        "nozzle_filament_process_slot",
+        Value::Many(vec!["-1".into(), "2".into()]),
+    );
+    assert_eq!(entries(&h2d), [4, 2]);
+}
