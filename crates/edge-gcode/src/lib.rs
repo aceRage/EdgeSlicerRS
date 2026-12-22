@@ -28,6 +28,7 @@ mod fan_mover;
 mod flush;
 mod inside;
 mod labels;
+mod layer_time;
 mod overhang;
 mod pause;
 mod pre_heating;
@@ -70,6 +71,7 @@ pub use contour::Contours;
 pub use edge_avoid::{Detour, Slices};
 pub use fan_mover::FanTiming;
 pub use labels::label_outline;
+pub use layer_time::{LayerTimeMode, LayerTimes};
 pub use pre_heating::PreHeating;
 pub use scarf::{Scarf, ScarfSeam};
 pub use seam::Seam;
@@ -821,18 +823,41 @@ pub fn write_timed(
     // that progress can be written into it once the time is known. Each
     // entry is a place in the file and the seconds printed by then.
     // In absolute extrusion it is counted up as it is put together.
-    let mut count = writer.settings.absolute_e.then(absolute::Absolute::new);
-    let mut whole = std::mem::take(&mut writer.out);
-    if let Some(count) = &mut count {
-        whole = count.convert(&whole);
-    }
+    let mut output = Output {
+        count: writer.settings.absolute_e.then(absolute::Absolute::new),
+        whole: Vec::new(),
+        changes: Vec::new(),
+        starts: Vec::with_capacity(groups.len()),
+        fan_mover: writer.settings.fan_timing.map(fan_mover::FanMover::new),
+        timer: writer.settings.layer_times.map(|asked| {
+            layer_time::LayerTimer::new(
+                asked,
+                (settings.iter())
+                    .map(|own| layer_time::Limits {
+                        area: PI * (own.filament_diameter / 2.0).powi(2),
+                        volumetric: own.filament_max_volumetric_speed,
+                        slowest: own.slow_down_min_speed,
+                    })
+                    .collect(),
+                (settings.iter())
+                    .filter(|own| own.slow_down_for_layer_cooling)
+                    .map(|own| own.slow_down_layer_time)
+                    .fold(0.0, f64::max),
+                writer.settings.slow_down_layers,
+                writer.settings.travel_speed,
+            )
+        }),
+        longer: vec![0.0; groups.len()],
+    };
+    output.between(&std::mem::take(&mut writer.out));
     let mut reached: Vec<(usize, f64)> = Vec::with_capacity(groups.len() + 1);
-    if let Some(start) = find(&whole, EXECUTABLE_START) {
+    if let Some(start) = find(&output.whole, EXECUTABLE_START) {
         reached.push((start + EXECUTABLE_START.len() + writer.file.defines, 0.0));
     }
-    // Tool changes: where in the file, the tool taken up, its temperature.
-    let mut changes: Vec<(usize, usize, f64)> = Vec::new();
-    let mut second_layer = None;
+    // Which of them are the layers'.
+    let before_layers = reached.len();
+    // The layer the smoothing of the extrusion rate holds back.
+    let mut waiting = None;
     // The stretch of layers in hand with their paths thinned, and the
     // entry it starts at.
     let mut thinned = simplify::Thinned::default();
@@ -850,10 +875,6 @@ pub fn write_timed(
         .settings
         .spiral
         .map(|spiral| spiral_vase::SpiralVase::new(spiral, writer.settings.resolution));
-    // The part fan told early and kick-started: each layer's finished text
-    // is read again, after the cooling and the spiral (GCode.cpp
-    // `process_layers`, the `fan_mover` filter; `fan_mover.rs`).
-    let mut fan_mover = writer.settings.fan_timing.map(fan_mover::FanMover::new);
     // How many layers each copy has, printing object by object.
     let mut run_layers = vec![0; runs.len()];
     for (run, _) in &own {
@@ -869,24 +890,22 @@ pub fn write_timed(
             // layer's temperatures and the printer's own G-code for it
             // (GCode.cpp `_do_export`, `finished_objects > 0`).
             if number == 0 && index > 0 {
-                if let Some(smoother) = &mut writer.smoother {
-                    let held = smoother.rest();
-                    let_out(held, &mut fan_mover, &mut count, &mut whole, &mut changes);
+                if let (Some(smoother), Some(layer)) = (&mut writer.smoother, waiting.take()) {
+                    output.layer(layer, smoother.rest());
                 }
+                output.flush();
                 writer.next_object(run, &layers[group.start])?;
                 if let Some(smoother) = &mut writer.smoother {
                     smoother.pass(&writer.out);
                 }
-                drain(&writer.out, &mut count, &mut whole, &mut changes);
+                output.between(&writer.out);
                 writer.out.clear();
             }
             writer.object_layer = Some((number, run_layers[run]));
             writer.current_run = Some(run);
         }
-        reached.push((whole.len(), writer.state.summary.seconds));
-        if index == 1 {
-            second_layer = Some(whole.len());
-        }
+        // Where in the file is known once it is let out.
+        reached.push((0, writer.state.summary.seconds));
         // Arcs are fitted a stretch of layers at a time, ahead of
         // laying them; without arcs the paths are thinned to
         // `resolution` instead, as the reference does one or the other
@@ -935,38 +954,45 @@ pub fn write_timed(
             writer.file.first_layer_seconds = writer.state.summary.seconds;
         }
         let mut text = std::mem::take(&mut writer.out);
+        let mut layer = Some(LaidLayer {
+            index,
+            own: writer.object_layer.map_or(index, |(number, _)| number),
+            slowed: writer.slowdown != Slowdown::None,
+        });
         // Extrusion rate smoothing holds each layer until it has seen the
         // next (GCode.cpp `process_layers`, the `pressure_equalizer`
-        // filter): what is let out now is the layer before, and this one
-        // starts after it.
-        let smoothed = writer.smoother.is_some();
+        // filter): what is let out now is the layer before.
         if let Some(smoother) = &mut writer.smoother {
             text = smoother.layer(&text);
+            layer = std::mem::replace(&mut waiting, layer);
         }
-        let_out(text, &mut fan_mover, &mut count, &mut whole, &mut changes);
-        if smoothed {
-            if let Some(reached) = reached.last_mut() {
-                reached.0 = whole.len();
-            }
-            if index == 1 {
-                second_layer = Some(whole.len());
-            }
+        if let Some(layer) = layer {
+            output.layer(layer, text);
         }
     }
-    if let Some(smoother) = &mut writer.smoother {
-        let held = smoother.rest();
+    if let (Some(smoother), Some(layer)) = (&mut writer.smoother, waiting.take()) {
         writer.state.summary.seconds += smoother.longer;
-        let_out(held, &mut fan_mover, &mut count, &mut whole, &mut changes);
+        output.layer(layer, smoother.rest());
     }
+    output.flush();
+    // Where each layer starts, and how much later for the layers retimed.
+    let mut later = 0.0;
+    for (index, reached) in reached[before_layers..].iter_mut().enumerate() {
+        *reached = (output.starts[index], reached.1 + later);
+        later += output.longer[index];
+        if index == 0 {
+            writer.file.first_layer_seconds += later;
+        }
+    }
+    writer.state.summary.seconds += later;
+    let second_layer = output.starts.get(1).copied();
     timings.layers = started.elapsed();
     let started = Instant::now();
-    let printed = whole.len();
+    let printed = output.whole.len();
     writer.out.clear();
     let mut summary = writer.finish()?;
-    match &mut count {
-        Some(count) => whole.extend(count.convert(&writer.out)),
-        None => whole.extend_from_slice(&writer.out),
-    }
+    output.between(&writer.out);
+    let Output { whole, changes, .. } = output;
     summary.seconds_at_speeds = summary.seconds;
 
     // With a printer profile the file is timed as its firmware will run
@@ -1204,47 +1230,89 @@ pub fn write_timed(
     Ok((summary, timings))
 }
 
-/// Adds a layer's text to the file, less the notes of where a tool was
-/// changed, which go to `changes` with where in the file they were; in
-/// absolute extrusion, counted up (`count`).
-/// The last a layer's text goes through before [`drain`]: the part fan told
-/// early.
-fn let_out(
-    mut text: Vec<u8>,
-    fan_mover: &mut Option<fan_mover::FanMover>,
-    count: &mut Option<absolute::Absolute>,
-    whole: &mut Vec<u8>,
-    changes: &mut Vec<(usize, usize, f64)>,
-) {
-    if let Some(mover) = fan_mover {
-        text = mover
-            .process_layer(&String::from_utf8_lossy(&text))
-            .into_bytes();
-    }
-    drain(&text, count, whole, changes);
+/// A layer laid and written: its place in the print, and in its copy where
+/// the print goes object by object, and whether it was slowed to cool.
+#[derive(Clone, Copy, Debug)]
+struct LaidLayer {
+    index: usize,
+    own: usize,
+    slowed: bool,
 }
 
-fn drain(
-    out: &[u8],
-    count: &mut Option<absolute::Absolute>,
-    whole: &mut Vec<u8>,
-    changes: &mut Vec<(usize, usize, f64)>,
-) {
-    let counted = count.as_mut().map(|count| count.convert(out));
-    let out = counted.as_deref().unwrap_or(out);
-    for line in out.split_inclusive(|byte| *byte == b'\n') {
-        match line.strip_prefix(CHANGE_MARK) {
-            Some(noted) => {
-                let noted = String::from_utf8_lossy(noted);
-                let mut words = noted.split_whitespace();
-                let number = |word: Option<&str>| word.and_then(|word| word[1..].parse().ok());
-                let tool: Option<f64> = number(words.next());
-                let temperature: Option<f64> = number(words.next());
-                if let (Some(tool), Some(temperature)) = (tool, temperature) {
-                    changes.push((whole.len(), tool as usize, temperature));
-                }
+/// The file as it is put together, and what the text of the layers goes
+/// through on its way in (GCode.cpp `process_layers`, the filters after the
+/// cooling).
+struct Output {
+    /// Counts the filament up, in absolute extrusion.
+    count: Option<absolute::Absolute>,
+    whole: Vec<u8>,
+    /// Tool changes: where in the file, the tool taken up, its temperature.
+    changes: Vec<(usize, usize, f64)>,
+    /// Where each layer starts in the file.
+    starts: Vec<usize>,
+    /// The part fan told early and kick-started: each layer's finished text
+    /// is read again, after the cooling and the spiral (`fan_mover.rs`).
+    fan_mover: Option<fan_mover::FanMover>,
+    /// Layer times evened out, which holds back every layer (`layer_time.rs`).
+    timer: Option<layer_time::LayerTimer>,
+    /// By how much that made each layer longer, in seconds.
+    longer: Vec<f64>,
+}
+
+impl Output {
+    /// Adds a layer's text.
+    fn layer(&mut self, layer: LaidLayer, text: Vec<u8>) {
+        match &mut self.timer {
+            Some(timer) => timer.hold(layer.index, layer.own, text, layer.slowed),
+            None => self.let_out(layer.index, text),
+        }
+    }
+
+    /// Lets out the layers held back, at the end of the print or of a copy.
+    fn flush(&mut self) {
+        let Some(timer) = &mut self.timer else {
+            return;
+        };
+        for layer in timer.rest() {
+            self.longer[layer.index] = layer.longer;
+            self.let_out(layer.index, layer.text);
+        }
+    }
+
+    fn let_out(&mut self, index: usize, mut text: Vec<u8>) {
+        debug_assert_eq!(index, self.starts.len());
+        self.starts.push(self.whole.len());
+        if let Some(mover) = &mut self.fan_mover {
+            text = mover
+                .process_layer(&String::from_utf8_lossy(&text))
+                .into_bytes();
+        }
+        self.between(&text);
+    }
+
+    /// Adds text to the file, less the notes of where a tool was changed,
+    /// which go to `changes`, and the marks round the printer's own G-code;
+    /// in absolute extrusion, counted up.
+    fn between(&mut self, out: &[u8]) {
+        let counted = self.count.as_mut().map(|count| count.convert(out));
+        let out = counted.as_deref().unwrap_or(out);
+        for line in out.split_inclusive(|byte| *byte == b'\n') {
+            if line == absolute::TEMPLATE_START || line == absolute::TEMPLATE_END {
+                continue;
             }
-            None => whole.extend_from_slice(line),
+            match line.strip_prefix(CHANGE_MARK) {
+                Some(noted) => {
+                    let noted = String::from_utf8_lossy(noted);
+                    let mut words = noted.split_whitespace();
+                    let number = |word: Option<&str>| word.and_then(|word| word[1..].parse().ok());
+                    let tool: Option<f64> = number(words.next());
+                    let temperature: Option<f64> = number(words.next());
+                    if let (Some(tool), Some(temperature)) = (tool, temperature) {
+                        (self.changes).push((self.whole.len(), tool as usize, temperature));
+                    }
+                }
+                None => self.whole.extend_from_slice(line),
+            }
         }
     }
 }
@@ -2332,9 +2400,10 @@ impl Writer<'_> {
 
     /// A template's text as it goes into the file, ending on a line break;
     /// marked in absolute extrusion, where it is not to be counted up with
-    /// the writer's own lines (`absolute.rs`).
+    /// the writer's own lines (`absolute.rs`), and where layer times are
+    /// evened out, which leaves it alone (`layer_time.rs`).
     fn template_text(&mut self, text: &str) -> io::Result<()> {
-        let marked = self.settings.absolute_e;
+        let marked = self.settings.absolute_e || self.settings.layer_times.is_some();
         if marked {
             self.out.write_all(absolute::TEMPLATE_START)?;
         }

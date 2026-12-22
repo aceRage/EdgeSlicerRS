@@ -2437,6 +2437,17 @@ provided stops the export with the variable's name.
   It is worked out after the layer has been slowed to cool, not before, its
   time counted in, so a layer slowed much has fewer pieces than the
   reference's. Arcs are off with it, as the setting's own text says.
+- Layer times evened out (`layer_time_speed_smoothing` and its five
+  companions; `crates/edge-gcode/src/layer_time.rs`): long layers sped up,
+  with or without their outer walls, or short ones slowed down, until no
+  layer is further from the one beside it than asked, each layer headed by
+  the reference's `; LAYER_TIME_SPEED_SMOOTH` line. On `steps` at 10 % the
+  times asked of the layers agree to 0.2 s where the layers took as long
+  before; the whole print goes from 4m 48s at its speeds to 3m 19s against
+  3m 18s sped up, and to 5m 38s against 5m 39s slowed down. A printer's own
+  G-code is not retimed here. With absolute extrusion the reference reads
+  the filament wrongly and slows such a print to 37m 35s; here it takes as
+  long as with relative.
 - Acceleration limits for Klipper are written with both `ACCEL_TO_DECEL`
   and `MINIMUM_CRUISE_RATIO`, as the reference writes them: current
   Klipper reads only the second.

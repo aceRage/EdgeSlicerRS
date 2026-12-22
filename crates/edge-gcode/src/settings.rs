@@ -5,7 +5,12 @@ use edge_geom::Point2;
 use edge_template::{Value, Variables};
 
 use crate::{
-    fan_mover::FanTiming, scarf::Scarf, seam::Seam, small_area::SmallArea, smoothing::RateSmoothing,
+    fan_mover::FanTiming,
+    layer_time::{LayerTimeMode, LayerTimes},
+    scarf::Scarf,
+    seam::Seam,
+    small_area::SmallArea,
+    smoothing::RateSmoothing,
 };
 
 /// How the nozzle rises before a travel (`z_hop_types`).
@@ -317,6 +322,9 @@ pub struct PrintSettings {
     /// (`max_volumetric_extrusion_rate_slope`), where asked; without arcs
     /// then, which could not be cut up.
     pub rate_smoothing: Option<RateSmoothing>,
+    /// How far apart the times of neighbouring layers may be
+    /// (`layer_time_speed_smoothing`), where asked; not in spiral vase mode.
+    pub layer_times: Option<LayerTimes>,
     /// Speed of the skirt; zero for the usual speeds.
     pub skirt_speed: f64,
     /// Speeds of a support's sparse body and of its dense top.
@@ -655,6 +663,7 @@ impl Default for PrintSettings {
             chamber_temperature: 0.0,
             fan_timing: None,
             rate_smoothing: None,
+            layer_times: None,
             additional_cooling_fan_speed: 0.0,
             skirt_speed: 50.0,
             support_speed: 80.0,
@@ -1024,6 +1033,36 @@ impl PrintSettings {
             .filter(|model| !model.is_empty())
             .or(settings.text("printer_settings_id"))
             .is_some_and(|name| name.starts_with("Bambu Lab"));
+        // LayerTimeSpeedSmoothingFilter.cpp, its constructor.
+        let layer_times = match settings.text("layer_time_speed_smoothing") {
+            _ if flag("spiral_mode", false)? => None,
+            Some("speed_up_exclude_outer") => Some(LayerTimeMode::SpeedUpExcludeOuter),
+            Some("speed_up_all") => Some(LayerTimeMode::SpeedUpAll),
+            Some("slow_down") => Some(LayerTimeMode::SlowDown {
+                outer: settings.text("layer_time_speed_slowdown_scope") == Some("all"),
+            }),
+            _ => None,
+        };
+        let layer_times = match layer_times {
+            Some(mode) => {
+                let share = |key: &str, default: f64| -> Result<f64, ConfigError> {
+                    Ok(match settings.float_or_percent(key)? {
+                        Some(FloatOrPercent::Percent(value) | FloatOrPercent::Value(value)) => {
+                            value / 100.0
+                        }
+                        None => default,
+                    })
+                };
+                Some(LayerTimes {
+                    mode,
+                    variation: share("layer_time_speed_max_variation", 0.25)?,
+                    speedup: share("layer_time_speed_max_speedup", 1.0)?,
+                    slowdown: share("layer_time_speed_max_slowdown", 2.0)?,
+                    increase: share("layer_time_speed_max_time_increase", 0.2)?,
+                })
+            }
+            None => None,
+        };
         // PressureEqualizer.cpp, its constructor.
         let slope = number("max_volumetric_extrusion_rate_slope", 0.0)?;
         let rate_smoothing = if slope > 0.0 {
@@ -1334,6 +1373,7 @@ impl PrintSettings {
             )
             .map(|timing| timing.with_floor(part_fan_floor)),
             rate_smoothing,
+            layer_times,
             skirt_speed: number("skirt_speed", defaults.skirt_speed)?,
             support_speed: number("support_speed", defaults.support_speed)?,
             support_interface_speed: number(

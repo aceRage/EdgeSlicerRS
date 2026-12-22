@@ -104,18 +104,6 @@ use Off::{Blank, Is, Unless};
 /// numbers in the pinned reference's `src/libslic3r`).
 const SILENT: &[Silent] = &[
     // Speed and motion.
-    // LayerTimeSpeedSmoothingFilter.
-    gate(
-        "layer_time_speed_smoothing",
-        Is("off"),
-        &[
-            "layer_time_speed_max_slowdown",
-            "layer_time_speed_max_speedup",
-            "layer_time_speed_max_time_increase",
-            "layer_time_speed_max_variation",
-            "layer_time_speed_slowdown_scope",
-        ],
-    ),
     // Extrusion.
     // PerimeterGenerator.hpp l.149: surfaces and walls over support,
     // printed with their own speed and flow (GCode.cpp l.11261, l.11371).

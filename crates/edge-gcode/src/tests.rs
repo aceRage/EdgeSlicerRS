@@ -1566,6 +1566,54 @@ fn a_change_of_rate_is_smoothed_and_its_time_counts_towards_the_cooling() {
     );
 }
 
+#[test]
+fn layer_times_are_evened_out_over_the_whole_print() {
+    let small = [wall(0.0, 0.0, 10.0, 1)];
+    let large = [wall(0.0, 0.0, 40.0, 1)];
+    let layers: Vec<Layer<'_>> = (0..6)
+        .map(|index| {
+            let loops = if index == 3 { &large } else { &small };
+            let [mut layer] = one_layer(loops, &[0..1], &[]);
+            layer.z = 0.2 * (index + 1) as f64;
+            layer
+        })
+        .collect();
+    let plain = PrintSettings {
+        inner_wall_speed: 50.0,
+        ..profile(&[("layer", ";layer {layer_num}")])
+    };
+    let even = PrintSettings {
+        layer_times: Some(LayerTimes {
+            mode: LayerTimeMode::SpeedUpAll,
+            variation: 0.25,
+            speedup: 1.0,
+            slowdown: 2.0,
+            increase: 0.2,
+        }),
+        slow_down_layers: 0,
+        ..plain.clone()
+    };
+    let (rough, before) = print(&layers, &plain);
+    let (text, after) = print(&layers, &even);
+    let said: Vec<&str> = (text.lines())
+        .filter(|line| line.starts_with("; LAYER_TIME_SPEED_SMOOTH mode=speed_up_all"))
+        .collect();
+    assert_eq!(said.len(), 6, "{said:?}");
+    let sped = |line: &str| line.contains("factor=2.000");
+    assert_eq!(said.iter().filter(|line| sped(line)).count(), 1);
+    assert!(sped(said[3]), "{said:?}");
+    // 160 mm of wall at 100 mm/s rather than 50, and nothing else.
+    let shorter = before.seconds - after.seconds;
+    assert!((shorter - 1.6).abs() < 0.05, "{shorter} s");
+    let bare = |text: &str| -> Vec<String> {
+        (text.lines())
+            .filter(|line| !line.starts_with("; ") && !line.starts_with("M73"))
+            .map(|line| line.split(" F").next().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(bare(&rough), bare(&text));
+}
+
 fn profile(templates: &[(&str, &str)]) -> PrintSettings {
     let mut settings = PrintSettings {
         retract_when_changing_layer: true,
