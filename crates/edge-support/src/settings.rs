@@ -14,6 +14,36 @@ pub enum Style {
     /// Thin branches from many points under the overhang that lean
     /// together into trunks on their way down.
     Tree,
+    /// The same by the reference's older generator, points carried down
+    /// layer by layer.
+    OlderTree(OlderTree),
+}
+
+impl Style {
+    pub fn is_tree(self) -> bool {
+        self != Self::Normal
+    }
+}
+
+/// `support_style`, where it names one of the older tree styles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OlderTree {
+    /// Branches that join as early as they can, from the bed up.
+    Slim,
+    /// Branches that lean to the middle of their neighbours.
+    Strong,
+    /// Under what is wide and has nothing of the part beneath it, an area
+    /// as wide, filled like a normal support.
+    Hybrid,
+}
+
+/// What a support's body is filled with (`support_base_pattern`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pattern {
+    Default,
+    Lines,
+    /// Walls alone.
+    Hollow,
 }
 
 /// The settings supports depend on. Defaults are the reference's
@@ -89,6 +119,13 @@ pub struct SupportSettings {
     /// `tree_support_branch_distance` belongs to the older tree styles).
     pub tree_branch_distance: f64,
     /// Only cantilevers and parts that start in mid-air are held up.
+    /// The older styles: a branch's foot is as wide as it is tall enough
+    /// to need (`tree_support_auto_brim`), or by this much on every side.
+    pub tree_auto_brim: bool,
+    pub tree_brim_width: f64,
+    /// Half of it is the least the points within an overhang are apart.
+    pub max_bridge_length: f64,
+    pub base_pattern: Pattern,
     pub critical_regions_only: bool,
     /// Whether overhangs are found by themselves (`support_type` ends in
     /// "(auto)"); with "(manual)" only what support enforcers and paint
@@ -150,6 +187,10 @@ impl Default for SupportSettings {
             tree_top_rate: 0.3,
             tree_wall_count: 0,
             tree_branch_distance: 1.0,
+            tree_auto_brim: true,
+            tree_brim_width: 3.0,
+            max_bridge_length: 10.0,
+            base_pattern: Pattern::Default,
             critical_regions_only: false,
             auto: true,
             top_z_overrides_xy: false,
@@ -218,18 +259,37 @@ impl SupportSettings {
             // A raft with no supports is laid as that kind's.
             style = Style::Tree;
         }
+        // By the older generator, whose branches have settings of their own.
+        let older = match settings.text("support_style") {
+            _ if style != Style::Tree => None,
+            Some("tree_slim") => Some(OlderTree::Slim),
+            Some("tree_strong") => Some(OlderTree::Strong),
+            Some("tree_hybrid") => Some(OlderTree::Hybrid),
+            _ => None,
+        };
+        if let Some(older) = older {
+            style = Style::OlderTree(older);
+        }
+        // An organic tree's key, or the older styles' one.
+        let branch = |key: &'static str, organic: &'static str| match older {
+            Some(_) => key,
+            None => organic,
+        };
         if enabled {
             // A style this engine has one answer for is noted when the
             // profile names another.
             match (style, settings.text("support_style")) {
                 (_, None | Some("default")) | (Style::Normal, Some("grid")) => {}
-                (Style::Tree, Some("organic")) => {}
+                (Style::Tree, Some("organic")) | (Style::OlderTree(_), _) => {}
                 (Style::Normal, Some(other)) => unsupported.push(format!(
                     "support_style \"{other}\": normal supports are squared off to a grid"
                 )),
+                // The reference has the default style for one that is not a
+                // tree's (SupportParameters.hpp).
+                (Style::Tree, Some("grid" | "snug")) => {}
                 (Style::Tree, Some(other)) => unsupported.push(format!(
-                    "support_style \"{other}\": the older tree styles are a generator of \
-                     their own, not yet ported; organic trees are built"
+                    "support_style \"{other}\": not a style this engine knows; organic trees \
+                     are built"
                 )),
             }
         }
@@ -273,12 +333,13 @@ impl SupportSettings {
                 // Organic trees are built on the part's layers whatever
                 // this says, in the reference too; and bridges are left
                 // unsupported by `max_bridge_length` there, not by this.
-                if style == Style::Tree
-                    && matches!(
-                        key,
-                        "independent_support_layer_height" | "bridge_no_support"
-                    )
-                {
+                // The older trees have layers of their own there.
+                if match key {
+                    "independent_support_layer_height" => style == Style::Tree,
+                    "bridge_no_support" => style.is_tree(),
+                    "support_base_pattern" => older.is_some() && text(key) == Some("hollow"),
+                    _ => false,
+                } {
                     continue;
                 }
                 if let Some(value) = text(key)
@@ -291,7 +352,7 @@ impl SupportSettings {
             // shorter than this, which needs the walls and the bridges the
             // fill finds, and is not done here.
             let bridges = settings.float("max_bridge_length")?.unwrap_or(10.0);
-            if style == Style::Tree && bridges > 0.0 {
+            if style.is_tree() && bridges > 0.0 {
                 unsupported.push(format!(
                     "max_bridge_length \"{bridges}\": bridges are held up like any overhang, \
                      where the reference leaves out the support under one shorter than this"
@@ -359,8 +420,15 @@ impl SupportSettings {
             )?,
             tree_tip_diameter: number("tree_support_tip_diameter", defaults.tree_tip_diameter)?,
             tree_branch_diameter: number(
-                "tree_support_branch_diameter_organic",
-                defaults.tree_branch_diameter,
+                branch(
+                    "tree_support_branch_diameter",
+                    "tree_support_branch_diameter_organic",
+                ),
+                if older.is_some() {
+                    5.0
+                } else {
+                    defaults.tree_branch_diameter
+                },
             )?,
             tree_branch_diameter_angle: number(
                 "tree_support_branch_diameter_angle",
@@ -368,7 +436,10 @@ impl SupportSettings {
             )?,
             tree_angle_slow: number("tree_support_angle_slow", defaults.tree_angle_slow)?,
             tree_branch_angle: number(
-                "tree_support_branch_angle_organic",
+                branch(
+                    "tree_support_branch_angle",
+                    "tree_support_branch_angle_organic",
+                ),
                 defaults.tree_branch_angle,
             )?,
             tree_top_rate: match settings.float_or_percent("tree_support_top_rate")? {
@@ -379,9 +450,24 @@ impl SupportSettings {
             },
             tree_wall_count: count("tree_support_wall_count", defaults.tree_wall_count)?,
             tree_branch_distance: number(
-                "tree_support_branch_distance_organic",
-                defaults.tree_branch_distance,
+                branch(
+                    "tree_support_branch_distance",
+                    "tree_support_branch_distance_organic",
+                ),
+                if older.is_some() {
+                    5.0
+                } else {
+                    defaults.tree_branch_distance
+                },
             )?,
+            tree_auto_brim: flag("tree_support_auto_brim", defaults.tree_auto_brim)?,
+            tree_brim_width: number("tree_support_brim_width", defaults.tree_brim_width)?,
+            max_bridge_length: number("max_bridge_length", defaults.max_bridge_length)?,
+            base_pattern: match settings.text("support_base_pattern") {
+                None | Some("default") => Pattern::Default,
+                Some("hollow") => Pattern::Hollow,
+                Some(_) => Pattern::Lines,
+            },
             critical_regions_only: flag(
                 "support_critical_regions_only",
                 defaults.critical_regions_only,
@@ -427,7 +513,7 @@ impl SupportSettings {
             && self.top_z_distance == 0.0
             && match self.style {
                 Style::Normal => settings.flag("bridge_no_support")? != Some(true),
-                Style::Tree => {
+                Style::Tree | Style::OlderTree(_) => {
                     self.interface_top_layers > 0
                         && settings.float("max_bridge_length")?.unwrap_or(10.0) == 0.0
                         && !self.critical_regions_only

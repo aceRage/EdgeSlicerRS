@@ -66,7 +66,11 @@ fn grid(space: &Space, layout: &Layout) -> Vec<Point2> {
     let across = (wide * cos + deep * sin) / 2.0;
     let along = (wide * sin + deep * cos) / 2.0;
     let step = scaled(layout.apart.max(layout.bridge / 2.0)).max(1) as f64;
-    let steps = |half: f64| (0..).map(move |at| -half + f64::from(at) * step).take_while(move |at| *at < half);
+    let steps = |half: f64| {
+        (0..)
+            .map(move |at| -half + f64::from(at) * step)
+            .take_while(move |at| *at < half)
+    };
     let mut points = Vec::new();
     for x in steps(across) {
         for y in steps(along) {
@@ -101,7 +105,6 @@ fn under(
             return;
         }
         nodes.push(Node {
-            layer: layer - 1,
             position,
             over: if layout.gap == 0.0 { 0 } else { -1 },
             drop: 0.0,

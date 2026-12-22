@@ -20,7 +20,6 @@ const EPSILON: f64 = 1e-4;
 /// it holds up (`SupportNode`).
 #[derive(Clone, Debug)]
 pub(super) struct Node {
-    pub layer: usize,
     pub position: Point2,
     /// How many layers of branch are over it; negative in the gap under
     /// what it holds up, where nothing is printed.
@@ -125,7 +124,6 @@ impl Nodes {
         let mut parents = vec![parent];
         parents.extend(over.merged.iter().copied());
         let node = Node {
-            layer,
             position,
             over: over.over + 1,
             drop,
@@ -180,7 +178,12 @@ impl Nodes {
                     child.parents.extend(node.parents.iter().copied());
                 }
                 self.all[at].done = true;
-                leaves.extend(node.merged.iter().copied().filter(|own| !self.all[*own].done));
+                leaves.extend(
+                    node.merged
+                        .iter()
+                        .copied()
+                        .filter(|own| !self.all[*own].done),
+                );
             }
         }
     }
@@ -227,10 +230,7 @@ fn crosses(regions: &[ExPolygon], a: Point2, b: Point2) -> bool {
             - i128::from(b.y - a.y) * i128::from(p.x - a.x))
         .signum()
     };
-    let (low, high) = (
-        (a.x.min(b.x), a.y.min(b.y)),
-        (a.x.max(b.x), a.y.max(b.y)),
-    );
+    let (low, high) = ((a.x.min(b.x), a.y.min(b.y)), (a.x.max(b.x), a.y.max(b.y)));
     regions.iter().flat_map(ExPolygon::rings).any(|ring| {
         let points = &ring.points;
         (0..points.len()).any(|at| {
@@ -302,7 +302,9 @@ pub(super) fn drop(nodes: &mut Nodes, space: &Space, rules: &Rules) -> Result<()
                 groups[0].insert(place, at);
             } else {
                 let own = std::slice::from_ref;
-                let inside = parts.iter().position(|part| contains(own(part), node.position));
+                let inside = parts
+                    .iter()
+                    .position(|part| contains(own(part), node.position));
                 let part = inside.unwrap_or_else(|| {
                     let near = |part: &ExPolygon| {
                         (part.contour.points.iter())
@@ -342,7 +344,14 @@ pub(super) fn drop(nodes: &mut Nodes, space: &Space, rules: &Rules) -> Result<()
                 .map(|(own, plan)| match plan {
                     Move::To { .. } => {
                         let near: Vec<usize> = beside[own].iter().map(|at| ids[*at]).collect();
-                        step(nodes, space, rules, ids[own], &near, (layer, furthest, sample))
+                        step(
+                            nodes,
+                            space,
+                            rules,
+                            ids[own],
+                            &near,
+                            (layer, furthest, sample),
+                        )
                     }
                     plan => Ok(plan),
                 })
@@ -532,7 +541,11 @@ fn fate(
             });
         }
         if let Some(over) = node.parent
-            && crosses(&space.outlines[layer], node.position, nodes.all[over].position)
+            && crosses(
+                &space.outlines[layer],
+                node.position,
+                nodes.all[over].position,
+            )
         {
             return Ok(Move::Invalidate);
         }
@@ -667,7 +680,11 @@ pub(super) fn smooth(nodes: &mut Nodes) {
                 continue;
             }
             let mut branch = Vec::new();
-            branch.extend(nodes.all[start].child.filter(|child| !nodes.all[*child].area));
+            branch.extend(
+                nodes.all[start]
+                    .child
+                    .filter(|child| !nodes.all[*child].area),
+            );
             let mut at = Some(start);
             while let Some(own) = at.filter(|own| branch.len() < 2 || !nodes.all[*own].done) {
                 branch.push(own);

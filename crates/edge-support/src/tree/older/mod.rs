@@ -1,0 +1,261 @@
+//! The older tree styles, `tree_slim`, `tree_strong` and `tree_hybrid`, a
+//! port of the reference's TreeSupport.cpp: a point under every bit of
+//! overhang, carried down layer by layer as a branch.
+//!
+//! - `space`: where a branch may be (`TreeSupportData`);
+//! - `contacts`: the points (`generate_contact_points`);
+//! - `nodes`: how they come down, join and are smoothed (`drop_nodes`,
+//!   `smooth_nodes`);
+//! - `draw`: what they come to on each layer (`draw_circles`);
+//! - this module: the lines (`generate_toolpaths`).
+//!
+//! The layers are the part's, as with `independent_support_layer_height`
+//! off in the reference.
+
+mod contacts;
+mod draw;
+mod nodes;
+mod space;
+
+use edge_clip::Join;
+use edge_extrusion::{ExtrusionPath, Flow, Role};
+use edge_geom::{ExPolygon, scaled};
+use rayon::prelude::*;
+
+use super::geometry::{Polys, offset, offset2, union};
+use super::{overhangs, paths};
+use crate::raft::{Reaching, sheathed};
+use crate::settings::{OlderTree, Pattern};
+use crate::{Claims, Job, Laid, SupportError, SupportSettings, fill};
+use draw::Drawn;
+use nodes::Rules;
+
+pub(crate) fn build(
+    job: &Job<'_>,
+    claims: &Claims,
+    style: OlderTree,
+) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching), SupportError> {
+    let settings = job.settings;
+    // Over a raft and its gap, the part's own layers alone.
+    let ground = job.ground();
+    let slices = &job.slices[ground..];
+    let count = slices.len();
+    let mut lines = vec![Vec::new(); job.slices.len()];
+    let mut top = 0.0;
+    let (heights, tops): (Vec<f64>, Vec<f64>) = (0..job.slices.len())
+        .map(|layer| {
+            top += job.height_of(layer);
+            (job.height_of(layer), top)
+        })
+        .skip(ground)
+        .unzip();
+    let base_radius = (settings.tree_branch_diameter / 2.0).max(nodes::MIN_RADIUS);
+    let lean = settings.tree_branch_angle.to_radians().tan();
+    let rules = Rules {
+        slim: style == OlderTree::Slim,
+        strong: style == OlderTree::Strong,
+        on_bed_only: settings.on_build_plate_only,
+        base_radius,
+        growth: (settings.tree_branch_diameter_angle.to_radians())
+            .clamp(0.0, std::f64::consts::FRAC_PI_2 - 1e-4),
+        lean,
+        walls: settings.tree_wall_count,
+        line_width: settings.flow(job.layer_height, false)?.width,
+        layer_height: job.layer_height,
+        has_roofs: settings.interface_top_layers > 0,
+        heights,
+        tops,
+    };
+    let held = overhangs::detect_typed(job)?;
+    let space = space::Space::new(
+        slices,
+        rules.heights.iter().map(|height| height * lean).collect(),
+        settings.xy_distance,
+    )?;
+    // Nothing for a part no thicker than the gap.
+    if count <= job.gap_above + 2 {
+        return Ok((lines, Reaching::default()));
+    }
+    let layout = contacts::Layout {
+        apart: settings.tree_branch_distance,
+        bridge: settings.max_bridge_length,
+        hybrid: style == OlderTree::Hybrid,
+        roofs: settings.interface_top_layers,
+        gap: settings.top_z_distance,
+    };
+    let placed = contacts::place(&rules, &space, &held[ground..], &layout)?;
+    let mut nodes = nodes::Nodes {
+        all: placed.all.clone(),
+        by_layer: placed.by_layer.clone(),
+    };
+    nodes::drop(&mut nodes, &space, &rules)?;
+    nodes::smooth(&mut nodes);
+    let drawn = draw::draw(job, slices, &rules, &space, &nodes, &placed)?;
+    let filled = match settings.base_pattern {
+        Pattern::Hollow => Filled::Nothing,
+        Pattern::Default if style == OlderTree::Hybrid => Filled::Wide,
+        Pattern::Default => Filled::Nothing,
+        Pattern::Lines => Filled::All,
+    };
+    let paths: Vec<Vec<ExtrusionPath>> = (drawn.par_iter().enumerate())
+        .map(|(layer, drawn)| toolpaths(job, claims, layer, drawn, filled))
+        .collect::<Result<_, _>>()?;
+    for (layer, paths) in lines[ground..].iter_mut().zip(paths) {
+        *layer = paths;
+    }
+    let mut reaching = Reaching::default();
+    if job.raft.is_some() {
+        // The raft reaches as far as what stands on it.
+        let first = &drawn[0];
+        let stands = first.base.iter().map(|body| body.area.clone());
+        reaching.bodies = vec![Polys::new(); job.raft_layers()];
+        reaching.contacts = stands
+            .chain(first.roofs.iter().cloned())
+            .chain(first.floors.iter().cloned())
+            .collect();
+    }
+    Ok((lines, reaching))
+}
+
+/// Which islands of a support's body have lines within their walls.
+#[derive(Clone, Copy, PartialEq)]
+enum Filled {
+    Nothing,
+    Wide,
+    All,
+}
+
+/// One layer's lines. `layer` is the part's.
+fn toolpaths(
+    job: &Job<'_>,
+    claims: &Claims,
+    layer: usize,
+    drawn: &Drawn,
+    filled: Filled,
+) -> Result<Vec<ExtrusionPath>, SupportError> {
+    let settings = job.settings;
+    let whole = layer + job.ground();
+    let first = whole == 0;
+    let flow = settings.flow(job.height_of(whole), first)?;
+    let mut out = Vec::new();
+    for body in &drawn.base {
+        let own = std::slice::from_ref(&body.area);
+        if layer == 0 {
+            sheathed(
+                own,
+                flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
+                settings.angle,
+                &flow,
+                Laid::Grid,
+                &mut out,
+            )?;
+        } else if filled == Filled::All || (filled == Filled::Wide && body.wide) {
+            infilled(own, settings, &flow, &mut out)?;
+        } else {
+            let double_over = if body.leans && settings.tree_wall_count == 0 {
+                0.0
+            } else {
+                settings.double_wall_over()
+            };
+            paths::walls(own, &flow, double_over, true, &mut out)?;
+        }
+    }
+    let count = job.slices.len();
+    // The part's layer a roof is under, and the one a floor is on.
+    let over = (whole + 1 + job.gap_above).min(count - 1);
+    let under = whole.saturating_sub(1 + job.gap_below);
+    let angle = settings.angle + 90.0;
+    for (group, own) in claims.settings.iter().enumerate() {
+        let from = out.len();
+        let dense = flow.spacing + own.interface_spacing;
+        fill(
+            &claims.piece(&drawn.roofs, over, group)?,
+            dense,
+            angle,
+            Role::SupportInterface,
+            &flow,
+            Laid::Base,
+            &mut out,
+        )?;
+        fill(
+            &claims.piece(&drawn.floors, under, group)?,
+            flow.spacing + own.bottom_interface_spacing,
+            angle,
+            Role::SupportInterface,
+            &flow,
+            Laid::Base,
+            &mut out,
+        )?;
+        // The lowest dense layer lies on open walls: an edge first.
+        for area in union(&claims.piece(&drawn.lowest_roofs, over, group)?)? {
+            let area = [area];
+            let edge = offset(&area, -flow.scaled_spacing() / 2, Join::Square)?;
+            outlines(&edge, &flow, Role::SupportInterface, &mut out);
+            fill(
+                &offset(&area, -flow.scaled_spacing(), Join::Square)?,
+                dense,
+                angle,
+                Role::SupportInterface,
+                &flow,
+                Laid::Grid,
+                &mut out,
+            )?;
+        }
+        own.asks_for(&mut out[from..]);
+    }
+    Ok(out)
+}
+
+/// A body with lines in it (`make_perimeter_and_infill`): as many walls as
+/// are set, or none but where it is too thin to stand without.
+fn infilled(
+    area: &[ExPolygon],
+    settings: &SupportSettings,
+    flow: &Flow,
+    out: &mut Vec<ExtrusionPath>,
+) -> Result<(), SupportError> {
+    let spacing = flow.spacing + settings.base_spacing;
+    let thin = || -> Result<bool, SupportError> {
+        Ok(offset(area, -scaled(spacing * 1.5), Join::MITER)?.is_empty())
+    };
+    let walls = match settings.tree_wall_count {
+        0 => usize::from(thin()?),
+        walls => walls,
+    };
+    let step = flow.scaled_spacing();
+    let mut wall = offset(area, -step / 2, Join::Square)?;
+    for number in 0..walls {
+        if number > 0 {
+            wall = offset2(&wall, -step * 7 / 5, step * 2 / 5)?;
+        }
+        outlines(&wall, flow, Role::Support, out);
+    }
+    let within = offset(area, -step * walls as i64, Join::Square)?;
+    let laid = if settings.tree_wall_count == 0 {
+        Laid::Base
+    } else {
+        Laid::Grid
+    };
+    fill(
+        &within,
+        spacing,
+        settings.angle,
+        Role::Support,
+        flow,
+        laid,
+        out,
+    )
+}
+
+/// The outlines of some regions, each a closed line.
+fn outlines(regions: &[ExPolygon], flow: &Flow, role: Role, out: &mut Vec<ExtrusionPath>) {
+    for ring in regions.iter().flat_map(ExPolygon::rings) {
+        out.push(ExtrusionPath {
+            points: super::geometry::closed_line(ring),
+            role,
+            flow: *flow,
+            in_turn: false,
+            part: 0,
+        });
+    }
+}

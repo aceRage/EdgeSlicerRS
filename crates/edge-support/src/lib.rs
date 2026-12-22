@@ -43,7 +43,7 @@ use rayon::prelude::*;
 
 pub use groups::PartGroup;
 pub use raft::Raft;
-pub use settings::{Style, SupportSettings};
+pub use settings::{OlderTree, Pattern, Style, SupportSettings};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupportError {
@@ -653,6 +653,7 @@ fn about_origin(
         match settings.style {
             Style::Normal => normal(&job, overhangs(&job)?, &claims)?,
             Style::Tree => tree::build(&job, &claims)?,
+            Style::OlderTree(style) => tree::older::build(&job, &claims, style)?,
         }
     };
     if let Some(raft) = raft {
