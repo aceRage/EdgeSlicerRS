@@ -30,7 +30,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-visibility` | How much of a part's outside can be seen from each place on its surface, which is where a seam shows least: points scattered over the mesh, rays cast from each, and the measure at any place taken from the points round it (a port of the visibility measure of the reference's SeamPlacer); and where the parts of an object meet, points on each part's surface that touch another part, which seams are moved to (its `gather_part_joints`) |
 | `crates/edge-infill` | Top, bottom, bridge, solid, bridged-over-infill and sparse surfaces, and the lines that fill them, with loops for the narrow parts of solid fill; and ironing: which areas are gone over again, and the lines that do it |
 | `crates/edge-text` | Text as flat shapes from a TrueType font, as the reference's embosser makes them (Emboss.cpp `text2shapes`): outlines read with `ttf-parser` and flattened as the pin's stb_truetype flattens them (checked point for point against it), laid out by advance widths with no kerning, united and healed; a character the font lacks taken from the fallback symbol font, else left out. For the ironing flow calibration's labels and the Text tool; with the style's gaps, boldness and skew, and a scan of a font file that reads only its names (`scan_file`) |
-| `crates/edge-template` | The placeholder language of custom G-code: `{expression}`, `{if}`, `[variable]`, and scripts |
+| `crates/edge-template` | The placeholder language of custom G-code: `{expression}`, `{if}`, `[variable]`, and scripts, with the reference's functions (`one_of`, `digits`, `random`, `interpolate_table` …), lists and regular expressions |
 | `crates/edge-time` | How long a G-code file takes, with acceleration: the file is read as a printer reads it and planned as the reference's estimator plans, or as Klipper does |
 | `crates/edge-tower` | The prime tower a nozzle is primed on after a tool change |
 | `crates/edge-slice` | Mesh to per-layer contours, with the model's corners and not its triangles', then to regions with holes; parallel across layers. Elephant foot compensation of the first layers; round holes made polygons of few sides, and round outlines and holes resized by what the filament prints them off by; the last layers' heights tuned so a part comes out its exact height, and layers grown downward under overhangs so they can be printed |
@@ -1924,6 +1924,15 @@ Known gap: typed settings (values are text until a stage needs them).
   in the reference, the expanded start G-code is identical to the
   reference's on every line. A bare model exports with a printer's own
   G-code when `--machine`, `--process` and `--filament` name its presets.
+  No shipped printer's template is refused for its grammar on a plate of
+  two filaments (the Kobra X's own filament change: 30 of 31 the
+  reference's to the line, the other but for one fan command; a CORE
+  One's `M600`: all 31). `random()` gives the same numbers each time a print
+  is sliced, where the reference's change with the clock. Some variables
+  are not given yet, and a template that names one is refused with its
+  name: `printer_preset` (Snapmaker's older printers), `adaptive_bed_mesh_min`
+  (Centauri Carbon 2), `extruded_weight_total` (Prusa), `extruded_volume`,
+  `e_retracted`, `first_layer_print_min_0`, `input_filename_base`, `year`.
 - G-code set at layers (the layers slider's "Add Pause", "Add Custom
   G-code", "Add Custom Template" and "Change Filament", kept per plate in
   `Metadata/custom_gcode_per_layer.xml`): read, kept with the plate

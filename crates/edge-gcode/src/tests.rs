@@ -2605,6 +2605,37 @@ fn in_filaments(layers: &[&[usize]], settings: &[PrintSettings]) -> (String, Sum
 const CHANGE: &str = "; Change Tool[previous_extruder] -> Tool[next_extruder] (layer [layer_num])\n{\n\"M109 S\" + new_filament_temp + \" T\" + next_extruder + \"\n\";\n\"T\" + next_extruder + \"\n\";\n}";
 
 #[test]
+fn a_start_gcode_is_told_of_the_prints_tool_changes() {
+    // The Guider 3 Ultra's, which primes one nozzle or both by it.
+    let started = |layers: &[&[usize]]| {
+        let settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+            machine_start_gcode: Some(
+                "{if total_toolchanges < 1}\n; one\n{else}\n; [total_toolchanges]\n{endif}\n; {has_wipe_tower}"
+                    .into(),
+            ),
+            ..tool
+        });
+        let text = in_filaments(layers, &settings).0;
+        let at = text.lines().position(|line| line == "; false").unwrap();
+        text.lines().nth(at - 2).unwrap().to_owned()
+    };
+    assert_eq!(started(&[&[0, 1], &[1, 0]]), "; 2");
+    assert_eq!(started(&[&[0], &[0]]), "; one");
+    // With a tower.
+    let settings = PrintSettings {
+        machine_start_gcode: Some("; {has_wipe_tower}".into()),
+        ..basic()
+    };
+    let part = [wall(0.0, 0.0, 10.0, 0)];
+    let tower = [line((20.0, 0.0), (30.0, 0.0), Role::PrimeTower)];
+    let layer = Layer {
+        tower: &tower,
+        ..one_layer(&part, &[0..1], &[])[0]
+    };
+    assert!(print(&[layer], &settings).0.contains("\n; true\n"));
+}
+
+#[test]
 fn a_tool_change_goes_through_the_printers_own_gcode() {
     let (text, summary) = in_filaments(&[&[0, 1], &[1, 0]], &two_tools(Some(CHANGE)));
     assert_eq!(summary.tool_changes, 2);

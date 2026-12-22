@@ -717,6 +717,15 @@ pub fn write_timed(
         in_use[*filament] = Value::Bool(true);
     }
     variables.set_list("is_extruder_used", in_use);
+    // Whether there is a prime tower and how often the filament changes
+    // (GCode.cpp `_do_export`, `resolve_total_toolchanges`): the Guider 3
+    // Ultra's start G-code heats and primes both nozzles by it.
+    let changes = (layers.windows(2))
+        .filter(|pair| pair[0].filament != pair[1].filament)
+        .count();
+    variables.set("total_toolchanges", Value::Int(changes as i64));
+    let tower = (layers.iter()).any(|layer| !layer.tower.is_empty() || !layer.visits.is_empty());
+    variables.set("has_wipe_tower", Value::Bool(tower));
     // The lowest glass transition among them, 0 with none.
     let softens = variables.list("temperature_vitrification").unwrap_or(&[]);
     let softening = used

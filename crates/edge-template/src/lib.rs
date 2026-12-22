@@ -5,7 +5,8 @@
 //! `{if}` / `{elsif}` / `{else}` / `{endif}`, and the older `[variable]`
 //! form. Expressions have numbers, strings, booleans, variables with an
 //! optional `[index]`, arithmetic, comparison, `and` / `or` / `not`, a
-//! ternary, and a few functions.
+//! ternary, matching against regular expressions (`=~`, `!~`) and the
+//! reference's functions but `regex_replace`.
 //!
 //! Between braces there may also be a script, as newer tool-change
 //! templates have: statements separated by `;` that declare variables
@@ -13,10 +14,11 @@
 //! endif`) and write out the value of every statement that is just an
 //! expression.
 //!
-//! Not covered: regular-expression matching, list literals and `repeat`.
+//! Not covered: `switch`, `regex_replace` and copying a whole list by name.
 //! A template using them is an error, never a silent skip.
 
 mod expression;
+mod pattern;
 
 use std::collections::HashMap;
 
@@ -556,7 +558,7 @@ mod tests {
         assert!(error("{layer_num[0] = 1;}").contains("cannot be indexed"));
         assert!(error("{if true then 1;}").contains("endif"));
         assert!(error("{local a = 1 local b = 2;}").contains("expected \";\""));
-        assert!(error("{local a = (1, 2);}").contains("expected"));
+        assert!(error("{local a = (1 2);}").contains("expected"));
     }
 
     #[test]

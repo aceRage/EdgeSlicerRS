@@ -1873,10 +1873,8 @@ impl PrintSettings {
             printing_by_object_gcode: template("printing_by_object_gcode"),
             filament_start_gcode: template("filament_start_gcode"),
             filament_end_gcode: template("filament_end_gcode"),
-            change_filament_gcode: settings
-                .text("change_filament_gcode")
-                .filter(|text| !text.trim().is_empty())
-                .map(unescaped),
+            // Prusa's presets write it as a list of one.
+            change_filament_gcode: gcode_template(settings, "change_filament_gcode"),
             retract_length_toolchange: number(
                 "retract_length_toolchange",
                 defaults.retract_length_toolchange,
@@ -2848,7 +2846,14 @@ fn variables(
             // for each filament, even where only its default stands for
             // all of them: a template may ask for any filament's
             // (Prusa's MMU3 start G-code, `required_nozzle_HRC[4]`).
-            Setting::One(text) if edge_config::filaments::is_per_filament(key) => {
+            // So is one of an extruder's: Qidi's change G-code asks
+            // `long_retractions_when_cut[previous_extruder]`, which its
+            // presets do not set.
+            Setting::One(text)
+                if edge_config::filaments::is_per_filament(key)
+                    || edge_config::variants::PRINTER_EXTRUDER_VARIANT_KEYS.contains(&key)
+                    || matches!(key, "hotend_cooling_rate" | "hotend_heating_rate") =>
+            {
                 variables.set_list(key, vec![setting_value(text, decimal)])
             }
             Setting::One(text) => variables.set(key, setting_value(text, decimal)),
@@ -2938,12 +2943,17 @@ fn variables(
             "bed_temperature_initial_layer",
             for_each("_initial_layer", bed),
         );
-        variables.set("first_layer_bed_temperature", whole(bed));
+        // The older name of the same list (GCode.cpp `_do_export`), which
+        // Prusa's and Anker's start G-code index.
+        variables.set_list(
+            "first_layer_bed_temperature",
+            for_each("_initial_layer", bed),
+        );
     }
     if let Some(bed) = bed.or(bed_initial) {
         variables.set_list("bed_temperature", for_each("", bed));
     }
-    // One filament and no tool changes, for now.
+    // One filament and no tool changes, until the writer has the print's.
     variables.set("has_wipe_tower", Value::Bool(false));
     variables.set("total_toolchanges", Value::Int(0));
     let number = |key: &str| settings.float(key).ok().flatten();
@@ -3424,6 +3434,25 @@ mod tests {
         );
         // An older name for the nozzle temperature still works.
         assert_eq!(expand("[temperature]"), "220");
+        // The change G-code, as text or as Prusa's presets write it.
+        for change in [r#""M600\\nG1 E0.3""#, r#"["M600\\nG1 E0.3"]"#] {
+            let read = read(&format!(r#"{{"change_filament_gcode": {change}}}"#));
+            assert_eq!(read.change_filament_gcode.unwrap(), "M600\nG1 E0.3");
+        }
+        // Lists of a value for each filament or extruder, given once.
+        assert_eq!(
+            expand("{first_layer_bed_temperature[0]} [first_layer_bed_temperature]"),
+            "40 40"
+        );
+        let cut = read(r#"{"long_retractions_when_cut": "0", "hotend_cooling_rate": "2"}"#);
+        assert_eq!(
+            edge_template::expand(
+                "{long_retractions_when_cut[1]} {hotend_cooling_rate[0]}",
+                &cut.variables
+            )
+            .unwrap(),
+            "0 2"
+        );
 
         let off = read(r#"{"enable_pressure_advance": ["0"], "accel_to_decel_enable": "0"}"#);
         assert_eq!(
