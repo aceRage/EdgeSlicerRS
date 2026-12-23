@@ -295,28 +295,22 @@ pub struct Sliced {
     pub(crate) plate_facts: edge_gcode::Plate,
 }
 
-/// The object a point belongs to, for laying its sparse pattern: of the
-/// objects whose bounds hold the point, the one with the smallest bounds,
-/// so an object stood inside another's outline is told from it.
+/// The object a point belongs to, for laying its sparse pattern, as
+/// [`owner_of`] tells it; None where there are no objects.
 fn frame_of(
     objects: &[(Point2, Point2, Point2)],
     turns: &[f64],
     point: Option<Point2>,
 ) -> Option<edge_infill::Frame> {
     let point = point?;
-    objects
-        .iter()
-        .enumerate()
-        .filter(|(_, (low, high, _))| {
-            point.x >= low.x && point.x <= high.x && point.y >= low.y && point.y <= high.y
-        })
-        .min_by_key(|(_, (low, high, _))| i128::from(high.x - low.x) * i128::from(high.y - low.y))
-        .map(|(at, &(low, high, middle))| edge_infill::Frame {
-            origin: middle,
-            bounds: Some((low, high)),
-            turned: turns.get(at).copied().unwrap_or(0.0),
-            body: None,
-        })
+    let at = owner_of(objects, point);
+    let &(low, high, middle) = objects.get(at)?;
+    Some(edge_infill::Frame {
+        origin: middle,
+        bounds: Some((low, high)),
+        turned: turns.get(at).copied().unwrap_or(0.0),
+        body: None,
+    })
 }
 
 /// Where each layer's sparse fill is made denser below top shells
@@ -506,13 +500,18 @@ fn laid_round(
 
 /// Which of `objects` (bounds and middle) an island starting at `point`
 /// belongs to: of those whose bounds hold it, the one with the smallest
-/// bounds, as [`frame_of`] picks; else the one whose bounds are nearest.
+/// bounds, so an object stood inside another's outline is told from it;
+/// else the one whose bounds are nearest. An outline may lie some nanometres
+/// out of its object's bounds, or as far as it was grown.
 pub(crate) fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> usize {
     let area = |(low, high, _): &(Point2, Point2, Point2)| {
         i128::from(high.x - low.x) * i128::from(high.y - low.y)
     };
+    // Squared, a micron.
+    let near = i128::from(scaled(0.001)).pow(2);
+    let off = |at: usize| Some(outside(&objects[at], point)).filter(|off| *off > near);
     (0..objects.len())
-        .min_by_key(|&at| (outside(&objects[at], point), area(&objects[at])))
+        .min_by_key(|&at| (off(at), area(&objects[at])))
         .unwrap_or(0)
 }
 
@@ -7961,6 +7960,28 @@ mod tests {
         (0..30)
             .map(|layer| vec![island(if layer < 20 { 2.0 } else { 8.0 })])
             .collect()
+    }
+
+    #[test]
+    fn a_point_some_nanometres_out_of_its_object_is_still_its_own() {
+        let within = |low: f64, high: f64| {
+            let middle = 0.5 * (low + high);
+            (
+                Point2::from_mm(low, low),
+                Point2::from_mm(high, high),
+                Point2::from_mm(middle, middle),
+            )
+        };
+        // A small one in the hole of a large one.
+        let objects = [within(0.0, 100.0), within(40.0, 60.0)];
+        let at = |x: i64| Point2 { x, y: 50_000_000 };
+        assert_eq!(owner_of(&objects, at(39_999_997)), 1);
+        assert_eq!(owner_of(&objects, at(39_000_000)), 0);
+        // Out of both.
+        for x in [100_000_002, 100_200_000] {
+            let frame = frame_of(&objects, &[0.0, 0.5], Some(at(x))).unwrap();
+            assert_eq!((frame.origin, frame.turned), (objects[0].2, 0.0));
+        }
     }
 
     #[test]

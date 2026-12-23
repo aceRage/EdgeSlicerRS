@@ -3489,10 +3489,12 @@ pub(crate) mod tests {
             "stepped_shells",
             "lobes",
         ] {
-            for raft in ["0", "2"] {
+            // Outlines that are grown leave the object's bounds.
+            for (raft, grown) in [("0", "0"), ("2", "0"), ("0", "0.1")] {
                 let process = format!(
                     r#"{{"sparse_infill_pattern": "gyroid", "sparse_infill_density": "30%",
-                        "adaptive_infill_mode": "{mode}", "raft_layers": "{raft}"}}"#
+                        "adaptive_infill_mode": "{mode}", "raft_layers": "{raft}",
+                        "xy_contour_compensation": "{grown}"}}"#
                 );
                 let sliced = two_of(&cube, &[], &[], Vec::new(), Vec::new(), &process);
                 // Half way up, mm of sparse line to the mm² in the middle
@@ -3526,7 +3528,7 @@ pub(crate) mod tests {
                     assert_eq!(
                         sparser,
                         mode != "disabled",
-                        "{mode} {raft} {middle}: {inside} {round}"
+                        "{mode} {raft} {grown} {middle}: {inside} {round}"
                     );
                 }
             }
