@@ -90,6 +90,11 @@ studs is for walls of changing width (wall_generator=arachne) on outlines
 that hold a line or two: a plate 1 mm thick with rows of posts 2 mm tall on
 it, 0.4 to 1.3 mm across: square, a square 0.02 mm longer than wide, round,
 and a hexagon with one corner 0.01 mm too far out.
+
+finetext is for parts thinner than a wall (fine_detail, detect_thin_wall): a
+plate 1 mm thick with, 2 mm tall on it, eleven fins 0.08 to 0.8 mm thick, a
+wedge 20 mm long that tapers from 1.2 mm to 0.04, a round tube with a wall
+0.25 mm thick, and the letters A, V, H, E and L in strokes of 0.3 and 0.2 mm.
 """
 import json, math, sys, zipfile
 
@@ -166,6 +171,25 @@ def flare():
         r, z = r + grow, z + 2
     return solids
 
+def finetext():
+    """A plate with fins, a wedge, a tube and letters too thin for two walls."""
+    solids = [box(113, 121, 0, 46, 30, 1)]
+    for i, width in enumerate((0.08, 0.12, 0.17, 0.21, 0.25, 0.3, 0.34, 0.38, 0.42, 0.6, 0.8)):
+        solids.append(box(115 + 2.5 * i, 123, 1, width, 8, 2))
+    solids.append(prism([(115, 134), (135, 134.58), (135, 134.62), (115, 135.2)], 1, 2))
+    solids.append(prism(circle(150, 128, 3, 64), 1, 2, circle(150, 128, 2.75, 64)))
+    def stroke(x0, y0, x1, y1, width):
+        length = math.hypot(x1 - x0, y1 - y0)
+        nx, ny = (y0 - y1) / length * width / 2, (x1 - x0) / length * width / 2
+        solids.append(prism([(x0 - nx, y0 - ny), (x1 - nx, y1 - ny), (x1 + nx, y1 + ny), (x0 + nx, y0 + ny)], 1, 2))
+    letters = [((0, 0, 1.5, 5), (3, 0, 1.5, 5), (0.6, 1.7, 2.4, 1.7)), ((4, 5, 5.5, 0), (7, 5, 5.5, 0)),
+               ((8.5, 0, 8.5, 5), (11.5, 0, 11.5, 5), (8.5, 2.5, 11.5, 2.5)),
+               ((13, 0, 13, 5), (13, 0, 16, 0), (13, 2.5, 15.5, 2.5), (13, 5, 16, 5)), ((17.5, 0, 17.5, 5), (17.5, 0, 20, 0))]
+    for x, width in ((114.5, 0.3), (136.5, 0.2)):
+        for x0, y0, x1, y1 in (line for letter in letters for line in letter):
+            stroke(x + x0, 142 + y0, x + x1, 142 + y1, width)
+    return solids
+
 def curve_outline():
     """A slab about 40 x 16 mm: its far side bows out on a 80 mm radius, its
     right end is a half circle and its left corners are rounded to 1.5 mm."""
@@ -201,6 +225,7 @@ MESHES = {
     "curve": [prism(curve_outline(), 0, 6)],
     "funnel": funnel(),
     "studs": studs(),
+    "finetext": finetext(),
     "flare": flare(),
 }
 
