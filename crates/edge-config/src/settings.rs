@@ -227,8 +227,14 @@ impl Settings {
         let Some(value) = self.value(key) else {
             return Ok(None);
         };
-        let Value::One(text) = value else {
-            return Err(bad(key, "a list", "a single number"));
+        // A list of one is that one (Config.cpp `load_from_json` joins a
+        // list's entries before the setting reads them).
+        let text = match value {
+            Value::One(text) => text,
+            Value::Many(items) => match items.as_slice() {
+                [text] => text,
+                _ => return Err(bad(key, "a list", "a single number")),
+            },
         };
         parse_float(key, text).map(Some)
     }
@@ -276,15 +282,18 @@ impl Settings {
     }
 
     /// Per-extruder or per-filament numbers. An entry of `nil` means "not
-    /// overridden here" and reads as `None`.
+    /// overridden here" and reads as `None`. Several may stand in one
+    /// text, with commas between (`ConfigOptionFloats::deserialize`; the
+    /// Creality K1's `"0,0"`).
     pub fn floats(&self, key: &str) -> Result<Option<Vec<Option<f64>>>, ConfigError> {
         let Some(items) = self.texts(key) else {
             return Ok(None);
         };
         items
             .iter()
+            .flat_map(|item| item.split(','))
             .map(|item| {
-                if item == "nil" {
+                if item.trim() == "nil" {
                     Ok(None)
                 } else {
                     parse_float(key, item).map(Some)
@@ -432,6 +441,18 @@ mod tests {
         );
         assert_eq!(settings.flag("arc").unwrap(), Some(true));
         assert_eq!(settings.flag("missing").unwrap(), None);
+        // As shipped presets write some of them.
+        let shipped = Settings::from_json(
+            r#"{"printable_height": ["1010"], "wall": ["1", "2"], "rate": "0,20", "nils": "nil, 3"}"#,
+        )
+        .unwrap();
+        assert_eq!(shipped.float("printable_height").unwrap(), Some(1010.0));
+        assert!(shipped.float("wall").is_err());
+        assert_eq!(
+            shipped.floats("rate").unwrap(),
+            Some(vec![Some(0.0), Some(20.0)])
+        );
+        assert_eq!(shipped.floats("nils").unwrap(), Some(vec![None, Some(3.0)]));
         assert!(settings.integer("overlap").is_err() && settings.flag("bad").is_err());
         assert_eq!(FloatOrPercent::Percent(150.0).resolve(0.4), 0.6);
         assert_eq!(FloatOrPercent::Value(0.5).resolve(0.4), 0.5);

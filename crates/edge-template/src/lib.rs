@@ -20,7 +20,7 @@
 mod expression;
 mod pattern;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 pub use expression::{Value, stream_double};
 
@@ -41,6 +41,9 @@ pub struct Variables {
     /// `legacy_variable_expansion` and `vector_element_to_expr`); none for
     /// the first entry.
     extruder: Option<i64>,
+    /// What templates declared `global`, which outlasts them (the
+    /// reference's one `ContextData` for all of a file's templates).
+    globals: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +102,11 @@ impl Variables {
         self.extruder = extruder;
     }
 
+    /// The extruder [`Self::set_extruder`] last gave.
+    pub fn extruder(&self) -> Option<i64> {
+        self.extruder
+    }
+
     pub fn set(&mut self, name: impl Into<String>, value: Value) {
         self.values.insert(name.into(), Variable::One(value));
     }
@@ -110,6 +118,22 @@ impl Variables {
     /// Takes a variable away, so that a template naming it is refused.
     pub fn remove(&mut self, name: &str) {
         self.values.remove(name);
+    }
+
+    /// Takes over what a template set, but its locals: what is `global`, and
+    /// of what it was given what `given` says.
+    fn keep(&mut self, overlay: expression::Overlay, given: impl Fn(&str) -> bool) {
+        for (name, variable) in overlay.values {
+            if overlay.locals.contains(&name) {
+                continue;
+            }
+            if !self.contains(&name) {
+                self.globals.insert(name.clone());
+            }
+            if self.globals.contains(&name) || given(&name) {
+                self.values.insert(name, variable);
+            }
+        }
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -160,11 +184,22 @@ pub fn expand(template: &str, variables: &Variables) -> Result<String, TemplateE
 pub fn expand_mut(template: &str, variables: &mut Variables) -> Result<String, TemplateError> {
     let mut overlay = expression::Overlay::default();
     let text = expand_over(template, variables, &mut overlay)?;
-    for (name, variable) in overlay.values {
-        if !overlay.locals.contains(&name) {
-            variables.values.insert(name, variable);
-        }
-    }
+    variables.keep(overlay, |_| true);
+    Ok(text)
+}
+
+/// Fills in a template and keeps the variables it declares `global`, what
+/// it sets of those declared before it, and of the ones given only what it
+/// sets of the lists named in `outputs`, which it is there to change
+/// (PlaceholderParser.cpp `process`'s `config_outputs`).
+pub fn expand_outputs(
+    template: &str,
+    variables: &mut Variables,
+    outputs: &[&str],
+) -> Result<String, TemplateError> {
+    let mut overlay = expression::Overlay::default();
+    let text = expand_over(template, variables, &mut overlay)?;
+    variables.keep(overlay, |name| outputs.contains(&name));
     Ok(text)
 }
 
@@ -277,7 +312,22 @@ fn expand_over(
                 // six significant digits), and a switch as 1 or 0
                 // (`ConfigOptionBool::serialize`: the A2L's timelapse
                 // G-code writes `clear_to_x0 = [clear_to_x0]`).
-                match read(overlay, name).map_err(fail)? {
+                let known =
+                    |name: &str| overlay.values.contains_key(name) || variables.contains(name);
+                // A name nothing goes by may be a list's entry, in the oldest
+                // form: `[first_layer_print_min_0]` (PlaceholderParser.cpp
+                // `legacy_variable_expansion`).
+                let entry = (name.rsplit_once('_'))
+                    .filter(|(list, _)| !known(name) && known(list))
+                    .and_then(|(list, index)| Some((list, index.parse::<i64>().ok()?)));
+                let value = match entry {
+                    Some((list, index)) => match overlay.values.get(list) {
+                        Some(variable) => variable.read(list, Some(index)),
+                        None => variables.get(list, Some(index)),
+                    },
+                    None => read(overlay, name),
+                };
+                match value.map_err(fail)? {
                     expression::Value::Bool(value) => out.push_str(if value { "1" } else { "0" }),
                     value => out.push_str(&value.brief()),
                 }
@@ -571,5 +621,35 @@ mod tests {
         assert_eq!(expand(template, &variables).unwrap(), "hot");
         variables.set("bed", Value::Int(20));
         assert_eq!(expand(template, &variables).unwrap(), "cold");
+    }
+
+    #[test]
+    fn an_entry_of_a_list_is_told_by_its_number_too() {
+        // PlaceholderParser.cpp `legacy_variable_expansion`.
+        assert_eq!(expanded("M104 S[nozzle_temperature_1]"), "M104 S240");
+        assert!(expand("[nothing_1]", &variables()).is_err());
+    }
+
+    #[test]
+    fn a_switch_is_compared_with_true_and_false() {
+        // Prusa's INDX asks for `enable_prime_tower == false`.
+        let mut variables = variables();
+        for (stored, off) in [("0", "yes"), ("1", "no")] {
+            variables.set("enable_prime_tower", Value::text(stored));
+            let asked = "{if enable_prime_tower == false}yes{else}no{endif}";
+            assert_eq!(expand(asked, &variables).unwrap(), off);
+            let asked = "{if enable_prime_tower != true}yes{else}no{endif}";
+            assert_eq!(expand(asked, &variables).unwrap(), off);
+        }
+    }
+
+    #[test]
+    fn a_global_and_what_a_template_may_set_outlast_it() {
+        let mut variables = variables();
+        let text = "{global tool_ready = 3; layer_z = 9; travel_speed = 1}";
+        expand_outputs(text, &mut variables, &["layer_z"]).unwrap();
+        let later = "{tool_ready} {layer_z} {travel_speed}";
+        let later = expand_outputs(later, &mut variables, &[]).unwrap();
+        assert_eq!(later, "3 9 500");
     }
 }

@@ -574,6 +574,30 @@ pub fn thicken_round<'a>(
         .map_err(ClipError::from)
 }
 
+/// The ground within `half_width` of open lines with corners mitred, so
+/// that its edges stay parallel to the lines, and ends rounded, no point
+/// of an arc more than `tolerance` off a true one.
+pub fn thicken_mitred<'a>(
+    lines: impl IntoIterator<Item = &'a [Point2]>,
+    half_width: Coord,
+    tolerance: Coord,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    let lines: Paths64 = lines
+        .into_iter()
+        .filter(|line| line.len() >= 2)
+        .map(|line| line.iter().map(|p| Point64::new(p.x, p.y)).collect())
+        .collect();
+    if lines.is_empty() || half_width <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut offsetter = ClipperOffset::new(3.0, tolerance as f64, false, false);
+    offsetter.add_paths(&lines, JoinType::Miter, EndType::Round);
+    offsetter
+        .execute_tree(half_width as f64)
+        .map(|tree| regions_of(&tree))
+        .map_err(ClipError::from)
+}
+
 /// Drops vertices that deviate from the outline by no more than `tolerance`
 /// (Douglas-Peucker on each ring, anchored at its first point), then
 /// re-unites the rings in case simplifying made them cross. Matches the

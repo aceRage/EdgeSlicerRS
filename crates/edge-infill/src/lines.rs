@@ -34,6 +34,10 @@ pub struct Joining {
     /// Two ends are joined when the outline between them is shorter than
     /// this; zero joins nothing.
     pub max_link: Coord,
+    /// Two ends nearer than this along the outline are not joined: with
+    /// several lines beside one another they are those of one wall. For
+    /// [`connected`] alone.
+    pub min_link: Coord,
     /// An end joined to no other runs this far along the outline, to hold
     /// on to the wall (the reference's `infill_anchor`); zero leaves it bare.
     pub anchor: Coord,
@@ -397,6 +401,7 @@ pub fn connected(
         line,
         joining.anchor as f64,
         joining.max_link as f64,
+        joining.min_link as f64,
     )
 }
 

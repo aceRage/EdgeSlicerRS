@@ -129,7 +129,12 @@ pub fn open_to_slice(
     let arranged = model.arrange_as_command_line(&bed, &settings)?;
     let took = started.elapsed();
     let id = plate.unwrap_or(1);
-    let loaded = model.place(Some(id))?;
+    let loaded = model.place(Some(id)).map_err(|err| -> Failure {
+        match arranged.unplaced.as_slice() {
+            [] => err,
+            names => format!("{err}; it fits no plate: {}", names.join(", ")).into(),
+        }
+    })?;
     Ok(ToSlice {
         loaded,
         plate: Some((id, model.plates().len())),

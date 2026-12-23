@@ -225,7 +225,6 @@ const SILENT: &[Silent] = &[
     silent("process_nozzle_line_widths", Blank),
     silent("line_width_nozzle_diameter", Blank),
     silent("print_extruder_nozzle_diameter", Blank),
-    silent("nozzle_diameter_override", Blank),
     silent("nozzle_layer_height", Blank),
     silent("nozzle_filament_tool", Blank),
     silent("filament_nozzle_variants", Blank),
@@ -235,7 +234,6 @@ const SILENT: &[Silent] = &[
     silent("extruder_rack_nozzle_override", Blank),
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
-    silent("filament_side_pin", Blank),
     // Rack hotends taken one by one as extruders (Bambu Lab H3C): the
     // pre-cooling, tool change and time estimate of GCode.cpp,
     // PreCoolingInjector.cpp and GCodeProcessor.cpp. The reference also
@@ -893,7 +891,7 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 18] = [
+    const PARTLY: [&str; 17] = [
         // Read for Bambu printers of two nozzles alone.
         "enable_pre_heating",
         "stabilizer_supports",
@@ -909,7 +907,6 @@ mod tests {
         // Followed or refused on nozzles of two sizes (`crate::nozzle_process`),
         // said on nozzles of one.
         "line_width_nozzle_diameter",
-        "nozzle_diameter_override",
         "nozzle_process_edits",
         "nozzle_process_presets",
         "nozzle_region_values",

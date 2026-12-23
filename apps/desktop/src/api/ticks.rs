@@ -121,6 +121,16 @@ impl Session {
         let colours: Vec<String> = settings
             .and_then(|settings| settings.texts("filament_colour"))
             .map(<[String]>::to_vec)
+            // A slice with filaments on other tools than their own has them
+            // by tool, one for every tool: the project's own are offered.
+            .map(
+                |slots| match sliced.and_then(|sliced| sliced.tools.as_ref()) {
+                    Some(tools) => (tools.iter())
+                        .filter_map(|tool| slots.get(*tool).cloned())
+                        .collect(),
+                    None => slots,
+                },
+            )
             .or_else(|| {
                 file.model
                     .underlying()

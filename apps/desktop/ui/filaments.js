@@ -268,6 +268,26 @@ const Filaments = (() => {
     return node;
   }
 
+  // "Print on nozzle" on a toolchanger, "Print on" left or right.
+  function nozzleMenu(index) {
+    const nozzles = (state.settled || {}).nozzles;
+    if (!nozzles) return [];
+    const now = nozzles.by_hand[index] || 0;
+    const set = (nozzle) => () => attempt(() => edit({ op: 'nozzle', filament: index + 1, nozzle }));
+    const size = (tile) => `${tile.size} mm`;
+    if (nozzles.sides) {
+      const items = [[t('Auto'), set(0), { checked: now === 0 }],
+        ...nozzles.tiles.map((tile, at) => [`${tile.name}  ${size(tile)}`, set(at + 1), { checked: now === at + 1 }])];
+      return [[t('Print on'), null, { items, title: t('The side (nozzle) this filament prints on.') }]];
+    }
+    // More filaments than tools: one without a tool is on none of its own.
+    const own = index < nozzles.tiles.length ? index + 1 : 0;
+    const items = nozzles.tiles.map((tile, at) => [
+      `${tile.label}  ${size(tile)}${at + 1 === own ? `  ${t('(its own)')}` : ''}`,
+      set(at + 1), { checked: at + 1 === (now || own) }]);
+    return [[t('Print on nozzle'), null, { items, title: t("The nozzle (tool) this filament prints on. It slices with that nozzle's diameter, line widths and process.") }]];
+  }
+
   // The row's menu (GUI_Factories.cpp `create_filament_action_menu`).
   function rowMenu(project, index, x, y) {
     const count = project.filament_count;
@@ -279,10 +299,12 @@ const Filaments = (() => {
       targets.push([`${other + 1}  ${label}`, () => attempt(() => edit({ op: 'merge', filament: index + 1, into: other + 1 })),
         { swatch: plain(colours[other]) || 'transparent' }]);
     }
+    const nozzles = nozzleMenu(index);
     showMenu(x, y, [
       [t('Edit'), () => attempt(() => openPresetPanel('filament', index + 1))],
       [t('Delete'), () => attempt(() => edit({ op: 'delete', filament: index + 1 })), { title: t('Delete this filament'), disabled: count <= 1 }],
       [t('Merge with'), null, { items: targets, disabled: targets.length === 0 }],
+      ...nozzles,
       ...(typeof favouriteMenuItem === 'function' ? favouriteMenuItem(index + 1) : []),
     ]);
   }
