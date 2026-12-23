@@ -565,3 +565,21 @@ fn a_finer_nozzle_that_comes_back_does_not_purge_a_slabs_height() {
         "nothing is purged where the part begins again"
     );
 }
+
+/// The finer nozzle irons with lines of its own width, whichever number its
+/// filament has.
+#[test]
+fn ironing_goes_by_the_nozzle_the_filament_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path(), 2.2, true);
+    let text = sliced(&model, r#"{"ironing_type": "top"}"#).unwrap();
+    let widths: Vec<f64> = (text.split("; FEATURE: Ironing").skip(1))
+        .filter_map(|rest| {
+            let own = rest.split("; FEATURE: ").next()?;
+            let width = own.split("; LINE_WIDTH: ").nth(1)?;
+            width.lines().next()?.trim().parse().ok()
+        })
+        .collect();
+    assert!(!widths.is_empty());
+    assert!(widths.iter().all(|width| *width < 0.45), "{widths:?}");
+}

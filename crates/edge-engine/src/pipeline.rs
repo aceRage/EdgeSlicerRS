@@ -1904,7 +1904,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // plate's for a filament's own region.
         let smallest_nozzle = (settings.floats("nozzle_diameter")?)
             .and_then(|nozzles| nozzles.into_iter().flatten().reduce(f64::min));
+        let filament_nozzles = crate::nozzle_process::filament_sizes(settings)?;
         let walls_override = |mut own: crate::regions::StageSettings| {
+            // Ironing goes by filament, and on nozzles of two sizes the
+            // filament's own entry is not its nozzle's.
+            if let Some(sizes) = &filament_nozzles {
+                own.ironing.nozzle_diameters.clone_from(sizes);
+            }
             // A region's own settings hold only the nozzle it prints from.
             if let Some(smallest) = smallest_nozzle {
                 own.walls.smallest_nozzle = smallest;
