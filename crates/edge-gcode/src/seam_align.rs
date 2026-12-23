@@ -16,6 +16,11 @@
 //! loop's own step moved on from the layer `reverse_lookup_direction`
 //! had set, and that layer's seam was left out of the line).
 //!
+//! Layers here are the plate's, and an object of another layer height
+//! than the rest has no part in many of them: a line goes on to the
+//! object's own next layer, which lies on the last (the reference's
+//! layers are the object's own).
+//!
 //! Not as the reference: the curve is fitted in double precision by the
 //! normal equations, where the reference solves the same least squares
 //! in single precision by a QR decomposition; the two agree to what
@@ -42,6 +47,22 @@ const SHARP: f32 = 55.0 * std::f32::consts::PI / 180.0;
 /// candidates it is.
 type At = (usize, usize);
 
+/// How far apart, in mm, two layers may be and still lie on each other.
+const TOUCHING: f64 = 1e-4;
+
+/// The object's next layer above or below `from`, past the plate's layers
+/// it has no part in. None at its end, or where it has a gap.
+fn next_layer(layers: &[LayerSeams], from: usize, upward: bool) -> Option<usize> {
+    let own = |at: &usize| !layers[*at].points.is_empty();
+    let next = if upward {
+        (from + 1..layers.len()).find(own)
+    } else {
+        (0..from).rev().find(own)
+    }?;
+    let (lower, upper) = if upward { (from, next) } else { (next, from) };
+    (layers[upper].bottom <= layers[lower].top + TOUCHING).then_some(next)
+}
+
 /// The seams near enough from layer to layer to make one line, both ways
 /// from `start` (`find_seam_string`).
 fn find_seam_string(layers: &[LayerSeams], start: At, comparator: &Comparator) -> Vec<At> {
@@ -50,23 +71,10 @@ fn find_seam_string(layers: &[LayerSeams], start: At, comparator: &Comparator) -
     let mut string = vec![start];
     for upward in [true, false] {
         let mut previous = start;
-        loop {
-            let next = if upward {
-                previous.0 + 1
-            } else if previous.0 == 0 {
-                break;
-            } else {
-                previous.0 - 1
-            };
-            let Some(layer) = layers.get(next) else {
-                break;
-            };
+        while let Some(next) = next_layer(layers, previous.0, upward) {
+            let layer = &layers[next];
             let from = layers[previous.0].points[previous.1].position;
-            // A layer the object has nothing on ends the line.
-            let Some(z) = layer.points.first().map(|point| point.position[2]) else {
-                break;
-            };
-            let projected = [from[0], from[1], z];
+            let projected = [from[0], from[1], layer.points[0].position[2]];
             let Some(found) = find_next_seam_in_layer(layer, projected, reach, comparator) else {
                 break;
             };

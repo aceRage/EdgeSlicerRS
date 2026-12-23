@@ -528,6 +528,7 @@ impl WallSettings {
                 Some(crate::Counterbore {
                     mode,
                     fixed_angle: (angle > 0.0 && !relative).then(|| angle.to_radians()),
+                    align_to_model: flag("align_infill_direction_to_model", false)?,
                     added_angle: if angle > 0.0 && relative {
                         angle.to_radians()
                     } else {
@@ -625,32 +626,6 @@ impl WallSettings {
                 .float("filter_out_gap_fill")?
                 .unwrap_or(defaults.filter_out_gap_fill),
         })
-    }
-
-    /// What `settings` ask of the walls that is not done, each with
-    /// what is done instead.
-    pub fn notes(&self, settings: &Settings) -> Vec<String> {
-        let mut notes = Vec::new();
-        // A hole that narrows is bridged (`counterbore`). With one
-        // direction set for every bridge, the reference turns that
-        // direction with the model where the fill is to keep to the
-        // model's axes; the model's turn on the bed is not known here.
-        if self
-            .counterbore
-            .is_some_and(|bore| bore.fixed_angle.is_some())
-            && settings
-                .flag("align_infill_direction_to_model")
-                .ok()
-                .flatten()
-                == Some(true)
-        {
-            notes.push(
-                "counterbore_hole_bridging with bridge_angle and align_infill_direction_to_model: \
-                 the bridges over a hole that narrows are turned by the bed's axes, not the model's"
-                    .to_owned(),
-            );
-        }
-        notes
     }
 
     /// What the generator needs for layer `index` of `layer_count`, which
@@ -1166,7 +1141,6 @@ mod tests {
         // One wall over top surfaces is told to these walls as to the
         // classic ones.
         let asked = read(r#"{"only_one_wall_top": "1"}"#).unwrap();
-        assert!(asked.notes(&Settings::default()).is_empty());
         assert!(asked.params_at(0.2, 4, 10).unwrap().one_wall_top.is_some());
     }
 
@@ -1457,43 +1431,19 @@ mod tests {
     }
 
     #[test]
-    fn what_is_asked_of_walls_and_not_done_is_said() {
-        let notes = |json: &str| {
-            let settings = Settings::from_json(json).unwrap();
-            WallSettings::from_settings(&settings)
+    fn one_direction_for_every_bridge_can_turn_with_the_model() {
+        let turns = |asked: &str| {
+            let set = format!(
+                r#"{{"counterbore_hole_bridging": "sacrificiallayer", "bridge_angle": "30"{asked}}}"#
+            );
+            WallSettings::from_settings(&Settings::from_json(&set).unwrap())
                 .unwrap()
-                .notes(&settings)
+                .counterbore
+                .unwrap()
+                .align_to_model
         };
-        // Nothing to say of settings at what turns them off.
-        assert!(
-            notes(
-                r#"{"counterbore_hole_bridging": "none",
-                    "top_surface_expansion": "0", "only_one_wall_top": "1"}"#
-            )
-            .is_empty()
-        );
-        let said = notes(
-            r#"{"hole_to_polyhole": "1",
-                "counterbore_hole_bridging": "partiallybridge",
-                "top_surface_expansion": "0.5", "only_one_wall_top": "1",
-                "only_one_wall_bottom": "1"}"#,
-        );
-        // Polyholes are made (edge-slice), holes that narrow are bridged
-        // (`counterbore`) and surfaces are grown (edge-infill), and nothing
-        // is said of any.
-        assert!(said.is_empty(), "{said:?}");
-        // But one direction for every bridge is not turned with the model.
-        let turned = notes(
-            r#"{"counterbore_hole_bridging": "sacrificiallayer", "bridge_angle": "30",
-                "align_infill_direction_to_model": "1"}"#,
-        );
-        assert_eq!(turned.len(), 1, "{turned:?}");
-        assert!(turned[0].starts_with("counterbore_hole_bridging with bridge_angle"));
-        let relative = notes(
-            r#"{"counterbore_hole_bridging": "sacrificiallayer", "bridge_angle": "30",
-                "relative_bridge_angle": "1", "align_infill_direction_to_model": "1"}"#,
-        );
-        assert!(relative.is_empty(), "{relative:?}");
+        assert!(!turns(""));
+        assert!(turns(r#", "align_infill_direction_to_model": "1""#));
     }
 
     /// PerimeterGenerator.cpp `has_bottom_shell_layers` and

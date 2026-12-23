@@ -157,7 +157,7 @@ fn every_solid_layer_is_ironed_inside_its_outline() {
                 ));
             }
             let origin = Point2::from_mm(0.0, 0.0);
-            let made = edge_infill::iron(&areas, index, &ironing, &|_| origin, 1).unwrap();
+            let made = edge_infill::iron(&areas, index, &ironing, &|_| (origin, 0.0), 1).unwrap();
             lines += made.len();
             if made
                 .iter()

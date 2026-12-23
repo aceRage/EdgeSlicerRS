@@ -406,6 +406,13 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
                 // Only cantilevers, and sharp tails below.
                 out = cantilevers;
             }
+            // Bridges that need no support, before what is asked for by an
+            // enforcer and before the sharp tails (`detect_overhangs`,
+            // `remove_bridges_from_contacts`).
+            let bridged = job.annotations.bridged(layer)?;
+            if !out.is_empty() && !bridged.is_empty() {
+                out = diff(&out, &bridged)?;
+            }
             // Enforcers hold up what of the layer within them the layer
             // below does not, grown by a tip's diameter (TreeSupport.cpp
             // `detect_overhangs`: "a hack to make enforcers work on steep
