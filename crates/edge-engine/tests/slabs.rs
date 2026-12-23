@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Chosen, Model, Overrides, Unwatched};
+use edge_engine::{Chosen, Model, NewPart, Overrides, PartKind, Transform, Unwatched};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 fn reference(path: &str) -> PathBuf {
@@ -46,13 +46,18 @@ fn two_blocks(dir: &Path, tall: f32, objects: bool) -> Model {
 }
 
 fn sliced(model: &Model, set: &str) -> Result<String, String> {
+    sliced_in(model, 2, set)
+}
+
+/// The same in `count` filaments.
+fn sliced_in(model: &Model, count: usize, set: &str) -> Result<String, String> {
     let vendor = Vendor::open(&reference("resources/profiles"), "BBL").unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let filament = preset(Kind::Filament, "Bambu PLA Basic @BBL H2D");
     let chosen = Chosen {
         machine: Some(preset(Kind::Machine, "Bambu Lab H2D 0.4 nozzle")),
         process: Some(preset(Kind::Process, "0.20mm Standard @BBL H2D")),
-        filaments: vec![filament; 2],
+        filaments: vec![filament; count],
     };
     // Filament 1 on the right nozzle, the 0.8.
     let mut settings = Settings::from_json(
@@ -101,12 +106,13 @@ fn laid(text: &str, tool: u32) -> Vec<Height> {
             feature = rest;
         } else if let Some(rest) = line.strip_prefix('T')
             && let Some(Ok(next)) = rest.split_whitespace().next().map(str::parse::<u32>)
-            && next < 2
+            && next < 4
         {
             in_hand = next;
         } else if layers
             && in_hand == tool
             && feature != "Custom"
+            && feature != "Prime tower"
             && (line.starts_with("G1 X") || line.starts_with("G1 Y"))
             && let Some((_, fed)) = line.split_once(" E")
         {
@@ -201,7 +207,6 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
             "{set}: {said}"
         );
     };
-    refused(&apart, r#"{"enable_prime_tower": "1"}"#, "prime tower");
     refused(&apart, r#"{"enable_support": "1"}"#, "support");
     refused(&apart, r#"{"raft_layers": "2"}"#, "raft");
     refused(
@@ -217,6 +222,228 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
     own.set_object_settings(None, first, &[("enable_support".into(), Some("1".into()))])
         .unwrap();
     refused(&own, "{}", "of their own");
+}
+
+/// Two parts of one object in two filaments of the larger nozzle, side by
+/// side, are both laid in its slabs.
+#[test]
+fn parts_in_two_filaments_of_the_larger_nozzle_are_laid_in_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_blocks(dir.path(), 2.2, true);
+    let object = model.objects()[0].id();
+    // As big as the block, right behind it.
+    let mesh = Mesh::from_triangle_soup(cuboid([140.0, 170.0, 0.0], [160.0, 180.0, 2.2]));
+    let part = model
+        .add_part(
+            None,
+            object,
+            NewPart {
+                name: "behind".into(),
+                kind: PartKind::Normal,
+                mesh,
+                transform: Transform::translation([0.0; 3]),
+            },
+        )
+        .unwrap();
+    model
+        .set_part_filament(None, object, &[part], Some(3))
+        .unwrap();
+    let set = r##"{"filament_map": ["2", "1", "2"],
+        "filament_colour": ["#FF0000", "#00FF00", "#0000FF"]}"##;
+    let text = sliced_in(&model, 3, set).unwrap();
+    let ladder = [
+        (0.2, 0.2),
+        (0.6, 0.4),
+        (1.0, 0.4),
+        (1.4, 0.4),
+        (1.8, 0.4),
+        (2.2, 0.4),
+    ];
+    is(&laid(&text, 0), &ladder);
+    is(&laid(&text, 2), &ladder);
+}
+
+/// What the prime tower lays at each height, by any tool: the height of its
+/// lines, and the filament fed there by each of three.
+fn tower(text: &str) -> Vec<(f64, f64, [f64; 3])> {
+    let mut out: Vec<(f64, f64, [f64; 3])> = Vec::new();
+    let (mut tool, mut z, mut height) = (0, 0.0_f64, 0.0);
+    let mut on = false;
+    for line in text.lines() {
+        let number = |rest: &str| rest.trim().parse::<f64>().unwrap();
+        if let Some(rest) = line.strip_prefix("; LAYER_HEIGHT: ") {
+            height = number(rest);
+        } else if let Some(rest) = line.strip_prefix("; FEATURE: ") {
+            on = rest == "Prime tower";
+        } else if let Some(rest) = line.strip_prefix('T')
+            && let Some(Ok(next)) = rest.split_whitespace().next().map(str::parse::<usize>)
+            && next < 3
+        {
+            tool = next;
+        } else if ["G1 ", "G2 ", "G3 "]
+            .iter()
+            .any(|word| line.starts_with(word))
+        {
+            let code = line.split(';').next().unwrap();
+            let word = |letter: char| {
+                (code.split_whitespace())
+                    .find_map(|word| word.strip_prefix(letter))
+                    .map(number)
+            };
+            z = word('Z').unwrap_or(z);
+            let fed = word('E').unwrap_or(0.0);
+            if on && fed > 0.0 && (word('X').is_some() || word('Y').is_some()) {
+                if out.last().is_none_or(|last| (last.0 - z).abs() > 1e-6) {
+                    out.push((z, height, [0.0; 3]));
+                }
+                let last = out.last_mut().unwrap();
+                assert!((last.1 - height).abs() < 1e-6, "{line} at {z}");
+                last.2[tool] += fed;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_tower_stands_on_the_finer_nozzles_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path(), 2.2, true);
+    let text = sliced(
+        &model,
+        r#"{"enable_prime_tower": "1", "wipe_tower_wall_type": "rectangle"}"#,
+    )
+    .unwrap();
+    let ladder = [
+        (0.2, 0.2),
+        (0.6, 0.4),
+        (1.0, 0.4),
+        (1.4, 0.4),
+        (1.8, 0.4),
+        (2.2, 0.4),
+    ];
+    is(&laid(&text, 0), &ladder);
+    // The reference's tower for this plate (H2D, pin 2611c93e95): the
+    // height, and what each filament feeds into it there, in mm.
+    let expected = [
+        (0.2, 6.50, 34.52),
+        (0.4, 0.0, 12.25),
+        (0.6, 24.13, 9.80),
+        (0.8, 6.50, 25.55),
+        (1.0, 24.13, 9.80),
+        (1.2, 6.50, 25.55),
+        (1.4, 24.13, 9.80),
+        (1.6, 6.50, 25.55),
+        (1.8, 24.13, 9.80),
+        (2.0, 6.50, 25.55),
+        (2.2, 19.08, 9.65),
+    ];
+    let found = tower(&text);
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for (one, (z, larger, finer)) in found.iter().zip(expected) {
+        assert!(
+            (one.0 - z).abs() < 1e-6
+                && (one.1 - 0.2).abs() < 1e-6
+                && (one.2[0] - larger).abs() < 0.05
+                && (one.2[1] - finer).abs() < 0.05,
+            "{one:?} for {z}: {larger} and {finer}"
+        );
+    }
+}
+
+/// The tower's speeds are those of the filament that prints first: with a
+/// 0.2 mm nozzle beside the 0.8, whose process has 40 mm/s for the first
+/// layer, the reference lays it at the 0.8's 50.
+#[test]
+fn the_tower_goes_at_the_first_filaments_speed() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path(), 1.0, true);
+    let set = r#"{"enable_prime_tower": "1", "wipe_tower_wall_type": "rectangle",
+        "nozzle_diameter": ["0.2", "0.8"], "min_layer_height": ["0.04", "0.16"],
+        "max_layer_height": ["0.14", "0.56"], "layer_height": "0.1"}"#;
+    let text = sliced(&model, set).unwrap();
+    let (mut on, mut speed, mut fastest) = (false, 0.0, 0.0_f64);
+    for line in text.lines() {
+        if line.starts_with("; Z_HEIGHT: 0.3") {
+            break;
+        } else if let Some(feature) = line.strip_prefix("; FEATURE: ") {
+            on = feature == "Prime tower";
+        } else if line.starts_with("G1 ") {
+            let words = || line.split_whitespace();
+            speed = (words().find_map(|word| word.strip_prefix('F')))
+                .map_or(speed, |f| f.parse().unwrap());
+            let fed = words().any(|word| word.starts_with('E') && !word.starts_with("E-"));
+            if on && fed && words().any(|word| word.starts_with('X')) {
+                fastest = fastest.max(speed);
+            }
+        }
+    }
+    assert!((fastest - 3000.0).abs() < 1.0, "{fastest}");
+}
+
+#[test]
+fn over_the_finer_nozzles_part_the_tower_goes_on_in_slabs() {
+    // Two blocks in filaments of the 0.8, 3.8 mm tall, with a lower one of
+    // the 0.4 between them.
+    let dir = tempfile::tempdir().unwrap();
+    let soup = [(110.0_f32, 3.8_f32), (140.0, 1.4), (170.0, 3.8)]
+        .into_iter()
+        .flat_map(|(x, tall)| cuboid([x, 150.0, 0.0], [x + 20.0, 170.0, tall]));
+    let path = dir.path().join("three.stl");
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_objects(None, object).unwrap();
+    let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
+    assert_eq!(ids.len(), 3);
+    for (at, id) in ids.into_iter().enumerate() {
+        model.set_filament(None, id, at + 1).unwrap();
+    }
+    let set = |tower: &str| {
+        format!(
+            r##"{{"enable_prime_tower": "{tower}", "filament_map": ["2", "1", "2"],
+                "filament_colour": ["#FF0000", "#00FF00", "#0000FF"]}}"##
+        )
+    };
+    let tops = [
+        0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.8, 2.2, 2.6, 3.0, 3.4, 3.8,
+    ];
+    for with in ["1", "0"] {
+        let text = sliced_in(&model, 3, &set(with)).unwrap();
+        // The file has no layer where every part is in the middle of a slab.
+        let said = |tag: &str| -> Vec<f64> {
+            (text.lines())
+                .skip_while(|line| !line.starts_with("; CHANGE_LAYER"))
+                .filter_map(|line| line.strip_prefix(tag)?.trim().parse().ok())
+                .collect()
+        };
+        let zs = said("; Z_HEIGHT: ");
+        assert_eq!(zs, tops, "tower {with}");
+        assert!(
+            text.contains("; total layer number: 13"),
+            "tower {with}: counted otherwise"
+        );
+        for tool in [0, 2] {
+            let ladder: Vec<(f64, f64)> = [0.2, 0.6, 1.0, 1.4, 1.8, 2.2, 2.6, 3.0, 3.4, 3.8]
+                .into_iter()
+                .map(|z| (z, if z < 0.3 { 0.2 } else { 0.4 }))
+                .collect();
+            is(&laid(&text, tool), &ladder);
+        }
+        if with == "0" {
+            continue;
+        }
+        // Each of the tower's layers lies on the one before it.
+        let found = tower(&text);
+        let at: Vec<f64> = found.iter().map(|one| one.0).collect();
+        assert_eq!(at, tops);
+        let mut below = 0.0;
+        for (z, height, _) in &found {
+            assert!((z - below - height).abs() < 1e-6, "{z}, {height} high");
+            below = *z;
+        }
+    }
 }
 
 /// A block that leans out on every side from its foot at `x`, 10 mm wide,

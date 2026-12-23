@@ -840,6 +840,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Nozzles of two sizes: a first layer only the larger prints on the bed
     // is sized for it, here, so that slicing, brim, skirt, the prime tower
     // and the G-code all read one height (PrintApply.cpp).
+    let mut raised_first_layer = false;
     if calibration.is_none() && crate::nozzle_process::mixed(&settings)?.is_some() {
         let printing = printing(&settings, &own, &bodies, &painted);
         let rafts = (own.iter().flat_map(|object| &object.settings))
@@ -848,6 +849,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let first =
             crate::nozzle_process::first_layer(&settings, &printing, first_layer_height, rafts)?;
         if let Some(height) = first.raised {
+            raised_first_layer = true;
             first_layer_height = height;
             settings.insert(
                 "initial_layer_print_height",
@@ -863,6 +865,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &used,
             layer_height,
         )?);
+        if settings.flag("enable_prime_tower")? == Some(true) {
+            remarks.extend(crate::nozzle_process::thin_tower_note(
+                &settings,
+                &used,
+                layer_height,
+            )?);
+        }
     }
 
     // What only supports print is printed at the temperature set for their
@@ -1817,7 +1826,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     crate::sequential::by_object(settings),
                     "printing object by object",
                 ),
-                (on("enable_prime_tower"), "a prime tower"),
+                // The reference lays that tower in slabs too (Print.cpp
+                // `slab_tower`), as it does over a slab on the bed, which is
+                // refused below. Every other stands on the finer nozzle's
+                // layers, each filament's purge as high as one of them.
+                (
+                    on("enable_prime_tower") && raised_first_layer,
+                    "a prime tower on a first layer raised for that nozzle",
+                ),
                 (support.enabled, "support"),
                 (raft.is_some(), "a raft"),
                 (vase, "spiral vase mode"),
@@ -1842,10 +1858,18 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }) {
                     return Err(not_done("one object printed from both nozzles"));
                 }
-                // The shells where two regions meet inside a slab.
+                // The shells where two regions meet inside a slab, but for
+                // two that differ in nothing but the filament.
+                let alike = |other: usize| {
+                    regions.whole(keys[slot])
+                        && regions.whole(keys[other])
+                        && regions.overrides(keys[slot]) == regions.overrides(keys[other])
+                };
                 if laying.size > 1
                     && (0..used.len()).any(|other| {
-                        other != slot && regions.share_an_object(keys[slot], keys[other])
+                        other != slot
+                            && regions.share_an_object(keys[slot], keys[other])
+                            && !alike(other)
                     })
                 {
                     return Err(not_done(
@@ -4157,9 +4181,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .map(|pattern| format!("sparse_infill_pattern \"{pattern}\": grid is used in its place"));
     order_notes.extend(size_notes);
     order_notes.extend(tower_moved);
-    if tower_settings.enabled && tools.len() > 1 {
-        order_notes.extend(crate::nozzle_process::tower_note(&settings, &tools)?);
-    }
     order_notes.extend(quality_notes);
     order_notes.extend(ironing_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
@@ -4289,6 +4310,40 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             );
         }
     }
+    // Layers all of which is laid with a slab further up, on every object:
+    // the file has no such layer, and the tower stands on none (GCode.cpp
+    // `collect_layers_to_print`, `is_adaptive_merged_out`).
+    let mut in_slabs: Vec<bool> = (0..layers.len())
+        .map(|index| {
+            !ground.is_empty()
+                && !layers[index].regions.is_empty()
+                && !(0..used.len()).any(|slot| on_layer(slot, index))
+                && supports.get(index).is_none_or(Vec::is_empty)
+        })
+        .collect();
+    // Unless the filament in hand would then lay the tower's next layer
+    // higher than its nozzle can: that one goes on with the tower on each
+    // of them. The reference means to put the tower on the first such layer
+    // where the finest nozzle could not lay the two as one, but writes
+    // nothing there (ToolOrdering.cpp `fill_wipe_tower_partitions`: the
+    // layer has no filament), so the tower's next layer hangs over a gap.
+    if tower_on && in_slabs.contains(&true) {
+        let mut last: Option<usize> = None;
+        for index in 0..in_slabs.len() {
+            if in_slabs[index] {
+                continue;
+            }
+            if let Some(below) = last.filter(|below| below + 1 < index)
+                && let Some(tool) = orders.get(below).and_then(|order| order.last())
+            {
+                let gap = heights.top_of(index) - heights.top_of(below);
+                if gap > crate::nozzle_process::highest_layer(&settings, tools[*tool])? + 1e-6 {
+                    in_slabs[below + 1..index].fill(false);
+                }
+            }
+            last = Some(index);
+        }
+    }
     // Tool changes on each layer: every switch, counting one at the
     // start of a layer that begins with a tool not in hand.
     let mut changes = vec![0usize; layers.len()];
@@ -4379,11 +4434,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         Some(view) => {
             let mut own = TowerSettings::from_settings(view, plate)?;
             (own.x, own.y) = (tower_settings.x, tower_settings.y);
+            own.filament_nozzles = crate::nozzle_process::tower_nozzles(&settings)?;
             own
         }
         None => tower_settings.clone(),
     };
     tower_settings = laid_settings;
+    // Its speeds are the ones the first filament's nozzle prints with
+    // (WipeTower2.cpp's constructor, `initial_tool`; Bambu's reads its own).
+    if tower_settings.enabled
+        && !tower_settings.bambu_tower
+        && let Some(first) = orders.first().and_then(|order| order.first())
+    {
+        let own = edge_config::variants::process_for(tower_source, tools[*first] - 1);
+        let started = TowerSettings::from_settings(&own, plate)?;
+        tower_settings.first_layer_speed = started.first_layer_speed;
+        tower_settings.infill_speed = started.infill_speed;
+    }
     let bambus = tower_settings.bambu_tower && tower_settings.enabled;
     let tops: Vec<f64> = (0..layers.len())
         .map(|index| heights.top_of(index))
@@ -4404,14 +4471,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // are made, has one.
     let mut on: Vec<(f64, bool)> = (tops.iter().enumerate())
         .map(|(index, top)| {
-            let printed =
-                index < under || !layers[index].regions.is_empty() || !rams[index].is_empty();
+            let printed = index < under
+                || !(layers[index].regions.is_empty() || in_slabs[index])
+                || !rams[index].is_empty();
             let begins = passes.anchor(index) == index;
             (*top, Some(index) <= last && begins && printed)
         })
         .collect();
     let up_to = last.map_or(0, |last| last + 1);
-    ladder.close_gaps(&mut on[..up_to], |index| passes.anchor(index) == index);
+    ladder.close_gaps(&mut on[..up_to], |index| {
+        passes.anchor(index) == index && !in_slabs[index]
+    });
     let stands = ladder.stands(&on);
     if mixed_tower.is_some() {
         // Print.cpp `mixed_layering_extra_tool_changes`,
@@ -4867,6 +4937,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // tool's, of every layer of the pass (GCode.cpp `process_layer`,
         // `print_wipe_extrusions`).
         let mut turns: Vec<(usize, usize, bool)> = Vec::new();
+        if in_slabs.get(index) == Some(&true) {
+            continue;
+        }
         for tool in &tool_orders[passes.anchor(index)] {
             let Some(slot) = tool_of.iter().position(|own| own == tool) else {
                 continue;

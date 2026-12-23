@@ -2435,9 +2435,9 @@ nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
 `filament_map` puts it on, on a toolchanger (the Snapmaker U1) by its own
 tool; nozzles all set to another size than the preset's do the same. A
-toolchanger's prime tower on them is laid at the finest nozzle's width
-throughout, with a note, where the reference lays each purge at its own
-nozzle's (the plastic is the same). Bambu's prime tower on them lays each
+toolchanger's prime tower on them is laid at the finest nozzle's width,
+each filament's purge and ram in it at its own nozzle's
+(WipeTower2.cpp `tool_line_width`). Bambu's prime tower on them lays each
 filament's purge and ramming at its own nozzle's width over a structure
 of the finest nozzle's (WipeTower.cpp `tool_line_width`, 100 % of the
 reference's tower lines on the fixtures where the tool order agrees).
@@ -2469,12 +2469,26 @@ lays it one layer high and leaves the rest of the slab empty; and how far
 a slab's walls hang over is measured from the layer the slab lies on,
 where the reference slows them by the layer below its top, which nobody
 printed. How such a plate cools has not been matched: its print times are
-within 2.5 % of the reference's. Refused by name with such slabs, until
-they are done: an object printed from both nozzles, a prime tower,
-supports, a raft, printing object by object, spiral vase, Z contouring,
+within 2.5 % of the reference's. The prime tower stands on the finer
+nozzle's layers there, every filament's purge as high as one of them, as
+the reference lays it on such a plate (on the H2D and H2C 23 of 26 plates
+of 0.4 + 0.8, 0.4 + 0.6, 0.2 + 0.8 and 0.2 + 0.6 mm nozzles have the
+reference's tower line for line, and the other three are what the next
+sentences say; on the U1 the plastic is the same and all but the first
+layer's speed, which the reference takes from a tool that does not print
+first); a height one of the nozzles does not lay well is said.
+Where only slabs are left, above the finer nozzle's part, the file has a
+layer and the tower a layer for each slab. The first of them is as high as
+the slab: the reference lays it one layer high over a gap, since it means
+to put the tower on the layer between and writes nothing there. Refused by
+name with such slabs, until
+they are done: an object printed from both nozzles, a prime tower on a
+first layer raised for the larger nozzle (the reference lays that tower in
+slabs too), supports, a raft, printing object by object, spiral vase, Z contouring,
 ironing, counterbore bridging, layer heights, supports or a raft of an
 object's own, parts or modifiers with settings of their own in an object
-laid in slabs, and a first layer too thin for the larger nozzle. Refused
+laid in slabs (parts in several filaments of the larger nozzle are laid),
+and a first layer too thin for the larger nozzle. Refused
 there too: an automatic filament map, filaments of one rack on nozzles of
 two sizes (the H2C's firmware refuses that change; the reference only
 warns), and the rest `nozzle_process.rs` and `rack.rs` list.

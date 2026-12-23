@@ -115,6 +115,12 @@ pub(crate) fn plan(
     // place no longer fits it).
     t1.x = tower_settings.x as f32;
     t1.y = tower_settings.y as f32;
+    // Its speeds are the ones the first filament's nozzle prints with
+    // (WipeTower.cpp's constructor, `initial_tool`).
+    let own = edge_config::variants::process_for(settings, start_tool);
+    let started = type1::Settings::from_settings(&own, plate)?;
+    t1.first_layer_speed = started.first_layer_speed;
+    t1.travel_speed = started.travel_speed;
     // The grouping's nozzles, over the project's `filament_map` (Print.cpp
     // sets the map from the grouping before the tower).
     if let Some(map) = nozzles {
