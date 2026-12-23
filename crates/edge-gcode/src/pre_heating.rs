@@ -16,6 +16,9 @@
 //! change markers, and the heating of a rack extruder is marked
 //! `M632 S<filament> N R W` (PreCoolingInjector.cpp l.509-543).
 //!
+//! A heating that falls into the block of a copy the printer may skip is
+//! written again after it ([`repeat_after_copies`]).
+//!
 //! Not done, as nothing here reaches it: the rack hotends of the H3C
 //! (`handle_hotend_as_extruder`, refused before; its second pass with
 //! `hotend_cooling_rate_on_rack`), and EdgeSlicer's
@@ -314,6 +317,9 @@ struct Usage {
     filament_blocks: Vec<FilamentBlock>,
     extruder_blocks: Vec<ExtruderBlock>,
     skippable: Vec<(usize, usize)>,
+    /// The copies' blocks, which the printer drops whole where it skips a
+    /// copy: the lines of `M624` and `M625`, and the `M624`'s label.
+    copies: Vec<(usize, usize, String)>,
     start_end: usize,
     end_start: usize,
     pending: ExtruderBlock,
@@ -412,6 +418,16 @@ impl Usage {
         if let Some(rest) = text.strip_prefix('T') {
             if let Some((filament, nozzle)) = filament_and_nozzle(rest) {
                 self.filament_change(group, filament, line, nozzle);
+            }
+            return;
+        }
+        if let Some(label) = text.strip_prefix("M624 ") {
+            self.copies.push((line, NONE, label.trim().to_owned()));
+            return;
+        }
+        if text.starts_with("M625") {
+            if let Some(last) = self.copies.last_mut().filter(|last| last.1 == NONE) {
+                last.1 = line;
             }
             return;
         }
@@ -625,7 +641,51 @@ pub(crate) fn plan(
         group: &group,
     };
     injector.process(&free, &mut out);
+    repeat_after_copies(&usage, &mut out);
     out
+}
+
+/// A heating that went into a copy's block is lost where the printer skips
+/// the copy, and what comes next would print with a nozzle still cooled: it
+/// is written once more right after the block, unless the change of filament
+/// it is for is dropped with the copy as well
+/// (`repeat_pre_heats_after_object_blocks`). With nothing skipped the
+/// hotend has that target already. Nothing is added where there is one copy.
+fn repeat_after_copies(usage: &Usage, out: &mut std::collections::BTreeMap<usize, Vec<String>>) {
+    let copies = &usage.copies;
+    if copies.windows(2).all(|pair| pair[0].2 == pair[1].2) {
+        return;
+    }
+    // The block line `line` is in, or starts: what is slipped in after an
+    // `M624` is in its block.
+    let block_at = |line: usize| {
+        let after = copies.partition_point(|copy| copy.0 <= line);
+        let block = &copies[after.checked_sub(1)?];
+        (block.1 != NONE && line < block.1).then_some(block)
+    };
+    let mut again: Vec<(usize, Vec<String>)> = Vec::new();
+    for (&line, lines) in out.iter() {
+        let Some(block) = block_at(line) else {
+            continue;
+        };
+        // `M632 S<filament> ...`, `M104 ...`, `M633`.
+        for heating in lines.windows(3) {
+            let Some(filament) = (heating[0].strip_prefix("M632 S"))
+                .and_then(|rest| rest.split_whitespace().next()?.parse::<i32>().ok())
+            else {
+                continue;
+            };
+            let change = (usage.filament_blocks.iter())
+                .find(|used| used.lower > line && used.filament == filament);
+            let change_in = change.and_then(|used| block_at(used.lower));
+            if change_in.is_none_or(|other| other.2 != block.2) {
+                again.push((block.1, heating.to_vec()));
+            }
+        }
+    }
+    for (line, lines) in again {
+        out.entry(line).or_default().extend(lines);
+    }
 }
 
 struct Injector<'a> {
@@ -1012,5 +1072,55 @@ mod tests {
         );
         assert_eq!(lines[at - 1], "M632 S0 W\n");
         assert_eq!(lines[at + 1], "M633\n");
+    }
+
+    /// Three copies, the first in filament 0 on the right nozzle, the
+    /// others in filament 1 on the left, then filament 0 again: the right
+    /// one's heating falls where the third copy prints, and is written
+    /// again after its block. Not where that change is in the block too, to
+    /// be dropped with it, nor where all the blocks are one copy's.
+    #[test]
+    fn a_heating_in_a_copy_s_block_is_repeated_after_it() {
+        let map = NozzleMap {
+            extruders: vec![2, 1],
+            nozzles: vec![1, 0],
+            volumes: vec![0, 0],
+            rack: Vec::new(),
+        };
+        let slipped = |labels: [&str; 3], change_inside: bool| {
+            let moves = |count: usize| "G1 X3 E1\n".repeat(count);
+            let block = |label: &str, inside: &str| format!("M624 {label}\n{inside}M625\n");
+            let [a, b, c] = labels;
+            let change = "; NOZZLE_CHANGE_START OF1 NF0 ON0 NN1\nG1 X4 E1\n\
+                          ; NOZZLE_CHANGE_END OF1 NF0 ON0 NN1\nT0 H-1\nG1 X5 E1\n";
+            let text = [
+                "; MACHINE_START_GCODE_END\nT0 H-1\n; CHANGE_LAYER\n; CHANGE_LAYER\n",
+                &block(a, &moves(1)),
+                "; NOZZLE_CHANGE_START OF0 NF1 ON1 NN0\nG1 X2 E1\n",
+                "; NOZZLE_CHANGE_END OF0 NF1 ON1 NN0\nT1 H-1\n",
+                &block(b, &moves(50)),
+                &match change_inside {
+                    false => block(c, &moves(50)) + change,
+                    true => block(c, &(moves(50) + change)),
+                },
+                "; MACHINE_END_GCODE_START\nG1 X6\n",
+            ]
+            .concat();
+            let by_line: Vec<f64> = (text.lines())
+                .map(|line| if line.starts_with("G1") { 1.0 } else { 0.0 })
+                .collect();
+            let text_lines: Vec<&str> = text.lines().collect();
+            plan(&text, &by_line, &params(), &map)
+                .into_iter()
+                .filter(|(_, lines)| lines.concat().contains("pre heating"))
+                .map(|(line, lines)| (text_lines[line].to_owned(), lines))
+                .collect::<Vec<_>>()
+        };
+        let apart = slipped(["A", "B", "C"], false);
+        assert_eq!(apart.len(), 2, "{apart:?}");
+        assert_eq!((&*apart[0].0, &*apart[1].0), ("G1 X3 E1", "M625"));
+        assert_eq!(apart[0].1, apart[1].1);
+        assert_eq!(slipped(["A", "B", "C"], true).len(), 1);
+        assert_eq!(slipped(["A", "A", "A"], false).len(), 1);
     }
 }
