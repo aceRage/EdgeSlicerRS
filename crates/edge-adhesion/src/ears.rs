@@ -115,7 +115,7 @@ pub(crate) fn on_outline(
 
 /// The point of the outlines of `regions` nearest `from`; `from` itself
 /// when there are none.
-pub(crate) fn nearest_on(regions: &[ExPolygon], from: Point2) -> Point2 {
+pub fn nearest_on(regions: &[ExPolygon], from: Point2) -> Point2 {
     let mut nearest = (f64::INFINITY, from);
     for ring in regions.iter().flat_map(ExPolygon::rings) {
         for (at, &a) in ring.points.iter().enumerate() {

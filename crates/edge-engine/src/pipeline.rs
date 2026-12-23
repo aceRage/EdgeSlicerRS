@@ -457,18 +457,43 @@ fn outside((low, high, _): &(Point2, Point2, Point2), point: Point2) -> i128 {
     i128::from(dx) * i128::from(dx) + i128::from(dy) * i128::from(dy)
 }
 
-/// Which of `objects` a loop of brim goes round: the one it is never as
+/// Which of `objects` a loop of brim is laid for: the one it is never as
 /// far from as from the others. Where it starts may lie nearer a
-/// neighbour.
-fn laid_round(objects: &[(Point2, Point2, Point2)], line: &ExtrusionLoop) -> usize {
-    let farthest = |object: &(Point2, Point2, Point2)| {
-        (line.polygon.points.iter())
-            .map(|point| outside(object, *point))
-            .max()
+/// neighbour. By their bounds, and by their outlines where the loop lies
+/// within the bounds of one: it may go round another that stands in that
+/// one's hole.
+fn laid_round(
+    objects: &[(Point2, Point2, Point2)],
+    footprints: &[&[ExPolygon]],
+    line: &ExtrusionLoop,
+) -> usize {
+    let points = &line.polygon.points;
+    let farthest = |at: usize| {
+        let by_bounds = points.iter().map(|point| outside(&objects[at], *point));
+        by_bounds.max()
     };
-    (0..objects.len())
-        .min_by_key(|&at| farthest(&objects[at]))
-        .unwrap_or(0)
+    if objects.len() < 2 || (0..objects.len()).all(|at| farthest(at) != Some(0)) {
+        return (0..objects.len())
+            .min_by_key(|at| farthest(*at))
+            .unwrap_or(0);
+    }
+    let mut nearest = (i128::MAX, 0);
+    for (at, footprint) in footprints.iter().enumerate() {
+        // No outline is nearer than its bounds.
+        if farthest(at).is_none_or(|far| far >= nearest.0) {
+            continue;
+        }
+        let far = points.iter().map(|point| {
+            let on = edge_adhesion::nearest_on(footprint, *point);
+            let (dx, dy) = (i128::from(on.x - point.x), i128::from(on.y - point.y));
+            dx * dx + dy * dy
+        });
+        let far = far.max().unwrap_or(0);
+        if far < nearest.0 {
+            nearest = (far, at);
+        }
+    }
+    nearest.1
 }
 
 /// Which of `objects` (bounds and middle) an island starting at `point`
@@ -5035,7 +5060,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .filter(|at| brim_lines.get(*at).is_none_or(|flow| *flow == line.flow))
             .collect();
         let among: Vec<_> = own.iter().map(|at| bounds[*at]).collect();
-        let at = own.get(laid_round(&among, line)).copied().unwrap_or(0);
+        let grounds: Vec<&[ExPolygon]> =
+            (own.iter().map(|at| footprints[*at].1.as_slice())).collect();
+        let at = own
+            .get(laid_round(&among, &grounds, line))
+            .copied()
+            .unwrap_or(0);
         let object = footprints.get(at).map_or(0, |(object, ..)| *object);
         match brims_in.get(object).copied().flatten() {
             Some(chosen) => (Some(chosen), true),
@@ -7473,5 +7503,41 @@ mod tests {
                 "{json}"
             );
         }
+    }
+
+    /// A block in a frame's hole: the brim round the block is the block's,
+    /// though all of it is within the frame's bounds, and the lines along
+    /// the frame's hole and round it are the frame's.
+    #[test]
+    fn a_line_of_brim_in_a_frames_hole_is_told_by_the_outlines() {
+        let square = |low: f64, high: f64| Polygon {
+            points: [(low, low), (high, low), (high, high), (low, high)]
+                .map(|(x, y)| Point2::from_mm(x, y))
+                .to_vec(),
+        };
+        let mut hole = square(8.0, 52.0);
+        hole.points.reverse();
+        let island = |contour, holes| vec![ExPolygon { contour, holes }];
+        let footprints: Vec<Footprint> = vec![
+            (0, island(square(0.0, 60.0), vec![hole]), 5.0, None),
+            (1, island(square(22.0, 38.0), Vec::new()), 5.0, None),
+        ];
+        let bounds = footprint_bounds(&footprints);
+        let grounds: Vec<&[ExPolygon]> = (footprints.iter().map(|own| own.1.as_slice())).collect();
+        let round = |low: f64, high: f64| {
+            let line = ExtrusionLoop {
+                widths: Vec::new(),
+                clockwise: false,
+                circle_compensation: false,
+                polygon: square(low, high),
+                role: edge_extrusion::Role::Brim,
+                is_hole: false,
+                depth: 0,
+                flow: edge_extrusion::Flow::new(0.5, 0.2, 0.4).unwrap(),
+            };
+            laid_round(&bounds, &grounds, &line)
+        };
+        assert_eq!((round(21.0, 39.0), round(18.0, 42.0)), (1, 1));
+        assert_eq!((round(9.0, 51.0), round(-1.0, 61.0)), (0, 0));
     }
 }

@@ -63,9 +63,6 @@ pub(crate) fn brim(
     widths: &Widths,
     height: f64,
 ) -> Result<Vec<ExtrusionLoop>, Failure> {
-    let join = Join::Round {
-        tolerance: scaled(0.0125),
-    };
     // The filaments by the line they lay, in the objects' order.
     let mut kinds: Vec<(AdhesionSettings, Vec<usize>)> = Vec::new();
     for (at, filament) in laid_by.iter().enumerate() {
@@ -86,16 +83,12 @@ pub(crate) fn brim(
     let mut all = Vec::new();
     for (own, members) in &kinds {
         let mut keep_off = taken.clone();
-        for (_, object) in (objects.iter().enumerate()).filter(|(at, _)| !members.contains(at)) {
-            let islands: Vec<ExPolygon> = (object.outline.unwrap_or(object.footprint).iter())
-                .map(|island| ExPolygon {
-                    contour: island.contour.clone(),
-                    holes: Vec::new(),
-                })
-                .collect();
-            let gap = object.own.unwrap_or(own).brim_object_gap;
-            keep_off.extend(edge_clip::offset(&islands, scaled(gap), join)?);
-        }
+        let others: Vec<Footing<'_>> = (objects.iter().enumerate())
+            .filter(|(at, _)| !members.contains(at))
+            .map(|(_, object)| *object)
+            .collect();
+        let spacing = own.brim_flow(height)?.spacing;
+        keep_off.extend(edge_adhesion::kept_off(&others, own, spacing)?.0);
         let mine: Vec<Footing<'_>> = members.iter().map(|at| objects[*at]).collect();
         let loops = edge_adhesion::brim(&mine, &keep_off, own, height)?;
         taken.extend(under(&loops)?);
@@ -210,5 +203,70 @@ mod tests {
                 assert!(area(&on) < 0.05, "{}", area(&on));
             }
         }
+    }
+
+    /// A block of the 0.4 mm nozzle in the hole of a frame of the 0.8, with
+    /// 14 mm between them: both have their brims there, each off the
+    /// other's part, and a frame with none in its hole keeps a line of it
+    /// clear.
+    #[test]
+    fn a_block_in_a_frames_hole_has_a_brim_of_its_own() {
+        let square = |low: f64, high: f64| Polygon {
+            points: [(low, low), (high, low), (high, high), (low, high)]
+                .map(|(x, y)| Point2::from_mm(x, y))
+                .to_vec(),
+        };
+        let mut hole = square(8.0, 52.0);
+        hole.points.reverse();
+        let frame = [ExPolygon {
+            contour: square(0.0, 60.0),
+            holes: vec![hole],
+        }];
+        let inside = [ExPolygon {
+            contour: square(22.0, 38.0),
+            holes: Vec::new(),
+        }];
+        let laid = |kind: &str, width: f64| {
+            let settings = Settings::from_json(&format!(
+                r#"{{"brim_type": "{kind}", "brim_width": "{width}", "brim_object_gap": "0.1",
+                    "nozzle_diameter": ["0.4"], "initial_layer_line_width": "0.5"}}"#
+            ))
+            .unwrap();
+            let own = [
+                ("initial_layer_line_width", "0.82"),
+                ("nozzle_diameter", "0.8"),
+            ];
+            let own = own.map(|(key, value)| (key.to_owned(), value.to_owned()));
+            let widths = Widths(vec![BTreeMap::from(own), BTreeMap::new()]);
+            let objects = [&frame, &inside].map(|footprint| Footing {
+                footprint,
+                height: 5.0,
+                own: None,
+                outline: None,
+                ears: &[],
+                materials: &[],
+            });
+            let brim = brim(&objects, &[1, 2], &[], &settings, &widths, 0.2).unwrap();
+            let area = |of: &[ExPolygon]| of.iter().map(ExPolygon::area_mm2).sum::<f64>();
+            for part in [&frame, &inside] {
+                let on = edge_clip::intersection(&covered(&brim).unwrap(), part).unwrap();
+                assert!(area(&on) < 0.05, "{}", area(&on));
+            }
+            [0.82, 0.5].map(|width: f64| {
+                let own = |line: &&ExtrusionLoop| (line.flow.width - width).abs() < 1e-9;
+                let lines: Vec<ExtrusionLoop> = brim.iter().filter(own).cloned().collect();
+                area(&covered(&lines).unwrap())
+            })
+        };
+        // Ten lines of 0.457 mm round a block of 16: 4 x 16 x 4.57 and four
+        // quarters of a circle.
+        let [_, fine] = laid("outer_and_inner", 5.0);
+        assert!((fine - 358.0).abs() < 5.0, "{fine}");
+        let [_, fine] = laid("outer_only", 5.0);
+        assert!((fine - 358.0).abs() < 5.0, "{fine}");
+        // With room for more than there is, it stops a line before the
+        // frame, 43.08 mm square there; 1540 mm² are whole lines.
+        let [_, fine] = laid("outer_only", 30.0);
+        assert!((1500.0..1600.0).contains(&fine), "{fine}");
     }
 }

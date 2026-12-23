@@ -9,7 +9,7 @@
 mod ears;
 mod nearest_wall;
 
-pub use ears::{Corners, Ear};
+pub use ears::{Corners, Ear, nearest_on};
 pub use nearest_wall::{BrimPiece, WallSamples, share_brim};
 
 use edge_clip::{ClipError, Join};
@@ -481,6 +481,67 @@ fn island_width(
     pairs(width)
 }
 
+/// An island with its holes filled in.
+fn filled(island: &ExPolygon) -> ExPolygon {
+    ExPolygon {
+        contour: island.contour.clone(),
+        holes: Vec::new(),
+    }
+}
+
+/// An island's holes, each as the ground in it.
+fn holes_of(island: &ExPolygon) -> Vec<ExPolygon> {
+    (island.holes.iter())
+        .map(|hole| {
+            let mut contour = hole.clone();
+            if !contour.is_ccw() {
+                contour.points.reverse();
+            }
+            ExPolygon {
+                contour,
+                holes: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+/// The ground some objects keep brims off, whosever they are, and of it
+/// what they stand on with the gap round it. No brim runs over a part, or
+/// closer to one than its gap; and a line's width, `spacing` mm, of the
+/// ground along an outline that is given no brim of its own stays free of
+/// another's: round an object without one, and in the holes of one with a
+/// brim only outside.
+pub fn kept_off(
+    objects: &[Footing<'_>],
+    settings: &AdhesionSettings,
+    spacing: f64,
+) -> Result<(Vec<ExPolygon>, Vec<ExPolygon>), AdhesionError> {
+    let join = Join::Round {
+        tolerance: scaled(0.0125),
+    };
+    let line = scaled(spacing);
+    let mut keep_off = Vec::new();
+    let mut standing = Vec::new();
+    for object in objects {
+        let own = object.own.unwrap_or(settings);
+        let islands = object.outline.unwrap_or(object.footprint);
+        let grown = edge_clip::offset(islands, scaled(own.brim_object_gap), join)?;
+        standing.extend(grown.iter().cloned());
+        keep_off.extend(grown);
+        if !own.brim.in_holes(own.ears_outer_only) {
+            let holes: Vec<ExPolygon> = islands.iter().flat_map(holes_of).collect();
+            let middle = edge_clip::offset(&holes, -line, Join::MITER)?;
+            keep_off.extend(edge_clip::difference(&holes, &middle)?);
+        }
+        if !own.brim.outside() {
+            let whole: Vec<ExPolygon> = islands.iter().map(filled).collect();
+            let round = edge_clip::offset(&whole, line, Join::MITER)?;
+            keep_off.extend(edge_clip::difference(&round, &whole)?);
+        }
+    }
+    Ok((keep_off, standing))
+}
+
 /// The brim around the first layer of some objects, one piece of it
 /// after another, each outermost loop first.
 /// Each island's outline, holes filled in, is given a band of its width
@@ -512,25 +573,6 @@ pub fn brim(
     let flow = settings.brim_flow(height)?;
     let join = Join::Round {
         tolerance: scaled(0.0125),
-    };
-    let filled = |island: &ExPolygon| ExPolygon {
-        contour: island.contour.clone(),
-        holes: Vec::new(),
-    };
-    // An island's holes, each as the ground in it.
-    let holes_of = |island: &ExPolygon| -> Vec<ExPolygon> {
-        (island.holes.iter())
-            .map(|hole| {
-                let mut contour = hole.clone();
-                if !contour.is_ccw() {
-                    contour.points.reverse();
-                }
-                ExPolygon {
-                    contour,
-                    holes: Vec::new(),
-                }
-            })
-            .collect()
     };
     // Each object's band, by object.
     let mut bands: Vec<Vec<ExPolygon>> = vec![Vec::new(); objects.len()];
@@ -619,30 +661,8 @@ pub fn brim(
     if bands.iter().all(Vec::is_empty) {
         return Ok(Vec::new());
     }
-    // No brim runs over a part, or closer to one than its gap; and a line's
-    // width of the ground along an outline that is given no brim of its own
-    // stays free of another's: round an object without one, and in the
-    // holes of one with a brim only outside.
     let line = scaled(flow.spacing);
-    let mut keep_off = Vec::new();
-    let mut standing = Vec::new();
-    for object in objects {
-        let own = of(object, settings);
-        let islands = object.outline.unwrap_or(object.footprint);
-        let grown = edge_clip::offset(islands, scaled(own.brim_object_gap), join)?;
-        standing.extend(grown.iter().cloned());
-        keep_off.extend(grown);
-        if !own.brim.in_holes(own.ears_outer_only) {
-            let holes: Vec<ExPolygon> = islands.iter().flat_map(holes_of).collect();
-            let middle = edge_clip::offset(&holes, -line, Join::MITER)?;
-            keep_off.extend(edge_clip::difference(&holes, &middle)?);
-        }
-        if !own.brim.outside() {
-            let whole: Vec<ExPolygon> = islands.iter().map(filled).collect();
-            let round = edge_clip::offset(&whole, line, Join::MITER)?;
-            keep_off.extend(edge_clip::difference(&round, &whole)?);
-        }
-    }
+    let (mut keep_off, standing) = kept_off(objects, settings, flow.spacing)?;
     keep_off.extend(taken.iter().cloned());
     // Nor in a gap between those too narrow for two lines (Brim.cpp l.684).
     let keep_off = edge_clip::closing(&edge_clip::union_ex(&keep_off)?, line, Join::MITER)?;
