@@ -470,8 +470,12 @@ pub struct PrintSettings {
     pub change_filament_gcode: Option<String>,
     /// How far a filament is pulled back when its tool is put away.
     pub retract_length_toolchange: f64,
+    /// The firmware pulls the filament back and gives it back by itself
+    /// (`use_firmware_retraction`): the two commands for it.
+    pub firmware_retraction: Option<[&'static str; 2]>,
     /// What a tool waiting its turn is cooled by, when the profile keeps
-    /// idle nozzles from oozing; and how long before its turn it is heated
+    /// idle nozzles from oozing (0: not cooled, only switched off once it
+    /// is not needed again); and how long before its turn it is heated
     /// again, in seconds.
     pub standby_temperature_delta: Option<f64>,
     /// The filament's own temperature for its tool while it waits, in
@@ -479,6 +483,9 @@ pub struct PrintSettings {
     /// (`idle_temperature`; 0, the default, for none).
     pub idle_temperature: Option<f64>,
     pub preheat_time: f64,
+    /// What is added to the temperature it is then heated to
+    /// (`delta_temperature`).
+    pub preheat_delta: f64,
     /// Whether the tool's temperature is waited for after a change.
     pub tool_change_temperature_wait: bool,
     /// One nozzle takes every filament in turn
@@ -877,9 +884,11 @@ impl Default for PrintSettings {
             filament_end_gcode: None,
             change_filament_gcode: None,
             retract_length_toolchange: 10.0,
+            firmware_retraction: None,
             standby_temperature_delta: None,
             idle_temperature: None,
             preheat_time: 30.0,
+            preheat_delta: 0.0,
             tool_change_temperature_wait: true,
             single_nozzle: true,
             change_on_tower: false,
@@ -1014,7 +1023,10 @@ impl PrintSettings {
     ) -> Result<Self, ConfigError> {
         // The file lists the settings whole.
         let whole = settings;
-        let own = edge_config::variants::process_for(settings, index);
+        let listed = edge_config::variants::process_for(settings, index);
+        // Its own retraction settings in the place of the printer's; the
+        // templates are given every filament's (`variables`).
+        let own = edge_config::filaments::with_own_retraction(&listed, index);
         let settings = &*own;
         let defaults = Self::default();
         let first = |key: &str| -> Result<Option<f64>, ConfigError> {
@@ -1030,14 +1042,6 @@ impl PrintSettings {
                 .and_then(|values| values.first().copied().flatten()))
         };
         let number = |key: &str, default: f64| first(key).map(|found| found.unwrap_or(default));
-        // A filament may override the printer's retraction settings; an
-        // entry of `nil` there means it does not.
-        let overridable = |key: &str, default: f64| -> Result<f64, ConfigError> {
-            match first(&format!("filament_{key}"))? {
-                Some(value) => Ok(value),
-                None => number(key, default),
-            }
-        };
         // A template is the setting's text; for per-filament ones, the first
         // filament's. An empty one is the same as none.
         let template = |key: &str| -> Option<String> {
@@ -1150,9 +1154,8 @@ impl PrintSettings {
                 }
             })
         };
-        let adaptive_advance = if settings.flag("enable_pressure_advance")?.unwrap_or(false)
-            && flag("adaptive_pressure_advance", false)?
-        {
+        let sets_advance = flag("enable_pressure_advance", false)?;
+        let adaptive_advance = if sets_advance && flag("adaptive_pressure_advance", false)? {
             let measured = first_text("adaptive_pressure_advance_model")
                 .map(|text| unescaped(text))
                 .unwrap_or_default();
@@ -1602,16 +1605,16 @@ impl PrintSettings {
             } else {
                 None
             },
-            retraction_length: overridable("retraction_length", defaults.retraction_length)?,
-            retraction_speed: overridable("retraction_speed", defaults.retraction_speed)?,
-            deretraction_speed: overridable("deretraction_speed", defaults.deretraction_speed)?,
-            retract_restart_extra: overridable("retract_restart_extra", 0.0)?,
-            retract_restart_extra_toolchange: overridable("retract_restart_extra_toolchange", 0.0)?,
-            retraction_minimum_travel: overridable(
+            retraction_length: number("retraction_length", defaults.retraction_length)?,
+            retraction_speed: number("retraction_speed", defaults.retraction_speed)?,
+            deretraction_speed: number("deretraction_speed", defaults.deretraction_speed)?,
+            retract_restart_extra: number("retract_restart_extra", 0.0)?,
+            retract_restart_extra_toolchange: number("retract_restart_extra_toolchange", 0.0)?,
+            retraction_minimum_travel: number(
                 "retraction_minimum_travel",
                 defaults.retraction_minimum_travel,
             )?,
-            z_hop: overridable("z_hop", defaults.z_hop)?,
+            z_hop: number("z_hop", defaults.z_hop)?,
             z_offset: number("z_offset", 0.0)? + number("filament_z_offset", 0.0)?,
             lift,
             height_slowdown,
@@ -1625,7 +1628,7 @@ impl PrintSettings {
             wipe: flag("wipe", defaults.wipe)?,
             // A filament's own wipe distance over the printer's
             // (PrintApply.cpp `print_config_diffs`, `filament_wipe_distance`).
-            wipe_distance: overridable("wipe_distance", defaults.wipe_distance)?,
+            wipe_distance: number("wipe_distance", defaults.wipe_distance)?,
             retract_before_wipe: share("retract_before_wipe", defaults.retract_before_wipe)?
                 .clamp(0.0, 1.0),
             retract_after_wipe: share("retract_after_wipe", defaults.retract_after_wipe)?
@@ -1884,9 +1887,9 @@ impl PrintSettings {
                 Some(_) => Some(edge_time::Limits::from_settings(settings)?),
                 None => None,
             },
-            pressure_advance: match settings.flag("enable_pressure_advance")? {
-                Some(true) => Some(number("pressure_advance", 0.02)?),
-                _ => None,
+            pressure_advance: match sets_advance {
+                true => Some(number("pressure_advance", 0.02)?),
+                false => None,
             },
             adaptive_advance,
             machine_start_gcode: template("machine_start_gcode"),
@@ -1898,13 +1901,20 @@ impl PrintSettings {
             filament_end_gcode: template("filament_end_gcode"),
             // Prusa's presets write it as a list of one.
             change_filament_gcode: gcode_template(settings, "change_filament_gcode"),
-            retract_length_toolchange: overridable(
+            retract_length_toolchange: number(
                 "retract_length_toolchange",
                 defaults.retract_length_toolchange,
             )?,
+            firmware_retraction: match (
+                settings.flag("use_firmware_retraction")?.unwrap_or(false),
+                settings.text("gcode_flavor"),
+            ) {
+                (false, _) => None,
+                (true, Some("machinekit")) => Some(["G22 ; retract", "G23 ; unretract"]),
+                (true, _) => Some(["G10 ; retract", "G11 ; unretract"]),
+            },
             standby_temperature_delta: match ooze_prevention {
-                true => Some(settings.float("standby_temperature_delta")?.unwrap_or(-5.0))
-                    .filter(|delta| *delta != 0.0),
+                true => Some(settings.float("standby_temperature_delta")?.unwrap_or(-5.0)),
                 false => None,
             },
             idle_temperature: match ooze_prevention {
@@ -1914,6 +1924,7 @@ impl PrintSettings {
             preheat_time: settings
                 .float("preheat_time")?
                 .unwrap_or(defaults.preheat_time),
+            preheat_delta: settings.float("delta_temperature")?.unwrap_or(0.0),
             tool_change_temperature_wait: settings
                 .flag("tool_change_temprature_wait")?
                 .unwrap_or(defaults.tool_change_temperature_wait),
@@ -2070,7 +2081,7 @@ impl PrintSettings {
                 .texts("filament_diameter")
                 .map_or(defaults.filaments, |filaments| filaments.len().max(1)),
             variables: variables(
-                settings,
+                &listed,
                 index,
                 bed_temperature,
                 bed_temperature_initial_layer,
@@ -3950,6 +3961,97 @@ mod tests {
         );
         assert!(!u1.bambu);
         assert_eq!(u1.power_loss_recovery, Some(("M413 S1\n", "M413 S0\n")));
+    }
+
+    /// Every retraction setting a filament has of its own takes the
+    /// printer's place for it, and `nil` leaves the printer's
+    /// (PrintApply.cpp `print_config_diffs`, PrintConfig.cpp
+    /// `m_extruder_retract_keys`).
+    #[test]
+    fn a_filaments_own_retraction_takes_the_printers_place() {
+        let settings = Settings::from_json(
+            r#"{"nozzle_diameter": ["0.4", "0.4"], "filament_diameter": ["1.75", "1.75"],
+                "retraction_length": ["0.8", "0.9"], "z_hop": ["0.4", "0.4"],
+                "z_hop_types": ["Auto Lift", "Auto Lift"], "wipe": ["1", "1"],
+                "retract_when_changing_layer": ["1", "1"], "retract_before_wipe": ["70%", "70%"],
+                "retract_after_wipe": ["0%", "0%"], "retract_lift_above": ["0", "0"],
+                "retract_lift_below": ["269", "269"], "travel_slope": ["3", "3"],
+                "retract_length_toolchange": ["10", "10"],
+                "filament_retraction_length": ["nil", "1.5"], "filament_z_hop": ["nil", "0.2"],
+                "filament_z_hop_types": ["nil", "Normal Lift"], "filament_wipe": ["nil", "0"],
+                "filament_retract_when_changing_layer": ["nil", "0"],
+                "filament_retract_before_wipe": ["nil", "0%"],
+                "filament_retract_after_wipe": ["nil", "20%"],
+                "filament_retract_lift_above": ["nil", "1"],
+                "filament_retract_lift_below": ["nil", "5"], "filament_travel_slope": ["nil", "7"],
+                "filament_retract_length_toolchange": ["nil", "4"],
+                "filament_retract_lift_enforce": ["nil", "Top Only"]}"#,
+        )
+        .unwrap();
+        let read = |filament: usize| {
+            let s = PrintSettings::for_filament(&settings, filament).unwrap();
+            let lengths = [
+                s.retraction_length,
+                s.z_hop,
+                s.retract_before_wipe,
+                s.retract_after_wipe,
+                s.retract_lift_above,
+                s.retract_lift_below,
+                s.travel_slope,
+                s.retract_length_toolchange,
+            ];
+            let flags = (s.lift, s.wipe, s.retract_when_changing_layer);
+            let noted = (s.unsupported.iter()).any(|note| note.starts_with("retract_lift_enforce"));
+            (lengths, flags, noted)
+        };
+        assert_eq!(
+            read(0),
+            (
+                [0.8, 0.4, 0.7, 0.0, 0.0, 269.0, 3.0, 10.0],
+                (Lift::Auto, true, true),
+                false
+            )
+        );
+        assert_eq!(
+            read(1),
+            (
+                [1.5, 0.2, 0.0, 0.2, 1.0, 5.0, 7.0, 4.0],
+                (Lift::Normal, false, false),
+                true
+            )
+        );
+        // Templates are still given every filament's.
+        let first = PrintSettings::for_filament(&settings, 1).unwrap();
+        let listed: Vec<String> = (first.variables.list("retraction_length").unwrap().iter())
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(listed, ["0.8", "1.5"]);
+    }
+
+    /// Each filament says for itself whether its pressure advance is set
+    /// (GCode.cpp `set_filament_pressure_advance`).
+    #[test]
+    fn each_filament_has_its_own_pressure_advance_switch() {
+        let advances = |switches: &str| -> Vec<(Option<f64>, bool)> {
+            let settings = Settings::from_json(&format!(
+                r#"{{"enable_pressure_advance": {switches}, "pressure_advance": ["0.03", "0.05"],
+                    "adaptive_pressure_advance": ["1", "1"],
+                    "adaptive_pressure_advance_model": ["0.04,3,1000\n0.03,9,1000", "0.04,3,1000\n0.03,9,1000"]}}"#
+            ))
+            .unwrap();
+            (0..2)
+                .map(|filament| PrintSettings::for_filament(&settings, filament).unwrap())
+                .map(|s| (s.pressure_advance, s.adaptive_advance.is_some()))
+                .collect()
+        };
+        assert_eq!(
+            advances(r#"["0", "1"]"#),
+            [(None, false), (Some(0.05), true)]
+        );
+        assert_eq!(
+            advances(r#"["1", "0"]"#),
+            [(Some(0.03), true), (None, false)]
+        );
     }
 }
 

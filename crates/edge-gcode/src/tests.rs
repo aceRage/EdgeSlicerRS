@@ -2972,6 +2972,20 @@ fn the_next_tool_is_warmed_ahead_of_its_turn() {
         .lines()
         .position(|line| line.starts_with("; Change Tool0 -> Tool1"))
         .unwrap();
+    // By as many degrees more or less as asked for (`delta_temperature`);
+    // the change is told what it prints at.
+    let less = settings.clone().map(|settings| PrintSettings {
+        preheat_delta: -30.0,
+        ..settings
+    });
+    let mut out = Vec::new();
+    write_tools(&mut out, &plan, &less).unwrap();
+    let cooler = String::from_utf8(out).unwrap();
+    assert!(
+        cooler.contains("\nM104 S220 T1 ; preheat T1 time:"),
+        "{cooler}"
+    );
+    assert!(cooler.contains("\nM109 S250 T1\n"), "{cooler}");
     // Before the change, and after the long wall has started.
     let wall_start = text
         .lines()
@@ -8389,4 +8403,193 @@ fn between_copies_and_on_a_tower_a_temperature_is_for_the_nozzle_in_use() {
         ["M104 S220 T1", "M104 S245 T1", "M104 S240 T1"],
         "{text}"
     );
+}
+
+/// `use_firmware_retraction`: the firmware's own commands in the place of
+/// every move of the filament alone, with a retraction length of 0 too,
+/// and the wipe after them moves no filament (GCodeWriter.cpp `_retract`,
+/// `unretract`; GCode.cpp `calculateWipeRetractionLengths`).
+#[test]
+fn the_firmware_retracts_where_it_is_asked_to() {
+    let printed = |flavor: &str, length: &str| {
+        let settings = edge_config::Settings::from_json(&format!(
+            r#"{{"use_firmware_retraction": "1", "gcode_flavor": "{flavor}",
+                "retraction_length": ["{length}"], "retract_length_toolchange": ["{length}"],
+                "retraction_minimum_travel": ["1"], "z_hop": ["0.4"], "wipe": ["1"],
+                "wipe_distance": ["2"], "machine_start_gcode": "G28",
+                "change_filament_gcode": "T[next_extruder]",
+                "nozzle_diameter": ["0.4", "0.4"], "filament_diameter": ["1.75", "1.75"]}}"#
+        ))
+        .unwrap();
+        let settings =
+            [0, 1].map(|filament| PrintSettings::for_filament(&settings, filament).unwrap());
+        in_filaments(&[&[0, 1], &[1, 0]], &settings).0
+    };
+    for (flavor, retract, unretract) in [
+        ("marlin2", "G10 ; retract", "G11 ; unretract"),
+        ("machinekit", "G22 ; retract", "G23 ; unretract"),
+    ] {
+        for length in ["0", "0.8"] {
+            let text = printed(flavor, length);
+            let moved = (text.lines())
+                .filter(|line| line.starts_with("G1 E") || line.contains(" E-"))
+                .count();
+            assert_eq!(moved, 0, "{text}");
+            let commands: Vec<&str> = (text.lines())
+                .filter(|line| *line == retract || *line == unretract)
+                .collect();
+            // Never one twice over: a tool left pulled back is given back
+            // when it is taken up again.
+            assert!(commands.len() >= 6, "{text}");
+            assert_eq!(commands[0], retract, "{text}");
+            assert!(text.contains(";WIPE_START"), "{text}");
+            assert!(text.contains("G1 Z0.600"), "{text}");
+        }
+    }
+}
+
+/// With idle tools kept from oozing by a difference of 0 they are not
+/// cooled, but one that is not needed again is switched off all the same,
+/// and the others are told the temperature of their next layer ahead of
+/// it (GCode.cpp `OozePrevention::standby_temperature`); not while another
+/// filament prints with the same heater (`physical_heater_for`).
+#[test]
+fn a_finished_tool_is_switched_off_with_no_standby_difference() {
+    let heaters = |delta: f64, map: Option<[i64; 2]>| -> Vec<String> {
+        let mut settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+            standby_temperature_delta: Some(delta),
+            ..tool
+        });
+        for tool in &mut settings {
+            if let Some(map) = map {
+                (tool.variables).set_list("physical_extruder_map", map.map(Value::Int).to_vec());
+            }
+        }
+        let text = in_filaments(&[&[0, 1], &[1, 0], &[0, 1], &[1]], &settings).0;
+        (text.lines())
+            .filter(|line| line.contains("cooldown"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let off = "M104 S0 T0 ; set nozzle temperature ;cooldown";
+    assert_eq!(heaters(0.0, None), [off]);
+    assert_eq!(heaters(-50.0, None).last().unwrap(), off);
+    assert_eq!(heaters(-50.0, None).len(), 3);
+    // One heater for both.
+    assert!(heaters(0.0, Some([0, 0])).is_empty());
+}
+
+/// A tool cooled to its filament's idle temperature is heated for its turn
+/// where the difference for the others is 0.
+#[test]
+fn a_tool_with_an_idle_temperature_is_heated_again_after_its_change() {
+    let settings = two_tools(Some("T[next_extruder]")).map(|tool| PrintSettings {
+        standby_temperature_delta: Some(0.0),
+        idle_temperature: Some(150.0),
+        tool_change_temperature_wait: true,
+        ..tool
+    });
+    let text = in_filaments(&[&[0, 1], &[1, 0]], &settings).0;
+    let last = text.rsplit("\nT0\n").next().expect(&text);
+    assert!(
+        last.contains("M109 S210 T0 ; set nozzle temperature"),
+        "{text}"
+    );
+}
+
+/// A filament with a temperature for its first layer alone keeps it: 0 is
+/// not a temperature to print at (GCode.cpp `process_layer`,
+/// `temperature > 0`).
+#[test]
+fn a_temperature_of_nought_never_reaches_the_nozzle() {
+    let one = PrintSettings {
+        machine_start_gcode: Some("G28\nM109 S220".into()),
+        machine_end_gcode: Some("M84".into()),
+        nozzle_temperature_initial_layer: 220.0,
+        nozzle_temperature: 0.0,
+        ..basic()
+    };
+    let (text, _) = in_filaments(&[&[0], &[0], &[0]], &[one]);
+    assert!(!text.contains("M104 S0"), "{text}");
+    let two = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+        nozzle_temperature: 0.0,
+        machine_end_gcode: Some("M84".into()),
+        standby_temperature_delta: None,
+        ..tool
+    });
+    let (text, _) = in_filaments(&[&[0], &[0], &[0]], &two);
+    assert!(!text.contains("M104 S0"), "{text}");
+}
+
+/// RepRapFirmware is told every nozzle's temperature in its own words
+/// (GCodeWriter.cpp `set_temperature`): `G10 S P`, and `M116` to wait.
+#[test]
+fn reprapfirmware_has_its_own_words_for_a_nozzles_temperature() {
+    let settings = two_tools(Some("T[next_extruder]")).map(|tool| PrintSettings {
+        reprap: true,
+        tool_change_temperature_wait: true,
+        machine_end_gcode: Some("M0".into()),
+        ..tool
+    });
+    let text = in_filaments(&[&[0, 1], &[1, 0], &[0, 1]], &settings).0;
+    assert!(!text.contains("M104") && !text.contains("M109"), "{text}");
+    for line in [
+        "\nG10 S70 P0 ; set nozzle temperature ;cooldown\n",
+        "\nG10 S250 P1 ; set nozzle temperature\nM116 ; wait for temperature to be reached\n",
+        "\nG10 S240 P1\n",
+        "\nG10 S0 P0 ; set nozzle temperature ;cooldown\n",
+    ] {
+        assert!(text.contains(line), "{line:?} is not in\n{text}");
+    }
+    // One nozzle is not named.
+    let single = settings.map(|tool| PrintSettings {
+        single_nozzle: true,
+        standby_temperature_delta: None,
+        ..tool
+    });
+    let text = in_filaments(&[&[0, 1], &[1, 0]], &single).0;
+    assert!(!text.contains("M104") && !text.contains("M109"), "{text}");
+    assert!(
+        text.contains("\nG10 S210 ; set nozzle temperature\n"),
+        "{text}"
+    );
+}
+
+/// With a tool for each filament every filament's end G-code is run at the
+/// end, each told which it is, and the printer's own is told the one in
+/// use; with one nozzle for all of them, only the loaded one's (GCode.cpp
+/// `_do_export`).
+#[test]
+fn every_filament_of_a_toolchanger_is_ended() {
+    let ended = |single_nozzle: bool| -> Vec<String> {
+        let mut settings = two_tools(Some("T[next_extruder]")).map(|tool| PrintSettings {
+            filaments: 3,
+            filament_end_gcode: Some("; ends [filament_extruder_id] [current_filament_id]".into()),
+            machine_end_gcode: Some("; the end [current_filament_id]".into()),
+            single_nozzle,
+            standby_temperature_delta: None,
+            ..tool
+        });
+        // The third prints nothing: the lists alone say what it has.
+        let listed = ["", "", "; ends the third, [filament_extruder_id]"];
+        for tool in &mut settings {
+            let listed = listed.map(|code| Value::Text(code.into()));
+            (tool.variables).set_list("filament_end_gcode", listed.to_vec());
+        }
+        let text = in_filaments(&[&[0], &[0]], &settings).0;
+        (text.lines())
+            .filter(|line| line.starts_with("; ends") || line.starts_with("; the end"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        ended(false),
+        [
+            "; ends 0 0",
+            "; ends 1 1",
+            "; ends the third, 2",
+            "; the end 0"
+        ]
+    );
+    assert_eq!(ended(true).len(), 2);
 }

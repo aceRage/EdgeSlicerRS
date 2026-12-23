@@ -352,6 +352,13 @@ pub(crate) struct Beads {
     wipe: f64,
 }
 
+/// How many filaments the settings describe: presets named for a bare model
+/// give each a diameter, but the printer's one colour may stand for all.
+fn filament_count(settings: &Settings) -> usize {
+    let long = |key: &str| settings.texts(key).map_or(0, <[String]>::len);
+    long("filament_colour").max(long("filament_diameter"))
+}
+
 impl TowerSettings {
     /// Reads what is present; anything absent keeps its default. The
     /// tower's place is kept per plate, and `plate` picks which.
@@ -476,9 +483,7 @@ impl TowerSettings {
         let single_nozzle = settings
             .flag("single_extruder_multi_material")?
             .unwrap_or(defaults.single_nozzle);
-        let count = (settings.texts("filament_colour"))
-            .or(settings.texts("filament_diameter"))
-            .map_or(1, <[String]>::len);
+        let count = filament_count(settings).max(1);
         let rams = settings
             .flag("enable_filament_ramming")?
             .unwrap_or(defaults.printer_ramming);
@@ -672,10 +677,7 @@ impl TowerSettings {
             purge_in_tower,
             order_by_flush: single_nozzle || bambu_tower,
             flush_matrix,
-            filaments: settings
-                .texts("filament_colour")
-                .or(settings.texts("filament_diameter"))
-                .map_or(0, <[String]>::len),
+            filaments: filament_count(settings),
             flush_multiplier,
             minimal_purge: list("filament_minimal_purge_on_wipe_tower")?
                 .into_iter()
@@ -4824,6 +4826,24 @@ mod tests {
             let volume: f64 = block.lines.iter().map(ExtrusionPath::volume_mm3).sum();
             assert!((45.0..45.0 * 1.2).contains(&volume), "{volume} mm³");
         }
+    }
+
+    /// A bare model's filaments are its presets', though one colour is all
+    /// that is said of them: each is swapped at its own speeds.
+    #[test]
+    fn filaments_past_the_colours_named_are_swapped_at_their_own_speeds() {
+        let settings = Settings::from_json(
+            r##"{"enable_prime_tower": "1", "single_extruder_multi_material": "1",
+                "enable_filament_ramming": "1", "filament_colour": "#F2754E",
+                "filament_diameter": ["1.75", "1.75"], "filament_loading_speed": ["28", "55"]}"##,
+        )
+        .unwrap();
+        let settings = TowerSettings::from_settings(&settings, 1).unwrap();
+        assert_eq!(settings.filaments, 2);
+        let loading: Vec<f64> = (settings.swapping.unwrap().filaments.iter())
+            .map(|filament| filament.loading.1)
+            .collect();
+        assert_eq!(loading, [28.0, 55.0]);
     }
 
     #[test]

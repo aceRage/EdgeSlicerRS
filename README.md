@@ -1746,7 +1746,8 @@ Known gap: typed settings (values are text until a stage needs them).
   - A tool change follows the reference: pull the filament well back, cool
     the tool being put away (with `ooze_prevention`, to its filament's
     `idle_temperature` where that is set, else by
-    `standby_temperature_delta`), run the printer's own tool-change G-code,
+    `standby_temperature_delta`, which at 0 cools none), run the printer's
+    own tool-change G-code,
     heat and select the new tool, and push its filament back as far as it
     was pulled when last put away (on a printer of one nozzle, as far as
     the change pulled it back: the one retraction is shared, Extruder.cpp
@@ -1756,11 +1757,18 @@ Known gap: typed settings (values are text until a stage needs them).
     layer's height with the filament pushed back first, as the reference
     does (`append_tcr2`). The next tool starts warming `preheat_time`
     ahead by the file's own timing, looking back no further than the last
-    time that tool was taken up or the start of the print, and a cooldown
+    time that tool was taken up or the start of the print, by
+    `delta_temperature` more or less than it prints at (one line, not
+    `preheat_steps` of them: a note says so), and a cooldown
     of it on the way is taken out (`; removed M104`), so a tool wanted
     again within `preheat_time` is not cooled at all (GCodeProcessor.cpp
-    `process_line_T`); a tool not needed again is switched off. After the
-    change G-code the fans go back to the layer's speeds.
+    `process_line_T`); a tool not needed again is switched off, once no
+    filament of its heater is (`physical_extruder_map`). After the
+    change G-code the fans go back to the layer's speeds. RepRapFirmware is
+    told every nozzle temperature with `G10 S P`, waiting with `M116`.
+  - `use_firmware_retraction`: `G10` and `G11` (`G22` and `G23` for
+    machinekit) in the place of every retraction and what gives it back,
+    all of it before the wipe, whatever the profile's lengths.
   - After a change the head is taken to be at the height the change G-code's
     moves leave it at, never at the layer's. Left on the layer, by a plain
     tool command or a template that comes back down, it is lifted before
@@ -1980,7 +1988,14 @@ Known gap: typed settings (values are text until a stage needs them).
     moves it (`estimate_wipe_tower_polygon`), and said in a note.
 - Printer profiles: the machine's start, end and layer-change G-code and the
   filament's start and end G-code are expanded from their templates, with
-  filament-level retraction overrides applied. For the Snapmaker U1 projects
+  every filament-level retraction override applied
+  (`filaments::RETRACTION_OVERRIDES`; a `nil` leaves the printer's value for
+  that filament's own nozzle, where the reference takes the first nozzle's).
+  On a printer with a nozzle for each filament every filament's end G-code
+  is run at the end. What any filament asks for that is not done is noted,
+  not the first's alone, and a test changes the second filament's value of
+  each setting a filament has (`second_filament.rs`): the G-code or the
+  notes must change, or the setting is on its list with the reason. For the Snapmaker U1 projects
   in the reference, the expanded start G-code is identical to the
   reference's on every line. A bare model exports with a printer's own
   G-code when `--machine`, `--process` and `--filament` name its presets.

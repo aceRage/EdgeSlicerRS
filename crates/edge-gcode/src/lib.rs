@@ -674,6 +674,24 @@ pub fn write_timed(
             last_use[layers[index].filament] = if runs.is_empty() { index } else { usize::MAX };
         }
     }
+    // Filaments of one heater (`physical_extruder_map`) are done with it
+    // together: the last of them keeps it on (GCode.cpp
+    // `physical_heater_for`).
+    let heaters = settings[first].variables.list("physical_extruder_map");
+    let heater = |filament: usize| -> usize {
+        heaters
+            .and_then(|list| list.get(filament)?.to_string().trim().parse().ok())
+            .unwrap_or(filament)
+    };
+    let last_use: Vec<usize> = (0..last_use.len())
+        .map(|filament| {
+            (last_use.iter().enumerate())
+                .filter(|(other, _)| heater(*other) == heater(filament))
+                .map(|(_, last)| *last)
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
     // The top of the print: printing object by object the last layer is
     // the last copy's, not the highest.
     let top = layers.iter().map(|layer| layer.z).fold(0.0, f64::max);
@@ -1264,6 +1282,12 @@ pub fn write_timed(
             let at_change = if last == 0 { 0.0 } else { elapsed[last - 1] };
             let target = at_change - wanted.preheat_time;
             let own = format!("T{tool}");
+            // RepRapFirmware's words for it (GCodeWriter.cpp
+            // `set_temperature`).
+            let (word, named) = match wanted.reprap {
+                true => ("G10", format!("P{tool}")),
+                false => ("M104", own.clone()),
+            };
             let stops = |line: &str| {
                 let command = command(line);
                 command == own
@@ -1278,8 +1302,8 @@ pub fn write_timed(
                 let text = line_at(line - 1);
                 let code = text.split(';').next().unwrap_or_default();
                 let mut words = code.split_whitespace();
-                if words.next() == Some("M104")
-                    && words.any(|word| word == own)
+                if words.next() == Some(word)
+                    && words.any(|word| word == named)
                     && text.contains("cooldown")
                 {
                     cooled.push(line - 1);
@@ -1297,9 +1321,11 @@ pub fn write_timed(
             }
             let at = ends[line - 1];
             let lead = at_change - gone(at).unwrap_or(at_change);
+            // The change itself waits for the temperature it prints at.
+            let temperature = (temperature + wanted.preheat_delta).max(0.0);
             slipped.push((
                 at,
-                format!("M104 S{temperature:.0} T{tool} ; preheat T{tool} time: {lead:.0}s\n"),
+                format!("{word} S{temperature:.0} {named} ; preheat T{tool} time: {lead:.0}s\n"),
             ));
         }
     }
@@ -2298,13 +2324,30 @@ impl Writer<'_> {
         }
     }
 
+    /// Sets a filament's nozzle, and has the printer wait for it, in the
+    /// firmware's words (GCodeWriter.cpp `set_temperature`): RepRapFirmware
+    /// has `G10 S P` for `M104 S T`, and waits with `M116`. `after` ends
+    /// the line.
+    fn heat(&self, temperature: f64, filament: usize, wait: bool, after: &str) -> String {
+        let named = self.nozzle_word(filament);
+        let word = match (self.settings.reprap, wait) {
+            (true, _) => "G10",
+            (false, true) => "M109",
+            (false, false) => "M104",
+        };
+        let mut line = format!("{word} S{temperature:.0}{named}{after}\n");
+        if self.settings.reprap && wait {
+            line.push_str("M116 ; wait for temperature to be reached\n");
+        }
+        line
+    }
+
     /// Sets the nozzle of every filament the print uses for the first
     /// layer, without waiting, the one about to print last; a waiting one
     /// at its standby temperature where idle nozzles are kept cooler; with
     /// one nozzle, only the one about to print (GCode.cpp
     /// `_print_first_layer_extruder_temperatures`).
     fn first_layer_nozzles(&self) -> String {
-        let word = if self.settings.reprap { "G10" } else { "M104" };
         let active = self.state.tool;
         let mut heat = String::new();
         let waiting = (self.file.filaments.iter())
@@ -2324,10 +2367,7 @@ impl Writer<'_> {
         let first = (active, self.all[active].nozzle_temperature_initial_layer);
         for (tool, temperature) in waiting.chain([first]) {
             if temperature > 0.0 {
-                heat.push_str(&format!(
-                    "{word} S{temperature:.0}{} ; set nozzle temperature\n",
-                    self.nozzle_word(tool)
-                ));
+                heat.push_str(&self.heat(temperature, tool, false, " ; set nozzle temperature"));
             }
         }
         heat
@@ -2340,17 +2380,11 @@ impl Writer<'_> {
         if temperature <= 0.0 {
             return String::new();
         }
-        let named = self.nozzle_word(tool);
-        if self.settings.reprap {
-            format!(
-                "G10 S{temperature:.0}{named} ; set nozzle temperature\n\
-                 M116 ; wait for temperature to be reached\n"
-            )
-        } else {
-            format!(
-                "M109 S{temperature:.0}{named} ; set nozzle temperature and wait for it to be reached\n"
-            )
-        }
+        let after = match self.settings.reprap {
+            true => " ; set nozzle temperature",
+            false => " ; set nozzle temperature and wait for it to be reached",
+        };
+        self.heat(temperature, tool, true, after)
     }
 
     /// What each filament the print uses asks of the exhaust fan
@@ -2805,7 +2839,8 @@ impl Writer<'_> {
             writeln!(self.out, "{prefix}0")?;
             if s.single_nozzle {
                 let temperature = self.temperature(self.state.tool, true);
-                writeln!(self.out, "M104 S{temperature:.0} ; set nozzle temperature")?;
+                let line = self.heat(temperature, 0, false, " ; set nozzle temperature");
+                self.out.extend_from_slice(line.as_bytes());
             }
         }
         if let Some(template) = &s.filament_start_gcode {
@@ -3359,24 +3394,24 @@ impl Writer<'_> {
             // without waiting; with no tower it is set here, again without
             // waiting and naming no tool (GCode.cpp `set_extruder`).
             if !s.prime_tower {
-                writeln!(self.out, "M104 S{temperature:.0} ; set nozzle temperature")?;
+                let line = self.heat(temperature, tool, false, " ; set nozzle temperature");
+                self.out.extend_from_slice(line.as_bytes());
             }
-        } else if s.standby_temperature_delta.is_none() {
+        } else if s.standby_temperature_delta.unwrap_or(0.0) == 0.0 && s.idle_temperature.is_none()
+        {
             // A nozzle to each filament, with idle nozzles not kept
-            // cooler (`ooze_prevention` off): its temperature is not set
+            // cooler (`ooze_prevention` off, or by 0): its temperature is not set
             // after the change (GCode.cpp `set_extruder`, which sets it in
             // `OozePrevention::post_toolchange` alone). The H2D's own
             // change G-code heats it.
-        } else if s.tool_change_temperature_wait {
-            writeln!(
-                self.out,
-                "M109 S{temperature:.0} T{tool} ; set nozzle temperature and wait for it to be reached"
-            )?;
         } else {
-            writeln!(
-                self.out,
-                "M104 S{temperature:.0} T{tool} ; set nozzle temperature"
-            )?;
+            let wait = s.tool_change_temperature_wait;
+            let after = match wait && !s.reprap {
+                true => " ; set nozzle temperature and wait for it to be reached",
+                false => " ; set nozzle temperature",
+            };
+            let line = self.heat(temperature, tool, wait, after);
+            self.out.extend_from_slice(line.as_bytes());
         }
         self.advance()?;
         Ok(())
@@ -3543,24 +3578,22 @@ impl Writer<'_> {
             }
         }
         // Pull the filament well back, wiping first as for any retraction.
-        if self.state.primed && s.retract_length_toolchange > 0.0 {
+        let length = self.change_retraction();
+        if self.state.primed && length > 0.0 {
             if !rammed {
                 // The whole of it is the change's retraction, the wipe
                 // included (GCode.cpp `set_extruder`, `retract(true)`,
                 // `retract_for_toolchange`), not the usual one with more
                 // after; on Bambu's tower too (`append_tcr`).
-                self.retract_by(s.retract_length_toolchange, false)?;
+                self.retract_by(length, false)?;
             } else {
                 self.retract(false)?;
             }
-            let more = s.retract_length_toolchange - self.state.retracted_length;
+            let more = length - self.state.retracted_length;
             if more > 0.0 {
-                self.feed(s.retraction_speed);
-                let feed_word = self.feed_word();
-                writeln!(self.out, "G1 E-{more:.5}{feed_word}")?;
+                self.pull_back(more)?;
                 self.state.retracted = true;
-                self.state.retracted_length = s.retract_length_toolchange;
-                self.spend(more / s.retraction_speed);
+                self.state.retracted_length = length;
             }
             self.state.restart_extra = s.retract_restart_extra_toolchange;
         }
@@ -3574,19 +3607,18 @@ impl Writer<'_> {
         // its filament's own idle temperature where it has one, else by
         // the delta; one that is not needed again is switched off
         // (GCode.cpp `OozePrevention::pre_toolchange`).
-        if s.standby_temperature_delta.is_some() || s.idle_temperature.is_some() {
-            let standby = if self.last_use[from] < cursor {
-                0.0
-            } else if let Some(idle) = s.idle_temperature {
-                idle
-            } else {
-                let delta = s.standby_temperature_delta.unwrap_or(0.0);
-                (self.temperature(from, layer == 0) + delta).max(0.0)
-            };
-            writeln!(
-                self.out,
-                "M104 S{standby:.0} T{from} ; set nozzle temperature ;cooldown"
-            )?;
+        let standby = match (s.standby_temperature_delta, s.idle_temperature) {
+            (None, None) => None,
+            _ if self.last_use[from] < cursor => Some(0.0),
+            (_, Some(idle)) => Some(idle),
+            (Some(delta), None) if delta != 0.0 => {
+                Some((self.temperature(from, layer == 0) + delta).max(0.0))
+            }
+            (Some(_), None) => None,
+        };
+        if let Some(standby) = standby {
+            let line = self.heat(standby, from, false, " ; set nozzle temperature ;cooldown");
+            self.out.extend_from_slice(line.as_bytes());
         }
         // A note of the change, taken out again once the file is whole
         // and timed, when the tool is told to warm up ahead of it.
@@ -4043,23 +4075,20 @@ impl Writer<'_> {
                     && to > 0.0
                     && to != filament.nozzle_temperature_initial_layer
                 {
-                    writeln!(self.out, "M104 S{to:.0} T{tool}")?;
+                    let line = self.heat(to, tool, false, "");
+                    self.out.extend_from_slice(line.as_bytes());
                 }
             }
-            if s.nozzle_temperature != s.nozzle_temperature_initial_layer && !grid {
+            // One of 0 says nothing: the first layer's stays.
+            if s.nozzle_temperature > 0.0
+                && s.nozzle_temperature != s.nozzle_temperature_initial_layer
+                && !grid
+            {
                 // With several tools the one in use is named; the others
                 // get their temperature when their turn comes. One nozzle
                 // is never named (GCodeWriter.cpp `set_temperature`).
-                if self.all.len() > 1 && !s.single_nozzle {
-                    writeln!(
-                        self.out,
-                        "M104 S{:.0} T{}",
-                        s.nozzle_temperature,
-                        self.heater(self.state.tool)
-                    )?;
-                } else {
-                    writeln!(self.out, "M104 S{:.0}", s.nozzle_temperature)?;
-                }
+                let line = self.heat(s.nozzle_temperature, self.state.tool, false, "");
+                self.out.extend_from_slice(line.as_bytes());
             }
             // The bed for the rest of the print: the hottest any filament
             // of the first layer asks for on this plate, written unless it
@@ -4684,11 +4713,13 @@ impl Writer<'_> {
             } else {
                 s.retraction_speed
             };
-            there.push_str(&format!(
-                "G1 E-{length:.5} F{:.0}\n",
-                feed(s.retraction_speed)
-            ));
-            unretract = format!("G1 E{length:.5} F{:.0}\n", feed(back_speed));
+            (there, unretract) = match s.firmware_retraction {
+                Some([retract, unretract]) => (format!("{retract}\n"), format!("{unretract}\n")),
+                None => (
+                    format!("G1 E-{length:.5} F{:.0}\n", feed(s.retraction_speed)),
+                    format!("G1 E{length:.5} F{:.0}\n", feed(back_speed)),
+                ),
+            };
         }
         let lift = park_z > head_z + 1e-4;
         if lift {
@@ -6184,14 +6215,11 @@ impl Writer<'_> {
         let length = self.retraction_length();
         let pulled = !self.state.retracted && self.state.primed && length > 0.0;
         if pulled {
-            self.feed(s.retraction_speed);
-            let feed_word = self.feed_word();
-            writeln!(self.out, "G1 E-{length:.5}{feed_word}")?;
+            self.pull_back(length)?;
             self.state.retracted = true;
             self.state.retracted_length = length;
             self.state.restart_extra = s.retract_restart_extra;
             self.state.summary.retractions += 1;
-            self.spend(length / s.retraction_speed);
         }
         self.state.pending_lift = None;
         if self.state.height != Some(z) {
@@ -8039,11 +8067,38 @@ impl Writer<'_> {
     }
 
     /// The filament's retraction length, or what a calibration has set in
-    /// its place.
+    /// its place. A retraction the firmware makes is as long as it likes:
+    /// 1 stands for it here, whatever the profile's length, which may be 0
+    /// (GCodeWriter.cpp `_retract`).
     fn retraction_length(&self) -> f64 {
+        if self.settings.firmware_retraction.is_some() {
+            return 1.0;
+        }
         self.state
             .calibration_retraction
             .unwrap_or(self.settings.retraction_length)
+    }
+
+    /// How far the filament is pulled back before a change of tool.
+    fn change_retraction(&self) -> f64 {
+        match self.settings.firmware_retraction {
+            Some(_) => 1.0,
+            None => self.settings.retract_length_toolchange,
+        }
+    }
+
+    /// Pulls the filament back by `length` mm where the head stands, or
+    /// has the firmware do it, by its own length and in its own time.
+    fn pull_back(&mut self, length: f64) -> io::Result<()> {
+        let s = self.settings;
+        if let Some([retract, _]) = s.firmware_retraction {
+            return writeln!(self.out, "{retract}");
+        }
+        self.feed(s.retraction_speed);
+        let feed_word = self.feed_word();
+        writeln!(self.out, "G1 E-{length:.5}{feed_word}")?;
+        self.spend(length / s.retraction_speed);
+        Ok(())
     }
 
     /// Counts `length` mm more filament fed by the tool in use (or less,
@@ -8067,12 +8122,9 @@ impl Writer<'_> {
             // The rest of it (Extruder.cpp `retract`).
             let more = total - self.state.retracted_length;
             if more > 1e-4 {
-                self.feed(s.retraction_speed);
-                let feed_word = self.feed_word();
-                writeln!(self.out, "G1 E-{more:.5}{feed_word}")?;
+                self.pull_back(more)?;
                 self.state.retracted_length = total;
                 self.state.restart_extra = s.retract_restart_extra;
-                self.spend(more / s.retraction_speed);
             }
         }
         if self.state.retracted || !self.state.primed || total <= 0.0 {
@@ -8098,7 +8150,9 @@ impl Writer<'_> {
             .sum();
         // How much is pulled back before, during and after the wipe
         // (`calculateWipeRetractionLengths`).
-        let (before, during, after) = if reach > 0.0 {
+        // The firmware's is all made before the wipe (GCode.cpp
+        // `calculateWipeRetractionLengths`).
+        let (before, during, after) = if reach > 0.0 && s.firmware_retraction.is_none() {
             let before = total * s.retract_before_wipe;
             let after = (total * s.retract_after_wipe).min(total - before);
             let rest = total - before - after;
@@ -8114,9 +8168,7 @@ impl Writer<'_> {
             (total, 0.0, 0.0)
         };
         if before > 0.0 {
-            self.feed(s.retraction_speed);
-            let feed_word = self.feed_word();
-            writeln!(self.out, "G1 E-{before:.5}{feed_word}")?;
+            self.pull_back(before)?;
         }
         // Over a line contoured in height the wipe keeps to the line's
         // own height (`contour.rs`).
@@ -8153,16 +8205,13 @@ impl Writer<'_> {
             writeln!(self.out, "{}", self.tags().wipe_end)?;
         }
         if after > 0.0 {
-            self.feed(s.retraction_speed);
-            let feed_word = self.feed_word();
-            writeln!(self.out, "G1 E-{after:.5}{feed_word}")?;
+            self.pull_back(after)?;
         }
         self.state.retracted = true;
         self.state.retracted_length = total;
         // Only with a retraction (Extruder.cpp `retract`).
         self.state.restart_extra = s.retract_restart_extra;
         self.state.summary.retractions += 1;
-        self.spend((before + after) / s.retraction_speed);
 
         if self.lifts() {
             self.state.pending_lift = Some(match s.lift {
@@ -8217,6 +8266,15 @@ impl Writer<'_> {
     /// Pushes back what was retracted, at once.
     fn unretract(&mut self) -> io::Result<()> {
         let s = self.settings;
+        if let (true, Some([_, unretract])) = (self.state.retracted, s.firmware_retraction) {
+            // No more than the firmware pulled back: the extra is its own
+            // setting too.
+            writeln!(self.out, "{unretract}")?;
+            self.state.retracted = false;
+            self.state.retraction_set = false;
+            self.state.retracted_length = 0.0;
+            self.state.restart_extra = 0.0;
+        }
         if self.state.retracted {
             let speed = if s.deretraction_speed > 0.0 {
                 s.deretraction_speed
@@ -8385,20 +8443,22 @@ impl Writer<'_> {
         if s.pre_heats() {
             writeln!(self.out, "{}", pre_heating::END_START)?;
         }
-        if s.bambu && s.plate.nozzles.is_some() && !s.single_nozzle {
-            // Two nozzles: every filament's end G-code in turn, each told
-            // which it is, the loaded one's for the end G-code after
-            // (GCode.cpp `_do_export`, a printer that is not
-            // `single_extruder_multi_material`). The reference does the
-            // same for every such printer (the U1 too); only here so far.
+        if !s.single_nozzle && s.filaments > 1 {
+            // A nozzle to each filament: every filament's end G-code in
+            // turn, each told which it is, the loaded one's for the end
+            // G-code after (GCode.cpp `_do_export`, a printer that is not
+            // `single_extruder_multi_material`).
             let active = self.state.tool;
             for filament in 0..s.filaments.max(1) {
-                let own = self
-                    .all
-                    .get(filament)
-                    .unwrap_or(&self.all[self.all.len() - 1]);
-                if let Some(template) = &own.filament_end_gcode {
-                    let template = template.clone();
+                // One past the last that prints is known by the lists alone.
+                let template = match self.all.get(filament) {
+                    Some(own) => own.filament_end_gcode.clone(),
+                    None => (s.variables.list("filament_end_gcode"))
+                        .and_then(|all| all.get(filament).or(all.last()))
+                        .map(ToString::to_string)
+                        .filter(|template| !template.trim().is_empty()),
+                };
+                if let Some(template) = template {
                     for name in ["filament_extruder_id", "current_filament_id"] {
                         self.variables.set(name, Value::Int(filament as i64));
                     }
