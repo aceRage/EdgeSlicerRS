@@ -4388,26 +4388,30 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 && supports.get(index).is_none_or(Vec::is_empty)
         })
         .collect();
-    // Unless the filament in hand would then lay the tower's next layer
-    // higher than its nozzle can: that one goes on with the tower on each
-    // of them. The reference means to put the tower on the first such layer
-    // where the finest nozzle could not lay the two as one, but writes
+    // Unless a nozzle would then lay the tower's next layer higher than it
+    // can: the one in hand, or one that is changed to on that layer (a finer
+    // one's part that begins further up). That one goes on with the tower on
+    // each of them. The reference means to put the tower on the first such
+    // layer where the finest nozzle could not lay the two as one, but writes
     // nothing there (ToolOrdering.cpp `fill_wipe_tower_partitions`: the
     // layer has no filament), so the tower's next layer hangs over a gap.
     if tower_on && in_slabs.contains(&true) {
         let mut last: Option<usize> = None;
+        let mut held: Option<usize> = None;
         for index in 0..in_slabs.len() {
+            let order = orders.get(index).map_or(&[][..], Vec::as_slice);
             if in_slabs[index] {
                 continue;
             }
-            if let Some(below) = last.filter(|below| below + 1 < index)
-                && let Some(tool) = orders.get(below).and_then(|order| order.last())
-            {
+            if let Some(below) = last.filter(|below| below + 1 < index) {
                 let gap = heights.top_of(index) - heights.top_of(below);
-                if gap > crate::nozzle_process::highest_layer(&settings, tools[*tool])? + 1e-6 {
-                    in_slabs[below + 1..index].fill(false);
+                for tool in held.iter().chain(order) {
+                    if gap > crate::nozzle_process::highest_layer(&settings, tools[*tool])? + 1e-6 {
+                        in_slabs[below + 1..index].fill(false);
+                    }
                 }
             }
+            held = order.last().copied().or(held);
             last = Some(index);
         }
     }

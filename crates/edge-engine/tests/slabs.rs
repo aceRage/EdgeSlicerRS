@@ -515,3 +515,53 @@ fn no_wall_of_a_slab_is_a_round_thread() {
     // The finer nozzle's are the round threads asked for.
     assert!(highest[1] > 0.3, "{highest:?}");
 }
+
+/// Where a part of the finer nozzle begins again above its last one, on the
+/// layer a slab ends on, that nozzle purges at its own height: the tower
+/// then has a layer for each inside the slab.
+#[test]
+fn a_finer_nozzle_that_comes_back_does_not_purge_a_slabs_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let soup = [(140.0_f32, 5.8_f32), (170.0, 1.4)]
+        .into_iter()
+        .flat_map(|(x, tall)| cuboid([x, 150.0, 0.0], [x + 20.0, 170.0, tall]));
+    let path = dir.path().join("two.stl");
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_objects(None, object).unwrap();
+    let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
+    for (at, id) in ids.iter().enumerate() {
+        model.set_filament(None, *id, at + 1).unwrap();
+    }
+    // The slab from 3.4 to 3.8 has its lowest layer to itself.
+    let mesh = Mesh::from_triangle_soup(cuboid([175.0, 155.0, 3.6], [185.0, 165.0, 5.0]));
+    model
+        .add_part(
+            None,
+            ids[1],
+            NewPart {
+                name: "above".into(),
+                kind: PartKind::Normal,
+                mesh,
+                transform: Transform::translation([0.0; 3]),
+            },
+        )
+        .unwrap();
+    let text = sliced(&model, r#"{"enable_prime_tower": "1"}"#).unwrap();
+    let found = tower(&text);
+    let mut below = 0.0;
+    let mut slabs = 0;
+    for (z, height, fed) in &found {
+        assert!((z - below - height).abs() < 1e-6, "{z}, {height} high");
+        assert!(fed[1] == 0.0 || *height < 0.29, "{z}, {height} high");
+        slabs += usize::from(*height > 0.39);
+        below = *z;
+    }
+    assert!(slabs > 3, "{slabs} layers as high as a slab");
+    assert!(
+        (found.iter()).any(|(z, _, fed)| (z - 3.8).abs() < 1e-6 && fed[1] > 0.0),
+        "nothing is purged where the part begins again"
+    );
+}
