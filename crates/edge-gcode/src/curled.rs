@@ -21,7 +21,7 @@
 
 use std::f64::consts::PI;
 
-use edge_extrusion::Role;
+use edge_extrusion::{Flow, Role};
 use edge_geom::{Point2, unscaled};
 
 use crate::Layer;
@@ -404,7 +404,14 @@ fn outlines(parts: &[Layer<'_>]) -> Vec<Below> {
 
 /// The outer walls of a layer's parts, each piece with how far it stands up,
 /// from those of the layer beneath (one round of `estimate_malformations`).
-fn layer(parts: &[Layer<'_>], beneath: &Pieces) -> Pieces {
+///
+/// With objects of their `own_heights` the layer's height is how far it is
+/// above the plate's last, and a wall's own is its object's layer's.
+fn layer(parts: &[Layer<'_>], own_heights: bool, beneath: &Pieces) -> Pieces {
+    let thick = |part: &Layer<'_>, flow: Flow| match own_heights {
+        true => flow.height,
+        false => part.height,
+    };
     let mut pieces = Vec::new();
     let place = |point: &Point2| (unscaled(point.x), unscaled(point.y));
     // Every part of a layer has the same outline under it, but for those of
@@ -440,7 +447,7 @@ fn layer(parts: &[Layer<'_>], beneath: &Pieces) -> Pieces {
             if wall.role == Role::ExternalPerimeter {
                 let mut path: Vec<_> = wall.polygon.points.iter().map(place).collect();
                 path.extend(path.first().copied());
-                add(path, wall.flow.width, part.height);
+                add(path, wall.flow.width, thick(part, wall.flow));
             }
         }
         for wall in part.paths {
@@ -448,7 +455,7 @@ fn layer(parts: &[Layer<'_>], beneath: &Pieces) -> Pieces {
                 add(
                     wall.points.iter().map(place).collect(),
                     wall.flow.width,
-                    part.height,
+                    thick(part, wall.flow),
                 );
             }
         }
@@ -479,7 +486,7 @@ pub(crate) fn estimate(
                 beneath = Pieces::default();
             }
             let parts = &layers[group.clone()];
-            let mut now = layer(parts, &beneath);
+            let mut now = layer(parts, own_heights, &beneath);
             if own_heights && !beneath.is_empty() {
                 let covered = outlines(parts);
                 let kept = (beneath.pieces.iter())
@@ -504,6 +511,8 @@ pub(crate) fn estimate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use edge_extrusion::ExtrusionLoop;
+    use edge_geom::Polygon;
 
     fn piece(a: (f64, f64), b: (f64, f64), height: f64) -> Piece {
         Piece { a, b, height }
@@ -531,6 +540,44 @@ mod tests {
         near(height(0.3, 0.5, 0.2, 0.4, 3.0), 2.0);
         // Too far out to rest on it at all.
         near(height(1.3, 0.0, 0.2, 0.4, 0.5), 0.0);
+    }
+
+    /// A wall reaching out by 0.3 mm curls as much whichever
+    /// heights the plate's other objects are printed at.
+    #[test]
+    fn a_wall_curls_by_its_own_layers_height() {
+        let square = |out: f64| ExtrusionLoop {
+            polygon: Polygon {
+                points: [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                    .map(|(x, y)| Point2::from_mm(x * (10.0 + out), y * (10.0 + out)))
+                    .to_vec(),
+            },
+            role: Role::ExternalPerimeter,
+            is_hole: false,
+            depth: 0,
+            flow: Flow::new(0.42, 0.2, 0.4).unwrap(),
+            widths: Vec::new(),
+            clockwise: false,
+            circle_compensation: false,
+        };
+        let loops = [[square(0.0)], [square(0.3)]];
+        let curled = |height: f64, own_heights: bool| -> Vec<f64> {
+            let layers: Vec<Layer<'_>> = (loops.iter().zip(1..))
+                .map(|(loops, at)| Layer {
+                    height,
+                    ..crate::seam_plan::tests::layer(0.2 * f64::from(at), loops, &[])
+                })
+                .collect();
+            (estimate(&layers, &[0..1, 1..2], own_heights, |index| index == 0).iter())
+                .flat_map(|pieces| pieces.pieces.iter().map(|piece| piece.height))
+                .collect()
+        };
+        let alone = curled(0.2, false);
+        assert!(!alone.is_empty());
+        // With an object of 0.12 mm layers beside it, the plate's layers
+        // under this one's tops are 0.04 or 0.08 mm.
+        assert_eq!(curled(0.04, true), alone);
+        assert_ne!(curled(0.04, false), alone);
     }
 
     #[test]

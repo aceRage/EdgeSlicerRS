@@ -1363,7 +1363,12 @@ Known gap: typed settings (values are text until a stage needs them).
     layer, the layer beneath the line's first seam is in the line, as in
     the reference since aceRage/EdgeSlicer#965 (SeamPlacer.cpp
     `find_seam_string`; before it, turning to look downward it stepped
-    down twice and left that layer out). What differs by intent: a wall is
+    down twice and left that layer out). A line goes on to the object's
+    own next layer, past those of the plate only an object of another
+    layer height is on, and ends at a gap in the object. What differs by
+    intent: slabs of several layers are lined up like any others, where
+    the reference ends every line at the layers between them, which are
+    empty there, and leaves their seams scattered; a wall is
     measured against everything on the layer beneath, not its own
     object's layer alone; a loop opened at a seam that is not one of
     its points is opened at the nearest point of the loop, where the
@@ -3235,7 +3240,8 @@ over edges of the layer beneath that are expected to have curled up
 (`edge-gcode` `curled.rs`), and a wall with nothing under it goes at the last
 overhang speed. The estimate is the reference's with two slips put right: it
 looks for bends by lengths that are off by one piece of the wall, and puts a
-curl where a wall happens to start on a corner. On `flare` (a square post
+curl where a wall happens to start on a corner. How far a wall curls goes
+by its own object's layer height, whatever the plate's others have. On `flare` (a square post
 that widens; inner walls at 150 mm/s) the print takes 4m 00s there and
 4m 03s here at the speeds written, against 2m 42s and 2m 41s with the
 setting off; 131 and 88 mm of inner wall go at 11 mm/s, and with the slips
@@ -3429,10 +3435,21 @@ Not mended:
   - `default_acceleration` 0 on a P2S still has the walls' and surfaces' own
     accelerations written here, and none there.
   - `sparse_infill_density` 0: the layer time slows each filament's walls by
-    other amounts.
+    other amounts. That is the reference's: where two filaments ask for the
+    same `slow_down_layer_time` it slows the second further (CoolingBuffer.cpp
+    `slow_down_to_feedrate` forgets the time its travels take). Two blocks on
+    an H2D asking for 14 s go at 69 and 56 mm/s there and both at 63 here,
+    and here at 68 and 56 with that put in.
   - `layer_time_speed_smoothing` on two shelves spreads a difference that is
-    there without it: layers slowed for their time have walls and infill up
-    to 8% apart in speed, on one nozzle size too.
+    there without it: layers slowed for their time have walls and infill at
+    other speeds. Since mended for the most part: it came of the seams, which
+    were not lined up on objects of different layer heights, so that a loop
+    begun at a corner took less time than one begun on a straight side. In
+    layers of 4 s of short lines, which never get past speeding up, 0.03 s
+    more on the way moves the speed by up to a quarter. On such a plate (0.2 and
+    0.12 mm layers, 83 of them) 30 layers were apart in speed and 12 are; both
+    sides take the 4 s asked for in every one, within 0.03 s, and what is
+    left is the order islands and fill lines are taken in.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
   height of 0.23 mm on `twotone`, longer travel in the reference in three
   cases, and the print time (4%) at a `travel_speed` of 1 mm/s.
