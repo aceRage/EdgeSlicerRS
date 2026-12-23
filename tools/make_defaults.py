@@ -11,7 +11,9 @@ no layer-change G-code, so that one setting is turned off for the run and
 put back to its default (on) in the table. Some settings it lists only
 when a profile gives them (the printer's variant, the filament's vendor):
 those are learnt from a project in the reference's own tests and listed
-with a leading `?`, as known but without a default. Run this again
+with a leading `?`, as known but without a default. So is a setting it
+takes from a project but writes into no G-code file (`never_written`).
+Run this again
 whenever the `reference/EdgeSlicer` pin is moved.
 """
 import json, os, re, subprocess, sys, tempfile, zipfile
@@ -57,7 +59,10 @@ for line in block.splitlines():
     found[key] = value
 lines = [f"{key} = {value}" if value else f"{key} =" for key, value in found.items()]
 listed = profiled.split("; CONFIG_BLOCK_START\n", 1)[1].split("; CONFIG_BLOCK_END", 1)[0]
-only_profiled = sorted({line[2:].partition(" =")[0] for line in listed.splitlines()} - set(found) - extra)
+# Into the file it writes this one only where it is set (GCode.cpp
+# `per_nozzle_p4_key_unused`), and no project in its tests sets it.
+never_written = {"nozzle_diameter_override"}
+only_profiled = sorted(({line[2:].partition(" =")[0] for line in listed.splitlines()} | never_written) - set(found) - extra)
 lines += [f"?{key}" for key in only_profiled]
 
 with open(out, "w", encoding="utf-8") as f:
