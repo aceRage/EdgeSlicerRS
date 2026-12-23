@@ -476,6 +476,19 @@ mod tests {
                 "filament_nozzle_assignment": ["2", "1"]}"#,
         );
         assert_eq!(limits(&by_hand, 0.2, &[1]).unwrap(), (0.1, 0.28));
+        // On a printer that shares filaments out, a map set by hand goes
+        // before the filament's number; one worked out later does not.
+        let two = |mode: &str| {
+            read(&format!(
+                r#"{{"min_layer_height": ["0.08", "0.16"], "max_layer_height": ["0.28", "0.56"],
+                    "nozzle_diameter": ["0.4", "0.8"], "filament_diameter": ["1.75", "1.75"],
+                    "extruder_variant_list": ["Direct Drive Standard", "Direct Drive High Flow"],
+                    "filament_map": ["2", "1"], "filament_map_mode": "{mode}"}}"#
+            ))
+        };
+        let least = |mode: &str| limits(&two(mode), 0.2, &[2]).unwrap().0;
+        assert_eq!(least("Manual"), 0.08);
+        assert_eq!(least("Auto For Flush"), 0.16);
     }
 
     #[test]
