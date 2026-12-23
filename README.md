@@ -1743,7 +1743,7 @@ Known gap: typed settings (values are text until a stage needs them).
   the top and at a foot that stands on the part. Bridges get none where
   the settings say so: any with normal supports (`bridge_no_support`),
   those shorter than `max_bridge_length` both ways with trees, 10 mm unless
-  set. A bridge is a straight stretch of wall from one place of the layer
+  set. The strip of some 0.02 mm that leaves along a deck's edge gets none. A bridge is a straight stretch of wall from one place of the layer
   below to another, and what the fill lays as one
   (`crates/edge-engine/src/support_bridges.rs`).
   - Normal (`normal(auto)`): a column down to the bed or to the part,
@@ -4713,7 +4713,7 @@ supports and not done; and the reference's dithering of ironing
 through an image is not here. The ironing flow calibration's ramp is
 `iron_ramped`.
 
-Sparse patterns. Nineteen of the reference's twenty-seven are laid:
+Sparse patterns. Of the reference's twenty-seven these are laid:
 `grid`, `rectilinear`, `alignedrectilinear`,
 `triangles`, `tri-hexagon`, `cubic`, `quartercubic`, `crosshatch` (the
 reference's default, and what 130 of the 184 Elegoo process profiles
@@ -4850,9 +4850,11 @@ layer as a cross zag does, and square to it a skeleton inside that reaches
 `infill_lock_depth` into the skin; each has its density, its line width
 and, where `locked_skin_infill_pattern` or `locked_skeleton_infill_pattern`
 says so, another pattern. With `infill_instead_top_bottom_surfaces` the
-solid surfaces are laid as skin (`holes`: 62.32 / 62.33 m, 99.8% within
-0.1 mm). U1, metres of sparse fill, reference /
-here, and how much lies within 0.1 mm of the other's:
+solid surfaces are laid as skin, bridges among them, which are then held up
+by supports whatever `bridge_no_support` and `max_bridge_length` say, as in
+the reference. Laid for several layers at once (`infill_combination`) and in
+a 0.8 mm nozzle's slabs each band keeps its own width. U1, metres of sparse
+fill, reference / here, and how much lies within 0.1 mm of the other's:
 
 | Part | Sparse, m | Together |
 |---|---|---|
@@ -4861,7 +4863,7 @@ here, and how much lies within 0.1 mm of the other's:
 | `holes`, 30% and 10%, lines 0.5 and 0.6 mm, 4 and 2 mm deep | 43.65 / 43.62 | 99.6% |
 | `holes`, skin `rectilinear`, skeleton `gyroid` | 48.98 / 48.84 | 98.4% |
 | `steps`, instead of solid | 22.57 / 22.55 | 99.8% |
-| `holes`, instead of solid | 62.32 / 62.56 | 99.0% |
+| `holes`, instead of solid | 62.32 / 62.33 | 99.8% |
 
 Not as there: a bridge over a locked zigzag runs across the skeleton's
 lines. The reference looks for the lines a bridge ends on as if the fill
@@ -4869,7 +4871,9 @@ were one zigzag that runs as the skin does
 (`generate_sparse_infill_polylines_for_anchoring`), and so lays the bridge
 along the skeleton's lines, where each of its own lies between two of them
 from wall to wall. The two bands of regions that differ on one layer are
-laid each by its own settings.
+laid each by its own settings. In a slab of two layers the skin in place of
+a solid surface is as high as the slab; there it has one layer's height
+(`set_outlook_range` leaves out how thick the surface was) and fills half.
 
 `concentric` is laid as sparse fill, on top and bottom surfaces and as
 solid fill inside (FillConcentric.cpp; `concentric.rs`): loops of one
