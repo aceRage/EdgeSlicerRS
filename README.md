@@ -2324,8 +2324,8 @@ outside it (2026-12-23, as the reference does since 827e151b7e;
 copy skipped from several of its blocks on, and every line laid of the
 others is that of the whole print):
 
-- With several filaments and no prime tower (GCodeWriter.cpp
-  `set_neutral_object_blocks`) a block leaves the filament pulled back as
+- With several filaments (GCodeWriter.cpp `set_neutral_object_blocks`,
+  there only without a prime tower) a block leaves the filament pulled back as
   far as it found it, and the travel after it names the height. By layer
   every change of filament is outside the blocks; printed one after
   another, a copy's own changes are in its blocks, but for those of the last
@@ -2349,9 +2349,17 @@ Not as the reference: a block starts pulled back also where no travel did
 that, as before the print's first line; a retraction between two blocks
 that has nothing left to pull back does not wipe and pull 0.1 to 0.3 mm
 more; and the head goes up before it goes across to the next copy, not on
-the way. With a prime tower the filament is still left up to 0.8 mm
-further back by each skipped block before a change (the reference too, in
-fewer places); the tower's purge comes next.
+the way. And blocks beside a prime tower are kept neutral as well: what a
+change pulls back beyond a travel's retraction follows the block, and
+before a visit without a change the retraction is in it, as there. The
+reference leaves the filament pulled back 0.4 to 0.8 mm less far than it
+found it by each block before a change on one nozzle size (15 to 18 a
+plate on ten plates); here none of 959 blocks on 12 plates does.
+
+Open: on two nozzles, printed one after another in two filaments with no
+tower, skipping a copy from its first block on leaves the other nozzle
+2 mm further on than the next copy takes it for: the change that would
+have pulled it back is skipped too.
 
 **A prime tower with its sparse layers combined**
 (`wipe_tower_sparse_layers_combination`, off in the shipped profiles): on
