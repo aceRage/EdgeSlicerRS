@@ -363,10 +363,7 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     // the settings are wanted to save or to show.
     if !overrides.as_set {
         remarks.extend(crate::nozzle_set::settle(&mut settings)?);
-        // As the reference does to a preset, never to a project's settings
-        // as they are (BambuFlowSupport.cpp `derive`).
-        let by_hand = overrides.settings.get("filament_volume_type").is_some();
-        if chosen.process.is_some() || by_hand {
+        if crate::nozzle_set::declares_flows(chosen, overrides) {
             crate::nozzle_set::declare_flows(&mut settings);
         }
         remarks.extend(crate::nozzle_set::flow_note(&settings));

@@ -5,7 +5,9 @@ use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{Coord, ExPolygon, Point2, scaled};
 
 use crate::rectilinear;
-use crate::{NarrowFill, Pattern, Surface, SurfaceKind, curves, lines, narrow};
+use crate::{
+    LoopOrder, NarrowFill, Pattern, Surface, SurfaceKind, concentric, curves, lines, narrow,
+};
 
 /// Why a layer could not be filled.
 #[derive(Debug, thiserror::Error)]
@@ -72,9 +74,9 @@ pub struct FillParams {
     /// How the solid fill just under a top surface is laid where
     /// `undertop_surface_pattern` sets it apart: whether its lines are
     /// joined end to end and swept in order, as for the other solid
-    /// fill. None lays it as all solid fill inside the part is. See
+    /// fill, or whether it is laid with loops instead. None lays it as all solid fill inside the part is. See
     /// [`fill_under_tops`].
-    pub under_top: Option<(bool, bool)>,
+    pub under_top: Option<(bool, bool, bool)>,
     /// The density sparse fill right below top shells gets, where the
     /// object asks for more than it has there and its pattern can be laid
     /// so ([`crate::Reinforcement`]).
@@ -106,10 +108,14 @@ pub struct FillParams {
     /// honeycomb, 3D honeycomb, cross hatch and lightning, and those whose lines
     /// turn back at their crossings). None leaves them sharp.
     pub smooth: Option<(f64, f64)>,
-    /// Whether lines laid in the fill's own direction turn a quarter on
-    /// odd layers, as they do unless Z contouring keeps them steady
-    /// ([`crate::InfillSettings::steady_direction`]).
-    pub alternate: bool,
+    /// Whether sparse lines laid in the fill's own direction turn from
+    /// layer to layer, a quarter on odd ones or as their pattern has it, as
+    /// they do unless Z contouring keeps them steady
+    /// ([`crate::InfillSettings::steady_direction`]) or a template turns
+    /// them ([`crate::TurnTemplate`]).
+    pub sparse_alternate: bool,
+    /// The same of solid lines.
+    pub solid_alternate: bool,
     /// Longest stretch of outline, in mm, that two sparse lines may be
     /// joined along; zero leaves sparse lines separate.
     pub sparse_link_max: f64,
@@ -160,6 +166,9 @@ pub struct FillParams {
     /// (`detect_narrow_internal_solid_infill`); none fills them with the
     /// same lines as the wide parts.
     pub narrow: Option<NarrowFill>,
+    /// Which solid surfaces are filled with loops along their edge
+    /// (`concentric`), and what the loops of any fill need.
+    pub loops: crate::Loops,
 }
 
 /// Where the fill's own gap fill goes (`gap_fill_target`): solid fill
@@ -202,6 +211,7 @@ impl FillParams {
             | Pattern::Octagram
             | Pattern::AdaptiveCubic
             | Pattern::SupportCubic
+            | Pattern::Concentric
             | Pattern::Lightning => Vec::new(),
             // One set of lines for a third of the height of a cell, then
             // two that part and come together again over two thirds, the
@@ -296,7 +306,7 @@ impl FillParams {
         self.sparse_angle
             + match self.pattern {
                 Pattern::Lines | Pattern::ZigZag | Pattern::CrossZag => {
-                    if self.alternate && layer_index % 2 == 1 {
+                    if self.sparse_alternate && layer_index % 2 == 1 {
                         FRAC_PI_2
                     } else {
                         0.0
@@ -359,6 +369,9 @@ enum Lay {
     /// about the middle of the area's own bounds, cut to the area half a
     /// spacing in; the pieces are not joined.
     Spiral,
+    /// Loops along the edge of the area, at a share of full density
+    /// ([`concentric`]).
+    Loops(LoopOrder, f64),
     /// Solid lines and bridges as `FillRectilinear.cpp` lays them: run
     /// to within `LINES_INSET` of the edge, and turned half a spacing
     /// inside it where they are joined; a line that does not come half
@@ -471,11 +484,15 @@ pub fn fill_within(
     frame_of: &dyn Fn(&Surface) -> Frame,
     no_overlap: &[ExPolygon],
 ) -> Result<Vec<ExtrusionPath>, FillError> {
-    let turned = if params.alternate && layer_index % 2 == 1 {
-        FRAC_PI_2
-    } else {
-        0.0
+    let turned = |alternate: bool| {
+        if alternate && layer_index % 2 == 1 {
+            FRAC_PI_2
+        } else {
+            0.0
+        }
     };
+    let sparse_turned = turned(params.sparse_alternate);
+    let turned = turned(params.solid_alternate);
     let mut paths = Vec::new();
     // The solid fill told apart: its wide parts stand where the first
     // of the solid areas stood, and the narrow parts are filled last.
@@ -512,7 +529,7 @@ pub fn fill_within(
             order: lines::Order::Nearest,
         }
     };
-    let sets = params.sweeps(turned);
+    let sets = params.sweeps(sparse_turned);
     // Each line of a set as many times as lie side by side.
     let sweeps: Vec<(f64, f64)> = (sets.iter())
         .flat_map(|&(angle, shift)| {
@@ -538,7 +555,7 @@ pub fn fill_within(
                     Role::SparseInfill,
                     params.sparse_spacing / params.density,
                     Lay::Zigzag,
-                    &[params.sparse_angle + turned],
+                    &[params.sparse_angle + sparse_turned],
                 ),
                 Pattern::AlignedLines if params.side_by_side == 1 => (
                     params.sparse,
@@ -552,7 +569,14 @@ pub fn fill_within(
                     Role::SparseInfill,
                     params.sparse_spacing / params.density,
                     Lay::Zigzag,
-                    &[params.sparse_angle + turned],
+                    &[params.sparse_angle + sparse_turned],
+                ),
+                Pattern::Concentric => (
+                    params.sparse,
+                    Role::SparseInfill,
+                    params.sparse_spacing,
+                    Lay::Loops(LoopOrder::Default, params.density),
+                    &[],
                 ),
                 Pattern::CrossHatch
                 | Pattern::Gyroid
@@ -585,6 +609,13 @@ pub fn fill_within(
                     &sweep_angles,
                 ),
             },
+            SurfaceKind::Top if let Some(order) = params.loops.top => (
+                params.top,
+                Role::TopSolidInfill,
+                params.top.spacing,
+                Lay::Loops(order, params.top_density),
+                &[],
+            ),
             // Archimedean chords keep their direction from layer to
             // layer (FillPlanePath.hpp `_layer_angle` is 0) and are a
             // quarter turn on from the fill's (`_infill_direction`).
@@ -648,7 +679,10 @@ pub fn fill_within(
                     .angle
                     .unwrap_or_else(|| params.internal_bridge_angle(layer_index))],
             ),
-            // On support it is a bottom in all but its role.
+            // On support it is a bottom in all but its role. (There its
+            // loops do not take the order set for bottoms, for Fill.cpp
+            // `group_fills` asks for `erBottomSurface` alone: missed when
+            // the role was split in two, and not copied.)
             SurfaceKind::Bottom | SurfaceKind::OverSupport => (
                 params.solid,
                 if surface.kind == SurfaceKind::OverSupport {
@@ -657,11 +691,14 @@ pub fn fill_within(
                     Role::BottomSurface
                 },
                 params.solid.spacing,
-                Lay::Turned {
-                    joined: params.bottom_joined,
-                    ordered: params.bottom_ordered,
-                    placed: Placed::Fitted,
-                    density: params.bottom_density,
+                match params.loops.bottom {
+                    Some(order) => Lay::Loops(order, params.bottom_density),
+                    None => Lay::Turned {
+                        joined: params.bottom_joined,
+                        ordered: params.bottom_ordered,
+                        placed: Placed::Fitted,
+                        density: params.bottom_density,
+                    },
                 },
                 &[params.bottom_angle.unwrap_or(params.solid_angle + turned)],
             ),
@@ -683,11 +720,15 @@ pub fn fill_within(
                 params.solid,
                 Role::SolidInfill,
                 params.solid.spacing,
-                Lay::Turned {
-                    joined: params.solid_joined,
-                    ordered: params.solid_ordered,
-                    placed: Placed::Fitted,
-                    density: params.solid_density(layer_index),
+                if params.loops.solid {
+                    Lay::Loops(LoopOrder::Default, params.solid_density(layer_index))
+                } else {
+                    Lay::Turned {
+                        joined: params.solid_joined,
+                        ordered: params.solid_ordered,
+                        placed: Placed::Fitted,
+                        density: params.solid_density(layer_index),
+                    }
                 },
                 &[params.solid_angle + turned],
             ),
@@ -878,14 +919,19 @@ pub fn fill_within(
                         // A third of a turn on from each layer to the
                         // next, and a quarter on from the fill's
                         // direction (`_layer_angle`, `_infill_direction`).
-                        Pattern::Honeycomb => curves::honeycomb(
-                            bounds,
-                            flow.spacing * count,
-                            params.density,
-                            angles[0]
-                                + std::f64::consts::FRAC_PI_3 * (layer_index % 3) as f64
-                                + FRAC_PI_2,
-                        ),
+                        Pattern::Honeycomb => {
+                            let third = if params.sparse_alternate {
+                                std::f64::consts::FRAC_PI_3 * (layer_index % 3) as f64
+                            } else {
+                                0.0
+                            };
+                            curves::honeycomb(
+                                bounds,
+                                flow.spacing * count,
+                                params.density,
+                                angles[0] + third + FRAC_PI_2,
+                            )
+                        }
                         Pattern::Hilbert | Pattern::Archimedean | Pattern::Octagram => {
                             // Laid over the whole object, turned as the
                             // area is.
@@ -1041,6 +1087,18 @@ pub fn fill_within(
                         });
                     }
                 }
+            }
+            Lay::Loops(order, density) => {
+                let how = concentric::How {
+                    role,
+                    order,
+                    spacing,
+                    density,
+                    smooth: params.smooth.filter(|_| role == Role::SparseInfill),
+                    with: params.loops.with,
+                    part,
+                };
+                paths.extend(concentric::fill(&surface.area, &flow, &how, origin)?);
             }
             Lay::Spiral => {
                 let line = flow.scaled_spacing();
@@ -1356,6 +1414,7 @@ pub fn fill_within(
             // written.
             let in_turn = match lay {
                 Lay::Turned { ordered, .. } => ordered,
+                Lay::Loops(..) => true,
                 Lay::Spiral => params.flow_calib_order,
                 _ => false,
             };
@@ -1476,7 +1535,7 @@ pub fn fill_under_tops(
     frame_of: &dyn Fn(&Surface) -> Frame,
     no_overlap: &[ExPolygon],
 ) -> Result<Vec<ExtrusionPath>, FillError> {
-    let Some((joined, ordered)) = params.under_top else {
+    let Some((joined, ordered, looped)) = params.under_top else {
         return fill_within(surfaces, layer_index, params, frame_of, no_overlap);
     };
     let mut under = Vec::new();
@@ -1500,6 +1559,10 @@ pub fn fill_under_tops(
     let own = FillParams {
         solid_joined: joined,
         solid_ordered: ordered,
+        loops: crate::Loops {
+            solid: looped,
+            ..params.loops
+        },
         ..params.clone()
     };
     append_parts(
@@ -1630,7 +1693,12 @@ fn told_apart(
         solid
     };
     let spacing = params.solid.scaled_spacing();
-    let Some(mut split) = narrow::split(&solid, spacing, direction)? else {
+    let split = if params.loops.solid {
+        narrow::split_for_loops(&solid, spacing)?
+    } else {
+        narrow::split(&solid, spacing, direction)?
+    };
+    let Some(mut split) = split else {
         return Ok(None);
     };
     // Too small to hold more than a dot (`group_fills`, "drop
@@ -2153,6 +2221,26 @@ mod tests {
     }
 
     #[test]
+    fn what_a_template_turns_is_not_turned_from_layer_to_layer_as_well() {
+        for pattern in [Pattern::Lines, Pattern::ZigZag, Pattern::Honeycomb] {
+            let square = [surface(SurfaceKind::Sparse, 40.0)];
+            let mut own = params(pattern, 0.2);
+            let lay = |own: &FillParams, layer| fill(&square, layer, own).unwrap();
+            assert_ne!(lay(&own, 0), lay(&own, 1), "{pattern:?}");
+            own.sparse_alternate = false;
+            assert_eq!(lay(&own, 0), lay(&own, 1), "{pattern:?}");
+        }
+        // Solid fill goes by its own.
+        let square = [surface(SurfaceKind::InternalSolid, 40.0)];
+        let lay = |own: &FillParams, layer| fill(&square, layer, own).unwrap();
+        let mut own = params(Pattern::Lines, 0.2);
+        own.sparse_alternate = false;
+        assert_ne!(lay(&own, 0), lay(&own, 1));
+        own.solid_alternate = false;
+        assert_eq!(lay(&own, 0), lay(&own, 1));
+    }
+
+    #[test]
     fn every_pattern_keeps_its_density_with_several_lines_side_by_side() {
         let square = [surface(SurfaceKind::Sparse, 60.0)];
         let metres = |pattern, count| {
@@ -2299,7 +2387,8 @@ mod tests {
             reinforced: None,
             non_crossing: false,
             smooth: None,
-            alternate: true,
+            sparse_alternate: true,
+            solid_alternate: true,
             sparse_link_max: 0.0,
             sparse_anchor: 0.0,
             origin: Point2::from_mm(0.0, 0.0),
@@ -2320,6 +2409,15 @@ mod tests {
             elephant_foot_density: 1.0,
             elephant_foot_layers: 1,
             narrow: None,
+            loops: crate::Loops {
+                top: None,
+                bottom: None,
+                solid: false,
+                with: NarrowFill {
+                    nozzle: 0.4,
+                    seam_gap: 0.04,
+                },
+            },
         }
     }
 
@@ -3357,7 +3455,7 @@ mod tests {
         };
         // Separate lines, swept in order, under a top.
         let params = FillParams {
-            under_top: Some((false, true)),
+            under_top: Some((false, true, false)),
             ..params(Pattern::Grid, 0.2)
         };
         let solid = [surface(SurfaceKind::InternalSolid, 20.0)];

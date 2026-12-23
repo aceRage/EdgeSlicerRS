@@ -229,7 +229,10 @@ pub fn mapping_script(mapping: &[i32], preferences: Preferences, unload_at_end: 
 /// One filament of the sliced file (SnapmakerLan.hpp `FileFilament`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileFilament {
+    /// Its place in the file's settings, from 0: the tool the G-code names.
     pub index: usize,
+    /// The project's number for it, from 1, as messages call it.
+    pub number: usize,
     /// `#RRGGBB`.
     pub color: String,
     pub filament_type: String,
@@ -373,7 +376,7 @@ pub fn nozzle_problem(
         (sliced != there).then(|| {
             format!(
                 "Filament {} is sliced for a {sliced} nozzle, and toolhead {} has a {there} one.",
-                filament.index + 1,
+                filament.number,
                 head + 1
             )
         })
@@ -396,7 +399,7 @@ pub fn mapping_problem(
         if toolhead < 0 {
             return Some(format!(
                 "Filament {} has no toolhead; every filament the file uses needs one.",
-                filament.index + 1
+                filament.number
             ));
         }
         let count = if heads.is_empty() {
@@ -452,7 +455,7 @@ pub fn mapping_warnings(
         {
             out.push(format!(
                 "Filament {} is {} but toolhead {} holds {}.",
-                filament.index + 1,
+                filament.number,
                 filament.filament_type,
                 head.index + 1,
                 head.filament_type

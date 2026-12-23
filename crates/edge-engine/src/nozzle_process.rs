@@ -70,7 +70,7 @@ use std::{
 pub(crate) use edge_config::variants::PER_NOZZLE_PROCESS_KEYS as PER_NOZZLE_KEYS;
 use edge_config::{Kind, Settings, Value, Vendor};
 
-use crate::Failure;
+use crate::{Failure, Names};
 
 /// The reference's `EPSILON`.
 const EPSILON: f64 = 1e-4;
@@ -1571,6 +1571,7 @@ pub(crate) fn layer_height_notes(
     settings: &Settings,
     used: &[usize],
     layer_height: f64,
+    names: Names,
 ) -> Result<Vec<String>, Failure> {
     let Some(tools) = mixed(settings)? else {
         return Ok(Vec::new());
@@ -1591,6 +1592,7 @@ pub(crate) fn layer_height_notes(
     let mut notes = Vec::new();
     for (place, (size, filament)) in sizes.iter().enumerate() {
         let (min, max) = height_range(settings, &tools, *filament);
+        let filament = names.of(*filament);
         let (nozzle, height) = (size_text(*size), size_text(layer_height));
         let range = format!("{} to {} mm", size_text(min), size_text(max));
         if place == 0 {
@@ -1647,6 +1649,7 @@ pub(crate) fn first_layer(
     printing: &[Printing],
     first: f64,
     raft: bool,
+    names: Names,
 ) -> Result<FirstLayer, Failure> {
     let as_set = FirstLayer::default();
     let Some(tools) = mixed(settings)? else {
@@ -1729,10 +1732,11 @@ pub(crate) fn first_layer(
         raised: None,
         note: thin.map(|filament| {
             format!(
-                "Filament {filament} prints the {} mm first layer from a {} mm nozzle, which is too \
+                "Filament {} prints the {} mm first layer from a {} mm nozzle, which is too \
                  thin for that nozzle to stick well (EdgeSlicer lays that filament's first layers \
                  as one thicker slab where they make one; that is not done here). Print the \
                  bottom of the model from one nozzle size, or set a thicker first layer.",
+                names.of(filament),
                 size_text(first),
                 size_text(size_of(filament))
             )
@@ -1750,6 +1754,7 @@ pub(crate) fn check_merging(
     walls: &[usize],
     used: &[usize],
     layer_height: f64,
+    names: Names,
 ) -> Result<(), Failure> {
     let Some(tools) = mixed(settings)? else {
         return Ok(());
@@ -1771,9 +1776,10 @@ pub(crate) fn check_merging(
         let band = band_size(diameter, finest, layer_height, min, max);
         if band >= 2 {
             return Err(format!(
-                "nozzles of two sizes: filament {filament} prints from the {} mm nozzle, whose \
+                "nozzles of two sizes: filament {} prints from the {} mm nozzle, whose \
                  layers the reference lays {band} at a time as slabs of {:.2} mm next to the {} \
                  mm nozzle's; merging layers into slabs is not done yet; no G-code was written",
+                names.of(*filament),
                 size_text(diameter),
                 band as f64 * layer_height,
                 size_text(finest)
@@ -2224,8 +2230,9 @@ mod tests {
             filaments: vec![filament],
             from,
         };
-        let layer =
-            |parts: &[Printing], first: f64| first_layer(&settings, parts, first, false).unwrap();
+        let layer = |parts: &[Printing], first: f64| {
+            first_layer(&settings, parts, first, false, Names::default()).unwrap()
+        };
         // Only the 0.6 nozzle on the bed: half its diameter.
         let raised = layer(&[part(1, 0.0), part(2, 3.0)], 0.2);
         assert_eq!(raised.raised, Some(0.3));
@@ -2250,20 +2257,27 @@ mod tests {
         );
         let both = [part(1, 0.0), part(2, 3.0)];
         assert_eq!(
-            first_layer(&settings, &both, 0.2, true).unwrap(),
+            first_layer(&settings, &both, 0.2, true, Names::default()).unwrap(),
             FirstLayer::default()
         );
         assert_eq!(layer(&both[..1], 0.2), FirstLayer::default());
         // An automatic map: only where every filament's nozzle was chosen.
         let mut auto = settings.clone();
         auto.insert("filament_map_mode", Value::One("Auto For Flush".into()));
-        assert_eq!(first_layer(&auto, &both, 0.2, false).unwrap().raised, None);
+        assert_eq!(
+            first_layer(&auto, &both, 0.2, false, Names::default())
+                .unwrap()
+                .raised,
+            None
+        );
         auto.insert(
             "filament_nozzle_assignment",
             Value::Many(vec!["2".into(), "1".into()]),
         );
         assert_eq!(
-            first_layer(&auto, &both, 0.2, false).unwrap().raised,
+            first_layer(&auto, &both, 0.2, false, Names::default())
+                .unwrap()
+                .raised,
             Some(0.3)
         );
     }
@@ -2271,12 +2285,15 @@ mod tests {
     #[test]
     fn a_layer_height_a_nozzle_cannot_lay_is_said() {
         let settings = h2d("0.6", ["1", "2"]);
-        let notes = |height: f64| layer_height_notes(&settings, &[1, 2], height).unwrap();
+        let notes =
+            |height: f64| layer_height_notes(&settings, &[1, 2], height, Names::default()).unwrap();
         assert!(notes(0.2).is_empty(), "{:?}", notes(0.2));
         let said = notes(0.3);
         assert!(said[0].contains("finest nozzle"), "{said:?}");
         assert!(
-            layer_height_notes(&settings, &[1], 0.3).unwrap().is_empty(),
+            layer_height_notes(&settings, &[1], 0.3, Names::default())
+                .unwrap()
+                .is_empty(),
             "one size only"
         );
         assert_eq!(reachable_slab((0.16, 0.56), 0.1), Some(0.2));
@@ -2292,15 +2309,22 @@ mod tests {
         // layer, as in the reference: at 0.2 mm the 0.6 nozzle prints every
         // layer, whatever its ceiling.
         settings.insert("max_layer_height", many(&["0.28", "0.42"]));
-        check_merging(&settings, &[1, 2], &[1, 2], 0.2).unwrap();
+        check_merging(&settings, &[1, 2], &[1, 2], 0.2, Names::default()).unwrap();
         // 0.08 mm layers are thinner than the 0.6 nozzle's floor (0.12):
         // laid two at a time.
-        let said = check_merging(&settings, &[1, 2], &[1, 2], 0.08)
+        let said = check_merging(&settings, &[1, 2], &[1, 2], 0.08, Names::default())
             .unwrap_err()
             .to_string();
         assert!(said.contains("slabs of 0.16 mm"), "{said}");
+        assert!(said.contains("filament 2 prints"), "{said}");
+        // Filaments that have changed places are called by their own numbers.
+        let swapped = Names::new(Some(&[1, 0]));
+        let said = check_merging(&settings, &[1, 2], &[1, 2], 0.08, swapped)
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("filament 1 prints"), "{said}");
         // All on one nozzle: nothing to merge.
-        check_merging(&settings, &[2], &[2], 0.08).unwrap();
+        check_merging(&settings, &[2], &[2], 0.08, Names::default()).unwrap();
         assert_eq!(band_size(0.8, 0.4, 0.1, 0.16, 0.56), 2);
         assert_eq!(band_size(0.4, 0.4, 0.2, 0.08, 0.28), 1);
     }

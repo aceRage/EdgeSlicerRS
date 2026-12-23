@@ -269,7 +269,9 @@ fn a_value_set_is_the_projects_own_over_the_preset() {
                 .unwrap()
                 .len()
         );
-        assert!(speeds.iter().all(|speed| speed == "120"), "{speeds:?}");
+        // Set for Standard flow, which is what the pages show first; the
+        // High flow value stays the preset's.
+        assert_eq!(speeds[..2], ["120", "500"], "{speeds:?}");
         assert_eq!(over.text("seam_slope_type"), Some("all"));
         assert_eq!(over.len(), 3);
     }

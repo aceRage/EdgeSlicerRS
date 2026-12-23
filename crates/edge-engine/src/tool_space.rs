@@ -141,7 +141,13 @@ fn used(loaded: &Loaded, settings: &Settings) -> Result<Vec<usize>, Failure> {
     let real = |filament: &usize| (1..=count).contains(filament);
     named.retain(real);
     let named: Vec<usize> = named.into_iter().collect();
-    let changes = crate::layer_codes::switches(loaded.custom_gcode.as_ref(), settings, &named).0;
+    let changes = crate::layer_codes::switches(
+        loaded.custom_gcode.as_ref(),
+        settings,
+        &named,
+        crate::Names::default(),
+    )
+    .0;
     used.extend(changes.into_iter().map(|(_, filament)| filament));
     used.retain(real);
     // Its wall and fill, on the layers that change to it.

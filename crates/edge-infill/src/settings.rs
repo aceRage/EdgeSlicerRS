@@ -5,8 +5,8 @@ use edge_extrusion::{Flow, FlowError, LineWidths};
 use edge_geom::{Coord, scaled};
 
 use crate::{
-    Anchoring, BridgeDirection, FillParams, InternalBridgeFilter, NarrowFill, OverInfill, Shells,
-    WallsAround,
+    Anchoring, BridgeDirection, FillParams, InternalBridgeFilter, LoopOrder, Loops, NarrowFill,
+    OverInfill, Shells, WallsAround,
 };
 
 /// Sparse fill patterns this engine can lay.
@@ -70,6 +70,8 @@ pub enum Pattern {
     /// The same, but only towards what hangs over inside the part
     /// (`supportcubic`).
     SupportCubic,
+    /// Loops that follow the edge of the area inwards (`concentric`).
+    Concentric,
     /// Branches under what has nothing below it, and nothing else
     /// (`lightning`).
     Lightning,
@@ -137,8 +139,9 @@ pub struct InfillSettings {
     pub bottom_surface_density: f64,
     /// How the solid fill just under a top surface is laid, where
     /// `undertop_surface_pattern` sets it apart: whether its lines are
-    /// joined and swept in order ([`crate::FillParams::under_top`]).
-    pub under_top: Option<(bool, bool)>,
+    /// joined and swept in order, or are loops along its edge instead
+    /// ([`crate::FillParams::under_top`]).
+    pub under_top: Option<(bool, bool, bool)>,
     /// Sparse fill made denser right below top shells
     /// (`under_top_infill_*`), and whether this region's can be: not a
     /// pattern that sets its own density.
@@ -180,6 +183,12 @@ pub struct InfillSettings {
     /// `zaa_enabled` (Fill.cpp `Layer::make_fills`, FillBase.cpp
     /// `_infill_direction`).
     pub steady_direction: bool,
+    /// What turns sparse and solid fill from layer to layer in place of
+    /// `infill_direction` and `solid_infill_direction` and the usual quarter
+    /// turn (`sparse_infill_rotate_template`,
+    /// `solid_infill_rotate_template`): see [`Self::turns`].
+    pub sparse_turns: Option<crate::TurnTemplate>,
+    pub solid_turns: Option<crate::TurnTemplate>,
     /// How far the two sets of a lateral lattice lean, in degrees
     /// (`lateral_lattice_angle_1` and `_2`).
     pub lateral_lattice_angles: (f64, f64),
@@ -255,6 +264,12 @@ pub struct InfillSettings {
     pub top_joined: bool,
     pub bottom_joined: bool,
     pub solid_joined: bool,
+    /// Whether each is laid with loops along its edge instead
+    /// (`concentric`), and a top's and a bottom's in which order
+    /// (`top_surface_fill_order`, `bottom_surface_fill_order`).
+    pub top_loops: Option<LoopOrder>,
+    pub bottom_loops: Option<LoopOrder>,
+    pub solid_loops: bool,
     /// Whether a top surface is laid with Archimedean chords
     /// (`top_surface_pattern` `archimedeanchords`) rather than lines.
     pub top_archimedean: bool,
@@ -418,6 +433,8 @@ impl Default for InfillSettings {
             resolution: 0.01,
             combination: None,
             steady_direction: false,
+            sparse_turns: None,
+            solid_turns: None,
             lateral_lattice_angles: (-45.0, 45.0),
             infill_shift_step: 0.4,
             infill_overhang_angle: 60.0,
@@ -457,6 +474,9 @@ impl Default for InfillSettings {
             top_joined: false,
             bottom_joined: true,
             solid_joined: true,
+            top_loops: None,
+            bottom_loops: None,
+            solid_loops: false,
             top_archimedean: false,
             flow_calib_order: false,
             ensure_vertical_shells: true,
@@ -551,6 +571,7 @@ impl InfillSettings {
                 "archimedeanchords" => (Pattern::Archimedean, None),
                 "octagramspiral" => (Pattern::Octagram, None),
                 "crosszag" => (Pattern::CrossZag, None),
+                "concentric" => (Pattern::Concentric, None),
                 "adaptivecubic" => (Pattern::AdaptiveCubic, None),
                 "supportcubic" => (Pattern::SupportCubic, None),
                 "lightning" => (Pattern::Lightning, None),
@@ -641,14 +662,32 @@ impl InfillSettings {
                     .to_owned(),
             );
         }
-        if settings
-            .text("sparse_infill_rotate_template")
-            .is_some_and(|template| !template.trim().is_empty())
-        {
+        // Fill.cpp `group_fills`, "Align infill angle to model".
+        if flag("align_infill_direction_to_model", false)? {
             unsupported.push(
-                "sparse_infill_rotate_template: sparse fill keeps to infill_direction".to_owned(),
+                "align_infill_direction_to_model \"1\": fill is turned by the bed's axes, not the model's"
+                    .to_owned(),
             );
         }
+        // Adaptive and support cubic stand on their corners however the
+        // fill is turned, and lightning grows as it must.
+        let turns = |key: &str| -> (Option<crate::TurnTemplate>, Option<String>) {
+            let Some((template, unread)) = settings.text(key).and_then(crate::TurnTemplate::read)
+            else {
+                return (None, None);
+            };
+            let note = (!unread.is_empty()).then(|| {
+                format!(
+                    "{key}: \"{}\" means nothing in a template and is passed over",
+                    unread.join("\", \"")
+                )
+            });
+            (Some(template), note)
+        };
+        let (sparse_turns, unread) = turns("sparse_infill_rotate_template");
+        unsupported.extend(unread);
+        let (solid_turns, unread) = turns("solid_infill_rotate_template");
+        unsupported.extend(unread);
         if pattern == Pattern::Honeycomb3D && settings.flag("infill_complete_top")? == Some(true) {
             unsupported.push(
                 "infill_complete_top \"1\": the tops of 3D honeycomb cells are left open"
@@ -669,23 +708,24 @@ impl InfillSettings {
                     .to_owned(),
             );
         }
-        // Straight lines are all this engine lays on a surface; any other
+        // Straight lines and loops are what this engine lays on a surface; any other
         // pattern is laid as joined lines and said so.
-        // (joined, swept in order)
+        // (joined, swept in order, loops instead)
         let mut joined = |key: &str, default: (bool, bool)| match settings
             .texts(key)
             .and_then(|pattern| pattern.first())
             .map(String::as_str)
         {
-            None => default,
-            Some("monotonicline") => (false, true),
-            Some("monotonic") => (true, true),
-            Some("rectilinear") => (true, false),
+            None => (default.0, default.1, false),
+            Some("monotonicline") => (false, true, false),
+            Some("monotonic") => (true, true, false),
+            Some("rectilinear") => (true, false, false),
+            Some("concentric") => (true, false, true),
             Some(other) => {
                 unsupported.push(format!(
                     "{key} \"{other}\": laid as straight lines joined at their ends"
                 ));
-                (true, false)
+                (true, false, false)
             }
         };
         // Archimedean chords are laid on a top surface as the reference
@@ -695,8 +735,8 @@ impl InfillSettings {
             .texts("top_surface_pattern")
             .and_then(|pattern| pattern.first())
             .is_some_and(|pattern| pattern == "archimedeanchords");
-        let (top_joined, top_ordered) = if top_archimedean {
-            (defaults.top_joined, defaults.top_ordered)
+        let (top_joined, top_ordered, top_looped) = if top_archimedean {
+            (defaults.top_joined, defaults.top_ordered, false)
         } else {
             joined(
                 "top_surface_pattern",
@@ -745,11 +785,11 @@ impl InfillSettings {
                 ));
             }
         }
-        let (bottom_joined, bottom_ordered) = joined(
+        let (bottom_joined, bottom_ordered, bottom_looped) = joined(
             "bottom_surface_pattern",
             (defaults.bottom_joined, defaults.bottom_ordered),
         );
-        let (solid_joined, solid_ordered) = joined(
+        let (solid_joined, solid_ordered, solid_loops) = joined(
             "internal_solid_infill_pattern",
             (defaults.solid_joined, defaults.solid_ordered),
         );
@@ -824,8 +864,8 @@ impl InfillSettings {
         // patterns laid about the middle of the surface (Fill.cpp
         // `group_fills`: concentric, spiral inset, Archimedean chords
         // and the octagram spiral); with any other it changes nothing.
-        // None of those is laid on a bottom here (the pattern itself is
-        // said above), so with one of them the order is said too.
+        // Of those only the first is laid on a bottom here (another is
+        // said above), so with one of the rest the order is said too.
         if let Some(order) = settings
             .text("bottom_surface_fill_order")
             .filter(|order| *order != "default")
@@ -835,7 +875,7 @@ impl InfillSettings {
                 .is_some_and(|pattern| {
                     matches!(
                         pattern.as_str(),
-                        "concentric" | "spiralinset" | "archimedeanchords" | "octagramspiral"
+                        "spiralinset" | "archimedeanchords" | "octagramspiral"
                     )
                 })
         {
@@ -844,6 +884,35 @@ impl InfillSettings {
             ));
         }
         unsupported.extend(spiral_notes);
+        // `top_surface_global_fill` and the bottom's lay the loops from the
+        // inside out where no order is set (Fill.cpp `group_fills`).
+        let loops = |looped: bool, order: &str, global: &str| {
+            if !looped {
+                return Ok(None);
+            }
+            Ok(Some(match settings.text(order) {
+                None | Some("default") if !flag(global, false)? => LoopOrder::Default,
+                None | Some("default" | "outward") => LoopOrder::Outward,
+                Some("inward") => LoopOrder::Inward,
+                Some(other) => {
+                    return Err(ConfigError::BadValue {
+                        key: order.into(),
+                        found: other.into(),
+                        expected: "default, inward or outward",
+                    });
+                }
+            }))
+        };
+        let top_loops = loops(
+            top_looped,
+            "top_surface_fill_order",
+            "top_surface_global_fill",
+        )?;
+        let bottom_loops = loops(
+            bottom_looped,
+            "bottom_surface_fill_order",
+            "bottom_surface_global_fill",
+        )?;
         // Sparse fill laid once every few layers (PrintObject.cpp
         // `combine_infill`): never with no sparse fill. Their height
         // together stays under the nozzle's bore, or under
@@ -988,6 +1057,8 @@ impl InfillSettings {
             top_layer_direction: surface_direction("top_layer_direction")?,
             bottom_layer_direction: surface_direction("bottom_layer_direction")?,
             steady_direction: steady_direction(settings)?,
+            sparse_turns,
+            solid_turns,
             minimum_sparse_infill_area: settings
                 .float("minimum_sparse_infill_area")?
                 .unwrap_or(defaults.minimum_sparse_infill_area),
@@ -1110,6 +1181,9 @@ impl InfillSettings {
             flow_calib_order,
             bottom_joined,
             solid_joined,
+            top_loops,
+            bottom_loops,
+            solid_loops,
             ensure_vertical_shells,
             elephant_foot_density,
             // Fill.cpp takes it for one where it is set to less.
@@ -1352,20 +1426,13 @@ impl InfillSettings {
         let thread = params
             .solid
             .bridging_sized(self.bridge_flow, true, self.bridge_line_width)?;
-        let direction = self.infill_direction.to_radians();
         Ok(OverInfill {
             spacing: params.solid.scaled_spacing(),
             filter: self.internal_bridge_filter,
             thread_spacing: thread.scaled_spacing(),
             thread_width: thread.scaled_width(),
             thread_height: thread.height,
-            direction: match self.pattern {
-                Pattern::Hilbert | Pattern::Octagram => BridgeDirection::AcrossPattern(direction),
-                Pattern::Honeycomb3D | Pattern::CrossHatch => {
-                    BridgeDirection::Fixed((self.infill_direction + 45.0) * 2.0 * PI / 360.0)
-                }
-                _ => BridgeDirection::FromLines,
-            },
+            direction: self.bridged_across(self.infill_direction),
             // PrintObject.cpp, "Preserve the user's absolute or relative
             // internal bridge angle override": only one above zero counts.
             set_angle: (self.internal_bridge_angle > 0.0).then(|| {
@@ -1375,6 +1442,42 @@ impl InfillSettings {
                 )
             }),
         })
+    }
+
+    /// Which way a bridge is laid over sparse fill that runs at `direction`,
+    /// in degrees. (For 3D honeycomb and cross hatch the reference goes by
+    /// `infill_direction` where a template turns the fill, which then says
+    /// nothing of how it lies.)
+    pub fn bridged_across(&self, direction: f64) -> BridgeDirection {
+        match self.pattern {
+            Pattern::Hilbert | Pattern::Octagram => {
+                BridgeDirection::AcrossPattern(direction.to_radians())
+            }
+            Pattern::Honeycomb3D | Pattern::CrossHatch => {
+                BridgeDirection::Fixed((direction + 45.0) * 2.0 * PI / 360.0)
+            }
+            _ => BridgeDirection::FromLines,
+        }
+    }
+
+    /// Which way sparse and solid fill run on each layer of an object, where
+    /// templates turn them: its `layers` from bottom to top above its foot
+    /// and `height`, in mm.
+    pub fn turns(&self, layers: &[(f64, f64)], layer_height: f64, height: f64) -> crate::Turns {
+        let object = crate::TurnedObject {
+            layers,
+            layer_height,
+            height,
+            bottom_shell_layers: self.bottom_shell_layers,
+            top_shell_layers: self.top_shell_layers,
+        };
+        let directions = |template: &Option<crate::TurnTemplate>| {
+            template.as_ref().map(|turns| turns.directions(&object))
+        };
+        crate::Turns {
+            sparse: directions(&self.sparse_turns),
+            solid: directions(&self.solid_turns),
+        }
     }
 
     /// Lays the sparse lines of a layer apart as on a layer of the
@@ -1543,6 +1646,12 @@ impl InfillSettings {
         let internal_bridge =
             solid.bridging_sized(self.bridge_flow, self.thick_internal_bridges, width)?;
         let non_crossing = self.non_crossing && crate::turning::turns_back(self.pattern);
+        // The gap is a share of the nozzle the fill is laid with (Fill.cpp,
+        // `loop_clipping`).
+        let loops = NarrowFill {
+            nozzle: self.smallest_nozzle,
+            seam_gap: self.seam_gap.resolve(nozzle).max(0.0),
+        };
         Ok(FillParams {
             side_by_side: self.side_by_side,
             octree_crossing: self.octree_crossing,
@@ -1584,13 +1693,15 @@ impl InfillSettings {
                             | Pattern::Honeycomb
                             | Pattern::Honeycomb3D
                             | Pattern::CrossHatch
+                            | Pattern::Concentric
                             | Pattern::Lightning
                     )))
             .then_some((
                 self.smooth_factor,
                 crate::smooth::tolerance(self.resolution),
             )),
-            alternate: !self.steady_direction,
+            sparse_alternate: !self.steady_direction,
+            solid_alternate: !self.steady_direction,
             // Both are shares of the line spacing when given as percentages
             // (Fill.cpp), and an anchor is never longer than a join may be.
             sparse_link_max: self.infill_anchor_max.resolve(sparse.spacing).max(0.0),
@@ -1619,12 +1730,13 @@ impl InfillSettings {
             gap_shortest: self.filter_out_gap_fill,
             elephant_foot_density: self.elephant_foot_density,
             elephant_foot_layers: self.elephant_foot_layers,
-            // The gap is a share of the nozzle the fill is laid with
-            // (Fill.cpp, `loop_clipping`).
-            narrow: self.detect_narrow_solid.then(|| NarrowFill {
-                nozzle: self.smallest_nozzle,
-                seam_gap: self.seam_gap.resolve(nozzle).max(0.0),
-            }),
+            narrow: self.detect_narrow_solid.then_some(loops),
+            loops: Loops {
+                top: self.top_loops,
+                bottom: self.bottom_loops,
+                solid: self.solid_loops,
+                with: loops,
+            },
         })
     }
 }
@@ -1632,6 +1744,57 @@ impl InfillSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn templates_turn_sparse_and_solid_fill_each_their_own_way() {
+        let read = |json: &str| {
+            let read = InfillSettings::from_settings(&Settings::from_json(json).unwrap()).unwrap();
+            assert!(read.unsupported.is_empty(), "{:?}", read.unsupported);
+            let layers = [(0.0, 0.2), (0.2, 0.4), (0.4, 0.6)];
+            let mut params = read.params(0.2, false).unwrap();
+            read.turns(&layers, 0.2, 0.6).turn(&mut params, 1);
+            let of = |angle: f64, alternate| (angle.to_degrees().round(), alternate);
+            [
+                of(params.sparse_angle, params.sparse_alternate),
+                of(params.solid_angle, params.solid_alternate),
+            ]
+        };
+        assert_eq!(read("{}"), [(45.0, true), (45.0, true)]);
+        assert_eq!(
+            read(r#"{"sparse_infill_rotate_template": "0,30"}"#),
+            [(30.0, false), (45.0, true)]
+        );
+        assert_eq!(
+            read(r#"{"solid_infill_rotate_template": "0,30"}"#),
+            [(45.0, true), (30.0, false)]
+        );
+        // The region's own shell layers: past the one, 10° on.
+        assert_eq!(
+            read(
+                r#"{"sparse_infill_rotate_template": "B!,+10", "bottom_shell_layers": "1",
+                    "solid_infill_rotate_template": "B!,+10"}"#
+            )[0],
+            (10.0, false)
+        );
+    }
+
+    #[test]
+    fn a_bridge_over_turned_fill_lies_across_it() {
+        let read = |pattern: &str| {
+            let json = format!(r#"{{"sparse_infill_pattern": "{pattern}"}}"#);
+            InfillSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap()
+        };
+        let fixed = |angle: f64| BridgeDirection::Fixed(angle.to_radians());
+        assert_eq!(read("crosshatch").bridged_across(30.0), fixed(75.0));
+        assert_eq!(
+            read("hilbertcurve").bridged_across(30.0),
+            BridgeDirection::AcrossPattern(30f64.to_radians())
+        );
+        assert_eq!(
+            read("grid").bridged_across(30.0),
+            BridgeDirection::FromLines
+        );
+    }
 
     #[test]
     fn only_ensuring_all_of_the_vertical_shell_is_followed() {
@@ -1826,9 +1989,27 @@ mod tests {
         );
         assert!(set.unsupported.is_empty());
         // A pattern not laid here is said, and laid as joined lines.
-        let other = read(r#"{"top_surface_pattern": "concentric"}"#).unwrap();
+        let other = read(r#"{"top_surface_pattern": "spiralinset"}"#).unwrap();
         assert!(other.top_joined && !other.top_ordered);
-        assert!(other.unsupported[0].starts_with("top_surface_pattern \"concentric\""));
+        assert!(other.unsupported[0].starts_with("top_surface_pattern \"spiralinset\""));
+        // Loops, on all four kinds of solid surface and as sparse fill,
+        // the top's and the bottom's in the order set. One pattern over
+        // the whole surface is the order from the inside out.
+        let loops = read(
+            r#"{"top_surface_pattern": "concentric", "top_surface_fill_order": "inward",
+                "bottom_surface_pattern": "concentric", "bottom_surface_global_fill": "1",
+                "internal_solid_infill_pattern": "concentric", "top_surface_density": "80%",
+                "undertop_surface_pattern": "concentric", "sparse_infill_pattern": "concentric"}"#,
+        )
+        .unwrap();
+        assert!(loops.unsupported.is_empty(), "{:?}", loops.unsupported);
+        assert_eq!(loops.pattern, Pattern::Concentric);
+        assert_eq!(loops.under_top, Some((true, false, true)));
+        let laid = loops.params(0.2, false).unwrap().loops;
+        assert_eq!(
+            (laid.top, laid.bottom, laid.solid),
+            (Some(LoopOrder::Inward), Some(LoopOrder::Outward), true)
+        );
         // Archimedean chords on a top are laid as such; only the default
         // order and each surface's own middle are.
         let chords = read(r#"{"top_surface_pattern": "archimedeanchords"}"#).unwrap();
@@ -1870,7 +2051,7 @@ mod tests {
         let lines = read(r#"{"bottom_surface_fill_order": "inward"}"#).unwrap();
         assert!(lines.unsupported.is_empty());
         let centred = read(
-            r#"{"bottom_surface_pattern": "concentric", "bottom_surface_fill_order": "inward"}"#,
+            r#"{"bottom_surface_pattern": "spiralinset", "bottom_surface_fill_order": "inward"}"#,
         )
         .unwrap();
         assert_eq!(centred.unsupported.len(), 2);
@@ -1904,7 +2085,7 @@ mod tests {
         let set = |json: &str| read(json).unwrap().params(0.2, false).unwrap().under_top;
         assert_eq!(
             set(r#"{"undertop_surface_pattern": "monotonicline", "top_surface_density": "80%"}"#),
-            Some((false, true))
+            Some((false, true, false))
         );
         // Full top, two shell layers, or the default: nothing.
         assert_eq!(
@@ -1921,10 +2102,10 @@ mod tests {
         assert_eq!(set(r#"{"top_surface_density": "80%"}"#), None);
         // A pattern not laid here is said, and laid as joined lines.
         let other =
-            read(r#"{"undertop_surface_pattern": "concentric", "top_surface_density": "80%"}"#)
+            read(r#"{"undertop_surface_pattern": "spiralinset", "top_surface_density": "80%"}"#)
                 .unwrap();
-        assert_eq!(other.under_top, Some((true, false)));
-        assert!(other.unsupported[0].starts_with("undertop_surface_pattern \"concentric\""));
+        assert_eq!(other.under_top, Some((true, false, false)));
+        assert!(other.unsupported[0].starts_with("undertop_surface_pattern \"spiralinset\""));
     }
 
     #[test]
@@ -2115,8 +2296,16 @@ mod tests {
         // What is asked of a pattern and not done is said.
         for (asked, key) in [
             (
-                r#"{"sparse_infill_rotate_template": "0,90"}"#,
+                r#"{"sparse_infill_rotate_template": "+30S5"}"#,
                 "sparse_infill_rotate_template",
+            ),
+            (
+                r#"{"align_infill_direction_to_model": "1"}"#,
+                "align_infill_direction_to_model",
+            ),
+            (
+                r#"{"solid_infill_rotate_template": "D3"}"#,
+                "solid_infill_rotate_template",
             ),
             (
                 r#"{"sparse_infill_pattern": "zigzag", "fill_multiline": "2"}"#,
