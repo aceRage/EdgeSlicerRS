@@ -106,7 +106,7 @@ pub(crate) fn weave(
             }
         }
     }
-    let across = settings.dense_angle();
+    let across = settings.woven_across();
     for (depth, areas) in at_depth.iter().enumerate() {
         let angle = if depth % 2 == 0 {
             across + 90.0
@@ -325,7 +325,7 @@ pub(crate) fn over<'a>(
 /// How far beyond a topmost area the dense ones under it may go: three
 /// lines and one at their spacing (`margin`).
 pub(crate) fn margin(settings: &SupportSettings, spacing: Coord) -> Coord {
-    4 * spacing + scaled(settings.interface_spacing.max(0.0))
+    4 * spacing + scaled(settings.top_gap().max(0.0))
 }
 
 #[cfg(test)]

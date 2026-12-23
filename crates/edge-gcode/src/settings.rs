@@ -84,6 +84,9 @@ pub struct PrintSettings {
     /// Ironing lines: the process's speed, or the filament's own where
     /// it sets one (`ironing_speed`, `filament_ironing_speed`).
     pub ironing_speed: f64,
+    /// The same for the tops of supports (`support_ironing_speed`); 0 for
+    /// the ironing's own.
+    pub support_ironing_speed: f64,
     /// The part fan while ironing, in percent; none when ironing gets
     /// the layer's (`ironing_fan_speed` below zero).
     pub ironing_fan_speed: Option<f64>,
@@ -758,6 +761,7 @@ impl Default for PrintSettings {
             internal_solid_infill_speed: 100.0,
             top_surface_speed: 100.0,
             ironing_speed: 20.0,
+            support_ironing_speed: 0.0,
             ironing_fan_speed: None,
             support_interface_fan_speed: None,
             bridge_speed: 25.0,
@@ -1576,6 +1580,7 @@ impl PrintSettings {
                 Some(own) => own,
                 None => number("ironing_speed", defaults.ironing_speed)?,
             },
+            support_ironing_speed: number("support_ironing_speed", defaults.support_ironing_speed)?,
             ironing_fan_speed: first("ironing_fan_speed")?.filter(|speed| *speed >= 0.0),
             support_interface_fan_speed: first("support_material_interface_fan_speed")?
                 .filter(|speed| *speed >= 0.0),

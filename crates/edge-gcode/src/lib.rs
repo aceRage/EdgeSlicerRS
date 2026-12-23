@@ -5162,7 +5162,7 @@ impl Writer<'_> {
             if self.labelling().is_none() && !by_copy {
                 let around: Vec<&ExtrusionLoop> = layer.around.iter().collect();
                 self.around(&around)?;
-                self.support(layer, |_| true)?;
+                self.support(layer, ironing_fan, |_| true)?;
                 let islands: Vec<usize> = (0..layer.islands.len()).collect();
                 self.part_islands(layer, &homes, &islands, None, ironing_fan, picture)?;
                 continue;
@@ -5205,7 +5205,7 @@ impl Writer<'_> {
                     .map(|(around, _)| around)
                     .collect();
                 self.around(&own)?;
-                self.support(layer, |line| support_of[line] == copy)?;
+                self.support(layer, ironing_fan, |line| support_of[line] == copy)?;
                 let islands: Vec<usize> = (0..layer.islands.len())
                     .filter(|island| island_of[*island] == copy)
                     .collect();
@@ -5828,7 +5828,12 @@ impl Writer<'_> {
     /// `is_support_layer`). An object's own support speeds are its
     /// supports' (GCode.cpp `extrude_support` reads `support_speed` and
     /// the rest from the object's config).
-    fn support(&mut self, layer: &Layer<'_>, chosen: impl Fn(usize) -> bool) -> io::Result<()> {
+    fn support(
+        &mut self,
+        layer: &Layer<'_>,
+        ironing_fan: Option<u8>,
+        chosen: impl Fn(usize) -> bool,
+    ) -> io::Result<()> {
         let mut by: Vec<(Option<usize>, Vec<&ExtrusionPath>)> = Vec::new();
         for (at, line) in layer
             .support
@@ -5848,7 +5853,13 @@ impl Writer<'_> {
             if let Some(own) = own.and_then(|at| self.regions.get(at)) {
                 self.settings = own;
             }
-            let laid = self.lines(&lines, layer.support_islands);
+            // Ironing comes last of all (GCode.cpp `process_layer`, the
+            // second `extrude_support`).
+            let (ironing, rest): (Vec<_>, Vec<_>) =
+                (lines.into_iter()).partition(|line| line.role == Role::SupportIroning);
+            let laid = self
+                .lines(&rest, layer.support_islands)
+                .and_then(|()| self.ironing(&ironing, layer.support_islands, ironing_fan));
             self.settings = tool;
             laid?;
         }
@@ -7714,6 +7725,7 @@ impl Writer<'_> {
                 role,
                 Role::Support
                     | Role::SupportInterface
+                    | Role::SupportIroning
                     | Role::Skirt
                     | Role::Brim
                     | Role::PrimeTower
@@ -7770,6 +7782,18 @@ impl Writer<'_> {
                 s.ironing_speed.min(s.initial_layer_infill_speed)
             }
             Role::Ironing => s.ironing_speed,
+            // The same for the tops of supports, whose own speed wins where
+            // one is set (GCode.cpp `extrude_support`).
+            Role::SupportIroning => {
+                let own = match s.support_ironing_speed > 0.0 {
+                    true => s.support_ironing_speed,
+                    false => s.ironing_speed,
+                };
+                match first_layer && s.initial_layer_infill_speed > 0.0 {
+                    true => own.min(s.initial_layer_infill_speed),
+                    false => own,
+                }
+            }
             _ if first_layer => s.initial_layer_infill_speed,
             Role::ExternalPerimeter => self.wall_speed(self.outer_wall_speed()),
             Role::Perimeter => self.wall_speed(s.inner_wall_speed),
@@ -7850,6 +7874,7 @@ impl Writer<'_> {
             | Role::Ironing
             | Role::Support
             | Role::SupportInterface
+            | Role::SupportIroning
             | Role::PrimeTower
             | Role::PrimeLine => s.default_acceleration,
         };
@@ -9448,7 +9473,7 @@ fn run_ends(run: &[&ExtrusionPath]) -> [Point2; 2] {
 /// ironing is `no_sort`, Fill.cpp `make_ironing`).
 fn run_reversible(run: &[&ExtrusionPath]) -> bool {
     let [path] = run else { return false };
-    if path.role == Role::Ironing || path.keeps_way() {
+    if matches!(path.role, Role::Ironing | Role::SupportIroning) || path.keeps_way() {
         return false;
     }
     let [head, tail] = run_ends(run);
@@ -10033,7 +10058,7 @@ fn template_role(role: Option<Role>) -> &'static str {
         Some(Role::BottomOverSupport) => "BottomSurfaceOverSupport",
         Some(Role::BridgeInfill | Role::InternalBridge) => "BridgeInfill",
         Some(Role::GapFill) => "GapFill",
-        Some(Role::Ironing) => "Ironing",
+        Some(Role::Ironing | Role::SupportIroning) => "Ironing",
         Some(Role::Skirt) => "Skirt",
         Some(Role::Brim) => "Brim",
         Some(Role::Support) => "SupportMaterial",
@@ -10056,7 +10081,7 @@ pub fn role_name(role: Role) -> &'static str {
         Role::TopSolidInfill => "Top surface",
         Role::BottomSurface => "Bottom surface",
         Role::BottomOverSupport => "Bottom surface over support",
-        Role::Ironing => "Ironing",
+        Role::Ironing | Role::SupportIroning => "Ironing",
         Role::BridgeInfill => "Bridge",
         Role::InternalBridge => "Internal Bridge",
         Role::GapFill => "Gap infill",

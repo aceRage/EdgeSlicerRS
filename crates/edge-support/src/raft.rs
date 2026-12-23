@@ -39,7 +39,7 @@ pub struct Raft {
     pub gap: Vec<f64>,
     /// How many of `layers`, from the bed, are its base; the rest are
     /// dense. None for a raft of one layer.
-    base: usize,
+    pub(crate) base: usize,
 }
 
 impl Raft {
@@ -167,12 +167,14 @@ pub(crate) struct Reaching {
 
 /// The lines of the raft under a part whose first layer is `stands` and
 /// whose layers are `layer_height` thick, with what reaches into it of its
-/// supports; the part's middle at the origin. And what is covered on the
+/// supports, `above` what of them lies on it; the part's middle at the
+/// origin. And what is covered on the
 /// contact layer, the raft's last ([`crate::Supports::islands`]).
 pub(crate) fn lay(
     raft: &Raft,
     stands: &[ExPolygon],
     reaching: &Reaching,
+    above: &[ExPolygon],
     layer_height: f64,
     settings: &SupportSettings,
     nozzles: Option<&Nozzles>,
@@ -196,7 +198,7 @@ pub(crate) fn lay(
     let nominal = settings.flow(layer_height, false)?;
     let (open, close) = (
         nominal.spacing + settings.base_spacing,
-        nominal.spacing + settings.interface_spacing,
+        nominal.spacing + settings.top_gap(),
     );
     if settings.style == Style::Normal {
         // Squared off to the grid their columns stand on, or snug, as every
@@ -226,7 +228,6 @@ pub(crate) fn lay(
         // part spread out round it as they do without a raft.
         let top_line = line(Kind::Dense, raft.layers[0], false)?;
         let flow = top_line.flow;
-        let close = flow.spacing + settings.interface_spacing;
         let mut columns = body(0).to_vec();
         if !columns.is_empty() {
             let trimming =
@@ -245,15 +246,10 @@ pub(crate) fn lay(
         }
         let from = out[0].len();
         let top = union(&contact, &reaching.beside)?;
-        fill(
-            &top,
-            close,
-            raft.dense_angle(0, angle),
-            Role::SupportInterface,
-            &flow,
-            Laid::Base,
-            &mut out[0],
-        )?;
+        let close = flow.spacing + settings.top_gap();
+        let angle = raft.dense_angle(0, angle);
+        contact_layer(&top, settings, close, angle, &flow, &mut out[0])?;
+        crate::dense::iron(&top, above, settings, 0, &flow, &mut out[0])?;
         top_line.ask(&mut out[0][from..]);
         return Ok((out, union(&top, &columns)?));
     }
@@ -334,24 +330,42 @@ pub(crate) fn lay(
             let own_line = line(Kind::Dense, raft.layers[index], false)?;
             let flow = own_line.flow;
             let close = match nozzles {
-                Some(_) => flow.spacing + settings.interface_spacing,
+                Some(_) => flow.spacing + settings.top_gap(),
                 None => close,
             };
             let from = paths.len();
-            fill(
-                &area,
-                close,
-                raft.dense_angle(index, angle),
-                Role::SupportInterface,
-                &flow,
-                Laid::Base,
-                paths,
-            )?;
+            let angle = raft.dense_angle(index, angle);
+            if index + 1 == count {
+                contact_layer(&area, settings, close, angle, &flow, paths)?;
+                let turn = crate::dense::in_raft(raft);
+                crate::dense::iron(&area, above, settings, turn, &flow, paths)?;
+            } else {
+                let role = Role::SupportInterface;
+                fill(&area, close, angle, role, &flow, Laid::Base, paths)?;
+            }
             own_line.ask(&mut paths[from..]);
         }
     }
     let covered = union(&union(&contact, &reaching.beside)?, body(count - 1))?;
     Ok((out, covered))
+}
+
+/// The raft's layer under the part, in the pattern of the supports' dense
+/// layers (`filler_raft_contact`). It is the object's, whatever its parts
+/// have for theirs.
+fn contact_layer(
+    area: &[ExPolygon],
+    settings: &SupportSettings,
+    spacing: f64,
+    angle: f64,
+    flow: &Flow,
+    paths: &mut Vec<ExtrusionPath>,
+) -> Result<(), SupportError> {
+    if settings.interface_top_layers > 0 {
+        return crate::dense::lay_along(area, settings, spacing, angle, flow, paths);
+    }
+    let role = Role::SupportInterface;
+    fill(area, spacing, angle, role, flow, Laid::Base, paths)
 }
 
 /// The body of a support on the bed grown by `spread`, off `trimming`: in

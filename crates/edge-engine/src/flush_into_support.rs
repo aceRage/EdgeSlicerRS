@@ -269,7 +269,7 @@ pub(crate) fn plan(
         for (line, path) in lines.iter().enumerate() {
             let (asked, copy) = (support_filament[layer][line], copies[layer][line]);
             let objects = if dense[copy] > count { 1 } else { dense[copy] };
-            if path.role == Role::SupportInterface && asked != 0 && asked != objects {
+            if path.role != Role::Support && asked != 0 && asked != objects {
                 parts_own[alike[copy]] = true;
             }
         }

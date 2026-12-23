@@ -1193,7 +1193,7 @@ const LAYERING_FOLLOWED: [&str; 2] = ["layer_height", "precise_z_height"];
 /// PrintObject.cpp), and how fast its supports are laid as they are
 /// written (GCode.cpp `extrude_support`). The settings its supports are
 /// made by come with them ([`support_keys`]).
-const OBJECT_WIDE: [&str; 24] = [
+const OBJECT_WIDE: [&str; 25] = [
     "circle_compensation_manual_offset",
     // What a support line is laid with, beside its speeds.
     "default_acceleration",
@@ -1217,6 +1217,7 @@ const OBJECT_WIDE: [&str; 24] = [
     "small_support_perimeter_speed",
     "small_support_perimeter_threshold",
     "support_interface_speed",
+    "support_ironing_speed",
     "support_speed",
     "xy_contour_compensation",
     "xy_hole_compensation",
@@ -1224,25 +1225,25 @@ const OBJECT_WIDE: [&str; 24] = [
 
 /// What a part may set of its supports that is followed for the dense
 /// layers that hold it up or stand on it ([`support_groups`]).
-const PART_SUPPORT_FOLLOWED: [&str; 6] = [
+const PART_SUPPORT_FOLLOWED: [&str; 11] = [
     "support_bottom_interface_spacing",
     "support_interface_bottom_layers",
     "support_interface_filament",
     "support_interface_loop_pattern",
+    "support_interface_pattern",
     "support_interface_spacing",
     "support_interface_top_layers",
-];
-
-/// The rest of what the reference has a part set of its supports
-/// (PrintConfig.cpp `part_support_keys`; `over_support_surfaces` and its
-/// like are followed region by region): object-wide there too, but for the
-/// pattern and the ironing, which are not done here at all.
-const PART_SUPPORT_OTHER: [&str; 8] = [
-    "support_interface_pattern",
     "support_ironing",
     "support_ironing_flow",
     "support_ironing_pattern",
     "support_ironing_spacing",
+];
+
+/// The rest of what the reference has a part set of its supports
+/// (PrintConfig.cpp `part_support_keys`; `over_support_surfaces` and its
+/// like are followed region by region): object-wide there too, which keeps
+/// them with the part and says so.
+const PART_SUPPORT_OTHER: [&str; 3] = [
     "support_style",
     "support_threshold_angle",
     "support_top_z_distance",
@@ -1327,8 +1328,6 @@ fn support_keys() -> &'static BTreeSet<String> {
             ("enforce_support_layers", "3"),
             ("independent_support_layer_height", "1"),
             ("support_base_pattern", "honeycomb"),
-            ("support_interface_pattern", "concentric"),
-            ("support_ironing", "1"),
         ];
         let not_done = |key: &str| {
             (asked.iter().filter(|(own, _)| *own == key)).any(|(key, value)| {

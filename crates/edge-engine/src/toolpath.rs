@@ -117,7 +117,7 @@ impl From<Role> for Feature {
             Role::SparseInfill => Feature::SparseInfill,
             Role::SolidInfill => Feature::SolidInfill,
             Role::TopSolidInfill => Feature::TopSurface,
-            Role::Ironing => Feature::Ironing,
+            Role::Ironing | Role::SupportIroning => Feature::Ironing,
             Role::BottomSurface => Feature::BottomSurface,
             Role::BottomOverSupport => Feature::BottomSurfaceOverSupport,
             Role::BridgeInfill => Feature::Bridge,
@@ -719,6 +719,7 @@ mod tests {
             Role::Brim,
             Role::Support,
             Role::SupportInterface,
+            Role::SupportIroning,
             Role::PrimeTower,
             Role::PrimeLine,
         ] {
