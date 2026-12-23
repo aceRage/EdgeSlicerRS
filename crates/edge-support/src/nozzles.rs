@@ -1,0 +1,731 @@
+//! Supports on a plate printed from nozzles of two sizes: which filament
+//! lays each of their lines, as wide as its nozzle asks, and which of
+//! their layers a larger nozzle lays as one, like the part's own slabs
+//! (SupportMergePlan.cpp `make_support_merge_plan`,
+//! `merge_support_layers_multi_diameter`; TreeSupport.cpp
+//! `fold_base_areas_multi_diameter`, which comes to the same here).
+//!
+//! The areas are worked out as on any plate, a layer at a time, and are
+//! folded together before lines are laid in them:
+//!
+//! - Dense layers from the part down: one that no nozzle meant for it lays
+//!   at its height is taken together with those under it, as many as the
+//!   nozzle's ladder has ending there, or into the one over it.
+//! - Bodies likewise, each slab as wide as its top layer, without what is
+//!   dense in any of its layers and clear of the part over its whole
+//!   height. What a slab leaves of the layers in it stays as it is.
+//! - A dense layer whose body went into a slab that ends further down is
+//!   laid down to there.
+//!
+//! What is chosen for no nozzle here (`support_filament` 0) is laid by the
+//! part's own filament, and where that lays no line so thin, by the finest
+//! nozzle that has something else to print there. The reference leaves
+//! those lines to whichever filament the layer starts with, as wide as the
+//! first extruder's nozzle asks, whichever lays them.
+
+use edge_clip::Join;
+use edge_config::FloatOrPercent;
+use edge_extrusion::{ExtrusionPath, Flow, LineWidths};
+use edge_geom::{ExPolygon, scaled};
+use rayon::prelude::*;
+
+use crate::{Job, NEIGHBOUR_GAP, SupportError, SupportSettings};
+
+const EPSILON: f64 = 1e-4;
+
+/// A filament, and how the nozzle it prints from lays supports.
+#[derive(Clone, Debug)]
+pub struct Nozzle {
+    /// Counted from 1.
+    pub filament: usize,
+    pub diameter: f64,
+    /// Its process's widths, those of the plate's where it has none.
+    pub line_width: FloatOrPercent,
+    pub support_line_width: FloatOrPercent,
+    pub initial_layer_line_width: FloatOrPercent,
+    /// The least and the most it lays in one, in mm.
+    pub heights: (f64, f64),
+    /// The first and the last of the part's layers it takes together, from
+    /// the bed up; none where it lays every layer.
+    pub bands: Option<Vec<(usize, usize)>>,
+    pub soluble: bool,
+}
+
+impl Nozzle {
+    fn lays(&self, height: f64) -> bool {
+        height >= self.heights.0 - EPSILON && height <= self.heights.1 + EPSILON
+    }
+
+    /// The lowest layer of what it lays in one on `top`.
+    fn band(&self, top: usize) -> Option<usize> {
+        match &self.bands {
+            None => Some(top),
+            Some(bands) => {
+                (bands.binary_search_by_key(&top, |band| band.1).ok()).map(|at| bands[at].0)
+            }
+        }
+    }
+}
+
+/// What lays the supports of one object. Layers are the part's own, from
+/// the first on the bed or on its raft.
+#[derive(Clone, Debug, Default)]
+pub struct Nozzles {
+    pub all: Vec<Nozzle>,
+    /// By layer, which of `all` the part is printed in there.
+    pub own: Vec<Vec<usize>>,
+    /// Those chosen for the bodies and for the dense layers.
+    pub body: Option<usize>,
+    pub dense: Option<usize>,
+    /// The height of each layer, in mm.
+    pub heights: Vec<f64>,
+    /// By layer, the areas of the part's slabs it is in.
+    pub slabs: Vec<Vec<ExPolygon>>,
+    /// By layer, the finest nozzle's filament that prints something on the
+    /// plate there.
+    pub beside: Vec<Option<usize>>,
+}
+
+/// What a line is part of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Kind {
+    Body,
+    Dense,
+}
+
+/// How a line is laid.
+pub(crate) struct Line {
+    pub flow: Flow,
+    /// The filament it is asked for, where that is settled here.
+    filament: Option<u32>,
+}
+
+impl Line {
+    /// Has `lines` laid in its filament, where that is settled.
+    pub(crate) fn ask(&self, lines: &mut [ExtrusionPath]) {
+        if let Some(filament) = self.filament {
+            for line in lines {
+                line.part = filament;
+            }
+        }
+    }
+}
+
+impl Nozzles {
+    fn chosen(&self, kind: Kind) -> Option<usize> {
+        match kind {
+            Kind::Body => self.body,
+            Kind::Dense => self.dense,
+        }
+    }
+
+    /// `settings` with the widths of the nozzle chosen for the bodies, by
+    /// which the areas are made; none where none is.
+    pub(crate) fn widened(&self, settings: &SupportSettings) -> Option<SupportSettings> {
+        let nozzle = self.all.get(self.body?)?;
+        Some(SupportSettings {
+            support_line_width: nozzle.support_line_width,
+            line_width: nozzle.line_width,
+            initial_layer_line_width: nozzle.initial_layer_line_width,
+            nozzle_diameter: nozzle.diameter,
+            ..settings.clone()
+        })
+    }
+
+    /// Which lays a line `height` mm high that nothing was planned for, on
+    /// `layer`; none for a raft's.
+    fn thin(&self, layer: Option<usize>, height: f64, chosen: Option<usize>) -> usize {
+        if let Some(chosen) = chosen {
+            return chosen;
+        }
+        let here = (layer.and_then(|at| self.own.get(at)))
+            .filter(|own| !own.is_empty())
+            .or_else(|| self.own.iter().find(|own| !own.is_empty()));
+        let own = here.map_or(&[][..], Vec::as_slice);
+        let lays = |at: &usize| self.all[*at].lays(height);
+        // On the bed and in a raft each prints what there is.
+        let whole = layer.unwrap_or(0) == 0;
+        let steady =
+            (own.iter().copied()).find(|at| lays(at) && (whole || self.all[*at].bands.is_none()));
+        let beside = || (layer.and_then(|at| self.beside.get(at).copied().flatten())).filter(lays);
+        let any = || {
+            let off = |at: &usize| {
+                let (least, most) = self.all[*at].heights;
+                (least - height).max(height - most).max(0.0)
+            };
+            (0..self.all.len())
+                .filter(|at| !self.all[*at].soluble)
+                .min_by(|a, b| off(a).total_cmp(&off(b)))
+        };
+        steady
+            .or_else(beside)
+            .or_else(|| own.iter().copied().find(&lays))
+            .or_else(any)
+            .or_else(|| own.first().copied())
+            .unwrap_or(0)
+    }
+
+    /// The lines of nozzle `at`, `height` mm high.
+    fn line(
+        &self,
+        at: usize,
+        height: f64,
+        first_layer: bool,
+        settings: &SupportSettings,
+    ) -> Result<Line, SupportError> {
+        let Some(nozzle) = self.all.get(at) else {
+            return plain(settings, height, first_layer);
+        };
+        let flow = Flow::from_widths(
+            &LineWidths {
+                line_width: nozzle.line_width,
+                initial_layer_line_width: nozzle.initial_layer_line_width,
+                nozzle_diameter: nozzle.diameter,
+            },
+            nozzle.support_line_width,
+            Flow::auto_width(nozzle.diameter),
+            height,
+            first_layer,
+        )?;
+        Ok(Line {
+            flow,
+            filament: Some(nozzle.filament as u32),
+        })
+    }
+
+    /// The lines of a raft's layer.
+    fn of_raft(
+        &self,
+        kind: Kind,
+        height: f64,
+        first_layer: bool,
+        settings: &SupportSettings,
+    ) -> Result<Line, SupportError> {
+        self.line(
+            self.thin(None, height, self.chosen(kind)),
+            height,
+            first_layer,
+            settings,
+        )
+    }
+
+    /// Which of `all` may lay a support of `kind` that goes through layers
+    /// `low..=top`: the one chosen, else the part's own there.
+    fn candidates(&self, kind: Kind, top: usize, low: usize) -> Vec<usize> {
+        if let Some(chosen) = self.chosen(kind) {
+            // One that dissolves is laid as it comes for a body.
+            let skip = kind == Kind::Body && self.all[chosen].soluble;
+            return if skip { Vec::new() } else { vec![chosen] };
+        }
+        let within = |low: usize, top: usize| {
+            let mut found: Vec<usize> = Vec::new();
+            let top = top.min(self.own.len().saturating_sub(1));
+            for at in self.own.iter().take(top + 1).skip(low).flatten() {
+                if !self.all[*at].soluble && !found.contains(at) {
+                    found.push(*at);
+                }
+            }
+            found
+        };
+        let found = within(low, top);
+        if found.is_empty() {
+            return within(low.saturating_sub(1), top + 1);
+        }
+        found
+    }
+
+    /// The nozzle that lays layers `low..=top` in one: the largest for a
+    /// body, the finest for a dense layer.
+    fn slab(&self, kind: Kind, top: usize, low: usize) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        for at in self.candidates(kind, top, low) {
+            if self.all[at].band(top) != Some(low) {
+                continue;
+            }
+            let better = best.is_none_or(|best| match kind {
+                Kind::Body => self.all[at].diameter > self.all[best].diameter,
+                Kind::Dense => self.all[at].diameter < self.all[best].diameter,
+            });
+            if better {
+                best = Some(at);
+            }
+        }
+        best
+    }
+
+    /// The lowest layer any of them takes together with `top`.
+    fn reach(&self, kind: Kind, top: usize, low: usize) -> Option<usize> {
+        (self.candidates(kind, top, low).into_iter())
+            .filter_map(|at| self.all[at].band(top))
+            .min()
+    }
+
+    fn height(&self, top: usize, low: usize) -> f64 {
+        self.heights[low..=top].iter().sum()
+    }
+}
+
+/// A line as the settings have it, whichever nozzle lays it.
+fn plain(settings: &SupportSettings, height: f64, first: bool) -> Result<Line, SupportError> {
+    Ok(Line {
+        flow: settings.flow(height, first)?,
+        filament: None,
+    })
+}
+
+/// The lines of a raft's layer `height` mm high.
+pub(crate) fn raft_line(
+    nozzles: Option<&Nozzles>,
+    kind: Kind,
+    height: f64,
+    first_layer: bool,
+    settings: &SupportSettings,
+) -> Result<Line, SupportError> {
+    match nozzles {
+        Some(nozzles) => nozzles.of_raft(kind, height, first_layer, settings),
+        None => plain(settings, height, first_layer),
+    }
+}
+
+/// Some areas of a support, laid in one with the `down` layers under them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Piece {
+    pub areas: Vec<ExPolygon>,
+    pub down: usize,
+}
+
+/// What of a support is on one layer.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Level {
+    /// Dense layers over the part.
+    pub feet: Piece,
+    /// The topmost dense layers and those under them, where a support has
+    /// them apart.
+    pub contact: Piece,
+    pub dense: Piece,
+    /// The body as it was made, and what of it is laid in a slab.
+    pub body: Piece,
+    pub slab: Piece,
+    /// The nozzles planned for what is dense and for the slab.
+    pub dense_by: Option<usize>,
+    pub slab_by: Option<usize>,
+}
+
+impl Level {
+    fn tops(&self) -> [&Piece; 2] {
+        [&self.contact, &self.dense]
+    }
+
+    fn has_top(&self) -> bool {
+        self.tops().iter().any(|piece| !piece.areas.is_empty())
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.has_top() && self.body.areas.is_empty()
+    }
+
+    fn faces(&self) -> [&Piece; 3] {
+        [&self.feet, &self.contact, &self.dense]
+    }
+
+    /// All of it.
+    pub(crate) fn covered(&self) -> Result<Vec<ExPolygon>, SupportError> {
+        let all: Vec<ExPolygon> = (self.faces().into_iter())
+            .chain([&self.body, &self.slab])
+            .flat_map(|piece| piece.areas.iter().cloned())
+            .collect();
+        Ok(edge_clip::union_ex(&all)?)
+    }
+}
+
+impl Job<'_> {
+    /// The lines of `kind` on layer `index`, a raft's layers counted, laid
+    /// in one with the `down` layers under it. `own` has the settings of
+    /// the dense layers' part, where that is one of several.
+    pub(crate) fn line(
+        &self,
+        kind: Kind,
+        index: usize,
+        down: usize,
+        planned: Option<&Level>,
+        own: Option<&SupportSettings>,
+    ) -> Result<Line, SupportError> {
+        let first_layer = index == 0;
+        let Some(nozzles) = self.nozzles else {
+            return plain(self.settings, self.height_of(index), first_layer);
+        };
+        let Some(layer) = index.checked_sub(self.ground()) else {
+            return nozzles.of_raft(kind, self.height_of(index), first_layer, self.settings);
+        };
+        let height = nozzles.height(layer, layer - down);
+        let planned = planned.and_then(|level| match kind {
+            Kind::Dense => level.dense_by,
+            Kind::Body if down > 0 => level.slab_by,
+            Kind::Body => None,
+        });
+        let at = planned.unwrap_or_else(|| {
+            // A part may have its dense layers in a filament of its own.
+            let chosen = match own.filter(|_| kind == Kind::Dense) {
+                Some(own) => (nozzles.all.iter())
+                    .position(|nozzle| nozzle.filament == own.interface_filament),
+                None => nozzles.chosen(kind),
+            };
+            nozzles.thin(Some(layer), height, chosen)
+        });
+        nozzles.line(at, height, first_layer, self.settings)
+    }
+
+    /// Folds what a larger nozzle lays in one; `levels` are the supports'
+    /// layers from the part's first on. The first layer is laid as it is,
+    /// and so is what is dense where `tops` is false.
+    pub(crate) fn fold(&self, levels: &mut [Level], tops: bool) -> Result<(), SupportError> {
+        let Some(nozzles) = self.nozzles else {
+            return Ok(());
+        };
+        if levels.iter().skip(1).all(Level::is_empty) {
+            return Ok(());
+        }
+        let near = (self.slices[self.ground()..].par_iter())
+            .map(|slice| edge_clip::offset(slice, scaled(self.settings.xy_distance), Join::MITER))
+            .collect::<Result<_, _>>()?;
+        let fold = Fold {
+            job: self,
+            nozzles,
+            near,
+        };
+        if tops {
+            fold.tops(levels)?;
+        }
+        fold.bodies(levels)?;
+        if tops {
+            fold.land(levels)?;
+        }
+        Ok(())
+    }
+}
+
+struct Fold<'a> {
+    job: &'a Job<'a>,
+    nozzles: &'a Nozzles,
+    /// The part on each of its layers with the distance kept beside it.
+    near: Vec<Vec<ExPolygon>>,
+}
+
+fn minus(area: &[ExPolygon], taken: &[ExPolygon]) -> Result<Vec<ExPolygon>, SupportError> {
+    if area.is_empty() || taken.is_empty() {
+        return Ok(area.to_vec());
+    }
+    Ok(edge_clip::difference(area, taken)?)
+}
+
+impl Fold<'_> {
+    /// Where nothing may be that is laid in one through `low..=top`: near
+    /// the part on any of these layers, and in the gap over what of it lies
+    /// under them. (The reference leaves that gap to chance.)
+    fn clearance(&self, low: usize, top: usize) -> Result<Vec<ExPolygon>, SupportError> {
+        let mut near: Vec<ExPolygon> = self.near[low..=top.min(self.near.len() - 1)]
+            .iter()
+            .flatten()
+            .cloned()
+            .collect();
+        let slices = &self.job.slices[self.job.ground()..];
+        for under in &slices[low.saturating_sub(self.job.gap_below)..low] {
+            near.extend(edge_clip::offset(
+                under,
+                scaled(NEIGHBOUR_GAP),
+                Join::MITER,
+            )?);
+        }
+        Ok(edge_clip::union_ex(&near)?)
+    }
+
+    /// Where the part begins in the gap over `top`: what was placed lower
+    /// for it is not to be lifted there.
+    fn gap_over(&self, top: usize) -> Result<Vec<ExPolygon>, SupportError> {
+        let mut zone = Vec::new();
+        for layer in top + 1..=top + self.job.gap_above {
+            zone.extend(self.near.get(layer).into_iter().flatten().cloned());
+            if let Some(slabs) = self.nozzles.slabs.get(layer).filter(|own| !own.is_empty()) {
+                zone.extend(edge_clip::offset(
+                    slabs,
+                    scaled(self.job.settings.xy_distance),
+                    Join::MITER,
+                )?);
+            }
+        }
+        Ok(edge_clip::union_ex(&zone)?)
+    }
+
+    /// The nozzle that lays the dense layers `low..=top` in one, and what
+    /// is dense over the part on `top` as high as that layer.
+    fn dense(&self, level: &Level, top: usize, low: usize) -> Option<usize> {
+        (self.nozzles.slab(Kind::Dense, top, low)).filter(|at| self.feet_fit(level, top, *at))
+    }
+
+    fn feet_fit(&self, level: &Level, top: usize, at: usize) -> bool {
+        level.feet.areas.is_empty() || self.nozzles.all[at].lays(self.nozzles.heights[top])
+    }
+
+    fn tops(&self, levels: &mut [Level]) -> Result<(), SupportError> {
+        let mut top = levels.len();
+        while top > 1 {
+            top -= 1;
+            if !levels[top].has_top() {
+                continue;
+            }
+            if let Some(at) = self.dense(&levels[top], top, top) {
+                levels[top].dense_by = Some(at);
+                continue;
+            }
+            let mut low = top;
+            let mut found = None;
+            while found.is_none() && low > 1 && !levels[low - 1].is_empty() {
+                if (self.nozzles.reach(Kind::Dense, top, low - 1)).is_none_or(|most| most > low - 1)
+                {
+                    break;
+                }
+                low -= 1;
+                found = self.dense(&levels[top], top, low);
+            }
+            if let Some(at) = found
+                && self.join(levels, top, low, at)?
+            {
+                // On with the highest that kept something in the gap.
+                top = (low..top)
+                    .rev()
+                    .find(|under| levels[*under].has_top())
+                    .map_or(low, |under| under + 1);
+                continue;
+            }
+            // Or into the one over it.
+            let Some(over) = (top + 1..levels.len()).find(|over| levels[*over].has_top()) else {
+                continue;
+            };
+            let reaches = (levels[over].tops().iter())
+                .filter(|piece| !piece.areas.is_empty())
+                .any(|piece| over - piece.down <= top + 1);
+            if reaches && let Some(at) = self.dense(&levels[over], over, top) {
+                self.join(levels, over, top, at)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Lays what is dense on layers `low..=top` in one. False where the
+    /// part leaves no room for it.
+    fn join(
+        &self,
+        levels: &mut [Level],
+        top: usize,
+        low: usize,
+        at: usize,
+    ) -> Result<bool, SupportError> {
+        let gap = self.gap_over(top)?;
+        let mut all = Vec::new();
+        for (layer, level) in levels.iter().enumerate().take(top + 1).skip(low) {
+            for piece in level.tops() {
+                if layer == top {
+                    all.extend(piece.areas.iter().cloned());
+                } else {
+                    all.extend(minus(&piece.areas, &gap)?);
+                }
+            }
+        }
+        let slab = minus(&edge_clip::union_ex(&all)?, &self.clearance(low, top)?)?;
+        if slab.is_empty() {
+            return Ok(false);
+        }
+        for (layer, level) in levels.iter_mut().enumerate().take(top + 1).skip(low) {
+            level.body.areas = minus(&level.body.areas, &slab)?;
+            level.dense_by = None;
+            let contact = !level.contact.areas.is_empty();
+            for piece in [&mut level.contact, &mut level.dense] {
+                piece.areas = if layer == top || gap.is_empty() {
+                    Vec::new()
+                } else {
+                    minus(&edge_clip::intersection(&piece.areas, &gap)?, &slab)?
+                };
+            }
+            if layer == top {
+                let piece = if contact {
+                    &mut level.contact
+                } else {
+                    &mut level.dense
+                };
+                *piece = Piece {
+                    areas: slab.clone(),
+                    down: top - low,
+                };
+                level.dense_by = Some(at);
+            }
+        }
+        Ok(true)
+    }
+
+    fn bodies(&self, levels: &mut [Level]) -> Result<(), SupportError> {
+        let mut top = levels.len();
+        while top > 1 {
+            top -= 1;
+            if levels[top].body.areas.is_empty() {
+                continue;
+            }
+            // Down to the last that ends a slab: heights between may be no
+            // nozzle's and still lead to one.
+            let mut found = None;
+            let mut low = top;
+            while low > 1 && !levels[low - 1].body.areas.is_empty() {
+                if (self.nozzles.reach(Kind::Body, top, low - 1)).is_none_or(|most| most > low - 1)
+                {
+                    break;
+                }
+                low -= 1;
+                if let Some(at) = self.nozzles.slab(Kind::Body, top, low) {
+                    found = Some((low, at));
+                }
+            }
+            if let Some((low, at)) = found {
+                self.join_bodies(levels, top, low, at)?;
+                top = low;
+            }
+        }
+        Ok(())
+    }
+
+    fn join_bodies(
+        &self,
+        levels: &mut [Level],
+        top: usize,
+        low: usize,
+        at: usize,
+    ) -> Result<(), SupportError> {
+        let dense: Vec<ExPolygon> = (levels[low..=top].iter())
+            .flat_map(Level::faces)
+            .flat_map(|piece| piece.areas.iter().cloned())
+            .collect();
+        let slab = minus(&levels[top].body.areas, &edge_clip::union_ex(&dense)?)?;
+        let slab = minus(&slab, &self.clearance(low, top)?)?;
+        // Where a line of that nozzle fits; the reference lays nothing where
+        // none does.
+        let line =
+            self.nozzles
+                .line(at, self.nozzles.height(top, low), false, self.job.settings)?;
+        let mut wide = Vec::with_capacity(slab.len());
+        for piece in slab {
+            let inner = edge_clip::offset(
+                std::slice::from_ref(&piece),
+                -line.flow.scaled_width() / 2,
+                Join::MITER,
+            )?;
+            if !inner.is_empty() {
+                wide.push(piece);
+            }
+        }
+        if wide.is_empty() {
+            return Ok(());
+        }
+        // What is narrower than this beside a slab is the slant of a column
+        // from one layer to the next, or lies right by the part.
+        let least = scaled(self.job.settings.flow(self.job.layer_height, false)?.width);
+        for layer in low..=top {
+            let mut landing: Vec<ExPolygon> = Vec::new();
+            for (over, level) in levels.iter().enumerate().take(top + 1).skip(layer + 1) {
+                for piece in level.faces() {
+                    if over - piece.down > layer {
+                        landing.extend(piece.areas.iter().cloned());
+                    }
+                }
+            }
+            let body = &mut levels[layer].body.areas;
+            let mut kept = if landing.is_empty() {
+                Vec::new()
+            } else {
+                edge_clip::intersection(body, &edge_clip::union_ex(&landing)?)?
+            };
+            for island in edge_clip::union_ex(body)? {
+                let island = std::slice::from_ref(&island);
+                let rest = minus(island, &wide)?;
+                if edge_clip::intersection(island, &wide)?.is_empty() {
+                    kept.extend(rest);
+                } else {
+                    kept.extend(edge_clip::opening(&rest, least, Join::MITER)?);
+                }
+            }
+            *body = minus(&edge_clip::union_ex(&kept)?, &wide)?;
+        }
+        levels[top].slab = Piece {
+            areas: wide,
+            down: top - low,
+        };
+        levels[top].slab_by = Some(at);
+        Ok(())
+    }
+
+    /// Lays what is dense down to the support it stands on, where a slab
+    /// that was cut out under it ends further down.
+    fn land(&self, levels: &mut [Level]) -> Result<(), SupportError> {
+        for top in (1..levels.len()).rev() {
+            for contact in [true, false] {
+                let level = &levels[top];
+                let piece = if contact {
+                    &level.contact
+                } else {
+                    &level.dense
+                };
+                if piece.areas.is_empty() {
+                    continue;
+                }
+                let low = top - piece.down;
+                let Some(most) = self.nozzles.reach(Kind::Dense, top, low) else {
+                    continue;
+                };
+                if most >= low {
+                    continue;
+                }
+                let mut lands = None;
+                for under in (most.saturating_sub(1)..top).rev() {
+                    let own = &levels[under];
+                    let mut meets = false;
+                    for other in own.faces().into_iter().chain([&own.body, &own.slab]) {
+                        meets |= !other.areas.is_empty()
+                            && !edge_clip::intersection(&other.areas, &piece.areas)?.is_empty();
+                    }
+                    if meets {
+                        lands = Some(under);
+                        break;
+                    }
+                }
+                let Some(to) = lands.map(|under| under + 1).filter(|to| *to < low) else {
+                    continue;
+                };
+                let mut by_part = false;
+                for near in &self.near[to..low] {
+                    by_part |= !edge_clip::intersection(near, &piece.areas)?.is_empty();
+                }
+                if by_part {
+                    continue;
+                }
+                let Some(at) = self.dense(level, top, to) else {
+                    continue;
+                };
+                let beside = if contact {
+                    &level.dense
+                } else {
+                    &level.contact
+                };
+                let height = self.nozzles.height(top, top - beside.down);
+                if !beside.areas.is_empty() && !self.nozzles.all[at].lays(height) {
+                    continue;
+                }
+                let level = &mut levels[top];
+                let piece = if contact {
+                    &mut level.contact
+                } else {
+                    &mut level.dense
+                };
+                piece.down = top - to;
+                level.dense_by = Some(at);
+            }
+        }
+        Ok(())
+    }
+}

@@ -164,6 +164,9 @@ const SILENT: &[Silent] = &[
     // chute, a tower for each object printed by object, and the nozzle's
     // run-in.
     silent("flush_into_prime_tower", Is("0")).many(Many::Printing),
+    // ToolOrdering.cpp `mark_wiping_extrusions`: walls and fill of an object
+    // laid in the filament just changed to, with a prime tower or without.
+    silent("flush_into_objects", Is("0")).many(Many::Printing),
     gate(
         "prime_tower_per_object",
         Is("0"),
@@ -575,6 +578,29 @@ mod tests {
         .unwrap();
         let said = notes(&off, 1);
         assert!(said.is_empty(), "{said:?}");
+    }
+
+    #[test]
+    fn flushing_into_objects_is_said_where_filaments_change() {
+        let set = |on: &str| {
+            Settings::from_json(&format!(r#"{{"flush_into_objects": "{on}"}}"#)).unwrap()
+        };
+        // With no prime tower asked for: the reference does it without one.
+        assert_eq!(
+            notes(&set("1"), 2),
+            [
+                "flush_into_objects \"1\": not followed; the print is made as if it were \"0\""
+                    .to_owned()
+            ]
+        );
+        assert!(notes(&set("1"), 1).is_empty());
+        assert!(notes(&set("0"), 2).is_empty());
+        assert_eq!(
+            note_where_set("flush_into_objects", "object \"a\"").as_deref(),
+            Some(
+                "flush_into_objects: set on object \"a\", not followed; the print is made as if it were \"0\""
+            )
+        );
     }
 
     #[test]

@@ -516,10 +516,21 @@ fn the_flushing_volumes_dialog_reads_recalculates_and_sets_in_one_step() {
 /// `THREE_PLATES` as a project made elsewhere may come: its filaments'
 /// colours named, no flushing volumes and no multiplier.
 fn without_flushing_volumes(dir: &Path) -> std::path::PathBuf {
+    with_settings(dir, |settings| {
+        settings.remove("flush_volumes_matrix");
+        settings.remove("flush_multiplier");
+    })
+}
+
+/// `THREE_PLATES` with its settings changed.
+fn with_settings(
+    dir: &Path,
+    change: impl Fn(&mut serde_json::Map<String, Value>),
+) -> std::path::PathBuf {
     use std::io::{Read, Write};
     let mut from =
         zip::ZipArchive::new(std::fs::File::open(reference(THREE_PLATES)).unwrap()).unwrap();
-    let path = dir.join("no_matrix.3mf");
+    let path = dir.join("changed.3mf");
     let mut to = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
     let stored =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -531,8 +542,7 @@ fn without_flushing_volumes(dir: &Path) -> std::path::PathBuf {
         if name == "Metadata/project_settings.config" {
             let mut settings: serde_json::Map<String, Value> =
                 serde_json::from_slice(&bytes).unwrap();
-            settings.remove("flush_volumes_matrix");
-            settings.remove("flush_multiplier");
+            change(&mut settings);
             bytes = serde_json::to_vec_pretty(&settings).unwrap();
         }
         to.start_file(name, stored).unwrap();
@@ -643,4 +653,383 @@ fn a_project_without_flushing_volumes_shows_slices_and_saves_those_worked_out() 
         json!({ "op": "flush", "matrix": matrix, "multiplier": 1.0 }),
     );
     assert_eq!(same["done"], Value::Null);
+}
+
+/// The twelve triangles of a box, facing out.
+fn cuboid(low: [f32; 3], high: [f32; 3]) -> Vec<[[f32; 3]; 3]> {
+    let corner = |at: usize| -> [f32; 3] {
+        std::array::from_fn(|axis| {
+            if at >> axis & 1 == 1 {
+                high[axis]
+            } else {
+                low[axis]
+            }
+        })
+    };
+    // Bottom, top, front, back, left, right.
+    [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ]
+    .into_iter()
+    .flat_map(|[a, b, c, d]| [[a, b, c], [a, c, d]])
+    .map(|face| face.map(corner))
+    .collect()
+}
+
+/// A project of four filaments with everything that can name one set to
+/// some of them.
+fn in_every_way(session: &Arc<Session>, dir: &Path) -> u64 {
+    use edge_engine::{
+        CustomGcode, CustomItem, CustomKind, CustomMode, LayerRange, Model, PaintKind,
+    };
+    let path = dir.join("tower.stl");
+    let soup = [
+        ([100.0, 100.0, 0.0], [112.0, 112.0, 1.0]),
+        ([100.0, 100.0, 1.0], [112.0, 112.0, 2.0]),
+        ([130.0, 100.0, 0.0], [142.0, 112.0, 2.0]),
+    ]
+    .into_iter()
+    .flat_map(|(low, high)| cuboid(low, high));
+    let facets: String = soup
+        .map(|corners| {
+            let corners = corners.map(|[x, y, z]| format!("vertex {x} {y} {z}\n"));
+            format!(
+                "facet normal 0 0 0\nouter loop\n{}endloop\nendfacet\n",
+                corners.concat()
+            )
+        })
+        .collect();
+    std::fs::write(&path, format!("solid tower\n{facets}endsolid tower\n")).unwrap();
+    let id = open(session, &path);
+    let presets = choose_presets(session, id);
+    for _ in 0..3 {
+        filaments(session, id, json!({ "op": "add" }));
+    }
+    let edit = |model: &mut Model| {
+        let tower = model.objects()[0].id();
+        model.split_to_parts(None, tower).unwrap();
+        let parts = model.objects()[0].shape().part_ids().to_vec();
+        model.rename(None, tower, "Tower").unwrap();
+        model.set_filament(None, tower, 3).unwrap();
+        (model.set_part_filament(None, tower, &parts[1..2], Some(4))).unwrap();
+        (model.set_part_filament(None, tower, &parts[2..3], Some(3))).unwrap();
+        // Two triangles in filament 3 ("0C") and one in 4 ("1C").
+        let codes = [(4, "0C"), (5, "0C"), (6, "1C")].map(|(at, code)| (at, code.to_owned()));
+        model
+            .set_paint(None, tower, PaintKind::Color, &[(parts[0], codes.into())])
+            .unwrap();
+        let own = [("top_surface_filament".to_owned(), Some("3".to_owned()))];
+        model.set_object_settings(None, tower, &own).unwrap();
+        let range = LayerRange {
+            min_z: 1.0,
+            max_z: 1.4,
+            settings: vec![("extruder".to_owned(), "3".to_owned())],
+        };
+        model.set_height_ranges(None, tower, vec![range]).unwrap();
+        let change = |print_z, extruder| CustomItem {
+            print_z,
+            kind: CustomKind::ToolChange,
+            extruder,
+            color: String::new(),
+            extra: String::new(),
+            gcode: String::new(),
+        };
+        let info = CustomGcode {
+            mode: Some(CustomMode::MultiAsSingle),
+            items: vec![change(0.6, 3), change(1.2, 4)],
+        };
+        model.set_custom_gcode(None, info).unwrap();
+    };
+    let mut state = super::lock(&session.state);
+    let project = &mut state.projects[0];
+    let mut model = project.file.as_ref().unwrap().model.clone();
+    edit(&mut model);
+    project.file = Some(Arc::new(super::File::of(model)));
+    let set = [
+        ("sparse_infill_filament", "3"),
+        ("support_filament", "3"),
+        ("outer_wall_filament", "4"),
+        ("wall_loops", "3"),
+    ];
+    project.choices.over = set
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .into();
+    project.choices.filaments[3] = presets["filaments"][1].as_str().unwrap().to_owned();
+    project.choices.filament_over = vec![
+        Default::default(),
+        Default::default(),
+        [("nozzle_temperature".to_owned(), "231".to_owned())].into(),
+        [("nozzle_temperature".to_owned(), "247".to_owned())].into(),
+    ];
+    id
+}
+
+/// All that a deletion may touch, as text.
+fn everything(session: &Arc<Session>, id: u64) -> String {
+    use edge_engine::PaintKind;
+    let shown = detail(session, id);
+    let state = super::lock(&session.state);
+    let project = &state.projects[0];
+    let model = &project.file.as_ref().unwrap().model;
+    let objects: Vec<String> = (model.objects().iter())
+        .map(|object| {
+            let parts: Vec<String> = (object.shape().parts().iter())
+                .map(|part| {
+                    let paint = part.paint_codes(PaintKind::Color);
+                    format!("{:?} {} {paint:?}", part.own_filament, part.filament)
+                })
+                .collect();
+            let (own, ranges) = (object.settings(), object.layer_ranges());
+            format!("{:?} {own:?} {ranges:?} {parts:?}", object.filament())
+        })
+        .collect();
+    format!(
+        "{} {} {:?} {:?} {:?} {objects:?} {:?} {:?}",
+        shown["colours"],
+        shown["filament_count"],
+        project.choices.filaments,
+        project.choices.filament_over,
+        project.choices.over,
+        model.custom_gcode(None),
+        model.flush_volumes(),
+    )
+}
+
+#[test]
+fn where_a_filament_is_used_is_said_before_it_goes_and_undo_brings_it_all_back() {
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let id = in_every_way(&session, dir.path());
+    let uses = |filament: Value| {
+        let args = json!({ "project": id, "filament": filament });
+        ask(&session, "filament_uses", args)
+    };
+    let before = everything(&session, id);
+    let none = Value::Null;
+    let part = |at: usize| {
+        let state = super::lock(&session.state);
+        let file = state.projects[0].file.as_ref().unwrap().clone();
+        let object = &file.model.objects()[0];
+        match object.shape().parts()[at].name.as_deref() {
+            Some(name) if !name.is_empty() && name != "Tower" => format!("Tower, {name}"),
+            _ => "Tower".to_owned(),
+        }
+    };
+    let said = json!([
+        { "kind": "object", "names": ["Tower"], "to": 1, "new": 1 },
+        { "kind": "part", "names": [part(2)], "to": none, "new": none },
+        { "kind": "range", "names": ["Tower, 1-1.4 mm"], "to": none, "new": none },
+        { "kind": "paint", "names": ["Tower"], "to": none, "new": none },
+        { "kind": "process", "names": ["Support/raft base"], "to": none, "new": none },
+        { "kind": "process", "names": ["Infill"], "to": 1, "new": 1 },
+        { "kind": "setting", "names": ["Tower: Top surface"], "to": none, "new": none },
+        { "kind": "change", "names": ["0.6 mm"], "to": none, "new": none },
+    ]);
+    assert_eq!(uses(json!(3)), json!({ "filament": 3, "uses": said }));
+    // The last, for "Remove last filament".
+    let last = uses(Value::Null);
+    assert_eq!(last["filament"], 4);
+    let kinds: Vec<&str> = (last["uses"].as_array().unwrap().iter())
+        .map(|one| one["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["part", "paint", "process", "change"]);
+    assert_eq!(last["uses"][2]["names"], json!(["Outer wall"]));
+    // Nothing prints in filament 2, and nothing is asked. The first's walls
+    // and fills are what is given no filament; here all of it is given one.
+    assert_eq!(uses(json!(2))["uses"], json!([]));
+    assert!(
+        refused(
+            &session,
+            "filament_uses",
+            json!({ "project": id, "filament": 5 })
+        )
+        .contains("no filament 5")
+    );
+    // Asking changes nothing.
+    assert_eq!(everything(&session, id), before);
+    sliced(&session, id, None);
+    let printed = gcode(&session, id, dir.path());
+
+    // From the middle of the list: what is said is what comes of it.
+    let deleted = filaments(&session, id, json!({ "op": "delete", "filament": 3 }));
+    assert_eq!(deleted["project"]["filament_count"], 3);
+    {
+        let mut state = super::lock(&session.state);
+        let project = &mut state.projects[0];
+        let object = project.file.as_ref().unwrap().model.objects()[0].clone();
+        assert_eq!(object.filament(), None);
+        let parts: Vec<usize> = (object.shape().parts().iter())
+            .map(|part| part.filament)
+            .collect();
+        assert_eq!(parts, [1, 3, 1]);
+        assert!(
+            object
+                .settings()
+                .iter()
+                .all(|(key, _)| key != "top_surface_filament")
+        );
+        let over = &project.choices.over;
+        assert_eq!(over.get("sparse_infill_filament"), None);
+        assert_eq!(over.get("support_filament"), None);
+        assert_eq!(over["outer_wall_filament"], "3");
+        assert_eq!(
+            project.choices.filament_over[2]["nozzle_temperature"],
+            "247"
+        );
+        // Set since: no step of the history, and not lost with one.
+        project.choices.over.insert("wall_loops".into(), "4".into());
+    }
+    ask(&session, "undo", json!({ "project": id }));
+    let back = before.replace(r#""wall_loops": "3""#, r#""wall_loops": "4""#);
+    assert_ne!(back, before);
+    assert_eq!(everything(&session, id), back);
+    let after = |session: &Arc<Session>| {
+        let mut state = super::lock(&session.state);
+        let over = &mut state.projects[0].choices.over;
+        over.insert("wall_loops".into(), "3".into());
+    };
+    after(&session);
+    ask(&session, "redo", json!({ "project": id }));
+    assert_eq!(detail(&session, id)["filament_count"], 3);
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(everything(&session, id), before);
+
+    // The last too, and the print is the one it was.
+    filaments(&session, id, json!({ "op": "remove_last" }));
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(everything(&session, id), before);
+    sliced(&session, id, None);
+    assert!(gcode(&session, id, dir.path()) == printed);
+}
+
+/// What the process preset itself names follows the list too, set over the
+/// preset; one set to no filament stays as it is.
+/// What names a filament the project does not have prints in filament 1 or
+/// in its object's, so it is a use of that one.
+#[test]
+fn what_prints_in_the_first_for_want_of_its_own_filament_uses_the_first() {
+    use edge_engine::{LayerRange, Model};
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let id = in_every_way(&session, dir.path());
+    let edit = |model: &mut Model| {
+        let tower = model.objects()[0].id();
+        let parts = model.objects()[0].shape().part_ids().to_vec();
+        model.set_filament(None, tower, 9).unwrap();
+        (model.set_part_filament(None, tower, &parts, Some(9))).unwrap();
+        let own = [("top_surface_filament".to_owned(), None)];
+        model.set_object_settings(None, tower, &own).unwrap();
+        let range = LayerRange {
+            min_z: 1.0,
+            max_z: 1.4,
+            settings: vec![("extruder".to_owned(), "9".to_owned())],
+        };
+        model.set_height_ranges(None, tower, vec![range]).unwrap();
+        let mut info = model.custom_gcode(None).unwrap().clone();
+        info.items[1].extruder = 9;
+        model.set_custom_gcode(None, info).unwrap();
+    };
+    {
+        let mut state = super::lock(&session.state);
+        let project = &mut state.projects[0];
+        let mut model = project.file.as_ref().unwrap().model.clone();
+        edit(&mut model);
+        assert_eq!(model.filament_count(), 4);
+        project.file = Some(Arc::new(super::File::of(model)));
+        let set = [("support_filament", "9"), ("brim_filament_id", "9")];
+        project.choices.over = set
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .into();
+    }
+    let args = json!({ "project": id, "filament": 1 });
+    let said = ask(&session, "filament_uses", args);
+    let found: Vec<(&str, &str)> = (said["uses"].as_array().unwrap().iter())
+        .map(|one| {
+            let (kind, name) = (one["kind"].as_str(), one["names"][0].as_str());
+            (kind.unwrap(), name.unwrap())
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("object", "Tower"),
+            ("range", "Tower, 1-1.4 mm"),
+            ("process", "Support/raft base"),
+            ("change", "1.2 mm"),
+        ]
+    );
+}
+
+#[test]
+fn what_a_process_preset_names_keeps_its_filament() {
+    let preset = edge_config::Settings::from_json(
+        r#"{ "wall_filament": "3", "solid_infill_filament": "4", "support_filament": "3",
+             "sparse_infill_filament": "1", "ironing_filament": "0" }"#,
+    )
+    .unwrap();
+    let over = [("wall_filament", "4"), ("solid_infill_filament", "3")]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .into();
+    let changed = super::renamed(&over, Some(&preset), &|old| match old {
+        3 => 0,
+        old => old - usize::from(old > 3),
+    });
+    let set = |value: &str| Some(value.to_owned());
+    assert_eq!(
+        changed,
+        [("support_filament", set("0")), ("wall_filament", set("3")),]
+            .map(|(key, value)| (key.to_owned(), value))
+            .into()
+    );
+}
+
+/// A project of Bambu Studio's holds each filament's values for two kinds
+/// of nozzle side by side: a deletion takes all of the filament's own, the
+/// slice still reads the others' and Undo brings every one back.
+#[test]
+fn a_bambu_projects_packed_values_go_with_their_filament_and_come_back() {
+    const SPEED: &str = "filament_max_volumetric_speed";
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let packed: serde_json::Map<String, Value> = {
+        let file = reference("tests/data/bambu_compat_3mf/h3c_cube_bs291.3mf");
+        let mut file = zip::ZipArchive::new(std::fs::File::open(file).unwrap()).unwrap();
+        let settings = file.by_name("Metadata/project_settings.config").unwrap();
+        serde_json::from_reader(settings).unwrap()
+    };
+    let path = with_settings(dir.path(), |settings| settings.clone_from(&packed));
+    let id = open(&session, &path);
+    let held = || {
+        let state = super::lock(&session.state);
+        let file = state.projects[0].file.as_ref().unwrap().clone();
+        file.settings.as_deref().unwrap().clone()
+    };
+    let read = || {
+        let (choices, file) = {
+            let state = super::lock(&session.state);
+            let project = &state.projects[0];
+            (project.choices.clone(), project.file.clone())
+        };
+        let settled = session.sliced_with(&choices, file.as_deref()).unwrap();
+        settled.texts(SPEED).unwrap().join(" ")
+    };
+    let of = |settings: &edge_config::Settings, key: &str| settings.texts(key).unwrap().join(" ");
+    let before = held();
+    assert_eq!(of(&before, SPEED), "25 40 6 6 25 40 25 40");
+    assert_eq!(read(), "25 6 25 25");
+    filaments(&session, id, json!({ "op": "delete", "filament": 1 }));
+    let after = held();
+    assert_eq!(of(&after, SPEED), "6 6 25 40 25 40");
+    assert_eq!(of(&after, "filament_self_index"), "1 1 2 2 3 3");
+    assert_eq!(read(), "6 25 25");
+    ask(&session, "undo", json!({ "project": id }));
+    assert!(held() == before);
+    assert_eq!(read(), "25 6 25 25");
+    ask(&session, "redo", json!({ "project": id }));
+    assert!(held() == after);
 }

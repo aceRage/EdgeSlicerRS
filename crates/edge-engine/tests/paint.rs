@@ -488,3 +488,140 @@ fn supports_painted_through_the_model_are_what_the_slice_reads() {
         .unwrap();
     assert!(model.place(None).unwrap().own.is_empty());
 }
+
+/// The filaments (from 1) that lay each feature named in a slice of a cube
+/// with one side painted in filament 2, on a U1 whose process sets `set`.
+fn printed_in(set: &str, features: [&str; 2]) -> [Vec<usize>; 2] {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "cube.stl",
+        &[([125.0, 125.0, 0.0], [10.0, 10.0, 2.0])],
+    );
+    let mut model = Model::open(&path).unwrap();
+    paint_far_side(&mut model, 0);
+    laid_in(&model, set, features)
+}
+
+/// Paints the side of an object that is furthest along X in filament 2.
+fn paint_far_side(model: &mut Model, at: usize) {
+    let object = model.objects()[at].id();
+    let shape = model.objects()[at].shape().clone();
+    let mesh = &shape.parts()[0].mesh;
+    let far = mesh.bounds().unwrap().1[0];
+    let side: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
+        .filter(|(_, corners)| (corners.iter()).all(|at| mesh.vertices[*at as usize][0] >= far))
+        .map(|(at, _)| (at as u32, "8".to_owned()))
+        .collect();
+    assert_eq!(side.len(), 2);
+    let part = shape.part_ids()[0];
+    model
+        .set_paint(None, object, PaintKind::Color, &[(part, side)])
+        .unwrap();
+}
+
+/// The filaments (from 1) that lay each feature named in a slice of a model
+/// on a U1 with three filaments, whose process sets `set`.
+fn laid_in(model: &Model, set: &str, features: [&str; 2]) -> [Vec<usize>; 2] {
+    use edge_config::{Kind, Settings, Vendor};
+    use edge_engine::{Chosen, Overrides, Unwatched};
+    let profiles =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
+    let vendor = Vendor::open(&profiles, "Snapmaker").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let filament = preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle");
+    let chosen = Chosen {
+        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
+        process: Some(preset(
+            Kind::Process,
+            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+        )),
+        filaments: vec![filament; 3],
+    };
+    let overrides = Overrides {
+        settings: Settings::from_json(set).unwrap(),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
+    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+    let gcode = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+    let (mut tool, mut feature) = (0, "");
+    let mut laid = features.map(|_| std::collections::BTreeSet::new());
+    for line in gcode.lines() {
+        if let Some(name) = line.strip_prefix(";TYPE:") {
+            feature = name.trim();
+        } else if let Some(Ok(to)) = line.strip_prefix('T').map(|to| to.trim().parse::<usize>()) {
+            tool = to + 1;
+        } else if line.starts_with("G1 ")
+            && line.contains(" X")
+            && line.contains(" E")
+            && !line.contains(" E-")
+            && let Some(at) = features.iter().position(|name| *name == feature)
+        {
+            laid[at].insert(tool);
+        }
+    }
+    laid.map(|tools| tools.into_iter().collect())
+}
+
+/// PrintApply.cpp `paint_surface_filaments` and
+/// `has_explicit_sparse_infill_filament`, with the filaments named by the
+/// process and the model given none.
+#[test]
+fn a_feature_the_process_names_a_filament_for_keeps_it_under_paint() {
+    // The outer wall stays in its own; the walls behind take the paint.
+    assert_eq!(
+        printed_in(
+            r#"{"outer_wall_filament": "3"}"#,
+            ["Outer wall", "Inner wall"]
+        ),
+        [vec![3], vec![1, 2]]
+    );
+    // Walls and nothing else named: the paint is on both of them.
+    assert_eq!(
+        printed_in(r#"{"wall_filament": "3"}"#, ["Outer wall", "Inner wall"]),
+        [vec![2, 3], vec![2, 3]]
+    );
+}
+
+/// What is painted on an object is weighed against its own filaments, not
+/// those of whichever object the plate has first.
+#[test]
+fn an_objects_own_outer_wall_filament_holds_under_its_paint_beside_another() {
+    let dir = tempfile::tempdir().unwrap();
+    for named in [0, 1] {
+        let path = boxes(
+            dir.path(),
+            "two.stl",
+            &[
+                ([110.0, 125.0, 0.0], [10.0, 10.0, 2.0]),
+                ([140.0, 125.0, 0.0], [10.0, 10.0, 2.0]),
+            ],
+        );
+        let mut model = Model::open(&path).unwrap();
+        let both = model.objects()[0].id();
+        model.split_to_objects(None, both).unwrap();
+        let id = model.objects()[named].id();
+        let own = [("outer_wall_filament".to_owned(), Some("3".to_owned()))];
+        model.set_object_settings(None, id, &own).unwrap();
+        paint_far_side(&mut model, named);
+        // Filament 1 lays the other object's; the paint is on no outer wall.
+        assert_eq!(
+            laid_in(&model, "{}", ["Outer wall", "Inner wall"]),
+            [vec![1, 3], vec![1, 2]],
+            "object {named}"
+        );
+        // Painted is the other one: its outer wall takes the paint.
+        let mut model = Model::open(&path).unwrap();
+        let both = model.objects()[0].id();
+        model.split_to_objects(None, both).unwrap();
+        let id = model.objects()[named].id();
+        model.set_object_settings(None, id, &own).unwrap();
+        paint_far_side(&mut model, 1 - named);
+        assert_eq!(
+            laid_in(&model, "{}", ["Outer wall", "Inner wall"]),
+            [vec![1, 2, 3], vec![1, 2]],
+            "beside object {named}"
+        );
+    }
+}
