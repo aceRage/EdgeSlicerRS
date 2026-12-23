@@ -623,6 +623,7 @@ pub(crate) fn per_region(key: &str) -> bool {
     (region_reads().contains(key)
         || WRITTEN_BY_REGION.contains(&key)
         || WALLS_WRITTEN_BY_REGION.contains(&key)
+        || LANDED_BY_REGION.contains(&key)
         || SHAPED_BY_REGION.contains(&key)
         || CONTOURED_BY_REGION.contains(&key)
         || crate::features::KEYS.contains(&key))
@@ -695,11 +696,19 @@ const CONTOURED_BY_REGION: [&str; 4] = [
     "zaa_speed_scaling",
 ];
 
+/// What the writer lays what of a region lies on supports by: it keeps
+/// two regions' fill apart where there is any ([`landed_alike`]).
+const LANDED_BY_REGION: [&str; 3] = [
+    "over_support_surfaces",
+    "over_support_flow",
+    "over_support_speed",
+];
+
 /// What the G-code writer reads from a region's own settings as it lays
 /// its walls and fill (`edge_gcode::Layer::region`): how fast, how hard
 /// and with how much plastic each line is laid, and in what order an
 /// island's walls and fill come.
-const WRITTEN_BY_REGION: [&str; 56] = [
+const WRITTEN_BY_REGION: [&str; 53] = [
     // Object-level: how hard a line may be started and turned, on the
     // first layer too, how the nozzle travels, and whether a round
     // hole's wall is closed with a scarf.
@@ -754,10 +763,6 @@ const WRITTEN_BY_REGION: [&str; 56] = [
     "bottom_solid_infill_flow_ratio",
     "bridge_flow",
     "internal_bridge_flow",
-    // What of it lies on supports.
-    "over_support_surfaces",
-    "over_support_flow",
-    "over_support_speed",
     "wall_sequence",
     "is_infill_first",
 ];
@@ -1515,6 +1520,13 @@ pub(crate) fn written_alike(a: &Settings, b: &Settings) -> bool {
     let contoured = plate_text(a, "zaa_enabled").is_some_and(|on| same_value(&on, "1"));
     let contouring: &[&str] = if contoured { &CONTOURED_BY_REGION } else { &[] };
     all_alike(&WRITTEN_BY_REGION, a, b) && all_alike(contouring, a, b)
+}
+
+/// Whether what of two regions lies on supports is written alike: asked
+/// where some does, as other fill is laid together all the same (Fill.cpp
+/// `group_fills`, `SurfaceFillParams::over_support_flow`).
+pub(crate) fn landed_alike(a: &Settings, b: &Settings) -> bool {
+    all_alike(&LANDED_BY_REGION, a, b)
 }
 
 /// Whether two regions' settings agree in all of `keys`.
@@ -2891,6 +2903,12 @@ pub(crate) mod tests {
             speeds["Bottom surface over support"],
             BTreeSet::from(["1980"])
         );
+        // Where nothing lies on supports they keep no fill apart, only walls
+        // (the baseline `twopart_groups_oversupport`).
+        let [mut own, other] = [Settings::default(), Settings::default()];
+        own.insert("over_support_flow", Value::One("0.9".to_owned()));
+        assert!(written_alike(&own, &other) && !landed_alike(&own, &other));
+        assert!(!all_alike(&PERIMETER_KEYS, &own, &other));
         for key in (PART_SUPPORT_FOLLOWED.into_iter()).chain([
             "over_support_surfaces",
             "over_support_flow",

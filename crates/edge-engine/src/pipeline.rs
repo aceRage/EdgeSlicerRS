@@ -3450,6 +3450,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             .own(keys[slot])
                             .map_or(plate_settings, |region| &*region.settings)
                     };
+                    // Asked of the whole layer, so that all agree on who is
+                    // laid with whom.
+                    let landed = (bridged_by.iter().flat_map(|layers| &layers[index]))
+                        .any(|surface| surface.kind == edge_infill::SurfaceKind::OverSupport);
                     let same = |other: usize| -> Result<bool, String> {
                         Ok(
                             regions.laid(keys[other]).fill() == regions.laid(keys[filament]).fill()
@@ -3461,7 +3465,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 && crate::regions::written_alike(
                                     settings_of(other),
                                     settings_of(filament),
-                                ),
+                                )
+                                && (!landed
+                                    || crate::regions::landed_alike(
+                                        settings_of(other),
+                                        settings_of(filament),
+                                    )),
                         )
                     };
                     // The first region with anything on the layer lays the
