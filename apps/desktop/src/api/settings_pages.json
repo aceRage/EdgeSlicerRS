@@ -5647,7 +5647,7 @@
    "small_perimeter_threshold": {
     "label": "Small perimeters threshold",
     "type": "float",
-    "tooltip": "This sets the threshold for small perimeter length. Default threshold is 0mm.",
+    "tooltip": "Sets which walls count as small perimeters. A closed wall loop is printed at the \"Small perimeters\" speed when it is no longer than the circumference of a circle of this radius (2π × this value). For example, 1 mm covers round loops up to 2 mm in diameter. Set to 0 to disable.",
     "unit": "mm",
     "min": 0,
     "mode": "advanced",
