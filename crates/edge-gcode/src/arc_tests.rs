@@ -974,3 +974,39 @@ fn settings_read_arc_fitting_and_never_with_spiral_mode() {
     );
     assert!(!read(r#"{"enable_arc_fitting": "1", "spiral_mode": "1"}"#).arc_fitting);
 }
+
+/// A round wall's farthest point from the camera is inside an arc, where
+/// no move ends: the arc stops there for the photo and goes on, together
+/// as long and as much as before. (The reference looks at the arcs' ends
+/// alone, so its photo is wherever the farthest of them is.)
+#[test]
+fn an_arc_stops_at_the_farthest_point_for_the_photo() {
+    let mut settings = PrintSettings {
+        time_lapse: Some((
+            "; PHOTO inline={timelapse_inline_photo}".into(),
+            Timelapse::LayerStart { bambu: true },
+        )),
+        ..arcs()
+    };
+    settings
+        .variables
+        .set("farthest_point_timelapse", Value::text("1"));
+    let walls = [round_wall(20.0, 20.0, 8.0, 0)];
+    let layers = [layer(0.2, &walls, &[0..1], &[])];
+    let (text, summary) = print(&layers, &settings);
+    let lines: Vec<&str> = text.lines().collect();
+    let photos: Vec<usize> = (0..lines.len())
+        .filter(|&at| lines[at].starts_with("; PHOTO"))
+        .collect();
+    assert_eq!(photos.len(), 1, "{text}");
+    assert_eq!(lines[photos[0]], "; PHOTO inline=true");
+    let before = lines[photos[0] - 1];
+    assert!(before.starts_with("G3 "), "{before}");
+    let far = 20.0 + 8.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let at = [word(before, 'X').unwrap(), word(before, 'Y').unwrap()];
+    assert!((at[0] - far).hypot(at[1] - far) < 0.3, "{before}");
+
+    settings.time_lapse = None;
+    let (_, plain) = print(&layers, &settings);
+    assert!((summary.filament_mm - plain.filament_mm).abs() < 1e-3);
+}

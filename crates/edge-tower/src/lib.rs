@@ -272,6 +272,11 @@ pub struct TowerSettings {
     /// unless a smooth timelapse wants a tower on every layer
     /// (WipeTower.cpp `wipe_tower_sparse_layers_skipped`).
     pub skip_sparse: bool,
+    /// Whether a print in one filament has a tower too, one that nothing is
+    /// purged into: for the photos of a smooth timelapse, taken before the
+    /// head wipes on it, on every layer (Print.cpp `has_wipe_tower`). Not in
+    /// vase mode, whose outline goes up without a stop.
+    pub idle: bool,
     /// A run of the tower's layers with no tool change is laid as one
     /// thicker layer (`wipe_tower_sparse_layers_combination`), no thicker
     /// than this, by filament: the `max_layer_height` of its nozzle. Empty
@@ -337,6 +342,7 @@ impl Default for TowerSettings {
             forced_filament: false,
             cone_wall: false,
             skip_sparse: false,
+            idle: false,
             combined_most: Vec::new(),
             unsupported: Vec::new(),
         }
@@ -709,6 +715,10 @@ impl TowerSettings {
             forced_filament: number("wipe_tower_filament", 0.0)? > 0.0,
             cone_wall: wall_kind == Some("cone"),
             skip_sparse,
+            idle: enabled
+                && bambu_tower
+                && settings.text("timelapse_type") == Some("1")
+                && settings.flag("spiral_mode")? != Some(true),
             combined_most,
             unsupported,
         })

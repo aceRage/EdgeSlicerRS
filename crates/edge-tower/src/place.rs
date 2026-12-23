@@ -62,7 +62,7 @@ fn footprint(
     ground: &Ground,
 ) -> Result<Option<(f32, f32, f32)>, ConfigError> {
     let count = ground.filaments.len();
-    if count < 2 || ground.layer_height <= 0.0 {
+    if count < 2 && !(count == 1 && tower.idle) || ground.layer_height <= 0.0 {
         return Ok(None);
     }
     let number = |key: &str, default: f64| -> Result<f64, ConfigError> {
@@ -146,7 +146,16 @@ fn footprint(
         false => volume,
     };
     let min_depth = least_depth(f64::from(height)) as f32;
-    let (w, depth) = if type1 {
+    let (w, depth) = if count < 2 {
+        // Nothing to purge: the least that stands at this height.
+        match rib {
+            Some((rib_width, extra)) => {
+                let side = rib_side(min_depth, min_depth, rib_width, extra, height);
+                (side, side)
+            }
+            None => (width, min_depth),
+        }
+    } else if type1 {
         let purges: Vec<f32> = (ground.filaments.iter())
             .map(|filament| {
                 let own = settings

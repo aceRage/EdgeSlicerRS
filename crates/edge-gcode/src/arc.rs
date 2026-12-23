@@ -368,6 +368,15 @@ impl Arc {
         true
     }
 
+    /// The arc in two at its point nearest to `p`, when that is less than
+    /// `within` coordinate units from `p` and both its ends are not.
+    pub fn parted_by(&self, p: Point2, within: f64) -> Option<(Self, Self)> {
+        let (mut head, mut tail) = (*self, *self);
+        let apart = span(self.start, p) >= within && span(self.end, p) >= within;
+        (apart && head.clip_end(p) && tail.clip_start(p) && span(head.end, p) < within)
+            .then_some((head, tail))
+    }
+
     /// The box round the arc in coordinate units, bulge and all: min x,
     /// min y, max x, max y.
     pub fn bounds(&self) -> [f64; 4] {

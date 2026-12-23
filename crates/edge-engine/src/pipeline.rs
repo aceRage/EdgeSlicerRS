@@ -3660,8 +3660,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_source
     };
     let mut tower_settings = TowerSettings::from_settings(tower_place, plate)?;
+    let tower_on = tower_settings.enabled && (tools.len() > 1 || tower_settings.idle);
     if settings.flag("ooze_prevention")? == Some(true)
-        && (print.bambu || (print.single_nozzle && tower_settings.enabled && tools.len() > 1))
+        && (print.bambu || (print.single_nozzle && tower_on))
     {
         return Err(OOZE_PREVENTION_UNSUPPORTED.into());
     }
@@ -3748,7 +3749,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // A tower whose saved place no longer fits it is moved onto the bed
     // as the reference's command line moves it before slicing
     // (Snapmaker_Orca.cpp, PartPlate.cpp `estimate_wipe_tower_polygon`).
-    if print.bed.is_some() && tower_settings.enabled && tools.len() > 1 {
+    if print.bed.is_some() && tower_on {
         let meshes: Vec<&Mesh> = if objects.is_empty() {
             bodies.iter().map(|body| &body.solid).collect()
         } else {
@@ -3810,8 +3811,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Nor may it stand on ground the printer keeps clear (Print.cpp
     // `layered_print_cleareance_valid`).
     if print.bed.is_some()
-        && tower_settings.enabled
-        && tools.len() > 1
+        && tower_on
         && settings.texts("bed_exclude_area").is_some()
         && let Some(size) =
             edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
@@ -3975,7 +3975,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
     }
-    let tower_on = tower_settings.enabled && tools.len() > 1;
     let by_plate_map = crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
     let filament_count = crate::grouping::filament_count(&settings);
     let cyclic = settings.text("toolchange_ordering") == Some("cyclic");
@@ -4390,10 +4389,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .to_owned(),
         );
     }
-    // A smooth timelapse is photographed over the prime tower, which the
-    // reference lays on every layer for it, in one filament as well
+    // A smooth timelapse is photographed before the head wipes on the prime
+    // tower, which stands on every layer for it, in one filament as well
     // (Print.cpp `has_wipe_tower`, ToolOrdering.cpp
-    // `fill_wipe_tower_partitions`). Here only a print in several has one.
+    // `fill_wipe_tower_partitions`); only Bambu's, not the other
+    // (Print.cpp `_make_wipe_tower` stops planning that one after its first
+    // layer), nor in vase mode, whose outline goes up without a stop.
     if tower_settings.enabled
         && !tower_on
         && matches!(settings.unnoted("timelapse_type"), Some(Value::One(kind)) if kind == "1")
@@ -4593,7 +4594,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let last = rams.iter().rposition(|changes| !changes.is_empty());
     // Bambu's stands under every photo of a smooth timelapse, to the top.
     let last = if bambus && settings.text("timelapse_type") == Some("1") {
-        last.map(|_| layers.len() - 1)
+        (last.is_some() || tower_on).then(|| layers.len() - 1)
     } else {
         last
     };
