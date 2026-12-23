@@ -226,13 +226,19 @@ pub(crate) struct Perimeter {
 pub(crate) struct LayerSeams {
     pub(crate) perimeters: Vec<Perimeter>,
     pub(crate) points: Vec<Candidate>,
+    /// Where the object's walls on the layer stand and how high they
+    /// reach, in mm.
+    pub(crate) bottom: f64,
+    pub(crate) top: f64,
     grid: Grid,
 }
 
 /// One object's candidates.
 struct ObjectSeams {
     centre: Point2,
-    /// By physical layer: every filament's walls at one height together.
+    /// By physical layer of the plate: every filament's walls at one
+    /// height together. Nothing where the object has no walls, as at the
+    /// heights only an object of other layer heights is printed at.
     layers: Vec<LayerSeams>,
 }
 
@@ -1488,8 +1494,6 @@ fn gather(
     let own = (materials.iter().any(|count| *count > 1))
         .then(|| outline.and_then(|outline| Below::new(outline, 1.0)))
         .flatten();
-    // The height the layer was sliced at.
-    let z = (layer.z - layer.height / 2.0) as f32;
     for (part, owned) in parts.iter().zip(&owners) {
         // The reference takes a loop for an outer wall by its kind or
         // by its being the outermost (`extract_perimeter_polygons`).
@@ -1497,6 +1501,17 @@ fn gather(
             let points = &wall.polygon.points;
             let centre = objects[object].centre;
             let (seams, addresses) = &mut found[object];
+            // The wall's own height is its object's layer's; the plate's
+            // may be a part of it, where objects differ in layer height.
+            let height = wall.flow.height;
+            let bottom = part.z - height;
+            // The height the object's layer was sliced at.
+            let z = (part.z - height / 2.0) as f32;
+            if seams.perimeters.is_empty() {
+                (seams.bottom, seams.top) = (bottom, part.z);
+            } else {
+                (seams.bottom, seams.top) = (seams.bottom.min(bottom), seams.top.max(part.z));
+            }
             let flow_width = wall.flow.width as f32;
             let start = seams.points.len();
             let count = points.len();
@@ -1590,7 +1605,7 @@ fn gather(
                     // precision it is worked out in there.
                     let distance = below.distance(on_bed.0, on_bed.1);
                     overhang = ((distance + f64::from(0.65 * flow_width)
-                        - f64::from(OVERHANG_ANGLE.tan()) * part.height)
+                        - f64::from(OVERHANG_ANGLE.tan()) * height)
                         as f32)
                         .max(0.0);
                     unsupported = (distance + f64::from(0.4 * flow_width)) as f32;
@@ -1674,4 +1689,4 @@ fn gather(
 
 #[cfg(test)]
 #[path = "seam_plan_tests.rs"]
-mod tests;
+pub(crate) mod tests;
