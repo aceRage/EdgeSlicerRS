@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use edge_config::{ConfigError, Settings, Value};
 
+use crate::Names;
+
 /// One object's wish, read from its own settings over the plate's.
 struct Asked {
     object: String,
@@ -29,6 +31,7 @@ pub(crate) fn apply(
     settings: &mut Settings,
     objects: &[(String, Option<&crate::OwnObject>)],
     model: &BTreeSet<usize>,
+    names: Names,
 ) -> Result<(BTreeMap<String, String>, Vec<String>), ConfigError> {
     let mut asked = Vec::new();
     for (name, own) in objects {
@@ -73,10 +76,14 @@ pub(crate) fn apply(
             "support_filament_matching picks the filament of the support interface".to_owned()
         } else if model.contains(&filament) {
             format!(
-                "filament {filament} also prints part of a model, so it keeps its own temperatures"
+                "filament {} also prints part of a model, so it keeps its own temperatures",
+                names.of(filament)
             )
         } else if *taken.entry(filament).or_insert(temperature) != temperature {
-            format!("another object already sets another for filament {filament}")
+            format!(
+                "another object already sets another for filament {}",
+                names.of(filament)
+            )
         } else {
             continue;
         };
@@ -102,7 +109,8 @@ pub(crate) fn apply(
         if low > 0 && high >= low && !(low..=high).contains(temperature) {
             notes.push(format!(
                 "the support interface temperature {temperature} is outside the range recommended \
-                 for filament {filament}: {low} to {high}"
+                 for filament {}: {low} to {high}",
+                names.of(*filament)
             ));
         }
         for key in ["nozzle_temperature", "nozzle_temperature_initial_layer"] {
@@ -145,7 +153,13 @@ mod tests {
     #[test]
     fn what_only_supports_print_gets_the_temperature_on_every_layer() {
         let mut settings = plate(r#", "support_interface_filament": "2""#);
-        let (own, notes) = apply(&mut settings, &cube(), &BTreeSet::from([1])).unwrap();
+        let (own, notes) = apply(
+            &mut settings,
+            &cube(),
+            &BTreeSet::from([1]),
+            Names::default(),
+        )
+        .unwrap();
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(
             settings.texts("nozzle_temperature").unwrap(),
@@ -166,7 +180,7 @@ mod tests {
         let said = |more: &str, model: &[usize]| {
             let mut settings = plate(more);
             let model = model.iter().copied().collect();
-            let (own, notes) = apply(&mut settings, &cube(), &model).unwrap();
+            let (own, notes) = apply(&mut settings, &cube(), &model, Names::default()).unwrap();
             (own.is_empty(), notes)
         };
         let (kept, notes) = said("", &[1]);
@@ -178,6 +192,12 @@ mod tests {
         assert!(kept && notes[0].contains("prints part of a model"));
         let (kept, notes) = said(r#", "support_interface_filament": "1""#, &[2]);
         assert!(!kept && notes[0].contains("190 to 240"));
+        // A filament on another tool is called by its own number.
+        let mut settings = plate(r#", "support_interface_filament": "2""#);
+        let model = BTreeSet::from([1, 2]);
+        let names = Names::new(Some(&[0, 2, 1]));
+        let (_, notes) = apply(&mut settings, &cube(), &model, names).unwrap();
+        assert!(notes[0].contains("filament 3 also prints"), "{notes:?}");
         // Nothing to hold up, nothing to say.
         let off = r#", "support_interface_filament": "2", "enable_support": "0""#;
         assert_eq!(said(off, &[1]), (true, Vec::new()));
@@ -205,7 +225,13 @@ mod tests {
             .map(|own| (own.name.clone(), Some(own)))
             .collect();
         let mut settings = plate(r#", "support_interface_filament": "2""#);
-        let (_, notes) = apply(&mut settings, &objects, &BTreeSet::from([1])).unwrap();
+        let (_, notes) = apply(
+            &mut settings,
+            &objects,
+            &BTreeSet::from([1]),
+            Names::default(),
+        )
+        .unwrap();
         assert_eq!(settings.texts("nozzle_temperature").unwrap()[1], "240");
         assert!(notes.len() == 1 && notes[0].contains("250 of \"cube 1\""));
     }

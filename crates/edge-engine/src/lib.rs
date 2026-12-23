@@ -35,6 +35,7 @@ mod layer_heights;
 mod layering;
 mod load;
 mod model;
+mod names;
 mod neighbours;
 mod nozzle_process;
 mod nozzle_set;
@@ -99,6 +100,7 @@ pub use model::{
     ObjectBoolean, OrientScope, Oriented, PlateSettings, PlateStamp, Prepared, Reach, Saved,
     Saving, Shape, connector_mesh, open_edges, own_settings, project_settings,
 };
+pub use names::Names;
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;

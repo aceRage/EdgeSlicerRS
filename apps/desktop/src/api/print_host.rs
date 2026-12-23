@@ -96,6 +96,24 @@ pub(super) fn printed_in(sliced: &edge_engine::Sliced) -> Vec<usize> {
     slots
 }
 
+/// The file's filaments, each with its colour and type and whether the
+/// print uses it (RemoteSend.cpp `file_filaments_of`).
+fn file_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
+    let used = printed_in(sliced);
+    let texts = |key: &str| sliced.settings.texts(key).unwrap_or_default();
+    let (colours, types) = (texts("filament_colour"), texts("filament_type"));
+    let count = (colours.len().max(types.len())).max(used.last().map_or(0, |last| last + 1));
+    (0..count)
+        .map(|index| FileFilament {
+            index,
+            number: super::filament_of(sliced, index + 1),
+            color: colours.get(index).cloned().unwrap_or_default(),
+            filament_type: types.get(index).cloned().unwrap_or_default(),
+            used: used.contains(&index),
+        })
+        .collect()
+}
+
 impl Session {
     pub(super) fn print_host_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
@@ -352,6 +370,10 @@ impl Session {
             .first()
             .copied()
             .unwrap_or(0);
+        // Its number in the sliced settings, where it is on another tool.
+        let initial = (done.sliced.tools.as_ref())
+            .and_then(|tools| tools.get(initial).copied())
+            .unwrap_or(initial);
         Ok(
             json!({ "name": upload_name(&done.sliced.settings, &project_name, done.gcode.as_ref().ok().map(|g| g.summary.seconds), initial) }),
         )
@@ -408,7 +430,7 @@ impl Session {
         // what the printer holds before anything is sent (RemoteSend.cpp
         // `prepare_snapmaker`).
         let mapping = if start && snapmaker::is_u1(&connection.printer_model) {
-            let file = self.file_filaments(&done.sliced.settings, &filaments);
+            let file = file_filaments(&done.sliced);
             let nozzles = snapmaker::unlike_nozzles(&done.sliced.settings);
             let heads = match host.toolheads() {
                 Some(Ok(heads)) => heads,
@@ -454,25 +476,6 @@ impl Session {
         Ok(json!({ "id": id, "queue": self.hosts.queue.listing() }))
     }
 
-    /// The file's filaments, each with its colour and type and whether the
-    /// plate prints in it (RemoteSend.cpp `file_filaments_of`).
-    fn file_filaments(&self, settings: &Settings, used: &[usize]) -> Vec<FileFilament> {
-        let colours = settings.texts("filament_colour").unwrap_or_default();
-        let types = settings.texts("filament_type").unwrap_or_default();
-        let count = colours
-            .len()
-            .max(types.len())
-            .max(used.iter().map(|f| f + 1).max().unwrap_or(0));
-        (0..count)
-            .map(|index| FileFilament {
-                index,
-                color: colours.get(index).cloned().unwrap_or_default(),
-                filament_type: types.get(index).cloned().unwrap_or_default(),
-                used: used.contains(&index),
-            })
-            .collect()
-    }
-
     /// What the U1's toolheads hold, set against the plate's filaments:
     /// `{ printer, state, toolheads [{ index, type, sub_type, vendor, color,
     /// loaded, nozzle }], filaments [{ index, number, color, type, used }], mapping,
@@ -494,8 +497,7 @@ impl Session {
             Some(Ok(status)) => status.state,
             _ => String::new(),
         };
-        let used = printed_in(&done.sliced);
-        let file = self.file_filaments(&done.sliced.settings, &used);
+        let file = file_filaments(&done.sliced);
         let nozzles = snapmaker::unlike_nozzles(&done.sliced.settings);
         let mapping: Vec<i32> = match args.get("mapping").and_then(Value::as_array) {
             Some(chosen) => chosen
@@ -509,7 +511,7 @@ impl Session {
             "printer": printer.name,
             "state": state,
             "toolheads": heads.iter().map(toolhead_json).collect::<Vec<_>>(),
-            "filaments": file.iter().map(|f| json!({ "index": f.index, "number": super::filament_of(&done.sliced, f.index + 1), "color": f.color, "type": f.filament_type, "used": f.used })).collect::<Vec<_>>(),
+            "filaments": file.iter().map(|f| json!({ "index": f.index, "number": f.number, "color": f.color, "type": f.filament_type, "used": f.used })).collect::<Vec<_>>(),
             "mapping": mapping,
             "warnings": snapmaker::mapping_warnings(&file, &mapping, &heads),
             "own_tools": !nozzles.is_empty() || done.sliced.tools.is_some(),

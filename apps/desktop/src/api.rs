@@ -2297,9 +2297,7 @@ const LEGEND: [Role; 18] = [
 /// The project's filament, from 1, that a slice's filament `slot` (from 1)
 /// is ([`edge_engine::Sliced::tools`]).
 pub(crate) fn filament_of(sliced: &edge_engine::Sliced, slot: usize) -> usize {
-    (sliced.tools.iter())
-        .find_map(|tools| tools.iter().position(|tool| tool + 1 == slot))
-        .map_or(slot, |filament| filament + 1)
+    edge_engine::Names::new(sliced.tools.as_deref()).of(slot)
 }
 
 fn summary(done: &Done, plate: Option<u32>) -> Value {

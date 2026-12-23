@@ -750,6 +750,7 @@ fn u1_host(printer: &Printer) -> SnapmakerLan {
 fn filament(index: usize, color: &str, kind: &str, used: bool) -> FileFilament {
     FileFilament {
         index,
+        number: index + 1,
         color: color.into(),
         filament_type: kind.into(),
         used,
@@ -787,6 +788,13 @@ fn a_u1_says_what_its_toolheads_hold_and_the_filaments_are_matched_by_colour() {
     assert_eq!(
         mapping_warnings(&file, &mapping, &heads),
         ["Filament 4 is PLA but toolhead 2 holds PETG."]
+    );
+    // One put on another tool is called by the project's number.
+    let mut moved = file.clone();
+    moved[3].number = 2;
+    assert_eq!(
+        mapping_warnings(&moved, &mapping, &heads),
+        ["Filament 2 is PLA but toolhead 2 holds PETG."]
     );
     assert_eq!(mapping_problem(&file, &mapping, &heads, "U1", false), None);
     // The empty toolhead is refused unless the person sends it anyway.

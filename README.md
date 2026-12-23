@@ -150,8 +150,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   and the Elegoo Centauri Carbon ("Elegoo Link"); `src/hosts/`, with a
   mock of each printer in the tests. Nothing is asked of a printer
   unless the person asks. "Upload and Print" to a U1 reads what its four
-  toolheads hold, offers each filament the toolhead nearest its colour
-  (to be changed by hand), refuses an empty toolhead unless told to go
+  toolheads hold, offers each filament the slice prints in (a support's,
+  raft's or brim's too) the toolhead nearest its colour (to be changed by
+  hand), refuses an empty toolhead unless told to go
   on, and sends the U1's own "Print Preferences" (Auto Leveling,
   Extrusion Flow Calibration, Time-lapse Camera). A Bambu Lab printer's
   plate goes to the person's own Bambu Connect ("Send to Bambu

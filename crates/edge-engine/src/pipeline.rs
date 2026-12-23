@@ -822,6 +822,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         calibration,
         tools: put_on_tools,
     } = job;
+    let names = crate::Names::new(put_on_tools.as_deref());
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
     let instance_labels = loaded.labels;
     let object_middles = loaded.middles;
@@ -841,8 +842,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let rafts = (own.iter().flat_map(|object| &object.settings))
             .any(|(key, value)| key == "raft_layers" && value.trim() != "0")
             || settings.integer("raft_layers")?.unwrap_or(0) > 0;
-        let first =
-            crate::nozzle_process::first_layer(&settings, &printing, first_layer_height, rafts)?;
+        let first = crate::nozzle_process::first_layer(
+            &settings,
+            &printing,
+            first_layer_height,
+            rafts,
+            names,
+        )?;
         if let Some(height) = first.raised {
             first_layer_height = height;
             settings.insert(
@@ -858,6 +864,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &settings,
             &used,
             layer_height,
+            names,
         )?);
     }
 
@@ -880,7 +887,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         )
         .collect();
     let (own_temperatures, unused) =
-        crate::interface_temperature::apply(&mut settings, &supported, &model)?;
+        crate::interface_temperature::apply(&mut settings, &supported, &model, names)?;
     remarks.extend(unused);
 
     let mut print = PrintSettings::from_settings(&settings)?;
@@ -1699,7 +1706,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             own
         };
         let (switches, code_notes) =
-            crate::layer_codes::switches(custom_gcode.as_ref(), settings, &object_filaments);
+            crate::layer_codes::switches(custom_gcode.as_ref(), settings, &object_filaments, names);
         if let ([own], false) = (object_filaments.as_slice(), switches.is_empty()) {
             let tops: Vec<f64> = (0..layers.len())
                 .map(|index| lift + heights.top_of(index))
@@ -1773,7 +1780,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut used: Vec<usize> = keys.iter().map(|key| regions.filament(*key)).collect();
         // Nozzles of two sizes where the reference would lay the larger
         // one's layers as slabs: refused (`crate::nozzle_process`).
-        crate::nozzle_process::check_merging(settings, &used, &used, layer_height)?;
+        crate::nozzle_process::check_merging(settings, &used, &used, layer_height, names)?;
         // Nor a layer higher than a nozzle that prints it.
         crate::nozzle_set::check_height(settings, &used, bed_layer_height, true)?;
         crate::nozzle_set::check_height(settings, &used, layer_height, false)?;
@@ -4697,6 +4704,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &settings,
         &printed,
         &object_filaments,
+        names,
     )?;
     code_notes.extend(assign_notes);
     // Printing object by object the reference writes none of the G-code
@@ -5485,6 +5493,7 @@ impl Sliced {
             .map(<[String]>::len)
             && described < highest
         {
+            let highest = crate::Names::new(self.tools.as_deref()).of(highest);
             return Err(format!(
                 "the model prints in filament {highest}, but the settings describe only {described} \
                  filament(s); no G-code was written. Slice with a filament preset, which is then used \
