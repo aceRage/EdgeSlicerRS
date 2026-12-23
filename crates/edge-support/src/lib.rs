@@ -897,18 +897,23 @@ fn normal(
         columns[index] = above.clone();
     }
 
-    // Where a column comes to rest on the part, a line's width wider:
-    // the part there is one layer and the gap below the column's foot.
+    // Where a column comes to rest on a top surface of the part, a line's
+    // width wider: the part there is one layer and the gap below the
+    // column's foot. A step too narrow for a top surface is none
+    // (`detect_bottom_contacts`, PrintObject.cpp `detect_surfaces_type`).
     let mut feet: Vec<Vec<Vec<ExPolygon>>> = vec![vec![Vec::new(); count]; claims.settings.len()];
     if settings.interface_bottom_layers > 0 {
         for index in (1 + gap_below)..count {
             if columns[index].is_empty() {
                 continue;
             }
-            let landing = edge_clip::intersection(&columns[index], slices[index - 1 - gap_below])?;
+            let under = index - 1 - gap_below;
+            let top = edge_clip::difference(slices[under], slices[under + 1])?;
+            let top = edge_clip::opening(&top, scaled(0.1 * wall_width), Join::MITER)?;
+            let landing = edge_clip::intersection(&columns[under + 1], &top)?;
             let landing = edge_clip::offset(&landing, flow.scaled_width(), Join::Square)?;
             for (own, feet) in feet.iter_mut().enumerate() {
-                feet[index] = claims.piece(&landing, index - 1 - gap_below, own)?;
+                feet[index] = claims.piece(&landing, under, own)?;
             }
         }
     }

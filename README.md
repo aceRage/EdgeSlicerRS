@@ -1643,8 +1643,14 @@ Known gap: typed settings (values are text until a stage needs them).
   air gap above, its gaps beside and below the part, and dense layers at
   the top and at a foot that stands on the part.
   - Normal (`normal(auto)`): a column down to the bed or to the part,
-    squared off to the reference's grid, with a wider, denser first layer
-    that has an edge round it. `tree_support_wall_count` over 0 puts a
+    squared off to the reference's grid, turned with the lines by
+    `support_angle`, or with `support_style` `snug` kept to the outline of
+    what it holds up, notches up to 4 mm wide filled (on the 3DBenchy half
+    the plastic); with a wider, denser first layer
+    that has an edge round it. The reference's snug supports also fill the
+    bore of a narrow tube they go round; here that stays empty. A step of
+    the part under a column gets a dense foot only where it is wide enough
+    for a top surface. `tree_support_wall_count` over 0 puts a
     wall round the rest of the column too, one whatever the number, as
     the reference does.
     `support_expansion` grows it in steps that stop at the part's walls,
