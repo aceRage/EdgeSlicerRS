@@ -86,6 +86,9 @@ pub struct WallSettings {
     pub alternate_extra_wall: bool,
     /// Parts too thin for two walls get one line (`detect_thin_wall`).
     pub detect_thin_wall: bool,
+    /// Parts thinner than a wall get a line thinner than the narrowest
+    /// one there is otherwise (`fine_detail`); none where it is off.
+    pub fine_detail: Option<FineDetail>,
     /// Whether there is sparse fill (`sparse_infill_density` over 0):
     /// without it, no gap inside the innermost wall is filled.
     pub sparse_infill: bool,
@@ -164,6 +167,53 @@ impl FuzzySettings {
     }
 }
 
+/// How thin a line, and how thin a part, `fine_detail` goes down to, in
+/// percent of the nozzle; 0 leaves the usual limit (FineDetail.hpp
+/// `Floors`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FineDetail {
+    pub line_percent: f64,
+    pub feature_percent: f64,
+}
+
+impl FineDetail {
+    /// What the settings ask for: a named level means the same whatever
+    /// the two raw values say, which only `custom` reads (FineDetail.cpp
+    /// `floors`).
+    pub fn from_settings(settings: &Settings) -> Result<Option<Self>, ConfigError> {
+        let level = |line_percent: f64, feature_percent: f64| Self {
+            line_percent,
+            feature_percent,
+        };
+        let percent = |key: &str, default: f64| -> Result<f64, ConfigError> {
+            Ok(match settings.float_or_percent(key)? {
+                Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => {
+                    percent.max(0.0)
+                }
+                None => default,
+            })
+        };
+        // Read whatever the level, so that a bad one is never passed over.
+        let custom = level(
+            percent("thin_feature_line_width", 60.0)?,
+            percent("thin_feature_min_size", 0.0)?,
+        );
+        Ok(match settings.text("fine_detail") {
+            None | Some("off") => None,
+            Some("balanced") => Some(level(60.0, 0.0)),
+            Some("fine_text") => Some(level(45.0, 15.0)),
+            Some("custom") => Some(custom),
+            Some(other) => {
+                return Err(ConfigError::BadValue {
+                    key: "fine_detail".into(),
+                    found: other.to_owned(),
+                    expected: "off, balanced, fine_text or custom",
+                });
+            }
+        })
+    }
+}
+
 /// What `wall_generator = arachne` is tuned by. The percentages are of
 /// the nozzle's diameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -171,6 +221,10 @@ pub struct ArachneSettings {
     pub min_bead_width_percent: f64,
     pub initial_layer_min_bead_width_percent: f64,
     pub min_feature_size_percent: f64,
+    /// Where one line is made two, and where one is added between two; 0
+    /// for `min_bead_width_percent`.
+    pub min_odd_wall_line_width_percent: f64,
+    pub min_even_wall_line_width_percent: f64,
     pub min_length_factor: f64,
     pub wall_transition_length_percent: f64,
     /// In degrees.
@@ -188,6 +242,8 @@ impl Default for ArachneSettings {
             min_bead_width_percent: 85.0,
             initial_layer_min_bead_width_percent: 85.0,
             min_feature_size_percent: 25.0,
+            min_odd_wall_line_width_percent: 0.0,
+            min_even_wall_line_width_percent: 0.0,
             min_length_factor: 0.5,
             wall_transition_length_percent: 100.0,
             wall_transition_angle: 10.0,
@@ -236,6 +292,7 @@ impl Default for WallSettings {
             fuzzy: FuzzySettings::default(),
             alternate_extra_wall: false,
             detect_thin_wall: false,
+            fine_detail: None,
             sparse_infill: true,
             overhang_reverse: None,
             counterbore: None,
@@ -281,6 +338,7 @@ impl WallSettings {
         let number = |key: &str, default: f64| -> Result<f64, ConfigError> {
             Ok(settings.float(key)?.unwrap_or(default))
         };
+        let fine_detail = FineDetail::from_settings(settings)?;
         let arachne = match settings.text("wall_generator") {
             Some("classic") => None,
             Some("arachne") | None => {
@@ -297,6 +355,14 @@ impl WallSettings {
                     min_feature_size_percent: percent(
                         "min_feature_size",
                         defaults.min_feature_size_percent,
+                    )?,
+                    min_odd_wall_line_width_percent: percent(
+                        "min_odd_wall_line_width",
+                        defaults.min_odd_wall_line_width_percent,
+                    )?,
+                    min_even_wall_line_width_percent: percent(
+                        "min_even_wall_line_width",
+                        defaults.min_even_wall_line_width_percent,
                     )?,
                     min_length_factor: number("min_length_factor", defaults.min_length_factor)?,
                     wall_transition_length_percent: percent(
@@ -439,7 +505,17 @@ impl WallSettings {
                     .and_then(|nozzles| nozzles.first().copied().flatten())
                     .unwrap_or(defaults.nozzle_diameter);
                 let unprintable = match &arachne {
-                    Some(arachne) => arachne.min_feature_size_percent * 0.01 * first,
+                    Some(arachne) => {
+                        let usual = arachne.min_feature_size_percent;
+                        // The thinnest part there is a line in.
+                        let least = match &fine_detail {
+                            Some(fine) if fine.feature_percent > 0.0 => {
+                                usual.min(fine.feature_percent)
+                            }
+                            _ => usual,
+                        };
+                        least * 0.01 * first
+                    }
                     None => {
                         let smallest = nozzles.into_iter().flatten().flatten();
                         smallest.fold(first, f64::min) / 3.0
@@ -459,6 +535,7 @@ impl WallSettings {
         };
         Ok(Self {
             arachne,
+            fine_detail,
             fuzzy,
             counterbore,
             detect_thin_wall: flag("detect_thin_wall", false)?,
@@ -679,6 +756,13 @@ impl WallSettings {
         Ok(params)
     }
 
+    /// Whether classic walls lay a line down a part too thin for a wall
+    /// on each side: asked for by itself, or brought by fine detail
+    /// (FineDetail.cpp `classic_thin_walls`).
+    pub fn finds_thin_walls(&self) -> bool {
+        self.detect_thin_wall || self.fine_detail.is_some()
+    }
+
     /// What the generator needs for a layer of this height.
     pub fn params(&self, layer_height: f64, first_layer: bool) -> Result<Params, FlowError> {
         let outer = self.flow(self.outer_wall_line_width, layer_height, first_layer)?;
@@ -715,12 +799,22 @@ impl WallSettings {
             over_air: None,
             fuzzy: None,
             overhang_reverse: None,
-            thin_walls: self.detect_thin_wall && self.arachne.is_none(),
+            thin_walls: self.finds_thin_walls() && self.arachne.is_none(),
             spiral: false,
             arachne: self.arachne.map(|arachne| {
                 // Of the nozzle's diameter, and kept in single precision,
                 // as the reference keeps them (`make_paths_params`).
                 let of_nozzle = |percent: f64| (percent * 0.01 * self.nozzle_diameter) as f32;
+                // Not on the first layer, whose own narrowest line does
+                // for all of these.
+                let later = |percent: f64| if first_layer { 0.0 } else { of_nozzle(percent) };
+                let fine = self
+                    .fine_detail
+                    .filter(|_| !first_layer)
+                    .unwrap_or(FineDetail {
+                        line_percent: 0.0,
+                        feature_percent: 0.0,
+                    });
                 crate::ArachneParams {
                     min_bead_width: of_nozzle(if first_layer {
                         arachne.initial_layer_min_bead_width_percent
@@ -728,6 +822,10 @@ impl WallSettings {
                         arachne.min_bead_width_percent
                     }),
                     min_feature_size: of_nozzle(arachne.min_feature_size_percent),
+                    thin_bead_width: of_nozzle(fine.line_percent),
+                    thin_feature_size: of_nozzle(fine.feature_percent),
+                    min_odd_wall_width: later(arachne.min_odd_wall_line_width_percent),
+                    min_even_wall_width: later(arachne.min_even_wall_line_width_percent),
                     min_length_factor: arachne.min_length_factor as f32,
                     wall_transition_length: of_nozzle(arachne.wall_transition_length_percent),
                     wall_transition_angle: arachne.wall_transition_angle as f32,
@@ -838,6 +936,52 @@ mod tests {
             unset.params_at(0.2, 0, 10).unwrap().infill_overlap_percent,
             25.0
         );
+    }
+
+    #[test]
+    fn fine_detail_is_what_its_level_says() {
+        let read = |own: &str| {
+            let text = format!(r#"{{"nozzle_diameter": ["0.4"], {own}}}"#);
+            WallSettings::from_settings(&Settings::from_json(&text).unwrap())
+        };
+        let raw = r#""thin_feature_line_width": "50%", "thin_feature_min_size": "20%""#;
+        let limits = |own: &str, first: bool| {
+            let made = read(own).unwrap().params(0.2, first).unwrap();
+            let made = made.arachne.unwrap();
+            [
+                made.thin_bead_width,
+                made.thin_feature_size,
+                made.min_odd_wall_width,
+                made.min_even_wall_width,
+            ]
+            .map(|limit| (f64::from(limit) * 1e4).round() / 1e4)
+        };
+        // Off takes no notice of the two values, nor does a named level.
+        assert_eq!(limits(raw, false), [0.0; 4]);
+        for (level, line, part) in [
+            ("off", 0.0, 0.0),
+            ("balanced", 0.24, 0.0),
+            ("fine_text", 0.18, 0.06),
+            ("custom", 0.2, 0.08),
+        ] {
+            let own = format!(r#""fine_detail": "{level}", {raw}"#);
+            assert_eq!(limits(&own, false), [line, part, 0.0, 0.0], "{level}");
+            assert_eq!(limits(&own, true), [0.0; 4], "{level}, first layer");
+        }
+        let minimums = r#""min_odd_wall_line_width": "45%", "min_even_wall_line_width": "30%""#;
+        assert_eq!(limits(minimums, false), [0.0, 0.0, 0.18, 0.12]);
+        assert_eq!(limits(minimums, true), [0.0; 4]);
+        assert!(read(r#""fine_detail": "finest""#).is_err());
+
+        // Classic walls find thin parts with it, the first layer's too.
+        let thin = |own: &str| {
+            let own = format!(r#""wall_generator": "classic", {own}"#);
+            let settings = read(&own).unwrap();
+            [true, false].map(|first| settings.params(0.2, first).unwrap().thin_walls)
+        };
+        assert_eq!(thin(r#""fine_detail": "off""#), [false; 2]);
+        assert_eq!(thin(r#""fine_detail": "balanced""#), [true; 2]);
+        assert_eq!(thin(r#""detect_thin_wall": "1""#), [true; 2]);
     }
 
     #[test]

@@ -41,6 +41,20 @@ pub struct Params {
     pub min_bead_width: f32,
     /// The thinnest part that gets a line, in mm (`min_feature_size`).
     pub min_feature_size: f32,
+    /// The narrowest line a part thinner than a wall is printed with, in
+    /// mm, below `min_bead_width` (`thin_feature_line_width`); 0 for no
+    /// other than that. Unlike it, it does not move where a wall is made
+    /// two.
+    pub thin_bead_width: f32,
+    /// The thinnest part that gets a line, in mm, below
+    /// `min_feature_size` (`thin_feature_min_size`); 0 for that.
+    pub thin_feature_size: f32,
+    /// The narrowest line an odd number of lines may have before the
+    /// middle one is made two, and the narrowest one added between an even
+    /// number, in mm (`min_odd_wall_line_width`,
+    /// `min_even_wall_line_width`); 0 for `min_bead_width`.
+    pub min_odd_wall_width: f32,
+    pub min_even_wall_width: f32,
     /// A loose line down a middle shorter than this many of its own
     /// widths is dropped (`min_length_factor`).
     pub min_length_factor: f32,
@@ -70,6 +84,45 @@ fn scaled_f32(mm: f32) -> Coord {
     (mm / 1e-6f32) as Coord
 }
 
+/// The narrowest spacing of a thin part's lines, in mm, where `floor` is
+/// asked for, `usual` is the narrowest there is otherwise and the layer is
+/// so high: never above `usual`, and never one whose line would be
+/// narrower than the layer is tall, a line's width being its spacing and
+/// h (1 - π/4) (FineDetail.cpp `effective_thin_bead_width`).
+fn thin_bead_width(floor: f32, usual: f32, layer_height: f64) -> f64 {
+    let as_tall = layer_height.max(0.0) * 0.25 * std::f64::consts::PI;
+    f64::from(floor).max(as_tall).min(f64::from(usual))
+}
+
+/// The thinnest part that gets a line, and how wide that line is at least
+/// (WallToolPaths.cpp `widening_limits`), where one line is made two at
+/// `split_at` of a line more than one.
+fn widening_limits(params: &Params, split_at: f64) -> (Coord, Coord) {
+    let cut = |mm: f64| (mm / 1e-6) as Coord;
+    let thinnest_part = if params.thin_feature_size > 0.0 {
+        let least = params.thin_feature_size.min(params.min_feature_size);
+        cut(f64::from(least))
+    } else {
+        scaled_f32(params.min_feature_size)
+    };
+    let mut narrowest_line = if params.thin_bead_width > 0.0 {
+        cut(thin_bead_width(
+            params.thin_bead_width,
+            params.min_bead_width,
+            params.layer_height,
+        ))
+    } else {
+        scaled_f32(params.min_bead_width)
+    };
+    // One line wider than the point where it is made two would be wider
+    // than the two that follow it.
+    if params.thin_bead_width > 0.0 || params.min_odd_wall_width > 0.0 {
+        let split = (1.0 + split_at) * params.bead_width_0 as f64;
+        narrowest_line = narrowest_line.min(split as Coord);
+    }
+    (thinnest_part, narrowest_line)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Walls {
     /// By depth, outermost first; depths with nothing are left out.
@@ -86,8 +139,6 @@ pub fn generate(outline: &[ExPolygon], params: &Params) -> Result<Walls, Error> 
             inner_contour: outline.to_vec(),
         });
     }
-    let min_bead_width = scaled_f32(params.min_bead_width);
-    let min_feature_size = scaled_f32(params.min_feature_size);
     let small_area_length = params.bead_width_0 as f64 / 2.0;
     let transitioning_angle = f64::from(params.wall_transition_angle).to_radians();
     let discretization_step_size = scaled(0.8);
@@ -110,11 +161,22 @@ pub fn generate(outline: &[ExPolygon], params: &Params) -> Result<Walls, Error> 
     let outer_width = f64::from(width_of(params.bead_width_0));
     let inner_width = f64::from(width_of(params.bead_width_x));
     let wall_transition_length = scaled_f32(params.wall_transition_length);
-    let min_bead_mm = min_bead_width as f64 * 1e-6;
+    // Both have minimums of their own, the narrowest line's unless set.
+    let least = |own: f32| {
+        let own = if own > 0.0 {
+            own
+        } else {
+            params.min_bead_width
+        };
+        scaled_f32(own) as f64 * 1e-6
+    };
     // An odd number of lines: when the middle one is made two. An even
     // number: when one is added in the middle.
-    let wall_split_middle_threshold = (2.0 * min_bead_mm / outer_width - 1.0).clamp(0.01, 0.99);
-    let wall_add_middle_threshold = (min_bead_mm / inner_width).clamp(0.01, 0.99);
+    let wall_split_middle_threshold =
+        (2.0 * least(params.min_odd_wall_width) / outer_width - 1.0).clamp(0.01, 0.99);
+    let wall_add_middle_threshold =
+        (least(params.min_even_wall_width) / inner_width).clamp(0.01, 0.99);
+    let (thinnest_part, narrowest_line) = widening_limits(params, wall_split_middle_threshold);
     let max_bead_count = 2 * params.inset_count as Coord;
     let strategy = beading::make_strategy(
         params.bead_width_0,
@@ -122,8 +184,8 @@ pub fn generate(outline: &[ExPolygon], params: &Params) -> Result<Walls, Error> 
         wall_transition_length,
         transitioning_angle as f32,
         true,
-        min_bead_width,
-        min_feature_size,
+        narrowest_line,
+        thinnest_part,
         wall_split_middle_threshold,
         wall_add_middle_threshold,
         max_bead_count,
@@ -312,6 +374,10 @@ mod tests {
             layer_height: 0.2,
             min_bead_width: 0.34,
             min_feature_size: 0.1,
+            thin_bead_width: 0.0,
+            thin_feature_size: 0.0,
+            min_odd_wall_width: 0.0,
+            min_even_wall_width: 0.0,
             min_length_factor: 0.5,
             wall_transition_length: 0.4,
             wall_transition_angle: 10.0,
@@ -337,6 +403,105 @@ mod tests {
 
     fn walls(shape: ExPolygon, inset_count: usize) -> Walls {
         generate(&[shape], &params(inset_count)).unwrap()
+    }
+
+    /// How wide the lines are half way along a fin so thick, in mm.
+    fn across_a_fin(thick: f64, params: &Params) -> Vec<f64> {
+        let made = generate(&[rect(0.0, 0.0, 20.0, thick)], params).unwrap();
+        let mut found: Vec<f64> = (made.toolpaths.iter().flatten())
+            .flat_map(|line| line.junctions.windows(2))
+            .filter(|pair| {
+                let (a, b) = (pair[0].p.x, pair[1].p.x);
+                a.min(b) <= 10_000_000 && a.max(b) > 10_000_000
+            })
+            .map(|pair| pair[0].w as f64 * 1e-6)
+            .collect();
+        found.sort_by(f64::total_cmp);
+        found
+    }
+
+    #[test]
+    fn a_thin_part_gets_a_thinner_line_and_a_thick_one_the_same() {
+        let off = params(2);
+        // 60% of a 0.4 mm nozzle; 45% and parts down to 15%.
+        let balanced = Params {
+            thin_bead_width: 0.24,
+            ..off
+        };
+        let text = Params {
+            thin_bead_width: 0.18,
+            thin_feature_size: 0.06,
+            ..off
+        };
+        // As the reference's test has it (test_fine_detail.cpp, "what a fin
+        // of 0.15 - 1.00 mm becomes on a 0.4 nozzle").
+        for (thick, asked, wide) in [
+            (0.05, &text, None),
+            (0.07, &off, None),
+            (0.07, &balanced, None),
+            (0.07, &text, Some(0.18)),
+            (0.12, &off, Some(0.34)),
+            (0.12, &balanced, Some(0.24)),
+            (0.12, &text, Some(0.18)),
+            (0.21, &balanced, Some(0.24)),
+            (0.21, &text, Some(0.21)),
+            (0.30, &off, Some(0.34)),
+            (0.30, &balanced, Some(0.30)),
+            (0.30, &text, Some(0.30)),
+        ] {
+            let found = across_a_fin(thick, asked);
+            assert_eq!(found.len(), usize::from(wide.is_some()), "{thick}");
+            for (found, wide) in found.iter().zip(wide) {
+                assert!((found - wide).abs() < 0.003, "{thick}: {found}, {wide}");
+            }
+        }
+        for hundredths in (36..=120).step_by(4) {
+            let thick = f64::from(hundredths) / 100.0;
+            let usual = across_a_fin(thick, &off);
+            assert!(!usual.is_empty());
+            assert_eq!(across_a_fin(thick, &balanced), usual, "{thick}");
+            assert_eq!(across_a_fin(thick, &text), usual, "{thick}");
+        }
+    }
+
+    #[test]
+    fn a_thin_line_is_never_narrower_than_its_layer_is_tall() {
+        // On 0.28 mm layers a spacing of 0.18 mm would be a line 0.24 wide.
+        let tall = Params {
+            thin_bead_width: 0.18,
+            layer_height: 0.28,
+            ..params(2)
+        };
+        let found = across_a_fin(0.12, &tall);
+        assert_eq!(found.len(), 1);
+        let width = found[0] + 0.28 * (1.0 - 0.25 * std::f64::consts::PI);
+        assert!((width - 0.28).abs() < 0.001, "{width}");
+        // And one asked for wider than the usual narrowest is that.
+        let wide = Params {
+            thin_bead_width: 0.4,
+            thin_feature_size: 0.2,
+            ..params(2)
+        };
+        assert_eq!(across_a_fin(0.12, &wide), across_a_fin(0.12, &params(2)));
+    }
+
+    #[test]
+    fn lines_are_made_two_and_added_by_minimums_of_their_own() {
+        let odd = Params {
+            min_odd_wall_width: 0.18,
+            ..params(2)
+        };
+        // One line is made two where each has 0.18 mm, not 0.34.
+        assert_eq!(across_a_fin(0.52, &params(2)).len(), 1);
+        assert_eq!(across_a_fin(0.52, &odd).len(), 2);
+        // A third line goes between two where there is room for 0.18 mm.
+        let even = Params {
+            min_even_wall_width: 0.18,
+            ..params(2)
+        };
+        assert_eq!(across_a_fin(1.08, &params(2)).len(), 2);
+        assert_eq!(across_a_fin(1.08, &even).len(), 3);
+        assert_eq!(across_a_fin(0.52, &even).len(), 1);
     }
 
     #[test]
