@@ -10,7 +10,7 @@
 
 use edge_clip::{ClipError, Join};
 use edge_extrusion::{ExtrusionPath, Flow, Role};
-use edge_geom::{ExPolygon, Point2, Polygon, scaled};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 use edge_medial::ThickPolyline;
 
 use crate::{FillError, NarrowFill, narrow};
@@ -36,6 +36,9 @@ pub enum Follow {
     /// The outer edge alone; the holes interrupt the loops
     /// (`contourconcentric`).
     Contour,
+    /// Every edge, in one line that winds from each loop on into the next
+    /// (`spiralinset`).
+    Spiral,
 }
 
 /// Which surfaces are filled with loops, and how.
@@ -81,7 +84,7 @@ pub(crate) fn fill(
     // Cut at the holes after, where the loops pass over them.
     let whole;
     let (area, holes) = match how.follow {
-        Follow::Edges => (area, &[][..]),
+        Follow::Edges | Follow::Spiral => (area, &[][..]),
         Follow::Contour => {
             whole = ExPolygon {
                 contour: area.contour.clone(),
@@ -91,7 +94,9 @@ pub(crate) fn fill(
         }
     };
     let mut lines: Vec<ThickPolyline> = Vec::new();
-    if how.density > 0.9999 {
+    if how.follow == Follow::Spiral {
+        lines = crate::spiral_inset::wind(area, flow, how, origin)?;
+    } else if how.density > 0.9999 {
         for piece in edge_clip::offset(std::slice::from_ref(area), -spacing / 2, Join::MITER)? {
             let grown = edge_clip::offset(&[piece], spacing / 2, Join::MITER)?;
             let first = lines.len();
@@ -394,20 +399,11 @@ pub(crate) fn loops(
     }
     let mut paths = Vec::new();
     for start in edge_clip::offset(std::slice::from_ref(area), -line / 2, Join::MITER)? {
-        // The edge itself, then what is left a step further in, for as
-        // long as anything is: narrow necks are dropped on the way, as
-        // there, by shrinking half a line too far and growing back.
-        let mut rings: Vec<Polygon> = start.rings().cloned().collect();
-        let mut last = vec![start.clone()];
-        while !last.is_empty() {
-            last = edge_clip::offset2(&last, -(step + line / 2), line / 2, Join::MITER)?;
-            rings.extend(last.iter().flat_map(ExPolygon::rings).cloned());
-        }
+        let mut rings = rings(&start, line, step)?;
         if let Some((factor, tolerance)) = smooth {
             let most = 0.5 * step as f64;
             crate::smooth::smooth_rings(&mut rings, factor, tolerance, most, &[start]);
         }
-        rings.retain(|ring| ring.points.len() >= 3);
         let mut walk = outside_in(&rings, origin);
         if order == LoopOrder::Outward {
             walk.reverse();
@@ -430,9 +426,27 @@ pub(crate) fn loops(
     Ok(paths)
 }
 
+/// The edges of `start`, then of what is left of it a `step` further in, for
+/// as long as anything is: narrow necks are dropped on the way, as in the
+/// reference, by shrinking half a `line` too far and growing back.
+pub(crate) fn rings(
+    start: &ExPolygon,
+    line: Coord,
+    step: Coord,
+) -> Result<Vec<Polygon>, ClipError> {
+    let mut rings: Vec<Polygon> = start.rings().cloned().collect();
+    let mut last = vec![start.clone()];
+    while !last.is_empty() {
+        last = edge_clip::offset2(&last, -(step + line / 2), line / 2, Join::MITER)?;
+        rings.extend(last.iter().flat_map(ExPolygon::rings).cloned());
+    }
+    rings.retain(|ring| ring.points.len() >= 3);
+    Ok(rings)
+}
+
 /// The order of `rings` from the outside in: a loop, then all that lies
 /// within it, the nearest first.
-fn outside_in(rings: &[Polygon], origin: Point2) -> Vec<usize> {
+pub(crate) fn outside_in(rings: &[Polygon], origin: Point2) -> Vec<usize> {
     // Which loop lies inside which: the smallest that holds it.
     let sizes: Vec<f64> = rings
         .iter()
@@ -479,7 +493,7 @@ fn outside_in(rings: &[Polygon], origin: Point2) -> Vec<usize> {
 }
 
 /// The corner of `ring` nearest `to`, and how far off it is.
-fn nearest_corner(ring: &Polygon, to: Point2) -> (usize, f64) {
+pub(crate) fn nearest_corner(ring: &Polygon, to: Point2) -> (usize, f64) {
     ring.points
         .iter()
         .enumerate()
@@ -494,7 +508,7 @@ fn nearest_corner(ring: &Polygon, to: Point2) -> (usize, f64) {
 }
 
 /// Whether `point` lies inside `ring`, whichever way round the ring goes.
-fn holds(ring: &Polygon, point: Point2) -> bool {
+pub(crate) fn holds(ring: &Polygon, point: Point2) -> bool {
     let points = &ring.points;
     let mut inside = false;
     for (index, &a) in points.iter().enumerate() {

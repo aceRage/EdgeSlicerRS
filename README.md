@@ -1040,7 +1040,8 @@ Known gap: typed settings (values are text until a stage needs them).
   lines are joined (`monotonic`, `rectilinear`) or left separate
   (`monotonicline`), keep one direction on every layer
   (`alignedrectilinear`), or are loops along the edge (`concentric`,
-  `contourconcentric`, below), or pieces of one curve
+  `contourconcentric`, below), or those loops in one line that winds from
+  each on into the next (`spiralinset`, below), or pieces of one curve
   (`archimedeanchords`, `octagramspiral`, `hilbertcurve`; FillPlanePath.cpp),
   as `undertop_surface_pattern` does: a spiral about the middle of the
   surface's own bounds, a Hilbert curve from their corner, a quarter turn on
@@ -1051,8 +1052,7 @@ Known gap: typed settings (values are text until a stage needs them).
   `each_surface` is noted), and a top's chords in
   the flow rate calibration's order where an object sets
   `calib_flowrate_topinfill_special_order` (the chords, then the spiral in
-  the middle from the inside out). `spiralinset` is laid as joined lines,
-  with a note. Both monotonic patterns are swept from one side of the area to
+  the middle from the inside out). Both monotonic patterns are swept from one side of the area to
   the other, so that no line goes down between two already laid, which
   shows on a surface: the area falls into regions that can each be
   zigzagged in one go, and a region waits for everything beside its
@@ -4658,7 +4658,7 @@ Sparse patterns. Nineteen of the reference's twenty-seven are laid:
 reference's default, and what 130 of the 184 Elegoo process profiles
 set), `gyroid`, `honeycomb`, `3dhoneycomb`, `lateral-honeycomb`,
 `lateral-lattice`, `zigzag`, `crosszag`, `hilbertcurve`,
-`archimedeanchords`, `octagramspiral` and `tpmsd`. The first nine are
+`archimedeanchords`, `octagramspiral`, `tpmsd` and `tpmsfk`. The first nine are
 every pattern the Snapmaker
 and Elegoo profiles in the reference ask for. The six made of straight
 lines are the sets of lines FillRectilinear.cpp hands to
@@ -4674,7 +4674,8 @@ rest are laid over the area, cut to it, and their ends joined and
 anchored along the outline as the crossing lines' are: cross hatch
 (FillCrossHatch.cpp), gyroid (`make_gyroid_waves` in FillGyroid.cpp),
 honeycomb (FillHoneycomb.cpp), 3D honeycomb (Fill3DHoneycomb.cpp),
-TPMS-D (FillTpmsD.cpp) and the three curves that fill a plane with one
+TPMS-D (FillTpmsD.cpp), TPMS-FK (FillTpmsFK.cpp; traced through squares
+of 0.4 mm, `marching.rs`) and the three curves that fill a plane with one
 line (FillPlanePath.cpp), which are laid over the whole object and are
 joined only up to half density, as there. On a 20 mm cube with the U1's
 presets, C++ slicer against this engine, sparse fill in metres and how
@@ -4701,6 +4702,7 @@ much of each file's sparse plastic lies within 0.3 mm of the other's:
 | `archimedeanchords` | 14.16 / 14.16 | 99.8% | |
 | `octagramspiral` | 14.21 / 14.21 | 98% | |
 | `tpmsd` | 14.41 / 14.42 | 92% | |
+| `tpmsfk` | 13.87 / 13.85 | 99.5% | 30%: 25.72 / 25.73, 99.8% |
 
 `adaptivecubic` and `supportcubic` (FillAdaptive.cpp; `octree.rs` and
 `hooks.rs` in `edge-infill`) fill a part with cubes standing on a corner,
@@ -4819,6 +4821,26 @@ its other end. In the default order the pieces of
 `contourconcentric` are chained by the shortest hops as there, but from
 another first piece.
 
+`spiralinset` (FillSpiralInset.cpp; `spiral_inset.rs`) joins the loops of
+`concentric` where the next lies inside the one just laid and can be reached
+without leaving the surface, from the middle out unless the order is
+`inward`; walls that are no loop go at the middle of the spiral nearest. On
+all solid surfaces, reference / here, and how much of the lines lies within
+0.1 mm of the other's (at the least of both ways):
+
+| Part | Whole print, m | Top | Bottom | Solid inside |
+|---|---|---|---|---|
+| `cube` | 37.12 / 37.12 | 99.6% | 99.2% | 99.6% |
+| `holes` | 100.79 / 100.80 | 99.9% | 99.9% | 99.8% |
+| `holes`, `inward` | 100.80 / 100.80 | 99.9% | 99.9% | 99.8% |
+| `holes`, top 50%, bottom 70% | 96.48 / 96.48 | 93.7% | 94.7% | 99.8% |
+
+A spiral may begin at another corner than there and `holes` falls into 66
+lines on top for 67 and 41 for 36 at the bottom: the reference never begins
+at the first corner of a loop, whose point it has twice (with that corner
+passed over the cube is the same to the line), and nests side by side are
+taken in another order.
+
 The curves on `holes`, U1, 0.4 mm, top, bottom and solid fill inside all of
 one pattern, reference / here:
 
@@ -4836,12 +4858,13 @@ narrow or wide after what the reference fills before it is taken out of it
 (Fill.cpp `group_fills`): the rings round the holes are two lines wide to
 ten units, and were told wide before.
 
-Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`
-and `spiralinset`. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
+Not laid, and printed as a grid with a note: `lockedzag`
+(and `spiralinset`, which the reference offers for solid surfaces alone). `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and
-not followed, and `line` is noted as laid like `rectilinear`; the
-adaptive forms of the gyroid and corner smoothing are not looked at.
+not followed, and `line` is noted as laid like `rectilinear`; so is
+`adaptive_infill_mode` (gyroid, TPMS-D and TPMS-FK denser near the part's
+surface than deep inside it), which was passed over without a word.
 
 The older tree styles, 2026-12-22, against the C++ slicer at the pin
 (four-filament U1 project; support and dense layers in m, from the
