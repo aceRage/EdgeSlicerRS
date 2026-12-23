@@ -2487,6 +2487,14 @@ tower in slabs, each nozzle's at its own width, which is not done: the
 tower stays at the finest nozzle's width there. With both nozzles on the bed
 and a first layer too thin for the larger the reference lays that nozzle's
 first layers as one slab; here they are printed as they are, with a note.
+On a plate of two sizes each object's brim is as wide as the nozzle that
+lays it asks, off the brims beside it, and the skirt as the one it is laid
+from (`crates/edge-engine/src/brim_widths.rs`); a skirt of several layers
+is laid from the finest nozzle on the first layer, all the way up. The
+reference cuts all brims for the first object's nozzle and the skirt for
+filament 1's, whichever lays them. Refused by name: a skirt on a layer that
+nozzle does not print on, brim or skirt object by object, and
+`brim_filament_source` "nearest_wall" round an object that prints from both.
 A filament pinned to a rack nozzle of another size prints the same way,
 with a process of that size (the reference's size tools, "T2:0.6").
 Where the larger nozzle takes several layers at a time (0.4 + 0.8 mm at

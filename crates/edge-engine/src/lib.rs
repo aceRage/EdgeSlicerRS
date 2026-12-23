@@ -13,6 +13,7 @@
 
 mod arrange_to_slice;
 mod bambu_tower;
+mod brim_widths;
 mod by_object;
 pub mod calib;
 mod clock;
