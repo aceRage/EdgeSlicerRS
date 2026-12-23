@@ -1165,13 +1165,16 @@ fn pass(
     }
     // Whether the copies' blocks are kept neutral: where a printer that
     // drops them may skip one of several copies, and changes filament
-    // between them with no prime tower to do it on (GCode.cpp `_do_export`).
+    // between them or goes to a prime tower (GCode.cpp `_do_export`). Not
+    // as the reference, which leaves plates with a tower out: a block
+    // before a change ends there up to 0.8 mm short of where it began, and
+    // the next copy is laid as much too thin when it is skipped.
+    let towered = !layers
+        .iter()
+        .all(|layer| layer.visits.is_empty() && layer.tower.is_empty() && layer.wipe.is_none());
     let neutral = writer.labelling() == Some(Labelling::Bambu)
         && writer.copies().len() > 1
-        && writer.file.filaments.len() > 1
-        && layers
-            .iter()
-            .all(|layer| layer.visits.is_empty() && layer.tower.is_empty() && layer.wipe.is_none());
+        && (writer.file.filaments.len() > 1 || towered);
     writer.state.blocks.on = neutral;
     for (index, group) in laid.iter().enumerate() {
         writer.out.clear();
@@ -1209,6 +1212,10 @@ fn pass(
                         None => settings[filament].retraction_length,
                     },
                 );
+                // A change on the tower is outside every block.
+                if towered {
+                    writer.state.blocks.outside_from = 0;
+                }
             }
         }
         // Where in the file is known once it is let out.
@@ -4969,6 +4976,12 @@ impl Writer<'_> {
                     .is_some_and(|(number, _)| number < self.state.blocks.outside_from);
                 self.leave_block(inside)?;
             } else {
+                // Off to the tower with no change: pulled back within the
+                // block, as before any travel (GCode.cpp `append_tcr`).
+                let to_tower = !layer.tower.is_empty() || !layer.visits.is_empty();
+                if to_tower && self.state.label_end.is_some() {
+                    self.retract(false)?;
+                }
                 self.flush_labels()?;
             }
             // To a prime tower, on it and away from it are moves outside

@@ -404,3 +404,31 @@ fn a_skipped_copy_leaves_both_nozzles_their_temperatures() {
         assert_eq!(left.heat, whole.heat, "{what}: {left:?}");
     });
 }
+
+#[test]
+fn beside_a_prime_tower_every_block_leaves_the_filament_as_it_found_it() {
+    for (printer, one_nozzle) in [(&X1C, true), (&H2D, false)] {
+        for blocks in [
+            [(1, 1, 1.0), (2, 2, 1.0), (1, 1, 1.0)],
+            // The tower goes on over layers with no change.
+            [(1, 1, 1.4), (1, 1, 1.0), (2, 2, 1.4)],
+            [(1, 2, 0.8), (1, 2, 0.8), (1, 2, 1.0)],
+        ] {
+            for set in (BY_LAYER.into_iter()).chain([
+                // Filaments that are not pulled back alike.
+                r#", "filament_retraction_length": ["0.8", "0.5"]"#,
+                r#", "timelapse_type": "1", "time_lapse_gcode": "M971 S11 C10 O0""#,
+                r#", "enable_support": "1", "raft_layers": "2""#,
+            ]) {
+                let text = gcode(
+                    printer,
+                    &blocks,
+                    10.0,
+                    &format!(r#"{{{PLAIN_CHANGE}, "enable_prime_tower": "1"{set}}}"#),
+                );
+                assert!(text.contains("; FEATURE: Prime tower"));
+                skipped(&text, one_nozzle, same_print);
+            }
+        }
+    }
+}
