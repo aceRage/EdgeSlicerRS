@@ -22,6 +22,7 @@ mod block_fans;
 pub mod calib;
 mod calib_draw;
 mod chain;
+mod changes_left;
 mod circle;
 mod clock;
 mod contour;
@@ -378,6 +379,10 @@ pub use height::HeightSlowdown;
 /// Starts a line the writer leaves for itself where a tool is changed:
 /// the tool taken up and the temperature it prints at.
 const CHANGE_MARK: &[u8] = b";_TOOL_CHANGE ";
+/// Between these the filament changes are counted for the printer's screen
+/// (`changes_left`); left out of the file.
+const COUNT_FROM: &[u8] = b";_COUNT_CHANGES_FROM\n";
+const COUNT_TO: &[u8] = b";_COUNT_CHANGES_TO\n";
 /// Starts the line where the fans are set back to the layer's speeds after
 /// a tool change, replaced once the layer's speeds are known.
 const RESUME_FAN_MARK: &[u8] = b";_RESUME_FAN_SPEED";
@@ -1127,6 +1132,7 @@ fn pass(
             )
         }),
         longer: vec![0.0; groups.len()],
+        counted: 0..0,
         block_fans: (writer.labelling() == Some(Labelling::Bambu) && writer.copies().len() > 1)
             .then(block_fans::BlockFans::default),
     };
@@ -1313,7 +1319,12 @@ fn pass(
     let mut summary = writer.finish()?;
     summary.evened = evened;
     output.between(&writer.out);
-    let Output { whole, changes, .. } = output;
+    let Output {
+        whole,
+        changes,
+        counted,
+        ..
+    } = output;
     summary.seconds_at_speeds = summary.seconds;
 
     // With a printer profile the file is timed as its firmware will run
@@ -1514,6 +1525,12 @@ fn pass(
             ),
         ));
     }
+    // The filament changes left, for a Bambu Lab printer's screen; ahead of
+    // the idle nozzle's temperatures where both follow one line.
+    if let Some(text) = text {
+        let left = changes_left::lines(&text[counted.clone()]);
+        slipped.extend((left.into_iter()).map(|(at, line)| (counted.start + at, line)));
+    }
     // The idle nozzle of a Bambu Lab printer of two nozzles cooled while
     // the other prints and heated back in time for its turn
     // (`enable_pre_heating`; GCodeProcessor.cpp `plan_pre_cooling`), by
@@ -1617,6 +1634,9 @@ struct Output {
     whole: Vec<u8>,
     /// Tool changes: where in the file, the tool taken up, its temperature.
     changes: Vec<(usize, usize, f64)>,
+    /// The part of the file whose filament changes the printer's screen
+    /// counts.
+    counted: std::ops::Range<usize>,
     /// Where each layer starts in the file.
     starts: Vec<usize>,
     /// The part fan told early and kick-started: each layer's finished text
@@ -1687,6 +1707,13 @@ impl Output {
         let out = counted.as_deref().unwrap_or(out);
         for line in out.split_inclusive(|byte| *byte == b'\n') {
             if line == absolute::TEMPLATE_START || line == absolute::TEMPLATE_END {
+                continue;
+            }
+            if line == COUNT_FROM || line == COUNT_TO {
+                self.counted.end = self.whole.len();
+                if line == COUNT_FROM {
+                    self.counted.start = self.whole.len();
+                }
                 continue;
             }
             match line.strip_prefix(CHANGE_MARK) {
@@ -3052,6 +3079,9 @@ impl Writer<'_> {
                 // (GCode.cpp `_do_export`: only where it is done).
                 if s.pre_heats() {
                     writeln!(self.out, "{}", pre_heating::START_END)?;
+                }
+                if s.counts_changes() {
+                    self.out.extend_from_slice(COUNT_FROM);
                 }
                 self.state.primed = true;
             }
@@ -9268,6 +9298,9 @@ impl Writer<'_> {
         // Where the idle nozzle's pre-cooling stops (GCode.cpp `_do_export`).
         if s.pre_heats() {
             writeln!(self.out, "{}", pre_heating::END_START)?;
+        }
+        if s.counts_changes() {
+            self.out.extend_from_slice(COUNT_TO);
         }
         if !s.single_nozzle && s.filaments > 1 {
             // A nozzle to each filament: every filament's end G-code in
