@@ -964,9 +964,13 @@ Working:
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
   changes to it and purges for nothing (gap fill, which is in the walls'
-  filament, brings one); and paint colours an outer wall the process has
-  given a filament of its own, where the reference leaves it. One a part
-  or its object has given one keeps it under the paint, as there.
+  filament, brings one). As the reference: an outer wall with a filament
+  of its own (`outer_wall_filament` of the process, the object or the
+  part) keeps it where the surface is painted, and so does sparse infill
+  a filament was chosen for (the process's 1 is no choice); the walls
+  behind, the solid infill and the surfaces take the paint, whatever is
+  set for them. An object's paint is weighed against its own filaments (its
+  first part's), whatever stands beside it.
   Parity (`edge-parity` on the Snapmaker U1 with its prime tower,
   reference and here, each feature's length in each filament alike): cube
   with walls in 2 and sparse infill in 3: 4774.8 and 4774.3 mm of
@@ -975,6 +979,11 @@ Working:
   2: 1708.5 and 1708.3 mm; two objects' brims in filaments 2 and 3:
   2602.1 and 2601.9 mm. With one wall on top surfaces, outer walls 2:
   4796.3 mm there and 4230.1 here, for the reason above.
+  The cube with one side painted, all filaments the process's: outer
+  walls 3 and paint 2, 12.96 m of outer wall in 3 in both (4.44 m of it
+  went to the paint here before); walls 2 and paint 3, the 2.92 m of
+  sparse infill behind the paint in 3 in both; walls and sparse infill 2
+  and paint 3, all 12.89 m of sparse infill in 2 in both.
   A deck in filament 2 between two posts in filament 1 (`span`): every
   feature's length as the reference's to 10 mm, with walls of either
   kind (the bridge was 27% short before it was anchored on the posts).
@@ -1856,10 +1865,34 @@ Known gap: typed settings (values are text until a stage needs them).
     flow mode, and at its own extruder's where the extruders have values
     of their own (`process_extruder_values`), never by the filament's
     number; the prime tower takes the first. A filament set to high flow
-    whose preset has no high-flow values is noted. A model printed in a
-    filament its settings say nothing of gets no G-code and a sentence
-    saying which. Printer scripts are given a bed temperature for every
-    filament.
+    whose preset has no high-flow values is noted.
+  - A project of a Bambu printer with High Flow nozzles (`nozzle_volume_type`;
+    H2S, P2S, H2D, H2D Pro, H2C, H3C, P3C) prints with the High Flow values
+    of its process and filaments, as in the reference's window: each
+    filament at the flow of its nozzle, whatever `filament_volume_type` the
+    file has. The reference's command line leaves `nozzle_volume_type` alone
+    there and slices the same file with the Standard values, so the two
+    differ on such projects, on purpose. Checked against the command line
+    given the flows outright (`filament_volume_type`, the lists laid out by
+    flow): on six projects (P2S, H2S, H2C, and three of an H2D) every
+    feature's speed, width, acceleration and fan is the same, and its length
+    to 0.1%. An H2D whose two nozzles differ in flow and whose
+    filaments are shared out while slicing still prints all at Standard
+    flow, with a note.
+  - The lists Bambu Studio packs by filament and kind of nozzle
+    (`filament_self_index`, `filament_extruder_variant`; some 45 settings,
+    the volumetric speed, temperatures and flow ratio among them) are read
+    at each filament's own entry for its flow, and move with it when a
+    filament is added or taken away. The reference's command line reads
+    entry n for filament n, so filament 2 prints with filament 1's High
+    Flow values (40 mm³/s for 21 on a P2S), and differs on such projects.
+    Its window reads the same entries, then puts the installed preset's
+    value back for every setting the project does not list as changed: what
+    it prints those with is what is read here. A setting the project lists
+    as changed it reads at the wrong entry; that is not followed.
+  - A model without a filament list, printed in a filament its settings
+    say nothing of, gets no G-code and a sentence saying which. Printer
+    scripts are given a bed temperature for every filament.
   - A project's filament list can be changed (`Model::add_filament`,
     `remove_filament`, `set_filament_colour`; the desktop app's "Add one
     filament", "Remove last filament", "Delete", "Merge with"). A filament
@@ -1868,11 +1901,27 @@ Known gap: typed settings (values are text until a stage needs them).
     lays the project's lists out for the new list); one taken away
     renumbers what printed in the filaments after it, parts, objects,
     painted colours, plates' orders and filament changes at layers, as the
-    reference's `on_filaments_delete` does. The flushing volumes are kept
+    reference's `on_filaments_delete` does. The desktop app says where a
+    filament is used before it deletes it, and one Undo brings all of it
+    back; the reference does neither. The flushing volumes are kept
     the size of the list, a new or recoloured filament's worked out from
     the colours (`edge_engine::flush`, FlushVolCalc.cpp). Whether there is
     a prime tower is the process's `enable_prime_tower`, as there: the
     reference turns nothing on when a second filament arrives.
+  - What asks for a filament the project does not have prints as in the
+    reference, with a note that names it and the number (bbs_3mf.cpp as a
+    project is read, PrintObject.cpp `clamp_exturder_to_default`,
+    PrintApply.cpp). An object (set to filament 14 of 9) has none of its
+    own then and prints in filament 1; a part or a modifier prints in its
+    object's; a height range, walls, infill, supports and a filament
+    change at a layer in filament 1. A filament for the outer wall, the
+    top and bottom surfaces, ironing, the brim or the prime tower goes back
+    to "Default", and a painted colour past the list prints as if it were
+    not painted. Supports and rafts take filament 1's nozzle too, where the
+    nozzles are of two sizes. What the desktop app says of a filament before
+    it deletes it counts what prints in filament 1 for want of its own.
+    Purging and the prime tower count what is printed. A model whose
+    settings say nothing of filaments still has as many as it prints in.
   - A printer of one nozzle (`single_extruder_multi_material`: the
     Centauri Carbon, Bambu Lab's A1) is given the flushing volume from
     the filament put away to the new one at each change (`flush_length`,
@@ -1925,6 +1974,7 @@ Known gap: typed settings (values are text until a stage needs them).
     printer's own purge, or the tower's block where the project purges in
     the tower, takes what is left. Neither soluble nor support filaments
     are flushed so, nor anything into a raft or with no prime tower, nor
+    into supports beside slabs, whose nozzle is settled, nor
     into the body on a layer where it is woven into the dense layers, nor
     into the supports of an object with `support_filament_matching`.
     Thirteen plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
@@ -2620,7 +2670,10 @@ On fifteen such plates every slab's height and place in the tool order is
 the reference's, and the larger nozzle's plastic within 0.2 % on thirteen
 (0.3 % on a ball; the other is the next sentence). Not as the reference: a
 bridge over air under a slab fills the slab's height, where the reference
-lays it one layer high and leaves the rest of the slab empty; and how far
+gives it one layer's plastic and leaves the rest of the slab empty (a 0.8 mm
+nozzle at the top of a slab from 6.2 to 6.6 mm: 0.152 mm³ for each mm there,
+0.196 of the 0.4 mm; 0.288 and 0.392 mm here, as the reference's own walls
+round that bridge, and as it lays the same bridge with 0.4 mm layers); and how far
 a slab's walls hang over is measured from the layer the slab lies on,
 where the reference slows them by the layer below its top, which nobody
 printed. How such a plate cools has not been matched: its print times are
@@ -2638,12 +2691,41 @@ the slab: the reference lays it one layer high over a gap, since it means
 to put the tower on the layer between and writes nothing there. Where a
 part of the finer nozzle begins again further up, the tower keeps a layer
 for each inside the slab, so that this nozzle purges no higher than it
-prints. Refused by name with such slabs, until they are done: an object printed from both nozzles, a prime tower on a
+prints. Objects, parts, modifiers and height ranges may have settings of
+their own there. An object with a layer height of its own is laid in as many
+of its own layers at a time as its nozzle takes, whatever the plate's
+height, and measured by the finest nozzle that lays walls anywhere on the
+plate, a modifier's or a height range's among them; parts of one object lie in the slabs of one ladder, each with its own
+walls (the 0.8 and the 0.4 mm nozzle's plastic within 0.2 % of the
+reference's on 50 plates, heights and tool changes the same, but for the
+layer whose middle is exactly the edge of a height range, which the
+reference gives to the lower side; it does so on any plate). Over a prime
+tower the reference refuses objects of different layer heights on nozzles of
+two sizes, and so does this. Supports and rafts on such a plate
+(`crates/edge-support/src/nozzles.rs`, `support_nozzles.rs` beside
+`slabs.rs`; SupportMergePlan.cpp) are laid by the object's own nozzle, or by
+the filament chosen for them, at that nozzle's width for supports: the
+larger one's in slabs that keep the gap to the part over their whole height,
+dense layers of normal and organic supports too. A line too thin for it (the
+top of a support that ends inside a slab, what a slab leaves beside it) is
+laid by the finest nozzle that prints something on that layer. A raft's
+layers are no higher than a nozzle that lays them can (0.56 mm on a U1 with
+a 0.8 mm nozzle first, where the reference has 0.6), and one higher than the
+finer nozzle lays (0.3 mm on an H2D) is all the larger's. Not as the
+reference, which leaves every line without a filament of its own to the tool
+in hand at the first nozzle's width: the first layer (there all of it from
+the first tool), rafts (0.42 mm lines from the 0.8 mm nozzle), and chosen
+filaments' thin lines. Nor does a support's column rise and fall between
+both tools where only its dense layers have a filament, or the body right
+over the gap to the part move up into it. Refused by name there:
+`support_interface_interlock` and `support_interface_loop_pattern`. With
+each nozzle laying every layer, and no filament chosen, supports are laid as
+on a plate of one size, at the first nozzle's width by the tool in hand.
+Refused by name with such slabs, until they are
+done: an object printed from both nozzles, a prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
-slabs too), supports, a raft, a rotation template for the fill, printing object by object, spiral vase, Z contouring,
-ironing, counterbore bridging, layer heights, supports or a raft of an
-object's own, parts or modifiers with settings of their own in an object
-laid in slabs (parts in several filaments of the larger nozzle are laid),
+slabs too), a rotation template for the fill, printing
+object by object, spiral vase, Z contouring, ironing, counterbore bridging,
 and a first layer too thin for the larger nozzle. Refused
 there too: an automatic filament map, filaments of one rack on nozzles of
 two sizes (the H2C's firmware refuses that change; the reference only
@@ -3057,8 +3139,8 @@ regions and the best of the nearest-next orders is kept for more.
 Where the reference tells two rows are beside each other by following
 the outline between them, here they are when they overlap. A bridge reaches 0.4 mm onto each support where the reference's
 reaches 0.8 mm, a bridge over infill is turned the other way from the
-reference's on about one layer in five where the vote between the two
-directions of a grid is close (below, under Bridges over infill),
+reference's where the vote between the two directions of a grid is close
+(below, under Bridges over infill; 17 of 52 patches measured),
 narrow parts of top and
 bottom surfaces get no gap fill
 (`gap_fill_target`), and eight of the
@@ -3203,8 +3285,27 @@ mm of bridge over infill; the reference laid 4210 before.
 
 Not mended:
 
-- `flush_into_objects` on `bands`: the reference lays no prime tower at
-  all, here it is laid as before, with no note. Not looked into.
+- `flush_into_objects`: the reference prints parts of an object in the
+  filament just changed to, with a prime tower or without, and on `bands`
+  lays no tower at all. Here each object is printed in its own filaments and
+  the tower laid as before; a note says so.
+- 2026-12-23, seed 9, 120 cases over eight plates with paint, modifiers,
+  supports, High Flow and nozzles of two sizes: 104 the same and 6
+  different, none of them new. Besides `flush_into_objects`:
+  - `alternate_extra_wall` lays 14% less solid infill here on two objects in
+    two filaments.
+  - `default_acceleration` 0 on a P2S still has the walls' and surfaces' own
+    accelerations written here, and none there.
+  - `sparse_infill_density` 0: the layer time slows each filament's walls by
+    other amounts.
+  - `outer_wall_line_width` 0.59 with `only_one_wall_top`: the last layer of
+    an object that is not the tallest on the plate has a thread of gap fill
+    behind its one wall here (0.11 mm wide, 1.3 mm³), and none there. The
+    last layer is the plate's here and the object's there; with both objects
+    as tall it is alike.
+  - `layer_time_speed_smoothing` on two shelves spreads a difference that is
+    there without it: layers slowed for their time have walls and infill up
+    to 8% apart in speed, on one nozzle size too.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
   height of 0.23 mm on `twotone`, longer travel in the reference in three
   cases, and the print time (4%) at a `travel_speed` of 1 mm/s.
@@ -3610,7 +3711,8 @@ and the share of ours within 0.05 mm of the reference's:
 
 Solid fill by `0,90` is 13.73 m on both sides and its ironing 7.19. Some
 of the bridge over infill on the turned grid (2.75 / 2.59 m) runs in
-another of the grid's directions, as on other near-square ones. Not as
+another of the grid's directions, as on other near-square ones (below,
+under Bridges over infill). Not as
 the reference, which there does not do what its own description says: a
 range counted in shell layers after a curve (`+45/B`), a range that is no
 whole number of layers or runs past the top, a repeated step after a
@@ -4984,16 +5086,27 @@ in all) at 135° in both, its lines' ends on the reference's to 0.3 mm
 on average; at z = 8.25 five patches of 490.5 mm² in both. `holes` at
 z = 5.25 is 1847.2 mm² against 1848.0 (1645.7 before), the ends 0.04
 mm from the reference's on average; `shelf`, `steps` (z = 9.25) and the
-Benchy's at z = 5.65, 7.65 and 19.65 the same to 0.3%. Over the 56
-parts and settings compared, the direction of each layer's bridges
-over infill is the reference's on 138 of 170 layers (56 before). The
-rest are close votes: on a part laid out symmetrically about the
-pattern's origin, as all of these are, a point of a patch's outline
-can be exactly as near a line of each of a grid's two directions, and
-which is taken is the reference's search tree's to say; three of the
-five patches on `gaps` at z = 8.25 are turned as the reference turns
-them, and `steps` at 5.25, `frame` and `tube` are each turned the
-other way. Where the surfaces differ the bridges follow: on the Benchy
+Benchy's at z = 5.65, 7.65 and 19.65 the same to 0.3%.
+
+Which way a patch is bridged is voted on along its outline, and that is
+not as in the reference, on purpose. There the edge back to the
+outline's first point has no vote (`determine_bridging_angle` ends its
+loop one short), and a point as near two lines votes for whichever its
+search tree finds first. Over a near-square area both decide the way:
+over `concentric` fill the reference bridges every box taller than wide
+the long way. Here every edge votes, and a point as near several lines
+(to 0.1 mm) shares its vote between them. On eight such boxes from 20 x
+21 to 33 x 35 mm the bridges now go the short way, their lines free over
+9.1 mm on average where it was 12.7, and all 29 tried that are wider
+than tall stay as they were. Over a grid either way is as good (4.2 mm
+free in both). Of the 128 patches in the test projects 6 are turned, 3
+of them for the better and none for the worse. Over `gyroid`, whose
+lines have no direction of their own, 13 of 60 are turned, 8 a little
+for the better and 4 a little for the worse. On 31 parts of
+`tools/make_fixture.py` the direction is the reference's on 35 patches
+of 52, and was on 44 with its way of voting.
+
+Where the surfaces differ the bridges follow: on the Benchy
 the reference has a band of solid fill one layer lower (14.05 against
 14.25 mm, 213 against 266 mm of bridge) and a different top surface
 round the cabin roof; on plate 1 the sparse fill beneath, 23% more of

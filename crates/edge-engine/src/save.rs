@@ -172,7 +172,9 @@ fn unescaped(text: &str) -> String {
 /// A file's own settings with what was set over them: each setting
 /// changed takes its value as `settled` has it, everything else stays as
 /// the file has it, and what was changed is added to what the file says
-/// was changed over its presets.
+/// was changed over its presets. Where the file holds a filament's values
+/// for each kind of nozzle side by side (Bambu Studio's), what was set for
+/// a filament goes in all of its own, and the other filaments keep theirs.
 pub fn own_settings(own: &Settings, settled: &Settings, changed: &Changed) -> Settings {
     let mut settings = own.clone();
     let keys = changed
@@ -180,10 +182,34 @@ pub fn own_settings(own: &Settings, settled: &Settings, changed: &Changed) -> Se
         .iter()
         .chain(changed.filaments.iter().flatten())
         .chain(&changed.printer);
+    let slots = edge_config::filaments::nozzle_slots(own).unwrap_or_default();
+    let packed: usize = slots.iter().map(Vec::len).sum();
     for key in keys {
-        if let Some(value) = settled.get(key) {
-            settings.insert(key.clone(), value.clone());
-        }
+        let Some(value) = settled.get(key) else {
+            continue;
+        };
+        let value = match (own.get(key), value) {
+            (Some(Value::Many(held)), Value::Many(set))
+                if packed > 0
+                    && held.len() == packed
+                    && set.len() == slots.len()
+                    && edge_config::filaments::is_per_filament(key) =>
+            {
+                let mut held = held.clone();
+                let for_all = changed.process.contains(key) || changed.printer.contains(key);
+                for (filament, slots) in slots.iter().enumerate() {
+                    let own = changed.filaments.get(filament);
+                    if for_all || own.is_some_and(|own| own.contains(key)) {
+                        for slot in slots {
+                            held[*slot].clone_from(&set[filament]);
+                        }
+                    }
+                }
+                Value::Many(held)
+            }
+            _ => value.clone(),
+        };
+        settings.insert(key.clone(), value);
     }
     let filaments = settings
         .texts("filament_colour")

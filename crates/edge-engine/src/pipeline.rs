@@ -587,7 +587,8 @@ fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f6
 /// another, which this engine unites, are supported as the object their
 /// island starts in. With one object or none, the plate is one, about
 /// `middle` when there is no object. On a raft the layers under the
-/// objects come first (`edge_support::generate_with`).
+/// objects come first (`edge_support::generate_with`). `nozzles` are each
+/// object's, where the plate is printed from two sizes.
 #[allow(clippy::too_many_arguments)]
 fn supports_by_object(
     outlines: &[&[ExPolygon]],
@@ -599,6 +600,7 @@ fn supports_by_object(
     annotations: &edge_support::Annotations,
     groups: Vec<Vec<edge_support::PartGroup>>,
     raft: Option<&edge_support::Raft>,
+    nozzles: &[edge_support::Nozzles],
 ) -> Result<edge_support::Supports, edge_support::SupportError> {
     if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
@@ -614,6 +616,7 @@ fn supports_by_object(
             support,
             annotations,
             raft,
+            nozzles.first(),
         );
     }
     let split = |layers: &[&[ExPolygon]]| -> Vec<Vec<Vec<ExPolygon>>> {
@@ -660,6 +663,7 @@ fn supports_by_object(
             support,
             &own_annotations,
             raft,
+            nozzles.get(at),
         )?;
         for (layer, paths) in supports.lines.iter_mut().zip(made.lines) {
             layer.extend(paths);
@@ -975,6 +979,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     negative: negative.filter(|mesh| !mesh.triangles.is_empty()).cloned(),
                     filament,
                     given: true,
+                    of_object: None,
                     part: None,
                     object: Some(at),
                     negative_cut: cut.as_ref().and_then(|_| {
@@ -987,12 +992,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect();
         }
     }
+    let on_plate = || {
+        let mut used: Vec<usize> = (printing(&settings, &own, &bodies, &painted).iter())
+            .flat_map(|one| one.filaments.iter().copied())
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        crate::nozzle_process::OnPlate {
+            used,
+            walls: wall_filaments(&settings, &own, &bodies, &painted),
+        }
+    };
     // How far each object is lifted by a raft of its own or the plate's; a
     // bare model is one object.
     let lifts: Vec<f64> = (0..objects.len().max(1))
         .map(|at| {
             let own = own.iter().find(|own| own.object == at);
-            crate::layering::lift_of(&settings, own, layer_height, first_layer_height)
+            crate::layering::lift_of(&settings, &on_plate, own, layer_height, first_layer_height)
         })
         .collect::<Result<_, _>>()?;
     // Printing object by object: whether the copies clear one another and
@@ -1257,47 +1273,57 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .into(),
             );
         }
-        // As `crate::nozzle_process` refuses it on the plate.
-        if crate::regions::own_support_filament(&settings, &own)? {
-            return Err(
-                "nozzles of two sizes: support printed in a filament that an object or a part \
-                 asks for is not laid at its nozzle's line width yet; leave its support filaments \
-                 at the default (0)"
-                    .into(),
-            );
-        }
         regions.set_nozzles(nozzle);
     }
     // A larger nozzle that takes several layers together does so object by
     // object (`crate::slabs`). Asked over everything that prints, so the
     // finest of these may be finer than the finest that lays walls.
-    let any_filaments: Vec<usize> = {
-        let mut all: Vec<usize> = (printing(&settings, &own, &bodies, &painted).iter())
+    let on_plate = {
+        let mut used: Vec<usize> = (printing(&settings, &own, &bodies, &painted).iter())
             .flat_map(|one| one.filaments.iter().copied())
             .collect();
-        all.sort_unstable();
-        all.dedup();
-        all
-    };
-    let may_merge = match crate::nozzle_process::two_sizes(&settings, &any_filaments)? {
-        true => {
-            crate::nozzle_process::merging(&settings, &any_filaments, &any_filaments, layer_height)?
+        used.sort_unstable();
+        used.dedup();
+        crate::nozzle_process::OnPlate {
+            used,
+            walls: wall_filaments(&settings, &own, &bodies, &painted),
         }
-        false => None,
     };
-    if let Some(layings) = &may_merge {
-        // Objects with layer heights, supports or a raft of their own are
-        // laid out by themselves, where the other nozzle is not seen.
-        if !layering.groups.is_empty() {
-            return Err(crate::nozzle_process::not_with_slabs(
-                layings,
-                &any_filaments,
-                layer_height,
-                "a plate of objects with layer heights, supports or a raft of their own",
-                names,
-            ));
+    let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
+    // Supports in a filament chosen for them are laid at its nozzle's width
+    // there (`crate::support_nozzles`).
+    let support_asked = two_nozzles
+        && (0..own.len().max(1)).any(|at| !support_filaments(&settings, own.get(at)).is_empty());
+    let spans: Vec<crate::support_nozzles::Span> = (bodies.iter())
+        .flat_map(|body| {
+            let heights = || {
+                body.solid
+                    .vertices
+                    .iter()
+                    .map(|vertex| f64::from(vertex[2]))
+            };
+            let from = heights().fold(f64::INFINITY, f64::min);
+            let to = heights().fold(f64::NEG_INFINITY, f64::max);
+            (body_filaments(&settings, &own, body).into_iter())
+                .map(move |filament| crate::support_nozzles::Span { filament, from, to })
+        })
+        .collect();
+    if two_nozzles {
+        if support_asked {
+            regions.set_apart();
         }
-        regions.set_apart();
+        // By each layer height there is: an object's own may be merged where
+        // the plate's is not.
+        let heights = std::iter::once(layer_height)
+            .chain(layering.groups.iter().map(|group| group.layer_height));
+        for height in heights {
+            if crate::nozzle_process::merging(&settings, &on_plate, &on_plate.used, height)?
+                .is_some()
+            {
+                regions.set_apart();
+                break;
+            }
+        }
     }
     let mut own_set: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         Default::default();
@@ -1344,6 +1370,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             layer_height,
             first_layer_height,
             &filaments,
+            crate::support_nozzles::highest_raft_layer(settings, &on_plate, layer_height)?,
         )?;
         let lift = raft.as_ref().map_or(0.0, edge_support::Raft::top);
         // What fill takes turns by counts the raft's layers too (`Layer::id`),
@@ -1570,40 +1597,59 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect();
             let base = body_keys.first().copied().unwrap_or(1);
-            // What a colour paints of a part some of whose features are in
-            // filaments of their own.
-            let features = regions.features(base);
-            let own_outer = match bodies.first().and_then(|body| body.part) {
-                Some((object, volume)) => {
-                    let (object, volume) = (&own[object], &own[object].volumes[volume]);
-                    Features::own_outer(
-                        plate_settings,
-                        (object.filament, &object.settings),
-                        (volume.filament, &volume.settings),
-                        crate::regions::filaments_in(plate_settings),
-                    )
-                }
-                None => 0,
-            };
-            let mut becomes = std::collections::BTreeMap::new();
-            if !features.one() {
-                let colours: std::collections::BTreeSet<usize> = (painted.iter())
-                    .flat_map(|object| &object.facets)
+            // What a colour paints of an object some of whose features are
+            // in filaments of their own: weighed against its first part's.
+            // By object: the region it is cut from, and where each colour
+            // goes.
+            let mut weighed: Vec<(usize, std::collections::BTreeMap<usize, usize>)> =
+                Vec::with_capacity(painted.len());
+            for object in painted {
+                let first = (bodies.iter())
+                    .position(|body| object.object.is_some() && body.object == object.object)
+                    .unwrap_or(0);
+                let from = body_keys.get(first).copied().unwrap_or(base);
+                let features = regions.features(from);
+                let own_sparse = match bodies.get(first) {
+                    Some(Body {
+                        part: Some((object, volume)),
+                        ..
+                    }) => {
+                        let (object, volume) = (&own[*object], &own[*object].volumes[*volume]);
+                        Features::own_sparse(
+                            plate_settings,
+                            (object.filament, &object.settings),
+                            (volume.filament, &volume.settings),
+                        )
+                    }
+                    Some(body) => {
+                        let given = body.given.then_some(body.filament);
+                        Features::own_sparse(plate_settings, (given, &[]), (None, &[]))
+                    }
+                    None => false,
+                };
+                let colours: std::collections::BTreeSet<usize> = (object.facets.iter())
                     .map(|facet| usize::from(facet.filament))
                     .filter(|colour| *colour > 0)
                     .collect();
+                let mut becomes = std::collections::BTreeMap::new();
                 for colour in colours {
-                    let mut overrides = Default::default();
-                    features.painted(colour, own_outer).store(&mut overrides);
-                    becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
+                    let theirs = features.painted(colour, own_sparse);
+                    if !features.one() || theirs != Features::all_in(colour) {
+                        let mut overrides = Default::default();
+                        theirs.store(&mut overrides);
+                        becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
+                    }
                 }
+                weighed.push((from, becomes));
             }
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
-                .map(|object| {
-                    let own = crate::paint::outlines(object, &planes, scaled(closing_radius), base)
-                        .map_err(|e| e.to_string())?;
+                .zip(&weighed)
+                .map(|(object, (from, _))| {
+                    let own =
+                        crate::paint::outlines(object, &planes, scaled(closing_radius), *from)
+                            .map_err(|e| e.to_string())?;
                     let outlines: Vec<&[ExPolygon]> = own.iter().map(Vec::as_slice).collect();
                     let facets: Vec<edge_paint::Facet> = object
                         .facets
@@ -1618,7 +1664,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map(|facet| usize::from(facet.filament))
                         .filter(|filament| *filament > 0)
                         .collect();
-                    used.push(base);
+                    used.push(*from);
                     used.sort_unstable();
                     used.dedup();
                     let paint = edge_paint::PaintSettings {
@@ -1634,11 +1680,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .par_iter_mut()
                 .enumerate()
                 .try_for_each(|(index, layer)| {
-                    let painted: Vec<&[edge_paint::Share]> = shares
-                        .iter()
-                        .map(|object| object[index].as_slice())
+                    let painted: Vec<_> = (shares.iter().zip(&weighed))
+                        .map(|(object, (_, becomes))| (object[index].as_slice(), becomes))
                         .collect();
-                    crate::paint::apply(layer, &painted, base, &becomes)
+                    crate::paint::apply(layer, &painted, base)
                 })?;
         }
 
@@ -1862,17 +1907,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut used: Vec<usize> = keys.iter().map(|key| regions.filament(*key)).collect();
         // Nozzles of two sizes where the larger one lays several layers as
         // one (`crate::slabs`), and what is not done with that yet.
-        let layings = crate::nozzle_process::merging(settings, &used, &used, layer_height)?;
+        let layings = crate::nozzle_process::merging(settings, &on_plate, &used, layer_height)?;
         if let Some(layings) = &layings {
             let not_done = |what: &str| {
                 crate::nozzle_process::not_with_slabs(layings, &used, layer_height, what, names)
             };
             let on = |key: &str| settings.flag(key).ok().flatten() == Some(true);
             for (is, what) in [
-                (
-                    own_layers.is_some() || bodies.len() != all_bodies,
-                    "a plate of objects with layer heights of their own",
-                ),
                 (
                     crate::sequential::by_object(settings),
                     "printing object by object",
@@ -1885,8 +1926,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     on("enable_prime_tower") && raised_first_layer,
                     "a prime tower on a first layer raised for that nozzle",
                 ),
-                (support.enabled, "support"),
-                (raft.is_some(), "a raft"),
                 (vase, "spiral vase mode"),
                 (zaa.zaa.is_some(), "Z contouring"),
             ] {
@@ -1908,24 +1947,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         && regions.share_an_object(keys[slot], keys[other])
                 }) {
                     return Err(not_done("one object printed from both nozzles"));
-                }
-                // The shells where two regions meet inside a slab, but for
-                // two that differ in nothing but the filament.
-                let alike = |other: usize| {
-                    regions.whole(keys[slot])
-                        && regions.whole(keys[other])
-                        && regions.overrides(keys[slot]) == regions.overrides(keys[other])
-                };
-                if laying.size > 1
-                    && (0..used.len()).any(|other| {
-                        other != slot
-                            && regions.share_an_object(keys[slot], keys[other])
-                            && !alike(other)
-                    })
-                {
-                    return Err(not_done(
-                        "an object with parts or modifiers that have settings of their own",
-                    ));
                 }
                 let on_bed = layers.first().is_some_and(|layer| {
                     (layer.by_filament.iter())
@@ -2015,7 +2036,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // any gave one. Not on a plate that prints from nozzles of two
         // sizes, as in the reference (Layer.cpp
         // `bridges_anchor_in_neighbours`).
-        let holds = shares.len() > 1 && !crate::nozzle_process::two_sizes(settings, &used)?;
+        let holds = shares.len() > 1 && !two_nozzles;
         let outer_wall = |region: usize, index: usize| -> Result<Coord, String> {
             (stages[region].walls)
                 .params_at(heights.height_of(index), index, layers.len())
@@ -2078,13 +2099,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // group lays them, by the settings of the one with the densest
         // sparse fill on the layer, and each keeps what of the area inside
         // them is its own.
-        let groups = crate::regions::wall_groups(&keys, &used, regions, plate_settings, &|slot| {
-            slabs.takes_part(slot)
-        });
+        //
+        // One in a slab on a layer has its own walls alone there, and the
+        // others go on with theirs (Layer.cpp `make_perimeters`).
+        let groups = crate::regions::wall_groups(&keys, &used, regions, plate_settings);
         let regions_ref: &crate::regions::Regions = regions;
-        let members = |leader: usize| -> Vec<usize> {
+        let members = |slot: usize, index: usize| -> Vec<usize> {
+            if slabs.at(slot, index).is_some() {
+                return vec![slot];
+            }
             (0..used.len())
-                .filter(|slot| groups[*slot] == leader)
+                .filter(|other| groups[*other] == groups[slot] && slabs.at(*other, index).is_none())
                 .collect()
         };
         let count = layers.len();
@@ -2092,7 +2117,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .into_par_iter()
             .map(|at| {
                 let (filament, index) = (at / count, at % count);
-                if groups[filament] != filament {
+                let group = members(filament, index);
+                if group[0] != filament {
                     return Ok((Perimeters::default(), Vec::new()));
                 }
                 if let Some(laid) = slabs
@@ -2151,7 +2177,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     }
                     return Ok((all, Vec::new()));
                 }
-                let group = members(filament);
                 let present: Vec<usize> = (group.iter().copied())
                     .filter(|member| !share(*member, index).is_empty())
                     .collect();
@@ -2348,28 +2373,37 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // Each region of a group keeps what of the area inside the walls is
         // its own (Layer.cpp `split_fill_surfaces_by_region`).
         for leader in (0..used.len()).filter(|slot| groups[*slot] == *slot) {
-            let group = members(leader);
-            if group.len() < 2 {
+            if groups.iter().filter(|own| **own == leader).count() < 2 {
                 continue;
             }
-            let split: Vec<Vec<(Vec<ExPolygon>, Vec<ExPolygon>)>> = (0..count)
+            type Inside = (Vec<ExPolygon>, Vec<ExPolygon>);
+            let split: Vec<Vec<(usize, Inside)>> = (0..count)
                 .into_par_iter()
                 .map(|index| {
-                    let laid = &walls_by[leader][index];
+                    let group = (0..used.len())
+                        .find(|slot| groups[*slot] == leader && slabs.at(*slot, index).is_none())
+                        .map_or_else(Vec::new, |first| members(first, index));
+                    if group.len() < 2 {
+                        return Ok(Vec::new());
+                    }
+                    let laid = &walls_by[group[0]][index];
                     (group.iter())
                         .map(|member| {
                             let own = share(*member, index);
                             Ok((
-                                edge_clip::intersection(&laid.infill, own)?,
-                                edge_clip::intersection(&laid.infill_no_overlap, own)?,
+                                *member,
+                                (
+                                    edge_clip::intersection(&laid.infill, own)?,
+                                    edge_clip::intersection(&laid.infill_no_overlap, own)?,
+                                ),
                             ))
                         })
                         .collect::<Result<Vec<_>, edge_clip::ClipError>>()
                 })
                 .collect::<Result<_, _>>()?;
             for (index, parts) in split.into_iter().enumerate() {
-                for (member, (infill, no_overlap)) in group.iter().zip(parts) {
-                    let own = &mut walls_by[*member][index];
+                for (member, (infill, no_overlap)) in parts {
+                    let own = &mut walls_by[member][index];
                     own.infill = infill;
                     own.infill_no_overlap = no_overlap;
                 }
@@ -2417,6 +2451,50 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             Vec::new()
         };
+        let nozzles = if two_nozzles && (support.enabled || raft.is_some()) {
+            let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
+            let printed: Vec<crate::support_nozzles::Printed<'_>> = (0..used.len())
+                .map(|slot| crate::support_nozzles::Printed {
+                    home: regions_ref.home(keys[slot]),
+                    filaments: regions_ref.features(keys[slot]).used(),
+                    areas: (0..layers.len()).map(|layer| share(slot, layer)).collect(),
+                })
+                .collect();
+            crate::support_nozzles::Plate {
+                settings,
+                on_plate: &on_plate,
+                spans: &spans,
+                layer_height,
+                asked: support_asked,
+            }
+            .of_objects(plate_settings, &support, places, &printed, &slabs, &all)?
+        } else {
+            Vec::new()
+        };
+        if !nozzles.is_empty() {
+            let all: Vec<&SupportSettings> = std::iter::once(&support)
+                .chain(support_groups.iter().flatten().map(|group| &group.settings))
+                .collect();
+            let looped = support.enabled && support.style == edge_support::Style::Normal;
+            for (is, what) in [
+                (
+                    support.enabled && all.iter().any(|own| own.interlock.is_some()),
+                    "support_interface_interlock",
+                ),
+                (
+                    looped && all.iter().any(|own| own.interface_loops),
+                    "support_interface_loop_pattern",
+                ),
+            ] {
+                if is {
+                    return Err(format!(
+                        "nozzles of two sizes: {what} is not done with supports laid at each \
+                         nozzle's own width and height yet; no G-code was written"
+                    )
+                    .into());
+                }
+            }
+        }
         let edge_support::Supports {
             lines: mut supports,
             islands: support_islands,
@@ -2430,6 +2508,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &annotations,
             support_groups,
             raft.as_ref(),
+            &nozzles,
         )?;
         let support_woven = crate::support_filaments::woven(&supports);
         let support_filament = crate::support_filaments::taken(
@@ -2440,7 +2519,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 (bodies.iter()).flat_map(|body| body_filaments(settings, &own, body)),
             )?,
         );
-        heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
+        // Those laid nozzle by nozzle have their layers' heights already.
+        if nozzles.is_empty() {
+            heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
+        }
         // Supports are laid out for layers of one height: on an object of
         // layers of varying heights the gaps above and below them are
         // counted in layers of its layer height.
@@ -2905,7 +2987,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             Ok(lines)
         };
-        let bridged_by = if crate::nozzle_process::two_sizes(settings, &used)? {
+        let bridged_by = if two_nozzles {
             // Each object by the lines of the nozzle it prints from, which
             // are twice as wide as the other's.
             let mut out: Vec<Vec<Vec<Surface>>> = vec![Vec::new(); used.len()];
@@ -3009,9 +3091,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     if slabs.takes_part(filament) {
                         // As high as the slab's layers together, bridges
                         // too, and turned by the count of slabs (FillBase.cpp
-                        // `_infill_direction`). The reference lays bridges
-                        // that are not thick (`thick_bridges`) as high as one
-                        // layer, half of what the slab leaves open: not here.
+                        // `_infill_direction`). Not as the reference: it
+                        // gives a bridge that is not thick (`thick_bridges`)
+                        // the flow of one layer (LayerRegion.cpp
+                        // `bridging_flow` reads the layer's height, where
+                        // `flow` is given the slab's), with the nozzle at the
+                        // slab's top. A 0.8 mm nozzle's bridge under a slab
+                        // from 6.2 to 6.6 mm, lines 0.82 mm wide: there
+                        // 0.152 mm3 per mm at 0.777 mm apart, 0.196 mm of the
+                        // 0.4 mm open; here 0.288 at 0.734, 0.392 mm, as its
+                        // own walls round that bridge, and as it lays the
+                        // same bridge itself with 0.4 mm layers.
                         let mut paths = Vec::new();
                         for fill in &thick_by[filament][index] {
                             let (sparse, solid): (Vec<_>, Vec<_>) = (fill.surfaces.iter().cloned())
@@ -5600,6 +5690,9 @@ impl ObjectStage {
         }
         raised(&mut self.shelter, under);
         raised(&mut self.landings, under);
+        for layers in &mut self.ground {
+            raised(layers, under);
+        }
         self
     }
 }
@@ -6400,10 +6493,10 @@ impl Sliced {
                     },
                     shelter: &self.shelter[index],
                     below: match (&self.below, self.ground.get(*filament)) {
-                        (Some(below), _) => &below[index],
-                        (None, Some(ground)) if ground[index].is_some() => {
+                        (_, Some(ground)) if ground[index].is_some() => {
                             ground[index].as_deref().unwrap_or(&[])
                         }
+                        (Some(below), _) => &below[index],
                         (None, _) if index > 0 => outlines[index - 1],
                         (None, _) => &[],
                     },
@@ -6676,6 +6769,89 @@ impl Sliced {
 /// The filaments, from 1, that a body's walls, fill and surfaces print in.
 fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Vec<usize> {
     body_features(plate, own, body).used()
+}
+
+/// The filaments, from 1, that lay walls on a plate: not those of a part
+/// that is set to have none (PrintObject.cpp `object_wall_filament_ids`,
+/// which asks every region: a modifier's, a height range's and a painted
+/// one's too).
+fn wall_filaments(
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> Vec<usize> {
+    let named = |settings: &[(String, String)], key: &str| -> Option<i64> {
+        (settings.iter().rev())
+            .find(|(name, _)| name == key)
+            .and_then(|(_, value)| value.trim().parse().ok())
+    };
+    let loops = |settings: &[(String, String)]| named(settings, "wall_loops").map(|own| own > 0);
+    let on_plate = plate.integer("wall_loops").ok().flatten() != Some(0);
+    let has_walls = |body: &Body| {
+        (body.part)
+            .and_then(|(object, volume)| {
+                loops(&own[object].volumes[volume].settings)
+                    .or_else(|| loops(&own[object].settings))
+            })
+            .unwrap_or(on_plate)
+    };
+    let mut all: Vec<usize> = (bodies.iter())
+        .filter(|body| has_walls(body))
+        .flat_map(|body| {
+            let features = body_features(plate, own, body);
+            [features.wall, features.outer_wall()]
+        })
+        .collect();
+    // What of an object is in a modifier or a height range that names
+    // filaments, where there is any of it.
+    let mut inside = |settings: &[(String, String)], given: Option<usize>, held: bool| {
+        if !loops(settings).unwrap_or(held) {
+            return;
+        }
+        let number = |key: &str| named(settings, key).and_then(|own| usize::try_from(own).ok());
+        let given = given.or_else(|| number("extruder"));
+        let wall = number("wall_filament").filter(|filament| *filament > 0);
+        all.extend(wall.or(given));
+        all.extend(number("outer_wall_filament"));
+    };
+    for object in own {
+        let theirs: Vec<_> = (bodies.iter())
+            .filter(|body| body.object == Some(object.object))
+            .filter_map(|body| Some((body, body.solid.bounds()?)))
+            .collect();
+        for volume in &object.volumes {
+            if volume.kind != edge_3mf::PartKind::Modifier {
+                continue;
+            }
+            let Some((low, high)) = volume.mesh.bounds() else {
+                continue;
+            };
+            let within = (theirs.iter())
+                .filter(|(_, (from, to))| (0..3).all(|at| low[at] < to[at] && from[at] < high[at]));
+            let held: Vec<bool> = within.map(|(body, _)| has_walls(body)).collect();
+            if !held.is_empty() {
+                inside(&volume.settings, volume.filament, held.contains(&true));
+            }
+        }
+        for range in &object.ranges {
+            let within = (theirs.iter()).filter(|(_, (from, to))| {
+                f64::from(from[2]) < range.max_z && range.min_z < f64::from(to[2])
+            });
+            let held: Vec<bool> = within.map(|(body, _)| has_walls(body)).collect();
+            if !held.is_empty() {
+                inside(&range.settings, None, held.contains(&true));
+            }
+        }
+    }
+    if bodies.iter().any(has_walls) {
+        let colours = painted.iter().flat_map(|object| &object.facets);
+        all.extend(colours.map(|facet| usize::from(facet.filament)));
+    }
+    all.retain(|filament| *filament > 0);
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 /// Whether anything on the plate prints from a nozzle whose process is not
@@ -7151,6 +7327,7 @@ mod tests {
             negative: None,
             filament,
             given: true,
+            of_object: None,
             part: None,
             object: Some(object),
             negative_cut: None,
@@ -7395,6 +7572,7 @@ mod tests {
             &edge_support::Annotations::default(),
             Vec::new(),
             None,
+            &[],
         )
         .unwrap()
         .lines;

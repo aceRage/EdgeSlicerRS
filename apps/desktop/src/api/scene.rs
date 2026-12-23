@@ -615,6 +615,12 @@ impl Session {
                 }));
             }
         }
+        // One set to a filament the project does not have prints as if it
+        // were set to none.
+        let had = |filament: Option<usize>| match model {
+            Some(model) => model.filament_it_has(filament),
+            None => filament,
+        };
         let listed: Vec<Value> = objects
             .iter()
             .zip(&meshes)
@@ -628,7 +634,12 @@ impl Session {
                     })
                     .collect();
                 // The filament the object itself is set to, when its parts agree.
-                let own = object.shape().filaments();
+                let default = had(object.filament()).unwrap_or(1);
+                let own: BTreeSet<usize> = (object.shape().parts().iter())
+                    .filter(|part| part.kind == edge_engine::PartKind::Normal)
+                    .map(|part| had(part.own_filament).unwrap_or(default))
+                    .collect();
+                let own: Vec<usize> = own.into_iter().collect();
                 json!({
                     "id": object.id(),
                     "name": object.name(),
@@ -643,7 +654,7 @@ impl Session {
                     "parts": object.parts(),
                     // The filament the object itself is set to, when it is:
                     // what a part set to "default" prints in.
-                    "own_filament": object.filament(),
+                    "own_filament": had(object.filament()),
                     // Whether the cut that made it can be edited again
                     // ("Edit cut...", "Copy cut to...").
                     "cut_recipe": object.cut_recipe().is_some(),
@@ -662,8 +673,8 @@ impl Session {
                             "id": object.shape().part_ids()[at],
                             "name": part.name,
                             "kind": part_kind(part.kind),
-                            "filament": part.filament,
-                            "own": part.own_filament,
+                            "filament": had(part.own_filament).unwrap_or(default),
+                            "own": had(part.own_filament),
                             "matrix": [
                                 rows[0][0], rows[0][1], rows[0][2], 0.0,
                                 rows[1][0], rows[1][1], rows[1][2], 0.0,
