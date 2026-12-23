@@ -1548,9 +1548,15 @@ Known gap: typed settings (values are text until a stage needs them).
     the bed is waited for and every nozzle in use set ahead of it, as in
     the reference, and the first filament's nozzle waited for after it,
     which the reference does for Bambu Lab's printers only.
+  - The bed is heated for the hottest filament printed on the first layer,
+    of every copy's where they are printed one after another
+    (`get_bed_temperature_max`; the start G-code's
+    `bed_temperature_initial_layer_single`), whichever comes first there.
   - The chamber is heated only on a printer that can
     (`support_chamber_temp_control`), and not waited for on Bambu Lab's;
-    a note says so where a filament asks for it.
+    a note says so where a filament asks for it. What the start G-code is
+    told of it (`overall_chamber_temperature`, `chamber_cooling_mode`)
+    goes by the filaments printed, not by all that are loaded.
   - Object by object, the head goes 3 mm over the tallest copy before the
     end G-code where the last one is lower.
   - The first travel after a timelapse picture that moves nothing goes
@@ -1741,6 +1747,14 @@ Known gap: typed settings (values are text until a stage needs them).
     again within `preheat_time` is not cooled at all (GCodeProcessor.cpp
     `process_line_T`); a tool not needed again is switched off. After the
     change G-code the fans go back to the layer's speeds.
+  - After a change the head is taken to be at the height the change G-code's
+    moves leave it at, never at the layer's. Left on the layer, by a plain
+    tool command or a template that comes back down, it is lifted before
+    it goes anywhere, by the lift of the retraction before the change
+    (GCodeWriter.cpp `travel_to_xyz`, `m_to_lift`); left higher it goes
+    across as it is, where the reference lifts it once more. Left below
+    the layer it comes up to it first, lift or none, where the reference
+    goes across below.
   - Filament presets are named one for each filament (`--filament`
     given again for filament 2, and so on). One alone is used for every
     filament, and a filament past the last named takes the last; a note
@@ -2408,7 +2422,10 @@ total and not for when to pre-heat, and in the filament used; each extruder's
 hotend cools and heats at the rate of its own nozzle variant
 (`hotend_cooling_rate`, `hotend_heating_rate`: on the H2C the right
 one's 3.4 and 13.3 °C/s), in the change G-code's waits (`SYNC T`), in the
-pre-heating and on the tower. On the H2C the templates read each rack
+pre-heating and on the tower. A temperature names the hotend by its
+physical number (`M104 T`, `physical_extruder_map`), never the filament,
+and before a copy printed after another only the hotend about to print is
+heated (GCode.cpp `temperature_tool_for_filament`). On the H2C the templates read each rack
 nozzle's own diameter and kind (`nozzle_diameter_at_nozzle_id`), and the
 start G-code those of the nozzle the first filament prints from. Nozzles
 of two sizes (0.4 + 0.6) print each filament with a system process of its
@@ -2515,7 +2532,9 @@ change away from it (on the tower before its visit, or before the change
 without one); in a timelapse without a farthest point, before a change
 away from the photo nozzle; and at the layer's end where none was taken.
 A smooth timelapse with its tower takes it as each layer starts, at one
-spot for the whole print. The template is told the photo and active
+spot for the whole print. After a photo inside a change the head goes to
+the tower at the height the change left it at, and down only there. The
+template is told the photo and active
 nozzles (`most_used_physical_extruder_id`, `curr_physical_extruder_id`),
 `timelapse_inline_photo`, `clear_to_x0` and the spot: the picker keeps
 it off the objects' boxes grown by `extruder_clearance_max_radius`
