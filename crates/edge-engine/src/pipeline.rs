@@ -2685,30 +2685,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             Vec::new()
         };
-        if !nozzles.is_empty() {
-            let all: Vec<&SupportSettings> = std::iter::once(&support)
-                .chain(support_groups.iter().flatten().map(|group| &group.settings))
-                .collect();
-            let looped = support.enabled && support.style == edge_support::Style::Normal;
-            for (is, what) in [
-                (
-                    support.enabled && all.iter().any(|own| own.interlock.is_some()),
-                    "support_interface_interlock",
-                ),
-                (
-                    looped && all.iter().any(|own| own.interface_loops),
-                    "support_interface_loop_pattern",
-                ),
-            ] {
-                if is {
-                    return Err(format!(
-                        "nozzles of two sizes: {what} is not done with supports laid at each \
-                         nozzle's own width and height yet; no G-code was written"
-                    )
-                    .into());
-                }
-            }
-        }
         // Parts that name a filament for their own dense layers.
         let names_its_own: Vec<bool> = (0..objects.len().max(1))
             .map(|at| {

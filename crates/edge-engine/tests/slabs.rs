@@ -295,19 +295,38 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
         model.set_object_settings(None, id, &rim).unwrap();
         refused(&model, "{}", "a resin rim");
     }
-    // Supports are laid, but for what needs lines of one height and width.
-    for (key, with) in [
-        ("support_interface_loop_pattern", ""),
-        (
-            "support_interface_interlock",
-            r#", "support_interface_filament": "2", "support_interface_top_layers": "4""#,
-        ),
-    ] {
+}
+
+/// Loops round the contacts and woven layers are laid beside slabs, each
+/// nozzle's supports in its own lines.
+#[test]
+fn loops_and_woven_layers_of_supports_go_with_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_shelves(dir.path(), 3.0);
+    let with = |more: &str| {
         let set = format!(
-            r#"{{"enable_support": "1", "support_type": "normal(auto)", "{key}": "1"{with}}}"#
+            r#"{{"enable_support": "1", "support_type": "normal(auto)",
+                "support_interface_filament": "2", "support_interface_top_layers": "4"{more}}}"#
         );
-        let said = sliced(&two_shelves(dir.path(), 3.0), &set).unwrap_err();
-        assert!(said.contains(key) && said.contains("no G-code"), "{said}");
+        sliced(&model, &set).unwrap()
+    };
+    let plain = with("");
+    for key in [
+        "support_interface_loop_pattern",
+        "support_interface_interlock",
+    ] {
+        let made = with(&format!(r#", "{key}": "1""#));
+        assert_ne!(made, plain, "{key}");
+        for tool in [0, 1] {
+            // The part's own lines are what they were.
+            let walls = |text: &str| -> Vec<_> {
+                let all = laid(text, tool).into_iter();
+                all.map(|(z, height, _, fed)| (z, height, fed))
+                    .filter(|(.., fed)| *fed > 0.0)
+                    .collect()
+            };
+            assert_eq!(walls(&made), walls(&plain), "{key}, T{tool}");
+        }
     }
 }
 
