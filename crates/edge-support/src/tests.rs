@@ -725,13 +725,35 @@ fn a_foot_on_a_slope_keeps_the_gap_under_it_with_a_dense_foot_and_without() {
             for p in samples(&found[layer - 1]) {
                 below.entry(cell(p)).or_default().push(p);
             }
+            // Inside a wall on the layer below: the floor of a notch between
+            // two branches that have joined lies over their body, further
+            // from its wall than a millimetre, and is no foot.
+            let in_body = |(x, y): (f64, f64)| {
+                found[layer - 1]
+                    .iter()
+                    .filter(|path| is_loop(path))
+                    .any(|path| {
+                        let ends = path.points.iter().zip(path.points.iter().cycle().skip(1));
+                        ends.filter(|&(a, b)| {
+                            let (a, b) = (
+                                (unscaled(a.x), unscaled(a.y)),
+                                (unscaled(b.x), unscaled(b.y)),
+                            );
+                            (a.1 > y) != (b.1 > y)
+                                && x < a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)
+                        })
+                        .count()
+                            % 2
+                            == 1
+                    })
+            };
             // Lines with no support within a millimetre under them, at
             // most twice the gap and a layer over the ramp, by the layers
             // of air between them and its top (higher up, a leaning
             // branch's side is not a foot).
             let mut over: Vec<((f64, f64), usize)> = Vec::new();
             for &(x, y) in &here {
-                if near(&below, (x, y), 1.0) {
+                if near(&below, (x, y), 1.0) || in_body((x, y)) {
                     continue;
                 }
                 if let Some(top) = (0..layer).rev().find(|&k| part(k, x, y))
@@ -791,6 +813,28 @@ fn trees_are_the_same_every_time_and_move_with_the_part() {
     for (a, b) in once.iter().zip(&again) {
         assert_eq!(a.len(), b.len());
         assert!(a.iter().zip(b).all(|(a, b)| a.points == b.points));
+    }
+}
+
+/// Under a step 1.5 mm wide round a post, wide tips make a ring of dense
+/// lines on each of the three layers asked for. The ring's corners stay
+/// square: cut off, as they were, the ring passes for an area wide enough
+/// to weave, and one of its layers turns into open lines.
+#[test]
+fn wide_tips_beside_a_wall_make_three_dense_layers() {
+    let mut layers = vec![vec![rect(0.0, 0.0, 20.0, 20.0)]; 60];
+    layers.extend(vec![vec![rect(-1.5, -1.5, 21.5, 21.5)]; 5]);
+    let settings = SupportSettings {
+        tree_tip_diameter: 2.0,
+        ..tree()
+    };
+    let found = supports(&layers, &settings);
+    let dense: Vec<f64> = (0..60)
+        .map(|layer| laid(&found[layer], Role::SupportInterface))
+        .collect();
+    for (layer, length) in dense.iter().enumerate() {
+        let wanted = (56..59).contains(&layer);
+        assert_eq!(*length > 100.0, wanted, "{layer}: {length}");
     }
 }
 

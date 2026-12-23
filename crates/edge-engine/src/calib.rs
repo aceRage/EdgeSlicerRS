@@ -1268,6 +1268,7 @@ pub fn vfa(
         ("sparse_infill_density", "0%"),
         ("overhang_reverse", "0"),
         ("detect_thin_wall", "0"),
+        ("fine_detail", "off"),
         ("spiral_mode", "1"),
     ]);
     let layer_height_text = written(layer_height);
@@ -1425,6 +1426,7 @@ pub fn input_shaping(
         ("bottom_shell_thickness", "0"),
         ("sparse_infill_density", "0%"),
         ("detect_thin_wall", "0"),
+        ("fine_detail", "off"),
         ("spiral_mode", "1"),
         ("spiral_mode_smooth", "0"),
         ("bottom_surface_pattern", "rectilinear"),
@@ -1551,6 +1553,7 @@ pub fn cornering(
         ("bottom_shell_thickness", "0"),
         ("sparse_infill_density", "0%"),
         ("detect_thin_wall", "0"),
+        ("fine_detail", "off"),
         ("spiral_mode", "1"),
         ("spiral_mode_smooth", "0"),
         ("bottom_surface_pattern", "rectilinear"),
@@ -2023,7 +2026,6 @@ mod tests {
                 ("max_volumetric_extrusion_rate_slope", "0"),
                 // Set on the object by the reference; not followed on an
                 // object here, so over the process.
-                ("brim_ears_max_angle", "135"),
                 ("wipe_inward", "0"),
             ])
         );
@@ -2038,6 +2040,7 @@ mod tests {
         assert!(own.contains(&("seam_position".into(), "back".into())));
         assert!(own.contains(&("seam_slope_type".into(), "none".into())));
         assert!(own.contains(&("brim_type".into(), "brim_ears".into())));
+        assert!(own.contains(&("brim_ears_max_angle".into(), "135".into())));
         let copy = object.copies()[0].id();
         let (_, reach) = made.model.in_scene(Some(&bed), copy).unwrap();
         let [low, high] = reach.unwrap();

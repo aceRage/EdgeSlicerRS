@@ -727,6 +727,28 @@ impl Project {
             .collect()
     }
 
+    /// The brim ears put on each of [`Project::instance_meshes`], in the
+    /// same order: each one's place in world coordinates and its radius,
+    /// in mm. Written in a version of the format the reference does not
+    /// know (its is 0), none are read, as there.
+    pub fn instance_brim_ears(&self, plate: Option<usize>) -> Vec<Vec<([f64; 3], f64)>> {
+        let version = (self.kept.as_deref())
+            .and_then(|kept| kept.brim_version.as_deref())
+            .and_then(|line| line.split_once('='))
+            .map_or("0", |(_, version)| version.trim());
+        (self.instance_places(plate).into_iter())
+            .map(|at| {
+                let object = &self.objects[at.object];
+                let placed = &object.instances[at.instance].transform;
+                (object.kept.iter())
+                    .filter(|_| version == "0")
+                    .flat_map(|kept| kept.brim_ears())
+                    .map(|[x, y, z, radius]| (placed.apply([x, y, z]), radius))
+                    .collect()
+            })
+            .collect()
+    }
+
     /// Each printable instance on a plate (or in the whole project for
     /// `None`) as a mesh of its own, in world coordinates and in the order
     /// the plate lists them. Negative parts are left out. For what depends

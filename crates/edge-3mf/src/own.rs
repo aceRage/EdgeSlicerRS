@@ -84,6 +84,21 @@ impl ObjectKept {
         (values.len() > 4 && values.len().is_multiple_of(2)).then_some(values)
     }
 
+    /// The brim ears put on it (`Metadata/brim_ear_points.txt`, read as
+    /// bbs_3mf.cpp `_extract_brim_ear_points_from_archive` reads it): each
+    /// one's place in the object and its radius, four numbers apart by
+    /// spaces.
+    pub(crate) fn brim_ears(&self) -> Vec<[f64; 4]> {
+        let Some(values) = self.brim_points.as_deref() else {
+            return Vec::new();
+        };
+        let values: Vec<f64> = values
+            .split_whitespace()
+            .map(|value| value.parse().unwrap_or(0.0))
+            .collect();
+        values.as_chunks::<4>().0.to_vec()
+    }
+
     /// The object with this layer height profile, or with none, written as
     /// the reference writes one (`%f` for each number,
     /// `_add_layer_height_profile_file_to_archive`).
