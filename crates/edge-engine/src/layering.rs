@@ -64,6 +64,9 @@ pub(crate) struct Group {
     /// What its objects set, over the plate's settings, that is read for
     /// an object as a whole (`crate::regions::object_wide`).
     pub(crate) overrides: BTreeMap<String, String>,
+    /// How high its objects are, where that decides how their fill turns
+    /// ([`turned_by_height`]) and the plate's are not all as high.
+    pub(crate) turned: Option<f64>,
     /// The plate's settings with `overrides` laid over them.
     pub(crate) settings: Arc<Settings>,
 }
@@ -465,6 +468,30 @@ fn agree(a: &[Span], b: &[Span]) -> bool {
         .all(|(x, y)| (x.0 - y.0).abs() <= 0.5 * EPSILON && (x.1 - y.1).abs() <= 0.5 * EPSILON)
 }
 
+/// Whether the fill of an object, or of a part of it, is turned by a
+/// template that goes by the object's height
+/// ([`edge_infill::TurnTemplate`]).
+fn turned_by_height(plate: &Settings, own: Option<&crate::OwnObject>) -> bool {
+    let parts = own.into_iter().flat_map(|own| {
+        (own.settings.iter()).chain(own.volumes.iter().flat_map(|part| &part.settings))
+    });
+    [
+        "sparse_infill_rotate_template",
+        "solid_infill_rotate_template",
+    ]
+    .into_iter()
+    .any(|key| {
+        (plate.text(key).into_iter())
+            .chain(
+                (parts.clone())
+                    .filter(|(own, _)| own == key)
+                    .map(|(_, value)| value.as_str()),
+            )
+            .filter_map(edge_infill::TurnTemplate::read)
+            .any(|(template, _)| template.goes_by_height())
+    })
+}
+
 /// Each object's layers and the groups they are sliced in, or what the
 /// reference refuses of them.
 pub(crate) fn settle(
@@ -484,12 +511,25 @@ pub(crate) fn settle(
         ..Layering::default()
     };
     let plate_precise = plate.settings.flag("precise_z_height")? == Some(true);
+    // Each object's height where it turns its fill, if they differ.
+    let turned: Vec<Option<f64>> = (0..count)
+        .map(|place| {
+            let own = own.iter().find(|own| own.object == place);
+            turned_by_height(plate.settings, own).then_some(plate.heights[place])
+        })
+        .collect();
+    let differ = (plate.heights.iter()).any(|height| (height - plate.heights[0]).abs() > EPSILON);
     for (place, object) in objects.iter().enumerate() {
-        let Some(own) = own.iter().find(|own| own.object == place) else {
-            continue;
-        };
-        let mut overrides = crate::regions::object_wide(plate.settings, own);
-        crate::regions::contouring(plate.settings, own, &mut overrides);
+        let turned = turned[place].filter(|_| differ);
+        let mut overrides = BTreeMap::new();
+        match own.iter().find(|own| own.object == place) {
+            Some(own) => {
+                overrides = crate::regions::object_wide(plate.settings, own);
+                crate::regions::contouring(plate.settings, own, &mut overrides);
+            }
+            None if turned.is_none() => continue,
+            None => {}
+        }
         let mine = layering::object_layers(&object.params, &object.profile, false);
         let plain_params = SlicingParams {
             layer_height: plate.layer_height,
@@ -502,7 +542,7 @@ pub(crate) fn settle(
         );
         let same = mine.len() == plain.len() && agree(&mine, &plain);
         let plain = same && object.precise_z == plate_precise;
-        if plain && overrides.is_empty() {
+        if plain && overrides.is_empty() && turned.is_none() {
             continue;
         }
         layering.any_own |= !plain;
@@ -512,6 +552,7 @@ pub(crate) fn settle(
         let found = (layering.groups.iter_mut().enumerate())
             .find(|(_, group)| {
                 group.overrides == overrides
+                    && group.turned == turned
                     && group.layer_height == object.params.layer_height
                     && match (&group.layers, &layers) {
                         (None, None) => true,
@@ -533,6 +574,7 @@ pub(crate) fn settle(
                     layers,
                     layer_height: object.params.layer_height,
                     overrides,
+                    turned,
                     settings,
                 });
                 layering.groups.len() - 1
