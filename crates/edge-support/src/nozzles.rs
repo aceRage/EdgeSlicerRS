@@ -147,7 +147,7 @@ impl Nozzles {
         let whole = layer.unwrap_or(0) == 0;
         let steady =
             (own.iter().copied()).find(|at| lays(at) && (whole || self.all[*at].bands.is_none()));
-        let beside = || (layer.and_then(|at| self.beside.get(at).copied().flatten())).filter(&lays);
+        let beside = || (layer.and_then(|at| self.beside.get(at).copied().flatten())).filter(lays);
         let any = || {
             let off = |at: &usize| {
                 let (least, most) = self.all[*at].heights;
@@ -628,8 +628,8 @@ impl Fold<'_> {
         let least = scaled(self.job.settings.flow(self.job.layer_height, false)?.width);
         for layer in low..=top {
             let mut landing: Vec<ExPolygon> = Vec::new();
-            for over in layer + 1..=top {
-                for piece in levels[over].faces() {
+            for (over, level) in levels.iter().enumerate().take(top + 1).skip(layer + 1) {
+                for piece in level.faces() {
                     if over - piece.down > layer {
                         landing.extend(piece.areas.iter().cloned());
                     }

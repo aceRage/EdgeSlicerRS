@@ -41,6 +41,8 @@ pub(crate) struct Plate<'a> {
     /// Where each filament of a part prints.
     pub spans: &'a [Span],
     pub layer_height: f64,
+    /// Whether some support on it is in a filament chosen for it.
+    pub asked: bool,
 }
 
 /// The highest layer that what lays a raft lays, for objects of `settings`
@@ -216,7 +218,6 @@ impl Plate<'_> {
         printed: &[Printed<'_>],
         slabs: &OfPlate,
         heights: &[f64],
-        asked: bool,
     ) -> Result<Vec<Nozzles>, Failure> {
         let Some(layings) = self.layings()? else {
             return Ok(Vec::new());
@@ -231,7 +232,7 @@ impl Plate<'_> {
         // Asked of the whole plate: objects of other layer heights are laid
         // out by themselves, and theirs go by their nozzles too.
         let merges = layings.iter().any(|laying| laying.size > 1);
-        if !merges && !asked {
+        if !merges && !self.asked {
             return Ok(Vec::new());
         }
         let all = self.nozzles(plate, &layings, heights)?;

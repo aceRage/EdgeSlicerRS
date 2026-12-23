@@ -2446,16 +2446,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 on_plate: &on_plate,
                 spans: &spans,
                 layer_height,
+                asked: support_asked,
             }
-            .of_objects(
-                plate_settings,
-                &support,
-                places,
-                &printed,
-                &slabs,
-                &all,
-                support_asked,
-            )?
+            .of_objects(plate_settings, &support, places, &printed, &slabs, &all)?
         } else {
             Vec::new()
         };
