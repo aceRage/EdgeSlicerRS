@@ -4583,6 +4583,9 @@ there, which is most of what is left. On the 3DBenchy it does so from
 the third layer under the deck, and the branches run into the hull's
 walls elsewhere: 7.7% less support on the U1, 3.8% less on the X1C and
 4% more on the Centauri Carbon.
+Of 40 random cases over twelve tree and support settings 33 came out the
+same, four had 3 to 7% more or less support, and three the reference
+refuses: a tip thinner than the support's line, which is laid here.
 
 Normal supports called for by paint are dense at the top wherever the
 overhang goes more than 0.6 of a line past the layer below, as any are.
