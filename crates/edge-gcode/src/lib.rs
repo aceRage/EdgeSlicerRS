@@ -21,7 +21,6 @@ mod bambu_vars;
 mod block_fans;
 pub mod calib;
 mod calib_draw;
-mod chain;
 mod circle;
 mod clock;
 mod contour;
@@ -6300,7 +6299,7 @@ impl Writer<'_> {
                 .collect();
             let ends: Vec<[Point2; 2]> = runs.iter().map(|run| run_ends(run)).collect();
             let turnable: Vec<bool> = runs.iter().map(|run| run_reversible(run)).collect();
-            let order = chain::chain(&ends, &|run| turnable[run], self.state.position);
+            let order = edge_extrusion::chain(&ends, &|run| turnable[run], self.state.position);
             for (run, reversed) in order {
                 let mut members = runs[run].clone();
                 if reversed {
@@ -9533,7 +9532,7 @@ fn nested(
             let ends: Vec<[Point2; 2]> = (side_by_side.iter())
                 .map(|&wall| [self.begun[wall]; 2])
                 .collect();
-            let mut order = chain::chain(&ends, &|_| true, self.at);
+            let mut order = edge_extrusion::chain(&ends, &|_| true, self.at);
             if !self.outward {
                 order.reverse();
             }
