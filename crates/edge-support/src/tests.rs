@@ -2086,6 +2086,7 @@ fn a_step_too_narrow_for_a_top_surface_gives_no_dense_foot() {
         layers.extend(vec![vec![rect(0.0, 0.0, 30.0, 10.0)]; 5]);
         let settings = SupportSettings {
             interface_bottom_layers: 2,
+            snug: true,
             ..on()
         };
         laid(&supports(&layers, &settings)[7], Role::SupportInterface)
