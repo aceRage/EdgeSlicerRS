@@ -2727,9 +2727,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             )?,
         );
         let given_to = |place: Option<&usize>| -> BTreeSet<usize> {
+            // An object with nothing of its own set has no part to be found
+            // by, only its place.
             let theirs = |body: &&Body| {
-                let of = body.part.and_then(|(at, _)| own.get(at));
-                place.is_none() || of.is_none_or(|of| Some(&of.object) == place)
+                let of = (body.part.and_then(|(at, _)| own.get(at)))
+                    .map(|of| of.object)
+                    .or(body.object);
+                place.is_none() || of.is_none_or(|of| Some(&of) == place)
             };
             (bodies.iter().filter(theirs))
                 .map(|body| body_features(settings, &own, body).given())
