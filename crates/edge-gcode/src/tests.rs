@@ -7886,6 +7886,33 @@ fn the_bed_is_heated_for_the_hottest_filament_on_it() {
     assert_eq!(beds(&text)[..2], ["M190 S80", "M140 S85"], "{text}");
 }
 
+/// The chamber is heated, and cooled, for the filaments that are printed
+/// (GCode.cpp `_do_export`, over the writer's extruders): ABS that is only
+/// loaded does not heat it round a PLA print, and PLA that is only loaded
+/// does not have it cooled round an ABS one.
+#[test]
+fn the_chamber_goes_by_the_filaments_printed() {
+    let read = |index: usize| {
+        let json = r#"{"filament_type": ["PLA", "ABS", "PETG"], "filament_diameter": ["1.75", "1.75", "1.75"],
+            "machine_start_gcode": "; chamber [overall_chamber_temperature] mode [chamber_cooling_mode] flow [outer_wall_volumetric_speed]",
+            "chamber_temperature": ["0", "60", "40"], "temperature_vitrification": ["45", "100", "70"],
+            "outer_wall_speed": "200", "layer_height": "0.2", "outer_wall_line_width": "0.42",
+            "nozzle_diameter": ["0.4"], "filament_max_volumetric_speed": ["12", "9", "10"]}"#;
+        PrintSettings::for_filament(&edge_config::Settings::from_json(json).unwrap(), index)
+            .unwrap()
+    };
+    let settings = [read(0), read(1), read(2)];
+    let told = |layers: &[&[usize]]| {
+        let (text, _) = in_filaments(layers, &settings);
+        let at = text.find("; chamber ").expect(&text);
+        text[at..].lines().next().unwrap().to_owned()
+    };
+    assert_eq!(told(&[&[0], &[0]]), "; chamber 0 mode 2 flow 12");
+    assert_eq!(told(&[&[1], &[1]]), "; chamber 60 mode 0 flow 9");
+    assert_eq!(told(&[&[2], &[2, 0]]), "; chamber 40 mode 2 flow 10");
+    assert_eq!(told(&[&[2], &[2, 1]]), "; chamber 60 mode 1 flow 10");
+}
+
 /// Without the grouping's answer a printer of two nozzles is refused.
 #[test]
 fn two_nozzles_without_a_grouping_are_refused() {

@@ -769,6 +769,7 @@ pub fn write_timed(
         .min()
         .unwrap_or(0);
     variables.set("min_vitrification_temperature", Value::Int(softening));
+    settings::chamber(&mut variables, &used);
     // Bambu Studio 2.x's worked-out names: flushing, and one nozzle's.
     bambu_vars::flush(&mut variables, settings.len());
     let by_layer = variables
