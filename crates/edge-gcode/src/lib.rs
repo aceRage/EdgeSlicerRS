@@ -5338,10 +5338,8 @@ impl Writer<'_> {
     /// Whether the printer takes its timelapse picture where each layer
     /// reaches farthest from the camera (`farthest_point_timelapse`,
     /// Bambu Studio 2.8; GCode.cpp `process_layer`): a Bambu Lab printer
-    /// of one nozzle that is not a bed-slinger, in the traditional
-    /// timelapse (`timelapse_type` 0). Two-nozzle printers, the only
-    /// others the reference does it on, are refused here; a smooth
-    /// timelapse's tower is not done.
+    /// that is not a bed-slinger, in the traditional timelapse
+    /// (`timelapse_type` 0).
     fn farthest_timelapse(&self) -> bool {
         let on = |name: &str| {
             self.variables
@@ -7372,7 +7370,23 @@ impl Writer<'_> {
                         }
                     }
                 }
-                arc::Kind::Arc(arc) => self.lay(arc.end, Some(arc), role, flow, motion)?,
+                arc::Kind::Arc(arc) => {
+                    // An arc past the layer's farthest point stops there
+                    // for the photo. The reference counts an arc by its
+                    // end only (`compute_farthest_point`), so the photo
+                    // of a round part can fall on its near side.
+                    let parted = self
+                        .state
+                        .farthest
+                        .filter(|_| self.on_photo_nozzle())
+                        .and_then(|far| arc.parted_by(far, arc::tolerance(PHOTO_REACH)));
+                    if let Some((head, tail)) = parted {
+                        self.lay(head.end, Some(&head), role, flow, motion)?;
+                        self.lay(tail.end, Some(&tail), role, flow, motion)?;
+                    } else {
+                        self.lay(arc.end, Some(arc), role, flow, motion)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -8566,25 +8580,28 @@ impl Writer<'_> {
         if self
             .state
             .farthest
-            .is_some_and(|farthest| distance(to, farthest) < 0.5)
+            .is_some_and(|farthest| distance(to, farthest) < PHOTO_REACH)
+            && self.on_photo_nozzle()
         {
-            let taken = match &self.photos {
-                // Two nozzles: only while the photo nozzle prints, the
-                // other being elsewhere (`check_and_insert_inline_timelapse`).
-                Some(photos) => (photos.map.extruder(self.state.tool)
-                    == photos.photo_extruder(self.current_run))
-                .then(|| {
-                    let taken = self.nozzle_photo(self.state.z - self.z_offset, None, true);
-                    self.inserted_photo();
-                    taken
-                }),
-                None => Some(self.inline_timelapse()),
+            let taken = if self.photos.is_some() {
+                let taken = self.nozzle_photo(self.state.z - self.z_offset, None, true);
+                self.inserted_photo();
+                taken
+            } else {
+                self.inline_timelapse()
             };
-            if let Some(taken) = taken {
-                taken.map_err(|error| io::Error::other(error.to_string()))?;
-            }
+            taken.map_err(|error| io::Error::other(error.to_string()))?;
         }
         Ok(())
+    }
+
+    /// Whether the nozzle printing takes the timelapse photos: on two
+    /// nozzles one of them does, and the other is elsewhere meanwhile
+    /// (`check_and_insert_inline_timelapse`).
+    fn on_photo_nozzle(&self) -> bool {
+        self.photos.as_ref().is_none_or(|photos| {
+            photos.map.extruder(self.state.tool) == photos.photo_extruder(self.current_run)
+        })
     }
 
     /// The bed temperature the reference's writer has on record
@@ -9657,6 +9674,10 @@ const FAN_OVER_FILL: &[u8] = b";_FAN_OVER_FILL_ON\n";
 /// interface begins and where it ends, when it has a fan speed of its
 /// own: `ON` or `OFF`, and that speed.
 const FAN_IRONING: &[u8] = b";_FAN_IRONING_";
+
+/// How near the layer's farthest point a move ends for the photo to be
+/// taken there, in mm (GCode.cpp `check_and_insert_inline_timelapse`).
+const PHOTO_REACH: f64 = 0.5;
 
 /// The arcs in a path, when arcs are asked for and it has the three
 /// points one takes: the path within the tolerance of its kind, and how

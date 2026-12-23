@@ -561,7 +561,9 @@ fn even_notes(settings: &Settings, printing: usize) -> Vec<String> {
                 .to_owned(),
         );
     }
-    if text("consistent_layer_time_wait") != "off" && text("consistent_layer_time_wait") != "away" {
+    // For the photos of a smooth timelapse there is one in one filament too.
+    let stands = edge_tower::TowerSettings::from_settings(settings, 0).is_ok_and(|own| own.idle);
+    if !matches!(text("consistent_layer_time_wait"), "off" | "away") && !stands {
         notes.push(
             "consistent_layer_time_wait \"prime_tower\": there is no prime tower to wait over; \
              the head waits away from the print"
@@ -778,6 +780,18 @@ mod tests {
         let floor = said(floor, 1);
         assert_eq!(floor.len(), 1, "{floor:?}");
         assert!(floor[0].ends_with("layers are brought to 8 s"), "{floor:?}");
+        // A wait over a tower that is not there, and over the one that a
+        // smooth timelapse has in one filament.
+        let over = |more: &str| {
+            let json = format!(
+                r#"{{"consistent_layer_time": "1", "consistent_layer_time_tower": "0",
+                    "consistent_layer_time_wait": "prime_tower",
+                    "enable_prime_tower": "1", "wipe_tower_type": "type1"{more}}}"#
+            );
+            notes(&Settings::from_json(&json).unwrap(), 1)
+        };
+        assert_eq!(over("").len(), 1);
+        assert_eq!(over(r#", "timelapse_type": "1""#), [""; 0]);
         // The time tower: only where the reference prints one.
         let tower = Settings::from_json(
             r#"{"consistent_layer_time": "1", "consistent_layer_time_tower": "1",

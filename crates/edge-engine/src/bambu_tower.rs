@@ -102,7 +102,7 @@ pub(crate) fn plan(
         primed: Vec::new(),
     };
     let mut visits = vec![Vec::new(); count];
-    if changes.iter().all(Vec::is_empty) {
+    if !tower_settings.idle && changes.iter().all(Vec::is_empty) {
         return Ok(Laid { tower, visits });
     }
     let mut t1 = type1::Settings::from_settings(settings, plate)?;
