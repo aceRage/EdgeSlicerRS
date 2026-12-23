@@ -16,7 +16,7 @@
 //! bridge as it is and given its direction the same way.
 
 use edge_clip::{ClipError, Join};
-use edge_geom::{Coord, ExPolygon};
+use edge_geom::{Coord, ExPolygon, Point2};
 
 use crate::surfaces::{BESIDE, Surface, SurfaceKind, bridge_direction};
 
@@ -24,7 +24,7 @@ use crate::surfaces::{BESIDE, Surface, SurfaceKind, bridge_direction};
 /// that narrow. `lower` is the whole of the layer below, and `opening`
 /// what a strip with nothing under it must be wider than twice of to
 /// count (`Shells::opening`). `fixed_angle` is the direction of every
-/// bridge where the profile sets one, in radians; `added_angle` what is
+/// bridge at a point where the profile sets one, in radians; `added_angle` what is
 /// added to the direction found where it does not (`bridge_angle`, with
 /// `relative_bridge_angle`).
 ///
@@ -36,7 +36,7 @@ pub fn bridge_counterbores(
     bridged: &[ExPolygon],
     lower: &[ExPolygon],
     opening: Coord,
-    fixed_angle: Option<f64>,
+    fixed_angle: &dyn Fn(Point2) -> Option<f64>,
     added_angle: f64,
 ) -> Result<(), ClipError> {
     let join = Join::MITER;
@@ -51,7 +51,8 @@ pub fn bridge_counterbores(
             surfaces.push(Surface::new(SurfaceKind::InternalSolid, area.clone()));
             continue;
         };
-        let angle = match fixed_angle {
+        let at = area.contour.points.first();
+        let angle = match at.and_then(|&at| fixed_angle(at)) {
             Some(angle) => angle,
             None => {
                 let held = edge_clip::intersection(own, lower)?;
@@ -115,7 +116,7 @@ mod tests {
             std::slice::from_ref(&strip),
             &slab(),
             42_000,
-            None,
+            &|_| None,
             0.0,
         )
         .unwrap();
@@ -134,7 +135,7 @@ mod tests {
             std::slice::from_ref(&strip),
             &slab(),
             42_000,
-            None,
+            &|_| None,
             0.75 * PI,
         )
         .unwrap();
@@ -142,7 +143,7 @@ mod tests {
         assert!((angle - 0.25 * PI).abs() < 1e-6, "{angle}");
         // One direction for every bridge.
         let mut fixed = Vec::new();
-        bridge_counterbores(&mut fixed, &[strip], &slab(), 42_000, Some(0.3), 1.0).unwrap();
+        bridge_counterbores(&mut fixed, &[strip], &slab(), 42_000, &|_| Some(0.3), 1.0).unwrap();
         assert_eq!(fixed[0].angle, Some(0.3));
     }
 
@@ -157,7 +158,7 @@ mod tests {
         }];
         let cover = solid(-0.4, -0.4, 10.4, 6.4);
         let mut surfaces = Vec::new();
-        bridge_counterbores(&mut surfaces, &[cover], &lower, 42_000, None, 0.0).unwrap();
+        bridge_counterbores(&mut surfaces, &[cover], &lower, 42_000, &|_| None, 0.0).unwrap();
         assert_eq!(surfaces[0].kind, SurfaceKind::Bridge);
         let angle = surfaces[0].angle.unwrap();
         assert!((angle - FRAC_PI_2).abs() < 1e-6, "{angle}");
@@ -167,7 +168,7 @@ mod tests {
     fn an_area_with_everything_under_it_is_not_a_bridge() {
         let mut surfaces = Vec::new();
         let area = solid(12.0, 0.0, 18.0, 10.0);
-        bridge_counterbores(&mut surfaces, &[area], &slab(), 42_000, None, 0.0).unwrap();
+        bridge_counterbores(&mut surfaces, &[area], &slab(), 42_000, &|_| None, 0.0).unwrap();
         assert_eq!(surfaces[0].kind, SurfaceKind::InternalSolid);
         assert_eq!(surfaces[0].angle, None);
     }

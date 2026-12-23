@@ -144,7 +144,7 @@ pub(crate) fn check_height(
 /// for any other (BambuFlowSupport.cpp `slicing_flow_of_nozzle`,
 /// `filament_volume_types_from_map`). On a printer of two nozzles that is
 /// the nozzle a filament is put on by hand; where they are shared out while
-/// slicing it can be said only of nozzles that are alike.
+/// slicing over nozzles that are not alike, it is known only then.
 ///
 /// This is what the reference's window does with a project it opens: the
 /// project's `nozzle_volume_type` comes into the project's settings, the
@@ -155,14 +155,13 @@ pub(crate) fn check_height(
 /// `nozzle_volume_type` alone on a printer of one nozzle and slices such a
 /// project with the Standard values.
 ///
-/// None for a printer that is not one of Bambu's with a choice of flow,
-/// where it cannot be said, and where nothing is at High Flow and nothing
-/// says so: the settings are then taken as they are. `texts` gives a
-/// setting's entries.
+/// None for a printer that is not one of Bambu's with a choice of flow, and
+/// where nothing is at High Flow and nothing says so: the settings are then
+/// taken as they are. `texts` gives a setting's entries.
 pub(crate) fn nozzle_flows<'a>(
     texts: impl Fn(&str) -> &'a [String],
     filaments: usize,
-) -> Option<Vec<Flow>> {
+) -> Option<NozzleFlows> {
     let declared = texts("printer_flow_support");
     let supported = declared.iter().any(|flow| flow.trim() == "high_flow")
         // The default, "standard" alone, says nothing either.
@@ -171,9 +170,9 @@ pub(crate) fn nozzle_flows<'a>(
         return None;
     }
     let kinds = texts("nozzle_volume_type");
-    let flow = |nozzle: usize| match kinds.get(nozzle).map(|kind| kind.trim()) {
-        Some("High Flow" | "E3D High Flow") => Flow::HighFlow,
-        _ => Flow::Standard,
+    let flow = |nozzle: usize| match kinds.get(nozzle).is_some_and(|kind| is_high_flow(kind)) {
+        true => Flow::HighFlow,
+        false => Flow::Standard,
     };
     let nozzles = texts("nozzle_diameter").len().max(1);
     let one = (1..nozzles).all(|nozzle| flow(nozzle) == flow(0));
@@ -193,10 +192,26 @@ pub(crate) fn nozzle_flows<'a>(
             .map(|filament| on(filament).map_or(Flow::Standard, flow))
             .collect()
     } else {
-        return None;
+        return Some(NozzleFlows::SharedOut);
     };
     let said = || (texts("filament_volume_type").iter()).any(|flow| flow.trim() == "high_flow");
-    (flows.contains(&Flow::HighFlow) || said()).then_some(flows)
+    (flows.contains(&Flow::HighFlow) || said()).then_some(NozzleFlows::Known(flows))
+}
+
+/// What the nozzles say of the filaments' flows ([`nozzle_flows`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum NozzleFlows {
+    /// Each filament's.
+    Known(Vec<Flow>),
+    /// The nozzles differ and the filaments are shared out over them while
+    /// slicing (`crate::by_flow`).
+    SharedOut,
+}
+
+/// Whether a nozzle of this kind (`nozzle_volume_type`) prints with the High
+/// Flow values (BambuFlowSupport.cpp `slicing_flow_of_nozzle`).
+pub(crate) fn is_high_flow(kind: &str) -> bool {
+    matches!(kind.trim(), "High Flow" | "E3D High Flow")
 }
 
 /// Whether a slice declares them ([`declare_flows`]): as the reference does
@@ -249,33 +264,6 @@ pub(crate) fn declare_flows(settings: &mut Settings) {
             Value::Many(vec!["standard".into(), "high_flow".into()]),
         );
     }
-}
-
-/// Said where a printer of the grouping kind has nozzles of different flow
-/// and the filaments are shared out over them while slicing: all print at
-/// Standard flow, which no nozzle is harmed by. The reference takes each
-/// filament's flow from the nozzle it lands on (ToolOrdering.cpp
-/// `apply_filament_volume_types_from_map`).
-pub(crate) fn flow_note(settings: &Settings) -> Option<String> {
-    let mode = settings
-        .text("filament_map_mode")
-        .unwrap_or("Auto For Flush");
-    if !crate::pipeline::groups_onto_nozzles(settings) || crate::rack::hand_set(mode) {
-        return None;
-    }
-    let kinds = settings.texts("nozzle_volume_type")?;
-    let high = |kind: &String| kind.contains("High Flow");
-    let raised = (settings
-        .texts("filament_volume_type")
-        .unwrap_or_default()
-        .iter())
-    .any(|flow| flow.trim() == "high_flow");
-    (kinds.iter().any(high) && !kinds.iter().all(high) && !raised).then(|| {
-        "nozzle_volume_type: the filaments are shared out over nozzles of different flow while \
-         slicing (filament_map_mode), so all print at Standard flow; put them on nozzles by hand \
-         to print at High Flow"
-            .to_owned()
-    })
 }
 
 #[cfg(test)]
@@ -363,13 +351,17 @@ mod tests {
              "Direct Drive Standard,Direct Drive High Flow,Direct Drive TPU High Flow"]"#;
         const P2S: &str = r#""nozzle_diameter": ["0.4"], "extruder_variant_list":
             ["Direct Drive Standard,Direct Drive High Flow"]"#;
-        let flows = |printer: &str, more: &str| {
-            let settings = Settings::from_json(&format!("{{{printer}, {more}}}")).unwrap();
-            let flows = nozzle_flows(|key| settings.texts(key).unwrap_or_default(), 3)?;
-            Some(flows.iter().map(|flow| flow.name()).collect::<Vec<_>>())
-        };
         const STANDARD: &str = "standard";
         const HIGH: &str = "high_flow";
+        const SHARED: &str = "shared out while slicing";
+        let flows = |printer: &str, more: &str| -> Option<Vec<&str>> {
+            let settings = Settings::from_json(&format!("{{{printer}, {more}}}")).unwrap();
+            let flows = nozzle_flows(|key| settings.texts(key).unwrap_or_default(), 3)?;
+            Some(match flows {
+                NozzleFlows::Known(flows) => flows.iter().map(|flow| flow.name()).collect(),
+                NozzleFlows::SharedOut => vec![SHARED],
+            })
+        };
         let high = Some(vec![HIGH; 3]);
         // One nozzle, whatever the file says of the filaments.
         assert_eq!(flows(P2S, r#""nozzle_volume_type": ["High Flow"]"#), high);
@@ -384,12 +376,12 @@ mod tests {
         // Nothing at High Flow: left as it is.
         assert_eq!(flows(P2S, r#""nozzle_volume_type": ["Standard"]"#), None);
         assert_eq!(flows(P2S, r#""nozzle_volume_type": ["Hybrid"]"#), None);
-        // Two alike, by hand or not; two that differ, by hand alone.
+        // Two alike, by hand or not; two that differ, by hand or once sliced.
         let both = r#""nozzle_volume_type": ["High Flow", "High Flow"]"#;
         assert_eq!(flows(H2D, both), high);
         let right = r#""nozzle_volume_type": ["Standard", "High Flow"],
             "filament_map": ["2", "1", "2"]"#;
-        assert_eq!(flows(H2D, right), None);
+        assert_eq!(flows(H2D, right), Some(vec![SHARED]));
         for (mode, by_hand) in [
             ("Manual", true),
             ("Nozzle Manual", true),
@@ -397,7 +389,10 @@ mod tests {
         ] {
             assert_eq!(
                 flows(H2D, &format!(r#"{right}, "filament_map_mode": "{mode}""#)),
-                by_hand.then(|| vec![HIGH, STANDARD, HIGH]),
+                Some(match by_hand {
+                    true => vec![HIGH, STANDARD, HIGH],
+                    false => vec![SHARED],
+                }),
                 "{mode}"
             );
         }

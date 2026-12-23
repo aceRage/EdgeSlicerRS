@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use edge_config::{
     Settings, Value as Setting,
-    variants::{PER_NOZZLE_PROCESS_KEYS, process_entry, process_extruder},
+    variants::{PER_NOZZLE_PROCESS_KEYS, offers_high_flow, process_entry, process_extruder},
 };
 use serde_json::{Value, json};
 
@@ -407,9 +407,13 @@ impl Layout {
         let nozzle = (self.seen(probe, view).first()).map_or(0, |place| place.nozzle);
         // Which filaments a nozzle of its own process prints is known
         // where they are on it by hand, or each is on its own tool.
-        let known = self.slots.is_empty()
-            || self.nozzles() > 2
-            || (settled.text("filament_map_mode")).is_some_and(|mode| mode.starts_with("Manual"));
+        // So is a filament's flow, where the nozzles differ in it.
+        let by_hand = matches!(
+            settled.text("filament_map_mode"),
+            Some("Manual" | "Nozzle Manual")
+        );
+        let known =
+            by_hand || !shared_out(settled) && (self.slots.is_empty() || self.nozzles() > 2);
         // A nozzle given a size in the project takes the process of its size
         // (edge-engine `nozzle_process`), not these values.
         let elsewhere = |filament: usize| {
@@ -460,6 +464,8 @@ impl Layout {
                 _ => STANDARD,
             },
             "nozzle": nozzle + 1,
+            // Else the slice decides which filament reads which.
+            "known": known,
             "differ": self.differ(settled, nozzle),
         })
     }
@@ -493,6 +499,19 @@ impl Layout {
         }
         view
     }
+}
+
+/// Whether a printer shares the filaments out while slicing over nozzles of
+/// different flow, where no map is set by hand (Bambu's with two nozzles).
+fn shared_out(settled: &Settings) -> bool {
+    let texts = |key: &str| settled.texts(key).unwrap_or_default();
+    let kinds = texts("nozzle_volume_type");
+    let high = |nozzle: usize| {
+        (kinds.get(nozzle)).is_some_and(|kind| matches!(kind.trim(), "High Flow" | "E3D High Flow"))
+    };
+    texts("nozzle_diameter").len() == 2
+        && high(0) != high(1)
+        && offers_high_flow(texts("extruder_variant_list"))
 }
 
 /// A setting's value, else the reference's default.

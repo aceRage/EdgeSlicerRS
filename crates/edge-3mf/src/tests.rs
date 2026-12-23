@@ -634,6 +634,10 @@ fn instance_middles_are_the_reference_instance_shifts() {
             [20_000_000 - 5_000_000, 30_000_000 + 7_000_000],
         ]
     );
+    assert_eq!(
+        project.instance_turns(None),
+        [0.0, std::f64::consts::FRAC_PI_2]
+    );
     // Cut off toward zero, as `Point::new_scale` does.
     assert_eq!(new_scale(0.000_000_9), 0);
     assert_eq!(new_scale(-0.000_001_9), -1);

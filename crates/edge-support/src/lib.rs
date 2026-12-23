@@ -397,7 +397,12 @@ fn drop_small(
                 tolerance: scaled(0.01),
             },
         )?;
-        Ok(!edge_clip::difference(own, &near)?.is_empty())
+        // By its corners: what lies on the layer below at both ends has none
+        // that far out, however long it is, and is a bridge.
+        let beyond = edge_clip::difference(own, &near)?;
+        let corners = &own[0].contour.points;
+        Ok((beyond.iter().flat_map(ExPolygon::rings))
+            .any(|ring| ring.points.iter().any(|p| corners.contains(p))))
     };
     let reach: Vec<bool> = (islands.par_iter())
         .map(reaches)
@@ -482,6 +487,10 @@ pub struct Annotations {
     /// tree branches may not pass through (TreeModelVolumes.cpp
     /// `m_anti_overhang`, `slice_support_blockers()` alone).
     pub blocking_volumes: Vec<Vec<ExPolygon>>,
+    /// What carries itself over a gap and is to have no support under it
+    /// that is not asked for by an enforcer (`bridge_no_support`,
+    /// `max_bridge_length`).
+    pub bridges: Vec<Vec<ExPolygon>>,
     /// The parts whose dense layers have settings of their own, first those
     /// that go by the object's; none where all do.
     pub groups: Vec<PartGroup>,
@@ -501,9 +510,21 @@ impl Annotations {
         self.blocking_volumes.get(index).map_or(&[], Vec::as_slice)
     }
 
+    /// What of layer `index` carries itself, a hair wider, so that nothing
+    /// is left along its edge (`ApplySafetyOffset`).
+    pub(crate) fn bridged(&self, index: usize) -> Result<Vec<ExPolygon>, SupportError> {
+        match self.bridges.get(index) {
+            Some(bridges) if !bridges.is_empty() => {
+                Ok(edge_clip::offset(bridges, 10, Join::MITER)?)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         (self.enforcers.iter())
             .chain(&self.blockers)
+            .chain(&self.bridges)
             .chain(&self.blocking_volumes)
             .all(Vec::is_empty)
             && self.groups.len() < 2
@@ -525,6 +546,7 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     enforcers: Vec::new(),
     blockers: Vec::new(),
     blocking_volumes: Vec::new(),
+    bridges: Vec::new(),
     groups: Vec::new(),
 };
 
@@ -609,6 +631,7 @@ pub fn generate_with(
             enforcers: shift(&annotations.enforcers),
             blockers: shift(&annotations.blockers),
             blocking_volumes: shift(&annotations.blocking_volumes),
+            bridges: shift(&annotations.bridges),
             groups: (annotations.groups.iter())
                 .map(|group| PartGroup {
                     settings: group.settings.clone(),
@@ -879,6 +902,12 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
         }
         *all = edge_clip::union_ex(all)?;
     }
+    for (index, overhang) in overhangs.iter_mut().enumerate() {
+        let bridged = job.annotations.bridged(index)?;
+        if !overhang.is_empty() && !bridged.is_empty() {
+            *overhang = edge_clip::difference(overhang, &bridged)?;
+        }
+    }
     if settings.remove_small_overhang {
         drop_small(&mut overhangs, slices, &tails.slices, wall_width)?;
     }
@@ -900,6 +929,16 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
             };
             if !blocker.is_empty() {
                 *overhang = edge_clip::difference(overhang, &blocker)?;
+            }
+            // Bridges and blockers leave strips some hundredths of a mm wide
+            // along their edges: with nothing wider on the layer there is
+            // nothing to hold up (`normal_support_overhang_too_thin`).
+            let cut = !blocker.is_empty() || !annotations.bridged(index)?.is_empty();
+            if cut
+                && !overhang.is_empty()
+                && edge_clip::offset(overhang, -scaled(0.1 * wall_width), Join::MITER)?.is_empty()
+            {
+                overhang.clear();
             }
             let enforcer = annotations.enforcer(index);
             if index > ground && !enforcer.is_empty() {
@@ -937,18 +976,49 @@ struct Made {
 
 /// The layers with what a larger nozzle lays in one folded together, those
 /// of a raft empty; none on a plate of one nozzle size. Not folded where
-/// parts of the object have dense layers of their own (`one` false), as in
-/// the reference.
-fn folded(job: &Job<'_>, made: &[Made], one: bool) -> Result<Option<Vec<Level>>, SupportError> {
-    if job.nozzles.is_none() || !one {
+/// parts of the object have dense layers of their own, as in the reference.
+/// `tops` and `dense` are what the contacts are dense in and what the dense
+/// layers are made for, `reach` how far a contact goes past that.
+fn folded(
+    job: &Job<'_>,
+    made: &[Made],
+    claims: &Claims,
+    tops: &[Vec<ExPolygon>],
+    dense: &[Vec<ExPolygon>],
+    reach: impl Fn(usize) -> Result<edge_geom::Coord, SupportError> + Sync,
+) -> Result<Option<Vec<Level>>, SupportError> {
+    let ([own], Some(_)) = (&claims.settings[..], job.nozzles) else {
         return Ok(None);
-    }
+    };
+    let spacing = job.stripe_spacing(own)?;
+    let woven = (made.par_iter().enumerate())
+        .map(|(index, made)| -> Result<bool, SupportError> {
+            let (Some(_), Some(interface)) = (own.interlock, made.interfaces.first()) else {
+                return Ok(false);
+            };
+            let keep = edge_clip::offset(
+                &edge_clip::union_ex(&tops[index])?,
+                reach(index)?,
+                Join::MITER,
+            )?;
+            let woven = interlock::weave(
+                &mut interface.clone(),
+                &interlock::over(dense, index + 1, own),
+                &keep,
+                interlock::margin(own, spacing),
+                own,
+                spacing,
+            )?;
+            Ok(!woven.is_empty())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let piece = |areas: Option<&Vec<ExPolygon>>| Piece {
         areas: areas.cloned().unwrap_or_default(),
         down: 0,
     };
-    let mut levels: Vec<Level> = (made.iter())
-        .map(|made| Level {
+    let mut levels: Vec<Level> = (made.iter().zip(woven))
+        .map(|(made, woven)| Level {
+            woven,
             feet: piece(made.footings.first()),
             dense: piece(made.interfaces.first()),
             body: piece(Some(&made.base)),
@@ -1131,16 +1201,15 @@ fn normal(
         },
     };
 
-    let stripe_line = settings.flow(layer_height, false)?.scaled_spacing();
     // A snug support's dense layers beside its topmost and its lowest,
     // closed up, a line wider and rounded, as a tree's are
     // (`generate_interface_layers`, `regularize`).
+    let line = settings.flow(layer_height, false)?.scaled_spacing();
     let rounded = |areas: Vec<ExPolygon>, open: f64| -> Result<Vec<ExPolygon>, SupportError> {
         if !settings.snug {
             return Ok(areas);
         }
-        let (closed, smoothing) =
-            tree::closed_up(&areas, stripe_line, stripe_line + scaled(open.max(0.0)))?;
+        let (closed, smoothing) = tree::closed_up(&areas, line, line + scaled(open.max(0.0)))?;
         outline::fill_notches(&closed, smoothing)
     };
     // What of each layer is dense, by the parts whose settings it goes by,
@@ -1241,7 +1310,12 @@ fn normal(
             })
         })
         .collect::<Result<_, _>>()?;
-    let levels = folded(job, &made, claims.settings.len() == 1)?;
+    let levels = folded(job, &made, claims, &tops[0], &dense[0], |index| {
+        Ok(outline.reach(&settings.flow(height_of(index), false)?))
+    })?;
+    // How far up what a slab took from a layer can be.
+    let loops_reach = (levels.iter().flatten().map(|level| level.dense.down)).max();
+    let loops_reach = loops_reach.unwrap_or(0);
     let (lines, islands): (Vec<_>, Vec<_>) = (made.into_par_iter().enumerate())
         .map(|(index, made)| -> Result<_, SupportError> {
             let Made {
@@ -1286,30 +1360,45 @@ fn normal(
                 down = level.dense.down;
                 area = level.covered()?;
             }
+            // What of the contacts is laid in one here, and what further up.
+            let low = index - down;
+            let further = (levels.iter().flatten().enumerate().skip(index + 1))
+                .take(loops_reach)
+                .filter(|(over, level)| over - level.dense.down <= index)
+                .flat_map(|(_, level)| level.dense.areas.iter().cloned())
+                .collect::<Vec<ExPolygon>>();
+            let gathered = |of: &[Vec<ExPolygon>]| of[low..=index].concat();
             // The top contact edged with a loop where it faces the
             // overhang (SupportCommon.cpp `LoopInterfaceProcessor`, with
             // dense tops only, as there), its fill kept off the loop.
             for (at, own) in claims.settings.iter().enumerate() {
                 if !own.interface_loops
                     || own.interface_top_layers == 0
-                    || contacts[index].is_empty()
-                    || held[index].is_empty()
+                    || contacts[low..=index].iter().all(Vec::is_empty)
+                    || held[low..=index].iter().all(Vec::is_empty)
                 {
                     continue;
                 }
+                let line = job.line(Kind::Dense, index, down, level, Some(own))?;
                 let contact = edge_clip::intersection(
                     &area,
                     &edge_clip::offset(
-                        &edge_clip::union_ex(&contacts[index])?,
+                        &edge_clip::union_ex(&gathered(&contacts))?,
                         reach,
                         Join::MITER,
                     )?,
                 )?;
-                let contact = claims.piece(&contact, index + 1 + gap_above, at)?;
-                let (mut loops, covered) = loops::contact_loops(&contact, &held[index], &nominal)?;
+                let mut contact = claims.piece(&contact, index + 1 + gap_above, at)?;
+                if !further.is_empty() {
+                    let laid = edge_clip::offset(&further, reach, Join::MITER)?;
+                    contact = edge_clip::difference(&contact, &laid)?;
+                }
+                let (mut loops, covered) =
+                    loops::contact_loops(&contact, &gathered(&held), &line.flow)?;
                 if !loops.is_empty() {
                     interfaces[at] = edge_clip::difference(&interfaces[at], &covered)?;
                     own.asks_for(&mut loops);
+                    line.ask(&mut loops);
                     paths.extend(loops);
                 }
             }
@@ -1353,7 +1442,9 @@ fn normal(
             for (((mut interface, own), dense), tops) in
                 (interfaces.into_iter().zip(&claims.settings).zip(&dense)).zip(&tops)
             {
-                let woven = if own.interlock.is_some() {
+                // On slabs the layers that are woven are set beforehand.
+                let woven = if own.interlock.is_some() && level.is_none_or(|level| level.woven) {
+                    let stripe_line = job.stripe_spacing(own)?;
                     // The topmost of this layer itself is let be.
                     let keep =
                         edge_clip::offset(&edge_clip::union_ex(&tops[index])?, reach, Join::MITER)?;
@@ -1368,7 +1459,9 @@ fn normal(
                 } else {
                     interlock::Woven::default()
                 };
-                woven.lay(own, stripe_line, &nominal, &mut paths)?;
+                if !woven.is_empty() {
+                    woven.lay(own, &job.stripes(index, own)?, &mut paths)?;
+                }
                 if interface.is_empty() {
                     continue;
                 }

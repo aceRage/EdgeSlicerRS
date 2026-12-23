@@ -53,6 +53,10 @@ pub struct Loaded {
     /// seams and supports are laid about. Empty for a bare model, and may
     /// be where an object is not placed from a project.
     pub middles: Vec<[i64; 2]>,
+    /// How far each of those objects is turned from how it is modelled, in
+    /// radians (`edge_3mf::Project::instance_turns`), which fill goes with
+    /// where `align_infill_direction_to_model` asks.
+    pub turns: Vec<f64>,
     /// Who each of those objects is, for labelling it in the G-code so a
     /// printer can cancel it: its object and copy, its name and its
     /// number in a sliced file. Empty for a bare model.
@@ -544,6 +548,7 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
         precise_seams: false,
         objects: Vec::new(),
         middles: Vec::new(),
+        turns: Vec::new(),
         // One copy, named as the file is.
         labels: vec![InstanceLabel {
             object: 0,
@@ -619,59 +624,18 @@ pub(crate) fn placed(
         })
         .collect();
     if let Some((x, y)) = origin {
-        shift(&mut bodies, -x, -y);
-        // The cuts' shifts, as the reference takes the plate's origin off
-        // a shift (Print.cpp `PrintInstance::shift_without_plate_offset`).
-        let plate = [edge_3mf::new_scale(x), edge_3mf::new_scale(y)];
-        // (The bodies' are moved with them.)
-        let cuts = (own.iter_mut().flat_map(|object| &mut object.volumes))
-            .filter_map(|volume| volume.cut.as_mut())
-            .chain(painted.iter_mut().flat_map(|object| {
-                object
-                    .part_cuts
-                    .iter_mut()
-                    .chain(object.negative_cut.as_mut())
-            }));
-        for cut in cuts {
-            cut.shift[0] -= plate[0];
-            cut.shift[1] -= plate[1];
+        // The ears are measured from it already.
+        Standing {
+            bodies: &mut bodies,
+            painted: &mut painted,
+            objects: &mut objects,
+            middles: &mut middles,
+            negatives: &mut negatives,
+            brim_ears: &mut [],
+            parts: &mut parts,
+            own: &mut own,
         }
-        shift_meshes(objects.iter_mut(), -x, -y);
-        // As the reference takes the plate's origin off a shift
-        // (Print.cpp `PrintInstance::shift_without_plate_offset`).
-        for middle in &mut middles {
-            middle[0] -= edge_3mf::new_scale(x);
-            middle[1] -= edge_3mf::new_scale(y);
-        }
-        shift_meshes(negatives.iter_mut(), -x, -y);
-        shift_meshes(
-            parts.iter_mut().flat_map(|object| &mut object.parts),
-            -x,
-            -y,
-        );
-        shift_meshes(
-            own.iter_mut()
-                .flat_map(|object| &mut object.volumes)
-                .map(|volume| &mut volume.mesh),
-            -x,
-            -y,
-        );
-        shift_meshes(own.iter_mut().map(|object| &mut object.solid), -x, -y);
-        for object in &mut painted {
-            shift_meshes(
-                object.parts.iter_mut().chain(object.negative.as_mut()),
-                -x,
-                -y,
-            );
-            for corner in object
-                .facets
-                .iter_mut()
-                .flat_map(|facet| &mut facet.corners)
-            {
-                corner[0] = (f64::from(corner[0]) - x) as f32;
-                corner[1] = (f64::from(corner[1]) - y) as f32;
-            }
-        }
+        .shift(-x, -y);
     }
     let bounds = bounds_of(path, &bodies)?;
     Ok(Loaded {
@@ -682,6 +646,7 @@ pub(crate) fn placed(
         precise_seams: project.has_precise_seams(plate),
         objects,
         middles,
+        turns: project.instance_turns(plate),
         labels,
         negatives,
         brim_ears,
@@ -809,6 +774,73 @@ pub(crate) fn shift(bodies: &mut [Body], x: f64, y: f64) {
         .iter_mut()
         .flat_map(|body| std::iter::once(&mut body.solid).chain(body.negative.as_mut()));
     shift_meshes(meshes, x, y);
+}
+
+/// All of a plate that has a place on the bed.
+pub(crate) struct Standing<'a> {
+    pub bodies: &'a mut [Body],
+    pub painted: &'a mut [Painted],
+    pub objects: &'a mut [Mesh],
+    pub middles: &'a mut [[i64; 2]],
+    pub negatives: &'a mut [Mesh],
+    pub brim_ears: &'a mut [Vec<edge_adhesion::Ear>],
+    pub parts: &'a mut [InstanceParts],
+    pub own: &'a mut [OwnObject],
+}
+
+impl Standing<'_> {
+    /// Moves all of it across the bed by `(x, y)` mm: the models with what
+    /// is painted on them and cut out of them. The shifts of what is given
+    /// as the reference cuts it, and the middles, move by whole units, as
+    /// it takes a plate's origin off a shift (Print.cpp
+    /// `PrintInstance::shift_without_plate_offset`).
+    pub(crate) fn shift(self, x: f64, y: f64) {
+        shift(self.bodies, x, y);
+        let by = [edge_3mf::new_scale(x), edge_3mf::new_scale(y)];
+        let volumes = (self.own.iter_mut())
+            .flat_map(|object| &mut object.volumes)
+            .filter_map(|volume| volume.cut.as_mut());
+        let coloured = (self.painted.iter_mut())
+            .flat_map(|object| object.part_cuts.iter_mut().chain(&mut object.negative_cut));
+        for at in (volumes.chain(coloured).map(|cut| &mut cut.shift)).chain(self.middles) {
+            at[0] += by[0];
+            at[1] += by[1];
+        }
+        for ear in self.brim_ears.iter_mut().flatten() {
+            ear.at.x += by[0];
+            ear.at.y += by[1];
+        }
+        shift_meshes(self.objects.iter_mut().chain(self.negatives), x, y);
+        for object in self.parts {
+            shift_meshes(object.parts.iter_mut(), x, y);
+            shift_triangles(
+                object.enforcers.iter_mut().chain(&mut object.blockers),
+                x,
+                y,
+            );
+        }
+        for object in self.own {
+            let volumes = object.volumes.iter_mut().map(|volume| &mut volume.mesh);
+            shift_meshes(volumes.chain([&mut object.solid]), x, y);
+            shift_triangles(object.support_paint.iter_mut().map(|(at, _)| at), x, y);
+        }
+        for object in self.painted {
+            shift_meshes(object.parts.iter_mut().chain(&mut object.negative), x, y);
+            let facets = object.facets.iter_mut().map(|facet| &mut facet.corners);
+            shift_triangles(facets, x, y);
+        }
+    }
+}
+
+fn shift_triangles<'a>(
+    triangles: impl Iterator<Item = &'a mut edge_mesh::Triangle>,
+    x: f64,
+    y: f64,
+) {
+    for corner in triangles.flatten() {
+        corner[0] = (f64::from(corner[0]) + x) as f32;
+        corner[1] = (f64::from(corner[1]) + y) as f32;
+    }
 }
 
 fn shift_meshes<'a>(meshes: impl Iterator<Item = &'a mut Mesh>, x: f64, y: f64) {

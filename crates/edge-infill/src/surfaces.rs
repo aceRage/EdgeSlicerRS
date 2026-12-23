@@ -821,6 +821,12 @@ pub struct Anchoring {
     /// What is left of a sparse area is made solid when no larger than
     /// this many mm². Zero in a vase, which has no solid fill inside.
     pub minimum_sparse_area: f64,
+    /// The direction set for bridges, in radians, and whether it is added
+    /// to the one found for each (`bridge_angle`, `relative_bridge_angle`).
+    pub bridge_angle: Option<(f64, bool)>,
+    /// Whether a direction set for every bridge turns with the object
+    /// (`align_infill_direction_to_model`).
+    pub align_to_model: bool,
 }
 
 /// Grows each layer's bridges, bottoms and tops into the fill beside
@@ -840,11 +846,15 @@ pub struct Anchoring {
 /// layer below: a bridge is held by it as by the fill beside it when its
 /// direction is chosen (aceRage/EdgeSlicer#1194). None at all, or an empty
 /// list, for a part of one region.
+///
+/// `turned_at` is how far the object standing at a point is turned from how
+/// it is modelled, in radians.
 pub fn anchor(
     surfaces: &[Vec<Surface>],
     inside: Option<&[&[ExPolygon]]>,
     carried: &[Vec<ExPolygon>],
     anchoring: &Anchoring,
+    turned_at: &(dyn Fn(Point2) -> f64 + Sync),
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
     let join = Join::MITER;
     surfaces
@@ -933,9 +943,20 @@ pub fn anchor(
                 }
                 beside.extend(carried.get(index).into_iter().flatten().cloned());
                 let beside = edge_clip::offset(&beside, BESIDE, join)?;
+                // The one direction set for every bridge, or what is added
+                // to the one found.
+                let fixed = matches!(anchoring.bridge_angle, Some((_, false)));
                 let angles: Vec<f64> = bridges
                     .iter()
-                    .map(|bridge| bridge_direction(bridge, &beside))
+                    .map(|bridge| match anchoring.bridge_angle {
+                        Some((set, false)) if anchoring.align_to_model => {
+                            let at = bridge.contour.points.first();
+                            set + at.map_or(0.0, |&at| turned_at(at))
+                        }
+                        Some((set, false)) => set,
+                        Some((added, true)) => bridge_direction(bridge, &beside) + added,
+                        None => bridge_direction(bridge, &beside),
+                    })
                     .collect();
                 let reach = anchoring.into_solid + anchoring.bridge_extra;
                 let mut zones = vec![
@@ -962,8 +983,24 @@ pub fn anchor(
                         waves: true,
                     });
                 }
-                let grown =
-                    crate::bridges::expand(&bridges, &angles, &zones, inside, anchoring.closing)?;
+                let grown = if fixed {
+                    // With one direction for all of an object they grow as
+                    // the other surfaces do (`expand_merge_surfaces`).
+                    let into: Vec<(&[ExPolygon], Coord)> =
+                        zones.iter().map(|zone| (zone.area, zone.reach)).collect();
+                    let mut alike: Vec<(f64, Vec<ExPolygon>)> = Vec::new();
+                    for (bridge, &angle) in bridges.iter().zip(&angles) {
+                        match alike.iter_mut().find(|(other, _)| *other == angle) {
+                            Some((_, own)) => own.push(bridge.clone()),
+                            None => alike.push((angle, vec![bridge.clone()])),
+                        }
+                    }
+                    (alike.iter())
+                        .map(|(angle, own)| Ok((grown(own, &into)?, *angle)))
+                        .collect::<Result<Vec<_>, ClipError>>()?
+                } else {
+                    crate::bridges::expand(&bridges, &angles, &zones, inside, anchoring.closing)?
+                };
                 for (area, angle) in grown {
                     solid = edge_clip::difference(&solid, &area)?;
                     sparse = edge_clip::difference(&sparse, &area)?;
@@ -1875,6 +1912,8 @@ mod tests {
             bridge_extra: 0,
             closing: scaled(0.15),
             minimum_sparse_area: 15.0,
+            bridge_angle: None,
+            align_to_model: false,
         }
     }
 
@@ -1883,7 +1922,7 @@ mod tests {
         let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
         let surfaces =
             classify(&slices, &slices, &slices, &[], &flat(slices.len()), shells).unwrap();
-        anchor(&surfaces, None, &[], &anchoring()).unwrap()
+        anchor(&surfaces, None, &[], &anchoring(), &|_| 0.0).unwrap()
     }
 
     fn area_of(surfaces: &[Surface], kind: SurfaceKind) -> f64 {
@@ -1911,7 +1950,9 @@ mod tests {
                 minimum_sparse_area: least,
                 ..anchoring()
             };
-            let found = anchor(&[layer], None, &[], &anchoring).unwrap().remove(0);
+            let found = anchor(&[layer], None, &[], &anchoring, &|_| 0.0)
+                .unwrap()
+                .remove(0);
             found
                 .iter()
                 .map(|s| (s.kind, s.area.area_mm2().round()))
@@ -1992,7 +2033,7 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            anchor(&surfaces, None, &[], &anchoring)
+            anchor(&surfaces, None, &[], &anchoring, &|_| 0.0)
                 .unwrap()
                 .swap_remove(3)
         };
@@ -2041,7 +2082,7 @@ mod tests {
                 ..anchoring()
             };
             area_of(
-                &anchor(&surfaces, None, &[], &anchoring).unwrap()[3],
+                &anchor(&surfaces, None, &[], &anchoring, &|_| 0.0).unwrap()[3],
                 Bridge,
             )
         };
@@ -2060,9 +2101,11 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            anchor(std::slice::from_ref(&layer), None, &[], &anchoring)
-                .unwrap()
-                .remove(0)
+            anchor(std::slice::from_ref(&layer), None, &[], &anchoring, &|_| {
+                0.0
+            })
+            .unwrap()
+            .remove(0)
         };
         // With none, each keeps its own.
         let plain = grown(0.0);
@@ -2101,6 +2144,41 @@ mod tests {
     }
 
     #[test]
+    fn a_direction_set_for_bridges_is_theirs_or_is_added() {
+        // A pocket closed over, which is bridged the short way, along x.
+        let mut pocket = block(6.0, 3.0, 14.0, 17.0).remove(0).contour;
+        pocket.points.reverse();
+        let mut ring = block(0.0, 0.0, 20.0, 20.0);
+        ring[0].holes.push(pocket);
+        let mut layers = vec![ring; 3];
+        layers.extend(vec![block(0.0, 0.0, 20.0, 20.0); 5]);
+        let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+        let (shells, flat) = (shells(1, 1), flat(slices.len()));
+        let surfaces = classify(&slices, &slices, &slices, &[], &flat, &shells).unwrap();
+        let bridge = |bridge_angle, align_to_model| {
+            let how = Anchoring {
+                bridge_angle,
+                align_to_model,
+                ..anchoring()
+            };
+            let found = anchor(&surfaces, None, &[], &how, &|_| 0.25).unwrap();
+            let bridge = found[3].iter().find(|s| s.kind == Bridge).unwrap();
+            let angle = bridge.angle.unwrap().rem_euclid(std::f64::consts::PI);
+            (angle, bridge.area.area_mm2())
+        };
+        let is = |angle: f64, wanted: f64| assert!((angle - wanted).abs() < 1e-6, "{angle}");
+        let own = bridge(None, false).0 % std::f64::consts::PI;
+        is(bridge(Some((0.5, false)), false).0, 0.5);
+        is(bridge(Some((0.5, true)), false).0, own + 0.5);
+        // With the model: the one set, but not one that is added to what
+        // the part itself asks for.
+        is(bridge(Some((0.5, false)), true).0, 0.75);
+        is(bridge(Some((0.5, true)), true).0, own + 0.5);
+        // It covers as much either way.
+        assert!((bridge(Some((0.5, false)), false).1 - bridge(None, false).1).abs() < 0.5);
+    }
+
+    #[test]
     fn a_top_does_not_reach_across_a_wall_into_fill_it_does_not_touch() {
         // A strip of top fill, then a wall 0.5 mm wide with nothing to
         // fill under it, then solid fill: the strip's walls go round the
@@ -2109,9 +2187,15 @@ mod tests {
             Surface::new(Top, block(0.0, 0.0, 3.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.5, 0.0, 13.5, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
-            .unwrap()
-            .remove(0);
+        let found = anchor(
+            std::slice::from_ref(&layer),
+            None,
+            &[],
+            &anchoring(),
+            &|_| 0.0,
+        )
+        .unwrap()
+        .remove(0);
         assert!((area_of(&found, Top) - 30.0).abs() < 1e-6);
         assert!((area_of(&found, InternalSolid) - 100.0).abs() < 1e-6);
         // Touching the fill, it reaches 1.4 mm into it.
@@ -2119,9 +2203,15 @@ mod tests {
             Surface::new(Top, block(0.0, 0.0, 3.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.0, 0.0, 13.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
-            .unwrap()
-            .remove(0);
+        let found = anchor(
+            std::slice::from_ref(&layer),
+            None,
+            &[],
+            &anchoring(),
+            &|_| 0.0,
+        )
+        .unwrap()
+        .remove(0);
         assert!((area_of(&found, Top) - 44.0).abs() < 0.05);
         assert!((area_of(&found, InternalSolid) - 86.0).abs() < 0.05);
         // The same fill in two pieces that touch is one to grow into.
@@ -2130,9 +2220,15 @@ mod tests {
             Surface::new(InternalSolid, block(3.0, 0.0, 3.5, 10.0).remove(0)),
             Surface::new(InternalSolid, block(3.5, 0.0, 13.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
-            .unwrap()
-            .remove(0);
+        let found = anchor(
+            std::slice::from_ref(&layer),
+            None,
+            &[],
+            &anchoring(),
+            &|_| 0.0,
+        )
+        .unwrap()
+        .remove(0);
         assert!((area_of(&found, Top) - 44.0).abs() < 0.05);
     }
 
@@ -2143,7 +2239,14 @@ mod tests {
                 .iter()
                 .map(|area| Surface::new(Top, area.clone()))
                 .collect();
-            let found = anchor(std::slice::from_ref(&layer), inside, &[], &anchoring()).unwrap();
+            let found = anchor(
+                std::slice::from_ref(&layer),
+                inside,
+                &[],
+                &anchoring(),
+                &|_| 0.0,
+            )
+            .unwrap();
             area_of(&found[0], Top)
         };
         let tops = [
@@ -2169,9 +2272,15 @@ mod tests {
             Surface::new(Bridge, block(0.0, 0.0, 10.0, 10.0).remove(0)),
             Surface::new(InternalSolid, block(10.0, 0.0, 20.0, 10.0).remove(0)),
         ];
-        let found = anchor(std::slice::from_ref(&layer), None, &[], &anchoring())
-            .unwrap()
-            .remove(0);
+        let found = anchor(
+            std::slice::from_ref(&layer),
+            None,
+            &[],
+            &anchoring(),
+            &|_| 0.0,
+        )
+        .unwrap()
+        .remove(0);
         // 1.4 mm onto the fill it touches, none onto the other.
         assert!((area_of(&found, Bridge) - 114.0).abs() < 0.05);
         assert!((area_of(&found, InternalSolid) - 186.0).abs() < 0.05);
@@ -2417,7 +2526,7 @@ mod tests {
             block(10.0, 0.0, 20.0, 30.0).remove(0),
         )]];
         let turned = |carried: &[Vec<ExPolygon>]| {
-            anchor(&layer, None, carried, &anchoring()).unwrap()[0][0]
+            anchor(&layer, None, carried, &anchoring(), &|_| 0.0).unwrap()[0][0]
                 .angle
                 .unwrap()
         };
