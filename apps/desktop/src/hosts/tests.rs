@@ -211,10 +211,7 @@ fn nothing_answers_on_a_closed_port() {
     )
     .unwrap();
     let reason = host.test().unwrap_err();
-    assert!(
-        reason.starts_with("Could not connect to the printer"),
-        "{reason}"
-    );
+    assert!(mock::nothing_answered(&reason), "{reason}");
 }
 
 #[test]
@@ -959,10 +956,7 @@ fn a_u1_that_wants_a_login_or_does_not_answer_is_not_sent_to() {
     )
     .unwrap();
     let error = gone.status().unwrap().unwrap_err();
-    assert!(
-        error.starts_with("Could not connect to the printer"),
-        "{error}"
-    );
+    assert!(mock::nothing_answered(&error), "{error}");
     assert!(gone.toolheads().unwrap().is_err());
     let sent = gone.upload(
         &upload("a.gcode", mock::gcode(100), true),
