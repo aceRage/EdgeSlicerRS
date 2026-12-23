@@ -969,7 +969,8 @@ Working:
   part) keeps it where the surface is painted, and so does sparse infill
   a filament was chosen for (the process's 1 is no choice); the walls
   behind, the solid infill and the surfaces take the paint, whatever is
-  set for them.
+  set for them. An object's paint is weighed against its own filaments (its
+  first part's), whatever stands beside it.
   Parity (`edge-parity` on the Snapmaker U1 with its prime tower,
   reference and here, each feature's length in each filament alike): cube
   with walls in 2 and sparse infill in 3: 4774.8 and 4774.3 mm of
@@ -1889,9 +1890,9 @@ Known gap: typed settings (values are text until a stage needs them).
     value back for every setting the project does not list as changed: what
     it prints those with is what is read here. A setting the project lists
     as changed it reads at the wrong entry; that is not followed.
-  - A model printed in a filament its settings say nothing of gets no
-    G-code and a sentence saying which. Printer scripts are given a bed
-    temperature for every filament.
+  - A model without a filament list, printed in a filament its settings
+    say nothing of, gets no G-code and a sentence saying which. Printer
+    scripts are given a bed temperature for every filament.
   - A project's filament list can be changed (`Model::add_filament`,
     `remove_filament`, `set_filament_colour`; the desktop app's "Add one
     filament", "Remove last filament", "Delete", "Merge with"). A filament
@@ -1914,8 +1915,11 @@ Known gap: typed settings (values are text until a stage needs them).
     own then and prints in filament 1; a part or a modifier prints in its
     object's; a height range, walls, infill, supports and a filament
     change at a layer in filament 1. A filament for the outer wall, the
-    top and bottom surfaces, ironing or the brim goes back to "Default",
-    and a painted colour past the list prints as if it were not painted.
+    top and bottom surfaces, ironing, the brim or the prime tower goes back
+    to "Default", and a painted colour past the list prints as if it were
+    not painted. Supports and rafts take filament 1's nozzle too, where the
+    nozzles are of two sizes. What the desktop app says of a filament before
+    it deletes it counts what prints in filament 1 for want of its own.
     Purging and the prime tower count what is printed. A model whose
     settings say nothing of filaments still has as many as it prints in.
   - A printer of one nozzle (`single_extruder_multi_material`: the
@@ -2688,7 +2692,7 @@ prints. Objects, parts, modifiers and height ranges may have settings of
 their own there. An object with a layer height of its own is laid in as many
 of its own layers at a time as its nozzle takes, whatever the plate's
 height, and measured by the finest nozzle that lays walls anywhere on the
-plate; parts of one object lie in the slabs of one ladder, each with its own
+plate, a modifier's or a height range's among them; parts of one object lie in the slabs of one ladder, each with its own
 walls (the 0.8 and the 0.4 mm nozzle's plastic within 0.2 % of the
 reference's on 50 plates, heights and tool changes the same, but for the
 layer whose middle is exactly the edge of a height range, which the
@@ -3278,8 +3282,21 @@ mm of bridge over infill; the reference laid 4210 before.
 
 Not mended:
 
-- `flush_into_objects` on `bands`: the reference lays no prime tower at
-  all, here it is laid as before, with no note. Not looked into.
+- `flush_into_objects`: on `bands` the reference lays no prime tower at
+  all, here it is laid as before, with no note; and two objects in two
+  filaments (2026-12-23) are printed there partly in the other's filament,
+  here each in its own.
+- 2026-12-23, seed 9, 120 cases over eight plates with paint, modifiers,
+  supports, High Flow and nozzles of two sizes: 104 the same and 6
+  different. Two are on supports beside slabs, which were refused before
+  this: the gap fill's width and the speeds that go by layer time, where a
+  bridge under a slab holds twice the reference's plastic (above). The
+  others are older; besides `flush_into_objects`, `alternate_extra_wall` lays
+  14% less solid infill here on two objects in two filaments;
+  `default_acceleration` 0 on a P2S still has the walls' and surfaces' own
+  accelerations written here, and none there; and with
+  `sparse_infill_density` 0 the layer time slows each filament's walls by
+  other amounts.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
   height of 0.23 mm on `twotone`, longer travel in the reference in three
   cases, and the print time (4%) at a `travel_speed` of 1 mm/s.
