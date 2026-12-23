@@ -115,7 +115,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   ("Quality" to "Others", 433 options, drawn from data made from its
   source), any of which is set over the preset for the project, with a
   mark on each option the engine does not read and the engine's note on
-  each it follows in part; the scene in 3D: the printer's bed (the vendor's model
+  each it follows in part; the speeds for Standard and for High flow
+  nozzles apart ("Standard flow", "High flow", "Both", and each nozzle
+  where the process has values for each), an object's own too; the scene in 3D: the printer's bed (the vendor's model
   and picture of it where its profile has them), every plate of the
   project where the C++ application stands it, each object in its
   filaments' colours, painted colours included; a click selects an
