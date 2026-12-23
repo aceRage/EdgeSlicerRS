@@ -950,8 +950,10 @@ Working:
   sizes are refused: their line widths are not worked out per nozzle yet.
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
-  changes to it and purges for nothing; and paint colours an outer wall
-  that has a filament of its own, where the reference leaves it.
+  changes to it and purges for nothing (gap fill, which is in the walls'
+  filament, brings one); and paint colours an outer wall the process has
+  given a filament of its own, where the reference leaves it. One a part
+  or its object has given one keeps it under the paint, as there.
   Parity (`edge-parity` on the Snapmaker U1 with its prime tower,
   reference and here, each feature's length in each filament alike): cube
   with walls in 2 and sparse infill in 3: 4774.8 and 4774.3 mm of
