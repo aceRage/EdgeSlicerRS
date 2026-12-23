@@ -58,6 +58,10 @@ pub(crate) struct Region<'a> {
     pub walls: &'a [Perimeters],
     pub surfaces: &'a [Vec<Surface>],
     pub settings: &'a WallSettings,
+    /// Whether a locked zigzag lays the solid surfaces and bridges as well
+    /// (`infill_instead_top_bottom_surfaces`): what it lays over a gap is
+    /// no bridge and needs its supports (Fill.cpp `set_outlook_range`).
+    pub all_sparse: bool,
 }
 
 /// The areas of each layer that are left without support. `outlines` is the
@@ -98,7 +102,8 @@ pub(crate) fn left_out(
             }
         }
         let fill = (region.surfaces[index].iter()).filter(|surface| {
-            surface.kind == SurfaceKind::Bridge
+            !region.all_sparse
+                && surface.kind == SurfaceKind::Bridge
                 && surface.angle.is_some()
                 && rule.takes(&surface.area)
         });

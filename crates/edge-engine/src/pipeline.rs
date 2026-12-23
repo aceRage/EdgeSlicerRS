@@ -2989,6 +2989,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     walls,
                     surfaces,
                     settings: &own.walls,
+                    all_sparse: (own.infill.locked.as_ref()).is_some_and(|locked| locked.all),
                 })
                 .collect();
             annotations.bridges =

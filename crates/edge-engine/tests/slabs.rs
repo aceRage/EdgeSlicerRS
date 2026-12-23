@@ -1293,24 +1293,46 @@ fn no_support_goes_under_a_bridge_laid_in_slabs() {
         model.split_to_objects(None, both).unwrap();
         let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
         assert_eq!(ids.len(), 2);
+        let first = ids[0];
         for (at, id) in ids.into_iter().enumerate() {
             model.set_filament(None, id, at + 1).unwrap();
         }
-        let held = |set: &str| !supports_of(&sliced(&model, set).unwrap()).is_empty();
+        let held = |model: &Model, set: &str| !supports_of(&sliced(model, set).unwrap()).is_empty();
         let normal = r#""enable_support": "1", "support_type": "normal(auto)""#;
-        assert!(held(&format!("{{{normal}}}")), "{under}");
+        assert!(held(&model, &format!("{{{normal}}}")), "{under}");
         assert!(
-            !held(&format!(r#"{{{normal}, "bridge_no_support": "1"}}"#)),
+            !held(
+                &model,
+                &format!(r#"{{{normal}, "bridge_no_support": "1"}}"#)
+            ),
             "{under}"
         );
         let tree = r#""enable_support": "1", "support_type": "tree(auto)""#;
         // The deck is 25 mm deep, and a short bridge is short both ways.
         assert!(
-            held(&format!(r#"{{{tree}, "max_bridge_length": "20"}}"#)),
+            held(&model, &format!(r#"{{{tree}, "max_bridge_length": "20"}}"#)),
             "{under}"
         );
         assert!(
-            !held(&format!(r#"{{{tree}, "max_bridge_length": "30"}}"#)),
+            !held(&model, &format!(r#"{{{tree}, "max_bridge_length": "30"}}"#)),
+            "{under}"
+        );
+        // Laid as a locked zigzag's skin it is no bridge, and is held up.
+        let own = [
+            ("sparse_infill_pattern", "lockedzag"),
+            ("infill_instead_top_bottom_surfaces", "1"),
+        ]
+        .map(|(key, value)| (key.to_owned(), Some(value.to_owned())));
+        model.set_object_settings(None, first, &own).unwrap();
+        assert!(
+            held(
+                &model,
+                &format!(r#"{{{normal}, "bridge_no_support": "1"}}"#)
+            ),
+            "{under}"
+        );
+        assert!(
+            held(&model, &format!(r#"{{{tree}, "max_bridge_length": "30"}}"#)),
             "{under}"
         );
     }
