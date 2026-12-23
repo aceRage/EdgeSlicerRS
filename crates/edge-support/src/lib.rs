@@ -930,6 +930,16 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
             if !blocker.is_empty() {
                 *overhang = edge_clip::difference(overhang, &blocker)?;
             }
+            // Bridges and blockers leave strips some hundredths of a mm wide
+            // along their edges: with nothing wider on the layer there is
+            // nothing to hold up (`normal_support_overhang_too_thin`).
+            let cut = !blocker.is_empty() || !annotations.bridged(index)?.is_empty();
+            if cut
+                && !overhang.is_empty()
+                && edge_clip::offset(overhang, -scaled(0.1 * wall_width), Join::MITER)?.is_empty()
+            {
+                overhang.clear();
+            }
             let enforcer = annotations.enforcer(index);
             if index > ground && !enforcer.is_empty() {
                 let lower =
