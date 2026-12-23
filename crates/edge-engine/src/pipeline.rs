@@ -3372,6 +3372,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             tower_moved_to = Some((plate, moved.x, moved.y));
         }
     }
+    // Nor may it stand on ground the printer keeps clear (Print.cpp
+    // `layered_print_cleareance_valid`).
+    if print.bed.is_some()
+        && tower_settings.enabled
+        && tools.len() > 1
+        && settings.texts("bed_exclude_area").is_some()
+        && let Some(size) =
+            edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
+        && crate::excluded::meets(
+            &settings,
+            crate::shared_pass::tower_outline((tower_settings.x, tower_settings.y), size),
+        )?
+    {
+        return Err(
+            "Prime Tower is too close to exclusion area, and collisions will be caused.".into(),
+        );
+    }
     // A tower that leaves out the layers with no tool change stands lower
     // than the print, and the nozzle goes down to it: the plate is refused
     // where the toolhead would then meet an object, first by the tower's

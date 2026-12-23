@@ -58,6 +58,10 @@ fn clearance_radius(settings: &Settings) -> Result<f64, Failure> {
     Ok(settings.float("extruder_clearance_radius")?.unwrap_or(0.0))
 }
 
+fn on_excluded(name: &str) -> String {
+    format!("{name} is too close to exclusion area, there may be collisions when printing.")
+}
+
 /// What the check knows of one copy (`print_instance_info`).
 struct Info {
     /// Its outline grown by the clearance, and its box across the bed.
@@ -121,10 +125,7 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
             },
         )?;
         if !excluded.is_empty() && !edge_clip::intersection(&excluded, &outline)?.is_empty() {
-            said.push(format!(
-                "{} is too close to exclusion area, there may be collisions when printing.",
-                copy.name
-            ));
+            said.push(on_excluded(copy.name));
         }
         for other in &infos {
             if !edge_clip::intersection(&other.grown, &grown)?.is_empty() {
@@ -268,13 +269,24 @@ pub(crate) fn tower_off(settings: &mut Settings) -> Result<bool, Failure> {
 
 /// What printing object by object refuses besides the clearances
 /// (Print.cpp `validate`), and the order the copies are printed in, by
-/// their place in `copies`; none for a plate printed layer by layer.
+/// their place in `copies`; none for a plate printed layer by layer, which
+/// is refused only where a copy stands on an excluded area of the bed.
 pub(crate) fn validate(
     settings: &Settings,
     copies: &[Copy<'_>],
     calibration: bool,
 ) -> Result<Option<Vec<usize>>, Failure> {
     if !by_object(settings) {
+        // Print.cpp `layered_print_cleareance_valid`: the first one alone.
+        for copy in copies {
+            let hull = convex_hull(
+                (copy.mesh.vertices.iter())
+                    .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
+            );
+            if crate::excluded::meets(settings, hull)? {
+                return Err(on_excluded(copy.name).into());
+            }
+        }
         return Ok(None);
     }
     if settings.text("timelapse_type") == Some("1") {
@@ -375,6 +387,24 @@ mod tests {
             said(&[("A", block(40.0, 40.0, 20.0, 10.0))], &u1(corner)),
             Err("A is too close to exclusion area, there may be collisions when printing.".into())
         );
+    }
+
+    #[test]
+    fn a_copy_on_an_excluded_area_is_refused_by_layer_too() {
+        let corner = r#", "bed_exclude_area": ["0x0", "18x0", "18x28", "0x28"]"#;
+        let mut settings = u1(corner);
+        settings.insert("print_sequence", edge_config::Value::One("by layer".into()));
+        let place = |x: f32| {
+            let mesh = block(x, 10.0, 20.0, 10.0);
+            let copy = Copy {
+                name: "A",
+                mesh: &mesh,
+                lift: 0.0,
+            };
+            validate(&settings, &[copy], false).map_err(|err| err.to_string())
+        };
+        assert_eq!(place(18.5), Ok(None));
+        assert_eq!(place(17.0), Err(on_excluded("A")));
     }
 
     #[test]
