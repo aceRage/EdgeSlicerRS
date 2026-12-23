@@ -740,10 +740,9 @@ fn bridges_on(
         // With no lines beneath, over an inside left empty, the vote goes
         // by the walls nearest the outline and not by how far apart they
         // are. A quarter turn is taken where it makes the bridge clearly
-        // shorter. Not as the reference at the pin, which keeps the vote;
-        // that also leaves an edge of the outline out, so there a bridge
-        // over a plain rectangle runs the long way or the short by where
-        // its outline starts.
+        // shorter, as the reference does. It keeps an angle turned to 0 at
+        // 0.001 (below zero says that a surface has none there), which is
+        // not needed here.
         if voted && anchors.is_empty() && set_angle.is_none() {
             let turned = (angle + FRAC_PI_2).rem_euclid(PI);
             let other = run_out(turned)?;

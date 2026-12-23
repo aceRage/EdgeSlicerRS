@@ -1322,7 +1322,7 @@ mod tests {
             for j in 0..17 {
                 let value = general(0.0 + f64::from(j) * 0.005, 4);
                 assert!(
-                    text.contains(&format!("SET_PRESSURE_ADVANCE ADVANCE={value};")),
+                    text.contains(&format!("SET_PRESSURE_ADVANCE ADVANCE={value} ;")),
                     "layer {index}, block {j}"
                 );
             }
@@ -1337,7 +1337,7 @@ mod tests {
         // Lifted between walls by the z hop: 0.6 + 0.4 on the third layer.
         assert!(layers[2].0.contains("G1 Z1.000 F600\n"));
         // The last layer ends back at the start's advance.
-        assert!(layers[3].0.ends_with("SET_PRESSURE_ADVANCE ADVANCE=0; Override pressure advance value\n; end pressure advance pattern for layer\n"));
+        assert!(layers[3].0.ends_with("SET_PRESSURE_ADVANCE ADVANCE=0 ; Override pressure advance value\n; end pressure advance pattern for layer\n"));
     }
 
     #[test]
@@ -1366,7 +1366,7 @@ mod tests {
         // 51 lines, each its own advance, then 0 again.
         for i in 0..51 {
             let value = general(f64::from(i) * 0.002, 4);
-            assert!(text.contains(&format!("ADVANCE={value};")), "{i}");
+            assert!(text.contains(&format!("ADVANCE={value} ;")), "{i}");
         }
         // The long middle at 120 mm/s, the ends at 12.
         assert!(text.contains(";TYPE:Outer wall\nG1 F7200\n"));
