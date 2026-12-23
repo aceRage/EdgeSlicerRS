@@ -186,6 +186,46 @@ const FLUSH_KEYS: [&str; 3] = [
     "flush_multiplier",
 ];
 
+/// What each preset inherits, as the reference names it in a project
+/// (PresetBundle.cpp `full_fff_config`): the process, each filament, the
+/// printer; "" for a vendor's own. None where no preset is chosen, or
+/// where neither a preset nor the project says anything.
+fn inherits_group(settings: &Settings, chosen: &Chosen, described: usize) -> Option<Vec<String>> {
+    if chosen.process.is_none() && chosen.machine.is_none() && chosen.filaments.is_empty() {
+        return None;
+    }
+    let of = |(_, preset): &(String, Settings)| -> String {
+        // Only a vendor's preset says that it can be chosen.
+        if preset.text("instantiation").is_some() || preset.text("from") == Some("system") {
+            return String::new();
+        }
+        preset.text("inherits").unwrap_or_default().to_owned()
+    };
+    let held = settings.texts("inherits_group").unwrap_or_default();
+    let kept = |at: usize| held.get(at).cloned().unwrap_or_default();
+    let filaments = if chosen.filaments.is_empty() {
+        crate::regions::filaments_in(settings)
+    } else {
+        described
+    };
+    let mut group = vec![chosen.process.as_ref().map_or_else(|| kept(0), of)];
+    for filament in 0..filaments {
+        let named = (chosen.filaments.get(filament)).or(chosen.filaments.last());
+        group.push(match named {
+            Some(preset) => of(preset),
+            // The last entry is the printer's.
+            None if filament + 2 < held.len() => kept(filament + 1),
+            None => String::new(),
+        });
+    }
+    group.push(match &chosen.machine {
+        Some(preset) => of(preset),
+        None if held.len() > 1 => kept(held.len() - 1),
+        None => String::new(),
+    });
+    (!held.is_empty() || group.iter().any(|parent| !parent.is_empty())).then_some(group)
+}
+
 /// Settles what a model is sliced with: the project's own settings, then
 /// the presets chosen over them, then what the person set.
 pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
@@ -406,6 +446,9 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
             .collect();
         settings.insert("filament_ids", Value::Many(ids));
     }
+    if let Some(group) = inherits_group(&settings, chosen, described) {
+        settings.insert("inherits_group", Value::Many(group));
+    }
     let mut bed_type = BedType::Settled;
     if let Some(bed) = &overrides.bed_type {
         settings.insert("curr_bed_type", Value::One(bed.clone()));
@@ -566,6 +609,34 @@ mod tests {
         };
         assert_eq!(said(loaded(false)), 0);
         assert_eq!(said(loaded(true)), 1);
+    }
+
+    /// A person's own preset is named with the one it inherits, a vendor's
+    /// is not, and one not chosen stays as the project has it.
+    #[test]
+    fn what_the_presets_inherit_is_in_the_settings() {
+        let preset = |text: &str| Settings::from_json(text).unwrap();
+        let own = |parent: &str| preset(&format!(r#"{{"inherits": "{parent}"}}"#));
+        let system = preset(r#"{"inherits": "base", "instantiation": "true"}"#);
+        let mut project = preset(r#"{"filament_diameter": ["1.75", "1.75"]}"#);
+        let group = |settings: &Settings, chosen: &Chosen| inherits_group(settings, chosen, 2);
+        let mut chosen = Chosen::default();
+        assert_eq!(group(&project, &chosen), None);
+        chosen.process = Some(("0.20mm".into(), system.clone()));
+        assert_eq!(group(&project, &chosen), None);
+        chosen.process = Some(("Mine".into(), own("0.20mm")));
+        assert_eq!(group(&project, &chosen).unwrap(), ["0.20mm", "", "", ""]);
+        project.insert(
+            "inherits_group",
+            Value::Many(["p", "a", "b", "m"].map(str::to_owned).to_vec()),
+        );
+        assert_eq!(group(&project, &chosen).unwrap(), ["0.20mm", "a", "b", "m"]);
+        chosen.filaments = vec![
+            ("PLA".into(), system.clone()),
+            ("My PLA".into(), own("PLA")),
+        ];
+        chosen.process = Some(("0.20mm".into(), system));
+        assert_eq!(group(&project, &chosen).unwrap(), ["", "", "PLA", "m"]);
     }
 
     #[test]

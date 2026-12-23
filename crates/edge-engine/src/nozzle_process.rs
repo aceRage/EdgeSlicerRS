@@ -575,12 +575,13 @@ impl Bundle {
     /// every printer in a preset's `compatible_printers` is for, 0 where
     /// they span sizes or none says one.
     fn claim(&mut self, preset: &Settings) -> f64 {
-        let printers = preset
-            .texts("compatible_printers")
-            .map(<[String]>::to_vec)
-            .unwrap_or_default();
+        self.size_of(preset.texts("compatible_printers").unwrap_or_default())
+    }
+
+    /// The one nozzle size all of `printers` are for, else 0.
+    fn size_of(&mut self, printers: &[String]) -> f64 {
         let mut found = 0.0;
-        for printer in &printers {
+        for printer in printers {
             let Some(variant) = self
                 .machine(printer)
                 .and_then(|machine| machine.text("printer_variant"))
@@ -643,6 +644,134 @@ fn pick(candidates: &[(String, f64)], plate_layer_height: f64, plate_name: &str)
                 .then_with(|| a.cmp(b))
         })
         .map(|(name, _)| name.clone())
+}
+
+/// The plate's process as the vendors know it, and what it is to a nozzle
+/// of another size.
+struct PlateProcess {
+    layer_height: f64,
+    /// The printer's model, whose processes are picked from.
+    model: String,
+    /// The process its kind ("Standard") is read from: itself, or for a
+    /// person's own the one it inherits (PresetBundle.cpp
+    /// `auto_nozzle_process`).
+    named: String,
+    /// The vendor it is of, to pick other sizes' processes from.
+    bundle: Option<Bundle>,
+    /// The nozzle size it is made for, 0 for no particular one.
+    claim: f64,
+    /// The processes made for one nozzle size of this model: each one's
+    /// name, layer height and nozzle size. Read once one is asked for.
+    made: Option<Vec<(String, f64, f64)>>,
+}
+
+impl PlateProcess {
+    /// Found by its name among the vendors' system presets; a process of
+    /// the person's own by the one it inherits (`inherits_group`, as the
+    /// reference finds it, Snapmaker_Orca.cpp l.4150), and one that stands
+    /// alone by the printers it is for (`nozzle_process_binding`).
+    fn of(settings: &Settings, profiles: &Path) -> Result<Self, Failure> {
+        let name = settings.text("print_settings_id").unwrap_or_default();
+        let parent = (settings.texts("inherits_group"))
+            .and_then(|group| group.first())
+            .map_or("", String::as_str);
+        let printers = ["print_compatible_printers", "compatible_printers"]
+            .iter()
+            .find_map(|key| settings.texts(key).filter(|printers| !printers.is_empty()))
+            .unwrap_or_default();
+        let mut plate = Self {
+            layer_height: settings.float("layer_height")?.unwrap_or(0.0),
+            model: (settings.text("printer_model").unwrap_or_default()).to_owned(),
+            named: name.to_owned(),
+            bundle: None,
+            claim: 0.0,
+            made: None,
+        };
+        let vendors = Vendor::list(profiles)?;
+        let holding = |kind: Kind, preset: &str| -> Result<Option<Bundle>, Failure> {
+            for vendor in &vendors {
+                if preset.is_empty() || !lists(profiles, vendor, preset) {
+                    continue;
+                }
+                let vendor = Vendor::open(profiles, vendor)?;
+                if vendor.has(kind, preset) {
+                    return Ok(Some(Bundle {
+                        vendor,
+                        machines: HashMap::new(),
+                    }));
+                }
+            }
+            Ok(None)
+        };
+        for system in [name, parent] {
+            if let Some(mut bundle) = holding(Kind::Process, system)? {
+                let preset = bundle.vendor.resolve(Kind::Process, system)?;
+                plate.claim = bundle.claim(&preset);
+                plate.bundle = Some(bundle);
+                system.clone_into(&mut plate.named);
+                return Ok(plate);
+            }
+        }
+        for printer in printers {
+            if let Some(mut bundle) = holding(Kind::Machine, printer)? {
+                plate.claim = bundle.size_of(printers);
+                plate.bundle = Some(bundle);
+                break;
+            }
+        }
+        Ok(plate)
+    }
+
+    /// Whether a nozzle of that size prints with it unless another is
+    /// named: it is made for the size, or for no particular one.
+    fn fits(&self, diameter: f64) -> bool {
+        self.claim <= 0.0 || (self.claim - diameter).abs() <= EPSILON || self.bundle.is_none()
+    }
+
+    /// The system processes made for nozzles of that size on this model,
+    /// each with its layer height (PresetBundle.cpp
+    /// `auto_nozzle_process_in`).
+    fn candidates(&mut self, diameter: f64) -> Vec<(String, f64)> {
+        let Some(bundle) = &mut self.bundle else {
+            return Vec::new();
+        };
+        let made = self.made.get_or_insert_with(|| {
+            // Every process of the vendor read side by side (a few hundred
+            // files and their parents).
+            let all: Vec<(String, Settings)> = {
+                use rayon::prelude::*;
+                let names: Vec<&str> = bundle.vendor.names(Kind::Process).collect();
+                let vendor = &bundle.vendor;
+                names
+                    .par_iter()
+                    .filter_map(|name| {
+                        let preset = vendor.resolve(Kind::Process, name).ok()?;
+                        Some(((*name).to_owned(), preset))
+                    })
+                    .collect()
+            };
+            (all.into_iter())
+                .filter(|(_, preset)| preset.text("instantiation") == Some("true"))
+                .filter_map(|(name, preset)| {
+                    let size = bundle.claim(&preset);
+                    (size > 0.0 && bundle.for_model(&preset, &self.model)).then(|| {
+                        let height = preset.float("layer_height").ok().flatten();
+                        (name, height.unwrap_or(0.0), size)
+                    })
+                })
+                .collect()
+        });
+        (made.iter())
+            .filter(|(_, _, size)| (size - diameter).abs() <= EPSILON)
+            .map(|(name, height, _)| (name.clone(), *height))
+            .collect()
+    }
+
+    /// The one picked for nozzles of that size.
+    fn picked(&mut self, diameter: f64) -> Option<String> {
+        let candidates = self.candidates(diameter);
+        pick(&candidates, self.layer_height, &self.named)
+    }
 }
 
 /// The tool's name in messages: "Left (T1)", "Right (T2)" on Bambu's
@@ -871,35 +1000,7 @@ pub(crate) fn fill(
              profiles, and none were given (--profiles or EDGE_PROFILES)",
         ));
     };
-    let plate_name = settings
-        .text("print_settings_id")
-        .unwrap_or_default()
-        .to_owned();
-    let plate_layer_height = settings.float("layer_height")?.unwrap_or(0.0);
-    let model = settings
-        .text("printer_model")
-        .unwrap_or_default()
-        .to_owned();
-    // The plate's process among the vendors' system presets, and the
-    // vendor to pick other sizes' processes from.
-    let mut bundle: Option<Bundle> = None;
-    let mut claim = 0.0;
-    for name in Vendor::list(profiles)? {
-        if plate_name.is_empty() || !lists(profiles, &name, &plate_name) {
-            continue;
-        }
-        let vendor = Vendor::open(profiles, &name)?;
-        if vendor.has(Kind::Process, &plate_name) {
-            let preset = vendor.resolve(Kind::Process, &plate_name)?;
-            let mut found = Bundle {
-                vendor,
-                machines: HashMap::new(),
-            };
-            claim = found.claim(&preset);
-            bundle = Some(found);
-            break;
-        }
-    }
+    let mut plate = PlateProcess::of(settings, profiles)?;
     let mut notes = Vec::new();
     // Each tool's process named in the project: an extruder's in
     // `nozzle_process_presets`, a rack size's in `nozzle_slot_process_presets`
@@ -941,46 +1042,8 @@ pub(crate) fn fill(
         let id = tools.id(tool);
         let chosen = !names[tool].is_empty();
         let mut name = names[tool].clone();
-        if name.is_empty()
-            && claim > 0.0
-            && (claim - diameter).abs() > EPSILON
-            && let Some(bundle) = &mut bundle
-        {
-            let mut candidates = Vec::new();
-            // Every process of the vendor read side by side (a few hundred
-            // files and their parents).
-            let all: Vec<(String, Settings)> = {
-                use rayon::prelude::*;
-                let names: Vec<&str> = bundle.vendor.names(Kind::Process).collect();
-                let vendor = &bundle.vendor;
-                names
-                    .par_iter()
-                    .filter_map(|name| {
-                        let preset = vendor.resolve(Kind::Process, name).ok()?;
-                        Some(((*name).to_owned(), preset))
-                    })
-                    .collect()
-            };
-            for (candidate, preset) in all {
-                if preset.text("instantiation") != Some("true") {
-                    continue;
-                }
-                let own = bundle.claim(&preset);
-                if own <= 0.0
-                    || (own - diameter).abs() > EPSILON
-                    || !bundle.for_model(&preset, &model)
-                {
-                    continue;
-                }
-                let height = preset.float("layer_height").ok().flatten().unwrap_or(0.0);
-                candidates.push((candidate, height));
-            }
-            let base = if plate_name.is_empty() {
-                ""
-            } else {
-                &plate_name
-            };
-            name = pick(&candidates, plate_layer_height, base).ok_or_else(|| {
+        if name.is_empty() && !plate.fits(diameter) {
+            name = plate.picked(diameter).ok_or_else(|| {
                 refuse(&if tool < tools.extruder_sizes.len() {
                     format!(
                         "{tool} has a {size} mm nozzle, and neither the plate's process nor any \
@@ -1011,7 +1074,7 @@ pub(crate) fn fill(
         // A named process is one of the vendors' system presets (the
         // reference also looks among the person's own, which a command line
         // has none of).
-        let mut base = match &bundle {
+        let mut base = match &plate.bundle {
             Some(bundle) if bundle.vendor.has(Kind::Process, &name) => {
                 Some(bundle.vendor.resolve(Kind::Process, &name)?)
             }
@@ -1036,7 +1099,7 @@ pub(crate) fn fill(
         };
         if chosen
             && let Some(own) = base.float("layer_height")?
-            && (own - plate_layer_height).abs() > EPSILON
+            && (own - plate.layer_height).abs() > EPSILON
         {
             return Err(refuse(&format!(
                 "the process \"{name}\" named for {id} has a layer height of its own ({own} mm), \
@@ -2035,6 +2098,44 @@ mod tests {
         assert_eq!(view.texts("nozzle_diameter").unwrap(), ["0.4"; 4]);
         assert!(tower_note(&settings, &[1, 3]).unwrap().is_some());
         assert!(tower_note(&settings, &[1, 2]).unwrap().is_none());
+    }
+
+    /// With a process of the person's own on the plate, the other size's is
+    /// picked by the one it inherits, and with one that stands alone by the
+    /// printers it is for.
+    #[test]
+    fn a_persons_own_process_leaves_the_other_size_its_own() {
+        let picked = "0.18mm Standard @Snapmaker U1 (0.6 nozzle)";
+        let filled = |change: &dyn Fn(&mut Settings)| {
+            let mut settings = u1(["0", "0.6", "0", "0"]);
+            settings.insert("print_settings_id", Value::One("My process".into()));
+            settings.remove("compatible_printers");
+            settings.remove("print_compatible_printers");
+            change(&mut settings);
+            let notes = fill(&mut settings, Some(&profiles())).unwrap();
+            let widths = settings.texts("nozzle_outer_wall_line_width").unwrap();
+            (notes, widths[1].clone())
+        };
+        let (notes, width) = filled(&|settings| {
+            settings.insert(
+                "inherits_group",
+                many(&["0.20mm Standard @Snapmaker U1 (0.4 nozzle)", "", ""]),
+            );
+        });
+        assert!(notes[0].contains(picked), "{notes:?}");
+        assert_eq!(width, "0.62");
+        let (notes, width) = filled(&|settings| {
+            settings.insert(
+                "print_compatible_printers",
+                many(&["Snapmaker U1 (0.4 nozzle)"]),
+            );
+        });
+        assert!(notes[0].contains(picked), "{notes:?}");
+        assert_eq!(width, "0.62");
+        // Made for no nozzle in particular: the plate's, scaled.
+        let (notes, width) = filled(&|_| ());
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(width, "0.63");
     }
 
     /// A filament put on another tool prints with that tool's process, at
