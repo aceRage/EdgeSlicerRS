@@ -133,8 +133,8 @@ pub fn settled(
 
 /// Settled settings ([`settled`]) with the flows a slice of them declares
 /// for its process, so that `edge_config::variants::process_entry` says
-/// which value each filament prints with. Not for saving: a project keeps
-/// what it says of its own.
+/// which value each filament prints with, and a saved project the same when
+/// it is sliced as it is.
 pub fn with_flows(settled: &Settings, chosen: &Chosen, overrides: &Overrides) -> Settings {
     let mut settings = settled.clone();
     if crate::nozzle_set::declares_flows(chosen, overrides) {

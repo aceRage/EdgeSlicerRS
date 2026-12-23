@@ -304,6 +304,40 @@ fn a_bambu_filament_at_high_flow_reads_the_high_flow_values() {
     assert_eq!(readers(), (json!([]), json!([1])));
 }
 
+/// The saved project says the flows itself, so it is sliced the same when
+/// it is opened again, by its own settings.
+#[test]
+fn a_saved_project_keeps_the_flow_its_filaments_print_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let model = reference("resources/handy_models/OrcaToleranceTest.stl");
+    let id = ask(&session, "project_open", json!({ "path": model }))["id"]
+        .as_u64()
+        .unwrap();
+    select(&session, id, H2D);
+    for nozzle in [1, 2] {
+        let args = json!({ "project": id, "nozzle": nozzle, "flow": "High Flow" });
+        ask(&session, "nozzle_set", args);
+    }
+    set(&session, id, "high_flow", "outer_wall_speed", json!(61));
+    let path = dir.path().join("flows.3mf");
+    let saved = ask(
+        &session,
+        "project_save",
+        json!({ "project": id, "path": path }),
+    );
+    assert_eq!(saved["saved"], true, "{saved}");
+    let again = Arc::new(Session::with_settings(None, None));
+    let id = ask(&again, "project_open", json!({ "path": path }))["id"].clone();
+    let view = ask(
+        &again,
+        "process",
+        json!({ "project": id, "flow": "high_flow" }),
+    );
+    assert_eq!(view["values"]["outer_wall_speed"], "61");
+    assert_eq!(view["flows"]["flows"][1]["filaments"], json!([1]));
+}
+
 #[test]
 fn copying_makes_the_flows_alike() {
     let dir = tempfile::tempdir().unwrap();

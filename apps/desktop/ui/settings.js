@@ -725,7 +725,9 @@ function showFlows(book) {
     node.setAttribute('aria-pressed', String(on));
     node.classList.toggle('set', Boolean(set));
     if (dots.length) {
-      const row = el('span', { className: 'dots' }, ...dots.map((filament) => el('span', { style: `background:${/^#[0-9a-f]{6}/i.test(colours[filament - 1] || '') ? colours[filament - 1].slice(0, 7) : 'var(--text-3)'}` })));
+      // Four at most, as the row is narrow; the title names them all.
+      const row = el('span', { className: 'dots' }, ...dots.slice(0, dots.length > 4 ? 3 : 4).map((filament) => el('span', { style: `background:${/^#[0-9a-f]{6}/i.test(colours[filament - 1] || '') ? colours[filament - 1].slice(0, 7) : 'var(--text-3)'}` })));
+      if (dots.length > 4) row.append(`+${dots.length - 3}`);
       row.setAttribute('aria-hidden', 'true');
       node.append(row);
     }

@@ -110,6 +110,13 @@ impl Session {
                     settings.insert(key, value.clone());
                 }
             }
+            // The flows a slice reads the process's values by.
+            let read = edge_engine::with_flows(&settled, &basis.chosen, &overrides);
+            if let Some(flows) = read.get("process_flow_support")
+                && settled.get("process_flow_support") != Some(flows)
+            {
+                settings.insert("process_flow_support", flows.clone());
+            }
             if let Some(bed) = &choices.bed_type {
                 settings.insert("curr_bed_type", edge_config::Value::One(bed.clone()));
             }
@@ -126,6 +133,10 @@ impl Session {
         let overrides = settings::overrides(choices, &basis);
         let settled = edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref())
             .map_err(|e| e.to_string())?;
+        // With the flows the slice reads the process's values by, as the
+        // reference has them on every preset it loads (Preset.cpp l.434):
+        // a project opened again is sliced by what it says itself.
+        let settled = edge_engine::with_flows(&settled, &basis.chosen, &overrides);
         Ok(Saving::Settings {
             settings: edge_engine::project_settings(&settled, &changed(choices, &basis)),
             presets: false,
