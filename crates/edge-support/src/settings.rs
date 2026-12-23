@@ -564,6 +564,65 @@ impl SupportSettings {
         )
     }
 
+    /// Why an organic tree cannot be laid as set, if it cannot: a branch
+    /// is a loop of the support line, so a tip has to be as thick as the
+    /// line is wide, a branch as two of them and as its tip (Print.cpp
+    /// `validate`). `nozzles` are the diameters of those that lay supports,
+    /// the narrowest line of which counts; `height` is the layers'.
+    ///
+    /// The reference asks it of a raft with no supports too, which has no
+    /// branches.
+    pub fn branch_fault(&self, height: f64, nozzles: &[f64]) -> Result<Option<String>, FlowError> {
+        if !self.enabled || self.style != Style::Tree {
+            return Ok(None);
+        }
+        let mut line = f64::INFINITY;
+        for nozzle in nozzles {
+            let with = Self {
+                nozzle_diameter: *nozzle,
+                ..self.clone()
+            };
+            line = line.min(with.flow(height, false)?.width);
+        }
+        if !line.is_finite() {
+            line = self.flow(height, false)?.width;
+        }
+        let (tip, branch) = (self.tree_tip_diameter, self.tree_branch_diameter);
+        let mm = |value: f64| (value * 1000.0).round() / 1000.0;
+        // The reference's `EPSILON`.
+        let thinner = |thick: f64, than: f64| thick < than - 1e-4;
+        Ok(if thinner(tip, line) {
+            Some(format!(
+                "Organic support tips of {} mm (tree_support_tip_diameter) are thinner than the \
+                 support line of {} mm (support_line_width). Set the tip diameter to at least \
+                 {} mm, or a narrower support line.",
+                mm(tip),
+                mm(line),
+                mm(line)
+            ))
+        } else if thinner(branch, 2.0 * line) {
+            Some(format!(
+                "Organic support branches of {} mm (tree_support_branch_diameter_organic) are \
+                 thinner than two support lines of {} mm (support_line_width). Set the branch \
+                 diameter to at least {} mm, or a narrower support line.",
+                mm(branch),
+                mm(line),
+                mm(2.0 * line)
+            ))
+        } else if branch < tip {
+            Some(format!(
+                "Organic support branches of {} mm (tree_support_branch_diameter_organic) are \
+                 thinner than their tips of {} mm (tree_support_tip_diameter). Set the branch \
+                 diameter to at least {} mm, or a smaller tip diameter.",
+                mm(branch),
+                mm(tip),
+                mm(tip)
+            ))
+        } else {
+            None
+        })
+    }
+
     /// The way the lines of dense layers run, in degrees: across the
     /// body's, and half way between for a snug support's where straight
     /// lines are asked for by name (SupportParameters.hpp

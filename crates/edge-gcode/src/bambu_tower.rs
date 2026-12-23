@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use edge_geom::{Point2, unscaled};
 
 use crate::{GcodeError, Layer, Value, Writer, distance};
+use edge_extrusion::tower_marks::{LAST_LOOP, PACE_END, PACE_START};
 
 /// One visit of Bambu's tower (`ToolChangeResult`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -29,6 +30,9 @@ pub struct TowerVisit {
     pub change_start_mm: [f64; 2],
     /// Where the nozzle wipes leaving the tower, on the bed.
     pub wipe_path: Vec<Point2>,
+    /// The filament its lines take, in mm for each mm: what its last loop
+    /// is to be laid at goes by it (`Layer::time_tower`).
+    pub flow: f64,
     /// The visit starts with the tower's own lines, not with the change
     /// (`is_finish_first`): the nozzle is taken to it first.
     pub finish_first: bool,
@@ -104,6 +108,10 @@ impl Writer<'_> {
             }
         }
         for line in visit.gcode.lines() {
+            if line == LAST_LOOP.trim_end() {
+                let area = visit.flow * self.filament_area;
+                self.state.last_loop = self.loop_rate.and_then(|rate| self.loop_speed(rate, area));
+            }
             match line {
                 "[filament_end_gcode]" => {
                     if changes && let Some(ramming) = &visit.nozzle_change {
@@ -139,9 +147,28 @@ impl Writer<'_> {
                 _ => self.tower_text(line, visit.origin)?,
             }
         }
+        self.state.last_loop = None;
         self.state.position = Some(visit.end);
         self.state.wipe_path = visit.wipe_path.clone();
         Ok(())
+    }
+
+    /// The speed of the tower's last loop, whose lines are `area` across,
+    /// in mm/s: as much plastic a second as the part's outer walls take,
+    /// `rate`, as far as the filament melts, and at least 1 mm/s
+    /// (WipeTower.cpp `time_tower_visit`). None for the tower's own speed,
+    /// where no wall says.
+    pub(crate) fn loop_speed(&self, rate: f64, area: f64) -> Option<f64> {
+        if rate <= 0.0 || area <= 0.0 {
+            return None;
+        }
+        let most = self.settings.filament_max_volumetric_speed;
+        let speed = (rate / area).max(1.0);
+        Some(if most > 0.0 {
+            speed.min(most / area)
+        } else {
+            speed
+        })
     }
 
     /// The outgoing filament's ramming before a change onto another nozzle
@@ -390,10 +417,14 @@ impl Writer<'_> {
                 // E is relative throughout.
             }
             writeln!(self.out, "{line}")?;
+            // The speed in force is not known until it is given.
+            if line == PACE_START.trim_end() || line == PACE_END.trim_end() {
+                self.state.feedrate = -self.state.feedrate.abs();
+            }
             return Ok(());
         }
         let (x, y) = (word(code, 'X'), word(code, 'Y'));
-        let (e, f) = (word(code, 'E'), word(code, 'F'));
+        let (e, mut f) = (word(code, 'E'), word(code, 'F'));
         let at = self.state.position;
         let to = if x.is_some() || y.is_some() {
             let here = at.map_or((0.0, 0.0), |p| (unscaled(p.x), unscaled(p.y)));
@@ -409,7 +440,12 @@ impl Writer<'_> {
             write!(out, " X{:.3} Y{:.3}", self.gcode_x(to), self.gcode_y(to)).ok();
         }
         for w in code.split_whitespace().skip(1) {
-            if !(w.starts_with('X') || w.starts_with('Y')) {
+            if let (Some(speed), true) = (self.state.last_loop, w.starts_with('F')) {
+                // The last of the loops, by the part's outer walls.
+                let feedrate = (speed * 60.0).round();
+                write!(out, " F{feedrate:.0}").ok();
+                f = Some(feedrate);
+            } else if !(w.starts_with('X') || w.starts_with('Y')) {
                 out.push(' ');
                 out.push_str(w);
             }

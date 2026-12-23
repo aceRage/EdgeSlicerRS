@@ -24,6 +24,7 @@ mod internal_bridges;
 mod ironing;
 mod lightning;
 pub mod lines;
+mod marching;
 mod narrow;
 mod octree;
 mod rectilinear;
@@ -31,17 +32,19 @@ mod reinforce;
 mod settings;
 mod side_by_side;
 mod smooth;
+mod spiral_inset;
 mod support_base;
 mod surfaces;
 mod turning;
 mod turns;
 
-pub use combine::{Combined, combination_plan, combine_infill};
-pub use concentric::{LoopOrder, Loops};
+pub use combine::{Combined, Endings, combination_plan, combine_infill};
+pub use concentric::{Follow, LoopOrder, Loops};
 pub use counterbore::bridge_counterbores;
+pub use curves::Curve;
 pub use fill::{
-    FillError, FillParams, Frame, GapFillTarget, append_parts, fill, fill_from, fill_layer,
-    fill_under_tops, fill_within,
+    FillError, FillParams, Frame, GapFillTarget, SolidLines, append_parts, fill, fill_from,
+    fill_layer, fill_under_tops, fill_within,
 };
 pub use growth::{Growth, GrowthDirection};
 pub use internal_bridges::{

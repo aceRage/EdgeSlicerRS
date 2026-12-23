@@ -100,26 +100,6 @@ use Off::{Blank, Is, Unless};
 /// numbers in the pinned reference's `src/libslic3r`).
 const SILENT: &[Silent] = &[
     // Speed and motion.
-    // CoolingBuffer.cpp, ConsistentLayerTime.cpp: every layer brought
-    // towards one time.
-    gate(
-        "consistent_layer_time",
-        Is("0"),
-        &[
-            "consistent_layer_time_auto_percentile",
-            "consistent_layer_time_max_slowdown",
-            "consistent_layer_time_max_speedup",
-            "consistent_layer_time_max_time_increase",
-            "consistent_layer_time_start_layer",
-            "consistent_layer_time_target",
-            "consistent_layer_time_tolerance",
-            "consistent_layer_time_tower",
-            "consistent_layer_time_tower_loops",
-            "consistent_layer_time_tower_min_speed",
-            "consistent_layer_time_wait",
-            "consistent_layer_time_wait_retract",
-        ],
-    ),
     // PrintMode.cpp: one of two nozzles, or both at once.
     Silent {
         key: "print_mode",
@@ -330,20 +310,6 @@ const SILENT: &[Silent] = &[
         ],
     ),
     // Fill.
-    // Fill.cpp l.1526: one pattern over a layer's whole surface. For loops
-    // it is their order alone, and followed.
-    with(
-        "top_surface_global_fill",
-        Is("0"),
-        "top_surface_pattern",
-        Is("concentric"),
-    ),
-    with(
-        "bottom_surface_global_fill",
-        Is("0"),
-        "bottom_surface_pattern",
-        Is("concentric"),
-    ),
     // PrintObject.cpp l.554.
     silent("separated_infills", Is("0")),
     // CurvedTops.cpp: top surfaces bent to follow the model's slope.
@@ -387,8 +353,6 @@ const SILENT: &[Silent] = &[
     // number of moves a second.
     with("zaa_max_segment_rate", Is("0"), "zaa_enabled", Is("0")),
     // Walls.
-    // PrintObject.cpp: walls alone on the layers above a real top surface.
-    gate("resin_rim_layers", Is("0"), &["resin_rim_wall_loops"]),
     // PerimeterGenerator.cpp l.346.
     silent("offset_layers", Is("0")),
 ];
@@ -488,6 +452,7 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
             Some(note(silent.key, on, silent.off))
         })
         .chain(leveling_note(settings))
+        .chain(even_notes(settings, printing))
         .collect()
 }
 
@@ -519,6 +484,81 @@ fn leveling_note(settings: &Settings) -> Option<String> {
     Some(format!(
         "bed_leveling_tool \"{tool}\": {why}; the bed is leveled with the first tool that prints"
     ))
+}
+
+/// What `consistent_layer_time` does not do on this print (Print.cpp
+/// `validate`).
+fn even_notes(settings: &Settings, printing: usize) -> Vec<String> {
+    let text = |key: &str| match settings.unnoted(key) {
+        Some(Value::One(text)) => text.trim(),
+        Some(Value::Many(entries)) => entries.first().map_or("", |text| text.trim()),
+        None => "",
+    };
+    let on = |key: &str| matches!(text(key), "1" | "true");
+    if !on("consistent_layer_time") {
+        return Vec::new();
+    }
+    let off = if on("spiral_mode") {
+        Some("in spiral vase mode")
+    } else if text("print_sequence") == "by object" {
+        Some("printing by object")
+    } else if printing > 1 {
+        Some("with more filaments than one in the print")
+    } else {
+        None
+    };
+    if let Some(off) = off {
+        return vec![format!("consistent_layer_time: does nothing {off}")];
+    }
+    let mut notes = Vec::new();
+    let number = |key: &str| text(key).parse::<f64>().unwrap_or(0.0);
+    let target = number("consistent_layer_time_target");
+    if printing == 1 && target > 0.0 {
+        let floors = match settings.unnoted("slow_down_layer_time") {
+            Some(Value::Many(entries)) => entries.iter().collect::<Vec<_>>(),
+            Some(Value::One(text)) => vec![text],
+            None => Vec::new(),
+        };
+        // Which filament prints is not known here: said where all agree.
+        let mut floors = floors.iter().filter_map(|floor| floor.parse::<f64>().ok());
+        if let Some(first) = floors.next()
+            && floors.all(|floor| floor == first)
+            && on("slow_down_for_layer_cooling")
+            && first > target + 1e-3
+        {
+            notes.push(format!(
+                "consistent_layer_time_target \"{}\": the filament's minimum layer time is \
+                 longer; layers are brought to {first} s",
+                text("consistent_layer_time_target")
+            ));
+        }
+    }
+    // For the photos of a smooth timelapse there is one in one filament too,
+    // and for the time its loops take.
+    let own = edge_tower::TowerSettings::from_settings(settings, 0).ok();
+    let stands = own.as_ref().is_some_and(|own| own.idle);
+    let timed = own.is_some_and(|own| own.time_loops.is_some());
+    if !matches!(text("consistent_layer_time_tower"), "0" | "false") && !timed {
+        let why = if !on("enable_prime_tower") {
+            "enable_prime_tower is off"
+        } else if on("wipe_tower_no_sparse_layers") {
+            "wipe_tower_no_sparse_layers leaves its layers out"
+        } else {
+            "wipe_tower_sparse_layers_combination lays its layers together"
+        };
+        notes.push(format!(
+            "consistent_layer_time_tower \"1\": no tower is printed for the time a layer lacks, as \
+             {why}"
+        ));
+    }
+    if !matches!(text("consistent_layer_time_wait"), "off" | "away") && !stands {
+        notes.push(
+            "consistent_layer_time_wait \"prime_tower\": there is no prime tower to wait over; \
+             the head waits away from the print"
+                .to_owned(),
+        );
+    }
+    notes
 }
 
 /// The table's entry that heads `key`'s note, if it has one.
@@ -603,17 +643,6 @@ mod tests {
                 "flush_into_objects: set on object \"a\", not followed; the print is made as if it were \"0\""
             )
         );
-    }
-
-    #[test]
-    fn one_pattern_over_a_whole_surface_is_said_for_all_but_loops() {
-        let said = |pattern: &str| {
-            let set = format!(
-                r#"{{"top_surface_global_fill": "1", "top_surface_pattern": "{pattern}"}}"#
-            );
-            notes(&Settings::from_json(&set).unwrap(), 1).len()
-        };
-        assert_eq!((said("monotonicline"), said("concentric")), (1, 0));
     }
 
     #[test]
@@ -702,6 +731,68 @@ mod tests {
                 "bed_leveling_tool \"2\": the start G-code does not use bed_leveling_extruder; the \
                  bed is leveled with the first tool that prints"
             ]
+        );
+    }
+
+    #[test]
+    fn what_keeps_the_layers_from_one_time_is_said() {
+        let said = |more: &str, printing: usize| {
+            let json = format!(
+                r#"{{"consistent_layer_time": "1", "consistent_layer_time_tower": "1",
+                    "consistent_layer_time_wait": "away", "enable_prime_tower": "0"{more}}}"#
+            );
+            notes(&Settings::from_json(&json).unwrap(), printing)
+        };
+        // The time tower: why there is none.
+        let without = |why: &str| {
+            format!(
+                "consistent_layer_time_tower \"1\": no tower is printed for the time a layer \
+                 lacks, as {why}"
+            )
+        };
+        assert_eq!(said("", 1), [without("enable_prime_tower is off")]);
+        assert_eq!(
+            said("", 2),
+            ["consistent_layer_time: does nothing with more filaments than one in the print"]
+        );
+        assert_eq!(
+            said(r#", "print_sequence": "by object""#, 1),
+            ["consistent_layer_time: does nothing printing by object"]
+        );
+        let floor = r#", "consistent_layer_time_target": "6", "slow_down_layer_time": ["8"],
+            "slow_down_for_layer_cooling": ["1"]"#;
+        let floor = said(floor, 1);
+        assert_eq!(floor.len(), 2, "{floor:?}");
+        assert!(floor[0].ends_with("layers are brought to 8 s"), "{floor:?}");
+        // A wait over a tower that is not there, and over the one that a
+        // smooth timelapse has in one filament.
+        let over = |more: &str| {
+            let json = format!(
+                r#"{{"consistent_layer_time": "1", "consistent_layer_time_tower": "0",
+                    "consistent_layer_time_wait": "prime_tower",
+                    "enable_prime_tower": "1", "wipe_tower_type": "type1"{more}}}"#
+            );
+            notes(&Settings::from_json(&json).unwrap(), 1)
+        };
+        assert_eq!(over("").len(), 1);
+        assert_eq!(over(r#", "timelapse_type": "1""#), [""; 0]);
+        // With its tower there is nothing to say, on either kind, and it is
+        // one to wait over.
+        let tower = |more: &str| {
+            let json =
+                format!(r#"{{"consistent_layer_time": "1", "enable_prime_tower": "1"{more}}}"#);
+            notes(&Settings::from_json(&json).unwrap(), 1)
+        };
+        for kind in ["type1", "type2"] {
+            let kind = format!(r#", "wipe_tower_type": "{kind}""#);
+            assert_eq!(tower(&kind), [""; 0]);
+        }
+        let skipped = tower(r#", "wipe_tower_no_sparse_layers": "1""#);
+        assert!(
+            skipped.contains(&without(
+                "wipe_tower_no_sparse_layers leaves its layers out"
+            )),
+            "{skipped:?}"
         );
     }
 
@@ -924,9 +1015,9 @@ mod tests {
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
     const PARTLY: [&str; 19] = [
-        // Followed for loops, said for any other pattern.
-        "top_surface_global_fill",
-        "bottom_surface_global_fill",
+        // Read to refuse a resin rim beside them (`crate::resin_rim`).
+        "curved_tops_enabled",
+        "offset_layers",
         // Read for Bambu printers of two nozzles alone.
         "enable_pre_heating",
         "stabilizer_supports",

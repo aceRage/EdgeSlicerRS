@@ -1162,8 +1162,9 @@ pub(crate) fn note_set(
 /// whole rather than region by region: its brim, and the filament it is
 /// laid in (`crate::features::brim_filament`; Brim.cpp reads
 /// `brim_type`, `brim_width`, `brim_object_gap`, `brim_use_efc_outline` and
-/// the `brim_ears_*` from each object's config).
-const OBJECT_FOLLOWED: [&str; 9] = [
+/// the `brim_ears_*` from each object's config); and its resin rim, a
+/// region made for it (`crate::resin_rim`).
+const OBJECT_FOLLOWED: [&str; 11] = [
     "brim_ears_detection_length",
     "brim_ears_max_angle",
     "brim_ears_outer_only",
@@ -1173,6 +1174,8 @@ const OBJECT_FOLLOWED: [&str; 9] = [
     "brim_object_gap",
     "brim_use_efc_outline",
     "flush_into_support",
+    "resin_rim_layers",
+    "resin_rim_wall_loops",
 ];
 
 /// What an object may set for itself that decides where it is cut
@@ -1606,11 +1609,13 @@ fn walls_of_an_object() -> &'static [&'static str] {
 /// before it is. Regions of the plate's settings, one to a filament, are
 /// never alike. Regions no object has both of, which the reference never
 /// lays together, are alike only where the walls are written alike too.
+/// One `alone` is alike with no other.
 pub(crate) fn wall_groups(
     keys: &[usize],
     used: &[usize],
     regions: &Regions,
     plate: &Settings,
+    alone: &dyn Fn(usize) -> bool,
 ) -> Vec<usize> {
     let settings_of = |slot: usize| -> &Settings {
         regions
@@ -1635,6 +1640,8 @@ pub(crate) fn wall_groups(
     let alike = |a: usize, b: usize| {
         let (own, other) = (regions.features(keys[a]), regions.features(keys[b]));
         used[a] == used[b]
+            && !alone(a)
+            && !alone(b)
             && own.outer_wall() == other.outer_wall()
             && (regions.share_an_object(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))
@@ -2105,6 +2112,27 @@ pub(crate) fn paints_a_wall(object: &crate::OwnObject) -> bool {
     })
 }
 
+/// Refuses organic supports whose tips or branches are thinner than the
+/// lines they are laid in, as the reference does before it slices
+/// ([`edge_support::SupportSettings::branch_fault`]).
+pub(crate) fn check_branches(
+    settings: &Settings,
+    support: &edge_support::SupportSettings,
+    height: f64,
+) -> Result<(), crate::Failure> {
+    // Filament 1's nozzle for whichever filament is in use, as there
+    // (Flow.cpp `support_material_flow`).
+    let filaments = [support.filament.max(1), support.interface_filament.max(1)];
+    let nozzles: Vec<f64> = (crate::nozzle_process::nozzles_of(settings, &filaments)?.into_iter())
+        .map(|(_, diameter)| diameter)
+        .filter(|diameter| *diameter > 0.0)
+        .collect();
+    match support.branch_fault(height, &nozzles)? {
+        Some(fault) => Err(fault.into()),
+        None => Ok(()),
+    }
+}
+
 /// The parts of each object, by its place among `places`, whose supports'
 /// dense layers have settings of their own, first the object's others
 /// (PrintObject.cpp `support_groups`, `support_group_masks`); none for an
@@ -2274,6 +2302,48 @@ pub(crate) mod tests {
             placed: true,
             custom_gcode: None,
         };
+        laid(loaded, process)
+    }
+
+    /// The same two cubes with nothing set for either: known by their places
+    /// on the plate only.
+    fn plain_two(cube: &dyn Fn(f32) -> Mesh, process: &str) -> Sliced {
+        let body = |x: f32, place: usize| edge_3mf::Body {
+            solid: cube(x),
+            negative: None,
+            filament: 1,
+            given: true,
+            of_object: None,
+            part: None,
+            object: Some(place),
+            cut: None,
+            negative_cut: None,
+        };
+        let loaded = Loaded {
+            bodies: vec![body(0.0, 0), body(15.0, 1)],
+            painted: Vec::new(),
+            settings: None,
+            unread_paint: Vec::new(),
+            precise_seams: false,
+            own: Vec::new(),
+            objects: vec![cube(0.0), cube(15.0)],
+            middles: Vec::new(),
+            labels: Vec::new(),
+            negatives: vec![Mesh::default(), Mesh::default()],
+            brim_ears: Vec::new(),
+            parts: Vec::new(),
+            plate: 0,
+            first_layer_sequence: Vec::new(),
+            plate_name: String::new(),
+            plate_settings: Default::default(),
+            bounds: ([0.0; 3], [25.0, 10.0, 10.0]),
+            placed: true,
+            custom_gcode: None,
+        };
+        laid(loaded, process)
+    }
+
+    fn laid(loaded: Loaded, process: &str) -> Sliced {
         let printer = Settings::from_json(
             r#"{"machine_start_gcode": "G28", "printable_area": ["-50x-50", "150x-50", "150x150", "-50x150"],
                 "nozzle_diameter": ["0.4"], "printable_height": "200"}"#,
@@ -3234,6 +3304,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_objects_last_layer_is_laid_as_such_beside_a_taller_one() {
+        // 10 mm and 5 mm high: layer 24 is the last of the lower one, and an
+        // inner one of the other.
+        let cube = |lower: f32| {
+            move |x: f32| {
+                let high = if x > 0.0 { lower } else { 10.0 };
+                Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, high]))
+            }
+        };
+        // The fill of the object at 15 on a layer: how many lines and how long.
+        let fill = |sliced: &Sliced, layer: usize| -> (usize, f64) {
+            let own: Vec<_> = (sliced.fills_by.iter())
+                .flat_map(|fills| &fills[layer])
+                .filter(|path| {
+                    (path.points.first()).is_some_and(|at| edge_geom::unscaled(at.x) > 12.5)
+                })
+                .collect();
+            (own.len(), own.iter().map(|path| path.length_mm()).sum())
+        };
+        let (ends, last) = (24, 49);
+        // What the last layer of one as tall as the other has: the fill
+        // reaches as far over the walls, and behind the one wall there is no
+        // thread of gap fill.
+        for set in [
+            r#""only_one_wall_top": "0", "top_bottom_infill_wall_overlap": "60%",
+               "infill_wall_overlap": "10%""#,
+            r#""only_one_wall_top": "1", "outer_wall_line_width": "0.59""#,
+        ] {
+            let process = format!(
+                r#"{{{set}, "wall_loops": "3", "layer_height": "0.2",
+                    "initial_layer_print_height": "0.2"}}"#
+            );
+            let lower = plain_two(&cube(5.0), &process);
+            let level = plain_two(&cube(10.0), &process);
+            let (own, like) = (fill(&lower, ends), fill(&level, last));
+            assert_eq!(own.0, like.0, "{set}");
+            assert!((own.1 - like.1).abs() < 0.01, "{set}: {own:?} {like:?}");
+            assert_eq!(
+                loops_within(&lower, ends, 15.0, 25.0),
+                loops_within(&level, last, 15.0, 25.0),
+                "{set}"
+            );
+            assert_eq!(loops_within(&lower, ends, 0.0, 10.0), 3, "{set}");
+        }
+    }
+
+    #[test]
     fn a_template_that_goes_by_height_goes_by_each_objects_own() {
         // 10 mm and 5 mm high.
         let cube = |x: f32| {
@@ -3241,14 +3358,17 @@ pub(crate) mod tests {
             Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, high]))
         };
         // The direction of each layer's sparse lines, in whole degrees.
-        let within = |ranges, raft: &str, template: &str, low: f64| -> Vec<f64> {
+        let within = |ranges: Option<Vec<_>>, raft: &str, template: &str, low: f64| -> Vec<f64> {
             let process = format!(
                 r#"{{"sparse_infill_pattern": "alignedrectilinear", "sparse_infill_density": "30%",
                     "raft_layers": "{raft}", "layer_height": "0.2",
                     "initial_layer_print_height": "0.2", "top_shell_layers": "0",
                     "bottom_shell_layers": "0", "sparse_infill_rotate_template": "{template}"}}"#
             );
-            let sliced = two_of(&cube, &[], &[], Vec::new(), ranges, &process);
+            let sliced = match ranges {
+                Some(ranges) => two_of(&cube, &[], &[], Vec::new(), ranges, &process),
+                None => plain_two(&cube, &process),
+            };
             let count = sliced.fills_by.iter().map(Vec::len).max().unwrap();
             (0..count)
                 .filter_map(|layer| {
@@ -3271,7 +3391,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let directions =
-            |raft: &str, template: &str, low: f64| within(Vec::new(), raft, template, low);
+            |raft: &str, template: &str, low: f64| within(Some(Vec::new()), raft, template, low);
         for raft in ["0", "3"] {
             // 80° over the whole height: 1.6° a layer, and 3.2°.
             let (tall, low) = (
@@ -3283,6 +3403,13 @@ pub(crate) mod tests {
             assert_eq!((low[9], low[24]), (32.0, 80.0), "raft {raft}");
         }
         assert_eq!(directions("0", "0,70", 15.0)[..3], [0.0, 70.0, 0.0]);
+        // With nothing set for either of them they are told apart all the
+        // same.
+        let (tall, low) = (
+            within(None, "0", "+80/100%", 0.0),
+            within(None, "0", "+80/100%", 15.0),
+        );
+        assert_eq!((tall[24], low[9], low[24]), (40.0, 32.0, 80.0));
         // So does one that only a range of heights has.
         let range = edge_3mf::LayerRange {
             min_z: 1.0,
@@ -3292,7 +3419,7 @@ pub(crate) mod tests {
                 "+80/100%".to_owned(),
             )],
         };
-        let low = within(vec![range], "0", "0", 15.0);
+        let low = within(Some(vec![range]), "0", "0", 15.0);
         assert_eq!((low[0], low[9], low[24]), (0.0, 32.0, 80.0));
     }
 

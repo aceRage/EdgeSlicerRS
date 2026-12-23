@@ -245,3 +245,33 @@ fn an_object_may_have_it_alone() {
     let all = laid(&cap(), "");
     assert_eq!((alone.dense, alone.body), (all.dense, all.body));
 }
+
+/// What an object is given is its own: the filament its undersides take is
+/// not the core of a painted part because another object prints in it.
+#[test]
+fn another_objects_filament_leaves_an_objects_supports_alone() {
+    const BED: edge_engine::Bed = edge_engine::Bed {
+        min: [0.0, 0.0],
+        max: [256.0, 256.0],
+    };
+    let mut model = parts(&[
+        ([145.0, 145.0, 0.0], [155.0, 155.0, 5.0], 1),
+        ([135.0, 135.0, 5.001], [165.0, 165.0, 8.0], 1),
+    ]);
+    let object = model.objects()[0].id();
+    let own = [("bottom_surface_filament".to_owned(), Some("2".to_owned()))];
+    model.set_object_settings(None, object, &own).unwrap();
+    let alone = laid(&model, "");
+    let (post, under) = (Laid::of(&alone.dense, 0), Laid::of(&alone.dense, 1));
+    assert!(under > 5.0 * post, "{post} {under}");
+    // One that needs no supports, with nothing of its own but a filament.
+    let block = parts(&[([0.0, 0.0, 0.0], [10.0, 10.0, 8.0], 2)]);
+    model.import(Some(&BED), &block, None).unwrap();
+    let id = model.objects()[1].id();
+    model.set_filament(None, id, 2).unwrap();
+    let both = laid(&model, "");
+    for tool in 0..2 {
+        let (alone, both) = (Laid::of(&alone.dense, tool), Laid::of(&both.dense, tool));
+        assert!((alone - both).abs() < 1.0, "{tool}: {alone} {both}");
+    }
+}

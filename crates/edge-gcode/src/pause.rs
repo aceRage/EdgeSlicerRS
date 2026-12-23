@@ -45,12 +45,12 @@ const EPSILON: f64 = 1e-4;
 const OBJECT_MARGIN: f64 = 10.0;
 const EDGE_MARGIN: f64 = 5.0;
 /// A shortfall below this many seconds is not worth stopping for.
-const MIN_PAUSE_S: f32 = 0.5;
+pub(crate) const MIN_PAUSE_S: f32 = 0.5;
 
 /// The markers the block is laid out between until it is kept or
 /// dropped; none reaches the file.
 pub(crate) const START: &[u8] = b";_MIN_LAYER_TIME_PAUSE_START ";
-pub(crate) const DWELL: &[u8] = b";_MIN_LAYER_TIME_PAUSE_DWELL\n";
+pub(crate) const DWELL: &[u8] = b";_MIN_LAYER_TIME_PAUSE_DWELL";
 pub(crate) const END: &[u8] = b";_MIN_LAYER_TIME_PAUSE_END\n";
 
 fn inflated(b: [f64; 4], by: f64) -> [f64; 4] {
@@ -109,7 +109,7 @@ pub(crate) fn inside(points: &[[f64; 2]], p: [f64; 2]) -> bool {
 }
 
 impl Sites {
-    fn on_bed(&self, p: [f64; 2]) -> bool {
+    pub(crate) fn on_bed(&self, p: [f64; 2]) -> bool {
         let Some(bed) = self.bed else {
             return false;
         };
@@ -181,6 +181,12 @@ impl Sites {
             .or_else(|| self.nearest_free(&beside, from))
     }
 
+    /// Over the middle of the prime tower, where the head can wait for a
+    /// layer on what is printed to be thrown away (`tower_wait_point`).
+    pub fn over_tower(&self) -> Option<[f64; 2]> {
+        self.tower.map(centre).filter(|at| self.on_bed(*at))
+    }
+
     /// Where to park, from `from`. `current` is the footprint of the copy
     /// being printed when printing object by object: the head then stays
     /// beside it, as the copies finished may stand taller than the head
@@ -231,11 +237,93 @@ pub(crate) fn dwell(target: f32, layer_time: f32) -> Option<String> {
     ))
 }
 
+/// The wait of a layer brought to one time (`wait_gcode`), as long as is
+/// said.
+pub(crate) fn wait(seconds: f64) -> String {
+    let ms = (seconds.max(0.0) * 1000.0).round() as i64;
+    let said = format!(";CONSISTENT_LAYER_TIME_WAIT {:.2}s\n", ms as f64 / 1000.0);
+    if ms > 0 {
+        format!("{said}G4 P{ms}\n")
+    } else {
+        said
+    }
+}
+
+/// Where a wait over the tower that is there for the time its loops take
+/// goes slowly to and fro: from where the head is, `reach` mm along X at
+/// most, both in mm, at `fastest` mm/s at most (`ShuttleSpan`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shuttle {
+    pub from: [f64; 2],
+    pub reach: f64,
+    pub fastest: f64,
+}
+
+impl Shuttle {
+    /// The rest of the wait's line in the block laid out.
+    pub(crate) fn said(self) -> String {
+        let [x, y] = self.from;
+        format!(" {x:.3} {y:.3} {:.3} {:.3}", self.reach, self.fastest)
+    }
+
+    /// Out of the block laid out in `text`; none where the head stands.
+    pub(crate) fn read(text: &[u8]) -> Option<Self> {
+        let line = &text[crate::find(text, DWELL)? + DWELL.len()..];
+        let line = std::str::from_utf8(line.split(|byte| *byte == b'\n').next()?).ok()?;
+        let mut words = line.split_whitespace().map(|word| word.parse().ok());
+        let mut next = || words.next().flatten();
+        Some(Self {
+            from: [next()?, next()?],
+            reach: next()?,
+            fastest: next()?,
+        })
+    }
+
+    /// The travel for a wait of `seconds`: to and fro in an even number of
+    /// ways, 20 at most, over a shorter stretch where it would otherwise be
+    /// too fast. None where there is no room for it (`shuttle_wait_gcode`).
+    pub(crate) fn wait(self, seconds: f64) -> Option<String> {
+        let fastest = self.fastest.max(1.0);
+        let length = self.reach.min(seconds.max(0.0) * fastest / 2.0);
+        if seconds <= 0.0 || length < 1.0 {
+            return None;
+        }
+        // In single precision, as there.
+        let pairs = (seconds as f32 * fastest as f32 / (2.0 * length as f32)).floor();
+        let ways = (2 * pairs as usize).clamp(2, 20);
+        let feedrate = (ways as f64 * length / seconds * 60.0).round().max(1.0);
+        let [x, y] = self.from;
+        let mut text =
+            format!(";CONSISTENT_LAYER_TIME_WAIT {seconds:.2}s (travel over the prime tower)\n");
+        for way in 0..ways {
+            let to = if way % 2 == 0 { x + length } else { x };
+            text.push_str(&format!("G1 X{to:.3} Y{y:.3} F{feedrate:.0}\n"));
+        }
+        Some(text)
+    }
+}
+
+/// `text` with `wait` in the place of the wait's line in its block.
+pub(crate) fn with_wait(text: &[u8], wait: &str) -> Option<Vec<u8>> {
+    let at = crate::find(text, DWELL)?;
+    let end = at + text[at..].iter().position(|byte| *byte == b'\n')? + 1;
+    Some([&text[..at], wait.as_bytes(), &text[end..]].concat())
+}
+
 /// Keeps or drops the block in `out` (from `start` on) for a layer that
 /// took `layer_time` seconds: kept, its wait put in and the feedrate given
 /// back after it; dropped, with nothing of it left. Returns whether it was
 /// kept.
 pub(crate) fn settle(out: &mut Vec<u8>, start: usize, layer_time: f64) -> bool {
+    settle_by(out, start, |target| dwell(target, layer_time as f32))
+}
+
+/// [`settle`] with the wait `waits` gives for the block's target.
+pub(crate) fn settle_by(
+    out: &mut Vec<u8>,
+    start: usize,
+    waits: impl Fn(f32) -> Option<String>,
+) -> bool {
     let find = |from: usize, what: &[u8], out: &[u8]| {
         out[from..]
             .windows(what.len())
@@ -254,12 +342,13 @@ pub(crate) fn settle(out: &mut Vec<u8>, start: usize, layer_time: f64) -> bool {
     let mut words = header.split_whitespace();
     let target: f32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(0.0);
     let feedrate = words.next().unwrap_or("").to_owned();
-    match dwell(target, layer_time as f32) {
+    let dwell_end = find(dwell_at, b"\n", out).map_or(end_at, |end| end + 1);
+    match waits(target) {
         Some(wait) => {
             let mut kept = Vec::with_capacity(end_at - head_end + wait.len() + 16);
             kept.extend_from_slice(&out[head_end..dwell_at]);
             kept.extend_from_slice(wait.as_bytes());
-            kept.extend_from_slice(&out[dwell_at + DWELL.len()..end_at]);
+            kept.extend_from_slice(&out[dwell_end..end_at]);
             if !feedrate.is_empty() {
                 kept.extend_from_slice(format!("G1 F{feedrate}\n").as_bytes());
             }
@@ -347,5 +436,46 @@ mod tests {
             String::from_utf8(dropped).unwrap(),
             "G1 X1 Y1 E1\n;LAYER_CHANGE\n"
         );
+    }
+
+    #[test]
+    fn a_wait_over_the_tower_goes_to_and_fro() {
+        let way = Shuttle {
+            from: [29.75, 234.75],
+            reach: 8.75,
+            fastest: 10.0,
+        };
+        // As the reference has it on a U1: 33.61 s in 20 ways, the most
+        // there are, of 8.75 mm.
+        let text = way.wait(33.61).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next(),
+            Some(";CONSISTENT_LAYER_TIME_WAIT 33.61s (travel over the prime tower)")
+        );
+        let lines: Vec<&str> = lines.collect();
+        assert_eq!(lines.len(), 20);
+        assert_eq!(lines[0], "G1 X38.500 Y234.750 F312");
+        assert_eq!(lines[19], "G1 X29.750 Y234.750 F312");
+        // A second leaves room for 5 mm out and 5 back at 10 mm/s.
+        assert!(way.wait(1.0).unwrap().contains("G1 X34.750 Y234.750 F600"));
+        // Under 1 mm it stands.
+        assert_eq!(way.wait(0.19), None);
+        // Said in the block and read back, and put in the wait's place.
+        let block = [
+            START,
+            b"20.000 9000\nG1 X1\n",
+            DWELL,
+            way.said().as_bytes(),
+            b"\nG1 X2\n",
+            END,
+        ]
+        .concat();
+        assert_eq!(Shuttle::read(&block), Some(way));
+        let mut out = block.clone();
+        assert!(settle_by(&mut out, 0, |_| Some("wait\n".to_owned())));
+        assert_eq!(out, b"G1 X1\nwait\nG1 X2\nG1 F9000\n");
+        let with = with_wait(&block, "wait\n").unwrap();
+        assert!(with.ends_with(&[b"G1 X1\nwait\nG1 X2\n", END].concat()));
     }
 }
