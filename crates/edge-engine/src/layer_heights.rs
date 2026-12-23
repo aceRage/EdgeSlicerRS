@@ -238,6 +238,10 @@ pub(crate) fn limits(
     let filament_count = settings
         .texts("filament_diameter")
         .map_or(0, <[String]>::len);
+    // A map set by hand on a printer that shares filaments out holds with as
+    // few filaments as nozzles too (`filament_map_decides_extruder`).
+    let by_hand = crate::rack::hand_set(settings.text("filament_map_mode").unwrap_or_default())
+        && crate::pipeline::groups_onto_nozzles(settings);
     // The nozzle a filament is printed through; filament 0 is "whichever
     // is in hand" (PrintConfig.cpp `physical_extruder_for_filament`).
     let nozzle_of = |filament: usize| -> usize {
@@ -255,7 +259,7 @@ pub(crate) fn limits(
             0
         } else if let Some(tool) = named(&assigned) {
             tool
-        } else if filament_count > nozzles.len()
+        } else if (filament_count > nozzles.len() || by_hand)
             && let Some(tool) = named(&map)
         {
             tool
