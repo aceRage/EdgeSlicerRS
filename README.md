@@ -3365,7 +3365,11 @@ Where they lie apart on rectilinear and the lateral lattice, walls are
 joined along the opposite side of the part from the reference's, two ways
 of the same length; the rest is not traced. Quarter cubic differs on
 purpose: the reference leaves the shifts of its four sets of lines as they
-are for one line, which spoils the cells. Lightning's branches fall
+are for one line, and its process page takes the setting back to 1 for this
+pattern, but a project that holds more is sliced so: with 2 lines 8.5% of
+its sparse fill lies on another line of the same layer, up to 60% of a
+layer's, and 5.6% with 3; none does here, where the shifts grow with the
+lines as OrcaSlicer's now do (#17547). Lightning's branches fall
 elsewhere, as with one line (3.87 / 4.01, and 1.16 / 1.37 on `table`).
 
 `gyroid_optimized` brings the gyroid's waves round sooner with height, up
