@@ -305,7 +305,9 @@ fn nearby<'a>(regions: &'a [ExPolygon], area: &[ExPolygon], reach: Coord) -> Vec
 /// same way; here the first to be made keeps it. (Sparse fill looked for
 /// 0.9 of a thread deep, see `bridges_on`, and the vote on the direction
 /// taking both ends of its range round, `anchored.rs`, are as in the
-/// reference since aceRage/EdgeSlicer#969.)
+/// reference since aceRage/EdgeSlicer#969.) And every edge of a patch's
+/// outline votes on its direction, where the reference leaves out the one
+/// back to the outline's first point (`bridging_angle`).
 ///
 /// And where it is followed but cannot be matched: the vote samples each
 /// outline from where it starts, which is taken as the reference's
@@ -740,8 +742,8 @@ fn bridges_on(
         // With no lines beneath, over an inside left empty, the vote goes
         // by the walls nearest the outline and not by how far apart they
         // are. A quarter turn is taken where it makes the bridge clearly
-        // shorter. Not as the reference at the pin, which keeps the vote;
-        // that also leaves an edge of the outline out, so there a bridge
+        // shorter. Not as the reference at the pin, which keeps the vote,
+        // with an edge of the outline left out of it, so there a bridge
         // over a plain rectangle runs the long way or the short by where
         // its outline starts.
         if voted && anchors.is_empty() && set_angle.is_none() {
@@ -1271,7 +1273,8 @@ mod tests {
             assert!((bridge.area.area_mm2() - 400.0).abs() < 1e-3);
             // Across one set of the grid's lines, along the other.
             let angle = bridge.angle.unwrap().to_degrees();
-            assert!(((angle - 45.0).rem_euclid(90.0)).abs() < 1e-6, "{angle}");
+            let off = (angle - 45.0).rem_euclid(90.0);
+            assert!(off.min(90.0 - off) < 1e-6, "{angle}");
             // The layer over it rests on solid fill, and the one under it
             // is sparse but for the band along its walls under the
             // bridge's edge, which is made solid, a line wider than the
