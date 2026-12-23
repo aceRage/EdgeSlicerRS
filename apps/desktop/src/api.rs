@@ -92,6 +92,7 @@ pub struct Session {
     language: Mutex<Arc<i18n::Catalog>>,
     /// The processes last looked up for a printer's nozzles.
     offers: Mutex<nozzles::Offers>,
+    plates: Mutex<nozzles::Plates>,
 }
 
 /// Sending to printers: each printer's connection, kept between runs, and
@@ -179,6 +180,9 @@ struct Project {
     /// The processes last taken off nozzles they no longer fit: told until
     /// the nozzles are next set.
     dropped: Vec<nozzles::Dropped>,
+    /// The plate's process last put in the place of one made for another
+    /// nozzle size: told while the project is on it.
+    replaced: Option<nozzles::Replaced>,
 }
 
 /// A project's model as it stands at one moment: as it was opened, or as
@@ -611,6 +615,7 @@ impl Project {
             calibration: None,
             kept_gaps: BTreeSet::new(),
             dropped: Vec::new(),
+            replaced: None,
         }
     }
 
@@ -696,6 +701,7 @@ impl Project {
             self.choices.nozzles = nozzles::Nozzles::default();
         }
         self.dropped.clear();
+        self.replaced = None;
         self.baseline = self.choices.clone();
         self.opened = Some(file.clone());
         self.file = Some(file);
@@ -1158,6 +1164,7 @@ impl Session {
             devices: device::Devices::default(),
             language: Mutex::new(language),
             offers: Mutex::default(),
+            plates: Mutex::default(),
         }
     }
 
@@ -1828,6 +1835,7 @@ impl Session {
         }
         if choices.machine != project.choices.machine {
             project.dropped.clear();
+            project.replaced = None;
         }
         project.choices = choices;
         // The choices a project starts with are not a change to it.
@@ -1945,6 +1953,12 @@ impl Session {
             let project = &state.projects[state.target(args)?];
             (project.id, project.choices.clone(), project.file.clone())
         };
+        // Null while a preset chosen is not found: said when slicing.
+        let fitted = self.fitted(id, choices.clone(), file.as_deref()).ok();
+        let (choices, basis) = match fitted {
+            Some((choices, basis)) => (choices, Some(basis)),
+            None => (choices, None),
+        };
         let printer = self.printer_of(&choices, file.as_deref())?;
         let process: Option<Arc<Settings>> = if !choices.from_presets {
             file.as_ref().and_then(|file| file.settings.clone())
@@ -1992,15 +2006,13 @@ impl Session {
                 "closing_radius": number("slice_closing_radius"),
             })
         });
-        // Null while a preset chosen is not found: said when slicing.
-        let mut nozzles = (self.basis(&choices, file.as_deref())).map_or(Value::Null, |basis| {
-            let choices = self.fit_nozzle_processes(id, choices.clone(), &basis);
-            self.nozzles_json(&choices, &basis)
-        });
+        let mut nozzles =
+            (basis.as_ref()).map_or(Value::Null, |basis| self.nozzles_json(&choices, basis));
         if !nozzles.is_null() {
             let state = lock(&self.state);
-            nozzles["dropped"] = (state.index_of(id))
-                .map_or(json!([]), |at| nozzles::dropped_json(&state.projects[at]));
+            let project = state.index_of(id).map(|at| &state.projects[at]);
+            nozzles["dropped"] = project.map_or(json!([]), nozzles::dropped_json);
+            nozzles["replaced"] = project.map_or(Value::Null, nozzles::replaced_json);
         }
         Ok(json!({ "printer": printer, "process": process, "nozzles": nozzles }))
     }
@@ -2172,9 +2184,8 @@ impl Session {
         }
         // The presets are found before anything starts, so a name that
         // is not there is said at once.
-        let basis = self.basis(&choices, Some(&file))?;
         // Nobody may have looked at the nozzles since one was changed.
-        let choices = self.fit_nozzle_processes(id, choices, &basis);
+        let (choices, basis) = self.fitted(id, choices, Some(&file))?;
         let mut overrides = settings::overrides(&choices, &basis);
         // The ironing flow test named after its filament (`calib.rs`).
         let file = self.name_ironing_tests(

@@ -615,6 +615,25 @@ impl Bundle {
         found
     }
 
+    /// The process the printer preset of `model` with every nozzle of one
+    /// size names as its usual one (PresetBundle.cpp
+    /// `nozzle_size_default_process`, `system_printer_variant_of_size`).
+    fn usual_of_size(&mut self, model: &str, nozzles: usize, size: f64) -> Option<String> {
+        let mut names: Vec<String> = (self.vendor.names(Kind::Machine))
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        names.iter().find_map(|name| {
+            let preset = self.machine(name)?;
+            let sizes = preset.floats("nozzle_diameter").ok().flatten()?;
+            let fits = preset.text("instantiation") == Some("true")
+                && preset.text("printer_model") == Some(model)
+                && sizes.len() == nozzles
+                && (sizes.iter()).all(|own| own.is_some_and(|own| crate::rack::same(own, size)));
+            fits.then(|| preset.text("default_print_profile").map(str::to_owned))
+        })?
+    }
+
     /// Whether one of a preset's printers is of `model`.
     fn for_model(&mut self, preset: &Settings, model: &str) -> bool {
         let printers = preset
@@ -785,6 +804,225 @@ impl PlateProcess {
         let candidates = self.candidates(diameter);
         pick(&candidates, self.layer_height, &self.named)
     }
+}
+
+/// The plate's process changed for one made for the nozzle size the plate
+/// goes by ([`plate_replacement`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcessReplacement {
+    pub from: String,
+    pub to: String,
+    /// The nozzle size the first is made for, and the one it is wanted for.
+    pub made_for: f64,
+    pub nozzle: f64,
+}
+
+impl std::fmt::Display for ProcessReplacement {
+    /// As the reference says it (Plater.cpp
+    /// `replace_incompatible_nozzle_processes`).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Plate process \"{}\" was replaced by \"{}\": made for a {} mm nozzle, not the {} mm \
+             nozzle it prints with. The project's changes to it were dropped.",
+            self.from,
+            self.to,
+            size_text(self.made_for),
+            size_text(self.nozzle)
+        )
+    }
+}
+
+/// The nozzle size the plate's process has to be for, where the project
+/// sets sizes over the printer preset's: the finest of several, as the
+/// plate's layer height is every nozzle's, or the one they all have
+/// (NozzleOverride.cpp `project_plate_nozzle_size`). None where the preset's
+/// are in force, where the preset itself is for several sizes, which has
+/// processes of its own, and on a printer of one nozzle, whose process has
+/// its widths scaled ([`crate::nozzle_set`]). `settings` hold the project's
+/// sizes beside the preset's.
+pub fn plate_nozzle(settings: &Settings) -> Result<Option<f64>, Failure> {
+    let Some(preset) = extruder_sizes(settings)? else {
+        return Ok(None);
+    };
+    let alike = |sizes: &[f64]| sizes.iter().all(|size| crate::rack::same(*size, sizes[0]));
+    if preset[0] <= 0.0 || !alike(&preset) {
+        return Ok(None);
+    }
+    let own = (settings.floats("nozzle_diameter_override")?).unwrap_or_default();
+    let sizes: Vec<f64> = (preset.iter().enumerate())
+        .map(|(at, size)| match own.get(at).copied().flatten() {
+            Some(own) if own > 0.0 => own,
+            _ => *size,
+        })
+        .collect();
+    let finest = sizes.iter().copied().fold(f64::INFINITY, f64::min);
+    let presets = alike(&sizes) && crate::rack::same(finest, preset[0]);
+    Ok((!presets).then_some(finest))
+}
+
+/// Which process takes the place of one made for another nozzle size
+/// (NozzleProcess.cpp `choose_process_replacement`): one of the same layer
+/// height, the person's own before a vendor's, by name; else the usual one
+/// of the printer's preset for that size; else the one nearest in layer
+/// height. `own` and `vendors` are what fits the size, each with its layer
+/// height.
+fn choose_replacement(
+    own: &[(String, f64)],
+    vendors: &[(String, f64)],
+    layer_height: f64,
+    usual: Option<&str>,
+) -> Option<String> {
+    let alike = |among: &[(String, f64)]| {
+        (among.iter())
+            .filter(|(_, height)| (height - layer_height).abs() <= 0.0005)
+            .map(|(name, _)| name.clone())
+            .min()
+    };
+    let named = |name: &&str| own.iter().chain(vendors).any(|(own, _)| own == name);
+    alike(own)
+        .or_else(|| alike(vendors))
+        .or_else(|| usual.filter(named).map(str::to_owned))
+        .or_else(|| pick(vendors, layer_height, ""))
+        .or_else(|| pick(own, layer_height, ""))
+}
+
+/// The process to print the plate with instead of the one `settings` name,
+/// where that is made for another nozzle size than `nozzle`
+/// ([`plate_nozzle`]): the reference's window changes it as soon as the
+/// nozzles' sizes do (PresetBundle.cpp `replace_incompatible_plate_process`),
+/// and its command line, which does not, refuses the layers or prints the
+/// lines of the wrong nozzle. None where it fits, is made for no particular
+/// size or is no vendor's, and where nothing is made for the size.
+///
+/// `own` are the person's processes that may be chosen too, and `hidden`
+/// says which of the vendor's may not.
+pub fn plate_replacement(
+    settings: &Settings,
+    nozzle: f64,
+    profiles: &Path,
+    own: &[(String, Settings)],
+    hidden: &dyn Fn(&str) -> bool,
+) -> Result<Option<ProcessReplacement>, Failure> {
+    let mut plate = PlateProcess::of(settings, profiles)?;
+    if plate.fits(nozzle) {
+        return Ok(None);
+    }
+    let mut vendors = plate.candidates(nozzle);
+    vendors.retain(|(name, _)| !hidden(name));
+    let height = plate.layer_height;
+    let Some(bundle) = &mut plate.bundle else {
+        return Ok(None);
+    };
+    let own: Vec<(String, f64)> = (own.iter())
+        .filter(|(_, preset)| {
+            (bundle.claim(preset) - nozzle).abs() <= EPSILON
+                && bundle.for_model(preset, &plate.model)
+        })
+        .map(|(name, preset)| {
+            let height = preset.float("layer_height").ok().flatten();
+            (name.clone(), height.unwrap_or(0.0))
+        })
+        .collect();
+    let nozzles = settings.texts("nozzle_diameter").map_or(0, <[String]>::len);
+    let usual = bundle.usual_of_size(&plate.model, nozzles, nozzle);
+    let from = settings.text("print_settings_id").unwrap_or_default();
+    Ok(choose_replacement(&own, &vendors, height, usual.as_deref())
+        .filter(|to| to != from)
+        .map(|to| ProcessReplacement {
+            from: from.to_owned(),
+            to,
+            made_for: plate.claim,
+            nozzle,
+        }))
+}
+
+/// The presets a job is sliced with once the plate's process is one for its
+/// nozzles ([`plate_replacement`]), and what is said of it; none where it
+/// stays, and without the vendors' profiles to look in.
+pub(crate) fn replaced(
+    project: Option<&Settings>,
+    chosen: &crate::Chosen,
+    overrides: &crate::Overrides,
+) -> Result<Option<(crate::Chosen, String)>, Failure> {
+    let Some(profiles) = overrides.profiles.as_deref() else {
+        return Ok(None);
+    };
+    // What the choice is read from, from the last of the project, the
+    // printer, the process and what is set by hand to say it.
+    let mut read = Settings::default();
+    let sources = [
+        project,
+        chosen.machine.as_ref().map(|(_, preset)| preset),
+        chosen.process.as_ref().map(|(_, preset)| preset),
+        Some(&overrides.settings),
+    ];
+    for key in [
+        "nozzle_diameter",
+        "nozzle_diameter_override",
+        "single_extruder_multi_material",
+        "printer_model",
+        "layer_height",
+    ] {
+        let last = (sources.iter().flatten().rev()).find_map(|settings| settings.get(key));
+        if let Some(value) = last {
+            read.insert(key, value.clone());
+        }
+    }
+    let Some(nozzle) = plate_nozzle(&read)? else {
+        return Ok(None);
+    };
+    if let Some(height) = overrides.layer_height {
+        read.insert("layer_height", Value::One(format!("{height}")));
+    }
+    if let Some((name, process)) = &chosen.process {
+        read.insert("print_settings_id", Value::One(name.clone()));
+        let of = [
+            (
+                "inherits_group",
+                process
+                    .text("inherits")
+                    .map(|parent| vec![parent.to_owned()]),
+            ),
+            (
+                "print_compatible_printers",
+                process.texts("compatible_printers").map(<[String]>::to_vec),
+            ),
+        ];
+        for (key, value) in of {
+            if let Some(value) = value {
+                read.insert(key, Value::Many(value));
+            }
+        }
+    } else if let Some(project) = project {
+        for key in [
+            "print_settings_id",
+            "inherits_group",
+            "print_compatible_printers",
+            "compatible_printers",
+        ] {
+            if let Some(value) = project.get(key) {
+                read.insert(key, value.clone());
+            }
+        }
+    }
+    let Some(found) = plate_replacement(&read, nozzle, profiles, &[], &|_| false)? else {
+        return Ok(None);
+    };
+    for vendor in Vendor::list(profiles)? {
+        if lists(profiles, &vendor, &found.to) {
+            let vendor = Vendor::open(profiles, &vendor)?;
+            if vendor.has(Kind::Process, &found.to) {
+                let process = vendor.resolve(Kind::Process, &found.to)?;
+                let chosen = crate::Chosen {
+                    process: Some((found.to.clone(), process)),
+                    ..chosen.clone()
+                };
+                return Ok(Some((chosen, found.to_string())));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// What decides which process each nozzle of a printer can print with,

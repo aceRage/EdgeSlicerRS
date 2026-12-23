@@ -108,7 +108,9 @@ pub use model::{
     Saving, Shape, connector_mesh, open_edges, own_settings, project_settings,
 };
 pub use names::Names;
-pub use nozzle_process::{NozzleOffer, NozzleProcesses};
+pub use nozzle_process::{
+    NozzleOffer, NozzleProcesses, ProcessReplacement, plate_nozzle, plate_replacement,
+};
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
