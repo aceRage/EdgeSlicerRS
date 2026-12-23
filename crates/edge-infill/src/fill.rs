@@ -15,6 +15,8 @@ use crate::{marching, rectilinear};
 pub enum FillError {
     #[error(transparent)]
     Clip(#[from] ClipError),
+    #[error(transparent)]
+    Flow(#[from] edge_extrusion::FlowError),
     /// The loops a narrow solid area is filled with are walls of
     /// changing width, and are worked out as those are.
     #[error("the loops of a narrow solid area could not be worked out: {0}")]
@@ -130,6 +132,8 @@ pub struct FillParams {
     pub z: f64,
     /// How far each set of a lateral lattice leans, in radians.
     pub lattice_leans: (f64, f64),
+    /// The bands of a locked zigzag, where the sparse pattern is one.
+    pub locked: Option<crate::Locked>,
     /// How far a cross zag's lines move sideways every second layer, mm.
     pub cross_step: f64,
     /// How steeply a lateral honeycomb's walls lean, in radians.
@@ -225,6 +229,7 @@ impl FillParams {
             | Pattern::AlignedLines
             | Pattern::ZigZag
             | Pattern::CrossZag
+            | Pattern::LockedZag
             | Pattern::CrossHatch
             | Pattern::Gyroid
             | Pattern::Honeycomb
@@ -512,6 +517,25 @@ pub fn fill_within(
     frame_of: &dyn Fn(&Surface) -> Frame,
     no_overlap: &[ExPolygon],
 ) -> Result<Vec<ExtrusionPath>, FillError> {
+    if let Some(locked) = params.locked.as_ref().filter(|locked| locked.all) {
+        if params.density <= 0.0 {
+            return Ok(Vec::new());
+        }
+        let (whole, solid) = crate::locked_zag::all_sparse(surfaces)?;
+        let mut paths = Vec::new();
+        for (number, surface) in whole.iter().enumerate() {
+            paths.extend(crate::locked_zag::fill(
+                &surface.area,
+                &solid,
+                locked,
+                layer_index,
+                params,
+                frame_of(surface),
+                number as u32 + 1,
+            )?);
+        }
+        return Ok(paths);
+    }
     let turned = |alternate: bool| {
         if alternate && layer_index % 2 == 1 {
             FRAC_PI_2
@@ -595,6 +619,20 @@ pub fn fill_within(
         {
             SurfaceKind::Sparse if params.density <= 0.0 => continue,
             SurfaceKind::Top if params.top_density <= 0.0 => continue,
+            SurfaceKind::Sparse if params.locked.is_some() => {
+                if let Some(locked) = &params.locked {
+                    paths.extend(crate::locked_zag::fill(
+                        &surface.area,
+                        &[],
+                        locked,
+                        layer_index,
+                        params,
+                        frame,
+                        part,
+                    )?);
+                }
+                continue;
+            }
             SurfaceKind::Sparse => match params.pattern {
                 Pattern::Lines if params.side_by_side == 1 => (
                     params.sparse,
@@ -812,8 +850,17 @@ pub fn fill_within(
                 } else {
                     0.0
                 };
-                let first =
+                let mut first =
                     origin.y as f64 * cos - origin.x as f64 * sin + moved * edge_geom::UNITS_PER_MM;
+                let consistent = matches!(params.pattern, Pattern::ZigZag | Pattern::CrossZag);
+                // Rows begun from alternate ends are counted from the edge
+                // of a box round the object however it is turned
+                // (FillBase.cpp `extended_object_bounding_box`).
+                if let Some((low, high)) = frame.bounds.filter(|_| consistent) {
+                    let widest = (high.x - low.x).max(high.y - low.y) as f64;
+                    let row = scaled(spacing) as f64;
+                    first -= (0.5 * widest * std::f64::consts::SQRT_2 / row).ceil() * row;
+                }
                 // No join is too long: sparse lines have no limit there
                 // (Fill.cpp sets `link_max_length` only above 80% density).
                 let unlimited = edge_geom::Coord::MAX / 4;
@@ -826,7 +873,7 @@ pub fn fill_within(
                     unlimited,
                     // The zigzags keep their joins on the same side
                     // from layer to layer.
-                    if matches!(params.pattern, Pattern::ZigZag | Pattern::CrossZag) {
+                    if consistent {
                         lines::Order::Consistent
                     } else {
                         lines::Order::Sweep
@@ -842,6 +889,13 @@ pub fn fill_within(
                 }
             }
             Lay::Curved => {
+                // Laid apart as on a layer of the object's own height, also
+                // where the lines are thicker or wider.
+                let line_laid = flow;
+                let flow = Flow {
+                    spacing: params.sparse_spacing,
+                    ..flow
+                };
                 let line = flow.scaled_spacing();
                 let inside =
                     edge_clip::offset(std::slice::from_ref(&surface.area), -line / 2, Join::MITER)?;
@@ -1164,7 +1218,7 @@ pub fn fill_within(
                         paths.push(ExtrusionPath {
                             points: points.into_iter().map(back).collect(),
                             role,
-                            flow,
+                            flow: line_laid,
                             in_turn: false,
                             part,
                         });
@@ -2638,6 +2692,7 @@ mod tests {
             origin: Point2::from_mm(0.0, 0.0),
             z: 0.2,
             lattice_leans: (-FRAC_PI_2 / 2.0, FRAC_PI_2 / 2.0),
+            locked: None,
             cross_step: 0.4,
             overhang_lean: 60f64.to_radians(),
             top_joined: false,
@@ -3186,6 +3241,46 @@ mod tests {
             Pattern::TpmsFk,
         ] {
             assert_ne!(at(pattern, 0), at(pattern, 9), "{pattern:?}");
+        }
+    }
+
+    #[test]
+    fn a_zigzags_rows_are_counted_from_the_objects_edge() {
+        // Rows 2 mm apart; the box round the object grows by one of them
+        // each way, and by two.
+        let mut own = params(Pattern::ZigZag, 0.2);
+        own.sparse_spacing = 0.4;
+        let laid = |rows: f64| {
+            let half = (20.5 + rows) * 2.0 / std::f64::consts::SQRT_2;
+            let frame = Frame {
+                origin: Point2::from_mm(20.0, 20.0),
+                bounds: Some((
+                    Point2::from_mm(20.0 - half, 20.0 - half),
+                    Point2::from_mm(20.0 + half, 20.0 + half),
+                )),
+            };
+            fill_from(&[surface(SurfaceKind::Sparse, 40.0)], 0, &own, &|_| frame).unwrap()
+        };
+        assert_ne!(laid(0.0), laid(1.0));
+        assert_eq!(laid(0.0), laid(2.0));
+    }
+
+    #[test]
+    fn curves_lie_apart_by_the_objects_own_lines() {
+        // On a layer with wider lines, as the first, they are the same.
+        for pattern in [Pattern::Gyroid, Pattern::Honeycomb, Pattern::TpmsFk] {
+            let own = params(pattern, 0.2);
+            let mut wide = own.clone();
+            wide.sparse = Flow::new(0.7, own.sparse.height, 0.4).unwrap();
+            let laid = |params: &FillParams| {
+                fill(&[surface(SurfaceKind::Sparse, 30.0)], 0, params).unwrap()
+            };
+            let (own, wide) = (laid(&own), laid(&wide));
+            assert_eq!(own.len(), wide.len());
+            for (own, wide) in own.iter().zip(&wide) {
+                assert_eq!(own.points, wide.points, "{pattern:?}");
+                assert_eq!(wide.flow.width, 0.7);
+            }
         }
     }
 

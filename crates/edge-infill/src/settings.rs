@@ -49,6 +49,9 @@ pub enum Pattern {
     /// Waves along the diagonals that open and close as the layers go up,
     /// after the Schwarz D surface (`tpmsd`).
     TpmsD,
+    /// A zigzag in two bands, a skin along the walls and a skeleton inside
+    /// it ([`crate::Locked`], `lockedzag`).
+    LockedZag,
     /// The Fischer-Koch S surface, a hollow one of two sides that meet
     /// nowhere (`tpmsfk`).
     TpmsFk,
@@ -198,6 +201,8 @@ pub struct InfillSettings {
     /// How far a cross zag's lines move sideways every second layer, in
     /// mm (`infill_shift_step`).
     pub infill_shift_step: f64,
+    /// The bands of `lockedzag`, where it is the sparse pattern.
+    pub locked: Option<crate::Locked>,
     /// How steeply a lateral honeycomb's walls lean, in degrees from
     /// upright (`infill_overhang_angle`).
     pub infill_overhang_angle: f64,
@@ -448,6 +453,7 @@ impl Default for InfillSettings {
             solid_turns: None,
             lateral_lattice_angles: (-45.0, 45.0),
             infill_shift_step: 0.4,
+            locked: None,
             infill_overhang_angle: 60.0,
             minimum_sparse_infill_area: 15.0,
             infill_anchor_max: FloatOrPercent::Value(20.0),
@@ -529,6 +535,39 @@ fn surface_growth(
     ))
 }
 
+/// The sparse pattern the reference calls this (PrintConfig.cpp
+/// `s_keys_map_InfillPattern`), of those laid here.
+fn pattern_named(name: &str) -> Option<Pattern> {
+    Some(match name {
+        "grid" => Pattern::Grid,
+        "line" | "rectilinear" | "zig-zag" => Pattern::Lines,
+        "alignedrectilinear" => Pattern::AlignedLines,
+        "triangles" => Pattern::Triangles,
+        "tri-hexagon" => Pattern::Stars,
+        "cubic" => Pattern::Cubic,
+        "quartercubic" => Pattern::QuarterCubic,
+        "crosshatch" => Pattern::CrossHatch,
+        "gyroid" => Pattern::Gyroid,
+        "honeycomb" => Pattern::Honeycomb,
+        "lateral-lattice" => Pattern::LateralLattice,
+        "zigzag" => Pattern::ZigZag,
+        "3dhoneycomb" => Pattern::Honeycomb3D,
+        "lateral-honeycomb" => Pattern::LateralHoneycomb,
+        "tpmsd" => Pattern::TpmsD,
+        "tpmsfk" => Pattern::TpmsFk,
+        "hilbertcurve" => Pattern::Hilbert,
+        "archimedeanchords" => Pattern::Archimedean,
+        "octagramspiral" => Pattern::Octagram,
+        "crosszag" => Pattern::CrossZag,
+        "concentric" => Pattern::Concentric,
+        "adaptivecubic" => Pattern::AdaptiveCubic,
+        "supportcubic" => Pattern::SupportCubic,
+        "lightning" => Pattern::Lightning,
+        "lockedzag" => Pattern::LockedZag,
+        _ => return None,
+    })
+}
+
 impl InfillSettings {
     /// Reads what is present; anything absent keeps its default. Lists are
     /// per extruder and the first extruder's entry is used.
@@ -564,32 +603,9 @@ impl InfillSettings {
             .and_then(|p| p.first())
         {
             None => (defaults.pattern, defaults.unsupported_pattern),
-            Some(name) => match name.as_str() {
-                "grid" => (Pattern::Grid, None),
-                "line" | "rectilinear" | "zig-zag" => (Pattern::Lines, None),
-                "alignedrectilinear" => (Pattern::AlignedLines, None),
-                "triangles" => (Pattern::Triangles, None),
-                "tri-hexagon" => (Pattern::Stars, None),
-                "cubic" => (Pattern::Cubic, None),
-                "quartercubic" => (Pattern::QuarterCubic, None),
-                "crosshatch" => (Pattern::CrossHatch, None),
-                "gyroid" => (Pattern::Gyroid, None),
-                "honeycomb" => (Pattern::Honeycomb, None),
-                "lateral-lattice" => (Pattern::LateralLattice, None),
-                "zigzag" => (Pattern::ZigZag, None),
-                "3dhoneycomb" => (Pattern::Honeycomb3D, None),
-                "lateral-honeycomb" => (Pattern::LateralHoneycomb, None),
-                "tpmsd" => (Pattern::TpmsD, None),
-                "tpmsfk" => (Pattern::TpmsFk, None),
-                "hilbertcurve" => (Pattern::Hilbert, None),
-                "archimedeanchords" => (Pattern::Archimedean, None),
-                "octagramspiral" => (Pattern::Octagram, None),
-                "crosszag" => (Pattern::CrossZag, None),
-                "concentric" => (Pattern::Concentric, None),
-                "adaptivecubic" => (Pattern::AdaptiveCubic, None),
-                "supportcubic" => (Pattern::SupportCubic, None),
-                "lightning" => (Pattern::Lightning, None),
-                other => (Pattern::Grid, Some(other.to_owned())),
+            Some(name) => match pattern_named(name) {
+                Some(pattern) => (pattern, None),
+                None => (Pattern::Grid, Some(name.clone())),
             },
         };
         // A share of full density, written as a percentage.
@@ -708,8 +724,10 @@ impl InfillSettings {
                     .to_owned(),
             );
         }
-        if matches!(pattern, Pattern::ZigZag | Pattern::CrossZag)
-            && settings.flag("symmetric_infill_y_axis")? == Some(true)
+        if matches!(
+            pattern,
+            Pattern::ZigZag | Pattern::CrossZag | Pattern::LockedZag
+        ) && settings.flag("symmetric_infill_y_axis")? == Some(true)
         {
             unsupported.push(
                 "symmetric_infill_y_axis \"1\": the zigzag is not mirrored about the object's middle"
@@ -727,6 +745,59 @@ impl InfillSettings {
                 "adaptive_infill_mode \"{mode}\": the fill is as dense near the part's surface as inside it"
             ));
         }
+        // Fill.cpp `group_fills`, FillRectilinear.cpp `FillLockedZag`.
+        let locked = if pattern == Pattern::LockedZag {
+            let nozzle = settings
+                .floats("nozzle_diameter")?
+                .and_then(|nozzles| nozzles.first().copied().flatten())
+                .unwrap_or(defaults.widths.nozzle_diameter);
+            let mut band = |name: &str| -> Result<crate::Band, ConfigError> {
+                let width = match settings.float_or_percent(&format!("{name}_infill_line_width"))? {
+                    Some(width) => width.resolve(nozzle),
+                    None => nozzle,
+                };
+                let density = match settings.float_or_percent(&format!("{name}_infill_density"))? {
+                    Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => {
+                        (percent / 100.0).clamp(0.0, 1.0)
+                    }
+                    None => 0.25,
+                };
+                let key = format!("locked_{name}_infill_pattern");
+                // The octree patterns and lightning are the zigzag there
+                // too: they need more of the part than a band knows.
+                let own = [
+                    "default",
+                    "lockedzag",
+                    "adaptivecubic",
+                    "supportcubic",
+                    "lightning",
+                ];
+                let pattern = (settings.text(&key)).filter(|name| !own.contains(name));
+                let laid = pattern.and_then(pattern_named);
+                if let (Some(asked), None) = (pattern, laid) {
+                    unsupported.push(format!("{key} \"{asked}\": laid as a zigzag"));
+                }
+                Ok(crate::Band {
+                    pattern: laid,
+                    density,
+                    width: if width > 0.0 {
+                        width
+                    } else {
+                        Flow::auto_width(nozzle)
+                    },
+                })
+            };
+            Some(crate::Locked {
+                skin: band("skin")?,
+                skeleton: band("skeleton")?,
+                skin_depth: settings.float("skin_infill_depth")?.unwrap_or(2.0).max(0.0),
+                lock_depth: settings.float("infill_lock_depth")?.unwrap_or(1.0).max(0.0),
+                all: settings.flag("infill_instead_top_bottom_surfaces")? == Some(true),
+                bearing: false,
+            })
+        } else {
+            None
+        };
         if settings.text("sparse_infill_pattern") == Some("line") {
             unsupported.push(
                 "sparse_infill_pattern \"line\": laid as rectilinear, joined along the walls"
@@ -844,7 +915,7 @@ impl InfillSettings {
             }
         };
         // PrintConfig.hpp `supports_under_top_infill`.
-        let can_reinforce = unsupported_pattern.as_deref() != Some("lockedzag")
+        let can_reinforce = pattern != Pattern::LockedZag
             && !octree
             && pattern != Pattern::Lightning
             && !(graded
@@ -1075,6 +1146,7 @@ impl InfillSettings {
                     .float("lateral_lattice_angle_2")?
                     .unwrap_or(defaults.lateral_lattice_angles.1),
             ),
+            locked,
             infill_shift_step: settings
                 .float("infill_shift_step")?
                 .unwrap_or(defaults.infill_shift_step),
@@ -1784,6 +1856,7 @@ impl InfillSettings {
                 self.lateral_lattice_angles.0.to_radians(),
                 self.lateral_lattice_angles.1.to_radians(),
             ),
+            locked: self.locked,
             cross_step: self.infill_shift_step,
             overhang_lean: self.infill_overhang_angle.to_radians(),
             top_joined: self.top_joined,
@@ -2433,15 +2506,16 @@ mod tests {
             ("tpmsd", Pattern::TpmsD),
             ("tpmsfk", Pattern::TpmsFk),
             ("lightning", Pattern::Lightning),
+            ("lockedzag", Pattern::LockedZag),
         ] {
             let found = read(&format!(r#"{{"sparse_infill_pattern": "{name}"}}"#)).unwrap();
             assert_eq!((found.pattern, found.unsupported_pattern), (pattern, None));
         }
         // One that is not is laid as a grid, and said.
-        let other = read(r#"{"sparse_infill_pattern": "lockedzag"}"#).unwrap();
+        let other = read(r#"{"sparse_infill_pattern": "spiralinset"}"#).unwrap();
         assert_eq!(
             (other.pattern, other.unsupported_pattern.as_deref()),
-            (Pattern::Grid, Some("lockedzag"))
+            (Pattern::Grid, Some("spiralinset"))
         );
         // With none set it is the reference's default.
         assert_eq!(read("{}").unwrap().pattern, Pattern::CrossHatch);

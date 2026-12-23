@@ -3682,7 +3682,7 @@ lines that cross, which is noted.
 `fill_multiline` lays 2 to 5 lines beside one another where a sparse
 pattern has one, the walls so made as many times further apart
 (`multiline_fill`, `fill_surface_by_multilines`, `multiline_outlines`;
-`side_by_side.rs`): for every pattern laid here but `zigzag`, `crosszag`
+`side_by_side.rs`): for every pattern laid here but `zigzag`, `crosszag`, `lockedzag`
 and the plane-filling curves, which keep one line, with a note. Metres of
 sparse fill on `steps` at 20%, and the share of ours by length within
 0.01 mm of the reference's:
@@ -4586,7 +4586,8 @@ Sparse patterns. Nineteen of the reference's twenty-seven are laid:
 reference's default, and what 130 of the 184 Elegoo process profiles
 set), `gyroid`, `honeycomb`, `3dhoneycomb`, `lateral-honeycomb`,
 `lateral-lattice`, `zigzag`, `crosszag`, `hilbertcurve`,
-`archimedeanchords`, `octagramspiral`, `tpmsd` and `tpmsfk`. The first nine are
+`archimedeanchords`, `octagramspiral`, `tpmsd`, `tpmsfk` and, below,
+`lockedzag`. The first nine are
 every pattern the Snapmaker
 and Elegoo profiles in the reference ask for. The six made of straight
 lines are the sets of lines FillRectilinear.cpp hands to
@@ -4690,11 +4691,46 @@ objects of several parts each, cross hatch, gyroid, cubic and grid lie
 98% together and come to within 1% of the reference's length (they lay
 45 to 50% together before each object had its own middle), and
 honeycomb, 3D honeycomb, the Hilbert curve and the lateral lattice
-come to within 0.5% of its length. `rectilinear`, `zigzag` and
-`crosszag` are 1%, 3.7% and 0.6% from it there, and lie only 77 to 79%
-together: their lines are at the reference's offsets, but in areas as
+come to within 0.5% of its length. `rectilinear` is 1% from it there and
+lies 79% together: its lines are at the reference's offsets, but in areas as
 small as a letter's the runs along the walls that join them are much of
-the plastic, and they are not always taken along the same wall.
+the plastic, and they are not always taken along the same wall. `crosszag`,
+`lockedzag` and `tpmsfk` lie 99% to 100% together there and within 0.2% of
+the length; `zigzag` is 2.6% longer, joined on every second layer round one
+letter where the reference breaks off (not looked into).
+
+A zigzag begins its rows from alternate ends, counted from the edge of a
+box round the object (`extended_object_bounding_box`), not from its middle:
+at 25% and 30% every join lay at the other end of its row before (88% to 90%
+together; 99.9% and more now, on `cube` and `holes`). Sparse fill on the
+first layer, as with no bottom shell, lies as far apart as on the rest, not
+by the first layer's wider lines, and so under the next layer's.
+
+`lockedzag` (`FillLockedZag` in FillRectilinear.cpp; `locked_zag.rs`) lays
+a skin `skin_infill_depth` wide along the walls, which moves from layer to
+layer as a cross zag does, and square to it a skeleton inside that reaches
+`infill_lock_depth` into the skin; each has its density, its line width
+and, where `locked_skin_infill_pattern` or `locked_skeleton_infill_pattern`
+says so, another pattern. With `infill_instead_top_bottom_surfaces` the
+solid surfaces are laid as skin. U1, metres of sparse fill, reference /
+here, and how much lies within 0.1 mm of the other's:
+
+| Part | Sparse, m | Together |
+|---|---|---|
+| `cube` | 28.81 / 28.81 | 100% |
+| `holes` | 50.42 / 50.38 | 99.6% |
+| `holes`, 30% and 10%, lines 0.5 and 0.6 mm, 4 and 2 mm deep | 43.65 / 43.63 | 99.5% |
+| `holes`, skin `rectilinear`, skeleton `gyroid` | 48.98 / 48.99 | 99.2% |
+| `steps`, instead of solid | 22.57 / 22.55 | 99.8% |
+| `holes`, instead of solid | 62.32 / 62.56 | 99.0% |
+
+Not as there: a bridge over a locked zigzag runs across the skeleton's
+lines. The reference looks for the lines a bridge ends on as if the fill
+were one zigzag that runs as the skin does
+(`generate_sparse_infill_polylines_for_anchoring`), and so lays the bridge
+along the skeleton's lines, where each of its own lies between two of them
+from wall to wall. The two bands of regions that differ on one layer are
+laid each by its own settings.
 
 `concentric` is laid as sparse fill, on top and bottom surfaces and as
 solid fill inside (FillConcentric.cpp; `concentric.rs`): loops of one
@@ -4786,8 +4822,8 @@ narrow or wide after what the reference fills before it is taken out of it
 (Fill.cpp `group_fills`): the rings round the holes are two lines wide to
 ten units, and were told wide before.
 
-Not laid, and printed as a grid with a note: `lockedzag`
-(and `spiralinset`, which the reference offers for solid surfaces alone). `infill_complete_top` (the closed tops of 3D honeycomb cells) and
+Not laid, and printed as a grid with a note: `spiralinset`, which the
+reference offers for solid surfaces alone. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and
 not followed, and `line` is noted as laid like `rectilinear`; so is
