@@ -4874,6 +4874,9 @@ from wall to wall. The two bands of regions that differ on one layer are
 laid each by its own settings. In a slab of two layers the skin in place of
 a solid surface is as high as the slab; there it has one layer's height
 (`set_outlook_range` leaves out how thick the surface was) and fills half.
+With `infill_combination` as well the reference also lays the fill it has
+left out of the lower layers, for it takes their empty areas as solid ones:
+1214 mm of filament there and 938 here on two small blocks.
 
 `concentric` is laid as sparse fill, on top and bottom surfaces and as
 solid fill inside (FillConcentric.cpp; `concentric.rs`): loops of one
