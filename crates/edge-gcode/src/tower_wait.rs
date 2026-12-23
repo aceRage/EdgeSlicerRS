@@ -16,15 +16,17 @@ use crate::{Writer, distance, pause::inside, settings::PrintSettings};
 const BESIDE: f64 = 2.0;
 const LEAST_BESIDE: f64 = 0.5;
 
-/// Whether the nozzle may wait at `p`: over the bed, clear of what the
-/// printer keeps free.
-fn on_bed(s: &PrintSettings, p: [f64; 2]) -> bool {
-    let within = |[min_x, min_y, max_x, max_y]: [f64; 4]| {
-        (min_x..=max_x).contains(&p[0]) && (min_y..=max_y).contains(&p[1])
-    };
-    s.bed.is_none_or(within)
-        && (s.bed_outline.len() < 3 || inside(&s.bed_outline, p))
-        && !s.bed_exclusions.iter().any(|kept| within(*kept))
+impl PrintSettings {
+    /// Whether the nozzle may be at `p`, in mm: over the bed, clear of what
+    /// the printer keeps free.
+    pub fn over_bed(&self, p: [f64; 2]) -> bool {
+        let within = |[min_x, min_y, max_x, max_y]: [f64; 4]| {
+            (min_x..=max_x).contains(&p[0]) && (min_y..=max_y).contains(&p[1])
+        };
+        self.bed.is_none_or(within)
+            && (self.bed_outline.len() < 3 || inside(&self.bed_outline, p))
+            && !self.bed_exclusions.iter().any(|kept| within(*kept))
+    }
 }
 
 /// Where the nozzle waits for a tool that starts at `at`, on a tower whose
@@ -36,7 +38,7 @@ pub(crate) fn beside(s: &PrintSettings, at: Point2, [left, right]: [f64; 2]) -> 
     let on_left = x < (left + right) / 2.0;
     // `off` mm clear of the tower on its left or its right.
     let clear = |on_left: bool, off: f64| if on_left { left - off } else { right + off };
-    let fits = |x: f64| on_bed(s, [x, y]);
+    let fits = |x: f64| s.over_bed([x, y]);
     let near = clear(on_left, BESIDE);
     let limit = clear(on_left, LEAST_BESIDE);
     let far = clear(!on_left, BESIDE);
@@ -72,6 +74,17 @@ impl Writer<'_> {
         self.all[to].wait_at_tower && has_block
     }
 
+    /// Nothing is pulled back out of a tool on its way to the wait, no more
+    /// than pushed: Klipper stops the print at any move of the filament in
+    /// a nozzle too cold for it. The reference pulls a tool back that is
+    /// taken up for the first time.
+    pub(crate) fn hold_filament(&mut self) {
+        if self.state.waits_at_tower && !self.state.retracted {
+            self.state.retracted = true;
+            self.state.retracted_length = 0.0;
+        }
+    }
+
     /// The new tool heated on its way: its target ahead of the change.
     pub(crate) fn heat_on_the_way(&mut self, to: usize, layer: usize) {
         let temperature = self.tower_wait_temperature(to, layer);
@@ -93,6 +106,7 @@ impl Writer<'_> {
         let s = self.settings;
         let temperature = self.tower_wait_temperature(self.state.tool, layer);
         if temperature <= 0.0 {
+            self.release_filament();
             return Ok(());
         }
         let park = sides.and_then(|sides| beside(s, at, sides));
@@ -112,7 +126,16 @@ impl Writer<'_> {
         if park.is_some() {
             self.glide_to(at)?;
         }
+        self.release_filament();
         Ok(())
+    }
+
+    /// The end of [`Self::hold_filament`], with nothing to give back.
+    fn release_filament(&mut self) {
+        let state = &mut self.state;
+        if state.retracted && state.retracted_length == 0.0 && state.restart_extra == 0.0 {
+            state.retracted = false;
+        }
     }
 
     /// Straight across at the height the nozzle is at, as the tower's own

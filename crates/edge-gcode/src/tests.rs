@@ -8735,13 +8735,13 @@ fn a_new_tool_s_temperature_is_waited_for_beside_the_tower() {
         let moves = |line: &&String| word(line, 'X').is_some();
         let before = lines[..wait].iter().rev().find(moves).unwrap();
         // The one wait, with the target told ahead of the change, and
-        // nothing pushed out of the tool before it.
+        // no filament moved in the tool before it.
         let waits = lines.iter().filter(|line| line.starts_with("M109"));
         assert_eq!(waits.count(), 1, "{lines:#?}");
         let change = find(&lines, "; Change Tool0 -> Tool1");
         assert!(find(&lines, "M104 S240 T1") < change, "{lines:#?}");
         assert!(
-            (lines[change..wait].iter()).all(|line| word(line, 'E').is_none_or(|e| e <= 0.0)),
+            (lines[change..wait].iter()).all(|line| word(line, 'E').is_none()),
             "{lines:#?}"
         );
         // Back to where its block starts afterwards.
@@ -8842,4 +8842,77 @@ fn the_wipe_before_a_change_may_have_a_speed_and_length_of_its_own() {
     assert_eq!(first, usual);
     assert_eq!(change.0, 77.0 * 60.0);
     assert!((change.1 - 3.0).abs() < 1e-3, "{change:?}");
+}
+
+/// The filaments of `order` primed in lines 20 mm long from x 10.
+fn primed_in(order: &[usize], stop: Option<bool>) -> Priming {
+    let at = |x: f64, y: f64| Point2::from_mm(x, y);
+    Priming {
+        lines: (order.iter().enumerate())
+            .map(|(index, &filament)| {
+                let left = 10.0 + 20.0 * index as f64;
+                PrimedFilament {
+                    filament,
+                    start: at(left, 1.0),
+                    load: Vec::new(),
+                    strokes: vec![TowerStroke::Lay(at(left + 19.0, 1.0), 20.0)],
+                    flow: Flow::new(0.5, 0.2, 0.4).unwrap(),
+                    ram: None,
+                }
+            })
+            .collect(),
+        stop,
+    }
+}
+
+#[test]
+fn every_filament_is_primed_before_the_first_layer_at_its_own_temperature() {
+    let start = "START T{initial_extruder} {has_single_extruder_multi_material_priming}";
+    let print = |stop: Option<bool>| {
+        let settings = two_tools(Some("T{next_extruder}")).map(|tool| PrintSettings {
+            priming: Some(primed_in(&[1, 0], stop)),
+            machine_start_gcode: Some(start.into()),
+            ..tool
+        });
+        in_filaments(&[&[0], &[0, 1]], &settings).0
+    };
+    let text = print(None);
+    // The printer starts with the first primed, and is told of it.
+    assert!(text.contains("\nSTART T1 true\n"), "{text}");
+    let before: Vec<&str> = (text.lines())
+        .take_while(|line| *line != ";LAYER_CHANGE")
+        .collect();
+    let find = |start: &str| {
+        (before.iter().rposition(|line| line.starts_with(start)))
+            .unwrap_or_else(|| panic!("no {start}: {before:#?}"))
+    };
+    let first = find("G1 X29.000 Y1.000 E");
+    let change = find("T0");
+    let wait = find("M109 S220 ; _WAIT_FOR_TEMP_ON_WIPE_TOWER");
+    let last = find("G1 X49.000 Y1.000 E");
+    assert!(
+        first < change && change < wait && wait < last,
+        "{before:#?}"
+    );
+    // The one put away is kept as cool as at any change, and nothing comes
+    // out of the next before it is hot.
+    assert!(first < find("M104 S100 T1 ; set nozzle temperature ;cooldown"));
+    assert!(
+        (before[change..wait].iter()).all(|line| word(line, 'E').is_none()),
+        "{before:#?}"
+    );
+    assert!(!before.iter().any(|line| line.starts_with("M1 ")));
+    // The print goes on with the last of them, with no change.
+    let layer = text.split(";LAYER_CHANGE").nth(1).unwrap();
+    assert!(!layer.lines().any(|line| line == "T0"), "{layer}");
+    // A printer that can stops for a look, or for the lines to be taken off.
+    assert!(print(Some(false)).contains("\nM300 S800 P500\nM1 S10\n"));
+    assert!(print(Some(true)).contains("\nM1 Remove priming towers and click button.\n"));
+    // Nothing of it otherwise.
+    let settings = two_tools(Some("T{next_extruder}")).map(|tool| PrintSettings {
+        machine_start_gcode: Some(start.into()),
+        ..tool
+    });
+    let (text, _) = in_filaments(&[&[0], &[0, 1]], &settings);
+    assert!(text.contains("\nSTART T0 false\n") && !text.contains("PRIMING"));
 }

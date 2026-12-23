@@ -297,6 +297,9 @@ pub struct PrintSettings {
     /// The last filament unloaded over the prime tower once the print is
     /// done (`edge_tower::FinalPurge`); set by the pipeline.
     pub final_purge: Option<FinalPurge>,
+    /// Every filament primed along the front of the bed before the first
+    /// layer; set by the pipeline.
+    pub priming: Option<crate::Priming>,
 
     pub filament_diameter: f64,
     pub filament_flow_ratio: f64,
@@ -815,6 +818,7 @@ impl Default for PrintSettings {
             pause_park: crate::pause::Park::Away,
             tower_envelope: None,
             final_purge: None,
+            priming: None,
             filament_diameter: 1.75,
             filament_flow_ratio: 1.0,
             print_flow_ratio: 1.0,
@@ -1707,6 +1711,7 @@ impl PrintSettings {
             pause_park,
             tower_envelope: None,
             final_purge: None,
+            priming: None,
             filament_diameter: number("filament_diameter", defaults.filament_diameter)?,
             filament_flow_ratio: number("filament_flow_ratio", defaults.filament_flow_ratio)?,
             print_flow_ratio: number("print_flow_ratio", defaults.print_flow_ratio)?,
@@ -3022,6 +3027,10 @@ fn variables(
     }
     // One filament and no tool changes, until the writer has the print's.
     variables.set("has_wipe_tower", Value::Bool(false));
+    variables.set(
+        "has_single_extruder_multi_material_priming",
+        Value::Bool(false),
+    );
     variables.set("total_toolchanges", Value::Int(0));
     let number = |key: &str| settings.float(key).ok().flatten();
     let own = |key: &str| {

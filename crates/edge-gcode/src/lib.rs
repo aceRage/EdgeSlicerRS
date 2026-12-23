@@ -38,6 +38,7 @@ mod layer_time;
 mod overhang;
 mod pause;
 mod pre_heating;
+mod priming;
 mod scarf;
 mod seam;
 mod seam_align;
@@ -84,6 +85,7 @@ pub use fan_mover::FanTiming;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
 pub use pre_heating::PreHeating;
+pub use priming::{PrimedFilament, PrimedRam, Priming};
 pub use scarf::{Scarf, ScarfSeam};
 pub use seam::Seam;
 pub use seam_plan::{SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, measure_seams};
@@ -573,7 +575,12 @@ pub fn write_timed(
     } else {
         &[]
     };
+    // The tool the printer starts with: the first primed, where they all
+    // are before the first layer.
     let first = layers.first().map_or(0, |layer| layer.filament);
+    let first = (settings.get(first))
+        .and_then(|own| own.priming.as_ref()?.lines.first())
+        .map_or(first, |line| line.filament);
     // A Bambu Lab printer of two nozzles is told by the file which nozzle
     // each filament goes to, and its templates are written for that
     // (GCode.cpp: `filament_map`, the nozzle grouping).
@@ -794,6 +801,10 @@ pub fn write_timed(
     variables.set("total_toolchanges", Value::Int(changes as i64));
     let tower = (layers.iter()).any(|layer| !layer.tower.is_empty() || !layer.visits.is_empty());
     variables.set("has_wipe_tower", Value::Bool(tower));
+    variables.set(
+        "has_single_extruder_multi_material_priming",
+        Value::Bool(settings[first].priming.is_some()),
+    );
     // The lowest glass transition among them, 0 with none.
     let softens = variables.list("temperature_vitrification").unwrap_or(&[]);
     let softening = used
@@ -999,6 +1010,9 @@ pub fn write_timed(
     } else if writer.settings.bambu {
         // GCode.cpp `_do_export`, after the first tool is taken up.
         writeln!(writer.out, "M981 S1 P20000 ;open spaghetti detector")?;
+    }
+    if let Some(layer) = layers.first() {
+        writer.prime_filaments(layer)?;
     }
     // The whole file is put together before any of it is handed on, so
     // that progress can be written into it once the time is known. Each
@@ -3686,6 +3700,7 @@ impl Writer<'_> {
             self.out.extend_from_slice(command.as_bytes());
         }
         self.announce(to, layer == 0)?;
+        self.hold_filament();
         Ok(in_place)
     }
 

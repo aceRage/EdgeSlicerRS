@@ -4248,6 +4248,25 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     };
     order_notes.extend(pass_note);
+    // Every filament primed along the front of the bed before the first
+    // layer, in their numbers' order but for the one the print starts with,
+    // which comes last (ToolOrdering.cpp `initialize_layers`,
+    // `prime_multi_material`); not on Bambu's tower, nor on a copy's own.
+    if tower.footprint.is_some()
+        && !bambus
+        && sequence.is_none()
+        && settings.flag("single_extruder_multi_material_priming")? == Some(true)
+        && let Some(starts) = orders.iter().flatten().next()
+    {
+        let starts = tools[*starts] - 1;
+        let used: std::collections::BTreeSet<usize> = (orders.iter().flatten())
+            .map(|tool| tools[*tool] - 1)
+            .filter(|tool| *tool != starts)
+            .collect();
+        let order: Vec<usize> = used.into_iter().chain([starts]).collect();
+        let bed = print.bed_outline.clone();
+        tower.primed = edge_tower::priming(&tower_settings, &order, heights.all()[0], &bed)?;
+    }
     // And by what the tower lays, layer by layer (Print.cpp
     // `validate_compacted_wipe_tower_clearance`).
     if let Some(clearance) = &clearance {
@@ -5948,6 +5967,19 @@ impl Sliced {
                      from {min_x} x {min_y} to {max_x} x {max_y} mm; no G-code was written"
                 )
                 .into());
+            }
+        }
+        if split.is_none()
+            && let Some(print) = plan.first().and_then(|layer| prints.get(layer.filament))
+            && !self.tower.primed.is_empty()
+        {
+            let stops = matches!(
+                self.settings.text("gcode_flavor").unwrap_or("marlin"),
+                "marlin" | "marlin2"
+            );
+            let primed = crate::priming::placed(&self.tower.primed, print, &plan, stops)?;
+            for print in &mut prints {
+                print.priming = Some(primed.clone());
             }
         }
         // What travel is routed by where it is to go round the inside of

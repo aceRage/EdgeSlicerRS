@@ -188,15 +188,6 @@ const SILENT: &[Silent] = &[
     with("enable_pre_heating", Is("0"), "ooze_prevention", Is("0")).many(Many::Printing),
     // MultiAcePurge.cpp.
     silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
-    // GCode.cpp `_do_export`: every filament primed along the front of the
-    // bed before the first layer, in place of the first on the tower.
-    with(
-        "single_extruder_multi_material_priming",
-        Is("0"),
-        "enable_prime_tower",
-        Is("0"),
-    )
-    .many(Many::Printing),
     // Mixed (virtual) filaments: PrintApply.cpp l.1808-1831.
     gate(
         "mixed_filament_definitions",
@@ -667,14 +658,6 @@ mod tests {
         let said = notes(&one, 2);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("prime_volume_mode \"Fast\""));
-        // Every filament primed along the bed, which takes a tower.
-        let priming = r#""single_extruder_multi_material_priming": "1""#;
-        let said = |rest: &str, printing: usize| {
-            let settings = Settings::from_json(&format!("{{{priming}{rest}}}")).unwrap();
-            notes(&settings, printing).len()
-        };
-        let tower = r#", "enable_prime_tower": "1""#;
-        assert_eq!([said("", 2), said(tower, 1), said(tower, 2)], [0, 0, 1]);
     }
 
     /// A tool to level the bed with that the printer has not, or that its

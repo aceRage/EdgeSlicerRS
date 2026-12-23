@@ -99,6 +99,7 @@ pub(crate) fn plan(
         footprint: None,
         envelope: None,
         mesh_bottom: None,
+        primed: Vec::new(),
     };
     let mut visits = vec![Vec::new(); count];
     if changes.iter().all(Vec::is_empty) {

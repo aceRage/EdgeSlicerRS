@@ -1769,8 +1769,27 @@ Known gap: typed settings (values are text until a stage needs them).
     where the bed ends sooner and on the other side where it ends at the
     tower; with room on neither it waits where its block starts
     (WipeTower2.cpp `wait_for_temp_park_x`). Nothing is pushed out of it
-    before. The reference's spot lies on a ribbed tower's own wall on
+    before, nor pulled back in it: the reference pulls a tool back that is
+    taken up for the first time, which Klipper refuses in a cold nozzle.
+    The reference's spot lies on a ribbed tower's own wall on
     some layers.
+  - `single_extruder_multi_material_priming`, with a prime tower that is
+    not Bambu's and not printing object by object: every filament is primed
+    along the front of the bed before the first layer, side by side and at
+    most 60 mm wide, the one the print starts with last and with a whole
+    change's purge (WipeTower2.cpp `prime`); on one nozzle each is pushed
+    down, rammed and put away as over the tower. The printer starts with
+    the first of them (`initial_extruder`), and templates are told by
+    `has_single_extruder_multi_material_priming`. Marlin then waits ten
+    seconds (`M1 S10`), or for the lines to be taken off where the print
+    comes near them. Not as the reference in four places: the lines are
+    laid at the first layer's speed and spacing, as it means to; a nozzle
+    of its own is always waited for before its line, where the reference
+    pushes filament through a cold one with `ooze_prevention` and no
+    `tool_change_temperature_wait`; on a round bed they go by the bed's own
+    middle; and lines off the bed or on a part kept free, or crossed by the
+    first two layers on firmware that cannot stop, are refused, where the
+    reference writes the file with a warning at most.
   - `use_firmware_retraction`: `G10` and `G11` (`G22` and `G23` for
     machinekit) in the place of every retraction and what gives it back,
     all of it before the wipe, whatever the profile's lengths.
