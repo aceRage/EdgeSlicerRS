@@ -12,7 +12,7 @@ use edge_3mf::{CustomGcode, CustomItem, CustomKind, CustomMode};
 use edge_config::Settings;
 use edge_gcode::{AtLayer, LayerCode};
 
-use crate::Failure;
+use crate::{Failure, Names};
 
 /// libslic3r's `EPSILON`.
 const EPSILON: f64 = 1e-4;
@@ -27,12 +27,15 @@ fn filament_count(settings: &Settings) -> usize {
 }
 
 /// What an item is, in the slider's words.
-fn named(item: &CustomItem) -> String {
+fn named(item: &CustomItem, names: Names) -> String {
     let what = match item.kind {
         CustomKind::PausePrint => "Pause".to_owned(),
         CustomKind::Template => "Custom Template".to_owned(),
         CustomKind::Custom | CustomKind::Unknown => "Custom G-code".to_owned(),
-        CustomKind::ToolChange => format!("Change Filament (filament {})", item.extruder),
+        CustomKind::ToolChange => format!(
+            "Change Filament (filament {})",
+            usize::try_from(item.extruder).map_or(0, |slot| names.of(slot))
+        ),
         CustomKind::ColorChange => "Color change".to_owned(),
     };
     format!("{what} at {} mm", round_mm(item.print_z))
@@ -53,6 +56,7 @@ pub(crate) fn switches(
     info: Option<&CustomGcode>,
     settings: &Settings,
     object_filaments: &[usize],
+    names: Names,
 ) -> (Vec<(f64, usize)>, Vec<String>) {
     let Some(info) = info else {
         return (Vec::new(), Vec::new());
@@ -91,7 +95,7 @@ pub(crate) fn switches(
     for item in changes {
         notes.push(format!(
             "{} is not done: {why}, and the reference leaves it out too",
-            named(item)
+            named(item, names)
         ));
     }
     (Vec::new(), notes)
@@ -126,6 +130,7 @@ pub(crate) fn assign(
     settings: &Settings,
     layers: &[(f64, Vec<usize>)],
     object_filaments: &[usize],
+    names: Names,
 ) -> Result<(Vec<AtLayer>, Vec<String>), Failure> {
     let Some(info) = info.filter(|info| !info.items.is_empty()) else {
         return Ok((Vec::new(), Vec::new()));
@@ -172,7 +177,7 @@ pub(crate) fn assign(
                 notes.push(format!(
                     "{} is not written: another item is set at the same layer, and the \
                      reference writes only the highest",
-                    named(item)
+                    named(item, names)
                 ));
             }
             left -= 1;
@@ -204,7 +209,7 @@ pub(crate) fn assign(
                 notes.push(format!(
                     "{} is not written: it was set for another kind of print, and the reference \
                      leaves it out too",
-                    named(item)
+                    named(item, names)
                 ));
             }
             left -= 1;
@@ -214,7 +219,7 @@ pub(crate) fn assign(
         if item.kind != CustomKind::ToolChange {
             notes.push(format!(
                 "{} is not written: no layer of the print is there",
-                named(item)
+                named(item, names)
             ));
         }
     }
@@ -230,7 +235,7 @@ pub(crate) fn assign(
                     notes.push(format!(
                         "{}: the printer has no pause G-code (machine_pause_gcode), so the print \
                          does not stop there",
-                        named(item)
+                        named(item, names)
                     ));
                 }
                 LayerCode::Pause(pause.clone().unwrap_or_default())
@@ -240,7 +245,7 @@ pub(crate) fn assign(
                     notes.push(format!(
                         "{}: the printer has no template (template_custom_gcode), so nothing is \
                          written there",
-                        named(item)
+                        named(item, names)
                     ));
                 }
                 LayerCode::Template(template.clone().unwrap_or_default())
@@ -256,7 +261,7 @@ pub(crate) fn assign(
                 notes.push(format!(
                     "{} is not done: no colour change is written, as in the reference, and \
                      nothing in its place",
-                    named(item)
+                    named(item, names)
                 ));
                 continue;
             }
@@ -309,7 +314,8 @@ mod tests {
                 item(0.05, CustomKind::Custom, 1, "never"),
             ],
         };
-        let (codes, notes) = assign(Some(&info), &settings(1), &layers, &[1]).unwrap();
+        let (codes, notes) =
+            assign(Some(&info), &settings(1), &layers, &[1], Names::default()).unwrap();
         assert_eq!(
             codes,
             vec![
@@ -345,7 +351,8 @@ mod tests {
                 item(0.6, CustomKind::PausePrint, 1, ""),
             ],
         };
-        let (codes, notes) = assign(Some(&info), &settings(1), &layers, &[1]).unwrap();
+        let (codes, notes) =
+            assign(Some(&info), &settings(1), &layers, &[1], Names::default()).unwrap();
         assert_eq!(
             codes,
             vec![AtLayer {
@@ -366,7 +373,7 @@ mod tests {
                 item(1.0, CustomKind::ToolChange, 9, ""),
             ],
         };
-        let (switched, notes) = switches(Some(&info), &settings(2), &[1]);
+        let (switched, notes) = switches(Some(&info), &settings(2), &[1], Names::default());
         assert!(notes.is_empty());
         assert_eq!(switched, vec![(0.6, 2), (1.0, 1)]);
         let tops = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2];
@@ -376,20 +383,27 @@ mod tests {
         );
         // Nothing is written at the layer for it.
         let layers: Vec<(f64, Vec<usize>)> = tops.iter().map(|z| (*z, vec![0])).collect();
-        let (codes, notes) = assign(Some(&info), &settings(2), &layers, &[1]).unwrap();
+        let (codes, notes) =
+            assign(Some(&info), &settings(2), &layers, &[1], Names::default()).unwrap();
         assert!(codes.is_empty() && notes.is_empty());
 
+        // One on another tool is called by its own number.
+        let names = Names::new(Some(&[1, 0]));
+        let (_, notes) = switches(Some(&info), &settings(2), &[1, 2], names);
+        assert!(notes[0].contains("(filament 1)"), "{notes:?}");
+
         // Not with a plate in two filaments, nor with one filament.
-        let (switched, notes) = switches(Some(&info), &settings(2), &[1, 2]);
+        let (switched, notes) = switches(Some(&info), &settings(2), &[1, 2], Names::default());
         assert!(switched.is_empty());
         assert_eq!(notes.len(), 2);
-        let (switched, notes) = switches(Some(&info), &settings(1), &[1]);
+        let (switched, notes) = switches(Some(&info), &settings(1), &[1], Names::default());
         assert!(switched.is_empty());
         assert!(
             notes[0].ends_with("the project has one filament, and the reference leaves it out too")
         );
         // Nor is anything written at the layer for it.
-        let (codes, notes) = assign(Some(&info), &settings(1), &layers, &[1]).unwrap();
+        let (codes, notes) =
+            assign(Some(&info), &settings(1), &layers, &[1], Names::default()).unwrap();
         assert!(codes.is_empty() && notes.is_empty());
     }
 }

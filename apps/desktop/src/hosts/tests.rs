@@ -211,10 +211,7 @@ fn nothing_answers_on_a_closed_port() {
     )
     .unwrap();
     let reason = host.test().unwrap_err();
-    assert!(
-        reason.starts_with("Could not connect to the printer"),
-        "{reason}"
-    );
+    assert!(mock::nothing_answered(&reason), "{reason}");
 }
 
 #[test]
@@ -750,6 +747,7 @@ fn u1_host(printer: &Printer) -> SnapmakerLan {
 fn filament(index: usize, color: &str, kind: &str, used: bool) -> FileFilament {
     FileFilament {
         index,
+        number: index + 1,
         color: color.into(),
         filament_type: kind.into(),
         used,
@@ -787,6 +785,13 @@ fn a_u1_says_what_its_toolheads_hold_and_the_filaments_are_matched_by_colour() {
     assert_eq!(
         mapping_warnings(&file, &mapping, &heads),
         ["Filament 4 is PLA but toolhead 2 holds PETG."]
+    );
+    // One put on another tool is called by the project's number.
+    let mut moved = file.clone();
+    moved[3].number = 2;
+    assert_eq!(
+        mapping_warnings(&moved, &mapping, &heads),
+        ["Filament 2 is PLA but toolhead 2 holds PETG."]
     );
     assert_eq!(mapping_problem(&file, &mapping, &heads, "U1", false), None);
     // The empty toolhead is refused unless the person sends it anyway.
@@ -951,10 +956,7 @@ fn a_u1_that_wants_a_login_or_does_not_answer_is_not_sent_to() {
     )
     .unwrap();
     let error = gone.status().unwrap().unwrap_err();
-    assert!(
-        error.starts_with("Could not connect to the printer"),
-        "{error}"
-    );
+    assert!(mock::nothing_answered(&error), "{error}");
     assert!(gone.toolheads().unwrap().is_err());
     let sent = gone.upload(
         &upload("a.gcode", mock::gcode(100), true),
