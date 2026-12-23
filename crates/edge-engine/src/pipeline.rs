@@ -1272,11 +1272,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .filter(|nozzle| prints_otherwise(nozzle, &settings, &own, &bodies, &painted));
     if let Some(nozzle) = by_nozzle {
         if !painted.is_empty() {
-            return Err(
-                "nozzles with processes of their own: colour painted on a part is not laid \
-                        with the process of each colour's nozzle yet; no G-code was written"
-                    .into(),
-            );
+            return Err(paint_refused(&nozzle, &settings, &own, &bodies, &painted).into());
         }
         regions.set_nozzles(nozzle);
     }
@@ -6918,6 +6914,76 @@ fn prints_otherwise(
         .chain(supports)
         .filter_map(|filament| nozzle.get(filament.checked_sub(1)?))
         .any(|own| !own.is_empty())
+}
+
+/// Why colour painted on a part is refused beside nozzles that print with
+/// settings of their own: the object, the nozzle and the settings it is
+/// about, and what to change. `nozzle` as in [`prints_otherwise`].
+fn paint_refused(
+    nozzle: &[std::collections::BTreeMap<String, String>],
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> String {
+    let differs = |filament: &usize| {
+        (filament.checked_sub(1))
+            .and_then(|filament| nozzle.get(filament))
+            .is_some_and(|own| !own.is_empty())
+    };
+    // A painted object that prints from such a nozzle, by its paint first.
+    let of_paint = |object: &edge_3mf::Painted| {
+        (object.facets.iter())
+            .map(|facet| usize::from(facet.filament))
+            .find(|filament| differs(filament))
+    };
+    let of_parts = |object: &edge_3mf::Painted| {
+        (bodies.iter().filter(|body| body.object == object.object))
+            .flat_map(|body| body_filaments(plate, own, body))
+            .find(|filament| differs(filament))
+    };
+    let on_it = (painted.iter())
+        .find_map(|object| Some((object, of_paint(object).or_else(|| of_parts(object))?)));
+    // Else it is about what else is on the plate.
+    let elsewhere = || {
+        let filament = (1..=nozzle.len()).find(|filament| differs(filament))?;
+        Some((painted.first()?, filament))
+    };
+    let Some((object, filament)) = on_it.or_else(elsewhere) else {
+        return "colour painted on a part is not laid by nozzles with settings of their own yet; \
+                no G-code was written"
+            .into();
+    };
+    let nozzles = plate.texts("nozzle_diameter").map_or(1, <[String]>::len);
+    let tool = crate::nozzle_process::extruders_of(plate, nozzles)
+        .get(filament - 1)
+        .map_or_else(String::new, |tool| crate::nozzle_edits::nozzle_id(*tool));
+    let own = &nozzle[filament - 1];
+    let name = &object.name;
+    let (what, instead) = match own.get("nozzle_diameter") {
+        Some(size) => (
+            format!("is of another size ({size} mm)"),
+            "print the plate from nozzles of one size".to_owned(),
+        ),
+        None => {
+            const NAMED: usize = 4;
+            let mut said: Vec<String> = (own.iter().take(NAMED))
+                .map(|(key, value)| format!("{key} {value}"))
+                .collect();
+            if own.len() > NAMED {
+                said.push(format!("and {} more", own.len() - NAMED));
+            }
+            (
+                format!("has settings of its own ({})", said.join(", ")),
+                format!("give those of {tool} back to the plate's process"),
+            )
+        }
+    };
+    format!(
+        "colour painted on \"{name}\": filament {filament} prints from nozzle {tool}, which \
+         {what}, and painted colour is only laid with the plate's settings yet. Take the paint \
+         off \"{name}\", or {instead}; no G-code was written"
+    )
 }
 
 /// The filament of each of a body's features.

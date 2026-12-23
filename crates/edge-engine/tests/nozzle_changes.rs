@@ -50,6 +50,62 @@ fn u1() -> Chosen {
     }
 }
 
+/// "Cube" in filament 1 with one side painted in filament `colour`, and
+/// "Post" beside it in filament `other`, in the middle of the U1's bed.
+fn painted_cube(dir: &Path, colour: u8, other: usize) -> Model {
+    let mesh_xml = |x: f32, paint: &str| {
+        let mesh = Mesh::from_triangle_soup(cuboid([x, 0.0, 0.0], [x + 12.0, 12.0, 2.0]));
+        let mut text = String::from("<mesh><vertices>");
+        for [x, y, z] in &mesh.vertices {
+            text += &format!(r#"<vertex x="{x}" y="{y}" z="{z}"/>"#);
+        }
+        text += "</vertices><triangles>";
+        for [a, b, c] in &mesh.triangles {
+            let front = [a, b, c]
+                .iter()
+                .all(|at| mesh.vertices[**at as usize][1] == 0.0);
+            let paint = if front { paint } else { "" };
+            text += &format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"{paint}/>"#);
+        }
+        text + "</triangles></mesh>"
+    };
+    // TriangleSelector.cpp's codes for a whole triangle.
+    let code = ["4", "8"][usize::from(colour) - 1];
+    let model = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">
+ <metadata name="Application">EdgeSlicer-2.4.9.0</metadata>
+ <metadata name="BambuStudio:3mfVersion">1</metadata>
+ <resources><object id="1" type="model">{}</object><object id="2" type="model">{}</object></resources>
+ <build>
+  <item objectid="1" transform="1 0 0 0 1 0 0 0 1 119.5 130 0" printable="1"/>
+  <item objectid="2" transform="1 0 0 0 1 0 0 0 1 119.5 130 0" printable="1"/>
+ </build>
+</model>"#,
+        mesh_xml(0.0, &format!(r#" paint_color="{code}""#)),
+        mesh_xml(20.0, "")
+    );
+    let settings = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><metadata key="name" value="Cube"/><metadata key="extruder" value="1"/></object>
+  <object id="2"><metadata key="name" value="Post"/><metadata key="extruder" value="{other}"/></object>
+</config>"#
+    );
+    let path = dir.join(format!("painted{colour}{other}.3mf"));
+    let mut file = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (name, text) in [
+        ("3D/3dmodel.model", model),
+        ("Metadata/model_settings.config", settings),
+    ] {
+        file.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+    }
+    file.finish().unwrap();
+    Model::open(&path).unwrap()
+}
+
 /// The G-code with `plate` set for the plate and `entries` for single
 /// nozzles, and what is said of them.
 fn slice(model: &Model, plate: &str, entries: &[&str]) -> (String, Vec<String>) {
@@ -132,4 +188,99 @@ fn changes_to_what_the_plate_has_change_nothing() {
     let (same, _) = slice(&model, "{}", &[&format!("T2\nwall_loops = {walls}")]);
     let (none, _) = slice(&model, "{}", &[]);
     assert_eq!(moves(&same), moves(&none));
+}
+
+/// Paint is laid with the plate's settings alone: refused beside a nozzle
+/// with walls of its own, by the names of the object, the nozzle and the
+/// setting, with what to change.
+#[test]
+fn paint_beside_a_nozzles_own_walls_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = |model: &Model, plate: &str, entries: &[&str]| {
+        let entries: Vec<String> = entries.iter().map(|entry| (*entry).to_owned()).collect();
+        let overrides = Overrides {
+            settings: Settings::from_json(plate).unwrap(),
+            nozzle_edits: NozzleEdits::read(&entries),
+            profiles: Some(reference("resources/profiles")),
+            ..Overrides::default()
+        };
+        let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
+        edge_engine::slice(job, &Unwatched)
+            .err()
+            .map(|failed| failed.to_string())
+    };
+    let said = |filament: usize, tool: &str, what: &str, instead: &str| {
+        format!(
+            "colour painted on \"Cube\": filament {filament} prints from nozzle {tool}, which \
+             {what}, and painted colour is only laid with the plate's settings yet. Take the \
+             paint off \"Cube\", or {instead}; no G-code was written"
+        )
+    };
+    let walls = "has settings of its own (wall_loops 4)";
+    let back = |tool: &str| format!("give those of {tool} back to the plate's process");
+
+    // The nozzle of the colour, that of the part, that of another object.
+    let model = painted_cube(dir.path(), 2, 1);
+    let own = refused(&model, "{}", &["T2\nwall_loops = 4"]);
+    assert_eq!(own, Some(said(2, "T2", walls, &back("T2"))));
+    let own = refused(&model, "{}", &["T1\nwall_loops = 4"]);
+    assert_eq!(own, Some(said(1, "T1", walls, &back("T1"))));
+    let beside = painted_cube(dir.path(), 1, 2);
+    let own = refused(&beside, "{}", &["T2\nwall_loops = 4"]);
+    assert_eq!(own, Some(said(2, "T2", walls, &back("T2"))));
+    // Another size, whose process has much of its own.
+    let own = refused(
+        &model,
+        r#"{"nozzle_diameter_override": ["0", "0.6", "0", "0"]}"#,
+        &[],
+    );
+    assert_eq!(
+        own,
+        Some(said(
+            2,
+            "T2",
+            "is of another size (0.6 mm)",
+            "print the plate from nozzles of one size"
+        ))
+    );
+
+    // Not where no such nozzle prints, nor for speeds, which paint does not
+    // go by: those are the filament's.
+    assert_eq!(refused(&model, "{}", &[]), None);
+    assert_eq!(refused(&model, "{}", &["T3\nwall_loops = 4"]), None);
+    assert_eq!(
+        refused(&model, "{}", &["T2\nouter_wall_speed = 60,60"]),
+        None
+    );
+    let (slow, _) = slice(&model, "{}", &["T2\nouter_wall_speed = 7,7"]);
+    let (plain, _) = slice(&model, "{}", &[]);
+    // The greatest speed, in mm/min, a tool's outer walls are laid at above
+    // the first layer.
+    let fastest = |gcode: &str, tool: &str| {
+        let (mut on, mut outer, mut layer) = ("T0", false, 0);
+        let (mut feed, mut most) = (0.0_f64, 0.0_f64);
+        for line in gcode.lines() {
+            let word = |letter: char| {
+                (line.split_whitespace())
+                    .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+            };
+            match line {
+                "T0" | "T1" => on = line,
+                ";LAYER_CHANGE" => layer += 1,
+                _ if line.starts_with(";TYPE:") => outer = line == ";TYPE:Outer wall",
+                _ if line.starts_with("G1 ") => {
+                    feed = word('F').unwrap_or(feed);
+                    let lays = word('X').is_some() && word('E').is_some_and(|e| e > 0.0);
+                    if lays && outer && on == tool && layer > 1 {
+                        most = most.max(feed);
+                    }
+                }
+                _ => {}
+            }
+        }
+        most
+    };
+    assert_eq!(fastest(&slow, "T1"), 420.0);
+    assert!(fastest(&slow, "T0") > 420.0);
+    assert!(fastest(&plain, "T1") > 420.0);
 }
