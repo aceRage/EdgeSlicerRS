@@ -722,6 +722,15 @@ pub fn write_timed(
         in_use[*filament] = Value::Bool(true);
     }
     variables.set_list("is_extruder_used", in_use);
+    // Whether there is a prime tower and how often the filament changes
+    // (GCode.cpp `_do_export`, `resolve_total_toolchanges`): the Guider 3
+    // Ultra's start G-code heats and primes both nozzles by it.
+    let changes = (layers.windows(2))
+        .filter(|pair| pair[0].filament != pair[1].filament)
+        .count();
+    variables.set("total_toolchanges", Value::Int(changes as i64));
+    let tower = (layers.iter()).any(|layer| !layer.tower.is_empty() || !layer.visits.is_empty());
+    variables.set("has_wipe_tower", Value::Bool(tower));
     // The lowest glass transition among them, 0 with none.
     let softens = variables.list("temperature_vitrification").unwrap_or(&[]);
     let softening = used
@@ -2678,7 +2687,7 @@ impl Writer<'_> {
                 self.advance()?;
                 return Ok(());
             }
-            let swapped = self.swap(from, self.state.tool, None, 0.0, 0.0, false)?;
+            let swapped = self.swap(from, self.state.tool, None, 0.0, 0.0, None)?;
             // The reference leaves this marker of its own here, where the
             // change G-code ran.
             if swapped.templated {
@@ -2881,7 +2890,8 @@ impl Writer<'_> {
 
     /// Runs the printer's tool-change G-code from one tool to another.
     /// `layer` is the layer being printed, or none before the first;
-    /// `on_tower` says the change is made inside a visit to Bambu's tower.
+    /// `on_tower` is given for a change made inside a visit to Bambu's
+    /// tower, with what it has left to flush ([`TowerVisit::flush`]).
     /// Afterwards nothing is known of where the nozzle is.
     fn swap(
         &mut self,
@@ -2890,7 +2900,7 @@ impl Writer<'_> {
         layer: Option<usize>,
         z: f64,
         toolchange_z: f64,
-        on_tower: bool,
+        on_tower: Option<Option<f64>>,
     ) -> Result<Swapped, GcodeError> {
         let first_layer = layer.is_none_or(|layer| layer == 0);
         let old = from.and_then(|tool| usize::try_from(tool).ok());
@@ -3017,8 +3027,11 @@ impl Writer<'_> {
         // Nothing is flushed between tools that each have a nozzle of
         // their own; the reference gives their templates the volume all
         // the same, which none of theirs reads.
-        let flushed = match (old, self.all[to].tools) {
-            (Some(old), 1) => {
+        // One nozzle may be given a diameter for each filament
+        // (`single_extruder_multi_material`).
+        let one_nozzle = new_settings.tools == 1 || new_settings.single_nozzle;
+        let flushed = match old.filter(|_| one_nozzle) {
+            Some(old) => {
                 let count = (new_settings.flush_volumes.len() as f64).sqrt().round() as usize;
                 new_settings
                     .flush_volumes
@@ -3048,7 +3061,8 @@ impl Writer<'_> {
         // (GCode.cpp `append_tcr`, `g_min_purge_volume`). Only there: a
         // change with no tower, or on the other tower, gives the volume as
         // it is (`set_extruder`, `append_tcr2`).
-        let flushed = if on_tower {
+        let flushed = if let Some(left) = on_tower {
+            let flushed = left.map_or(flushed, |left| flushed.min(left));
             let flushed = if new_settings.bambu {
                 // The new filament's extruder's (its `filament_map`).
                 let grab = match nozzles {
@@ -3120,7 +3134,7 @@ impl Writer<'_> {
                 // through Bambu's tower (GCode.cpp `set_extruder`: its
                 // `filament_cooling_before_tower` all 0); the tower's own
                 // visit sets it for its changes (`bambu_visit`).
-                let cooling = (!on_tower)
+                let cooling = (on_tower.is_none())
                     .then(|| self.variables.list("filament_cooling_before_tower"))
                     .flatten()
                     .map(<[Value]>::to_vec);
@@ -3133,7 +3147,7 @@ impl Writer<'_> {
                 // Nor a tower to keep clear of: the wipe-avoid spot the
                 // reference gives such a change (`set_extruder`, 110), read
                 // only with `wipe_avoid_perimeter`, which is off there.
-                let avoid = (!on_tower)
+                let avoid = (on_tower.is_none())
                     .then(|| self.variables.value("wipe_avoid_pos_x"))
                     .flatten();
                 if avoid.is_some() {
@@ -3472,7 +3486,7 @@ impl Writer<'_> {
         // and timed, when the tool is told to warm up ahead of it.
         self.out.extend_from_slice(CHANGE_MARK);
         writeln!(self.out, "T{to} S{:.0}", self.temperature(to, layer == 0))?;
-        let swapped = self.swap(Some(from as i64), to, Some(layer), z, z, false)?;
+        let swapped = self.swap(Some(from as i64), to, Some(layer), z, z, None)?;
         self.state.flushed.select(to, self.all);
         // Each nozzle keeps its own filament's retraction; with one nozzle
         // for all the filaments it is the one retraction, carried on to

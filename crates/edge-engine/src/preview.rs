@@ -39,7 +39,9 @@ impl Sliced {
                     points: line.points.clone(),
                 }));
             }
-            let own = &self.walls_by[*filament][index];
+            // A turn that flushes into supports lays nothing else.
+            let own = (!entry.flushes).then(|| &self.walls_by[*filament][index]);
+            let walls = own.map_or(&[][..], |own| &own.loops);
             // Skirt and brim go to whichever tool starts the layer.
             let around = if turn == 0 {
                 self.around[index].as_slice()
@@ -54,7 +56,7 @@ impl Sliced {
                 points: line.points.clone(),
             };
             strokes.extend(tower.iter().map(open));
-            strokes.extend(around.iter().chain(&own.loops).map(|wall| Stroke {
+            strokes.extend(around.iter().chain(walls).map(|wall| Stroke {
                 role: wall.role,
                 width: wall.flow.width,
                 filament: number,
@@ -63,7 +65,10 @@ impl Sliced {
             }));
             strokes.extend(
                 self.supports_in(at)
-                    .chain(&self.fills_by[*filament][index])
+                    .chain(match entry.flushes {
+                        true => &[][..],
+                        false => &self.fills_by[*filament][index],
+                    })
                     .map(open),
             );
         }

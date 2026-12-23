@@ -1,0 +1,212 @@
+//! `support_interface_nozzle_temperature`: what a filament that prints
+//! nothing but support is printed at, on every layer, the first too
+//! (Print.cpp `resolve_support_interface_temperatures`,
+//! `apply_support_interface_temperatures`). It becomes the filament's own
+//! temperature for the plate, so that the tower, the tool changes and the
+//! file's placeholders all go by the one.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use edge_config::{ConfigError, Settings, Value};
+
+/// One object's wish, read from its own settings over the plate's.
+struct Asked {
+    object: String,
+    /// The filament of its dense layers, from 1; 0 for any.
+    filament: usize,
+    temperature: i64,
+    /// `support_filament_matching`: the filament is picked wall by wall.
+    matching: bool,
+}
+
+/// Puts the temperatures asked for into `settings`, and says which are not
+/// used and why, as the reference warns of them. Given back first are the
+/// filaments' own temperatures of the lists it changed: those the file's
+/// settings still name. `objects` are the plate's
+/// objects by name with what each sets, `model` the filaments, from 1, that
+/// print part of a model.
+pub(crate) fn apply(
+    settings: &mut Settings,
+    objects: &[(String, Option<&crate::OwnObject>)],
+    model: &BTreeSet<usize>,
+) -> Result<(BTreeMap<String, String>, Vec<String>), ConfigError> {
+    let mut asked = Vec::new();
+    for (name, own) in objects {
+        let theirs;
+        let set = match own {
+            Some(own) => {
+                let pairs = own.settings.iter().map(|(key, value)| (key, value));
+                theirs = crate::regions::laid_over(settings, pairs);
+                &theirs
+            }
+            None => &*settings,
+        };
+        let temperature = set
+            .integer("support_interface_nozzle_temperature")?
+            .unwrap_or(0);
+        let held = set.flag("enable_support")? == Some(true)
+            || set.integer("enforce_support_layers")?.unwrap_or(0) > 0
+            || set.integer("raft_layers")?.unwrap_or(0) > 0;
+        if temperature > 0 && held {
+            let filament = set.integer("support_interface_filament")?.unwrap_or(0);
+            asked.push(Asked {
+                object: name.clone(),
+                filament: usize::try_from(filament).unwrap_or(0),
+                temperature,
+                matching: set.flag("support_filament_matching")? == Some(true),
+            });
+        }
+    }
+    let count = crate::regions::filaments_in(settings);
+    let mut taken: BTreeMap<usize, i64> = BTreeMap::new();
+    let mut notes: Vec<String> = Vec::new();
+    for Asked {
+        object,
+        filament,
+        temperature,
+        matching,
+    } in asked
+    {
+        let why = if filament == 0 || filament > count {
+            "no filament of its own is set for the support interface".to_owned()
+        } else if matching {
+            "support_filament_matching picks the filament of the support interface".to_owned()
+        } else if model.contains(&filament) {
+            format!(
+                "filament {filament} also prints part of a model, so it keeps its own temperatures"
+            )
+        } else if *taken.entry(filament).or_insert(temperature) != temperature {
+            format!("another object already sets another for filament {filament}")
+        } else {
+            continue;
+        };
+        let note = format!(
+            "the support interface temperature {temperature} of \"{object}\" is not used: {why}"
+        );
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    let mut own = BTreeMap::new();
+    for (filament, temperature) in &taken {
+        let bound = |key: &str| -> Result<i64, ConfigError> {
+            let all = settings.texts(key).unwrap_or_default();
+            Ok((all.get(filament - 1).or(all.first()))
+                .and_then(|value| value.trim().parse::<i64>().ok())
+                .unwrap_or(0))
+        };
+        let (low, high) = (
+            bound("nozzle_temperature_range_low")?,
+            bound("nozzle_temperature_range_high")?,
+        );
+        if low > 0 && high >= low && !(low..=high).contains(temperature) {
+            notes.push(format!(
+                "the support interface temperature {temperature} is outside the range recommended \
+                 for filament {filament}: {low} to {high}"
+            ));
+        }
+        for key in ["nozzle_temperature", "nozzle_temperature_initial_layer"] {
+            let Some(mut all) = settings.texts(key).map(<[String]>::to_vec) else {
+                continue;
+            };
+            let Some(first) = all.first().cloned() else {
+                continue;
+            };
+            own.entry(key.to_owned()).or_insert_with(|| all.join(","));
+            // One value is every filament's until one has another.
+            all.resize(all.len().max(*filament), first);
+            all[filament - 1] = temperature.to_string();
+            settings.insert(key, Value::Many(all));
+        }
+    }
+    Ok((own, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plate(more: &str) -> Settings {
+        Settings::from_json(&format!(
+            r#"{{"filament_diameter": ["1.75", "1.75", "1.75"], "enable_support": "1",
+                "nozzle_temperature": ["220", "230", "240"],
+                "nozzle_temperature_initial_layer": "225",
+                "nozzle_temperature_range_low": ["190", "220", "230"],
+                "nozzle_temperature_range_high": ["240", "260", "270"],
+                "support_interface_nozzle_temperature": "245"{more}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn cube() -> Vec<(String, Option<&'static crate::OwnObject>)> {
+        vec![("cube".to_owned(), None)]
+    }
+
+    #[test]
+    fn what_only_supports_print_gets_the_temperature_on_every_layer() {
+        let mut settings = plate(r#", "support_interface_filament": "2""#);
+        let (own, notes) = apply(&mut settings, &cube(), &BTreeSet::from([1])).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            settings.texts("nozzle_temperature").unwrap(),
+            ["220", "245", "240"]
+        );
+        // The one value for all is still the others'.
+        assert_eq!(
+            settings.texts("nozzle_temperature_initial_layer").unwrap(),
+            ["225", "245"]
+        );
+        // The file goes on naming the filaments' own.
+        assert_eq!(own["nozzle_temperature"], "220,230,240");
+        assert_eq!(own["nozzle_temperature_initial_layer"], "225");
+    }
+
+    #[test]
+    fn a_temperature_that_cannot_be_used_is_said() {
+        let said = |more: &str, model: &[usize]| {
+            let mut settings = plate(more);
+            let model = model.iter().copied().collect();
+            let (own, notes) = apply(&mut settings, &cube(), &model).unwrap();
+            (own.is_empty(), notes)
+        };
+        let (kept, notes) = said("", &[1]);
+        assert!(kept && notes[0].contains("no filament of its own"));
+        let matched = r#", "support_interface_filament": "2", "support_filament_matching": "1""#;
+        let (kept, notes) = said(matched, &[1]);
+        assert!(kept && notes[0].contains("support_filament_matching"));
+        let (kept, notes) = said(r#", "support_interface_filament": "2""#, &[1, 2]);
+        assert!(kept && notes[0].contains("prints part of a model"));
+        let (kept, notes) = said(r#", "support_interface_filament": "1""#, &[2]);
+        assert!(!kept && notes[0].contains("190 to 240"));
+        // Nothing to hold up, nothing to say.
+        let off = r#", "support_interface_filament": "2", "enable_support": "0""#;
+        assert_eq!(said(off, &[1]), (true, Vec::new()));
+    }
+
+    #[test]
+    fn the_first_objects_temperature_is_the_filaments() {
+        let object = |at: usize, temperature: &str| crate::OwnObject {
+            object: at,
+            name: format!("cube {at}"),
+            filament: None,
+            settings: vec![(
+                "support_interface_nozzle_temperature".to_owned(),
+                temperature.to_owned(),
+            )],
+            volumes: Vec::new(),
+            ranges: Vec::new(),
+            support_paint: Vec::new(),
+            layer_height_profile: None,
+            bottom: 0.0,
+            solid: edge_mesh::Mesh::default(),
+        };
+        let both = [object(0, "240"), object(1, "250")];
+        let objects: Vec<_> = (both.iter())
+            .map(|own| (own.name.clone(), Some(own)))
+            .collect();
+        let mut settings = plate(r#", "support_interface_filament": "2""#);
+        let (_, notes) = apply(&mut settings, &objects, &BTreeSet::from([1])).unwrap();
+        assert_eq!(settings.texts("nozzle_temperature").unwrap()[1], "240");
+        assert!(notes.len() == 1 && notes[0].contains("250 of \"cube 1\""));
+    }
+}

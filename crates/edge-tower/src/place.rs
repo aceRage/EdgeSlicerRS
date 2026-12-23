@@ -141,6 +141,10 @@ fn footprint(
         mixed_rows =
             ((factor - 1.0) * purges.max(1) as f64 - 1e-6).ceil() as f32 * pw * spacing.max(1.0);
     }
+    let grown = |volume: f32| match mixed {
+        true => (f64::from(volume) * factor) as f32,
+        false => volume,
+    };
     let min_depth = least_depth(f64::from(height)) as f32;
     let (w, depth) = if type1 {
         let purges: Vec<f32> = (ground.filaments.iter())
@@ -153,11 +157,12 @@ fn footprint(
                         volumes.get(*filament).or(volumes.last()).copied().flatten()
                     })
                     .unwrap_or(tower.prime_volume);
-                if settings.text("prime_volume_mode") == Some("Saving") {
+                let own = if settings.text("prime_volume_mode") == Some("Saving") {
                     15.0
                 } else {
                     own as f32
-                }
+                };
+                grown(own)
             })
             .collect();
         // Each filament's block: its own category, or for 0 the one Bambu's
@@ -207,7 +212,7 @@ fn footprint(
                 }
             }
             if nozzles.len() > 1 {
-                ramming = length(ground.filaments[longest]) * (nozzles.len() - 1) as f32;
+                ramming = grown(length(ground.filaments[longest]) * (nozzles.len() - 1) as f32);
             }
         }
         if ramming > 0.0 {
@@ -232,10 +237,10 @@ fn footprint(
                 }
                 None => (
                     width,
-                    crate::type1::estimate_tower_blocks_depth(
+                    (crate::type1::estimate_tower_blocks_depth(
                         &estimates, width, layer, nozzle, spacing, line_width, height,
-                    )
-                    .max(min_depth + pw),
+                    ) + mixed_rows)
+                        .max(min_depth + pw),
                 ),
             }
         } else {
@@ -246,7 +251,7 @@ fn footprint(
                     let side = rib_side(square, blocks(square), rib_width, extra, height);
                     (side, side)
                 }
-                None => (width, blocks(width).max(min_depth + pw)),
+                None => (width, (blocks(width) + mixed_rows).max(min_depth + pw)),
             }
         }
     } else if let Some(bands) = Bands::of(settings, tower, ground)? {
@@ -978,6 +983,41 @@ mod tests {
         assert!((depth(r#""0.4""#) - 200.0 / 7.0).abs() < 1e-4);
         assert!((depth(r#""0.4", "0.4""#) - 400.0 / 7.0).abs() < 1e-4);
         assert!((depth(r#""0.4", "0.4", "0.4", "0.4""#) - 200.0 / 7.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_bambu_tower_is_sized_for_the_changes_that_join_a_layer() {
+        // Two objects of two filaments each at 0.2 and 0.12 mm: two changes
+        // on one layer of the tower. What the reference reserves on an X1C
+        // and an H2D ("Mixed layer heights: prime tower estimated ...").
+        let size = |json: &str| {
+            let (settings, tower) = tower(json);
+            let ground = Ground {
+                layer_height: 0.12,
+                purge_factor: 2.0,
+                ..ground()
+            };
+            estimated_size(&settings, &tower, &ground).unwrap().unwrap()
+        };
+        let (width, depth, _) = size(
+            r#"{"enable_prime_tower": "1", "prime_tower_infill_gap": "150%",
+                "printer_model": "Bambu Lab X1 Carbon",
+                "prime_tower_width": "35", "nozzle_diameter": ["0.4"],
+                "single_extruder_multi_material": "1", "purge_in_prime_tower": "0",
+                "wipe_tower_wall_type": "rib", "filament_type": ["PLA", "PLA"]}"#,
+        );
+        assert!((width - 41.1569).abs() < 1e-3, "{width}");
+        assert!((depth - 41.1569).abs() < 1e-3, "{depth}");
+        let (width, depth, _) = size(
+            r#"{"enable_prime_tower": "1", "prime_tower_infill_gap": "150%",
+                "printer_model": "Bambu Lab H2D",
+                "prime_tower_width": "60", "nozzle_diameter": ["0.4", "0.4"],
+                "single_extruder_multi_material": "0", "purge_in_prime_tower": "0",
+                "filament_map": ["2", "2"], "wipe_tower_wall_type": "rectangle",
+                "filament_type": ["PLA", "PLA"]}"#,
+        );
+        assert!((width - 60.0).abs() < 1e-3, "{width}");
+        assert!((depth - 22.25).abs() < 1e-3, "{depth}");
     }
 
     #[test]

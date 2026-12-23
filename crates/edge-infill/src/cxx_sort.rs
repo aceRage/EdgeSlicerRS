@@ -25,6 +25,53 @@ pub(crate) fn sort_by<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool) {
     introsort(v, 0, n, &less, depth, true);
 }
 
+/// Sorts `v` as libc++'s `std::stable_sort(v.begin(), v.end(), less)` does
+/// (`__algorithm/stable_sort.h`) for a type that is not copied as plain
+/// bytes. For a `less` that is an order this is any stable sort; for one
+/// that is not, which pairs are compared decides how the elements come
+/// out.
+pub(crate) fn stable_sort_by<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool) {
+    halves(v, &less, false);
+}
+
+/// Every second time it halves (`__stable_sort_move`) it takes up to eight
+/// elements one by one instead.
+fn halves<T: Copy>(v: &mut [T], less: &impl Fn(&T, &T) -> bool, insert: bool) {
+    let n = v.len();
+    if n < 2 {
+        return;
+    }
+    if n == 2 || (insert && n <= 8) {
+        for at in 1..n {
+            let moved = v[at];
+            let mut to = at;
+            while to > 0 && less(&moved, &v[to - 1]) {
+                v[to] = v[to - 1];
+                to -= 1;
+            }
+            v[to] = moved;
+        }
+        return;
+    }
+    let (first, second) = v.split_at_mut(n / 2);
+    halves(first, less, !insert);
+    halves(second, less, !insert);
+    let mut merged = Vec::with_capacity(n);
+    let (mut i, mut j) = (0, 0);
+    while i < first.len() && j < second.len() {
+        if less(&second[j], &first[i]) {
+            merged.push(second[j]);
+            j += 1;
+        } else {
+            merged.push(first[i]);
+            i += 1;
+        }
+    }
+    merged.extend_from_slice(&first[i..]);
+    merged.extend_from_slice(&second[j..]);
+    v.copy_from_slice(&merged);
+}
+
 fn sort3<T: Copy>(
     v: &mut [T],
     x: usize,
@@ -423,6 +470,42 @@ mod tests {
             want.sort();
             sort_by(&mut v, |a, b| a.0 < b.0);
             assert_eq!(v.iter().map(|x| x.0).collect::<Vec<_>>(), want, "n = {n}");
+        }
+    }
+
+    /// What libc++'s `std::stable_sort` gives for elements that are not
+    /// copied as plain bytes, from a small C++ program built with Apple
+    /// clang: keys below 191 and distances below 30 from the generator in
+    /// [`sorts_like_any_sort`], by a rule that is no order.
+    #[test]
+    fn sorts_stably_as_libcxx_does_even_by_what_is_no_order() {
+        #[rustfmt::skip]
+        let wanted: [(usize, &[(u32, i32)]); 5] = [
+            (5, &[(24, 1), (87, 4), (90, 0), (5, 13), (152, 13)]),
+            (8, &[(24, 1), (5, 13), (87, 4), (90, 0), (39, 20), (88, 17), (152, 13), (187, 28)]),
+            (9, &[(24, 1), (5, 13), (87, 4), (90, 0), (39, 20), (152, 13), (55, 27), (88, 17), (187, 28)]),
+            (17, &[(24, 1), (32, 6), (63, 7), (87, 4), (90, 0), (92, 2), (4, 21), (5, 13), (23, 21), (39, 20), (88, 17), (152, 13), (176, 13), (55, 27), (134, 26), (162, 25), (187, 28)]),
+            (40, &[(3, 10), (10, 9), (24, 1), (32, 6), (39, 0), (63, 7), (63, 4), (68, 7), (76, 10), (78, 12), (87, 4), (90, 0), (92, 2), (4, 21), (5, 13), (23, 21), (34, 18), (39, 20), (159, 12), (179, 12), (189, 4), (190, 9), (12, 25), (72, 18), (81, 20), (105, 23), (125, 14), (152, 13), (176, 13), (55, 27), (88, 17), (88, 28), (92, 27), (134, 26), (137, 25), (139, 29), (145, 27), (162, 25), (181, 24), (187, 28)]),
+        ];
+        for (n, want) in wanted {
+            let mut seed = 12345u64;
+            let mut next = |below: u64| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (seed >> 33) % below
+            };
+            let mut v: Vec<(u32, i32)> = (0..n)
+                .map(|_| (next(191) as u32, next(30) as i32))
+                .collect();
+            stable_sort_by(&mut v, |a, b| {
+                if (b.1 - a.1).abs() > 10 {
+                    a.1 < b.1
+                } else {
+                    a.0 < b.0
+                }
+            });
+            assert_eq!(v, want, "n = {n}");
         }
     }
 

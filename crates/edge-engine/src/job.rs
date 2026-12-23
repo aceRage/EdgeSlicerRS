@@ -260,12 +260,13 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         .collect();
     // A project that names its filaments' colours but holds no flushing
     // volumes: the reference's command line works them out from the
-    // colours and sets the multiplier to 1 (Snapmaker_Orca.cpp l.3785,
-    // "compute the flush volume"), so what a change purges is what that
-    // colour needs and not the 4 × 4 default of 280 mm³ at 0.3.
+    // colours and takes the printer's multiplier (Snapmaker_Orca.cpp
+    // l.3853, "compute the flush volume"), so what a change purges is what
+    // that colour needs and not the 4 × 4 default of 280 mm³.
     let colours_only = project_settings
         .as_ref()
         .and_then(crate::flush::colours_without_matrix);
+    let from_colours = colours_only.is_some();
     // Later sources replace earlier ones: project, then the presets named.
     let mut settings = project_settings.unwrap_or_default();
     // A preset in the reference holds every setting of its kind, a default
@@ -302,7 +303,13 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
             "flush_volumes_matrix",
             Value::Many(matrix.iter().map(|volume| format!("{volume}")).collect()),
         );
-        settings.insert("flush_multiplier", Value::One("1".to_owned()));
+    }
+    // The printer's multiplier with those, and where there is no project
+    // (Snapmaker_Orca.cpp l.4107); a project otherwise keeps its own, and
+    // with no printer chosen either there is none to take.
+    if from_colours || (!is_project && chosen.machine.is_some()) {
+        let multiplier = crate::flush::printer_multiplier(&settings);
+        settings.insert("flush_multiplier", Value::One(format!("{multiplier}")));
     }
     // What was set by hand comes over all of them.
     settings.overlay(&overrides.settings);
@@ -625,6 +632,66 @@ mod tests {
         let (matrix, _, said) = project(&["0"]);
         assert_eq!(matrix.unwrap(), ["0", "280", "280", "0"]);
         assert!(said);
+    }
+
+    #[test]
+    fn the_printers_flush_multiplier_is_taken_where_no_project_holds_one() {
+        // The shipped Kobra X flushes 0.7 of the volumes, the X1C names no
+        // multiplier.
+        let multiplier = |vendor: &str, machine: &str, project: Option<&str>, set: &str| {
+            let profiles = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../reference/EdgeSlicer/resources/profiles");
+            let vendor = edge_config::Vendor::open(&profiles, vendor).unwrap();
+            let machine = (
+                machine.to_owned(),
+                (vendor.resolve(edge_config::Kind::Machine, machine)).unwrap(),
+            );
+            let cube = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
+                [0.0; 3], [10.0; 3],
+            ));
+            let mut loaded = crate::load::lone(std::path::Path::new("cube.stl"), cube).unwrap();
+            loaded.settings = project.map(|json| Settings::from_json(json).unwrap());
+            let chosen = Chosen {
+                machine: Some(machine),
+                ..Chosen::default()
+            };
+            let overrides = Overrides {
+                settings: Settings::from_json(set).unwrap(),
+                ..Overrides::default()
+            };
+            let settings = prepare(loaded, &chosen, &overrides).unwrap().settings;
+            settings.float("flush_multiplier").unwrap()
+        };
+        let kobra =
+            |project, set| multiplier("Anycubic", "Anycubic Kobra X 0.4 nozzle", project, set);
+        assert_eq!(kobra(None, "{}"), Some(0.7));
+        assert_eq!(kobra(None, r#"{"flush_multiplier": "0.5"}"#), Some(0.5));
+        let colours = r##""filament_colour": ["#FFFFFF", "#202020"]"##;
+        let matrix = r#""flush_volumes_matrix": ["0", "5", "6", "0"]"#;
+        let no_volumes = format!("{{{colours}}}");
+        assert_eq!(kobra(Some(&no_volumes), "{}"), Some(0.7));
+        // A project with volumes keeps its own multiplier, or the default 1.
+        let whole = format!("{{{colours}, {matrix}}}");
+        assert_eq!(kobra(Some(&whole), "{}"), Some(1.0));
+        let whole = format!(r#"{{{colours}, {matrix}, "flush_multiplier": "0.4"}}"#);
+        assert_eq!(kobra(Some(&whole), "{}"), Some(0.4));
+        let x1c = multiplier("BBL", "Bambu Lab X1 Carbon 0.4 nozzle", None, "{}");
+        assert_eq!(x1c, Some(1.0));
+        // With neither a project nor a printer nothing is settled.
+        let cube =
+            edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid([0.0; 3], [10.0; 3]));
+        let bare = crate::load::lone(std::path::Path::new("cube.stl"), cube).unwrap();
+        let bare = prepare(bare, &Chosen::default(), &Overrides::default()).unwrap();
+        assert!(bare.settings.get("flush_multiplier").is_none());
+        // One out of its bounds is not taken.
+        let printer = |value: &str| {
+            let json = format!(r#"{{"printer_flush_multiplier": "{value}"}}"#);
+            crate::flush::printer_multiplier(&Settings::from_json(&json).unwrap())
+        };
+        assert_eq!(
+            [printer("3.5"), printer("-1"), printer("0")],
+            [1.0, 1.0, 0.0]
+        );
     }
 
     /// Two blocks side by side, the second in filament 2, with the U1's
