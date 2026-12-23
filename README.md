@@ -1715,7 +1715,9 @@ Known gap: typed settings (values are text until a stage needs them).
     `connect_base_support`, `crates/edge-infill/src/support_base.rs`).
   - Tree (`tree(auto)`, which the U1 profiles use): a port of the
     reference's organic trees (TreeSupport3D.cpp, TreeModelVolumes.cpp),
-    what `tree(auto)` with the default style builds. Overhangs as
+    what `tree(auto)` with the default style builds. A tip thinner than
+    the support line, and a branch thinner than two of them or than its
+    tip, are refused, as there (Print.cpp `validate`). Overhangs as
     TreeSupport::detect_overhangs finds them (sharp tails, cantilevers,
     small clusters dropped); roofs under them and tips along the lines a
     support fill would have there; every branch carried down as the whole

@@ -1363,6 +1363,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // on the bed, but for their first layer, one like the others, and
         // put over the raft's layers at the end.
         let support = SupportSettings::from_settings(settings)?;
+        crate::regions::check_branches(settings, &support, layer_height)?;
         let filaments: Vec<usize> = bodies.iter().map(|body| body.filament).collect();
         let raft = crate::layering::raft_of(
             settings,
