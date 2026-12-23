@@ -2415,27 +2415,28 @@ with a process of that size (the reference's size tools, "T2:0.6").
 Where the larger nozzle takes several layers at a time (0.4 + 0.8 mm at
 0.2 mm layers: 0.4 mm slabs beside the finer nozzle's layers), objects
 that print from one nozzle each are laid that way
-(`crates/edge-engine/src/slabs.rs`, a port of AdaptiveLayerMerge.cpp):
-the first layer as it is, then slabs as high as the nozzles' sizes and
-the extruder's limits allow, a slab's walls and fill laid once at its
-whole height, and what ends inside one, or starts there, at a height of
-its own. On fifteen such plates every slab's height and place in the tool
-order is the reference's, and the larger nozzle's plastic within 0.1 % on
-thirteen (0.3 % on a ball; the other is the next sentence). Not as the
-reference: a bridge over air under a slab fills the slab's height, where
-the reference lays it one layer high and leaves the rest of the slab
-empty; and how far a slab's walls hang over is measured from the layer the
-slab lies on, where the reference slows them by the layer below its top,
-which nobody printed. How such a plate cools has not been matched: its
-print times are within 2.5 % of the reference's. Refused by name with such slabs, until they are
-done: an object printed from both nozzles, a prime tower, supports, a
-raft, printing object by object, spiral vase, Z contouring, ironing,
-counterbore bridging, layer heights, supports or a raft of an object's
-own, parts or modifiers with settings of their own in an object laid in
-slabs, and a first layer too thin for the larger nozzle.
-Refused there too: an automatic filament map, filaments of one rack on nozzles of two sizes (the
-H2C's firmware refuses that change; the reference only warns), and the
-rest `nozzle_process.rs` and `rack.rs` list. The timelapse picture on two nozzles is taken as the reference
+(`crates/edge-engine/src/slabs.rs`, a port of AdaptiveLayerMerge.cpp): the
+first layer as it is, then slabs as high as the nozzles' sizes and the
+extruder's limits allow, a slab's walls and fill laid once at its whole
+height, and what ends inside one, or starts there, at a height of its own.
+On fifteen such plates every slab's height and place in the tool order is
+the reference's, and the larger nozzle's plastic within 0.2 % on thirteen
+(0.3 % on a ball; the other is the next sentence). Not as the reference: a
+bridge over air under a slab fills the slab's height, where the reference
+lays it one layer high and leaves the rest of the slab empty; and how far
+a slab's walls hang over is measured from the layer the slab lies on,
+where the reference slows them by the layer below its top, which nobody
+printed. How such a plate cools has not been matched: its print times are
+within 2.5 % of the reference's. Refused by name with such slabs, until
+they are done: an object printed from both nozzles, a prime tower,
+supports, a raft, printing object by object, spiral vase, Z contouring,
+ironing, counterbore bridging, layer heights, supports or a raft of an
+object's own, parts or modifiers with settings of their own in an object
+laid in slabs, and a first layer too thin for the larger nozzle. Refused
+there too: an automatic filament map, filaments of one rack on nozzles of
+two sizes (the H2C's firmware refuses that change; the reference only
+warns), and the rest `nozzle_process.rs` and `rack.rs` list.
+The timelapse picture on two nozzles is taken as the reference
 takes it (`crates/edge-gcode/src/timelapse.rs`, below). The time
 estimate reads what the reference's does: `G28` as a move home, Bambu's
 `G29` as 260 s once, `M191` above 40 °C as 720 s (on Klipper too, and
