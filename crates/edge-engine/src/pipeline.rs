@@ -1597,47 +1597,59 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect();
             let base = body_keys.first().copied().unwrap_or(1);
-            // What a colour paints of a part some of whose features are in
-            // filaments of their own.
-            let features = regions.features(base);
-            let own_sparse = match bodies.first() {
-                Some(Body {
-                    part: Some((object, volume)),
-                    ..
-                }) => {
-                    let (object, volume) = (&own[*object], &own[*object].volumes[*volume]);
-                    Features::own_sparse(
-                        plate_settings,
-                        (object.filament, &object.settings),
-                        (volume.filament, &volume.settings),
-                    )
+            // What a colour paints of an object some of whose features are
+            // in filaments of their own: weighed against its first part's.
+            // By object: the region it is cut from, and where each colour
+            // goes.
+            let mut weighed: Vec<(usize, std::collections::BTreeMap<usize, usize>)> =
+                Vec::with_capacity(painted.len());
+            for object in painted {
+                let first = (bodies.iter())
+                    .position(|body| object.object.is_some() && body.object == object.object)
+                    .unwrap_or(0);
+                let from = body_keys.get(first).copied().unwrap_or(base);
+                let features = regions.features(from);
+                let own_sparse = match bodies.get(first) {
+                    Some(Body {
+                        part: Some((object, volume)),
+                        ..
+                    }) => {
+                        let (object, volume) = (&own[*object], &own[*object].volumes[*volume]);
+                        Features::own_sparse(
+                            plate_settings,
+                            (object.filament, &object.settings),
+                            (volume.filament, &volume.settings),
+                        )
+                    }
+                    Some(body) => {
+                        let given = body.given.then_some(body.filament);
+                        Features::own_sparse(plate_settings, (given, &[]), (None, &[]))
+                    }
+                    None => false,
+                };
+                let colours: std::collections::BTreeSet<usize> = (object.facets.iter())
+                    .map(|facet| usize::from(facet.filament))
+                    .filter(|colour| *colour > 0)
+                    .collect();
+                let mut becomes = std::collections::BTreeMap::new();
+                for colour in colours {
+                    let theirs = features.painted(colour, own_sparse);
+                    if !features.one() || theirs != Features::all_in(colour) {
+                        let mut overrides = Default::default();
+                        theirs.store(&mut overrides);
+                        becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
+                    }
                 }
-                Some(body) => {
-                    let given = body.given.then_some(body.filament);
-                    Features::own_sparse(plate_settings, (given, &[]), (None, &[]))
-                }
-                None => false,
-            };
-            let mut becomes = std::collections::BTreeMap::new();
-            let colours: std::collections::BTreeSet<usize> = (painted.iter())
-                .flat_map(|object| &object.facets)
-                .map(|facet| usize::from(facet.filament))
-                .filter(|colour| *colour > 0)
-                .collect();
-            for colour in colours {
-                let theirs = features.painted(colour, own_sparse);
-                if !features.one() || theirs != Features::all_in(colour) {
-                    let mut overrides = Default::default();
-                    theirs.store(&mut overrides);
-                    becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
-                }
+                weighed.push((from, becomes));
             }
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
-                .map(|object| {
-                    let own = crate::paint::outlines(object, &planes, scaled(closing_radius), base)
-                        .map_err(|e| e.to_string())?;
+                .zip(&weighed)
+                .map(|(object, (from, _))| {
+                    let own =
+                        crate::paint::outlines(object, &planes, scaled(closing_radius), *from)
+                            .map_err(|e| e.to_string())?;
                     let outlines: Vec<&[ExPolygon]> = own.iter().map(Vec::as_slice).collect();
                     let facets: Vec<edge_paint::Facet> = object
                         .facets
@@ -1652,7 +1664,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map(|facet| usize::from(facet.filament))
                         .filter(|filament| *filament > 0)
                         .collect();
-                    used.push(base);
+                    used.push(*from);
                     used.sort_unstable();
                     used.dedup();
                     let paint = edge_paint::PaintSettings {
@@ -1668,11 +1680,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .par_iter_mut()
                 .enumerate()
                 .try_for_each(|(index, layer)| {
-                    let painted: Vec<&[edge_paint::Share]> = shares
-                        .iter()
-                        .map(|object| object[index].as_slice())
+                    let painted: Vec<_> = (shares.iter().zip(&weighed))
+                        .map(|(object, (_, becomes))| (object[index].as_slice(), becomes))
                         .collect();
-                    crate::paint::apply(layer, &painted, base, &becomes)
+                    crate::paint::apply(layer, &painted, base)
                 })?;
         }
 

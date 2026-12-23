@@ -650,12 +650,17 @@ impl Project {
     pub fn painted(&self, plate: Option<usize>) -> Vec<Painted> {
         self.printable(plate)
             .filter(|(object, _)| {
+                (object.parts.iter())
+                    .any(|part| part.kind == PartKind::Normal && !part.mesh.triangles.is_empty())
+            })
+            .enumerate()
+            .filter(|(_, (object, _))| {
                 object
                     .parts
                     .iter()
                     .any(|part| part.kind == PartKind::Normal && part.paint.is_some())
             })
-            .map(|(object, instance)| {
+            .map(|(place, (object, instance))| {
                 let mut negative = Mesh::default();
                 append_parts(&mut negative, object, instance, PartKind::Negative, None);
                 let mut facets = Vec::new();
@@ -695,6 +700,7 @@ impl Project {
                 }
                 Painted {
                     name: object.name.clone().unwrap_or_default(),
+                    object: Some(place),
                     negative: (!negative.triangles.is_empty()).then_some(negative),
                     facets,
                     parts,
@@ -917,6 +923,9 @@ impl Project {
 pub struct Painted {
     /// The object's name, for what is said of it.
     pub name: String,
+    /// Its place among [`Project::instance_meshes`], as [`Body::object`]
+    /// has it.
+    pub object: Option<usize>,
     /// What its negative parts take away, when it has any.
     pub negative: Option<Mesh>,
     /// Every triangle of its printed parts with the filament it is
