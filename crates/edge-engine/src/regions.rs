@@ -1163,7 +1163,7 @@ pub(crate) fn note_set(
 /// laid in (`crate::features::brim_filament`; Brim.cpp reads
 /// `brim_type`, `brim_width`, `brim_object_gap`, `brim_use_efc_outline` and
 /// the `brim_ears_*` from each object's config).
-const OBJECT_FOLLOWED: [&str; 9] = [
+const OBJECT_FOLLOWED: [&str; 11] = [
     "brim_ears_detection_length",
     "brim_ears_max_angle",
     "brim_ears_outer_only",
@@ -1172,6 +1172,8 @@ const OBJECT_FOLLOWED: [&str; 9] = [
     "brim_width",
     "brim_object_gap",
     "brim_use_efc_outline",
+    "flush_into_infill",
+    "flush_into_objects",
     "flush_into_support",
 ];
 

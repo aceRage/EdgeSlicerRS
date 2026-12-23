@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -3566,7 +3566,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut surfaces_by,
         mut fills_by,
         shelter,
-        contours,
+        mut contours,
         supports,
         support_islands,
         support_group,
@@ -3593,7 +3593,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         body_keys: _,
         below,
         landings,
-        ground,
+        mut ground,
     } = if layering.plain() {
         object_stage(
             &bodies,
@@ -3695,13 +3695,107 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     for filament in supports_in {
         lineless(filament);
     }
+    // Walls and fill that changes may be flushed into, printing layer by
+    // layer; they ask for no filament themselves.
+    let dissolves = |filament: usize| {
+        (settings.texts("filament_soluble"))
+            .and_then(|own| own.get(filament))
+            .is_some_and(|own| own.trim() == "1")
+    };
+    let mut pieces = match sequence {
+        Some(_) => None,
+        None => crate::flush_into_objects::Pieces::gather(
+            &settings, &own, &regions, &keys, &used, &walls_by, &fills_by, &middles, &dissolves,
+        )?,
+    };
+    // The filaments `all` in the order the first layer takes them by their
+    // pieces there, below.
+    let ranking = |all: &[usize]| -> Result<Vec<usize>, Failure> {
+        let starts: Vec<(&OverRaft, usize)> = (rafts.iter())
+            .filter_map(|raft| {
+                let first = *raft.tops.first()?;
+                let at = (0..layers.len())
+                    .find(|index| (heights.top_of(*index) - first).abs() < 1e-6)?;
+                Some((raft, at))
+            })
+            .collect();
+        let nozzle = settings
+            .floats("nozzle_diameter")?
+            .and_then(|nozzles| nozzles.first().copied().flatten())
+            .unwrap_or(0.4);
+        let line = match settings.float_or_percent("initial_layer_line_width")? {
+            Some(FloatOrPercent::Value(width)) => width,
+            Some(FloatOrPercent::Percent(percent)) => percent / 100.0 * nozzle,
+            None => 0.0,
+        };
+        let mut pieces = Vec::with_capacity(all.len());
+        for filament in all {
+            let kept = (0..used.len())
+                .filter(|slot| used[*slot] == *filament && regions.whole(keys[*slot]))
+                .flat_map(|slot| {
+                    let key = keys[slot];
+                    let raised = (starts.iter())
+                        .filter(move |(raft, _)| raft.keys.contains(&key))
+                        .map(|(_, at)| *at);
+                    std::iter::once(0).chain(raised).map(move |at| (slot, at))
+                })
+                .flat_map(|(slot, at)| match shares.get(slot) {
+                    Some(own) => own[at].as_slice(),
+                    None => layers[at].regions.as_slice(),
+                });
+            let mut smallest = f64::INFINITY;
+            for region in kept {
+                let shrunk = edge_clip::offset(
+                    std::slice::from_ref(region),
+                    -scaled(0.2 * line),
+                    edge_clip::Join::MITER,
+                )?;
+                if !shrunk.is_empty() {
+                    smallest = smallest.min(region.contour.signed_area_mm2().abs());
+                }
+            }
+            pieces.push((*filament, smallest));
+        }
+        // By what each prints the walls of; a tool that prints none there
+        // has no piece, and comes after those that do, the lowest first
+        // (`reorder_extruders`).
+        pieces.retain(|(_, smallest)| smallest.is_finite());
+        Ok(crate::order::first_layer(
+            &pieces,
+            &first_layer_sequence,
+            |filament| filament as u32,
+        ))
+    };
     // The tools: each filament in use once, in order, and the tool each
     // region is printed with.
     let mut tools = used.clone();
     tools.sort_unstable();
     tools.dedup();
-    let tool_of: Vec<usize> = (used.iter())
-        .map(|filament| tools.binary_search(filament).unwrap_or(0))
+    let mut first_of_all = None;
+    if let Some(pieces) = &pieces {
+        // A first layer nothing asks for a filament on is laid in the one
+        // that would go first there.
+        let asked = (0..used.len()).any(|slot| pieces.needs(0, slot))
+            || brims_in.iter().any(Option::is_some)
+            || (support_filament.first())
+                .is_some_and(|lines| lines.iter().any(|filament| *filament != 0));
+        if !asked {
+            first_of_all = ranking(&tools)?.first().or(tools.first()).copied();
+        }
+        tools.retain(|filament| {
+            first_of_all == Some(*filament)
+                || brims_in.contains(&Some(*filament))
+                || support_filament
+                    .iter()
+                    .any(|lines| lines.contains(filament))
+                || (0..used.len()).any(|slot| {
+                    used[slot] == *filament
+                        && (0..layers.len()).any(|index| pieces.needs(index, slot))
+                })
+        });
+    }
+    let mut tool_of: Vec<usize> = (used.iter())
+        .map(|filament| tools.binary_search(filament).unwrap_or(usize::MAX))
         .collect();
     step(watch, Stage::Around)?;
     let started = Instant::now();
@@ -3717,6 +3811,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let on_layer = |filament: usize, index: usize| {
         !walls_by[filament][index].loops.is_empty() || !fills_by[filament][index].is_empty()
     };
+    // Whether a layer needs the filament for it.
+    let asks: BTreeSet<(usize, usize)> = (0..used.len())
+        .flat_map(|slot| (0..layers.len()).map(move |index| (slot, index)))
+        .filter(|(slot, index)| match &pieces {
+            Some(pieces) => pieces.needs(*index, *slot),
+            None => on_layer(*slot, *index),
+        })
+        .collect();
     let tools_on = |index: usize| -> Vec<usize> {
         (0..tools.len())
             .filter(|tool| {
@@ -3725,8 +3827,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 lays_brim
                     || (support_filament.get(index))
                         .is_some_and(|lines| lines.contains(&tools[*tool]))
-                    || (0..used.len())
-                        .any(|filament| tool_of[filament] == *tool && on_layer(filament, index))
+                    || (0..used.len()).any(|filament| {
+                        tool_of[filament] == *tool && asks.contains(&(filament, index))
+                    })
             })
             .collect()
     };
@@ -3980,62 +4083,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let mut ranked = Vec::new();
     if on_bed.len() > 1 || (!rafts.is_empty() && tools.len() > 1) {
-        let starts: Vec<(&OverRaft, usize)> = (rafts.iter())
-            .filter_map(|raft| {
-                let first = *raft.tops.first()?;
-                let at = (0..layers.len())
-                    .find(|index| (heights.top_of(*index) - first).abs() < 1e-6)?;
-                Some((raft, at))
-            })
+        ranked = (ranking(&tools)?.iter())
+            .filter_map(|filament| tools.binary_search(filament).ok())
             .collect();
-        let nozzle = settings
-            .floats("nozzle_diameter")?
-            .and_then(|nozzles| nozzles.first().copied().flatten())
-            .unwrap_or(0.4);
-        let line = match settings.float_or_percent("initial_layer_line_width")? {
-            Some(FloatOrPercent::Value(width)) => width,
-            Some(FloatOrPercent::Percent(percent)) => percent / 100.0 * nozzle,
-            None => 0.0,
-        };
-        let mut pieces = Vec::with_capacity(tools.len());
-        for tool in 0..tools.len() {
-            let kept = (0..used.len())
-                .filter(|slot| tool_of[*slot] == tool && regions.whole(keys[*slot]))
-                .flat_map(|slot| {
-                    let key = keys[slot];
-                    let raised = (starts.iter())
-                        .filter(move |(raft, _)| raft.keys.contains(&key))
-                        .map(|(_, at)| *at);
-                    std::iter::once(0).chain(raised).map(move |at| (slot, at))
-                })
-                .flat_map(|(slot, at)| match shares.get(slot) {
-                    Some(own) => own[at].as_slice(),
-                    None => layers[at].regions.as_slice(),
-                });
-            let mut smallest = f64::INFINITY;
-            for region in kept {
-                let shrunk = edge_clip::offset(
-                    std::slice::from_ref(region),
-                    -scaled(0.2 * line),
-                    edge_clip::Join::MITER,
-                )?;
-                if !shrunk.is_empty() {
-                    smallest = smallest.min(region.contour.signed_area_mm2().abs());
-                }
-            }
-            pieces.push((tool, smallest));
-        }
-        // By what each prints the walls of; a tool that prints none there
-        // has no piece, and comes after those that do, the lowest first
-        // (`reorder_extruders`).
-        pieces.retain(|(_, smallest)| smallest.is_finite());
-        ranked =
-            crate::order::first_layer(&pieces, &first_layer_sequence, |tool| tools[tool] as u32);
         let without = (on_bed.iter().copied()).filter(|tool| !ranked.contains(tool));
         on_bed = (ranked.iter().copied())
             .filter(|tool| on_bed.contains(tool))
             .chain(without)
             .collect();
+    }
+    if on_bed.is_empty()
+        && let Some(tool) = first_of_all.and_then(|filament| tools.binary_search(&filament).ok())
+    {
+        on_bed.push(tool);
     }
     let mut later: Vec<Vec<usize>> = (1..layers.len()).map(tools_on).collect();
     // A raft under everything is laid in the tool that would go first on
@@ -4046,7 +4106,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         && let Some((first, tool)) = (1..layers.len()).find_map(|index| {
             (0..tools.len())
                 .find(|tool| {
-                    (0..used.len()).any(|slot| tool_of[slot] == *tool && on_layer(slot, index))
+                    (0..used.len())
+                        .any(|slot| tool_of[slot] == *tool && asks.contains(&(slot, index)))
                 })
                 .map(|tool| (index - 1, tool))
         })
@@ -4635,6 +4696,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .next()
             .map(|tool| tools[*tool] - 1)
             .filter(|_| sequence.is_none()),
+        pieces.as_mut(),
+        &|pass| orders[pass].iter().map(|tool| tools[*tool] - 1).collect(),
     )?;
     support_tools.settle(
         &supports,
@@ -4834,7 +4897,85 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             purge.ram = None;
         }
     }
-    // Each tool's turn on a layer, as its regions there, in order.
+    // What was flushed into walls and fill prints as a region of its own,
+    // in the filament flushed out of the way, ahead of the rest of it; what
+    // is left without its filament after the rest of the layer's last.
+    // Which of them a slot is.
+    let mut goes: Vec<std::cmp::Ordering> = vec![std::cmp::Ordering::Equal; used.len()];
+    let moved = (pieces.as_ref()).map_or_else(Vec::new, |pieces| {
+        pieces.moved(&|layer| {
+            (orders[passes.anchor(layer)].iter())
+                .map(|tool| tools[*tool] - 1)
+                .collect()
+        })
+    });
+    if !moved.is_empty() {
+        if shares.is_empty() {
+            shares.push(layers.iter().map(|layer| layer.regions.clone()).collect());
+        }
+        let mut sets: BTreeMap<_, BTreeMap<usize, Vec<_>>> = BTreeMap::new();
+        for own in &moved {
+            (sets
+                .entry((!own.first, own.slot, own.filament))
+                .or_default())
+            .entry(own.layer)
+            .or_default()
+            .push(own);
+        }
+        for ((after, slot, filament), by_layer) in sets {
+            goes.push(match after {
+                true => std::cmp::Ordering::Greater,
+                false => std::cmp::Ordering::Less,
+            });
+            keys.push(keys[slot]);
+            used.push(filament + 1);
+            tool_of.push(tools.binary_search(&(filament + 1)).unwrap_or(0));
+            shares.push(vec![Vec::new(); layers.len()]);
+            stages.push(stages[slot].clone());
+            surfaces_by.push(vec![Vec::new(); layers.len()]);
+            if let Some(under) = ground.get(slot).cloned() {
+                ground.push(under);
+            }
+            let mut walls = vec![Perimeters::default(); layers.len()];
+            let mut fills: Vec<Vec<ExtrusionPath>> = vec![Vec::new(); layers.len()];
+            let mut profiles = vec![edge_contour::LayerProfiles::default(); layers.len()];
+            for (layer, own) in by_layer {
+                let from = contours.get(slot).map(|own| &own[layer]);
+                (walls[layer], fills[layer], profiles[layer]) = crate::flush_into_objects::split(
+                    &walls_by[slot][layer],
+                    &fills_by[slot][layer],
+                    from,
+                    &own,
+                    true,
+                );
+            }
+            walls_by.push(walls);
+            fills_by.push(fills);
+            if !contours.is_empty() {
+                contours.push(profiles);
+            }
+        }
+        let mut gone: BTreeMap<(usize, usize), Vec<_>> = BTreeMap::new();
+        for own in &moved {
+            gone.entry((own.slot, own.layer)).or_default().push(own);
+        }
+        for ((slot, layer), own) in gone {
+            let (walls, fills, profiles) = crate::flush_into_objects::split(
+                &walls_by[slot][layer],
+                &fills_by[slot][layer],
+                contours.get(slot).map(|own| &own[layer]),
+                &own,
+                false,
+            );
+            (walls_by[slot][layer], fills_by[slot][layer]) = (walls, fills);
+            if let Some(own) = contours.get_mut(slot) {
+                own[layer] = profiles;
+            }
+        }
+    }
+    let prints_on = |slot: usize, index: usize| {
+        !walls_by[slot][index].loops.is_empty() || !fills_by[slot][index].is_empty()
+    };
     let tool_orders = orders;
     let orders: Vec<Vec<usize>> = (0..tool_orders.len())
         .map(|index| {
@@ -4844,11 +4985,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let mut turns: Vec<usize> = order
                 .iter()
                 .flat_map(|tool| {
-                    let mine: Vec<usize> = (0..used.len())
-                        .filter(|filament| tool_of[*filament] == *tool)
+                    let mut mine: Vec<usize> = (0..used.len())
+                        .filter(|slot| used[*slot] == tools[*tool])
                         .collect();
+                    mine.sort_by_key(|slot| goes[*slot]);
                     let printing: Vec<usize> = (mine.iter().copied())
-                        .filter(|filament| index < layers.len() && on_layer(*filament, index))
+                        .filter(|filament| index < layers.len() && prints_on(*filament, index))
                         .collect();
                     // One that lays only supports there has its turn too.
                     let lays_supports = support_tools.lays(index, tools[*tool], false);
@@ -5320,7 +5462,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         // Not a turn that has only those to lay.
                         .filter(|filament| {
                             !flushed(layer)
-                                || on_layer(**filament, layer)
+                                || prints_on(**filament, layer)
                                 || support_tools.lays(layer, tools[*tool], false)
                         })
                         .map(|filament| (layer, *filament, false)),

@@ -121,13 +121,17 @@ pub(crate) struct Taken {
 /// `laid` is the plastic in each object's body and dense layers there, in
 /// mm³, and none for an object with no support layer or none of its own
 /// layers there; a filament of `keeps_out`, soluble or a support material,
-/// is neither flushed into supports nor out of the nozzle into them. Gives
-/// what each object's supports take and what is left of each change.
+/// is neither flushed into supports nor out of the nozzle into them. The
+/// objects have their `turns` as [`crate::flush_into_objects::turns`] says,
+/// `into` flushing into the walls and fill of each ahead of its supports.
+/// Gives what each object's supports take and what is left of each change.
 pub(crate) fn flush(
     objects: &[Object],
     laid: &[Option<[f64; 2]>],
     changes: &[Change],
     keeps_out: &dyn Fn(usize) -> bool,
+    turns: &[(usize, bool)],
+    into: &mut dyn FnMut(usize, bool, usize, &mut f32) -> bool,
 ) -> (Vec<Taken>, Vec<f32>) {
     let mut taken = vec![Taken::default(); objects.len()];
     let left = (changes.iter())
@@ -136,8 +140,12 @@ pub(crate) fn flush(
             if left <= 0.0 || keeps_out(change.old) || keeps_out(change.new) {
                 return left;
             }
-            for ((object, laid), taken) in objects.iter().zip(laid).zip(&mut taken) {
-                let Some([body, dense]) = *laid else {
+            for &(at, done) in turns {
+                if into(at, done, change.new, &mut left) {
+                    return 0.0;
+                }
+                let (object, taken) = (&objects[at], &mut taken[at]);
+                let Some([body, dense]) = laid[at] else {
                     continue;
                 };
                 let off =
@@ -213,6 +221,8 @@ pub(crate) fn plan(
     group_of: &[usize],
     changes: &mut [Vec<edge_tower::Change>],
     first: Option<usize>,
+    mut pieces: Option<&mut crate::flush_into_objects::Pieces>,
+    order: &dyn Fn(usize) -> Vec<usize>,
 ) -> Result<Flushes, Failure> {
     let mut flushes = Flushes {
         taken: Vec::new(),
@@ -221,8 +231,11 @@ pub(crate) fn plan(
     };
     let wide = Object::read(settings, &[], false)?;
     let purges = tower.enabled && (tower.bambu_tower || tower.purge_in_tower);
-    let Some(first) = first.filter(|_| purges && supports.iter().any(|lines| !lines.is_empty()))
-    else {
+    let Some(first) = first.filter(|_| {
+        // What a flush may go into is put in order beside any tower.
+        (tower.enabled && pieces.is_some())
+            || (purges && supports.iter().any(|lines| !lines.is_empty()))
+    }) else {
         return Ok(flushes);
     };
     let group_at = |layer: usize, line: usize| -> usize {
@@ -304,6 +317,10 @@ pub(crate) fn plan(
     if let Some(map) = nozzles {
         held.insert(map.nozzle(first), first);
     }
+    let turns = crate::flush_into_objects::turns(alike, &|copy| {
+        (pieces.as_ref()).is_some_and(|pieces| pieces.takes[copy].all)
+    });
+    let last = changes.iter().rposition(|changes| !changes.is_empty());
     for (pass, changes) in changes.iter_mut().enumerate() {
         let volumes: Vec<Change> = (changes.iter())
             .filter_map(|change| {
@@ -360,7 +377,21 @@ pub(crate) fn plan(
                 }
             }
         }
-        let (taken, left) = flush(&objects, &laid, &volumes, &keeps_out);
+        let (members, order) = (passes.members(pass).collect::<Vec<_>>(), order(pass));
+        let (taken, left) = flush(
+            &objects,
+            &laid,
+            &volumes,
+            &keeps_out,
+            &turns,
+            &mut |copy, done, new, left| {
+                (pieces.as_mut())
+                    .is_some_and(|pieces| pieces.flush(&members, copy, done, &order, new, left))
+            },
+        );
+        if let Some(pieces) = pieces.as_mut().filter(|_| Some(pass) <= last) {
+            pieces.settle(&members, &order, &keeps_out);
+        }
         let of_a_change = changes.iter_mut().filter(|change| change.old.is_some());
         flushes.left.push(
             (of_a_change.zip(volumes.iter().zip(left)))
@@ -406,6 +437,24 @@ mod tests {
         Change { old, new, volume }
     }
 
+    /// Without anything flushed into walls and fill.
+    fn flushed(
+        objects: &[Object],
+        laid: &[Option<[f64; 2]>],
+        changes: &[Change],
+        keeps_out: &dyn Fn(usize) -> bool,
+    ) -> (Vec<Taken>, Vec<f32>) {
+        let turns: Vec<_> = (0..objects.len()).map(|at| (at, true)).collect();
+        flush(
+            objects,
+            laid,
+            changes,
+            keeps_out,
+            &turns,
+            &mut |_, _, _, _| false,
+        )
+    }
+
     fn taken(body: Option<usize>, dense: Option<usize>) -> Taken {
         Taken { body, dense }
     }
@@ -415,7 +464,7 @@ mod tests {
         // The first object's body takes 30 of 100, its dense layers 20, the
         // second's body the rest, though there is more of it; its dense
         // layers wait for the next change.
-        let (all, left) = flush(
+        let (all, left) = flushed(
             &[ANY, ANY],
             &[Some([30.0, 20.0]), Some([80.0, 10.0])],
             &[change(0, 1, 100.0), change(1, 2, 25.0)],
@@ -428,7 +477,7 @@ mod tests {
     #[test]
     fn a_named_filament_and_an_empty_layer_take_nothing() {
         let named = Object { body: false, ..ANY };
-        let (all, left) = flush(
+        let (all, left) = flushed(
             &[named, ANY],
             &[Some([30.0, 20.0]), None],
             &[change(0, 1, 100.0)],
@@ -442,11 +491,11 @@ mod tests {
     fn soluble_and_support_filaments_are_not_flushed_into_supports() {
         let laid = [Some([30.0, 20.0])];
         for change in [change(0, 1, 100.0), change(1, 0, 100.0)] {
-            let (all, left) = flush(&[ANY], &laid, &[change], &|filament| filament == 1);
+            let (all, left) = flushed(&[ANY], &laid, &[change], &|filament| filament == 1);
             assert_eq!((all, left), (vec![taken(None, None)], vec![100.0]));
         }
         // Nothing to flush: nothing taken.
-        let (all, left) = flush(&[ANY], &laid, &[change(0, 1, 0.0)], &|_| false);
+        let (all, left) = flushed(&[ANY], &laid, &[change(0, 1, 0.0)], &|_| false);
         assert_eq!((all, left), (vec![taken(None, None)], vec![0.0]));
     }
 
@@ -459,7 +508,7 @@ mod tests {
         };
         let laid = [Some([30.0, 20.0])];
         let changes = [change(0, 1, 50.0), change(1, 2, 50.0), change(2, 0, 50.0)];
-        let (all, left) = flush(&[own], &laid, &changes, &|_| false);
+        let (all, left) = flushed(&[own], &laid, &changes, &|_| false);
         assert_eq!(all, [taken(Some(0), None)]);
         assert_eq!(left, [50.0, 50.0, 20.0]);
     }

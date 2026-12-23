@@ -41,7 +41,7 @@ pub(crate) const KEYS: [&str; 7] = [
 pub(crate) struct Features {
     pub(crate) wall: usize,
     outer: usize,
-    sparse: usize,
+    pub(crate) sparse: usize,
     solid: usize,
     top: usize,
     bottom: usize,
