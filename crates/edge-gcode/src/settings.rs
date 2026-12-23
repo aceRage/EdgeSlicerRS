@@ -1125,9 +1125,8 @@ impl PrintSettings {
                 }
             })
         };
-        let adaptive_advance = if settings.flag("enable_pressure_advance")?.unwrap_or(false)
-            && flag("adaptive_pressure_advance", false)?
-        {
+        let sets_advance = flag("enable_pressure_advance", false)?;
+        let adaptive_advance = if sets_advance && flag("adaptive_pressure_advance", false)? {
             let measured = first_text("adaptive_pressure_advance_model")
                 .map(|text| unescaped(text))
                 .unwrap_or_default();
@@ -1856,9 +1855,9 @@ impl PrintSettings {
                 Some(_) => Some(edge_time::Limits::from_settings(settings)?),
                 None => None,
             },
-            pressure_advance: match settings.flag("enable_pressure_advance")? {
-                Some(true) => Some(number("pressure_advance", 0.02)?),
-                _ => None,
+            pressure_advance: match sets_advance {
+                true => Some(number("pressure_advance", 0.02)?),
+                false => None,
             },
             adaptive_advance,
             machine_start_gcode: template("machine_start_gcode"),
@@ -3987,6 +3986,32 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         assert_eq!(listed, ["0.8", "1.5"]);
+    }
+
+    /// Each filament says for itself whether its pressure advance is set
+    /// (GCode.cpp `set_filament_pressure_advance`).
+    #[test]
+    fn each_filament_has_its_own_pressure_advance_switch() {
+        let advances = |switches: &str| -> Vec<(Option<f64>, bool)> {
+            let settings = Settings::from_json(&format!(
+                r#"{{"enable_pressure_advance": {switches}, "pressure_advance": ["0.03", "0.05"],
+                    "adaptive_pressure_advance": ["1", "1"],
+                    "adaptive_pressure_advance_model": ["0.04,3,1000\n0.03,9,1000", "0.04,3,1000\n0.03,9,1000"]}}"#
+            ))
+            .unwrap();
+            (0..2)
+                .map(|filament| PrintSettings::for_filament(&settings, filament).unwrap())
+                .map(|s| (s.pressure_advance, s.adaptive_advance.is_some()))
+                .collect()
+        };
+        assert_eq!(
+            advances(r#"["0", "1"]"#),
+            [(None, false), (Some(0.05), true)]
+        );
+        assert_eq!(
+            advances(r#"["1", "0"]"#),
+            [(Some(0.03), true), (None, false)]
+        );
     }
 }
 
