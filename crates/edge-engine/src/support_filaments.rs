@@ -49,7 +49,7 @@ pub(crate) fn taken(
 /// takes that off them.
 pub(crate) fn woven(supports: &[Vec<ExtrusionPath>]) -> Vec<Vec<bool>> {
     (supports.iter())
-        .map(|lines| (lines.iter().map(|line| line.part == edge_support::WOVEN)).collect())
+        .map(|lines| (lines.iter().map(|line| edge_support::is_stripe(line.part))).collect())
         .collect()
 }
 

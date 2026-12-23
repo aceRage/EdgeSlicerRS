@@ -544,6 +544,8 @@ pub const WOVEN: u32 = u32::MAX - 1;
 /// chosen for it ([`made_for`]): one planned for it, or the one it leans on.
 const PLANNED: u32 = 1 << 29;
 const LEANS: u32 = 1 << 30;
+/// And, on nozzles of two sizes, a body stripe of a woven layer.
+const STRIPE: u32 = 1 << 28;
 
 /// The filament a line of `part` is made for where, on nozzles of two
 /// sizes, none is chosen for it, and whether that one has to lay it: it
@@ -554,8 +556,14 @@ pub fn made_for(part: u32) -> Option<(u32, bool)> {
     if part >= 2 * LEANS {
         return None;
     }
-    let own = part & !(LEANS | PLANNED);
+    let own = part & !(LEANS | PLANNED | STRIPE);
     (own != part).then_some((own, part & PLANNED != 0))
+}
+
+/// Whether a line of `part` is one of the body's stripes in a woven layer
+/// that no filament is chosen for.
+pub fn is_stripe(part: u32) -> bool {
+    part == WOVEN || (part < 2 * LEANS && part & STRIPE != 0)
 }
 
 /// No annotations, for a [`Job`] made without any.

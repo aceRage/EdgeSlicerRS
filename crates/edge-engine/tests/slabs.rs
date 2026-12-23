@@ -1034,6 +1034,40 @@ fn no_change_is_made_for_a_supports_body_alone() {
     }
 }
 
+/// The body's stripes in woven layers are never in the dense layers'
+/// filament, also where the walls and fill of the object they are for were
+/// flushed into: on those layers a change is made for them.
+#[test]
+fn the_stripes_of_woven_layers_take_no_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_shelves(dir.path(), 3.2);
+    let into = [("flush_into_objects".into(), Some("1".into()))];
+    for at in 0..2 {
+        let object = model.objects()[at].id();
+        model.set_object_settings(None, object, &into).unwrap();
+    }
+    let set = r#"{"enable_support": "1", "support_type": "normal(auto)",
+        "support_interface_filament": "1", "support_interface_top_layers": "4",
+        "support_interface_interlock": "1"}"#;
+    let found = supports_of(&sliced(&model, set).unwrap());
+    // The contact is on the layer that ends at 3.0 mm, and two are woven
+    // under it.
+    for woven in [2.6, 2.8] {
+        let body = |tool: u32| -> f64 {
+            (found.iter())
+                .filter(|one| (one.0 - woven).abs() < 1e-6 && one.1 == tool && !one.2)
+                .map(|one| one.5)
+                .sum()
+        };
+        assert!(
+            body(0) == 0.0 && body(1) > 1.0,
+            "{woven}: {} {}",
+            body(0),
+            body(1)
+        );
+    }
+}
+
 /// Each object stands on a raft from its own nozzle, but where a layer of
 /// it is higher than that lays: the 0.4's at most 0.28 mm.
 #[test]

@@ -2397,6 +2397,7 @@ fn a_filament_chosen_for_supports_lays_them_as_wide_as_its_nozzle() {
 #[test]
 fn woven_layers_are_kept_out_of_slabs() {
     let layers = post_and_cap();
+    let is_body = |line: &ExtrusionPath| line.role == Role::Support;
     for (kind, style) in [
         ("normal(auto)", "grid"),
         ("tree(auto)", "tree_organic"),
@@ -2438,7 +2439,15 @@ fn woven_layers_are_kept_out_of_slabs() {
                     let width = [0.82, 0.42][nozzle];
                     assert!(!lines.is_empty(), "{what}, layer {layer}");
                     for line in lines {
-                        assert_eq!(line.part as usize, nozzle + 1, "{what}, layer {layer}");
+                        // The body's by no choice of a filament, but asked
+                        // for in this one all the same, and so by a mark.
+                        let by = nozzle as u32 + 1;
+                        let asked = match is_body(line) {
+                            true => crate::made_for(line.part) == Some((by, true)),
+                            false => line.part == by,
+                        };
+                        assert!(asked, "{what}, layer {layer}: {}", line.part);
+                        assert_eq!(crate::is_stripe(line.part), is_body(line), "{what}");
                         assert!((line.flow.width - width).abs() < 1e-6, "{what}");
                         assert!((line.flow.height - 0.2).abs() < 1e-6, "{what}");
                     }
@@ -2462,7 +2471,7 @@ fn a_contacts_loop_is_as_high_as_its_slab() {
     let looped = by_nozzles(&mushroom(), &settings, &nozzles);
     assert_ne!(plain[8], looped[8]);
     for line in &looped[8] {
-        assert_eq!(line.part, 1);
+        assert_eq!(crate::made_for(line.part), Some((1, true)));
         assert!(
             (line.flow.height - 0.4).abs() < 1e-6,
             "{}",

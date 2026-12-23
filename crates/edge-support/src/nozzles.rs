@@ -468,6 +468,16 @@ impl Job<'_> {
                 body = nozzles.line(at, self.height_of(index), index == 0, self.settings)?;
             }
         }
+        // They are asked for in their own filament: no change is flushed into
+        // the body of a woven layer, nor do they go with whatever is laid
+        // beside them, which may be the dense layers' (ToolOrdering.cpp
+        // `mark_wiping_extrusions`, `collect_extruders`).
+        if self
+            .nozzles
+            .is_some_and(|nozzles| nozzles.chosen(Kind::Body).is_none())
+        {
+            body.mark = crate::PLANNED | crate::STRIPE;
+        }
         Ok(Stripes {
             spacing: self.stripe_spacing(own)?,
             body,
