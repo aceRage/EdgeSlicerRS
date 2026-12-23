@@ -20,7 +20,7 @@ use edge_tower::{Tower, TowerSettings};
 use rayon::prelude::*;
 
 use crate::features::Features;
-use crate::{Failure, Job, Stage, Watcher, load::shift};
+use crate::{Failure, Job, Stage, Watcher};
 
 /// How long each stage took.
 #[derive(Clone, Copy, Debug, Default)]
@@ -859,17 +859,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tools: put_on_tools,
     } = job;
     let names = crate::Names::new(put_on_tools.as_deref());
-    let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
+    let (mut bodies, mut objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
     let instance_labels = loaded.labels;
     let plate_name = loaded.plate_name;
-    let brim_ears = loaded.brim_ears;
-    let object_middles = loaded.middles;
-    let negatives = loaded.negatives;
-    let seam_parts = loaded.parts;
-    let painted = loaded.painted;
+    let mut brim_ears = loaded.brim_ears;
+    let mut object_middles = loaded.middles;
+    let mut negatives = loaded.negatives;
+    let mut seam_parts = loaded.parts;
+    let mut painted = loaded.painted;
     let first_layer_sequence = loaded.first_layer_sequence;
     let custom_gcode = loaded.custom_gcode;
-    let own = loaded.own;
+    let mut own = loaded.own;
     let (min, max) = loaded.bounds;
 
     // Nozzles of two sizes: a first layer only the larger prints on the bed
@@ -1062,7 +1062,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 None => Some(edge_3mf::lone_cut(&body.solid, [x, y, 0.0])),
             })
             .collect();
-        shift(&mut bodies, x, y);
+        crate::load::Standing {
+            bodies: &mut bodies,
+            painted: &mut painted,
+            objects: &mut objects,
+            middles: &mut object_middles,
+            negatives: &mut negatives,
+            brim_ears: &mut brim_ears,
+            parts: &mut seam_parts,
+            own: &mut own,
+        }
+        .shift(x, y);
         for (body, cut) in bodies.iter_mut().zip(cuts) {
             if cut.is_some() {
                 body.cut = cut;
