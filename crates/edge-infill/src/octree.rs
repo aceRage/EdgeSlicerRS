@@ -351,6 +351,114 @@ pub struct OctreeObject {
     pub spacings: Vec<OctreeSpacing>,
 }
 
+/// Triangles that cover `area` at the height `z`, in mm from `origin`, for
+/// [`OctreeObject::spanned`].
+///
+/// A tree only asks where the area is, so any triangles over it do, and
+/// there is no area this cannot cover: one whose outline touches or crosses
+/// itself, as rounding to a nanometre leaves the end of a thin sliver, is
+/// covered where it winds round (the reference's tessellator takes such
+/// too, `triangulate_expolygon_3d`). It is cut level with every corner into
+/// pieces between two sides, each as tall as the same two sides bound it.
+pub fn flat_triangles(area: &ExPolygon, origin: Point2, z: f64) -> Vec<Triangle> {
+    // Each side from its lower to its upper end, and which way it ran.
+    struct Side {
+        low: Point2,
+        high: Point2,
+        up: i32,
+    }
+    impl Side {
+        fn x_at(&self, y: f64) -> f64 {
+            let rise = (self.high.y - self.low.y) as f64;
+            let share = (y - self.low.y as f64) / rise;
+            self.low.x as f64 + share * (self.high.x - self.low.x) as f64
+        }
+    }
+    let mut sides: Vec<Side> = Vec::new();
+    for ring in area.rings() {
+        for (at, &from) in ring.points.iter().enumerate() {
+            let to = ring.points[(at + 1) % ring.points.len()];
+            if from.y != to.y {
+                let (low, high, up) = if from.y < to.y {
+                    (from, to, 1)
+                } else {
+                    (to, from, -1)
+                };
+                sides.push(Side { low, high, up });
+            }
+        }
+    }
+    sides.sort_by_key(|side| (side.low.y, side.low.x, side.high.y, side.high.x, side.up));
+    let mut levels: Vec<Coord> = (sides.iter())
+        .flat_map(|side| [side.low.y, side.high.y])
+        .collect();
+    levels.sort_unstable();
+    levels.dedup();
+
+    let mut out = Vec::new();
+    let mut lay = |left: &Side, right: &Side, from: Coord, to: Coord| {
+        let corner = |side: &Side, y: Coord| {
+            [
+                (side.x_at(y as f64) - origin.x as f64) / UNITS_PER_MM,
+                (y - origin.y) as f64 / UNITS_PER_MM,
+                z,
+            ]
+        };
+        let [a, b] = [left, right].map(|side| corner(side, from));
+        let [d, c] = [left, right].map(|side| corner(side, to));
+        out.extend(
+            [[a, b, c], [a, c, d]]
+                .into_iter()
+                .filter(|[a, b, c]| a != b && b != c && a != c),
+        );
+    };
+    // The pieces that go on, by their sides, with where each began.
+    let mut open: Vec<(usize, usize, Coord)> = Vec::new();
+    let mut across: Vec<usize> = Vec::new();
+    let mut next = 0;
+    for band in levels.windows(2) {
+        let [from, to] = [band[0], band[1]];
+        across.retain(|side| sides[*side].high.y > from);
+        while next < sides.len() && sides[next].low.y == from {
+            across.push(next);
+            next += 1;
+        }
+        let middle = 0.5 * (from as f64 + to as f64);
+        across.sort_by(|a, b| {
+            (sides[*a].x_at(middle).total_cmp(&sides[*b].x_at(middle))).then(a.cmp(b))
+        });
+        // An outline runs anticlockwise: down its left side.
+        let mut now = Vec::with_capacity(open.len());
+        let (mut round, mut left) = (0, 0);
+        for &side in &across {
+            let before = round;
+            round -= sides[side].up;
+            if before <= 0 && round > 0 {
+                left = side;
+            } else if before > 0 && round <= 0 {
+                now.push((left, side));
+            }
+        }
+        let mut going = Vec::with_capacity(now.len());
+        for (left, right) in now {
+            let began = (open
+                .iter()
+                .position(|piece| (piece.0, piece.1) == (left, right)))
+            .map_or(from, |at| open.swap_remove(at).2);
+            going.push((left, right, began));
+        }
+        for (left, right, began) in std::mem::replace(&mut open, going) {
+            lay(&sides[left], &sides[right], began, from);
+        }
+    }
+    if let Some(&top) = levels.last() {
+        for (left, right, began) in open {
+            lay(&sides[left], &sides[right], began, top);
+        }
+    }
+    out
+}
+
 /// Each layer's outlines of an object, with the body each is of.
 type Islands = Vec<Vec<(ExPolygon, usize)>>;
 
@@ -710,6 +818,87 @@ mod tests {
         let spanned = Octree::new(&part, &bridge, 1.0, true);
         assert!(at(&spanned, 19.8) > 2.0 * at(&support, 19.8));
         assert!(at(&spanned, 0.2) < 0.5 * at(&spanned, 19.8));
+    }
+
+    /// How much some flat triangles cover, in mm².
+    fn covered(triangles: &[Triangle]) -> f64 {
+        (triangles.iter())
+            .map(|[a, b, c]| {
+                0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs()
+            })
+            .sum()
+    }
+
+    fn ring(points: &[(f64, f64)]) -> edge_geom::Polygon {
+        edge_geom::Polygon {
+            points: (points.iter())
+                .map(|(x, y)| Point2::from_mm(*x, *y))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn triangles_cover_an_area_but_for_its_holes() {
+        let area = ExPolygon {
+            contour: ring(&[
+                (10.0, 10.0),
+                (30.0, 10.0),
+                (30.0, 20.0),
+                (20.0, 14.0),
+                (10.0, 20.0),
+            ]),
+            holes: vec![ring(&[
+                (12.0, 11.0),
+                (12.0, 13.0),
+                (15.0, 13.0),
+                (15.0, 11.0),
+            ])],
+        };
+        let triangles = flat_triangles(&area, Point2::from_mm(10.0, 10.0), 3.0);
+        assert!((covered(&triangles) - (200.0 - 60.0 - 6.0)).abs() < 1e-9);
+        for [x, y, z] in triangles.iter().flatten() {
+            assert!((0.0..=20.0).contains(x) && (0.0..=10.0).contains(y) && *z == 3.0);
+        }
+        // None has its middle in the hole.
+        for [a, b, c] in &triangles {
+            let [x, y] = [0, 1].map(|k| (a[k] + b[k] + c[k]) / 3.0);
+            assert!(
+                !((2.0..5.0).contains(&x) && (1.0..3.0).contains(&y)),
+                "{x} {y}"
+            );
+        }
+    }
+
+    /// One end of a 3DBenchy's bridge with one wall: the sliver's first side
+    /// crosses its last by a fifth of a nanometre. Ear cutting
+    /// (`edge_mesh::earcut`) refuses it.
+    #[test]
+    fn an_outline_that_crosses_itself_by_a_hair_is_covered() {
+        let area = ExPolygon {
+            contour: ring(&[
+                (1.80535, -8.899676),
+                (1.803528, -8.91422),
+                (0.97912, -8.830169),
+                (0.979121, -8.830169),
+                (1.953656, -8.929526),
+                (2.943077, -9.00132),
+                (9.334422, -9.360158),
+                (9.385397, -9.311945),
+                (9.387639, 0.0),
+                (1.80535, 0.0),
+            ]),
+            holes: Vec::new(),
+        };
+        let triangles = flat_triangles(&area, Point2 { x: 0, y: 0 }, 0.0);
+        let whole: f64 = {
+            let points = &area.contour.points;
+            (0..points.len())
+                .map(|at| (points[at], points[(at + 1) % points.len()]))
+                .map(|(a, b)| 0.5 * (a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64))
+                .sum::<f64>()
+                / (UNITS_PER_MM * UNITS_PER_MM)
+        };
+        assert!(whole > 60.0 && (covered(&triangles) - whole).abs() < 1e-4);
     }
 
     #[test]
