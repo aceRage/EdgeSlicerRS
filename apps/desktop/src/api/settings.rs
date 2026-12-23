@@ -1241,9 +1241,14 @@ fn described(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filaments:
     answer
 }
 
-fn worked_out(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filaments: usize) -> Value {
+fn worked_out(
+    id: u32,
+    mut asked: Asked,
+    choices: &Choices,
+    basis: &Basis,
+    filaments: usize,
+) -> Value {
     let book = pages(asked.book);
-    let mut values = preset_values(asked, choices, basis);
     let set = overrides(choices, basis);
     let followed = edge_engine::followed_in(
         &basis.chosen,
@@ -1257,6 +1262,10 @@ fn worked_out(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filaments
         .unwrap_or_else(|_| set.settings.clone());
     let extruders = printer_rules::extruders(&settled);
     let (process, layout) = basis.flows();
+    if asked.book == Book::Process {
+        asked.view = layout.honest(&settled, asked.view);
+    }
+    let mut values = preset_values(asked, choices, basis);
     let (toggles, labels) = match asked.book {
         Book::Process => (
             rules::toggles(&layout.as_seen(&settled, asked.view), filaments, true),
@@ -1272,13 +1281,14 @@ fn worked_out(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filaments
     // Every setting set by hand, whichever of its values.
     let mut touched: BTreeSet<String> = own.keys().cloned().collect();
     if asked.book == Book::Process {
+        let read = edge_engine::with_flows(&settled, &basis.chosen, &set);
         let all = layout.spread(&own, process);
         let set: Vec<&String> = (all.keys())
             .filter(|name| layout.takes(name, process))
             .collect();
         touched = set.iter().map(|name| address(name).0.to_owned()).collect();
         let changed = set.iter().filter_map(|name| flows::split(name).1).collect();
-        flows = layout.json(&settled, asked.view, filaments, &changed);
+        flows = layout.json(&read, asked.view, filaments, &changed);
         // What is set of the values shown, by the setting's own name; of
         // both flows' the Standard one, set where either is.
         own = touched

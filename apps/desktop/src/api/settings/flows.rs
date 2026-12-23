@@ -451,11 +451,6 @@ impl Layout {
                 })
             })
             .collect();
-        let differ = PER_NOZZLE_PROCESS_KEYS.iter().any(|key| {
-            let value = settled.get(key);
-            let of = |flow| self.get(value, Place { nozzle, flow });
-            of(Flow::High).is_some_and(|high| Some(high) != of(Flow::Standard))
-        });
         json!({
             "flows": flows,
             "nozzles": nozzles,
@@ -465,8 +460,38 @@ impl Layout {
                 _ => STANDARD,
             },
             "nozzle": nozzle + 1,
-            "differ": differ,
+            "differ": self.differ(settled, nozzle),
         })
+    }
+
+    /// Whether a nozzle's two flows have a value that is not the same.
+    fn differ(&self, settled: &Settings, nozzle: usize) -> bool {
+        PER_NOZZLE_PROCESS_KEYS.iter().any(|key| {
+            let value = settled.get(key);
+            let of = |flow| self.get(value, Place { nozzle, flow });
+            of(Flow::High).is_some_and(|high| Some(high) != of(Flow::Standard))
+        })
+    }
+
+    /// The view to answer for: both flows are shown as one only while
+    /// their values are alike, else a speed would be shown that one of
+    /// them does not print with. A value given back to the preset, an undo
+    /// or another preset can set them apart; Standard is shown then. The
+    /// reference keeps them alike by writing Standard's saved value into
+    /// High flow when one is given back (Tab.cpp
+    /// `maybe_dual_write_flow_variant`), which leaves High flow changed.
+    pub(super) fn honest(&self, settled: &Settings, view: View) -> View {
+        let nozzle = (self
+            .seen(value_in(settled, "outer_wall_speed"), view)
+            .first())
+        .map_or(0, |place| place.nozzle);
+        if view.shown == Shown::Both && self.differ(settled, nozzle) {
+            return View {
+                shown: Shown::Standard,
+                ..view
+            };
+        }
+        view
     }
 }
 

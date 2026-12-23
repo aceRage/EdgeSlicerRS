@@ -280,6 +280,30 @@ fn which_filaments_read_a_flow_follows_the_nozzles() {
     assert_eq!(readers(), (json!([1]), json!([])));
 }
 
+/// A Bambu process names its flows by its slots only; a slice with the
+/// preset derives them, and so does what the page says.
+#[test]
+fn a_bambu_filament_at_high_flow_reads_the_high_flow_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = on(&session, H2D);
+    let readers = || {
+        let answer = ask(&session, "process", json!({ "project": id }));
+        let of = |flow: usize| answer["flows"]["flows"][flow]["filaments"].clone();
+        (of(0), of(1))
+    };
+    for (nozzle, flow) in [(1, "Standard"), (2, "Standard")] {
+        let args = json!({ "project": id, "nozzle": nozzle, "flow": flow });
+        ask(&session, "nozzle_set", args);
+    }
+    assert_eq!(readers(), (json!([1]), json!([])));
+    for nozzle in [1, 2] {
+        let args = json!({ "project": id, "nozzle": nozzle, "flow": "High Flow" });
+        ask(&session, "nozzle_set", args);
+    }
+    assert_eq!(readers(), (json!([]), json!([1])));
+}
+
 #[test]
 fn copying_makes_the_flows_alike() {
     let dir = tempfile::tempdir().unwrap();
@@ -298,6 +322,17 @@ fn copying_makes_the_flows_alike() {
         &sliced_with(&session, id, "outer_wall_speed")[..2],
         ["200", "200"]
     );
+    // One value given back to the preset sets the flows apart: they are no
+    // longer shown as one.
+    set(&session, id, "both", "outer_wall_speed", json!(111));
+    let apart = set(&session, id, "both", "outer_wall_speed", Value::Null);
+    assert_eq!(
+        &sliced_with(&session, id, "outer_wall_speed")[..2],
+        ["200", "500"]
+    );
+    assert_eq!(apart["flows"]["differ"], true);
+    assert_eq!(apart["flows"]["flow"], "standard");
+    assert_eq!(apart["values"]["outer_wall_speed"], "200");
     let reset = ask(
         &session,
         "process_set",

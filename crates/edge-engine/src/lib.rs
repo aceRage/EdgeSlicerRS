@@ -79,7 +79,7 @@ pub use edge_mesh::boolean::Op as BooleanOp;
 /// meets, for the painting tools of whoever shows a model.
 pub use edge_mesh::{Mesh, raycast, remesh, selector, simplify};
 pub use edge_slice::layering::EditAction;
-pub use followed::{Followed, followed, followed_in, settled};
+pub use followed::{Followed, followed, followed_in, settled, with_flows};
 pub use grouping::Grouped;
 pub use job::{BedType, Chosen, Job, Overrides, Sourced, prepare, prepare_noted};
 pub use layering::{ObjectLayers, ProfileEdit};

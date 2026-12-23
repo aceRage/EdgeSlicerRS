@@ -778,6 +778,9 @@ function takeAnswer(book, answer, asked) {
   book.taken = asked;
   for (const list of ['hidden', 'off', 'unread']) answer[list] = new Set(answer[list]);
   book.answer = answer;
+  // "Both" ends where the flows' values part (given back, undone).
+  const picked = state.project && kept(state.project.id).flows;
+  if (book.kind === 'process' && answer.flows && picked && picked.flow === 'both') picked.flow = answer.flows.flow;
   return true;
 }
 
