@@ -519,14 +519,11 @@ impl TowerSettings {
             .flatten()
             .and_then(|values| values.first().copied().flatten())
             .unwrap_or(defaults.flush_multiplier);
-        if enabled && single_nozzle {
-            if bambu_tower {
-                // Said below, with the rest of what that tower leaves out.
-            }
+        if enabled {
             // Where the reference would flush into the print instead
-            // (ToolOrdering.cpp `mark_wiping_extrusions`). Into supports,
-            // so does the engine.
-            if purge_in_tower || bambu_tower {
+            // (ToolOrdering.cpp `mark_wiping_extrusions`), on Bambu's tower
+            // from two nozzles too. Into supports, so does the engine.
+            if bambu_tower || (single_nozzle && purge_in_tower) {
                 let into = if bambu_tower {
                     "the printer's own purge"
                 } else {
@@ -4944,6 +4941,17 @@ mod tests {
             .map(|note| note.split(' ').next().unwrap())
             .collect();
         assert_eq!(said, ["flush_into_infill"]);
+        // Nor on Bambu's tower for two nozzles, a filament on each.
+        let two = read(
+            r#"{"enable_prime_tower": "1", "single_extruder_multi_material": "0",
+            "wipe_tower_type": "type1", "flush_into_objects": "1"}"#,
+        );
+        assert!(two.bambu_tower);
+        assert!(
+            (two.unsupported.iter()).any(|note| note.starts_with("flush_into_objects")),
+            "{:?}",
+            two.unsupported
+        );
         // With nothing rammed, pressure advance is left alone as it is there.
         let pressure = read(
             r#"{"enable_prime_tower": "1", "enable_change_pressure_when_wiping": "1",
