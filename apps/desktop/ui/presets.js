@@ -343,7 +343,9 @@ const Presets = (() => {
         if (group.title) body.append(el('tr', { className: 'pc-group' }, el('th', { colSpan: span, scope: 'rowgroup', textContent: t(group.title) })));
         for (const row of group.rows) {
           const option = data.options[row.key.split('#')[0]];
-          const name = option ? option.label : t(row.label);
+          const label = option ? option.label : t(row.label);
+          // A process's value for one nozzle flow says which.
+          const name = row.flow ? `${label} (${t(row.flow)}${row.nozzle ? `, T${row.nozzle}` : ''})` : label;
           const [old, now] = await Promise.all([valueShown(kind, row.key, row.old), valueShown(kind, row.key, row.new)]);
           const cells = [
             el('td', { textContent: name, title: row.key }),

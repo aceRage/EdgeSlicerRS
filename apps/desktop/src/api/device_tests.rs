@@ -1140,11 +1140,8 @@ fn a_moonraker_that_does_not_answer_or_wants_another_key_is_offline_without_the_
         (read["online"].clone(), read["said"].clone()),
         (json!(false), json!("Offline"))
     );
-    assert!(
-        probe
-            .refused("device_command", json!({ "action": "home" }))
-            .contains("Could not connect")
-    );
+    let refused = probe.refused("device_command", json!({ "action": "home" }));
+    assert!(hosts_mock::nothing_answered(&refused), "{refused}");
     // A printer that hangs.
     let silent = hosts_mock::Silent::start();
     let probe = Probe::on_host(U1, &format!("127.0.0.1:{}", silent.port), None);

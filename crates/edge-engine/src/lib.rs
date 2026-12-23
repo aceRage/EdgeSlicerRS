@@ -36,6 +36,7 @@ mod layer_heights;
 mod layering;
 mod load;
 mod model;
+mod names;
 mod neighbours;
 mod nozzle_process;
 mod nozzle_set;
@@ -83,7 +84,7 @@ pub use edge_mesh::boolean::Op as BooleanOp;
 /// meets, for the painting tools of whoever shows a model.
 pub use edge_mesh::{Mesh, raycast, remesh, selector, simplify};
 pub use edge_slice::layering::EditAction;
-pub use followed::{Followed, followed, followed_in, settled};
+pub use followed::{Followed, followed, followed_in, settled, with_flows};
 pub use grouping::Grouped;
 pub use job::{BedType, Chosen, Job, Overrides, Sourced, prepare, prepare_noted};
 pub use layering::{ObjectLayers, ProfileEdit};
@@ -100,6 +101,7 @@ pub use model::{
     ObjectBoolean, OrientScope, Oriented, PlateSettings, PlateStamp, Prepared, Reach, Saved,
     Saving, Shape, connector_mesh, open_edges, own_settings, project_settings,
 };
+pub use names::Names;
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;

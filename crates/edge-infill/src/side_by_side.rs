@@ -22,6 +22,7 @@ pub(crate) fn takes_several(pattern: Pattern) -> bool {
             | Pattern::Hilbert
             | Pattern::Archimedean
             | Pattern::Octagram
+            | Pattern::Concentric
     )
 }
 

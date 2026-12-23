@@ -822,6 +822,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         calibration,
         tools: put_on_tools,
     } = job;
+    let names = crate::Names::new(put_on_tools.as_deref());
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
     let instance_labels = loaded.labels;
     let plate_name = loaded.plate_name;
@@ -842,8 +843,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let rafts = (own.iter().flat_map(|object| &object.settings))
             .any(|(key, value)| key == "raft_layers" && value.trim() != "0")
             || settings.integer("raft_layers")?.unwrap_or(0) > 0;
-        let first =
-            crate::nozzle_process::first_layer(&settings, &printing, first_layer_height, rafts)?;
+        let first = crate::nozzle_process::first_layer(
+            &settings,
+            &printing,
+            first_layer_height,
+            rafts,
+            names,
+        )?;
         if let Some(height) = first.raised {
             first_layer_height = height;
             settings.insert(
@@ -859,6 +865,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &settings,
             &used,
             layer_height,
+            names,
         )?);
     }
 
@@ -881,7 +888,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         )
         .collect();
     let (own_temperatures, unused) =
-        crate::interface_temperature::apply(&mut settings, &supported, &model)?;
+        crate::interface_temperature::apply(&mut settings, &supported, &model, names)?;
     remarks.extend(unused);
 
     let mut print = PrintSettings::from_settings(&settings)?;
@@ -1692,7 +1699,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             own
         };
         let (switches, code_notes) =
-            crate::layer_codes::switches(custom_gcode.as_ref(), settings, &object_filaments);
+            crate::layer_codes::switches(custom_gcode.as_ref(), settings, &object_filaments, names);
         if let ([own], false) = (object_filaments.as_slice(), switches.is_empty()) {
             let tops: Vec<f64> = (0..layers.len())
                 .map(|index| lift + heights.top_of(index))
@@ -1766,7 +1773,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut used: Vec<usize> = keys.iter().map(|key| regions.filament(*key)).collect();
         // Nozzles of two sizes where the reference would lay the larger
         // one's layers as slabs: refused (`crate::nozzle_process`).
-        crate::nozzle_process::check_merging(settings, &used, &used, layer_height)?;
+        crate::nozzle_process::check_merging(settings, &used, &used, layer_height, names)?;
         // Nor a layer higher than a nozzle that prints it.
         crate::nozzle_set::check_height(settings, &used, bed_layer_height, true)?;
         crate::nozzle_set::check_height(settings, &used, layer_height, false)?;
@@ -2426,6 +2433,36 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|index| heights.top_of(index))
             .collect();
         let over_infill = infill.over_infill(layer_height)?;
+        // How templates turn each region's fill from layer to layer. Objects
+        // of different heights are not sliced together where a template goes
+        // by height (`crate::layering`).
+        let spans: Vec<(f64, f64)> = (0..layers.len())
+            .map(|index| {
+                let bottom = heights.bottom_of(index);
+                (bottom, bottom + heights.height_of(index))
+            })
+            .collect();
+        let bridge_turns: Vec<edge_infill::BridgeTurn> = (stages.iter())
+            .map(|stage| {
+                let own = stage.infill.over_infill(layer_height)?;
+                Ok((own.direction, own.set_angle))
+            })
+            .collect::<Result<_, edge_extrusion::FlowError>>()?;
+        let fill_turns: Vec<edge_infill::Turns> = (stages.iter())
+            .map(|stage| (stage.infill).turns(&spans, layer_height, f64::from(group_top - min[2])))
+            .collect();
+        // How bridges over infill run, region by region; what is not turned
+        // by the region's own fill beneath is by its `internal_bridge_angle`.
+        let bridge_turn = |slot: usize, index: usize| -> edge_infill::BridgeTurn {
+            let own = &bridge_turns[slot];
+            match &fill_turns[slot].sparse {
+                Some(sparse) => {
+                    let beneath = sparse[index - 1].to_degrees();
+                    (stages[slot].infill.bridged_across(beneath), own.1)
+                }
+                None => *own,
+            }
+        };
         let hows: Vec<_> = (stages.iter().map(|stage| stage.infill.lightning_how())).collect();
         let worth = edge_infill::worth_bridging(&anchored_by, &beneath, &over_infill)?
             .with_lightning(hows.iter().map(Option::is_some).collect());
@@ -2491,6 +2528,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .infill
                         .space_sparse(&mut params, layer_height)?;
                 }
+                fill_turns[filament].turn(&mut params, index);
                 params.origin = middle;
                 params.z = lift + heights.top_of(index);
                 // The trees stand on the object's foot, on a raft as on
@@ -2577,6 +2615,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &beneath,
             &tops,
             &over_infill,
+            &bridge_turn,
             &worth,
             &sparse_lines,
         )?;
@@ -2658,7 +2697,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map_err(|e| e.to_string())?;
                     for path in &mut paths {
                         if path.role == edge_extrusion::Role::SparseInfill {
-                            path.flow = thick;
+                            // Loops are laid as wide as they lie apart when
+                            // full (Fill.cpp `use_arachne`), whatever their
+                            // height, so that the fill is as dense as set.
+                            path.flow = match stages[filament].infill.pattern {
+                                edge_infill::Pattern::Concentric => thick
+                                    .with_spacing(path.flow.spacing)
+                                    .map_err(|e| e.to_string())?,
+                                _ => thick,
+                            };
                         }
                     }
                     Ok(paths)
@@ -2829,6 +2876,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let ironed = (0..layers.len())
                         .into_par_iter()
                         .map(|index| {
+                            let solid = fill_turns[filament].solid.as_ref();
+                            let own = own.turned_with(solid.map(|solid| solid[index]));
                             // The object standing at a point is the one with the
                             // smallest bounds that hold it, as for sparse fill.
                             let ends_here = |point: Point2| {
@@ -4715,6 +4764,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &settings,
         &printed,
         &object_filaments,
+        names,
     )?;
     code_notes.extend(assign_notes);
     // Printing object by object the reference writes none of the G-code
@@ -5504,6 +5554,7 @@ impl Sliced {
             .map(<[String]>::len)
             && described < highest
         {
+            let highest = crate::Names::new(self.tools.as_deref()).of(highest);
             return Err(format!(
                 "the model prints in filament {highest}, but the settings describe only {described} \
                  filament(s); no G-code was written. Slice with a filament preset, which is then used \

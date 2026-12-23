@@ -814,7 +814,13 @@ fn chosen_values_are_transferred_from_left_to_right() {
     let changes = ask(&session, "preset_changes", json!({ "kind": "process" }));
     assert_eq!(changes["count"], rows.len());
     for (key, left, _) in &rows {
-        assert_eq!(&done["choices"]["over"][key], left, "{key}");
+        // The left one has one flow: its speeds are the right one's for
+        // Standard flow.
+        let over = &done["choices"]["over"];
+        let set = over
+            .get(key)
+            .or_else(|| over.get(format!("{key}#standard")));
+        assert_eq!(set, Some(&json!(left)), "{key}");
     }
     // With changes over it, another preset is not transferred to.
     assert_eq!(

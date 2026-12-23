@@ -50,6 +50,10 @@ pub enum BridgeDirection {
     Fixed(f64),
 }
 
+/// Which way one region's bridges over infill run, and
+/// [`OverInfill::set_angle`].
+pub type BridgeTurn = (BridgeDirection, Option<(f64, bool)>);
+
 /// What laying bridges over infill needs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OverInfill {
@@ -310,11 +314,16 @@ fn nearby<'a>(regions: &'a [ExPolygon], area: &[ExPolygon], reach: Coord) -> Vec
 /// symmetrically about the pattern's origin can be turned the other way.
 /// To save time each patch grows and cuts only the fill near it, which
 /// gives the same result as the whole layer's.
+///
+/// `turned` says how the bridges of a region on a layer run: by the
+/// region's own sparse pattern and settings, and by the direction of its
+/// fill on the layer beneath.
 pub fn bridge_over_infill_by<E>(
     surfaces: &[Vec<Vec<Surface>>],
     beneath: &[Beneath],
     tops: &[f64],
     over: &OverInfill,
+    turned: &(dyn Fn(usize, usize) -> BridgeTurn + Sync),
     worth: &WorthBridging,
     sparse_lines: &(dyn Fn(usize) -> Result<Vec<Vec<Point2>>, E> + Sync),
 ) -> Result<Vec<Vec<Vec<Surface>>>, E>
@@ -407,6 +416,7 @@ where
                     beneath,
                     tops,
                     over,
+                    &|filament| turned(filament, layer),
                     &lines[layer - 1],
                     &lower,
                     &worth.lightning,
@@ -577,6 +587,7 @@ fn bridges_on(
     beneath: &[Beneath],
     tops: &[f64],
     over: &OverInfill,
+    turned: &dyn Fn(usize) -> BridgeTurn,
     lines: &[Vec<Point2>],
     lower: &[ExPolygon],
     lightning: &[bool],
@@ -649,10 +660,6 @@ fn bridges_on(
     // The sparse lines beneath that a bridge can rest on.
     let anchors = edge_clip::clip_lines(lines, &edge_clip::offset(&expansion, -spacing, join)?)?;
     let middle = edge_clip::offset(&deep, -at(4.5), join)?;
-    let scan = match over.direction {
-        BridgeDirection::AcrossPattern(_) => (spacing / 4).max(1),
-        _ => spacing.max(1),
-    };
     // How near the layer's fill has to come to a patch to be taken with
     // it: further than its outline is grown and its lines are run past
     // their anchors, with room to spare.
@@ -667,6 +674,11 @@ fn bridges_on(
         .collect();
     let mut made: Vec<Bridged> = Vec::with_capacity(order.len());
     for (candidate, _) in order {
+        let (direction, set_angle) = turned(candidate.filament);
+        let scan = match direction {
+            BridgeDirection::AcrossPattern(_) => (spacing / 4).max(1),
+            _ => spacing.max(1),
+        };
         let mut pieces = Vec::new();
         for piece in
             edge_clip::intersection(&edge_clip::offset(&candidate.area, spacing, join)?, &deep)?
@@ -688,7 +700,7 @@ fn bridges_on(
         boundary.extend(closed_lines(&edge_clip::offset(&limiting, at(0.3), join)?));
         let mut angle = None;
         if !anchors.is_empty() {
-            match over.direction {
+            match direction {
                 BridgeDirection::AcrossPattern(direction) => {
                     let own_sparse: Vec<ExPolygon> = surfaces[candidate.filament][layer - 1]
                         .iter()
@@ -712,7 +724,7 @@ fn bridges_on(
             };
             bridging_angle(&pieces, &segments_of_lines(by))
         });
-        if let Some((set, relative)) = over.set_angle {
+        if let Some((set, relative)) = set_angle {
             angle = if relative { angle + set } else { set };
         }
         // Run out to the sparse lines, or to the edges of what it may
@@ -732,7 +744,7 @@ fn bridges_on(
         // that also leaves an edge of the outline out, so there a bridge
         // over a plain rectangle runs the long way or the short by where
         // its outline starts.
-        if voted && anchors.is_empty() && over.set_angle.is_none() {
+        if voted && anchors.is_empty() && set_angle.is_none() {
             let turned = (angle + FRAC_PI_2).rem_euclid(PI);
             let other = run_out(turned)?;
             if !other.is_empty() && reach_of(&other, turned) < SHORTER * reach_of(&area, angle) {
@@ -1169,9 +1181,15 @@ mod tests {
             Ok(lines(&all))
         };
         let worth = worth_bridging(stacks, &beneath, over).unwrap();
-        match bridge_over_infill_by::<ClipError>(stacks, &beneath, &tops, over, &worth, &|layer| {
-            Ok(sparse_lines(layer).unwrap())
-        }) {
+        match bridge_over_infill_by::<ClipError>(
+            stacks,
+            &beneath,
+            &tops,
+            over,
+            &|_, _| (over.direction, over.set_angle),
+            &worth,
+            &|layer| Ok(sparse_lines(layer).unwrap()),
+        ) {
             Ok(found) => found,
             Err(error) => panic!("{error}"),
         }
@@ -1333,6 +1351,7 @@ mod tests {
                 &beneath,
                 &[0.2, 0.4],
                 &over,
+                &|_, _| (over.direction, over.set_angle),
                 &worth,
                 &|_| Ok(lines.clone()),
             )
