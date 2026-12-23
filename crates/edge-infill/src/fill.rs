@@ -6,7 +6,7 @@ use edge_geom::{Coord, ExPolygon, Point2, scaled};
 
 use crate::rectilinear;
 use crate::{
-    LoopOrder, NarrowFill, Pattern, Surface, SurfaceKind, concentric, curves, lines, narrow,
+    Follow, LoopOrder, NarrowFill, Pattern, Surface, SurfaceKind, concentric, curves, lines, narrow,
 };
 
 /// Why a layer could not be filled.
@@ -72,11 +72,9 @@ pub struct FillParams {
     pub top_density: f64,
     pub bottom_density: f64,
     /// How the solid fill just under a top surface is laid where
-    /// `undertop_surface_pattern` sets it apart: whether its lines are
-    /// joined end to end and swept in order, as for the other solid
-    /// fill, or whether it is laid with loops instead. None lays it as all solid fill inside the part is. See
-    /// [`fill_under_tops`].
-    pub under_top: Option<(bool, bool, bool)>,
+    /// `undertop_surface_pattern` sets it apart. None lays it as all solid
+    /// fill inside the part is. See [`fill_under_tops`].
+    pub under_top: Option<SolidLines>,
     /// The density sparse fill right below top shells gets, where the
     /// object asks for more than it has there and its pattern can be laid
     /// so ([`crate::Reinforcement`]).
@@ -142,15 +140,25 @@ pub struct FillParams {
     pub bottom_joined: bool,
     pub solid_joined: bool,
     /// A top surface laid with Archimedean chords, and whether in the
-    /// flow rate calibration's order ([`crate::InfillSettings`]).
+    /// flow rate calibration's order ([`crate::InfillSettings`]) or in one
+    /// that follows the spiral.
     pub top_archimedean: bool,
     pub flow_calib_order: bool,
+    pub top_spiral_order: LoopOrder,
     /// Whether each of those is swept from one side to the other so that
     /// no line is laid between two already down (the reference's
     /// `monotonic` and `monotonicline`; `rectilinear` is not).
     pub top_ordered: bool,
     pub bottom_ordered: bool,
     pub solid_ordered: bool,
+    /// Whether a top surface and a bottom one are swept row after row
+    /// across their holes (`top_surface_global_fill`,
+    /// `bottom_surface_global_fill`).
+    pub across: [bool; 2],
+    /// Whether the lines of a top surface, of a bottom surface and of
+    /// solid fill inside the part keep their direction from layer to layer
+    /// (`alignedrectilinear`).
+    pub steady: [bool; 3],
     /// Which solid fill has what its lines leave bare filled, and the
     /// shortest line worth laying there, in mm.
     pub gap_fill: GapFillTarget,
@@ -169,6 +177,19 @@ pub struct FillParams {
     /// Which solid surfaces are filled with loops along their edge
     /// (`concentric`), and what the loops of any fill need.
     pub loops: crate::Loops,
+}
+
+/// How a kind of solid fill is laid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SolidLines {
+    /// Its lines are joined end to end.
+    pub joined: bool,
+    /// They are swept so that none is laid between two already down.
+    pub ordered: bool,
+    /// They keep their direction from layer to layer.
+    pub steady: bool,
+    /// Loops instead of lines.
+    pub loops: Option<Follow>,
 }
 
 /// Where the fill's own gap fill goes (`gap_fill_target`): solid fill
@@ -373,18 +394,17 @@ enum Lay {
     Spiral,
     /// Loops along the edge of the area, at a share of full density
     /// ([`concentric`]).
-    Loops(LoopOrder, f64),
+    Loops(Follow, LoopOrder, f64),
     /// Solid lines and bridges as `FillRectilinear.cpp` lays them: run
     /// to within `LINES_INSET` of the edge, and turned half a spacing
     /// inside it where they are joined; a line that does not come half
-    /// a spacing inside the area is not laid. `ordered` lays them in
-    /// one sweep across the area, where no line goes down between two
-    /// already laid. A `density` under 1 lays them that much further
+    /// a spacing inside the area is not laid. `order` is that of
+    /// [`lines::paths_turned`]. A `density` under 1 lays them that much further
     /// apart.
     Turned {
         joined: bool,
         placed: Placed,
-        ordered: bool,
+        order: lines::Order,
         density: f64,
     },
 }
@@ -495,11 +515,23 @@ pub fn fill_within(
     };
     let sparse_turned = turned(params.sparse_alternate);
     let turned = turned(params.solid_alternate);
+    let own_angle = |steady: bool| params.solid_angle + if steady { 0.0 } else { turned };
+    let swept = |ordered: bool, across: bool| match (across, ordered) {
+        (true, _) => lines::Order::Across,
+        (false, true) => lines::Order::Monotonic,
+        (false, false) => lines::Order::Sweep,
+    };
+    let spiral = match params.top_spiral_order {
+        LoopOrder::Outward => SpiralOrder::Outward,
+        LoopOrder::Inward => SpiralOrder::Inward,
+        LoopOrder::Default if params.flow_calib_order => SpiralOrder::Calibration,
+        LoopOrder::Default => SpiralOrder::Nearest,
+    };
     let mut paths = Vec::new();
     // The solid fill told apart: its wide parts stand where the first
     // of the solid areas stood, and the narrow parts are filled last.
     let told = match &params.narrow {
-        Some(_) => told_apart(surfaces, params, params.solid_angle + turned)?,
+        Some(_) => told_apart(surfaces, params, own_angle(params.steady[2]))?,
         None => None,
     };
     let (surfaces, narrow_areas): (&[Surface], &[ExPolygon]) = match &told {
@@ -577,7 +609,7 @@ pub fn fill_within(
                     params.sparse,
                     Role::SparseInfill,
                     params.sparse_spacing,
-                    Lay::Loops(LoopOrder::Default, params.density),
+                    Lay::Loops(Follow::Edges, LoopOrder::Default, params.density),
                     &[],
                 ),
                 Pattern::CrossHatch
@@ -611,11 +643,11 @@ pub fn fill_within(
                     &sweep_angles,
                 ),
             },
-            SurfaceKind::Top if let Some(order) = params.loops.top => (
+            SurfaceKind::Top if let Some((follow, order)) = params.loops.top => (
                 params.top,
                 Role::TopSolidInfill,
                 params.top.spacing,
-                Lay::Loops(order, params.top_density),
+                Lay::Loops(follow, order, params.top_density),
                 &[],
             ),
             // Archimedean chords keep their direction from layer to
@@ -634,11 +666,11 @@ pub fn fill_within(
                 params.top.spacing,
                 Lay::Turned {
                     joined: params.top_joined,
-                    ordered: params.top_ordered,
+                    order: swept(params.top_ordered, params.across[0]),
                     placed: Placed::Fitted,
                     density: params.top_density,
                 },
-                &[params.top_angle.unwrap_or(params.solid_angle + turned)],
+                &[params.top_angle.unwrap_or(own_angle(params.steady[0]))],
             ),
             // From support to support where that is known. A bridge is
             // laid as solid lines are (Fill.cpp `group_fills`: the
@@ -654,7 +686,7 @@ pub fn fill_within(
                 params.bridge.spacing,
                 Lay::Turned {
                     joined: true,
-                    ordered: params.top_ordered,
+                    order: swept(params.top_ordered, false),
                     placed: Placed::Grid,
                     density: params.bridge.spacing / params.bridge_spacing,
                 },
@@ -673,7 +705,7 @@ pub fn fill_within(
                 params.internal_bridge.spacing,
                 Lay::Turned {
                     joined: true,
-                    ordered: params.top_ordered,
+                    order: swept(params.top_ordered, false),
                     placed: Placed::Grid,
                     density: params.internal_bridge.spacing / params.internal_bridge_spacing,
                 },
@@ -694,15 +726,15 @@ pub fn fill_within(
                 },
                 params.solid.spacing,
                 match params.loops.bottom {
-                    Some(order) => Lay::Loops(order, params.bottom_density),
+                    Some((follow, order)) => Lay::Loops(follow, order, params.bottom_density),
                     None => Lay::Turned {
                         joined: params.bottom_joined,
-                        ordered: params.bottom_ordered,
+                        order: swept(params.bottom_ordered, params.across[1]),
                         placed: Placed::Fitted,
                         density: params.bottom_density,
                     },
                 },
-                &[params.bottom_angle.unwrap_or(params.solid_angle + turned)],
+                &[params.bottom_angle.unwrap_or(own_angle(params.steady[1]))],
             ),
             // Solid fill inside the part is fitted to its area as top
             // and bottom surfaces are: FillRectilinear.cpp
@@ -722,17 +754,21 @@ pub fn fill_within(
                 params.solid,
                 Role::SolidInfill,
                 params.solid.spacing,
-                if params.loops.solid {
-                    Lay::Loops(LoopOrder::Default, params.solid_density(layer_index))
+                if let Some(follow) = params.loops.solid {
+                    Lay::Loops(
+                        follow,
+                        LoopOrder::Default,
+                        params.solid_density(layer_index),
+                    )
                 } else {
                     Lay::Turned {
                         joined: params.solid_joined,
-                        ordered: params.solid_ordered,
+                        order: swept(params.solid_ordered, false),
                         placed: Placed::Fitted,
                         density: params.solid_density(layer_index),
                     }
                 },
-                &[params.solid_angle + turned],
+                &[own_angle(params.steady[2])],
             ),
         };
 
@@ -1090,9 +1126,10 @@ pub fn fill_within(
                     }
                 }
             }
-            Lay::Loops(order, density) => {
+            Lay::Loops(follow, order, density) => {
                 let how = concentric::How {
                     role,
+                    follow,
                     order,
                     spacing,
                     density,
@@ -1111,22 +1148,20 @@ pub fn fill_within(
                 let angle = f64::from(along as f32 + std::f32::consts::FRAC_PI_2);
                 // Short of full density the spiral's turns lie that much
                 // further apart (FillPlanePath.cpp, `spacing / density`).
-                for chords in spiral_chords(
-                    &inside,
-                    angle,
-                    (flow.spacing, params.top_density),
-                    params.flow_calib_order,
-                )? {
+                for chords in
+                    spiral_chords(&inside, angle, (flow.spacing, params.top_density), spiral)?
+                {
                     for (index, points) in chords.into_iter().enumerate() {
                         paths.push(ExtrusionPath {
                             points,
                             role,
                             flow,
-                            // In the calibration's order every piece
+                            // In the calibration's order and in one along
+                            // the spiral every piece
                             // follows the one before, from its first
                             // point (FillBase.cpp: `no_sort`, and
                             // `set_reverse`, which forbids turning).
-                            in_turn: params.flow_calib_order && index > 0,
+                            in_turn: spiral != SpiralOrder::Nearest && index > 0,
                             part,
                         });
                     }
@@ -1285,7 +1320,7 @@ pub fn fill_within(
             Lay::Turned {
                 joined,
                 placed,
-                ordered,
+                order,
                 density,
             } => {
                 let Some((low, high)) = lines::extent_across(&surface.area, angles[0]) else {
@@ -1370,25 +1405,14 @@ pub fn fill_within(
                     }
                 };
                 // Swept lines are one run: each after the one before.
-                let lines = lines::paths_turned(
-                    &outer,
-                    &inner,
-                    pitch,
-                    first,
-                    angles[0],
-                    max_link,
-                    if ordered {
-                        lines::Order::Monotonic
-                    } else {
-                        lines::Order::Sweep
-                    },
-                );
+                let lines =
+                    lines::paths_turned(&outer, &inner, pitch, first, angles[0], max_link, order);
                 for (index, points) in lines.into_iter().enumerate() {
                     paths.push(ExtrusionPath {
                         points,
                         role,
                         flow,
-                        in_turn: ordered && index > 0,
+                        in_turn: order != lines::Order::Sweep && index > 0,
                         part,
                     });
                 }
@@ -1415,9 +1439,9 @@ pub fn fill_within(
             // surface's lines, to be ordered with them when the layer is
             // written.
             let in_turn = match lay {
-                Lay::Turned { ordered, .. } => ordered,
+                Lay::Turned { order, .. } => order != lines::Order::Sweep,
                 Lay::Loops(..) => true,
-                Lay::Spiral => params.flow_calib_order,
+                Lay::Spiral => spiral != SpiralOrder::Nearest,
                 _ => false,
             };
             if in_turn && paths.len() > first_path {
@@ -1537,7 +1561,7 @@ pub fn fill_under_tops(
     frame_of: &dyn Fn(&Surface) -> Frame,
     no_overlap: &[ExPolygon],
 ) -> Result<Vec<ExtrusionPath>, FillError> {
-    let Some((joined, ordered, looped)) = params.under_top else {
+    let Some(lines) = params.under_top else {
         return fill_within(surfaces, layer_index, params, frame_of, no_overlap);
     };
     let mut under = Vec::new();
@@ -1559,10 +1583,11 @@ pub fn fill_under_tops(
     }
     let mut paths = fill_within(&rest, layer_index, params, frame_of, no_overlap)?;
     let own = FillParams {
-        solid_joined: joined,
-        solid_ordered: ordered,
+        solid_joined: lines.joined,
+        solid_ordered: lines.ordered,
+        steady: [params.steady[0], params.steady[1], lines.steady],
         loops: crate::Loops {
-            solid: looped,
+            solid: lines.loops,
             ..params.loops
         },
         ..params.clone()
@@ -1695,7 +1720,7 @@ fn told_apart(
         solid
     };
     let spacing = params.solid.scaled_spacing();
-    let split = if params.loops.solid {
+    let split = if params.loops.solid.is_some() {
         narrow::split_for_loops(&solid, spacing)?
     } else {
         narrow::split(&solid, spacing, direction)?
@@ -1755,7 +1780,7 @@ fn rotated(point: Point2, angle: f64) -> Point2 {
 /// `-angle`, the spiral laid about the middle of its bounds (grown by
 /// `SCALED_EPSILON`) and cut to it, and the pieces turned back.
 ///
-/// With `calibration` (`calib_flowrate_topinfill_special_order`) the
+/// With [`SpiralOrder::Calibration`] (`calib_flowrate_topinfill_special_order`) the
 /// longest piece, the spiral in the middle, comes last and runs from the
 /// inside out, after the chords round it. The reference orders the
 /// chords with `chain_polylines` (a greedy chain improved by exchanging
@@ -1766,7 +1791,7 @@ fn spiral_chords(
     areas: &[ExPolygon],
     angle: f64,
     (spacing, density): (f64, f64),
-    calibration: bool,
+    order: SpiralOrder,
 ) -> Result<Vec<Vec<Vec<Point2>>>, FillError> {
     /// libslic3r's `SCALED_EPSILON`.
     const SCALED_EPSILON: i64 = 100;
@@ -1824,7 +1849,14 @@ fn spiral_chords(
         if pieces.is_empty() {
             continue;
         }
-        if calibration {
+        if matches!(order, SpiralOrder::Outward | SpiralOrder::Inward) {
+            along_source(&pattern[0], &mut pieces);
+            if order == SpiralOrder::Inward {
+                pieces.reverse();
+                pieces.iter_mut().for_each(|piece| piece.reverse());
+            }
+        }
+        if order == SpiralOrder::Calibration {
             // The first of the longest (`std::max_element`).
             let mut longest = 0;
             for (at, piece) in pieces.iter().enumerate() {
@@ -1882,6 +1914,88 @@ fn spiral_chords(
         );
     }
     Ok(out)
+}
+
+/// The order a spiral's pieces are laid in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpiralOrder {
+    /// The one that takes the least travel.
+    Nearest,
+    /// The flow rate calibration's.
+    Calibration,
+    /// Along the spiral from the middle out, or from its end in.
+    Outward,
+    Inward,
+}
+
+/// Puts the pieces cut from `source` in the order they lie along it, each
+/// the way it runs (ClipperUtils.cpp `restore_source_path_order`).
+///
+/// A piece keeps the corners of the line it was cut from, so its place is
+/// that of its first corner found there; a piece with none lies on one
+/// stretch of the line, the nearest to it.
+fn along_source(source: &[Point2], pieces: &mut Vec<Vec<Point2>>) {
+    let places: std::collections::HashMap<(i64, i64), usize> = (source.iter().enumerate())
+        .rev()
+        .map(|(at, point)| ((point.x, point.y), at))
+        .collect();
+    let apart = |a: Point2, b: Point2| ((a.x - b.x) as f64).hypot((a.y - b.y) as f64);
+    let off = |p: Point2, a: Point2, b: Point2| {
+        let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let (px, py) = ((p.x - a.x) as f64, (p.y - a.y) as f64);
+        let t = ((px * dx + py * dy) / (dx * dx + dy * dy).max(1.0)).clamp(0.0, 1.0);
+        (px - t * dx).hypot(py - t * dy)
+    };
+    let mut placed: Vec<((usize, f64), Vec<Point2>)> = pieces
+        .drain(..)
+        .map(|mut piece| {
+            let mut found = (piece.iter().enumerate())
+                .filter_map(|(at, p)| Some((at, *places.get(&(p.x, p.y))?)));
+            let first = found.next();
+            let last = found.next_back();
+            // Where the piece begins: the stretch, and how far along it.
+            let (stretch, backwards) = match (first, last) {
+                (Some((_, a)), Some((_, b))) => (a.min(b), a > b),
+                (Some((at, place)), None) => {
+                    // One corner: what comes before it lies on the stretch
+                    // that leads to it.
+                    let before = place.saturating_sub(1);
+                    let turned = if at > 0 {
+                        place == 0 || off(piece[0], source[before], source[place]) > 2.0
+                    } else {
+                        place + 1 == source.len()
+                            || off(piece[1], source[place], source[place + 1]) > 2.0
+                    };
+                    (place, turned)
+                }
+                _ => {
+                    let nearest = (0..source.len() - 1)
+                        .min_by(|&a, &b| {
+                            let of = |at: usize| off(piece[0], source[at], source[at + 1]);
+                            of(a).total_cmp(&of(b))
+                        })
+                        .unwrap_or(0);
+                    let far = piece[piece.len() - 1];
+                    let turned = apart(piece[0], source[nearest]) > apart(far, source[nearest]);
+                    (nearest, turned)
+                }
+            };
+            if backwards {
+                piece.reverse();
+            }
+            // Begun before its first corner, it lies on the stretch before.
+            let begins = places.get(&(piece[0].x, piece[0].y)).copied();
+            let key = if begins == Some(stretch) || first.is_none() {
+                (stretch, apart(piece[0], source[stretch]))
+            } else {
+                let before = stretch.saturating_sub(1);
+                (before, apart(piece[0], source[before]))
+            };
+            (key, piece)
+        })
+        .collect();
+    placed.sort_by(|(a, _), (b, _)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    pieces.extend(placed.into_iter().map(|(_, piece)| piece));
 }
 
 fn fitted_pitch(width: f64, pitch: f64) -> f64 {
@@ -2400,6 +2514,9 @@ mod tests {
             overhang_lean: 60f64.to_radians(),
             top_joined: false,
             top_archimedean: false,
+            top_spiral_order: LoopOrder::Default,
+            across: [false; 2],
+            steady: [false; 3],
             flow_calib_order: false,
             bottom_joined: true,
             solid_joined: true,
@@ -2414,7 +2531,7 @@ mod tests {
             loops: crate::Loops {
                 top: None,
                 bottom: None,
-                solid: false,
+                solid: None,
                 with: NarrowFill {
                     nozzle: 0.4,
                     seam_gap: 0.04,
@@ -2454,6 +2571,102 @@ mod tests {
         );
         // Joined, the whole square is a handful of zigzags, not a hundred lines.
         assert!(paths.len() <= 4, "{} separate paths", paths.len());
+    }
+
+    /// A square with a round of a hole in it, as a top surface.
+    fn top_with_a_hole() -> Surface {
+        let mut top = surface(SurfaceKind::Top, 40.0);
+        let mut hole: Vec<Point2> = (0..24)
+            .map(|at| {
+                let (sin, cos) = (f64::from(at) * std::f64::consts::TAU / 24.0).sin_cos();
+                Point2::from_mm(18.0 + 5.0 * cos, 21.0 + 5.0 * sin)
+            })
+            .collect();
+        hole.reverse();
+        top.area.holes.push(edge_geom::Polygon { points: hole });
+        top
+    }
+
+    #[test]
+    fn a_top_is_swept_across_its_holes_where_asked() {
+        // How far across its lines each path lies, in the order laid.
+        let mut asked = params(Pattern::Grid, 0.2);
+        asked.top_joined = false;
+        asked.top_angle = Some(0.0);
+        let rows = |asked: &FillParams| -> Vec<i64> {
+            let paths = fill(&[top_with_a_hole()], 0, asked).unwrap();
+            assert!(!paths[0].in_turn && paths[1..].iter().all(|path| path.in_turn));
+            paths.iter().map(|path| path.points[0].y).collect()
+        };
+        let round = rows(&asked);
+        assert!(!round.is_sorted());
+        asked.across = [true, false];
+        let across = rows(&asked);
+        assert!(across.is_sorted());
+        assert_eq!(across.len(), round.len());
+        // A bottom is told by its own.
+        let mut bottom = top_with_a_hole();
+        bottom.kind = SurfaceKind::Bottom;
+        asked.bottom_angle = Some(0.0);
+        asked.bottom_joined = false;
+        let rows = |asked: &FillParams| {
+            let paths = fill(std::slice::from_ref(&bottom), 0, asked).unwrap();
+            paths.iter().map(|path| path.points[0].y).is_sorted()
+        };
+        assert!(!rows(&asked));
+        asked.across = [false, true];
+        assert!(rows(&asked));
+    }
+
+    #[test]
+    fn steady_solid_lines_keep_their_direction() {
+        for (at, kind) in [
+            SurfaceKind::Top,
+            SurfaceKind::Bottom,
+            SurfaceKind::InternalSolid,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut own = params(Pattern::Grid, 0.2);
+            let square = [surface(kind, 20.0)];
+            let lay = |own: &FillParams, layer| fill(&square, layer, own).unwrap();
+            assert_ne!(lay(&own, 2), lay(&own, 3), "{kind:?}");
+            own.steady[at] = true;
+            assert_eq!(lay(&own, 2), lay(&own, 3), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_spirals_pieces_are_laid_along_it_from_either_end() {
+        let mut asked = params(Pattern::Grid, 0.2);
+        asked.top_archimedean = true;
+        let top = [top_with_a_hole()];
+        let laid = |asked: &FillParams| -> Vec<Vec<Point2>> {
+            let paths = fill(&top, 0, asked).unwrap();
+            assert!(paths[1..].iter().all(|path| path.in_turn));
+            paths.into_iter().map(|path| path.points).collect()
+        };
+        asked.top_spiral_order = LoopOrder::Outward;
+        let outward = laid(&asked);
+        asked.top_spiral_order = LoopOrder::Inward;
+        let mut inward = laid(&asked);
+        inward.reverse();
+        inward.iter_mut().for_each(|piece| piece.reverse());
+        assert_eq!(outward, inward);
+        assert!(outward.len() > 20);
+        // A spiral's distance from its middle, here (20, 20), only grows.
+        let far = |p: Point2| ((p.x - 20_000_000) as f64).hypot((p.y - 20_000_000) as f64) / 1e6;
+        let spacing = asked.top.spacing;
+        let mut last = 0.0;
+        for point in outward.iter().flatten() {
+            assert!(
+                far(*point) > last - 0.05 * spacing,
+                "{last} {}",
+                far(*point)
+            );
+            last = far(*point);
+        }
     }
 
     #[test]
@@ -3457,7 +3670,10 @@ mod tests {
         };
         // Separate lines, swept in order, under a top.
         let params = FillParams {
-            under_top: Some((false, true, false)),
+            under_top: Some(SolidLines {
+                ordered: true,
+                ..SolidLines::default()
+            }),
             ..params(Pattern::Grid, 0.2)
         };
         let solid = [surface(SurfaceKind::InternalSolid, 20.0)];

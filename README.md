@@ -1020,13 +1020,14 @@ Known gap: typed settings (values are text until a stage needs them).
   1.4 and 1.7% short before). `top_surface_pattern`,
   `bottom_surface_pattern` and `internal_solid_infill_pattern` say whether
   lines are joined (`monotonic`, `rectilinear`) or left separate
-  (`monotonicline`), or are loops along the edge (`concentric`, below);
-  any other pattern is laid as joined lines, with a
-  note, but `archimedeanchords` on a top surface, which is laid as the
+  (`monotonicline`), keep one direction on every layer
+  (`alignedrectilinear`), or are loops along the edge (`concentric`,
+  `contourconcentric`, below); any other pattern is laid as joined lines,
+  with a note, but `archimedeanchords` on a top surface, which is laid as the
   reference lays it (FillPlanePath.cpp: the spiral about the middle of the
   surface's own bounds, a quarter turn on from `solid_infill_direction`,
-  cut to the surface; `top_surface_fill_order` other than the default and
-  `center_of_surface_pattern` other than `each_surface` are noted), and in
+  cut to the surface, in the order of `top_surface_fill_order`;
+  `center_of_surface_pattern` other than `each_surface` is noted), and in
   the flow rate calibration's order where an object sets
   `calib_flowrate_topinfill_special_order` (the chords, then the spiral in
   the middle from the inside out). Both monotonic patterns are swept from one side of the area to
@@ -4607,8 +4608,42 @@ The bridges over infill of `steps` run along the other pair of the loops'
 sides on two layers, where the area is near square; not explained. Not as
 the reference: a wall that is no loop keeps its whole length, where there
 it loses the seam gap; and a bottom surface on supports takes the order
-set for bottoms, which there it does not. `contourconcentric` is laid as
-straight lines, with a note.
+set for bottoms, which there it does not.
+
+`contourconcentric`, on top and bottom surfaces and as solid fill inside,
+lays loops along the outer edge alone and stops them at the holes, as near
+as straight lines end there. The reference does not offer it for sparse fill.
+
+`top_surface_global_fill` and `bottom_surface_global_fill` lay a surface in
+one sweep across its holes (FillRectilinear.cpp
+`polylines_from_global_sweep`): `monotonicline`, `rectilinear` and
+`alignedrectilinear` row after row, each the other way from the one before;
+`contourconcentric` from the edge in and `archimedeanchords` from the middle
+out, where no order is set. Other patterns are left as they are. As the
+orders do, both hold here on a bottom surface over supports too. `holes` of
+`tools/make_fixture.py`, U1 or Centauri Carbon, 0.4 mm; the lines of top and
+bottom surfaces, reference / here, how many of the reference's are the same
+line here, and how many the same line in the same place in the order:
+
+| Pattern | Order | Top | Same | In order | Bottom | Same | In order |
+|---|---|---|---|---|---|---|---|
+| `monotonicline` | one sweep | 526 / 526 | 526 | 466 | 281 / 281 | 281 | 281 |
+| `rectilinear` | one sweep | 220 / 220 | 220 | 200 | 126 / 126 | 126 | 126 |
+| `alignedrectilinear` | one sweep | 196 / 196 | 196 | 194 | 126 / 126 | 126 | 126 |
+| `contourconcentric` | one sweep | 228 / 228 | 221 | 221 | 127 / 127 | 126 | 126 |
+| `contourconcentric` | default | 233 / 233 | 220 | 2 | 127 / 127 | 127 | 5 |
+| `archimedeanchords`, tops | one sweep | 420 / 419 | 412 | 411 | | | |
+| `archimedeanchords`, tops | `inward` | 420 / 419 | 412 | 411 | | | |
+
+Where the straight lines are out of order they are the last layer's, whose
+islands are taken in another order, or a line alone on its surface laid from
+its other end. In the default order the pieces of
+`contourconcentric` are chained by the shortest hops as there, but from
+another first piece. As solid fill inside, on the layer where rings two
+lines wide stand round the holes, the reference tells all of them narrow and
+this engine some wide, whose loops then go round once and leave the rest to
+gap fill (888.6 / 839.1 mm of solid fill, 8.4 / 47.3 of gap fill); with
+`concentric` it is 888.6 / 883.7.
 
 Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`
 and `spiralinset`. `infill_complete_top` (the closed tops of 3D honeycomb cells) and

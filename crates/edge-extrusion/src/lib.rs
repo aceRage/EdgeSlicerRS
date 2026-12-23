@@ -8,8 +8,10 @@ use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, UNITS_PER_MM, scaled};
 
 mod bridge_width;
+mod chain;
 
 pub use bridge_width::{bridge_line_width, check_bridge_line_width};
+pub use chain::chain;
 
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum FlowError {
