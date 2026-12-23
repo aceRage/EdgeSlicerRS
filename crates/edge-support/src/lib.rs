@@ -21,16 +21,17 @@
 //!
 //! Normal supports are columns that stop where they meet the part on the
 //! way down. Their areas are squared off to a grid one line spacing wide,
-//! as the reference's default "grid" style does, which makes them a little
-//! larger than what they hold up and gives every column whole lines to
-//! stand on. The grid here is always square to the bed, whatever
-//! `support_angle`.
+//! turned with the lines by `support_angle`, as the reference's default
+//! "grid" style does, which makes them a little larger than what they hold
+//! up and gives every column whole lines to stand on; or, in the "snug"
+//! style, they keep to the outline of what they hold up (`outline.rs`).
 //!
-//! Not done: the "snug" style, and bridges left unsupported.
+//! Not done: bridges left unsupported.
 
 mod groups;
 mod interlock;
 mod loops;
+mod outline;
 mod raft;
 mod settings;
 mod tree;
@@ -39,6 +40,7 @@ use edge_clip::{ClipError, Join};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, Role};
 use edge_geom::{ExPolygon, Point2, Polygon, scaled, unscaled};
 use groups::Claims;
+use outline::Outline;
 use raft::Reaching;
 use rayon::prelude::*;
 
@@ -63,6 +65,8 @@ const NEIGHBOUR_GAP: f64 = 0.2;
 /// scaled units, so the lines on the grid's edge fall inside it
 /// (SupportMaterial.cpp `expansion_to_slice`).
 const GRID_MARGIN: i64 = 5;
+/// What of a snug support is narrower than this, in mm, both ways is dropped.
+const SPLINTER: f64 = 0.05;
 /// An overhang this long in any direction is kept however thin it is: it
 /// sticks out with nothing under its far end.
 const CANTILEVER: f64 = 3.0;
@@ -817,11 +821,15 @@ fn normal(
     let height_of = |index: usize| job.height_of(index);
     let flow = settings.flow(layer_height, false)?;
     let wall_width = settings.wall_width(layer_height)?;
-    // The grid supports are squared off to: one sparse line spacing wide.
-    let cell = scaled(flow.spacing + settings.base_spacing);
+    let outline = Outline::new(settings, &flow);
     let mut contacts: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
-    // By the parts whose settings they go by (`Claims`).
-    let mut dense: Vec<Vec<Vec<ExPolygon>>> = vec![vec![Vec::new(); count]; claims.settings.len()];
+    // By the parts whose settings they go by (`Claims`): where a contact is
+    // dense, and what the dense layers under it are made for. On a grid
+    // that is the same; a snug support's go by what is held up itself, so
+    // that those of neighbouring layers join without a gap (SupportCommon.cpp
+    // `generate_interface_layers`).
+    let mut tops: Vec<Vec<Vec<ExPolygon>>> = vec![vec![Vec::new(); count]; claims.settings.len()];
+    let mut dense = tops.clone();
     // What each contact holds up, as it is (the reference's snug
     // `overhang_polygons`), for the contact's loop.
     let mut held: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
@@ -837,12 +845,24 @@ fn normal(
         if claims.settings.iter().any(|own| own.interface_loops) {
             held[at].extend(overhang.iter().cloned());
         }
-        let contact = snap(&overhang, cell)?;
+        let contact = outline.even(&overhang)?;
         if layer > 0 {
-            let far = dense_under(&overhang, slices[layer - 1], wall_width)?;
-            let far = snap(&edge_clip::intersection(&far, &contact)?, cell)?;
-            for (own, dense) in dense.iter_mut().enumerate() {
-                dense[at].extend(claims.piece(&far, layer, own)?);
+            // All of it under a gap of nothing and in a snug support
+            // (`reduce_interfaces`).
+            let far = if settings.snug || settings.top_z_distance <= 0.0 {
+                contact.clone()
+            } else {
+                let far = dense_under(&overhang, slices[layer - 1], wall_width)?;
+                outline.even(&edge_clip::intersection(&far, &contact)?)?
+            };
+            for (own, (tops, dense)) in tops.iter_mut().zip(&mut dense).enumerate() {
+                let top = claims.piece(&far, layer, own)?;
+                if settings.snug {
+                    dense[at].extend(claims.piece(&overhang, layer, own)?);
+                } else {
+                    dense[at].extend(top.iter().cloned());
+                }
+                tops[at].extend(top);
             }
         }
         contacts[at].extend(contact);
@@ -850,7 +870,13 @@ fn normal(
 
     // Each contact stands on a column that goes down until it meets the
     // part, and no further: what is cut off stays cut off below.
-    let stick = scaled(0.5 * flow.width);
+    // In a snug support the top of a slope is narrower than a line, and is
+    // held up with what comes under it.
+    let stick = scaled(if settings.snug {
+        SPLINTER
+    } else {
+        0.5 * flow.width
+    });
     let mut columns: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
     let mut above: Vec<ExPolygon> = Vec::new();
     for index in (0..count).rev() {
@@ -862,10 +888,11 @@ fn normal(
         let clear = edge_clip::difference(&edge_clip::union_ex(&above)?, &part)?;
         // Slivers left by the cut carry nothing.
         let clear = edge_clip::opening(&clear, stick, Join::MITER)?;
-        // Squared off again, but never into a place the column did not
+        // Evened out again, but never into a place the column did not
         // already reach: a square the part cuts in two keeps only the side
-        // the column is on.
-        let squared = edge_clip::difference(&snap(&clear, cell)?, &part)?;
+        // the column is on, and the bore of a narrow tube a snug support
+        // goes round stays empty, where the reference fills it.
+        let squared = edge_clip::difference(&outline.even(&clear)?, &part)?;
         above = touching(squared, &clear)?;
         columns[index] = above.clone();
     }
@@ -905,6 +932,15 @@ fn normal(
     };
 
     let stripe_line = settings.flow(layer_height, false)?.scaled_spacing();
+    // A snug support's dense layers beside its topmost and its lowest,
+    // closed up, a line wider and rounded, as a tree's are
+    // (`generate_interface_layers`, `regularize`).
+    let rounded = |areas: Vec<ExPolygon>, open: f64| -> Result<Vec<ExPolygon>, SupportError> {
+        if !settings.snug {
+            return Ok(areas);
+        }
+        tree::regularize(&areas, stripe_line, stripe_line + scaled(open.max(0.0)))
+    };
     let (lines, islands): (Vec<_>, Vec<_>) = (0..count)
         .into_par_iter()
         .map(|index| -> Result<_, SupportError> {
@@ -914,8 +950,7 @@ fn normal(
             let keep_off = job.keep_off(index)?;
             let first = index == 0;
             let flow = settings.flow(height_of(index), first)?;
-            // Half a line beyond the grid, so the outermost lines lie on it.
-            let reach = flow.scaled_spacing() / 2 + GRID_MARGIN;
+            let reach = outline.reach(&flow);
             let mut area = edge_clip::difference(
                 &edge_clip::offset(&columns[index], reach, Join::MITER)?,
                 &keep_off,
@@ -942,12 +977,18 @@ fn normal(
 
             // The contact and the layers just under it are dense, so the
             // part has something even to rest on; the rest is sparse.
-            let near_top: Vec<Vec<ExPolygon>> = (dense.iter().zip(&claims.settings))
-                .map(|(dense, own)| {
+            let near_top = (dense.iter().zip(&tops).zip(&claims.settings))
+                .map(|((dense, tops), own)| {
                     let top = (index + own.interface_top_layers).min(count);
-                    dense[index..top].iter().flatten().cloned().collect()
+                    if top == index {
+                        return Ok(Vec::new());
+                    }
+                    let under: Vec<_> = dense[index + 1..top].iter().flatten().cloned().collect();
+                    let mut near = rounded(under, own.interface_spacing)?;
+                    near.extend(tops[index].iter().cloned());
+                    Ok(near)
                 })
-                .collect();
+                .collect::<Result<Vec<Vec<ExPolygon>>, SupportError>>()?;
             let mut interfaces: Vec<Vec<ExPolygon>> = Vec::with_capacity(near_top.len());
             for (own, near) in near_top.iter().enumerate() {
                 if near.is_empty() {
@@ -974,11 +1015,16 @@ fn normal(
             // too, so it comes away from the surface under it cleanly.
             let mut footings: Vec<Vec<ExPolygon>> = Vec::with_capacity(feet.len());
             for (own, feet) in claims.settings.iter().zip(&feet) {
-                let layers = match own.interface_bottom_layers {
-                    0 => &[],
-                    bottom => &feet[index.saturating_sub(bottom - 1)..=index],
+                let near = match own.interface_bottom_layers {
+                    0 => Vec::new(),
+                    bottom => {
+                        let lowest = index.saturating_sub(bottom - 1);
+                        let over = feet[lowest..index].iter().flatten().cloned().collect();
+                        let mut near = rounded(over, own.bottom_interface_spacing)?;
+                        near.extend(feet[index].iter().cloned());
+                        near
+                    }
                 };
-                let near: Vec<ExPolygon> = layers.iter().flatten().cloned().collect();
                 if near.is_empty() {
                     footings.push(Vec::new());
                     continue;
@@ -1025,7 +1071,7 @@ fn normal(
                 fill(
                     foot,
                     flow.spacing + own.bottom_interface_spacing,
-                    settings.angle + 90.0,
+                    settings.dense_angle(),
                     Role::SupportInterface,
                     &flow,
                     Laid::Base,
@@ -1049,16 +1095,13 @@ fn normal(
                     &mut paths,
                 )?;
             }
-            for ((mut interface, own), dense) in
-                interfaces.into_iter().zip(&claims.settings).zip(&dense)
+            for (((mut interface, own), dense), tops) in
+                (interfaces.into_iter().zip(&claims.settings).zip(&dense)).zip(&tops)
             {
                 let woven = if own.interlock.is_some() {
                     // The topmost of this layer itself is let be.
-                    let keep = edge_clip::offset(
-                        &edge_clip::union_ex(&dense[index])?,
-                        reach,
-                        Join::MITER,
-                    )?;
+                    let keep =
+                        edge_clip::offset(&edge_clip::union_ex(&tops[index])?, reach, Join::MITER)?;
                     interlock::weave(
                         &mut interface,
                         &interlock::over(dense, index + 1, own),
@@ -1075,7 +1118,7 @@ fn normal(
                 fill(
                     &interface,
                     flow.spacing + own.interface_spacing,
-                    settings.angle + 90.0,
+                    settings.dense_angle(),
                     Role::SupportInterface,
                     &flow,
                     Laid::Base,
