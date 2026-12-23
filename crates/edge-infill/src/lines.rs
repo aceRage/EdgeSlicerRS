@@ -80,6 +80,10 @@ pub enum Order {
     /// to the one laid next, and the paths come out in the order they are
     /// to be printed, each from its first point. No anchors are run.
     Monotonic,
+    /// Row after row over the whole area, across its holes, each row the
+    /// other way from the one before (`top_surface_global_fill`): see
+    /// [`across`]. Joined and laid as [`Order::Monotonic`] is.
+    Across,
 }
 
 /// How far the point `t` along a→b is from the segment c→d.
@@ -413,9 +417,9 @@ pub fn connected(
 /// a hole parts in two is joined round the side of the hole where
 /// [`joins_round`] finds the way. A `max_link`
 /// of zero joins nothing, and every line then runs edge to edge. `order`
-/// is [`Order::Sweep`], [`Order::Consistent`] or [`Order::Monotonic`];
-/// with the last the paths come in the order they are to be laid, each
-/// from its first point.
+/// is any but [`Order::Nearest`]; with [`Order::Monotonic`] and
+/// [`Order::Across`] the paths come in the order they are to be laid,
+/// each from its first point.
 pub fn paths_turned(
     outer: &[ExPolygon],
     inner: &[ExPolygon],
@@ -829,12 +833,13 @@ fn join(
     }
     // Where the paths start, in the order they come out.
     let mut starts: Option<Vec<usize>> = None;
-    let round = if joining.order == Order::Nearest {
+    // A row swept across the holes goes on over them, not round.
+    let round = if matches!(joining.order, Order::Nearest | Order::Across) {
         Vec::new()
     } else {
         joins_round(&crossings, segments, by_row, ring_lengths, joining.max_link)
     };
-    if joining.order == Order::Monotonic {
+    if matches!(joining.order, Order::Monotonic | Order::Across) {
         candidates.clear();
         // A line is joined to the one laid next when that is on the next
         // row and its end is the next along the outline: how far along it
@@ -854,7 +859,11 @@ fn join(
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(distance, _, forward)| (distance, forward))
         };
-        let turns = monotonic(&crossings, segments, &round, &turn);
+        let turns = if joining.order == Order::Across {
+            across(&crossings, segments, by_row)
+        } else {
+            monotonic(&crossings, segments, &round, &turn)
+        };
         let mut links = Vec::new();
         for pair in turns.windows(2) {
             let ((segment, entry), (_, to)) = (pair[0], pair[1]);
@@ -862,7 +871,8 @@ fn join(
             let far = if a == entry { b } else { a };
             // On to the next stretch of the same row, round the
             // outline between the two.
-            if let Some((_, forward)) = round[far].filter(|&(other, _)| other == to) {
+            let beside = round.get(far).copied().flatten();
+            if let Some((_, forward)) = beside.filter(|&(other, _)| other == to) {
                 links.push((far, to, forward));
             } else if let Some((_, forward)) = turn(far, to) {
                 links.push((far, to, forward));
@@ -1221,6 +1231,38 @@ fn shorten(line: &[(f64, f64)], clip: f64) -> Option<Vec<(f64, f64)>> {
     }
     out.push(at(total - clip));
     Some(out)
+}
+
+/// The stretches of all rows in the order they are laid in one sweep, each
+/// with the end it is entered at: the first row from its far end, and every
+/// row that has a stretch the other way from the one before it
+/// (FillRectilinear.cpp `polylines_from_global_sweep`, whose turned frame
+/// has its rows run the other way from here).
+fn across(
+    crossings: &[Crossing],
+    segments: &[[usize; 2]],
+    by_row: &[usize],
+) -> Vec<(usize, usize)> {
+    let mut turns = Vec::with_capacity(segments.len());
+    let mut from_far = true;
+    for row in by_row.chunk_by(|&a, &b| {
+        (crossings[a].direction, crossings[a].row) == (crossings[b].direction, crossings[b].row)
+    }) {
+        let entries = |&at: &usize| {
+            let segment = crossings[at].segment?;
+            (segments[segment][usize::from(from_far)] == at).then_some((segment, at))
+        };
+        let laid = turns.len();
+        if from_far {
+            turns.extend(row.iter().rev().filter_map(entries));
+        } else {
+            turns.extend(row.iter().filter_map(entries));
+        }
+        if turns.len() > laid {
+            from_far = !from_far;
+        }
+    }
+    turns
 }
 
 /// The order to lay solid lines in so that the area is swept from its
@@ -1816,6 +1858,45 @@ mod tests {
             Order::Monotonic,
         );
         assert!((1..=4).contains(&joined.len()), "{} paths", joined.len());
+    }
+
+    #[test]
+    fn one_sweep_lays_row_after_row_over_a_hole() {
+        // Twenty rows along x, of which those at y = 8.5, 9.5 and 10.5 are
+        // parted by a hole.
+        let mut hole = rect(8.0, 8.0, 12.0, 11.0);
+        hole.points.reverse();
+        let area = ExPolygon {
+            contour: rect(0.0, 0.0, 20.0, 20.0),
+            holes: vec![hole],
+        };
+        let (outer, inner) = drawn_in(&area, 0.2);
+        let laid =
+            |max_link| paths_turned(&outer, &inner, 1e6, 0.5e6, 0.0, max_link, Order::Across);
+        let apart = laid(0);
+        assert_eq!(apart.len(), 23);
+        // Row after row, each the other way from the one before, the first
+        // from its far end.
+        for (index, path) in apart.iter().enumerate() {
+            let (from, to) = (path[0], path[path.len() - 1]);
+            let row = match index {
+                0..=7 => index,
+                8..=13 => 8 + (index - 8) / 2,
+                _ => index - 3,
+            };
+            assert_eq!(from.y, scaled(row as f64 + 0.5), "{index}");
+            assert_eq!(from.x > to.x, row % 2 == 0, "{index}");
+            if (9..=13).contains(&index) && index % 2 == 1 {
+                // On over the hole.
+                let before = apart[index - 1][1];
+                assert_eq!(from.x > before.x, to.x > from.x);
+            }
+        }
+        // Joined where a row ends beside the start of the next, and nowhere
+        // round the hole on one row: up to the hole, from each row's far
+        // side to the next's, and on from the last.
+        let joined = laid(Coord::MAX / 4);
+        assert_eq!(joined.len(), 4);
     }
 
     #[test]

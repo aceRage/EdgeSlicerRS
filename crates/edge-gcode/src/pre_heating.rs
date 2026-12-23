@@ -19,6 +19,10 @@
 //! A heating that falls into the block of a copy the printer may skip is
 //! written again after it ([`repeat_after_copies`]).
 //!
+//! On purpose not as the reference: a nozzle colder than its next turn wants,
+//! with no time to cool any further, is heated at once, where the reference
+//! writes no heating at all.
+//!
 //! Not done, as nothing here reaches it: the rack hotends of the H3C
 //! (`handle_hotend_as_extruder`, refused before; its second pass with
 //! `hotend_cooling_rate_on_rack`), and EdgeSlicer's
@@ -927,17 +931,31 @@ impl Injector<'_> {
         );
         let heating = target - middle;
         let start = moves[upper].1 - heating / heating_rate;
-        let at = first_after(start);
-        if at == lower {
-            return;
-        }
-        let at = back(at - 1);
         // Where the heating really goes decides how long the nozzle cools.
-        let cooling_time = moves[at].1 - moves[lower].1;
-        let delta = ((cooling_time * cooling_rate) as i32).min(current as i32);
-        if delta == 0 {
+        let heated = (first_after(start).checked_sub(1))
+            .filter(|at| *at >= lower)
+            .map(back);
+        let delta = heated.map_or(0, |at| {
+            let cooling_time = moves[at].1 - moves[lower].1;
+            ((cooling_time * cooling_rate) as i32).min(current as i32)
+        });
+        let Some(at) = heated.filter(|_| delta != 0) else {
+            // No time to cool by a degree. A nozzle that needs more heat
+            // than it has is heated at once, as where it is only heated;
+            // the reference writes nothing here, and a nozzle waiting at
+            // the 140 °C of the start G-code for a first turn less than a
+            // full heating away came to it at 140.
+            if target > current {
+                add(
+                    block.lower,
+                    target as i32,
+                    true,
+                    true,
+                    "Multi extruder pre heating",
+                );
+            }
             return;
-        }
+        };
         let cooled = (ROOM_TEMPERATURE as i32).max(current as i32 - delta);
         add(
             block.lower,
@@ -1072,6 +1090,56 @@ mod tests {
         );
         assert_eq!(lines[at - 1], "M632 S0 W\n");
         assert_eq!(lines[at + 1], "M633\n");
+    }
+
+    /// The left nozzle waits at the 140 °C of the start G-code for its first
+    /// turn. (220 - 140) / 3.6 = 22.2 s heat it: with 30 s to go it cools
+    /// a little first, with 10 s it is heated at once. A nozzle warm enough
+    /// for what it prints next gets no line in a wait that short.
+    #[test]
+    fn a_nozzle_with_no_time_to_cool_is_heated_at_once() {
+        let map = NozzleMap {
+            extruders: vec![2, 1],
+            nozzles: vec![1, 0],
+            volumes: vec![0, 0],
+            rack: Vec::new(),
+        };
+        let lines = |wait: usize, back: usize| {
+            let text = [
+                "G1 X0\n; MACHINE_START_GCODE_END\nT0 H-1\n; CHANGE_LAYER\n",
+                &"G1 X1 E1\n".repeat(wait),
+                "; NOZZLE_CHANGE_START OF0 NF1 ON1 NN0\n",
+                "; NOZZLE_CHANGE_END OF0 NF1 ON1 NN0\nT1 H-1\n",
+                &"G1 X3 E1\n".repeat(back),
+                "; NOZZLE_CHANGE_START OF1 NF0 ON0 NN1\n",
+                "; NOZZLE_CHANGE_END OF1 NF0 ON0 NN1\nT0 H-1\nG1 X5 E1\n",
+                "; MACHINE_END_GCODE_START\nG1 X6\n",
+            ]
+            .concat();
+            let by_line: Vec<f64> = (text.lines())
+                .map(|line| if line.starts_with("G1") { 1.0 } else { 0.0 })
+                .collect();
+            let mut params = params();
+            params.switch_time = 0.0;
+            params.load_time = 0.0;
+            plan(&text, &by_line, &params, &map)
+        };
+        // The left nozzle is hotend 1 to the printer.
+        let first = |wait| -> Vec<(usize, String)> {
+            (lines(wait, 100).into_iter())
+                .map(|(line, lines)| (line, lines.concat()))
+                .filter(|(_, lines)| lines.contains("M104 T1 S"))
+                .take(2)
+                .collect()
+        };
+        let heating = "M632 S1 W\nM104 T1 S220 N0 W ;Multi extruder pre heating\nM633\n";
+        assert_eq!(first(10)[0], (1, heating.to_owned()));
+        let cooled = first(30);
+        assert!(cooled[0].1.starts_with("M400\nM104 T1 S1") && cooled[0].1.contains(" C ;"));
+        assert_eq!(cooled[1].1, heating);
+        // The right one, from 220 to 210 after one second, is left alone.
+        let right = lines(30, 1).into_values().flatten().collect::<String>();
+        assert!(!right.contains("S210"), "{right}");
     }
 
     /// Three copies, the first in filament 0 on the right nozzle, the

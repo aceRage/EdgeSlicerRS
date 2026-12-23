@@ -56,12 +56,13 @@ pub enum Ensure {
     /// `ensure_moderate`: what lies under or over a face, walls and all, and
     /// where that is narrower than six solid lines, that much round it.
     Moderate,
-    /// `ensure_critical_only`: the same, but for strips narrower than two
-    /// fifths of an outer wall, and no further than the first layer that has
-    /// none of it.
+    /// `ensure_critical_only`: the same, less strips narrower than two fifths
+    /// of an outer wall, and no further than the first layer with no fill
+    /// there.
     CriticalOnly,
-    /// `none`: strips narrower than an outer wall are left out, and what is
-    /// narrower than two solid lines is widened by one.
+    /// `none`: as `ensure_critical_only`, but strips narrower than a whole
+    /// outer wall are left out, and what is narrower than two solid lines is
+    /// widened by one.
     None,
 }
 

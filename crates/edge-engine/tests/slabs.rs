@@ -112,6 +112,11 @@ fn sliced(model: &Model, set: &str) -> Result<String, String> {
 
 /// The same in `count` filaments.
 fn sliced_in(model: &Model, count: usize, set: &str) -> Result<String, String> {
+    noted(model, count, set).map(|(text, _)| text)
+}
+
+/// The same, and what the slice notes.
+fn noted(model: &Model, count: usize, set: &str) -> Result<(String, Vec<String>), String> {
     let vendor = Vendor::open(&reference("resources/profiles"), "BBL").unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let filament = preset(Kind::Filament, "Bambu PLA Basic @BBL H2D");
@@ -142,7 +147,9 @@ fn sliced_in(model: &Model, count: usize, set: &str) -> Result<String, String> {
     let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
         .map_err(|error| error.to_string())?;
     let sliced = edge_engine::slice(job, &Unwatched).map_err(|error| error.to_string())?;
-    Ok(String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap())
+    let notes = sliced.notes().cloned().collect();
+    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+    Ok((String::from_utf8(gcode.text).unwrap(), notes))
 }
 
 /// A height a tool lays at, the line height the file gives there for its
@@ -279,6 +286,15 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
         "rotation template",
     );
     refused(&two_blocks(dir.path(), 2.2, false), "{}", "both nozzles");
+    // A resin rim, on the whole plate or on the one object of either nozzle.
+    refused(&apart, r#"{"resin_rim_layers": "2"}"#, "a resin rim");
+    for object in 0..2 {
+        let mut model = two_blocks(dir.path(), 2.2, true);
+        let id = model.objects()[object].id();
+        let rim = [("resin_rim_layers".into(), Some("2".into()))];
+        model.set_object_settings(None, id, &rim).unwrap();
+        refused(&model, "{}", "a resin rim");
+    }
     // Supports are laid, but for what needs lines of one height and width.
     for (key, with) in [
         ("support_interface_loop_pattern", ""),
@@ -1189,4 +1205,48 @@ fn a_bridge_under_a_slab_fills_the_slab() {
         (slab.0 - alone.0).abs() < 0.01 * alone.0,
         "{slab:?} {alone:?}"
     );
+}
+
+/// Supports matched to what they touch (`support_filament_matching`) go with
+/// their own object's nozzle, slabs and all; and where a filament of the
+/// other one is chosen for them, whose lines the object's cannot lay, they
+/// stay in it, which a note says.
+#[test]
+fn matched_supports_stay_with_a_nozzle_that_lays_their_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_shelves(dir.path(), 3.2);
+    let laid = |more: &str| {
+        let set = format!(
+            r##"{{"enable_support": "1", "support_type": "normal(auto)",
+                "filament_map": ["2", "1", "1"],
+                "filament_colour": ["#FF0000", "#00FF00", "#0000FF"]{more}}}"##
+        );
+        let (text, notes) = noted(&model, 3, &set).unwrap();
+        let notes = (notes.into_iter())
+            .filter(|note| note.contains("support_filament_matching"))
+            .collect::<Vec<_>>();
+        (supports_of(&text), notes)
+    };
+    let matching = r#", "support_filament_matching": "1""#;
+    let (off, _) = laid("");
+    let (on, notes) = laid(matching);
+    assert_eq!(on, off);
+    assert!(notes.is_empty(), "{notes:?}");
+    // Dense layers in filament 3, of the 0.4 as filament 2 is: under the
+    // 0.4's object they go to 2, and under the 0.8's they stay in 3.
+    let dense = |found: &[(f64, u32, bool, f64, f64, f64)], tool: u32| -> (f64, bool) {
+        let lines = found.iter().filter(|one| one.1 == tool && one.2);
+        lines.fold((0.0, true), |(fed, fits), one| {
+            (fed + one.5, fits && one.3 < 0.21 && one.4 < 0.43)
+        })
+    };
+    let chosen = r#", "support_interface_filament": "3""#;
+    let (all, _) = laid(chosen);
+    let (matched, notes) = laid(&format!("{chosen}{matching}"));
+    assert_eq!((dense(&all, 0).0, dense(&all, 1).0), (0.0, 0.0));
+    let (whole, stays, goes) = (dense(&all, 2), dense(&matched, 2), dense(&matched, 1));
+    assert!(whole.1 && stays.1 && goes.1);
+    assert!((stays.0 - whole.0 / 2.0).abs() < 0.5 && (goes.0 - whole.0 / 2.0).abs() < 0.5);
+    assert_eq!(dense(&matched, 0).0, 0.0);
+    assert!(notes.len() == 1 && notes[0].contains("printed in filament 1, whose nozzle"));
 }

@@ -5,8 +5,8 @@ use edge_extrusion::{Flow, FlowError, LineWidths};
 use edge_geom::{Coord, scaled};
 
 use crate::{
-    Anchoring, BridgeDirection, Ensure, FillParams, InternalBridgeFilter, LoopOrder, Loops,
-    NarrowFill, OverInfill, Shells, WallsAround,
+    Anchoring, BridgeDirection, Curve, Ensure, FillParams, Follow, InternalBridgeFilter, LoopOrder,
+    Loops, NarrowFill, OverInfill, Shells, WallsAround,
 };
 
 /// Sparse fill patterns this engine can lay.
@@ -49,6 +49,9 @@ pub enum Pattern {
     /// Waves along the diagonals that open and close as the layers go up,
     /// after the Schwarz D surface (`tpmsd`).
     TpmsD,
+    /// The Fischer-Koch S surface, a hollow one of two sides that meet
+    /// nowhere (`tpmsfk`).
+    TpmsFk,
     /// One line that visits every square of a grid over the object
     /// (`hilbertcurve`).
     Hilbert,
@@ -141,7 +144,7 @@ pub struct InfillSettings {
     /// `undertop_surface_pattern` sets it apart: whether its lines are
     /// joined and swept in order, or are loops along its edge instead
     /// ([`crate::FillParams::under_top`]).
-    pub under_top: Option<(bool, bool, bool)>,
+    pub under_top: Option<crate::SolidLines>,
     /// Sparse fill made denser right below top shells
     /// (`under_top_infill_*`), and whether this region's can be: not a
     /// pattern that sets its own density.
@@ -265,18 +268,26 @@ pub struct InfillSettings {
     pub bottom_joined: bool,
     pub solid_joined: bool,
     /// Whether each is laid with loops along its edge instead
-    /// (`concentric`), and a top's and a bottom's in which order
-    /// (`top_surface_fill_order`, `bottom_surface_fill_order`).
-    pub top_loops: Option<LoopOrder>,
-    pub bottom_loops: Option<LoopOrder>,
-    pub solid_loops: bool,
-    /// Whether a top surface is laid with Archimedean chords
-    /// (`top_surface_pattern` `archimedeanchords`) rather than lines.
-    pub top_archimedean: bool,
-    /// Whether such a surface keeps the flow rate calibration's order:
+    /// (`concentric`, `contourconcentric`), and a top's and a bottom's in
+    /// which order (`top_surface_fill_order`, `bottom_surface_fill_order`).
+    pub top_loops: Option<(Follow, LoopOrder)>,
+    pub bottom_loops: Option<(Follow, LoopOrder)>,
+    pub solid_loops: Option<Follow>,
+    /// Whether each is laid along a curve instead (`archimedeanchords`,
+    /// `octagramspiral`, `hilbertcurve`), and in which order its pieces.
+    pub curves: [Option<(Curve, LoopOrder)>; 3],
+    /// Whether a top surface of Archimedean chords keeps the flow rate calibration's order:
     /// chords first, the middle spiral last and from the inside out
     /// (`calib_flowrate_topinfill_special_order`).
     pub flow_calib_order: bool,
+    /// Whether the straight lines of a top and of a bottom surface are laid
+    /// in one sweep across the holes (`top_surface_global_fill`,
+    /// `bottom_surface_global_fill`).
+    pub across: [bool; 2],
+    /// Whether the lines of a top surface, a bottom surface and solid fill
+    /// inside the part keep their direction from layer to layer
+    /// (`alignedrectilinear`).
+    pub steady: [bool; 3],
     /// Whether each is swept from one side to the other, no line laid
     /// between two already down: so for `monotonic` and `monotonicline`,
     /// not for `rectilinear`.
@@ -476,9 +487,11 @@ impl Default for InfillSettings {
             solid_joined: true,
             top_loops: None,
             bottom_loops: None,
-            solid_loops: false,
-            top_archimedean: false,
+            solid_loops: None,
+            curves: [None; 3],
             flow_calib_order: false,
+            across: [false; 2],
+            steady: [false; 3],
             ensure_vertical_shells: Ensure::All(0),
             elephant_foot_density: 1.0,
             elephant_foot_layers: 1,
@@ -567,6 +580,7 @@ impl InfillSettings {
                 "3dhoneycomb" => (Pattern::Honeycomb3D, None),
                 "lateral-honeycomb" => (Pattern::LateralHoneycomb, None),
                 "tpmsd" => (Pattern::TpmsD, None),
+                "tpmsfk" => (Pattern::TpmsFk, None),
                 "hilbertcurve" => (Pattern::Hilbert, None),
                 "archimedeanchords" => (Pattern::Archimedean, None),
                 "octagramspiral" => (Pattern::Octagram, None),
@@ -702,6 +716,17 @@ impl InfillSettings {
                     .to_owned(),
             );
         }
+        let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD | Pattern::TpmsFk);
+        // PrintConfig.hpp `is_adaptive_infill_pattern`: the pattern denser near
+        // the part's surface than deep inside it.
+        if graded
+            && let Some(mode) = settings.text("adaptive_infill_mode")
+            && mode != "disabled"
+        {
+            unsupported.push(format!(
+                "adaptive_infill_mode \"{mode}\": the fill is as dense near the part's surface as inside it"
+            ));
+        }
         if settings.text("sparse_infill_pattern") == Some("line") {
             unsupported.push(
                 "sparse_infill_pattern \"line\": laid as rectilinear, joined along the walls"
@@ -710,39 +735,69 @@ impl InfillSettings {
         }
         // Straight lines and loops are what this engine lays on a surface; any other
         // pattern is laid as joined lines and said so.
-        // (joined, swept in order, loops instead)
-        let mut joined = |key: &str, default: (bool, bool)| match settings
-            .texts(key)
-            .and_then(|pattern| pattern.first())
-            .map(String::as_str)
-        {
-            None => (default.0, default.1, false),
-            Some("monotonicline") => (false, true, false),
-            Some("monotonic") => (true, true, false),
-            Some("rectilinear") => (true, false, false),
-            Some("concentric") => (true, false, true),
-            Some(other) => {
-                unsupported.push(format!(
-                    "{key} \"{other}\": laid as straight lines joined at their ends"
-                ));
-                (true, false, false)
+        let mut lines = |key: &str, joined: bool, ordered: bool| {
+            let plain = crate::SolidLines {
+                joined: true,
+                ..crate::SolidLines::default()
+            };
+            let pattern = settings.texts(key).and_then(|pattern| pattern.first());
+            match pattern.map(String::as_str) {
+                None => crate::SolidLines {
+                    joined,
+                    ordered,
+                    ..plain
+                },
+                Some("monotonicline") => crate::SolidLines {
+                    joined: false,
+                    ordered: true,
+                    ..plain
+                },
+                Some("monotonic") => crate::SolidLines {
+                    ordered: true,
+                    ..plain
+                },
+                Some("rectilinear") => plain,
+                Some("alignedrectilinear") => crate::SolidLines {
+                    steady: true,
+                    ..plain
+                },
+                Some("concentric") => crate::SolidLines {
+                    loops: Some(Follow::Edges),
+                    ..plain
+                },
+                Some("contourconcentric") => crate::SolidLines {
+                    loops: Some(Follow::Contour),
+                    ..plain
+                },
+                Some("spiralinset") => crate::SolidLines {
+                    loops: Some(Follow::Spiral),
+                    ..plain
+                },
+                Some("archimedeanchords") => crate::SolidLines {
+                    curve: Some(Curve::Archimedean),
+                    ..plain
+                },
+                Some("octagramspiral") => crate::SolidLines {
+                    curve: Some(Curve::Octagram),
+                    ..plain
+                },
+                Some("hilbertcurve") => crate::SolidLines {
+                    curve: Some(Curve::Hilbert),
+                    ..plain
+                },
+                Some(other) => {
+                    unsupported.push(format!(
+                        "{key} \"{other}\": laid as straight lines joined at their ends"
+                    ));
+                    plain
+                }
             }
         };
-        // Archimedean chords are laid on a top surface as the reference
-        // lays them (FillPlanePath.cpp); every other pattern but the
-        // straight lines above is said.
-        let top_archimedean = settings
-            .texts("top_surface_pattern")
-            .and_then(|pattern| pattern.first())
-            .is_some_and(|pattern| pattern == "archimedeanchords");
-        let (top_joined, top_ordered, top_looped) = if top_archimedean {
-            (defaults.top_joined, defaults.top_ordered, false)
-        } else {
-            joined(
-                "top_surface_pattern",
-                (defaults.top_joined, defaults.top_ordered),
-            )
-        };
+        let top_lines = lines(
+            "top_surface_pattern",
+            defaults.top_joined,
+            defaults.top_ordered,
+        );
         // The flow rate calibration's order for its top surfaces
         // (`calib_flowrate_topinfill_special_order`, set on its tiles by
         // Plater.cpp `adjust_settings_for_flowrate_calib`): the chords
@@ -756,42 +811,15 @@ impl InfillSettings {
             .to_owned();
         let flow_calib_order =
             flag("calib_flowrate_topinfill_special_order", false)? && fill_order == "default";
-        let centre = settings
-            .text("center_of_surface_pattern")
-            .unwrap_or("each_surface")
-            .to_owned();
-        let mut spiral_notes = Vec::new();
-        // At half density and less the reference joins the spiral's
-        // pieces along the surface's edge (FillPlanePath.cpp,
-        // `connect_infill` unless `density > 0.5`); here they are left
-        // apart.
-        if top_archimedean && top_surface_density > 0.0 && top_surface_density <= 0.5 {
-            spiral_notes.push(format!(
-                "top_surface_density \"{}%\": the pieces of the top surface's spiral are not joined along its edge",
-                top_surface_density * 100.0
-            ));
-        }
-        if top_archimedean {
-            // Only the default order, and the spiral turning about each
-            // surface's own middle, are ported.
-            if fill_order != "default" {
-                spiral_notes.push(format!(
-                    "top_surface_fill_order \"{fill_order}\": the top surface's chords are laid in the order travel is least"
-                ));
-            }
-            if centre != "each_surface" {
-                spiral_notes.push(format!(
-                    "center_of_surface_pattern \"{centre}\": each top surface's spiral turns about that surface's own middle"
-                ));
-            }
-        }
-        let (bottom_joined, bottom_ordered, bottom_looped) = joined(
+        let bottom_lines = lines(
             "bottom_surface_pattern",
-            (defaults.bottom_joined, defaults.bottom_ordered),
+            defaults.bottom_joined,
+            defaults.bottom_ordered,
         );
-        let (solid_joined, solid_ordered, solid_loops) = joined(
+        let solid_lines = lines(
             "internal_solid_infill_pattern",
-            (defaults.solid_joined, defaults.solid_ordered),
+            defaults.solid_joined,
+            defaults.solid_ordered,
         );
         // The solid fill under a top surface has a pattern of its own only
         // with more than two top shell layers and a top surface laid
@@ -816,8 +844,6 @@ impl InfillSettings {
             }
         };
         // PrintConfig.hpp `supports_under_top_infill`.
-        let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD)
-            || unsupported_pattern.as_deref() == Some("tpmsfk");
         let can_reinforce = unsupported_pattern.as_deref() != Some("lockedzag")
             && !octree
             && pattern != Pattern::Lightning
@@ -855,64 +881,104 @@ impl InfillSettings {
             Some(pattern)
                 if pattern != "default" && top_shell_layers > 2 && top_surface_density < 1.0 =>
             {
-                Some(joined("undertop_surface_pattern", (true, false)))
+                Some(lines("undertop_surface_pattern", true, false))
             }
             _ => None,
         };
-        // The order a bottom surface is laid in, from the middle out or
-        // from the edge in, is followed by the reference only for the
-        // patterns laid about the middle of the surface (Fill.cpp
-        // `group_fills`: concentric, spiral inset, Archimedean chords
-        // and the octagram spiral); with any other it changes nothing.
-        // Of those only the first is laid on a bottom here (another is
-        // said above), so with one of the rest the order is said too.
-        if let Some(order) = settings
-            .text("bottom_surface_fill_order")
-            .filter(|order| *order != "default")
-            && settings
-                .texts("bottom_surface_pattern")
-                .and_then(|pattern| pattern.first())
-                .is_some_and(|pattern| {
-                    matches!(
-                        pattern.as_str(),
-                        "spiralinset" | "archimedeanchords" | "octagramspiral"
-                    )
-                })
-        {
+        // A spiral turns about the middle of each surface; the reference
+        // can lay a top's and a bottom's about the object's or the plate's
+        // (FillPlanePath.cpp `_fill_surface_single`; a Hilbert curve is laid
+        // from that box's corner).
+        let centre = settings
+            .text("center_of_surface_pattern")
+            .unwrap_or("each_surface");
+        if centre != "each_surface" && (top_lines.curve.or(bottom_lines.curve)).is_some() {
             unsupported.push(format!(
-                "bottom_surface_fill_order \"{order}\": the bottom surface's lines are laid in the order travel is least"
+                "center_of_surface_pattern \"{centre}\": each surface's curve is laid about that surface's own middle"
             ));
         }
-        unsupported.extend(spiral_notes);
-        // `top_surface_global_fill` and the bottom's lay the loops from the
-        // inside out where no order is set (Fill.cpp `group_fills`).
-        let loops = |looped: bool, order: &str, global: &str| {
-            if !looped {
+        // One pattern over the whole surface (Fill.cpp `group_fills`,
+        // PrintConfig.hpp `is_global_fill_pattern`): straight lines that are
+        // not `monotonic` are swept across the holes, and what is laid along
+        // the contour or a spiral is laid from its start on where no order
+        // is set. The loops of `concentric` are left as they are.
+        let across = |key: &str, lines: &str| -> Result<bool, ConfigError> {
+            Ok(flag(key, false)?
+                && match settings.texts(lines).and_then(|pattern| pattern.first()) {
+                    // The reference's default.
+                    None => lines == "top_surface_pattern",
+                    Some(pattern) => matches!(
+                        pattern.as_str(),
+                        "monotonicline" | "rectilinear" | "alignedrectilinear"
+                    ),
+                })
+        };
+        let across = [
+            across("top_surface_global_fill", "top_surface_pattern")?,
+            across("bottom_surface_global_fill", "bottom_surface_pattern")?,
+        ];
+        let order_of = |key: &str, whole: LoopOrder| match settings.text(key) {
+            None | Some("default") => Ok(whole),
+            Some("outward") => Ok(LoopOrder::Outward),
+            Some("inward") => Ok(LoopOrder::Inward),
+            Some(other) => Err(ConfigError::BadValue {
+                key: key.into(),
+                found: other.into(),
+                expected: "default, inward or outward",
+            }),
+        };
+        let whole = |global: &str, order: LoopOrder| -> Result<LoopOrder, ConfigError> {
+            Ok(if flag(global, false)? {
+                order
+            } else {
+                LoopOrder::Default
+            })
+        };
+        let loops = |follow: Option<Follow>, order: &str, global: &str| {
+            let Some(follow) = follow else {
                 return Ok(None);
-            }
-            Ok(Some(match settings.text(order) {
-                None | Some("default") if !flag(global, false)? => LoopOrder::Default,
-                None | Some("default" | "outward") => LoopOrder::Outward,
-                Some("inward") => LoopOrder::Inward,
-                Some(other) => {
-                    return Err(ConfigError::BadValue {
-                        key: order.into(),
-                        found: other.into(),
-                        expected: "default, inward or outward",
-                    });
-                }
-            }))
+            };
+            let whole = match follow {
+                Follow::Edges | Follow::Spiral => LoopOrder::Default,
+                Follow::Contour => whole(global, LoopOrder::Inward)?,
+            };
+            Ok(Some((follow, order_of(order, whole)?)))
         };
         let top_loops = loops(
-            top_looped,
+            top_lines.loops,
             "top_surface_fill_order",
             "top_surface_global_fill",
         )?;
         let bottom_loops = loops(
-            bottom_looped,
+            bottom_lines.loops,
             "bottom_surface_fill_order",
             "bottom_surface_global_fill",
         )?;
+        // Along a spiral from the middle out; a Hilbert curve has no order
+        // (Fill.cpp `group_fills`).
+        let along = |curve: Option<Curve>, order: &str, global: &str| {
+            let Some(curve) = curve else {
+                return Ok(None);
+            };
+            let order = match curve {
+                Curve::Hilbert => LoopOrder::Default,
+                _ => order_of(order, whole(global, LoopOrder::Outward)?)?,
+            };
+            Ok(Some((curve, order)))
+        };
+        let curves = [
+            along(
+                top_lines.curve,
+                "top_surface_fill_order",
+                "top_surface_global_fill",
+            )?,
+            along(
+                bottom_lines.curve,
+                "bottom_surface_fill_order",
+                "bottom_surface_global_fill",
+            )?,
+            (solid_lines.curve).map(|curve| (curve, LoopOrder::Default)),
+        ];
         // Sparse fill laid once every few layers (PrintObject.cpp
         // `combine_infill`): never with no sparse fill. Their height
         // together stays under the nozzle's bore, or under
@@ -1160,9 +1226,11 @@ impl InfillSettings {
                     });
                 }
             },
-            top_ordered,
-            bottom_ordered,
-            solid_ordered,
+            top_ordered: top_lines.ordered,
+            bottom_ordered: bottom_lines.ordered,
+            solid_ordered: solid_lines.ordered,
+            across,
+            steady: [top_lines, bottom_lines, solid_lines].map(|lines| lines.steady),
             gap_fill_target: match settings.text("gap_fill_target") {
                 None => defaults.gap_fill_target,
                 Some("everywhere") => crate::GapFillTarget::Everywhere,
@@ -1177,14 +1245,14 @@ impl InfillSettings {
                 }
             },
             filter_out_gap_fill: number("filter_out_gap_fill", defaults.filter_out_gap_fill)?,
-            top_joined,
-            top_archimedean,
+            top_joined: top_lines.joined,
+            curves,
             flow_calib_order,
-            bottom_joined,
-            solid_joined,
+            bottom_joined: bottom_lines.joined,
+            solid_joined: solid_lines.joined,
             top_loops,
             bottom_loops,
-            solid_loops,
+            solid_loops: solid_lines.loops,
             ensure_vertical_shells,
             elephant_foot_density,
             // Fill.cpp takes it for one where it is set to less.
@@ -1750,8 +1818,10 @@ impl InfillSettings {
             cross_step: self.infill_shift_step,
             overhang_lean: self.infill_overhang_angle.to_radians(),
             top_joined: self.top_joined,
-            top_archimedean: self.top_archimedean,
+            curves: self.curves,
             flow_calib_order: self.flow_calib_order,
+            across: self.across,
+            steady: self.steady,
             bottom_joined: self.bottom_joined,
             solid_joined: self.solid_joined,
             top_ordered: self.top_ordered,
@@ -2023,12 +2093,12 @@ mod tests {
         );
         assert!(set.unsupported.is_empty());
         // A pattern not laid here is said, and laid as joined lines.
-        let other = read(r#"{"top_surface_pattern": "spiralinset"}"#).unwrap();
+        let other = read(r#"{"top_surface_pattern": "gyroid"}"#).unwrap();
         assert!(other.top_joined && !other.top_ordered);
-        assert!(other.unsupported[0].starts_with("top_surface_pattern \"spiralinset\""));
+        assert!(other.unsupported[0].starts_with("top_surface_pattern \"gyroid\""));
         // Loops, on all four kinds of solid surface and as sparse fill,
         // the top's and the bottom's in the order set. One pattern over
-        // the whole surface is the order from the inside out.
+        // the whole surface changes nothing for them.
         let loops = read(
             r#"{"top_surface_pattern": "concentric", "top_surface_fill_order": "inward",
                 "bottom_surface_pattern": "concentric", "bottom_surface_global_fill": "1",
@@ -2038,22 +2108,109 @@ mod tests {
         .unwrap();
         assert!(loops.unsupported.is_empty(), "{:?}", loops.unsupported);
         assert_eq!(loops.pattern, Pattern::Concentric);
-        assert_eq!(loops.under_top, Some((true, false, true)));
+        assert_eq!(
+            loops.under_top.map(|lines| lines.loops),
+            Some(Some(Follow::Edges))
+        );
         let laid = loops.params(0.2, false).unwrap().loops;
         assert_eq!(
             (laid.top, laid.bottom, laid.solid),
-            (Some(LoopOrder::Inward), Some(LoopOrder::Outward), true)
+            (
+                Some((Follow::Edges, LoopOrder::Inward)),
+                Some((Follow::Edges, LoopOrder::Default)),
+                Some(Follow::Edges)
+            )
         );
-        // Archimedean chords on a top are laid as such; only the default
-        // order and each surface's own middle are.
+        // Loops along the contour alone, from the outside in where one
+        // pattern is to go over the whole surface and no order is set.
+        let contour = |more: &str| {
+            let set = format!(
+                r#"{{"top_surface_pattern": "contourconcentric", "bottom_surface_pattern":
+                    "contourconcentric", "bottom_surface_fill_order": "outward",
+                    "internal_solid_infill_pattern": "contourconcentric"{more}}}"#
+            );
+            let laid = read(&set).unwrap();
+            assert!(laid.unsupported.is_empty(), "{:?}", laid.unsupported);
+            let loops = laid.params(0.2, false).unwrap().loops;
+            assert_eq!(loops.bottom, Some((Follow::Contour, LoopOrder::Outward)));
+            assert_eq!(loops.solid, Some(Follow::Contour));
+            loops.top
+        };
+        assert_eq!(contour(""), Some((Follow::Contour, LoopOrder::Default)));
+        assert_eq!(
+            contour(r#", "top_surface_global_fill": "1", "bottom_surface_global_fill": "1""#),
+            Some((Follow::Contour, LoopOrder::Inward))
+        );
+        // Straight lines over the holes, but for `monotonic` ones, which
+        // the bottom's are where nothing is set.
+        for (pattern, over, steady) in [
+            ("monotonicline", true, false),
+            ("rectilinear", true, false),
+            ("alignedrectilinear", true, true),
+            ("monotonic", false, false),
+            ("concentric", false, false),
+        ] {
+            let set = format!(
+                r#"{{"top_surface_pattern": "{pattern}", "top_surface_global_fill": "1",
+                    "bottom_surface_global_fill": "1"}}"#
+            );
+            let laid = read(&set).unwrap().params(0.2, false).unwrap();
+            assert_eq!(laid.across, [over, false], "{pattern}");
+            assert_eq!(laid.steady, [steady, false, false], "{pattern}");
+        }
+        // Archimedean chords on a top are laid as such, in whatever order,
+        // each surface's about its own middle.
         let chords = read(r#"{"top_surface_pattern": "archimedeanchords"}"#).unwrap();
-        assert!(chords.top_archimedean && chords.unsupported.is_empty());
+        let chord = |order| Some((Curve::Archimedean, order));
+        assert_eq!(chords.curves[0], chord(LoopOrder::Default));
+        assert!(chords.unsupported.is_empty());
+        // Nor are the bridges swept in order then, as under any top that is
+        // not `monotonic` or `monotonicline`.
+        assert!(!chords.top_ordered);
         let outward = read(
             r#"{"top_surface_pattern": "archimedeanchords", "top_surface_fill_order": "outward",
                 "calib_flowrate_topinfill_special_order": "1"}"#,
         )
         .unwrap();
-        assert!(outward.unsupported[0].starts_with("top_surface_fill_order \"outward\""));
+        assert!(outward.unsupported.is_empty());
+        assert_eq!(outward.curves[0], chord(LoopOrder::Outward));
+        let whole =
+            read(r#"{"top_surface_pattern": "archimedeanchords", "top_surface_global_fill": "1"}"#)
+                .unwrap();
+        assert_eq!(whole.curves[0], chord(LoopOrder::Outward));
+        // On every kind of solid surface; one pattern over the whole
+        // surface is one from the middle out, and a Hilbert curve has no
+        // order.
+        let other = read(
+            r#"{"bottom_surface_pattern": "octagramspiral", "bottom_surface_global_fill": "1",
+                "top_surface_pattern": "hilbertcurve", "top_surface_fill_order": "inward",
+                "internal_solid_infill_pattern": "archimedeanchords",
+                "undertop_surface_pattern": "hilbertcurve", "top_surface_density": "80%"}"#,
+        )
+        .unwrap();
+        assert!(other.unsupported.is_empty(), "{:?}", other.unsupported);
+        assert_eq!(other.across, [false, false]);
+        assert_eq!(
+            other.params(0.2, false).unwrap().curves,
+            [
+                Some((Curve::Hilbert, LoopOrder::Default)),
+                Some((Curve::Octagram, LoopOrder::Outward)),
+                chord(LoopOrder::Default)
+            ]
+        );
+        assert_eq!(
+            other.under_top.map(|lines| lines.curve),
+            Some(Some(Curve::Hilbert))
+        );
+        // About another middle than each surface's own: said.
+        for pattern in ["top_surface_pattern", "bottom_surface_pattern"] {
+            let set = format!(
+                r#"{{"{pattern}": "octagramspiral", "center_of_surface_pattern": "each_model"}}"#
+            );
+            let said = read(&set).unwrap().unsupported;
+            assert_eq!(said.len(), 1);
+            assert!(said[0].starts_with("center_of_surface_pattern"));
+        }
         // The calibration's order gives way to an order set by hand, as
         // in the reference.
         assert!(!outward.flow_calib_order);
@@ -2080,16 +2237,18 @@ mod tests {
         assert_eq!(unset.params(0.2, false).unwrap().top_angle, None);
         assert!(set.unsupported.is_empty() && unset.unsupported.is_empty());
         // The bottom's order changes nothing with lines, as in the
-        // reference; with a pattern laid about the middle, which is not
-        // laid here, it is said with the pattern.
+        // reference; with a spiral it is followed.
         let lines = read(r#"{"bottom_surface_fill_order": "inward"}"#).unwrap();
         assert!(lines.unsupported.is_empty());
-        let centred = read(
+        let wound = read(
             r#"{"bottom_surface_pattern": "spiralinset", "bottom_surface_fill_order": "inward"}"#,
         )
         .unwrap();
-        assert_eq!(centred.unsupported.len(), 2);
-        assert!(centred.unsupported[1].starts_with("bottom_surface_fill_order \"inward\""));
+        assert!(wound.unsupported.is_empty());
+        assert_eq!(
+            wound.bottom_loops,
+            Some((Follow::Spiral, LoopOrder::Inward))
+        );
     }
 
     #[test]
@@ -2105,12 +2264,11 @@ mod tests {
         // The reference will not slice below 10% for a bottom.
         assert!(read(r#"{"bottom_surface_density": "5%"}"#).is_err());
         assert!(read(r#"{"top_surface_density": "120%"}"#).is_err());
-        // A spiral top at half density or less is joined along its edge
-        // there, and not here.
+        // So is a spiral top's, joined or not.
         let spiral =
             read(r#"{"top_surface_pattern": "archimedeanchords", "top_surface_density": "50%"}"#)
                 .unwrap();
-        assert!(spiral.unsupported[0].starts_with("top_surface_density"));
+        assert!(spiral.unsupported.is_empty());
     }
 
     #[test]
@@ -2119,7 +2277,10 @@ mod tests {
         let set = |json: &str| read(json).unwrap().params(0.2, false).unwrap().under_top;
         assert_eq!(
             set(r#"{"undertop_surface_pattern": "monotonicline", "top_surface_density": "80%"}"#),
-            Some((false, true, false))
+            Some(crate::SolidLines {
+                ordered: true,
+                ..crate::SolidLines::default()
+            })
         );
         // Full top, two shell layers, or the default: nothing.
         assert_eq!(
@@ -2135,11 +2296,16 @@ mod tests {
         );
         assert_eq!(set(r#"{"top_surface_density": "80%"}"#), None);
         // A pattern not laid here is said, and laid as joined lines.
-        let other =
-            read(r#"{"undertop_surface_pattern": "spiralinset", "top_surface_density": "80%"}"#)
-                .unwrap();
-        assert_eq!(other.under_top, Some((true, false, false)));
-        assert!(other.unsupported[0].starts_with("undertop_surface_pattern \"spiralinset\""));
+        let other = read(r#"{"undertop_surface_pattern": "gyroid", "top_surface_density": "80%"}"#)
+            .unwrap();
+        assert_eq!(
+            other.under_top,
+            Some(crate::SolidLines {
+                joined: true,
+                ..crate::SolidLines::default()
+            })
+        );
+        assert!(other.unsupported[0].starts_with("undertop_surface_pattern \"gyroid\""));
     }
 
     #[test]
@@ -2299,6 +2465,7 @@ mod tests {
             ("archimedeanchords", Pattern::Archimedean),
             ("octagramspiral", Pattern::Octagram),
             ("tpmsd", Pattern::TpmsD),
+            ("tpmsfk", Pattern::TpmsFk),
             ("lightning", Pattern::Lightning),
         ] {
             let found = read(&format!(r#"{{"sparse_infill_pattern": "{name}"}}"#)).unwrap();
@@ -2665,6 +2832,16 @@ mod tests {
         assert_eq!(density(r#", "sparse_infill_pattern": "gyroid""#), Some(0.4));
         let graded = r#", "sparse_infill_pattern": "gyroid", "adaptive_infill_mode": "lobes""#;
         assert_eq!(density(graded), None);
+        // Which is said, for the patterns that have it alone.
+        let noted = |pattern: &str| {
+            read(&format!(
+                r#", "sparse_infill_pattern": "{pattern}", "adaptive_infill_mode": "lobes""#
+            ))
+            .unsupported
+            .iter()
+            .any(|note| note.starts_with("adaptive_infill_mode \"lobes\""))
+        };
+        assert!(noted("gyroid") && noted("tpmsd") && noted("tpmsfk") && !noted("grid"));
         let off = InfillSettings::from_settings(&Settings::from_json("{}").unwrap()).unwrap();
         assert_eq!(off.reinforcement, None);
     }

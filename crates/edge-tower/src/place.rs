@@ -62,7 +62,7 @@ fn footprint(
     ground: &Ground,
 ) -> Result<Option<(f32, f32, f32)>, ConfigError> {
     let count = ground.filaments.len();
-    if count < 2 || ground.layer_height <= 0.0 {
+    if count < 2 && !(count == 1 && tower.idle) || ground.layer_height <= 0.0 {
         return Ok(None);
     }
     let number = |key: &str, default: f64| -> Result<f64, ConfigError> {
@@ -145,8 +145,17 @@ fn footprint(
         true => (f64::from(volume) * factor) as f32,
         false => volume,
     };
-    let min_depth = least_depth(f64::from(height)) as f32;
-    let (w, depth) = if type1 {
+    let min_depth = stands(type1, height);
+    let (w, depth) = if count < 2 {
+        // Nothing to purge: the least that stands at this height.
+        match rib {
+            Some((rib_width, extra)) => {
+                let side = rib_side(type1, min_depth, min_depth, rib_width, extra, height);
+                (side, side)
+            }
+            None => (width, min_depth),
+        }
+    } else if type1 {
         let purges: Vec<f32> = (ground.filaments.iter())
             .map(|filament| {
                 let own = settings
@@ -248,7 +257,7 @@ fn footprint(
             match rib {
                 Some((rib_width, extra)) => {
                     let square = align_ceil((blocks(width) * width).sqrt(), pw);
-                    let side = rib_side(square, blocks(square), rib_width, extra, height);
+                    let side = rib_side(type1, square, blocks(square), rib_width, extra, height);
                     (side, side)
                 }
                 None => (width, (blocks(width) + mixed_rows).max(min_depth + pw)),
@@ -259,7 +268,7 @@ fn footprint(
             Some((rib_width, extra)) => {
                 let square = align_ceil((bands.depth(width, layer, spacing) * width).sqrt(), pw);
                 let depth = bands.depth(square, layer, spacing);
-                let side = rib_side(square, depth, rib_width, extra, height);
+                let side = rib_side(type1, square, depth, rib_width, extra, height);
                 (side, side)
             }
             None => (
@@ -275,7 +284,7 @@ fn footprint(
                 } else {
                     min_depth
                 };
-                let side = rib_side(square, square, rib_width, extra, height);
+                let side = rib_side(type1, square, square, rib_width, extra, height);
                 (side, side)
             }
             None => {
@@ -330,14 +339,25 @@ fn align_ceil(value: f32, base: f32) -> f32 {
     (value / base).ceil() * base
 }
 
+/// The least depth a tower as tall as `height` stands at: Bambu's has a
+/// table of its own, 5 mm up to 5 mm tall, the other 20 mm for all up to
+/// 100 (WipeTower.cpp `get_limit_depth_by_height`).
+fn stands(type1: bool, height: f32) -> f32 {
+    if type1 {
+        crate::type1::limit_depth(height)
+    } else {
+        least_depth(f64::from(height)) as f32
+    }
+}
+
 /// How wide a tower with ribs stands, ribs and all, as a square
 /// (WipeTower.cpp `rib_footprint_side`).
-fn rib_side(width: f32, depth: f32, rib_width: f32, extra: f32, height: f32) -> f32 {
+fn rib_side(type1: bool, width: f32, depth: f32, rib_width: f32, extra: f32, height: f32) -> f32 {
     if width < 1e-4 || depth < 1e-4 {
         return 0.0;
     }
     let diagonal = (width * width + depth * depth).sqrt();
-    let least = least_depth(f64::from(height)) as f32;
+    let least = stands(type1, height);
     let mut length = diagonal;
     if depth + 1e-4 < least {
         length = length.max(least * 2f32.sqrt());
@@ -1102,5 +1122,37 @@ mod tests {
         let (across, within) = (depth(r#"["1", "2"]"#), depth(r#"["1", "1"]"#));
         assert!((across - 22.75).abs() < 1e-4, "{across}");
         assert!((within - 21.5).abs() < 1e-4, "{within}");
+    }
+
+    #[test]
+    fn a_tower_for_the_photos_alone_is_as_small_as_its_height_allows() {
+        // One filament purges nothing: only Bambu's tower stands for it,
+        // and only in a smooth timelapse (WipeTowerEstimate.cpp).
+        let size = |kind: &str, smooth: &str, spiral: &str, wall: &str, height: f64| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_width": "35",
+                    "wipe_tower_type": "{kind}", "timelapse_type": "{smooth}",
+                    "spiral_mode": "{spiral}", "wipe_tower_wall_type": "{wall}"}}"#
+            ));
+            let ground = Ground {
+                filaments: vec![0],
+                height,
+                ..ground()
+            };
+            estimated_size(&settings, &tower, &ground).unwrap()
+        };
+        assert_eq!(size("type2", "1", "0", "rectangle", 9.0), None);
+        assert_eq!(size("type1", "0", "0", "rectangle", 9.0), None);
+        assert_eq!(size("type1", "1", "1", "rectangle", 9.0), None);
+        // `WipeTower::get_limit_depth_by_height`: 5 mm deep up to 5 mm
+        // tall, 20 mm at 100 mm, in between in proportion.
+        let low = size("type1", "1", "0", "rectangle", 4.0).unwrap();
+        let tall = size("type1", "1", "0", "rectangle", 100.0).unwrap();
+        assert!((low.1 - 5.0).abs() < 0.01, "{low:?}");
+        assert!((tall.1 - 20.0).abs() < 0.01, "{tall:?}");
+        // Behind ribs it is a square of that depth, ribs aside.
+        let ribs = size("type1", "1", "0", "rib", 100.0).unwrap();
+        assert!(ribs.0 >= 20.0 && (ribs.0 - ribs.1).abs() < 0.01, "{ribs:?}");
+        assert!(ribs.0 < 35.0, "{ribs:?}");
     }
 }
