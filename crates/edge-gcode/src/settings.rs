@@ -289,6 +289,10 @@ pub struct PrintSettings {
     /// works it out, which the timelapse photo's spot is kept clear of
     /// (`timelapse`); else [`Self::tower_footprint`] is.
     pub tower_mesh_bottom: Option<[f64; 4]>,
+    /// How wide the body of a tower that is there for the time its loops
+    /// take is the way it is narrowest (`edge_tower::Tower::body`), in mm:
+    /// the wait over it goes to and fro on that. None for the head to stand.
+    pub tower_body: Option<f64>,
     /// The minimum layer time a layer is paused to make up, in seconds
     /// (`min_layer_time_pause`, `pause.rs`); 0 for none. And where the head
     /// waits meanwhile.
@@ -832,6 +836,7 @@ impl Default for PrintSettings {
             printable_height: 0.0,
             tower_footprint: None,
             tower_mesh_bottom: None,
+            tower_body: None,
             min_layer_time_pause: 0.0,
             pause_park: crate::pause::Park::Away,
             tower_envelope: None,
@@ -1445,6 +1450,7 @@ impl PrintSettings {
                     }
                 },
                 wait_retract: number("consistent_layer_time_wait_retract", 0.0)?.max(0.0),
+                tower_min_speed: number("consistent_layer_time_tower_min_speed", 10.0)?.max(1.0),
             })
         } else {
             None
@@ -1807,6 +1813,7 @@ impl PrintSettings {
             printable_height: settings.float("printable_height")?.unwrap_or(0.0),
             tower_footprint: None,
             tower_mesh_bottom: None,
+            tower_body: None,
             min_layer_time_pause: settings.float("min_layer_time_pause")?.unwrap_or(0.0),
             pause_park,
             tower_envelope: None,

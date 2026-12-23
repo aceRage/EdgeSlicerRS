@@ -503,8 +503,7 @@ fn leveling_note(settings: &Settings) -> Option<String> {
 }
 
 /// What `consistent_layer_time` does not do on this print (Print.cpp
-/// `validate`), and what of it nothing follows: the time tower, on which
-/// the reference spends the time a layer of one filament lacks.
+/// `validate`).
 fn even_notes(settings: &Settings, printing: usize) -> Vec<String> {
     let text = |key: &str| match settings.unnoted(key) {
         Some(Value::One(text)) => text.trim(),
@@ -550,19 +549,24 @@ fn even_notes(settings: &Settings, printing: usize) -> Vec<String> {
             ));
         }
     }
-    let tower = on("enable_prime_tower");
-    let smooth = matches!(text("timelapse_type"), "1" | "smooth");
-    let every_layer =
-        smooth || !on("wipe_tower_no_sparse_layers") && !on("wipe_tower_sparse_layers_combination");
-    if on("consistent_layer_time_tower") && tower && every_layer {
-        notes.push(
-            "consistent_layer_time_tower \"1\": not followed; the time a layer lacks is waited, \
-             not spent on the prime tower"
-                .to_owned(),
-        );
+    // For the photos of a smooth timelapse there is one in one filament too,
+    // and for the time its loops take.
+    let own = edge_tower::TowerSettings::from_settings(settings, 0).ok();
+    let stands = own.as_ref().is_some_and(|own| own.idle);
+    let timed = own.is_some_and(|own| own.time_loops.is_some());
+    if !matches!(text("consistent_layer_time_tower"), "0" | "false") && !timed {
+        let why = if !on("enable_prime_tower") {
+            "enable_prime_tower is off"
+        } else if on("wipe_tower_no_sparse_layers") {
+            "wipe_tower_no_sparse_layers leaves its layers out"
+        } else {
+            "wipe_tower_sparse_layers_combination lays its layers together"
+        };
+        notes.push(format!(
+            "consistent_layer_time_tower \"1\": no tower is printed for the time a layer lacks, as \
+             {why}"
+        ));
     }
-    // For the photos of a smooth timelapse there is one in one filament too.
-    let stands = edge_tower::TowerSettings::from_settings(settings, 0).is_ok_and(|own| own.idle);
     if !matches!(text("consistent_layer_time_wait"), "off" | "away") && !stands {
         notes.push(
             "consistent_layer_time_wait \"prime_tower\": there is no prime tower to wait over; \
@@ -766,7 +770,14 @@ mod tests {
             );
             notes(&Settings::from_json(&json).unwrap(), printing)
         };
-        assert!(said("", 1).is_empty(), "{:?}", said("", 1));
+        // The time tower: why there is none.
+        let without = |why: &str| {
+            format!(
+                "consistent_layer_time_tower \"1\": no tower is printed for the time a layer \
+                 lacks, as {why}"
+            )
+        };
+        assert_eq!(said("", 1), [without("enable_prime_tower is off")]);
         assert_eq!(
             said("", 2),
             ["consistent_layer_time: does nothing with more filaments than one in the print"]
@@ -778,7 +789,7 @@ mod tests {
         let floor = r#", "consistent_layer_time_target": "6", "slow_down_layer_time": ["8"],
             "slow_down_for_layer_cooling": ["1"]"#;
         let floor = said(floor, 1);
-        assert_eq!(floor.len(), 1, "{floor:?}");
+        assert_eq!(floor.len(), 2, "{floor:?}");
         assert!(floor[0].ends_with("layers are brought to 8 s"), "{floor:?}");
         // A wait over a tower that is not there, and over the one that a
         // smooth timelapse has in one filament.
@@ -792,15 +803,24 @@ mod tests {
         };
         assert_eq!(over("").len(), 1);
         assert_eq!(over(r#", "timelapse_type": "1""#), [""; 0]);
-        // The time tower: only where the reference prints one.
-        let tower = Settings::from_json(
-            r#"{"consistent_layer_time": "1", "consistent_layer_time_tower": "1",
-                "consistent_layer_time_wait": "off", "enable_prime_tower": "1"}"#,
-        )
-        .unwrap();
-        let tower = notes(&tower, 1);
-        assert_eq!(tower.len(), 1, "{tower:?}");
-        assert!(tower[0].starts_with("consistent_layer_time_tower"));
+        // With its tower there is nothing to say, on either kind, and it is
+        // one to wait over.
+        let tower = |more: &str| {
+            let json =
+                format!(r#"{{"consistent_layer_time": "1", "enable_prime_tower": "1"{more}}}"#);
+            notes(&Settings::from_json(&json).unwrap(), 1)
+        };
+        for kind in ["type1", "type2"] {
+            let kind = format!(r#", "wipe_tower_type": "{kind}""#);
+            assert_eq!(tower(&kind), [""; 0]);
+        }
+        let skipped = tower(r#", "wipe_tower_no_sparse_layers": "1""#);
+        assert!(
+            skipped.contains(&without(
+                "wipe_tower_no_sparse_layers leaves its layers out"
+            )),
+            "{skipped:?}"
+        );
     }
 
     #[test]
@@ -834,9 +854,6 @@ mod tests {
             "bed_mesh_max",
             "bed_mesh_min",
             "bed_mesh_probe_distance",
-            "consistent_layer_time_tower",
-            "consistent_layer_time_tower_loops",
-            "consistent_layer_time_tower_min_speed",
             "dithering_local_z_direct_multicolor",
             "dithering_local_z_infill",
             "dithering_local_z_whole_objects",

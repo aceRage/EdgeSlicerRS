@@ -238,6 +238,13 @@ impl Writer {
         format!(" F{}", (f + 0.5).floor() as i32)
     }
 
+    /// Has the next line say its speed, whatever the last was
+    /// (`force_feedrate_once`).
+    pub fn restate_feedrate(&mut self) -> &mut Self {
+        self.feed = 0.0;
+        self
+    }
+
     pub fn feedrate(&mut self, f: f32) -> &mut Self {
         if f != self.feed {
             let word = self.format_f(f);

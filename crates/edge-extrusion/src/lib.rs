@@ -258,6 +258,15 @@ pub struct ExtrusionPath {
     pub part: u32,
 }
 
+/// The lines a tower's text and the file carry round what a layer's time is
+/// evened out on (ConsistentLayerTime.hpp `CLT_PACE_START_TAG`, WipeTower.cpp
+/// `time_tower_visit`), as the reference has them.
+pub mod tower_marks {
+    pub const PACE_START: &str = ";CLT_PACE_START\n";
+    pub const PACE_END: &str = ";CLT_PACE_END\n";
+    pub const LAST_LOOP: &str = ";CLT_CONDITIONING_LOOP\n";
+}
+
 impl ExtrusionPath {
     /// Part numbers from here up are areas filled with loops along
     /// their outline, not with straight lines across them: the narrow
@@ -279,6 +288,12 @@ impl ExtrusionPath {
     /// The part number of the way such a tower's writer goes between its
     /// lines: travelled through, point by point, and not laid.
     pub const TOWER_WAY: u32 = 4;
+    /// The part numbers of the loops inside such a tower's wall that a
+    /// layer's time is evened out on (`consistent_layer_time_tower`): those
+    /// that are slowed for it, and the last, which brings the nozzle back
+    /// to what the part's outer walls take.
+    pub const TOWER_LOOP: u32 = 5;
+    pub const TOWER_LAST: u32 = 6;
     /// Set on the part number of an area whose lines may be taken in any
     /// order but each only from its first point: a sparse grid, whose
     /// lines the reference marks as not to be turned (Fill.cpp

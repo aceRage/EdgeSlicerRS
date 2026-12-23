@@ -19,6 +19,7 @@ use super::plan::{
 };
 use super::settings::Settings;
 use super::writer::{V2, Writer, fixed, scaled};
+use edge_extrusion::tower_marks::{LAST_LOOP, PACE_END, PACE_START};
 
 const EPSILON: f32 = 1e-4;
 const WT_EPSILON: f32 = 1e-3;
@@ -43,6 +44,8 @@ pub struct Visit {
     /// Where the purge of a tool change starts (`tool_change_start_pos`).
     pub tool_change_start_pos: V2,
     pub wipe_path: Vec<V2>,
+    /// The filament its lines take, in mm for each mm.
+    pub flow: f32,
     /// What the change G-code flushes, in mm³.
     pub purge_volume: f32,
     /// The change G-code may cool the nozzle before the tower: the tower
@@ -609,7 +612,7 @@ impl Layer<'_> {
 
     /// `only_generate_out_wall`: a smooth timelapse's wall, the tower
     /// laid whole on every layer, by the filament in hand.
-    fn only_wall(&mut self) -> Result<Visit, PlanError> {
+    fn only_wall(&mut self, paced: bool) -> Result<Visit, PlanError> {
         let old_tool = self.current_tool;
         let pw = self.pw();
         let mut writer = self.writer(self.height, self.flow, self.current_tool);
@@ -632,7 +635,14 @@ impl Layer<'_> {
             Box2::new(0.0, 0.0, self.width(), self.depth()),
             self.y_shift,
         );
+        // Followed by loops for the time they take, it is slowed with them.
+        if paced {
+            writer.append(PACE_START).restate_feedrate();
+        }
         let wall = self.print_outer_wall(&mut writer, &area, feedrate, true)?;
+        if paced {
+            writer.append(PACE_END).restate_feedrate();
+        }
         if self.plan.ribs.is_some() {
             let reach = self.settings.filaments
                 [self.current_tool.min(self.settings.filaments.len() - 1)]
@@ -656,6 +666,82 @@ impl Layer<'_> {
                 corners[0]
             };
             writer.add_wipe_point(at).add_wipe_point(target);
+        }
+        writer.append("; WIPE_TOWER_END\n");
+        Ok(self.visit(writer, old_tool, true, false, 0.0, false))
+    }
+
+    /// The tower's wall at its full depth, and the loops inside it for the
+    /// time they take (`time_tower_wall`, `time_tower_loops`); none where
+    /// there are none to lay.
+    fn time_loops(&self) -> Result<(Box2, Polygon, Vec<Polygon>), PlanError> {
+        let area = self.plan.align_perimeter(
+            Box2::new(0.0, 0.0, self.width(), self.depth()),
+            self.y_shift,
+        );
+        let wall = self.wall_polygon(&area)?;
+        let loops = match self.settings.time_loops {
+            Some(count) => {
+                let region = ExPolygon {
+                    contour: wall.clone(),
+                    holes: Vec::new(),
+                };
+                crate::time_loops(&region, count, f64::from(self.pw()))?
+            }
+            None => Vec::new(),
+        };
+        Ok((area, wall, loops))
+    }
+
+    /// A layer of the tower for the time its loops take
+    /// (`time_tower_visit`): its wall, where that is not laid already
+    /// (`with_wall`), and the loops, all slowed as the layer's time asks but
+    /// the last, which goes at what the part's outer walls take. The writer
+    /// of the print sets both speeds, between the marks.
+    fn time_visit(&mut self, with_wall: bool) -> Result<Visit, PlanError> {
+        let old_tool = self.current_tool;
+        let pw = self.pw();
+        let mut writer = self.writer(self.height, self.flow, self.current_tool);
+        let feedrate = self.tower_feedrate(self.current_tool, self.is_first_layer());
+        let depth = self.plan.layers[self.index].depth;
+        let fill = Box2::new(pw, pw, self.width() - 2.0 * pw, depth - pw);
+        writer.set_initial_position(
+            if self.left_to_right {
+                (fill.right, fill.top)
+            } else {
+                (fill.left, fill.top)
+            },
+            self.width(),
+            self.depth(),
+        );
+        writer.append("; WIPE_TOWER_START\n");
+        let (area, wall, loops) = self.time_loops()?;
+        let mut last = None;
+        if let Some((end, slowed)) = loops.split_last() {
+            if with_wall || !slowed.is_empty() {
+                writer.append(PACE_START).restate_feedrate();
+                if with_wall {
+                    self.print_outer_wall(&mut writer, &area, feedrate, true)?;
+                }
+                for inside in slowed {
+                    writer.polygon(inside, feedrate, false);
+                }
+                writer.append(PACE_END).restate_feedrate();
+            }
+            writer.append(LAST_LOOP).restate_feedrate();
+            writer.polygon(end, feedrate, false);
+            last = Some(end);
+        } else if with_wall {
+            // No loop fits: the wall is the last.
+            writer.append(LAST_LOOP).restate_feedrate();
+            self.print_outer_wall(&mut writer, &area, feedrate, true)?;
+            last = Some(&wall);
+        }
+        if let Some(last) = last {
+            let reach = self.settings.filaments
+                [self.current_tool.min(self.settings.filaments.len() - 1)]
+            .wipe_distance;
+            writer.add_wipe_path(last, f64::from(reach));
         }
         writer.append("; WIPE_TOWER_END\n");
         Ok(self.visit(writer, old_tool, true, false, 0.0, false))
@@ -686,6 +772,7 @@ impl Layer<'_> {
                 (0.0, 0.0)
             },
             wipe_path: writer.wipe_path.clone(),
+            flow: self.flow,
             purge_volume,
             reheats_after_cooling: false,
             is_contact,
@@ -1740,18 +1827,28 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
             if solid {
                 wall_idx = Some(state.current_tool);
             } else {
+                // Above the first layer the loops for the time they take
+                // stand in for the fill (`time_tower_here`).
+                let paced = settings.time_loops.is_some()
+                    && !state.is_first_layer()
+                    && (!only_wall || !state.time_loops()?.2.is_empty());
                 if only_wall {
-                    timelapse_wall = Some(state.only_wall()?);
+                    timelapse_wall = Some(state.only_wall(paced)?);
                 }
-                let extruder_fill = !only_wall || last_change.is_some_and(|last| index <= last);
-                finish = Some(state.finish_layer(!only_wall, extruder_fill, true)?);
+                let every_layer = only_wall || settings.time_loops.is_some();
+                let extruder_fill = !every_layer || last_change.is_some_and(|last| index <= last);
+                finish = Some(if paced {
+                    state.time_visit(!only_wall)?
+                } else {
+                    state.finish_layer(!only_wall, extruder_fill, true)?
+                });
                 for (block, planned) in state.blocks.iter_mut().zip(&plan.blocks) {
                     block.finish_depth[index] = planned.start_depth;
                 }
             }
         }
         if wall_idx.is_some() && only_wall {
-            timelapse_wall = Some(state.only_wall()?);
+            timelapse_wall = Some(state.only_wall(false)?);
         }
         let mut visits: Vec<Visit> = Vec::new();
         let mut insert_at: Option<usize> = None;
