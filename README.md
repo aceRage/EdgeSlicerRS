@@ -4718,9 +4718,9 @@ here, and how much lies within 0.1 mm of the other's:
 | Part | Sparse, m | Together |
 |---|---|---|
 | `cube` | 28.81 / 28.81 | 100% |
-| `holes` | 50.42 / 50.38 | 99.6% |
-| `holes`, 30% and 10%, lines 0.5 and 0.6 mm, 4 and 2 mm deep | 43.65 / 43.63 | 99.5% |
-| `holes`, skin `rectilinear`, skeleton `gyroid` | 48.98 / 48.99 | 99.2% |
+| `holes` | 50.42 / 50.46 | 99.6% |
+| `holes`, 30% and 10%, lines 0.5 and 0.6 mm, 4 and 2 mm deep | 43.65 / 43.62 | 99.6% |
+| `holes`, skin `rectilinear`, skeleton `gyroid` | 48.98 / 48.84 | 98.4% |
 | `steps`, instead of solid | 22.57 / 22.55 | 99.8% |
 | `holes`, instead of solid | 62.32 / 62.56 | 99.0% |
 

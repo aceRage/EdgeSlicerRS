@@ -751,18 +751,17 @@ impl InfillSettings {
                 .floats("nozzle_diameter")?
                 .and_then(|nozzles| nozzles.first().copied().flatten())
                 .unwrap_or(defaults.widths.nozzle_diameter);
-            let mut band = |name: &str| -> Result<crate::Band, ConfigError> {
-                let width = match settings.float_or_percent(&format!("{name}_infill_line_width"))? {
+            let mut band = |[width, density, key]: [&str; 3]| -> Result<crate::Band, ConfigError> {
+                let width = match settings.float_or_percent(width)? {
                     Some(width) => width.resolve(nozzle),
                     None => nozzle,
                 };
-                let density = match settings.float_or_percent(&format!("{name}_infill_density"))? {
+                let density = match settings.float_or_percent(density)? {
                     Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => {
                         (percent / 100.0).clamp(0.0, 1.0)
                     }
                     None => 0.25,
                 };
-                let key = format!("locked_{name}_infill_pattern");
                 // The octree patterns and lightning are the zigzag there
                 // too: they need more of the part than a band knows.
                 let own = [
@@ -772,7 +771,7 @@ impl InfillSettings {
                     "supportcubic",
                     "lightning",
                 ];
-                let pattern = (settings.text(&key)).filter(|name| !own.contains(name));
+                let pattern = (settings.text(key)).filter(|name| !own.contains(name));
                 let laid = pattern.and_then(pattern_named);
                 if let (Some(asked), None) = (pattern, laid) {
                     unsupported.push(format!("{key} \"{asked}\": laid as a zigzag"));
@@ -788,8 +787,16 @@ impl InfillSettings {
                 })
             };
             Some(crate::Locked {
-                skin: band("skin")?,
-                skeleton: band("skeleton")?,
+                skin: band([
+                    "skin_infill_line_width",
+                    "skin_infill_density",
+                    "locked_skin_infill_pattern",
+                ])?,
+                skeleton: band([
+                    "skeleton_infill_line_width",
+                    "skeleton_infill_density",
+                    "locked_skeleton_infill_pattern",
+                ])?,
                 skin_depth: settings.float("skin_infill_depth")?.unwrap_or(2.0).max(0.0),
                 lock_depth: settings.float("infill_lock_depth")?.unwrap_or(1.0).max(0.0),
                 all: settings.flag("infill_instead_top_bottom_surfaces")? == Some(true),
