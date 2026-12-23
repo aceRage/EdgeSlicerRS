@@ -151,13 +151,11 @@ fn outside(segments: &[Segment], point: Point2) -> i32 {
     0
 }
 
-/// The segment nearest a point; the first of equals. (The reference's
-/// search tree settles equals its own way; where a part is laid out
-/// symmetrically about the pattern's origin a point on its middle line
-/// is as near two lines, to the micrometre, and either may be taken.)
-fn nearest(segments: &[Segment], point: (f64, f64)) -> Option<&Segment> {
-    let mut best: Option<(&Segment, f64)> = None;
-    for segment in segments {
+/// The segments nearest a point: the nearest one and those as near to a
+/// tenth of a millimetre.
+fn nearest(segments: &[Segment], point: (f64, f64)) -> impl Iterator<Item = &Segment> {
+    // The square of how far off a segment is.
+    let away = move |segment: &Segment| {
         let (ax, ay) = (segment.a.x as f64, segment.a.y as f64);
         let (dx, dy) = (segment.b.x as f64 - ax, segment.b.y as f64 - ay);
         let length = dx * dx + dy * dy;
@@ -167,12 +165,11 @@ fn nearest(segments: &[Segment], point: (f64, f64)) -> Option<&Segment> {
             0.0
         };
         let (ex, ey) = (ax + t * dx - point.0, ay + t * dy - point.1);
-        let distance = ex * ex + ey * ey;
-        if best.is_none_or(|(_, least)| distance < least) {
-            best = Some((segment, distance));
-        }
-    }
-    best.map(|(segment, _)| segment)
+        ex * ex + ey * ey
+    };
+    let least = segments.iter().map(away).fold(f64::INFINITY, f64::min);
+    let reach = (least.sqrt() + edge_geom::scaled(0.1) as f64).powi(2);
+    (segments.iter()).filter(move |segment| away(segment) <= reach)
 }
 
 /// The way a bridge over infill is to run, in radians, chosen from the
@@ -180,6 +177,19 @@ fn nearest(segments: &[Segment], point: (f64, f64)) -> Option<&Segment> {
 /// 2 mm or so along the bridge's outline the nearest of `anchors` votes
 /// for running square to itself, and the direction with the most votes
 /// within a tenth of a half turn either side wins, averaged over those.
+///
+/// Every edge of the outline votes, the one back to its first point too.
+/// Not as the reference, which leaves that one out (its loop ends at
+/// `points.size() - 1`): over a near-square area the two directions of a
+/// grid or of loops have nearly the same votes, and there the edge left
+/// out, so where the outline happens to start, could turn the bridge the
+/// long way across.
+///
+/// Where several lines are as near a point, its vote is shared between
+/// them. The reference takes whichever its search tree finds first, which
+/// cannot be matched, and taking the first here would be no better: past
+/// the corner of a loop both its sides are as near, and all such votes
+/// would go to one of them.
 ///
 /// The votes near the two ends of the range are counted together, as
 /// one direction, for a window that reaches past either end, as in the
@@ -190,15 +200,14 @@ pub(crate) fn bridging_angle(bridged: &[ExPolygon], anchors: &[Segment]) -> f64 
     let step = edge_geom::scaled(2.0) as f64;
     // Votes by direction; every direction is from a half up to one and a
     // half turns, so its bits order as the numbers do.
-    let mut counted: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut counted: BTreeMap<u64, f64> = BTreeMap::new();
     if !anchors.is_empty() {
         for ring in bridged.iter().flat_map(ExPolygon::rings) {
             let points = &as_the_reference_starts(&ring.points);
             let mut travelled = 0.0;
-            // Edge by edge, the edge back to the first point left out.
-            for pair in points.windows(2) {
-                let start = (pair[0].x as f64, pair[0].y as f64);
-                let v = (pair[1].x as f64 - start.0, pair[1].y as f64 - start.1);
+            for (from, to) in points.iter().zip(points.iter().cycle().skip(1)) {
+                let start = (from.x as f64, from.y as f64);
+                let v = (to.x as f64 - start.0, to.y as f64 - start.1);
                 let length = v.0.hypot(v.1);
                 travelled += length;
                 if travelled <= step {
@@ -213,30 +222,31 @@ pub(crate) fn bridging_angle(bridged: &[ExPolygon], anchors: &[Segment]) -> f64 
                         x: (start.0 + unit.0 * (i as f64 * size)) as Coord,
                         y: (start.1 + unit.1 * (i as f64 * size)) as Coord,
                     };
-                    let Some(line) = nearest(anchors, (at.x as f64, at.y as f64)) else {
-                        continue;
-                    };
-                    let mut angle = line.orientation();
-                    if angle > PI {
-                        angle -= PI;
+                    let near: Vec<&Segment> =
+                        nearest(anchors, (at.x as f64, at.y as f64)).collect();
+                    for line in &near {
+                        let mut angle = line.orientation();
+                        if angle > PI {
+                            angle -= PI;
+                        }
+                        angle += 0.5 * PI;
+                        *counted.entry(angle.to_bits()).or_insert(0.0) += 1.0 / near.len() as f64;
                     }
-                    angle += 0.5 * PI;
-                    *counted.entry(angle.to_bits()).or_insert(0) += 1;
                 }
             }
         }
     }
-    let counted: Vec<(f64, usize)> = counted
+    let counted: Vec<(f64, f64)> = counted
         .into_iter()
         .map(|(bits, count)| (f64::from_bits(bits), count))
         .collect();
-    let mut best = (0.0, 0usize);
+    let mut best = (0.0, 0.0);
     for &(direction, _) in &counted {
         let (start, end) = (direction - PI * 0.1, direction + PI * 0.1);
-        let (mut sum, mut score) = (0.0, 0usize);
+        let (mut sum, mut score) = (0.0, 0.0);
         for &(angle, count) in &counted {
             if angle >= start && angle <= end {
-                sum += angle * count as f64;
+                sum += angle * count;
                 score += count;
             }
         }
@@ -245,18 +255,18 @@ pub(crate) fn bridging_angle(bridged: &[ExPolygon], anchors: &[Segment]) -> f64 
         // as the same.
         if start < 0.5 * PI {
             for &(angle, count) in counted.iter().filter(|(angle, _)| *angle >= start + PI) {
-                sum += (angle - PI) * count as f64;
+                sum += (angle - PI) * count;
                 score += count;
             }
         }
         if end > 1.5 * PI {
             for &(angle, count) in counted.iter().filter(|(angle, _)| *angle <= end - PI) {
-                sum += (angle + PI) * count as f64;
+                sum += (angle + PI) * count;
                 score += count;
             }
         }
         if score > best.1 {
-            best = (sum / score as f64, score);
+            best = (sum / score, score);
         }
     }
     if best.0 == 0.0 { 0.001 } else { best.0 }
@@ -264,11 +274,11 @@ pub(crate) fn bridging_angle(bridged: &[ExPolygon], anchors: &[Segment]) -> f64 
 
 /// A ring started where the reference's clipping library (Clipper 6)
 /// starts it: just after its lowest point, the rightmost of equals. The
-/// vote in [`bridging_angle`] leaves out the edge back to the first point
-/// and only counts an edge once 2 mm have gone by since the last it
-/// counted, so where a ring starts can tip it. (Found by running that
-/// library's own code on simple shapes; where it has split a shape in
-/// two it may start a piece elsewhere.)
+/// vote in [`bridging_angle`] only counts an edge once 2 mm have gone by
+/// since the last it counted, so on an outline of short edges where the
+/// ring starts says which are counted. (Found by running that library's
+/// own code on simple shapes; where it has split a shape in two it may
+/// start a piece elsewhere.)
 fn as_the_reference_starts(points: &[Point2]) -> Vec<Point2> {
     let Some(lowest) = (0..points.len()).min_by_key(|&i| (points[i].y, -points[i].x)) else {
         return Vec::new();
@@ -596,6 +606,55 @@ mod tests {
         assert!((angle - 0.75 * PI).abs() < 1e-9, "{angle}");
         // With nothing to go by, the reference's stand-in.
         assert_eq!(bridging_angle(&[block(0.0, 0.0, 1.0, 1.0)], &[]), 0.001);
+    }
+
+    #[test]
+    fn every_edge_of_an_outline_votes_on_its_bridge() {
+        // Held all round by lines along its own edges, a patch is bridged
+        // the short way across, whichever way it is long and wherever its
+        // outline starts. (With the edge back to the first point left out,
+        // as in the reference, the taller ones ran the long way.)
+        for (width, height, across) in [
+            (20.0, 24.0, PI),
+            (20.0, 28.0, PI),
+            (24.0, 20.0, 0.5 * PI),
+            (28.0, 20.0, 0.5 * PI),
+        ] {
+            let patch = block(0.0, 0.0, width, height);
+            let mut ring = patch.contour.points.clone();
+            ring.push(ring[0]);
+            let held = segments_of_lines(&[ring]);
+            for start in 0..4 {
+                let mut turned = patch.clone();
+                turned.contour.points.rotate_left(start);
+                let angle = bridging_angle(&[turned], &held);
+                assert!(
+                    (angle - across).abs() < 1e-9,
+                    "{width} x {height} from {start}: {angle}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_vote_between_lines_as_near_is_shared() {
+        // Over loops 3 mm in from the patch's edge, every point past a
+        // loop's corner is as near both its sides. Whichever of them comes
+        // first, the bridge goes the short way across.
+        for (width, height, across) in [(22.0, 20.0, 0.5 * PI), (20.0, 22.0, PI)] {
+            let patch = block(0.0, 0.0, width, height);
+            for start in 0..4 {
+                let mut inner = block(3.0, 3.0, width - 3.0, height - 3.0).contour.points;
+                inner.rotate_left(start);
+                inner.push(inner[0]);
+                let angle =
+                    bridging_angle(std::slice::from_ref(&patch), &segments_of_lines(&[inner]));
+                assert!(
+                    (angle - across).abs() < 1e-9,
+                    "{width} x {height}, a loop from {start}: {angle}"
+                );
+            }
+        }
     }
 
     #[test]

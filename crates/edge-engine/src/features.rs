@@ -174,9 +174,10 @@ impl Features {
 
     /// A feature that names a filament the print has not goes to the
     /// first, or to what it follows (`region_config_from_model_volume`).
-    /// Not as the reference, a filament a model is given that the print
-    /// has not stays, for the G-code to be refused over, where the
-    /// reference prints the model in the first without a word.
+    /// A filament a model is given that the project has not was taken back,
+    /// and said, before this ([`crate::missing_filaments`]); one that is
+    /// here still is of settings that do not agree on their filaments, and
+    /// stays, for the G-code to be refused over.
     pub(crate) fn within(mut self, count: usize) -> Self {
         let given = self.given;
         for key in KEYS {
@@ -195,42 +196,52 @@ impl Features {
     }
 
     /// Those of what is painted in `filament` on a region with these:
-    /// the paint colours all that shows, and the sparse infill too where
-    /// that was left in the region's filament.
+    /// the paint colours all that shows, and the sparse infill too unless
+    /// a filament was chosen for that (`own_sparse`, [`Self::own_sparse`]).
     ///
-    /// An outer wall the part or its object names a filament for
-    /// (`own_outer`, else 0) keeps it under the paint, as in
-    /// the reference (`paint_surface_filaments` moves the surfaces alone;
-    /// test_painted_vase.cpp holds it to that). Not as the reference, one
-    /// only the process names a filament for is coloured: there painting
-    /// such a wall does nothing either.
-    pub(crate) fn painted(&self, filament: usize, own_outer: usize) -> Self {
-        let surface = if own_outer > 0 { filament } else { 0 };
+    /// An outer wall with a filament of its own keeps it under the paint,
+    /// whether the process, the object or the part names it, as in the
+    /// reference: `paint_surface_filaments` moves the surfaces alone, and
+    /// test_painted_vase.cpp holds it to that. The other walls take the
+    /// paint, `wall_filament` or not: the reference writes the paint over
+    /// that setting.
+    pub(crate) fn painted(&self, filament: usize, own_sparse: bool) -> Self {
+        let surface = if self.outer > 0 { filament } else { 0 };
         Self {
-            outer: own_outer,
+            outer: self.outer,
             top: surface,
             bottom: surface,
-            sparse: if self.sparse == self.wall {
-                filament
-            } else {
-                self.sparse
-            },
+            sparse: if own_sparse { self.sparse } else { filament },
             ironing: self.ironing,
             ..Self::all_in(filament)
         }
     }
 
-    /// The filament a part names for its outer wall, itself or through its
-    /// object, and not the process; 0 for none.
-    pub(crate) fn own_outer(
+    /// Whether a part's sparse infill has a filament chosen for it, by the
+    /// process, its object or itself, and not just the one everything of
+    /// the part is in (`has_explicit_sparse_infill_filament`). The process
+    /// names filament 1 where nobody chose, so its 1 is no choice, while an
+    /// object's or a part's 1 is; a filament given to the object or the
+    /// part drops what was chosen beneath it, but a part's does not drop
+    /// its object's choice.
+    pub(crate) fn own_sparse(
         plate: &Settings,
         object: (Option<usize>, &[(String, String)]),
         part: (Option<usize>, &[(String, String)]),
-        count: usize,
-    ) -> usize {
-        let mut plate = plate.clone();
-        plate.insert("outer_wall_filament", Value::One("0".to_owned()));
-        Self::of_part(&plate, object, part).within(count).outer
+    ) -> bool {
+        const KEY: &str = "sparse_infill_filament";
+        let given = |filament: Option<usize>| filament.is_some_and(|filament| filament > 0);
+        let named = |pairs: &[(String, String)]| {
+            (pairs.iter().find(|(key, _)| key == KEY)).map(|(_, value)| number(value) > 0)
+        };
+        let of_object = named(object.1);
+        if let Some(chosen) = named(part.1) {
+            return chosen;
+        }
+        if let Some(chosen) = of_object {
+            return chosen;
+        }
+        !given(object.0) && !given(part.0) && plate.text(KEY).map_or(0, number) > 1
     }
 
     pub(crate) fn outer_wall(&self) -> usize {
@@ -626,7 +637,8 @@ mod tests {
         ];
         let features = part(&plate("{}"), (Some(2), &named), (None, &[])).within(3);
         assert_eq!(features.fill(), [1, 3, 2, 2]);
-        // The filament a model is given is not put right in silence.
+        // The filament a model is given is put right, and said, before this
+        // (`crate::missing_filaments`).
         let given = part(&plate("{}"), (Some(5), &[]), (None, &[])).within(3);
         assert_eq!(given, Features::all_in(5));
     }
@@ -701,39 +713,70 @@ mod tests {
 
     #[test]
     fn paint_colours_what_shows_and_leaves_infill_with_a_filament_of_its_own() {
-        let named = [("outer_wall_filament", "2"), ("top_surface_filament", "3")];
-        let painted = part(&plate("{}"), (Some(1), &named), (None, &[])).painted(4, 0);
-        assert_eq!(painted, Features::all_in(4));
+        let named = [("wall_filament", "2"), ("top_surface_filament", "3")];
+        let features = part(&plate("{}"), (Some(1), &named), (None, &[]));
+        assert_eq!(features.painted(4, false), Features::all_in(4));
         let named = [("sparse_infill_filament", "2")];
-        let painted = part(&plate("{}"), (Some(1), &named), (None, &[])).painted(4, 0);
+        let painted = part(&plate("{}"), (Some(1), &named), (None, &[])).painted(4, true);
         assert_eq!((painted.sparse, painted.used()), (2, vec![2, 4]));
     }
 
+    /// PrintApply.cpp `has_explicit_sparse_infill_filament`, case by case.
     #[test]
-    fn an_outer_wall_with_a_filament_of_the_parts_own_keeps_it_under_paint() {
-        let named = pairs(&[("outer_wall_filament", "2")]);
-        let process = plate(r#"{"outer_wall_filament": "2"}"#);
-        let own = |plate: &Settings, object: &[(String, String)], part: &[(String, String)]| {
-            Features::own_outer(plate, (Some(1), object), (None, part), 4)
+    fn a_filament_is_chosen_for_sparse_infill_or_only_come_by() {
+        type Of<'a> = (Option<usize>, &'a [(&'a str, &'a str)]);
+        let own = |json: &str, object: Of, part: Of| {
+            let (above, below) = (pairs(object.1), pairs(part.1));
+            Features::own_sparse(&plate(json), (object.0, &above), (part.0, &below))
         };
-        assert_eq!(own(&plate("{}"), &[], &named), 2);
-        assert_eq!(own(&plate("{}"), &named, &[]), 2);
-        // The process's own does not.
-        assert_eq!(own(&process, &[], &[]), 0);
-        // Nor one the print has not, or one set back.
-        let missing = pairs(&[("outer_wall_filament", "9")]);
-        assert_eq!(own(&process, &[], &missing), 0);
-        let back = pairs(&[("outer_wall_filament", "0")]);
-        assert_eq!(own(&process, &named, &back), 0);
-        // The paint still colours the walls behind it and the surfaces.
-        let part = part(
-            &plate("{}"),
-            (Some(1), &[]),
-            (None, &[("outer_wall_filament", "2")]),
-        );
-        let painted = part.painted(4, 2);
-        assert_eq!((painted.wall, painted.outer_wall()), (4, 2));
-        assert_eq!(painted.fill(), [4, 4, 4, 4]);
+        const TWO: &str = r#"{"sparse_infill_filament": "2"}"#;
+        const ONE: &str = r#"{"sparse_infill_filament": "1", "wall_filament": "2"}"#;
+        let one = [("sparse_infill_filament", "1")];
+        let back = [("sparse_infill_filament", "0")];
+        // The process's holds until a filament is given over it, and its 1
+        // is what it has where nobody chose.
+        assert!(own(TWO, (None, &[]), (None, &[])));
+        assert!(!own(ONE, (None, &[]), (None, &[])));
+        assert!(!own(TWO, (Some(1), &[]), (None, &[])));
+        assert!(!own(TWO, (None, &[]), (Some(1), &[])));
+        // An object's or a part's 1 is a choice, its 0 is none.
+        assert!(own("{}", (Some(1), &one), (None, &[])));
+        assert!(own("{}", (Some(1), &[]), (None, &one)));
+        assert!(!own(TWO, (None, &back), (None, &[])));
+        // A part's filament leaves its object's choice, its 0 does not.
+        assert!(own("{}", (Some(1), &one), (Some(3), &[])));
+        assert!(!own("{}", (Some(1), &one), (Some(3), &back)));
+    }
+
+    #[test]
+    fn an_outer_wall_with_a_filament_of_its_own_keeps_it_under_paint() {
+        let named = [("outer_wall_filament", "2")];
+        let process = plate(r#"{"outer_wall_filament": "2"}"#);
+        // Named by the part, by its object, or by the process for a part
+        // that is given no filament.
+        for features in [
+            part(&plate("{}"), (Some(1), &[]), (None, &named)),
+            part(&plate("{}"), (Some(1), &named), (None, &[])),
+            part(&process, (None, &[]), (None, &[])),
+            Features::of_plate(&process),
+        ] {
+            // The paint still colours the walls behind it and the surfaces.
+            let painted = features.painted(4, false);
+            assert_eq!((painted.wall, painted.outer_wall()), (4, 2));
+            assert_eq!(painted.fill(), [4, 4, 4, 4]);
+        }
+        // A filament given over the process's takes the outer wall, and so
+        // does the paint; as where it is set back, or is one the print
+        // has not.
+        let back = [("outer_wall_filament", "0")];
+        let missing = [("outer_wall_filament", "9")];
+        for features in [
+            part(&process, (Some(1), &[]), (None, &[])),
+            part(&process, (None, &named), (None, &back)),
+            part(&process, (None, &[]), (None, &missing)).within(4),
+        ] {
+            assert_eq!(features.painted(4, false), Features::all_in(4));
+        }
     }
 
     #[test]

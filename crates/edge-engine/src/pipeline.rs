@@ -986,6 +986,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     negative: negative.filter(|mesh| !mesh.triangles.is_empty()).cloned(),
                     filament,
                     given: true,
+                    of_object: None,
                     part: None,
                     object: Some(at),
                     negative_cut: cut.as_ref().and_then(|_| {
@@ -1006,7 +1007,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         used.dedup();
         crate::nozzle_process::OnPlate {
             used,
-            walls: wall_filaments(&settings, &own, &bodies),
+            walls: wall_filaments(&settings, &own, &bodies, &painted),
         }
     };
     // How far each object is lifted by a raft of its own or the plate's; a
@@ -1292,7 +1293,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         used.dedup();
         crate::nozzle_process::OnPlate {
             used,
-            walls: wall_filaments(&settings, &own, &bodies),
+            walls: wall_filaments(&settings, &own, &bodies, &painted),
         }
     };
     let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
@@ -1603,40 +1604,59 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect();
             let base = body_keys.first().copied().unwrap_or(1);
-            // What a colour paints of a part some of whose features are in
-            // filaments of their own.
-            let features = regions.features(base);
-            let own_outer = match bodies.first().and_then(|body| body.part) {
-                Some((object, volume)) => {
-                    let (object, volume) = (&own[object], &own[object].volumes[volume]);
-                    Features::own_outer(
-                        plate_settings,
-                        (object.filament, &object.settings),
-                        (volume.filament, &volume.settings),
-                        crate::regions::filaments_in(plate_settings),
-                    )
-                }
-                None => 0,
-            };
-            let mut becomes = std::collections::BTreeMap::new();
-            if !features.one() {
-                let colours: std::collections::BTreeSet<usize> = (painted.iter())
-                    .flat_map(|object| &object.facets)
+            // What a colour paints of an object some of whose features are
+            // in filaments of their own: weighed against its first part's.
+            // By object: the region it is cut from, and where each colour
+            // goes.
+            let mut weighed: Vec<(usize, std::collections::BTreeMap<usize, usize>)> =
+                Vec::with_capacity(painted.len());
+            for object in painted {
+                let first = (bodies.iter())
+                    .position(|body| object.object.is_some() && body.object == object.object)
+                    .unwrap_or(0);
+                let from = body_keys.get(first).copied().unwrap_or(base);
+                let features = regions.features(from);
+                let own_sparse = match bodies.get(first) {
+                    Some(Body {
+                        part: Some((object, volume)),
+                        ..
+                    }) => {
+                        let (object, volume) = (&own[*object], &own[*object].volumes[*volume]);
+                        Features::own_sparse(
+                            plate_settings,
+                            (object.filament, &object.settings),
+                            (volume.filament, &volume.settings),
+                        )
+                    }
+                    Some(body) => {
+                        let given = body.given.then_some(body.filament);
+                        Features::own_sparse(plate_settings, (given, &[]), (None, &[]))
+                    }
+                    None => false,
+                };
+                let colours: std::collections::BTreeSet<usize> = (object.facets.iter())
                     .map(|facet| usize::from(facet.filament))
                     .filter(|colour| *colour > 0)
                     .collect();
+                let mut becomes = std::collections::BTreeMap::new();
                 for colour in colours {
-                    let mut overrides = Default::default();
-                    features.painted(colour, own_outer).store(&mut overrides);
-                    becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
+                    let theirs = features.painted(colour, own_sparse);
+                    if !features.one() || theirs != Features::all_in(colour) {
+                        let mut overrides = Default::default();
+                        theirs.store(&mut overrides);
+                        becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
+                    }
                 }
+                weighed.push((from, becomes));
             }
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
-                .map(|object| {
-                    let own = crate::paint::outlines(object, &planes, scaled(closing_radius), base)
-                        .map_err(|e| e.to_string())?;
+                .zip(&weighed)
+                .map(|(object, (from, _))| {
+                    let own =
+                        crate::paint::outlines(object, &planes, scaled(closing_radius), *from)
+                            .map_err(|e| e.to_string())?;
                     let outlines: Vec<&[ExPolygon]> = own.iter().map(Vec::as_slice).collect();
                     let facets: Vec<edge_paint::Facet> = object
                         .facets
@@ -1651,7 +1671,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map(|facet| usize::from(facet.filament))
                         .filter(|filament| *filament > 0)
                         .collect();
-                    used.push(base);
+                    used.push(*from);
                     used.sort_unstable();
                     used.dedup();
                     let paint = edge_paint::PaintSettings {
@@ -1667,11 +1687,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .par_iter_mut()
                 .enumerate()
                 .try_for_each(|(index, layer)| {
-                    let painted: Vec<&[edge_paint::Share]> = shares
-                        .iter()
-                        .map(|object| object[index].as_slice())
+                    let painted: Vec<_> = (shares.iter().zip(&weighed))
+                        .map(|(object, (_, becomes))| (object[index].as_slice(), becomes))
                         .collect();
-                    crate::paint::apply(layer, &painted, base, &becomes)
+                    crate::paint::apply(layer, &painted, base)
                 })?;
         }
 
@@ -3113,9 +3132,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     if slabs.takes_part(filament) {
                         // As high as the slab's layers together, bridges
                         // too, and turned by the count of slabs (FillBase.cpp
-                        // `_infill_direction`). The reference lays bridges
-                        // that are not thick (`thick_bridges`) as high as one
-                        // layer, half of what the slab leaves open: not here.
+                        // `_infill_direction`). Not as the reference: it
+                        // gives a bridge that is not thick (`thick_bridges`)
+                        // the flow of one layer (LayerRegion.cpp
+                        // `bridging_flow` reads the layer's height, where
+                        // `flow` is given the slab's), with the nozzle at the
+                        // slab's top. A 0.8 mm nozzle's bridge under a slab
+                        // from 6.2 to 6.6 mm, lines 0.82 mm wide: there
+                        // 0.152 mm3 per mm at 0.777 mm apart, 0.196 mm of the
+                        // 0.4 mm open; here 0.288 at 0.734, 0.392 mm, as its
+                        // own walls round that bridge, and as it lays the
+                        // same bridge itself with 0.4 mm layers.
                         let mut paths = Vec::new();
                         for fill in &thick_by[filament][index] {
                             let (sparse, solid): (Vec<_>, Vec<_>) = (fill.surfaces.iter().cloned())
@@ -6797,30 +6824,83 @@ fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Ve
 }
 
 /// The filaments, from 1, that lay walls on a plate: not those of a part
-/// that is set to have none (PrintObject.cpp `object_wall_filament_ids`).
-fn wall_filaments(plate: &Settings, own: &[crate::OwnObject], bodies: &[Body]) -> Vec<usize> {
-    let loops = |settings: &[(String, String)]| -> Option<bool> {
+/// that is set to have none (PrintObject.cpp `object_wall_filament_ids`,
+/// which asks every region: a modifier's, a height range's and a painted
+/// one's too).
+fn wall_filaments(
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> Vec<usize> {
+    let named = |settings: &[(String, String)], key: &str| -> Option<i64> {
         (settings.iter().rev())
-            .find(|(key, _)| key == "wall_loops")
-            .and_then(|(_, value)| value.trim().parse::<i64>().ok())
-            .map(|count| count > 0)
+            .find(|(name, _)| name == key)
+            .and_then(|(_, value)| value.trim().parse().ok())
     };
+    let loops = |settings: &[(String, String)]| named(settings, "wall_loops").map(|own| own > 0);
     let on_plate = plate.integer("wall_loops").ok().flatten() != Some(0);
+    let has_walls = |body: &Body| {
+        (body.part)
+            .and_then(|(object, volume)| {
+                loops(&own[object].volumes[volume].settings)
+                    .or_else(|| loops(&own[object].settings))
+            })
+            .unwrap_or(on_plate)
+    };
     let mut all: Vec<usize> = (bodies.iter())
-        .filter(|body| {
-            (body.part)
-                .and_then(|(object, volume)| {
-                    loops(&own[object].volumes[volume].settings)
-                        .or_else(|| loops(&own[object].settings))
-                })
-                .unwrap_or(on_plate)
-        })
+        .filter(|body| has_walls(body))
         .flat_map(|body| {
             let features = body_features(plate, own, body);
             [features.wall, features.outer_wall()]
         })
-        .filter(|filament| *filament > 0)
         .collect();
+    // What of an object is in a modifier or a height range that names
+    // filaments, where there is any of it.
+    let mut inside = |settings: &[(String, String)], given: Option<usize>, held: bool| {
+        if !loops(settings).unwrap_or(held) {
+            return;
+        }
+        let number = |key: &str| named(settings, key).and_then(|own| usize::try_from(own).ok());
+        let given = given.or_else(|| number("extruder"));
+        let wall = number("wall_filament").filter(|filament| *filament > 0);
+        all.extend(wall.or(given));
+        all.extend(number("outer_wall_filament"));
+    };
+    for object in own {
+        let theirs: Vec<_> = (bodies.iter())
+            .filter(|body| body.object == Some(object.object))
+            .filter_map(|body| Some((body, body.solid.bounds()?)))
+            .collect();
+        for volume in &object.volumes {
+            if volume.kind != edge_3mf::PartKind::Modifier {
+                continue;
+            }
+            let Some((low, high)) = volume.mesh.bounds() else {
+                continue;
+            };
+            let within = (theirs.iter())
+                .filter(|(_, (from, to))| (0..3).all(|at| low[at] < to[at] && from[at] < high[at]));
+            let held: Vec<bool> = within.map(|(body, _)| has_walls(body)).collect();
+            if !held.is_empty() {
+                inside(&volume.settings, volume.filament, held.contains(&true));
+            }
+        }
+        for range in &object.ranges {
+            let within = (theirs.iter()).filter(|(_, (from, to))| {
+                f64::from(from[2]) < range.max_z && range.min_z < f64::from(to[2])
+            });
+            let held: Vec<bool> = within.map(|(body, _)| has_walls(body)).collect();
+            if !held.is_empty() {
+                inside(&range.settings, None, held.contains(&true));
+            }
+        }
+    }
+    if bodies.iter().any(has_walls) {
+        let colours = painted.iter().flat_map(|object| &object.facets);
+        all.extend(colours.map(|facet| usize::from(facet.filament)));
+    }
+    all.retain(|filament| *filament > 0);
     all.sort_unstable();
     all.dedup();
     all
@@ -7299,6 +7379,7 @@ mod tests {
             negative: None,
             filament,
             given: true,
+            of_object: None,
             part: None,
             object: Some(object),
             negative_cut: None,

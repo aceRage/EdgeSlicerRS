@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Chosen, Model, NewPart, Overrides, PartKind, Transform, Unwatched};
+use edge_engine::{
+    Chosen, FlushBasis, LayerRange, Model, NewPart, Overrides, PartKind, Transform, Unwatched,
+};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 fn reference(path: &str) -> PathBuf {
@@ -990,5 +992,201 @@ fn a_raft_is_laid_by_nozzles_that_lay_its_height() {
     assert!(
         found.iter().all(|one| one.1 == 1 && one.3 < 0.28 + 1e-6),
         "{found:?}"
+    );
+}
+
+/// Walls the finer nozzle lays only within a modifier or a height range
+/// count for how the larger one lays its own: the object is printed from
+/// both, which is refused, and not laid at the finer one's layer height by
+/// the larger.
+#[test]
+fn walls_in_a_modifier_or_a_height_range_measure_the_slabs_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let both = |model: &Model| {
+        let said = sliced(model, "{}").unwrap_err();
+        assert!(said.contains("printed from both nozzles"), "{said}");
+    };
+    let all_in_the_first = |lefts: [f32; 2]| {
+        let mut model = blocks(dir.path(), lefts, [2.2, 1.2], false);
+        let object = model.objects()[0].id();
+        let parts = model.objects()[0].shape().part_ids().to_vec();
+        model
+            .set_part_filament(None, object, &[parts[1]], Some(1))
+            .unwrap();
+        (model, object, parts[1])
+    };
+    let (mut ranged, object, _) = all_in_the_first([100.0, 130.0]);
+    assert!(sliced(&ranged, "{}").is_ok());
+    let range = |filament: &str| {
+        vec![LayerRange {
+            min_z: 0.8,
+            max_z: 1.6,
+            settings: vec![
+                ("layer_height".to_owned(), "0.2".to_owned()),
+                ("extruder".to_owned(), filament.to_owned()),
+            ],
+        }]
+    };
+    ranged.set_height_ranges(None, object, range("2")).unwrap();
+    both(&ranged);
+    ranged.set_height_ranges(None, object, range("1")).unwrap();
+    assert!(sliced(&ranged, "{}").is_ok());
+
+    let modified = |lefts: [f32; 2]| {
+        let mut model = blocks(dir.path(), lefts, [2.2, 1.2], false);
+        let object = model.objects()[0].id();
+        let part = model.objects()[0].shape().part_ids()[1];
+        model
+            .set_part_kind(None, object, &[part], PartKind::Modifier)
+            .unwrap();
+        model
+    };
+    both(&modified([100.0, 120.0 - 1e-3]));
+    // One that holds nothing of the object lays nothing.
+    let clear = sliced(&modified([100.0, 130.0]), "{}").unwrap();
+    assert!(laid(&clear, 1).is_empty());
+}
+
+/// Supports, a raft and a prime tower in a filament the project does not
+/// have are laid by the nozzle of what takes its place, as high and as wide
+/// as that one lays them.
+#[test]
+fn a_missing_filaments_supports_are_laid_by_the_first_ones_nozzle() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_shelves(dir.path(), 3.0);
+    model
+        .add_filament(None, "#00FF00", &FlushBasis::default())
+        .unwrap();
+    assert_eq!(model.filament_count(), 3);
+    let lines = |set: &str| -> Vec<String> {
+        let map = r#""filament_map": ["2", "1", "1"], "#;
+        let text = sliced_in(&model, 3, &set.replacen('{', &format!("{{{map}"), 1)).unwrap();
+        (text.lines().filter(|line| !line.starts_with("; ")))
+            .map(str::to_owned)
+            .collect()
+    };
+    let same = |missing: &str, had: &str| {
+        assert!(lines(missing) == lines(had), "{missing}: the files differ");
+    };
+    for keys in [
+        r#""support_filament": "N""#,
+        r#""support_interface_filament": "N""#,
+    ] {
+        for raft in ["0", "3"] {
+            let set = format!(
+                r#"{{"enable_support": "1", "support_type": "normal(auto)", "raft_layers": "{raft}", {keys}}}"#
+            );
+            same(&set.replace('N', "14"), &set.replace('N', "1"));
+        }
+    }
+    let tower = r#"{"enable_prime_tower": "1", "wipe_tower_filament": "N"}"#;
+    same(&tower.replace('N', "14"), &tower.replace('N', "0"));
+}
+
+/// A bridge under a slab fills the slab's height, as the same bridge does
+/// from a nozzle whose layers are that high. The reference gives it one
+/// layer's plastic there, half of it.
+#[test]
+fn a_bridge_under_a_slab_fills_the_slab() {
+    let dir = tempfile::tempdir().unwrap();
+    // A deck from 6.2 mm, where a slab begins, between two posts, in one
+    // piece; and a block for the finer nozzle beside it.
+    let deck = || {
+        let (y0, y1) = (150.0, 175.0);
+        let mut soup: Vec<[[f32; 3]; 3]> = Vec::new();
+        for [x0, x1, z0, z1] in [
+            [130.0, 135.0, 0.0, 6.2],
+            [150.0, 155.0, 0.0, 6.2],
+            [130.0, 135.0, 6.2, 8.6],
+            [135.0, 150.0, 6.2, 8.6],
+            [150.0, 155.0, 6.2, 8.6],
+        ] {
+            soup.push([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1]]);
+            soup.push([[x0, y0, z0], [x1, y0, z1], [x0, y0, z1]]);
+            soup.push([[x0, y1, z0], [x1, y1, z1], [x1, y1, z0]]);
+            soup.push([[x0, y1, z0], [x0, y1, z1], [x1, y1, z1]]);
+        }
+        let round = [
+            [130.0, 0.0],
+            [135.0, 0.0],
+            [135.0, 6.2],
+            [150.0, 6.2],
+            [150.0, 0.0],
+            [155.0, 0.0],
+            [155.0, 6.2],
+            [155.0, 8.6],
+            [150.0, 8.6],
+            [135.0, 8.6],
+            [130.0, 8.6],
+            [130.0, 6.2],
+        ];
+        for (at, [xa, za]) in round.into_iter().enumerate() {
+            let [xb, zb] = round[(at + 1) % round.len()];
+            soup.push([[xa, y0, za], [xa, y1, za], [xb, y1, zb]]);
+            soup.push([[xa, y0, za], [xb, y1, zb], [xb, y0, zb]]);
+        }
+        soup
+    };
+    let opened = |name: &str, soup: Vec<[[f32; 3]; 3]>| {
+        let path = dir.path().join(name);
+        let mesh = Mesh::from_triangle_soup(soup);
+        std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+        Model::open(&path).unwrap()
+    };
+
+    // The plastic for each mm of the bridge, how high it is said to be and
+    // where the nozzle is.
+    let bridge = |model: &Model, set: &str| -> (f64, f64, f64) {
+        let text = sliced(model, set).unwrap();
+        let (mut feature, mut height, mut z) = ("", 0.0, 0.0);
+        let (mut at, mut laid, mut long, mut found) = ([0.0_f64; 2], 0.0, 0.0, (0.0, 0.0));
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("; FEATURE: ") {
+                feature = rest;
+            } else if let Some(rest) = line.strip_prefix("; LAYER_HEIGHT: ") {
+                height = rest.trim().parse::<f64>().unwrap();
+            } else if line.starts_with("G1 ") {
+                let word = |name: char| {
+                    (line
+                        .split_whitespace()
+                        .find_map(|word| word.strip_prefix(name)))
+                    .and_then(|number| number.parse::<f64>().ok())
+                };
+                z = word('Z').unwrap_or(z);
+                let to = [word('X').unwrap_or(at[0]), word('Y').unwrap_or(at[1])];
+                let run = (to[0] - at[0]).hypot(to[1] - at[1]);
+                if feature == "Bridge" && run > 3.0 && word('E').is_some_and(|e| e > 0.0) {
+                    laid += word('E').unwrap();
+                    long += run;
+                    found = (height, z);
+                }
+                at = to;
+            }
+        }
+        assert!(long > 100.0, "{long} mm of bridge");
+        (laid / long, found.0, found.1)
+    };
+    let set = r#"{"thick_bridges": "0"}"#;
+    let alone = bridge(
+        &opened("deck.stl", deck()),
+        r#"{"thick_bridges": "0", "layer_height": "0.4", "initial_layer_print_height": "0.2"}"#,
+    );
+    let block = cuboid([175.0, 150.0, 0.0], [195.0, 172.0, 6.0]);
+    let mut model = opened("both.stl", deck().into_iter().chain(block).collect());
+    let both = model.objects()[0].id();
+    model.split_to_objects(None, both).unwrap();
+    let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
+    assert_eq!(ids.len(), 2);
+    for (at, id) in ids.into_iter().enumerate() {
+        model.set_filament(None, id, at + 1).unwrap();
+    }
+    let slab = bridge(&model, set);
+    assert!(
+        (slab.1 - 0.4).abs() < 1e-6 && (slab.2 - 6.6).abs() < 1e-6,
+        "{slab:?}"
+    );
+    assert!(
+        (slab.0 - alone.0).abs() < 0.01 * alone.0,
+        "{slab:?} {alone:?}"
     );
 }
