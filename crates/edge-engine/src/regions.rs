@@ -1162,8 +1162,9 @@ pub(crate) fn note_set(
 /// whole rather than region by region: its brim, and the filament it is
 /// laid in (`crate::features::brim_filament`; Brim.cpp reads
 /// `brim_type`, `brim_width`, `brim_object_gap`, `brim_use_efc_outline` and
-/// the `brim_ears_*` from each object's config).
-const OBJECT_FOLLOWED: [&str; 9] = [
+/// the `brim_ears_*` from each object's config); and its resin rim, a
+/// region made for it (`crate::resin_rim`).
+const OBJECT_FOLLOWED: [&str; 11] = [
     "brim_ears_detection_length",
     "brim_ears_max_angle",
     "brim_ears_outer_only",
@@ -1173,6 +1174,8 @@ const OBJECT_FOLLOWED: [&str; 9] = [
     "brim_object_gap",
     "brim_use_efc_outline",
     "flush_into_support",
+    "resin_rim_layers",
+    "resin_rim_wall_loops",
 ];
 
 /// What an object may set for itself that decides where it is cut

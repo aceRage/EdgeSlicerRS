@@ -453,6 +453,14 @@ Working:
   `min_bead_width`; thicker walls stay as they are, and so does the first
   layer. With classic walls it brings `detect_thin_wall`. Such lines go no
   faster than `fine_detail_speed`.
+- Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`; `edge_engine`'s
+  `resin_rim`): an object's last layers are walls alone, as many as asked
+  for, closed without a seam gap and with nothing between them, and the
+  layer under them is its top surface, with the shell under that, ironed
+  as a topmost layer is. Set on the plate or on an object. A rim that would
+  not hold (a hole or a step in it, a floor that hangs over, walls that
+  leave no opening, a top that is not solid) stops the slice with the
+  reference's message, which names the object.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind
@@ -3449,6 +3457,24 @@ being split differently, not these walls. Not a port of the whole of
   the same inner-outer-inner order.
 - The check of a diagram that needs exact arithmetic
   (`is_voronoi_diagram_planar_angle`) is not here.
+
+### Resin rim
+
+`resin_rim_layers`, reference against this engine, a 20 mm cube with the
+0.4 mm presets (`tools/make_fixture.py`):
+
+| Printer, walls, rim | Off by more than 0.3 mm, features by layer | Path, m |
+|---|---|---|
+| U1 and Centauri Carbon, classic and Arachne, 3 layers | none | 36.62 / 36.62 (U1, classic) |
+| Centauri Carbon, classic, 5 layers of 4 walls, `alternate_extra_wall` on, tops ironed | none | 44.55 / 44.55 |
+| U1, classic, 3 layers, `interface_shells` and one wall on tops, topmost ironed | none | 39.18 / 39.18 |
+| U1, two cubes, one with 6 layers of 3 walls, topmost ironed | none | 78.70 / 78.70 |
+| Centauri Carbon, 4 layers, supports, a scarf seam, denser fill below tops | none | 36.91 / 36.91 |
+| X1 Carbon, Arachne, 3 layers of 1 wall, solid fill ironed | 19, as many as without a rim | 60.73 / 60.72 |
+
+Twenty-two settings and shapes a rim may or may not stand on were refused
+or sliced alike, each with the same words. Not with layers merged for a
+second nozzle size, which is an error here.
 
 ### Fine detail
 

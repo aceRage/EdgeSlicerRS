@@ -54,6 +54,7 @@ mod printable;
 pub mod pushfit;
 mod rack;
 mod regions;
+mod resin_rim;
 mod scene;
 mod sequential;
 mod shared_pass;
