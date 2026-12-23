@@ -1275,6 +1275,56 @@ fn matched_supports_stay_with_a_nozzle_that_lays_their_lines() {
     assert!(notes.len() == 1 && notes[0].contains("printed in filament 1, whose nozzle"));
 }
 
+/// The bands of a locked zigzag keep their widths in slabs, and what it lays
+/// in place of the solid surfaces is as high as the slab.
+#[test]
+fn a_locked_zigzags_bands_keep_their_widths_in_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocks = [[130.0, 150.0], [175.0, 195.0]]
+        .iter()
+        .flat_map(|[from, to]| cuboid([*from, 150.0, 0.0], [*to, 172.0, 6.0]));
+    let path = dir.path().join("blocks.stl");
+    let mesh = Mesh::from_triangle_soup(blocks);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let both = model.objects()[0].id();
+    model.split_to_objects(None, both).unwrap();
+    let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
+    for (at, id) in ids.iter().enumerate() {
+        model.set_filament(None, *id, at + 1).unwrap();
+    }
+    for all in ["0", "1"] {
+        let own = [
+            ("sparse_infill_pattern", "lockedzag"),
+            ("skin_infill_line_width", "0.9"),
+            ("skeleton_infill_line_width", "1"),
+            ("infill_instead_top_bottom_surfaces", all),
+        ]
+        .map(|(key, value)| (key.to_owned(), Some(value.to_owned())));
+        model.set_object_settings(None, ids[0], &own).unwrap();
+        let text = sliced(&model, "{}").unwrap();
+        let (mut height, mut sparse) = (0.0, false);
+        let mut widths = std::collections::BTreeSet::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("; LAYER_HEIGHT: ") {
+                height = rest.trim().parse::<f64>().unwrap();
+            } else if let Some(rest) = line.strip_prefix("; FEATURE: ") {
+                sparse = rest.trim() == "Sparse infill";
+            } else if let Some(rest) = line.strip_prefix("; LINE_WIDTH: ")
+                && sparse
+                && height > 0.35
+            {
+                widths.insert(rest.trim().to_owned());
+            }
+        }
+        assert_eq!(
+            widths.into_iter().collect::<Vec<_>>(),
+            ["0.9", "1"],
+            "{all}"
+        );
+    }
+}
+
 /// Nothing is held up under a bridge a slab lays, whichever of the slab's
 /// layers it begins on. Where it is the first one the reference finds no
 /// walls and no fill on it, and holds the whole bridge up.
