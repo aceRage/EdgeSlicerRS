@@ -1742,20 +1742,35 @@ Known gap: typed settings (values are text until a stage needs them).
     was pulled when last put away (on a printer of one nozzle, as far as
     the change pulled it back: the one retraction is shared, Extruder.cpp
     `m_share_retracted`). The change's retraction is one, the wipe within
-    it (`retract_for_toolchange`). Where the tool is changed over the
+    it (`retract_for_toolchange`), which `prime_tower_wipe_speed` and
+    `prime_tower_wipe_distance` give a speed and a length of its own, with
+    or without a tower. Where the tool is changed over the
     prime tower it is changed where the change's block starts, at the
     layer's height with the filament pushed back first, as the reference
     does (`append_tcr2`). The next tool starts warming `preheat_time`
     ahead by the file's own timing, looking back no further than the last
     time that tool was taken up or the start of the print, by
-    `delta_temperature` more or less than it prints at (one line, not
-    `preheat_steps` of them: a note says so), and a cooldown
-    of it on the way is taken out (`; removed M104`), so a tool wanted
+    `delta_temperature` more or less than it prints at, in
+    `preheat_steps` lines, the last ones nearer the change; on a Prusa XL
+    (by its printer notes) they are its own `M104.1 T P S`, with the
+    seconds left and the temperature it prints at, without the
+    reference's `Q` for the quiet mode, whose time is not worked out here.
+    With a `delta_temperature` a tool still printing is told no sooner
+    than where it is put away, where the reference has it print at that
+    temperature. A cooldown of it on the way is taken out (`; removed M104`), so a tool wanted
     again within `preheat_time` is not cooled at all (GCodeProcessor.cpp
     `process_line_T`); a tool not needed again is switched off, once no
     filament of its heater is (`physical_extruder_map`). After the
     change G-code the fans go back to the layer's speeds. RepRapFirmware is
     told every nozzle temperature with `G10 S P`, waiting with `M116`.
+  - `wait_for_temp_on_wipe_tower`: a new tool is told its temperature
+    ahead of the change and waited for beside the prime tower, 2 mm clear
+    of the wall and brim it has on that layer, on the nearer side, nearer
+    where the bed ends sooner and on the other side where it ends at the
+    tower; with room on neither it waits where its block starts
+    (WipeTower2.cpp `wait_for_temp_park_x`). Nothing is pushed out of it
+    before. The reference's spot lies on a ribbed tower's own wall on
+    some layers.
   - `use_firmware_retraction`: `G10` and `G11` (`G22` and `G23` for
     machinekit) in the place of every retraction and what gives it back,
     all of it before the wipe, whatever the profile's lengths.

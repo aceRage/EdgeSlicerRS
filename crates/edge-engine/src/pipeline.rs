@@ -5743,6 +5743,11 @@ impl Sliced {
                         strokes: &wipe.strokes,
                         flow: wipe.flow,
                         wipe_path: &wipe.wipe_path,
+                        sides: self
+                            .tower
+                            .layers
+                            .get(anchor)
+                            .and_then(|layer| layer.sides()),
                     }),
                     tower: &turn.lines[turn.laid..],
                     tower_z: self.tower.layers.get(anchor).and_then(|layer| layer.z),

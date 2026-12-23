@@ -1209,6 +1209,20 @@ pub struct TowerLayer {
     pub final_purge: Option<FinalPurge>,
 }
 
+impl TowerLayer {
+    /// The left and the right of the tower on the layer, to the middles of
+    /// the outermost lines of its wall and brim, in mm (WipeTower2.cpp
+    /// `wait_for_temp_park_x`); none where it lays none.
+    pub fn sides(&self) -> Option<[f64; 2]> {
+        let across = || {
+            (self.finish.iter())
+                .flat_map(|line| &line.points)
+                .map(|point| point.x)
+        };
+        Some([unscaled(across().min()?), unscaled(across().max()?)])
+    }
+}
+
 /// The whole tower.
 #[derive(Clone, Debug, Default)]
 pub struct Tower {
