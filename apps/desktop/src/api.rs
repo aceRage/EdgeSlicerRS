@@ -3477,6 +3477,111 @@ mod tests {
         );
     }
 
+    /// The tools a G-code changes to, and those a U1 was told a toolhead
+    /// for: (tool, toolhead).
+    fn tools_and_heads(gcode: &str, script: &str) -> (Vec<usize>, Vec<(usize, usize)>) {
+        let mut tools: Vec<usize> = (gcode.lines())
+            .filter_map(|line| line.strip_prefix('T')?.trim().parse().ok())
+            .collect();
+        tools.sort_unstable();
+        tools.dedup();
+        let heads = (script.lines())
+            .filter_map(|line| line.strip_prefix("SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER="))
+            .map(|line| line.split_once(" MAP_EXTRUDER=").unwrap())
+            .map(|(tool, head)| (tool.parse().unwrap(), head.parse().unwrap()))
+            .collect();
+        (tools, heads)
+    }
+
+    /// Filaments put on other tools, one of them only a raft's or only a
+    /// change's at a layer: the printer is told of exactly the tools the
+    /// G-code names, and what is said names the project's filaments.
+    #[test]
+    fn a_u1_is_told_of_the_tools_the_g_code_names() {
+        use crate::hosts::mock::U1Setup;
+        for raft in [true, false] {
+            let (printer, shared) = crate::hosts::mock::u1(U1Setup::default());
+            let session = Arc::new(Session::new(None));
+            let id = open(&session, if raft { SMALL } else { BARE });
+            choose_presets(&session, id, 3);
+            let put = |filament: usize, nozzle: usize| {
+                ask(
+                    &session,
+                    "filament_edit",
+                    json!({ "op": "nozzle", "filament": filament, "nozzle": nozzle }),
+                );
+            };
+            for _ in 0..if raft { 1 } else { 2 } {
+                ask(&session, "filament_edit", json!({ "op": "add" }));
+            }
+            // The parts are in filaments 1 and 2, or all in 1.
+            if raft {
+                let object = ask(&session, "scene", json!({}))["objects"][0].clone();
+                ask(
+                    &session,
+                    "scene_edit",
+                    json!({ "op": "part_filament", "object": object["id"],
+                        "parts": [object["part_list"][1]["id"]], "filament": 2 }),
+                );
+            }
+            put(1, 3);
+            put(2, 1);
+            if raft {
+                put(3, 2);
+                for key in [
+                    "raft_layers",
+                    "support_filament",
+                    "support_interface_filament",
+                ] {
+                    ask(
+                        &session,
+                        "process_set",
+                        json!({ "key": key, "value": 3, "answers": ["yes", "yes"] }),
+                    );
+                }
+            } else {
+                ask(&session, "slice", json!({}));
+                assert_eq!(wait(&session, id)["state"], "done");
+                let tops = ask(&session, "toolpath", Value::Null)["layers"]["z"].clone();
+                ask(
+                    &session,
+                    "layer_code_set",
+                    json!({ "kind": "filament", "extruder": 2, "print_z": tops[4] }),
+                );
+            }
+            ask(&session, "slice", json!({}));
+            assert_eq!(wait(&session, id)["state"], "done");
+            let (done, _) = session.done(&json!({})).unwrap();
+            let gcode = String::from_utf8_lossy(&done.gcode.as_ref().unwrap().text).into_owned();
+            ask(
+                &session,
+                "print_host_set",
+                json!({ "host_type": "octoprint", "print_host": printer.address() }),
+            );
+            // Filament 2 is on tool 1.
+            let missing = ask(
+                &session,
+                "printer_toolheads",
+                json!({ "mapping": [-1, 1, 2] }),
+            );
+            assert_eq!(
+                missing["problem"],
+                "Filament 2 has no toolhead; every filament the file uses needs one."
+            );
+            ask(
+                &session,
+                "print_send",
+                json!({ "name": "moved", "start": true, "options": {} }),
+            );
+            assert_eq!(queue_done(&session)["jobs"][0]["said"], "Completed");
+            let script = shared.lock().unwrap().scripts.join("\n");
+            let (tools, heads) = tools_and_heads(&gcode, &script);
+            assert_eq!(tools, if raft { vec![0, 1, 2] } else { vec![0, 2] });
+            let own: Vec<(usize, usize)> = tools.iter().map(|tool| (*tool, *tool)).collect();
+            assert_eq!(heads, own, "{script}");
+        }
+    }
+
     #[test]
     fn a_plate_goes_to_a_u1_and_prints_to_the_end() {
         use crate::hosts::mock::U1Setup;

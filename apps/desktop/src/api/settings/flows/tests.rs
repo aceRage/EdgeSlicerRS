@@ -450,3 +450,159 @@ fn a_saved_preset_and_project_hold_each_value_in_its_place() {
     assert_eq!(after["values"]["inner_wall_speed"], "222");
     assert_eq!(sliced_with(&session, id, "inner_wall_speed"), now);
 }
+
+/// The outer wall's speeds (mm/s) by the tool that prints it, below and
+/// above `z` mm.
+fn walls(gcode: &str, z: f64) -> [std::collections::BTreeMap<usize, Vec<u32>>; 2] {
+    let mut found: [std::collections::BTreeMap<usize, Vec<u32>>; 2] = Default::default();
+    let (mut tool, mut feed, mut height, mut wall) = (0, 0.0, 0.0, false);
+    for line in gcode.lines() {
+        let number = |word: char| -> Option<f64> {
+            (line.split(';').next()?.split_whitespace())
+                .find_map(|part| part.strip_prefix(word))
+                .and_then(|number| number.parse().ok())
+        };
+        if let Some(new) = line.strip_prefix('T').and_then(|n| n.trim().parse().ok()) {
+            tool = new;
+        } else if let Some(kind) = line.strip_prefix(";TYPE:") {
+            wall = kind == "Outer wall";
+        } else if let Some(top) = line.strip_prefix(";Z:") {
+            height = top.trim().parse().unwrap();
+        } else if line.starts_with("G1 ") || line.starts_with("G2 ") || line.starts_with("G3 ") {
+            feed = number('F').unwrap_or(feed);
+            if wall && number('X').is_some() && number('E').is_some_and(|e| e > 0.0) {
+                let speeds = found[usize::from(height > z)].entry(tool).or_default();
+                let speed = (feed / 60.0).round() as u32;
+                if !speeds.contains(&speed) {
+                    speeds.push(speed);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn gcode(session: &Arc<Session>, id: u64) -> String {
+    ask(session, "slice", json!({ "project": id }));
+    loop {
+        let status = ask(session, "status", json!({ "project": id }));
+        if status["state"] != "slicing" {
+            assert_eq!(status["state"], "done", "{status}");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (done, _) = session.done(&json!({ "project": id })).unwrap();
+    String::from_utf8_lossy(&done.gcode.as_ref().unwrap().text).into_owned()
+}
+
+/// Two objects in two filaments, the second filament put by hand on the
+/// third tool, the only one with a High Flow nozzle: what is set for High
+/// flow, for the process, the object, a height range or a part, is printed
+/// by that tool alone, and by the project saved and opened again.
+#[test]
+fn a_high_flow_value_reaches_only_what_a_high_flow_nozzle_prints() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let model = reference("tests/data/support_corpus/twopart_groups.3mf");
+    let id = (ask(&session, "project_open", json!({ "path": model }))["id"].as_u64()).unwrap();
+    select(&session, id, U1);
+    let edit = |args: Value| {
+        let mut all = json!({ "project": id });
+        for (key, value) in args.as_object().unwrap() {
+            all[key] = value.clone();
+        }
+        let call = if all["op"] == "nozzle" {
+            "filament_edit"
+        } else {
+            "scene_edit"
+        };
+        ask(&session, call, all)
+    };
+    ask(
+        &session,
+        "nozzle_set",
+        json!({ "project": id, "nozzle": 3, "flow": "High Flow" }),
+    );
+    edit(json!({ "op": "nozzle", "filament": 2, "nozzle": 3 }));
+    for (key, value) in [
+        ("enable_overhang_speed", json!(false)),
+        ("enable_prime_tower", json!(false)),
+        ("only_one_wall_top", json!(false)),
+        ("initial_layer_speed", json!(33)),
+        ("small_perimeter_speed", json!("100%")),
+    ] {
+        set(&session, id, "both", key, value);
+    }
+    for filament in [1, 2] {
+        ask(
+            &session,
+            "settings_set",
+            json!({ "project": id, "kind": "filament", "filament": filament, "key": "slow_down_for_layer_cooling", "value": false }),
+        );
+    }
+    set(&session, id, "standard", "outer_wall_speed", json!(71));
+    set(&session, id, "high_flow", "outer_wall_speed", json!(61));
+    let scene = ask(&session, "scene", json!({ "project": id }));
+    let object = scene["objects"][0]["id"].clone();
+    let parts: Vec<Value> = (scene["objects"][0]["part_list"].as_array().unwrap().iter())
+        .map(|part| part["id"].clone())
+        .collect();
+    edit(json!({ "op": "part_filament", "object": object, "parts": parts, "filament": 2 }));
+    edit(json!({ "op": "add", "path": reference("resources/handy_models/OrcaToleranceTest.stl") }));
+    let own = |more: Value, speed: u32| {
+        let mut args = json!({ "op": "item_set", "object": object, "flow": "high_flow",
+            "key": "outer_wall_speed", "value": speed });
+        for (key, value) in more.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        edit(args);
+    };
+    // Up to the layer that ends past 2 mm, and above it, by tool: only the
+    // third's change.
+    let laid = |low: &[u32], high: &[u32]| {
+        let text = gcode(&session, id);
+        let found = walls(&text, 2.1).map(|by| {
+            (by.into_iter())
+                .map(|(tool, mut speeds)| {
+                    speeds.sort_unstable();
+                    (tool, speeds)
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            found,
+            [
+                vec![(0, vec![33, 71]), (2, low.to_vec())],
+                vec![(0, vec![71]), (2, high.to_vec())],
+            ]
+        );
+        text
+    };
+    laid(&[33, 61], &[61]);
+    own(json!({}), 52);
+    laid(&[33, 52], &[52]);
+    edit(json!({ "op": "range_add", "object": object }));
+    own(json!({ "range": 0 }), 38);
+    laid(&[33, 38], &[52]);
+    // The part on the bed, 10 mm high, under two others; a range goes over
+    // a part's own (PrintObject.cpp `region_config_from_model_volume`).
+    own(json!({ "part": parts[0] }), 43);
+    let made = laid(&[33, 38], &[43, 52]);
+
+    let path = dir.path().join("flows.3mf");
+    let args = json!({ "project": id, "path": path, "accept": true });
+    assert_eq!(ask(&session, "project_save", args)["saved"], true);
+    let again = Arc::new(Session::with_settings(None, None));
+    let read = (ask(&again, "project_open", json!({ "path": path }))["id"].as_u64()).unwrap();
+    // The commands: the file's comments say when it was made.
+    let commands = |text: &str| -> Vec<String> {
+        (text.lines())
+            .filter(|line| !line.is_empty() && !line.starts_with(';'))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (made, read) = (commands(&made), commands(&gcode(&again, read)));
+    let unlike = made.iter().zip(&read).find(|(made, read)| made != read);
+    assert_eq!((made.len(), unlike), (read.len(), None));
+}
