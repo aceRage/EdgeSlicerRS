@@ -905,7 +905,7 @@ impl Default for PrintSettings {
             },
             tower_wall_gap: true,
             filaments: 1,
-            variables: variables(&Settings::default(), None, None, None, None),
+            variables: variables(&Settings::default(), 0, None, None, None, None),
             config: Vec::new(),
             physical_nozzles: None,
             produced_at: None,
@@ -2048,6 +2048,7 @@ impl PrintSettings {
                 .map_or(defaults.filaments, |filaments| filaments.len().max(1)),
             variables: variables(
                 settings,
+                index,
                 bed_temperature,
                 bed_temperature_initial_layer,
                 bed_key,
@@ -2833,9 +2834,11 @@ fn unescaped(text: &str) -> String {
 
 /// Every setting under its own name, plus the names templates use that are
 /// not settings: the tool in use (always the first, for now) and the bed
-/// temperature of the plate in use.
+/// temperature of the plate in use. `filament` is the one a print that starts
+/// with it is told of where a name has one value for them all.
 fn variables(
     settings: &Settings,
+    filament: usize,
     bed: Option<f64>,
     bed_initial: Option<f64>,
     bed_key: Option<&str>,
@@ -2973,12 +2976,9 @@ fn variables(
     variables.set("has_wipe_tower", Value::Bool(false));
     variables.set("total_toolchanges", Value::Int(0));
     let number = |key: &str| settings.float(key).ok().flatten();
-    let first = |key: &str| {
-        settings
-            .floats(key)
-            .ok()
-            .flatten()
-            .and_then(|values| values.first().copied().flatten())
+    let own = |key: &str| {
+        let values = settings.floats(key).ok().flatten()?;
+        *values.get(filament).or(values.first())?
     };
     if let Some(height) = number("initial_layer_print_height") {
         variables.set("first_layer_height", Value::Float(height));
@@ -3019,38 +3019,22 @@ fn variables(
             .collect();
         variables.set("filament_volume_type_list", Value::text(list.join(",")));
     }
-    // How hard the chamber is cooled, from how easily the filament in use
-    // softens: 2 at a glass transition of 50 °C or under, 1 up to 70, else
-    // 0 (GCode.cpp, where the start G-code's variables are set).
-    let softens = first("temperature_vitrification").unwrap_or(100.0);
-    let high_temperature = settings
-        .texts("filament_is_high_temperature")
-        .and_then(|values| values.first())
-        .is_some_and(|value| value == "1");
-    let cooling = match softens {
-        _ if high_temperature => 0,
-        at if at <= 50.0 => 2,
-        at if at <= 70.0 => 1,
-        _ => 0,
-    };
-    variables.set("chamber_cooling_mode", Value::Int(cooling));
-    // The hottest chamber any filament asks for; none by default.
-    let chamber = settings
-        .floats("chamber_temperature")
-        .ok()
-        .flatten()
-        .and_then(|values| values.into_iter().flatten().reduce(f64::max))
-        .unwrap_or(0.0);
-    variables.set(
-        "overall_chamber_temperature",
-        Value::Int(chamber.round() as i64),
-    );
+    // Of every filament, until the writer knows which are printed.
+    let filaments = (settings.texts("filament_diameter")).map_or(1, <[String]>::len);
+    let named = ["temperature_vitrification", "chamber_temperature"]
+        .into_iter()
+        .filter_map(|key| settings.texts(key).map(<[String]>::len));
+    let all: Vec<usize> = (0..named.fold(filaments, usize::max)).collect();
+    chamber(&mut variables, &all);
     // How much plastic the outer wall takes per second, held to what the
     // filament can melt (GCode.cpp, where the start G-code's variables are set).
+    // Of the filament the print starts with, which the reference's plate-wide
+    // speed is held to (`initial_non_support_extruder_id`).
+    let speeds = settings.floats("outer_wall_speed").ok().flatten();
     if let (Some(speed), Some(height), Some(nozzle)) = (
-        number("outer_wall_speed").or(first("outer_wall_speed")),
+        number("outer_wall_speed").or(speeds.and_then(|speeds| *speeds.first()?)),
         number("layer_height"),
-        first("nozzle_diameter"),
+        own("nozzle_diameter"),
     ) {
         let width = ["outer_wall_line_width", "line_width"]
             .into_iter()
@@ -3060,7 +3044,7 @@ fn variables(
             .unwrap_or(nozzle);
         if let Ok(flow) = Flow::new(width, height, nozzle) {
             let wanted = speed * flow.mm3_per_mm();
-            let volumetric = match first("filament_max_volumetric_speed") {
+            let volumetric = match own("filament_max_volumetric_speed") {
                 Some(limit) if limit > 0.0 => wanted.min(limit),
                 _ => wanted,
             };
@@ -3080,6 +3064,41 @@ fn variables(
         }
     }
     variables
+}
+
+/// The chamber as the start G-code is told of it, over the filaments a print
+/// uses: a filament that is loaded and not printed neither heats it nor has
+/// it cooled (GCode.cpp `_do_export`).
+pub(crate) fn chamber(variables: &mut Variables, used: &[usize]) {
+    let of = |key: &str, filament: usize| -> Option<f64> {
+        let list = variables.list(key)?;
+        (list.get(filament).or(list.first())?.to_string())
+            .trim()
+            .parse()
+            .ok()
+    };
+    // How hard it is cooled, from how easily the filaments soften: 2 with
+    // any at a glass transition of 50 °C or under, 1 up to 70, else 0; one
+    // for high temperatures has no say.
+    let cooling = (used.iter())
+        .filter(|filament| of("filament_is_high_temperature", **filament) != Some(1.0))
+        .map(|filament| of("temperature_vitrification", *filament).unwrap_or(100.0))
+        .map(|softens| match softens as i64 {
+            ..=50 => 2,
+            51..=70 => 1,
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    // The hottest any of them asks for; none by default.
+    let hottest = (used.iter())
+        .filter_map(|filament| of("chamber_temperature", *filament))
+        .fold(0.0, f64::max);
+    variables.set("chamber_cooling_mode", Value::Int(cooling));
+    variables.set(
+        "overall_chamber_temperature",
+        Value::Int(hottest.round() as i64),
+    );
 }
 
 /// A setting's value as a template reads it: as text, except a setting
@@ -3320,7 +3339,7 @@ mod tests {
     fn a_filament_option_left_at_its_default_is_a_list() {
         let settings =
             Settings::from_json(r#"{"required_nozzle_HRC": "0", "layer_height": "0.2"}"#).unwrap();
-        let variables = variables(&settings, None, None, None, None);
+        let variables = variables(&settings, 0, None, None, None, None);
         assert_eq!(
             variables.list("required_nozzle_HRC").map(<[Value]>::len),
             Some(1)
