@@ -2555,3 +2555,55 @@ fn a_dense_foot_keeps_its_distance_from_what_stands_in_its_gap() {
     let kept = nearest - half - 12.0;
     assert!((settings.xy_distance - 0.02..1.0).contains(&kept), "{kept}");
 }
+
+#[test]
+fn a_column_does_not_creep_over_its_grid_through_a_gap() {
+    // A cap whose edge is on a line of the grid, over two blocks that come
+    // together towards that line and leave 0.1 mm between them just past
+    // it. The column's corner there must not come out longer than it was
+    // and take in the squares behind the blocks.
+    let settings = on();
+    let flow = settings.flow(0.2, false).unwrap();
+    let edge = 3.0 * (flow.spacing + settings.base_spacing);
+    let beyond = edge + 0.02;
+    let blocks = vec![
+        shape(&[(-5.05, beyond - 5.0), (-0.05, beyond), (-5.05, beyond)]),
+        shape(&[(5.05, beyond - 5.0), (5.05, beyond), (0.05, beyond)]),
+    ];
+    let mut layers = vec![blocks; 10];
+    layers.extend(vec![Vec::new(); 10]);
+    layers.extend(vec![vec![rect(-4.0, edge - 6.0, 4.0, edge - 0.05)]; 3]);
+    let found = supports(&layers, &settings);
+    for (index, layer) in found.iter().enumerate().take(18).skip(1) {
+        let furthest = points(layer).map(|(_, y)| y).fold(f64::MIN, f64::max);
+        assert!(
+            furthest < edge + 0.01,
+            "layer {index}: {furthest} and {edge}"
+        );
+        assert!(!layer.is_empty(), "layer {index}");
+    }
+}
+
+#[test]
+fn a_snug_supports_top_is_widened_where_its_column_goes_on_beside_it() {
+    // Two caps side by side, one five layers over the other.
+    let mut layers = vec![Vec::new(); 20];
+    layers.extend(vec![vec![rect(0.0, 0.0, 10.0, 10.0)]; 5]);
+    layers.extend(vec![vec![rect(0.0, 0.0, 20.0, 10.0)]; 3]);
+    let found = supports(&layers, &snug());
+    let reach = |layer: usize| {
+        (found[layer].iter())
+            .filter(|path| path.role == Role::SupportInterface)
+            .flat_map(|path| path.points.iter())
+            .map(|p| unscaled(p.x))
+            .fold(f64::MIN, f64::max)
+    };
+    // The low cap's own top is as wide as the dense layer under it.
+    assert!(reach(18) > 10.2, "{} and {}", reach(18), reach(17));
+    assert!(
+        (reach(18) - reach(17)).abs() < 0.05,
+        "{} {}",
+        reach(18),
+        reach(17)
+    );
+}
