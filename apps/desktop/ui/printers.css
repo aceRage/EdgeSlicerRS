@@ -47,18 +47,29 @@
 .nozzle-row { flex-wrap: wrap; row-gap: 0; min-height: 0; padding-top: 9px; }
 #nozzle-tiles { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(54px, 1fr)); gap: var(--space-1); padding: 6px 7px 2px 0; }
 .nozzle-tile {
-  display: flex;
-  align-items: baseline;
-  justify-content: center;
-  gap: 6px;
-  height: var(--control-s);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 6px;
+  min-width: 0;
+  padding: 3px 7px 4px;
   border: 1px solid var(--line-2);
   border-radius: var(--radius-s);
   background: var(--surface-well);
-  line-height: 20px;
+  color: var(--text-1);
+  line-height: 17px;
+  text-align: left;
+  cursor: pointer;
 }
 .nozzle-tile small { color: var(--text-3); font-size: var(--size-caps); font-weight: 600; letter-spacing: 0.04em; }
-.nozzle-tile b { font: 600 var(--size-label) var(--font-mono); font-variant-numeric: tabular-nums; }
+.nozzle-tile b { font: 600 var(--size-label) var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+.nozzle-tile i { overflow: hidden; color: var(--text-3); font-size: var(--size-caps); font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
+.nozzle-tile:hover { border-color: var(--text-3); }
+/* A size of the project's own, not the preset's. */
+.nozzle-tile.own b { color: var(--accent); }
+/* The filaments that print from it. */
+.nozzle-tile .dots { display: flex; justify-content: flex-end; gap: 3px; overflow: hidden; padding: 1px; }
+.nozzle-tile .dots span { flex: none; width: 5px; height: 5px; border-radius: 50%; box-shadow: 0 0 0 1px var(--line-2); }
 
 /* ---- Printer Selection ---- */
 

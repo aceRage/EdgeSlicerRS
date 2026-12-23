@@ -34,9 +34,15 @@ fn point(x: f64, y: f64) -> Point2 {
 /// other, turning from one into the other through zigzags over the layers
 /// between (FillCrossHatch.cpp). `spacing` is the line's spacing in mm,
 /// `density` the share of the area filled, and `z` the layer's top.
-pub(crate) fn crosshatch(bounds: Bounds, spacing: f64, density: f64, z: f64) -> Vec<Vec<Point2>> {
+pub(crate) fn crosshatch(
+    bounds: Bounds,
+    spacing: f64,
+    count: usize,
+    density: f64,
+    z: f64,
+) -> Vec<Vec<Point2>> {
     let (low, high) = bounds;
-    let mut pitch = (spacing * UNITS_PER_MM / density) as Coord;
+    let mut pitch = (spacing * UNITS_PER_MM / (density / count as f64)) as Coord;
     if density < 0.999 {
         pitch = (pitch as f64 * 1.08) as Coord;
     }
@@ -278,6 +284,7 @@ pub(crate) fn honeycomb_3d(
     density: f64,
     z: f64,
     height: f64,
+    count: usize,
 ) -> Vec<Vec<Point2>> {
     let (mut low, mut high) = bounds;
     let grow = (5.0 * spacing * UNITS_PER_MM) as Coord;
@@ -285,10 +292,10 @@ pub(crate) fn honeycomb_3d(
     let line = spacing * UNITS_PER_MM;
     let layer = height * UNITS_PER_MM;
     let mut z_scale = 2f64.sqrt();
-    let mut grid = line * ((z_scale + 1.0) / 2.0) / density;
+    let mut grid = line * ((z_scale + 1.0) / 2.0) * count as f64 / density;
     let per_module = (grid * 2.0 / (z_scale * layer) + 0.05).floor();
     if density > 0.42 || per_module < 2.0 {
-        grid = line * 1.1 / density;
+        grid = line * 1.1 * count as f64 / density;
         z_scale = grid * 2.0 / (2.0 * layer);
     }
     if grid <= 0.0 || !grid.is_finite() {
@@ -349,35 +356,46 @@ pub(crate) fn honeycomb_3d(
     let mut lean = -1.0;
     let mut backwards = false;
     let mut across = 0.0;
+    let root = 2f64.sqrt() - 1.0;
+    // Which way a line beside another is moved along at a turn, so that
+    // the slanting stretches keep their distance too.
+    let flip = sign((cycle % 0.5) - 0.25) * if upright { 1.0 } else { -1.0 };
+    let beside: Vec<f64> = (crate::side_by_side::offsets(count))
+        .map(|line_off| line_off * line)
+        .collect();
     while across < reach(if upright { length_x } else { length_y }) {
-        let mut zigzag = vec![place(0.0, 0.0)];
-        let (mut along, mut first) = (0.0, 0usize);
-        while along < run {
-            for turn in turns.iter().skip(first).take(2) {
-                zigzag.push(place(
-                    along - (first as f64 * grid / 2.0) + turn,
-                    troct(*turn) * lean,
-                ));
+        for &off in &beside {
+            let more = off * root;
+            let mut zigzag = vec![place(0.0, more)];
+            let (mut along, mut first) = (0.0, 0usize);
+            while along < run {
+                for (index, turn) in turns.iter().enumerate().skip(first).take(2) {
+                    let way = (index.div_ceil(2) % 2) as f64 * 2.0 - 1.0;
+                    zigzag.push(place(
+                        along - (first as f64 * grid / 2.0) + turn + way * more * lean * flip,
+                        troct(*turn) * lean,
+                    ));
+                }
+                along += grid;
+                first = (first + 2) % 4;
             }
-            along += grid;
-            first = (first + 2) % 4;
+            zigzag.push(place(run, more));
+            if backwards {
+                zigzag.reverse();
+            }
+            // Moved across to its own cell.
+            let moved = if upright {
+                point(across + off, 0.0)
+            } else {
+                point(0.0, across + off)
+            };
+            for p in &mut zigzag {
+                p.x += moved.x;
+                p.y += moved.y;
+            }
+            lines.push(zigzag);
+            backwards = !backwards;
         }
-        zigzag.push(place(run, 0.0));
-        if backwards {
-            zigzag.reverse();
-        }
-        // Moved across to its own cell.
-        let moved = if upright {
-            point(across, 0.0)
-        } else {
-            point(0.0, across)
-        };
-        for p in &mut zigzag {
-            p.x += moved.x;
-            p.y += moved.y;
-        }
-        lines.push(zigzag);
-        backwards = !backwards;
         lean = -lean;
         across += grid;
     }
@@ -389,35 +407,38 @@ pub(crate) fn honeycomb_3d(
     } else {
         1.0
     };
-    let stub = |side: f64| -> Vec<Point2> {
+    let stub = |side: f64, off: f64| -> Vec<Point2> {
+        let (more, slant) = (off * 2f64.sqrt(), off * root);
         let at = |a: f64, b: f64| if flat { point(a, b) } else { point(b, a) };
-        let mut stub = vec![at(0.0, 0.0)];
-        for turn in turns.iter().take(2) {
-            stub.push(at(side * troct(*turn).abs(), *turn));
+        let mut stub = vec![at(-side * off, -more)];
+        for (turn, way) in turns.iter().zip([-1.0, 1.0]) {
+            stub.push(at(side * troct(*turn).abs(), *turn + way * slant));
         }
-        stub.push(at(0.0, grid));
+        stub.push(at(-side * off, grid + more));
         stub
     };
-    let (start, end) = (stub(-1.0), stub(1.0));
     let (max_x, max_y) = (reach(length_x), reach(length_y));
-    let mut at = offset * grid;
-    while at < (if flat { max_y } else { max_x }) - TINY {
-        let (near, far) = if upright {
-            (point(at, 0.0), point(at, max_y))
-        } else {
-            (point(0.0, at), point(max_x, at))
-        };
-        for (stub, by) in [(&start, near), (&end, far)] {
-            lines.push(
-                stub.iter()
-                    .map(|p| Point2 {
-                        x: p.x + by.x,
-                        y: p.y + by.y,
-                    })
-                    .collect(),
-            );
+    for &off in &beside {
+        let (start, end) = (stub(-1.0, off), stub(1.0, off));
+        let mut at = offset * grid;
+        while at < (if flat { max_y } else { max_x }) - TINY {
+            let (near, far) = if upright {
+                (point(at, -off), point(at, max_y + off))
+            } else {
+                (point(-off, at), point(max_x + off, at))
+            };
+            for (stub, by) in [(&start, near), (&end, far)] {
+                lines.push(
+                    stub.iter()
+                        .map(|p| Point2 {
+                            x: p.x + by.x,
+                            y: p.y + by.y,
+                        })
+                        .collect(),
+                );
+            }
+            at += grid * 2.0;
         }
-        at += grid * 2.0;
     }
     for p in lines.iter_mut().flatten() {
         p.x += low.x;
@@ -671,13 +692,39 @@ const GYROID_DENSITY: f64 = 2.44;
 /// How far a wave may be drawn from the true curve, in mm
 /// (`FillGyroid::PatternTolerance`).
 const GYROID_TOLERANCE: f64 = 0.2;
+/// The same for the waves of `gyroid_optimized`, which the reference
+/// draws that finely (`SPARSE_INFILL_RESOLUTION`).
+const QUICKER_TOLERANCE: f64 = 0.04;
+
+/// How much sooner with height the waves of a stiffer gyroid come round:
+/// the more the further apart they lie, for that is where a long strand
+/// buckles, and never slower nor more than twice as fast (FillGyroid.cpp
+/// `compute_omega_factor`). `wall` is the width of the lines that lie
+/// together, `density` the share of the area filled by one of them.
+pub(crate) fn gyroid_quicker(density: f64, wall: f64, height: f64) -> f64 {
+    let flat = if wall > 0.0 { height / wall } else { 0.5 };
+    let sparse = (1.0 / (density * GYROID_DENSITY).max(0.1)).sqrt();
+    (sparse / (1.0 + flat).sqrt()).clamp(1.0, 2.0)
+}
 
 /// Gyroid: waves that swing from running along x to running along y and
 /// back as the layers go up (FillGyroid.cpp `make_gyroid_waves`).
 /// `spacing` is the line's spacing in mm, `density` the share of the area
 /// filled, and `z` the layer's top. The area must already be turned by
 /// the reference's `CorrectionAngle`.
-pub(crate) fn gyroid(bounds: Bounds, spacing: f64, density: f64, z: f64) -> Vec<Vec<Point2>> {
+///
+/// With `quicker` the waves come round that many times sooner with height
+/// (`gyroid_optimized`, [`gyroid_quicker`]). The reference draws those
+/// from the surface's formula on a raster (`marchsq::GyroidField`), laid
+/// through the origin; the waves are the same surface a quarter turn on in
+/// x, y and height, so they are drawn as waves here too.
+pub(crate) fn gyroid(
+    bounds: Bounds,
+    spacing: f64,
+    density: f64,
+    z: f64,
+    quicker: Option<f64>,
+) -> Vec<Vec<Point2>> {
     let density = (density * GYROID_DENSITY).max(0.0);
     if density <= 0.0 {
         return Vec::new();
@@ -686,9 +733,11 @@ pub(crate) fn gyroid(bounds: Bounds, spacing: f64, density: f64, z: f64) -> Vec<
     let distance = (spacing * UNITS_PER_MM / density) as Coord;
     let shift = (10.0 * spacing * UNITS_PER_MM) as Coord;
     let cell = (2.0 * PI * distance as f64).round() as Coord;
+    let quarter = (PI / 2.0 * distance as f64).round() as Coord;
+    let shift = quicker.map_or(-shift, |_| quarter);
     let origin = Point2 {
-        x: align(low.x, cell) - shift,
-        y: align(low.y, cell) - shift,
+        x: align(low.x, cell) + shift,
+        y: align(low.y, cell) + shift,
     };
     // A line's spacing beyond the area all round.
     let margin = (spacing * UNITS_PER_MM) as Coord;
@@ -700,8 +749,12 @@ pub(crate) fn gyroid(bounds: Bounds, spacing: f64, density: f64, z: f64) -> Vec<
     );
 
     let scale = spacing * UNITS_PER_MM / density;
-    let tolerance = (spacing / 2.0).min(GYROID_TOLERANCE) / (scale / UNITS_PER_MM);
-    let turn = z * UNITS_PER_MM / scale;
+    let tolerance = (spacing / 2.0).min(quicker.map_or(GYROID_TOLERANCE, |_| QUICKER_TOLERANCE))
+        / (scale / UNITS_PER_MM);
+    let mut turn = z * UNITS_PER_MM / scale;
+    if let Some(quicker) = quicker {
+        turn = turn * quicker - PI / 2.0;
+    }
     let (z_sin, z_cos) = turn.sin_cos();
     let vertical = z_sin.abs() <= z_cos.abs();
     let mut lo = (
@@ -864,7 +917,7 @@ mod tests {
         // Lines 0.45 mm apart at 20%: 2.43 mm between rows, straight for
         // most of a row's worth of height, then turning over two fifths.
         let straight = |z: f64| {
-            let lines = crosshatch(bounds(40.0), 0.45, 0.2, z);
+            let lines = crosshatch(bounds(40.0), 0.45, 1, 0.2, z);
             assert!(!lines.is_empty(), "nothing at {z}");
             let along_x = lines
                 .iter()
@@ -883,7 +936,7 @@ mod tests {
         assert!(kinds.contains(&(false, false)));
         // A straight layer's rows are a pitch apart, on the shared grid.
         let layer = kinds.iter().position(|kind| kind.0 || kind.1).unwrap();
-        let rows = crosshatch(bounds(40.0), 0.45, 0.2, 0.2 * (layer + 1) as f64);
+        let rows = crosshatch(bounds(40.0), 0.45, 1, 0.2, 0.2 * (layer + 1) as f64);
         let pitch = ((0.45e6 / 0.2) as i64 as f64 * 1.08) as i64;
         let across: Vec<i64> = rows
             .iter()
@@ -903,8 +956,8 @@ mod tests {
         assert_eq!(across[0], 0);
         // About the same plastic whichever kind of layer it is.
         let (first, turning) = (
-            length(&crosshatch(bounds(40.0), 0.45, 0.2, 0.2)),
-            length(&crosshatch(bounds(40.0), 0.45, 0.2, 1.2)),
+            length(&crosshatch(bounds(40.0), 0.45, 1, 0.2, 0.2)),
+            length(&crosshatch(bounds(40.0), 0.45, 1, 0.2, 1.2)),
         );
         assert!(first > 500.0 && turning > 500.0);
     }
@@ -915,7 +968,7 @@ mod tests {
         let mut along_x = 0;
         let mut along_y = 0;
         for layer in 1..=60 {
-            let waves = gyroid(area, 0.45, 0.15, 0.2 * f64::from(layer));
+            let waves = gyroid(area, 0.45, 0.15, 0.2 * f64::from(layer), None);
             assert!(waves.len() > 3);
             for wave in &waves {
                 // Each wave goes right across, in steps no longer than a
@@ -932,8 +985,8 @@ mod tests {
         }
         assert!(along_x > 0 && along_y > 0);
         // Denser fill, more waves.
-        let few = gyroid(area, 0.45, 0.1, 1.0).len();
-        let many = gyroid(area, 0.45, 0.3, 1.0).len();
+        let few = gyroid(area, 0.45, 0.1, 1.0, None).len();
+        let many = gyroid(area, 0.45, 0.3, 1.0, None).len();
         assert!(many > 2 * few);
     }
 
@@ -975,7 +1028,7 @@ mod tests {
     fn three_d_honeycomb_runs_along_one_axis_then_the_other() {
         let mut along = [0, 0];
         for layer in 1..=60 {
-            let lines = honeycomb_3d(bounds(40.0), 0.45, 0.2, 0.2 * f64::from(layer), 0.2);
+            let lines = honeycomb_3d(bounds(40.0), 0.45, 0.2, 0.2 * f64::from(layer), 0.2, 1);
             assert!(lines.len() > 6, "layer {layer}");
             // The zigzags are the long lines; the stubs at their ends
             // are a cell long.
@@ -989,7 +1042,7 @@ mod tests {
             along[usize::from(dy > dx)] += 1;
         }
         assert!(along[0] > 10 && along[1] > 10, "{along:?}");
-        assert!(honeycomb_3d(bounds(40.0), 0.45, 0.0, 1.0, 0.2).is_empty());
+        assert!(honeycomb_3d(bounds(40.0), 0.45, 0.0, 1.0, 0.2, 1).is_empty());
     }
 
     #[test]
@@ -1083,5 +1136,29 @@ mod tests {
         assert_eq!(align(-7, 5), -10);
         assert_eq!(align(-10, 5), -10);
         assert_eq!(align(0, 5), 0);
+    }
+
+    #[test]
+    fn a_stiffer_gyroid_is_the_surface_of_its_formula() {
+        // sin x cos y + sin y cos z + sin z cos x = 0 through the origin,
+        // z run through faster (`marchsq::GyroidField`).
+        let (spacing, density) = (0.45, 0.1);
+        let scale = spacing / (density * GYROID_DENSITY);
+        // sqrt(1 / 0.244) / sqrt(1 + 0.2 / 0.45)
+        let quicker = gyroid_quicker(density, spacing, 0.2);
+        assert!((quicker - 1.6844).abs() < 1e-3, "{quicker}");
+        for z in [0.2, 3.0, 5.4, 11.8] {
+            let waves = gyroid(bounds(40.0), spacing, density, z, Some(quicker));
+            assert!(!waves.is_empty());
+            for point in waves.iter().flatten() {
+                let at = |v: Coord| v as f64 / UNITS_PER_MM / scale;
+                let (x, y, z) = (at(point.x), at(point.y), z * quicker / scale);
+                let off = x.sin() * y.cos() + y.sin() * z.cos() + z.sin() * x.cos();
+                assert!(off.abs() < 1e-3, "{off}");
+            }
+        }
+        // Dense ones are not hurried, and none more than twofold.
+        assert_eq!(gyroid_quicker(0.5, 0.45, 0.2), 1.0);
+        assert_eq!(gyroid_quicker(0.01, 0.45, 0.05), 2.0);
     }
 }

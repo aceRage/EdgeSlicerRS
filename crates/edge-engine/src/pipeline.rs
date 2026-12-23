@@ -164,6 +164,8 @@ pub struct Sliced {
     pub(crate) sequence: Option<Vec<usize>>,
     /// The settings sliced with, complete.
     pub settings: Settings,
+    /// [`crate::Job::tools`].
+    pub tools: Option<Vec<usize>>,
     pub layer_height: f64,
     pub first_layer_height: f64,
     /// Each layer's own height and top: the two above, but for the last
@@ -818,9 +820,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         bed_type: _,
         mut remarks,
         calibration,
+        tools: put_on_tools,
     } = job;
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
     let instance_labels = loaded.labels;
+    let plate_name = loaded.plate_name;
     let object_middles = loaded.middles;
     let negatives = loaded.negatives;
     let seam_parts = loaded.parts;
@@ -1191,7 +1195,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut regions = crate::regions::Regions::default();
     // Nozzles of two sizes: each filament's regions print with its
     // nozzle's process (`crate::nozzle_process`).
-    if let Some(nozzle) = crate::nozzle_process::filament_overrides(&settings)? {
+    // Only where one of them prints: a nozzle of another size nothing on the
+    // plate prints from changes nothing.
+    let by_nozzle = crate::nozzle_process::filament_overrides(&settings)?
+        .filter(|nozzle| prints_otherwise(nozzle, &settings, &own, &bodies, &painted));
+    if let Some(nozzle) = by_nozzle {
         if !painted.is_empty() {
             return Err(
                 "nozzles of two sizes: colour painted on a part is not laid with the \
@@ -1759,6 +1767,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // Nozzles of two sizes where the reference would lay the larger
         // one's layers as slabs: refused (`crate::nozzle_process`).
         crate::nozzle_process::check_merging(settings, &used, &used, layer_height)?;
+        // Nor a layer higher than a nozzle that prints it.
+        crate::nozzle_set::check_height(settings, &used, bed_layer_height, true)?;
+        crate::nozzle_set::check_height(settings, &used, layer_height, false)?;
         // The settings of the stages worked out region by region: the
         // plate's for a filament's own region.
         let walls_override = |mut own: crate::regions::StageSettings| {
@@ -3200,9 +3211,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // planned, stays the plate's first nozzle's, as the reference's
     // estimate takes it (measured: h2_mix_four_2, its brim estimated
     // 0.686 mm wide, the 0.4 nozzle's).
-    let tower_view = crate::nozzle_process::tower_view(&settings)?;
+    // The tower's layers are the plate's and every filament purges into it.
+    if settings.flag("enable_prime_tower")? == Some(true) && tools.len() > 1 {
+        crate::nozzle_set::check_height(&settings, &tools, first_layer_height, true)?;
+        crate::nozzle_set::check_height(&settings, &tools, layer_height, false)?;
+    }
+    let tower_view = crate::nozzle_process::tower_view(&settings, &tools)?;
     let tower_source: &Settings = tower_view.as_ref().unwrap_or(&settings);
-    let mut tower_settings = TowerSettings::from_settings(&settings, plate)?;
+    // A toolchanger's stands where one of that size would.
+    let tower_place = if groups_onto_nozzles(&settings) {
+        &settings
+    } else {
+        tower_source
+    };
+    let mut tower_settings = TowerSettings::from_settings(tower_place, plate)?;
     if settings.flag("ooze_prevention")? == Some(true)
         && (print.bambu || (print.single_nozzle && tower_settings.enabled && tools.len() > 1))
     {
@@ -3349,6 +3371,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             tower_settings.y = moved.y;
             tower_moved_to = Some((plate, moved.x, moved.y));
         }
+    }
+    // Nor may it stand on ground the printer keeps clear (Print.cpp
+    // `layered_print_cleareance_valid`).
+    if print.bed.is_some()
+        && tower_settings.enabled
+        && tools.len() > 1
+        && settings.texts("bed_exclude_area").is_some()
+        && let Some(size) =
+            edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
+        && crate::excluded::meets(
+            &settings,
+            crate::shared_pass::tower_outline((tower_settings.x, tower_settings.y), size),
+        )?
+    {
+        return Err(
+            "Prime Tower is too close to exclusion area, and collisions will be caused.".into(),
+        );
     }
     // A tower that leaves out the layers with no tool change stands lower
     // than the print, and the nozzle goes down to it: the plate is refused
@@ -3503,7 +3542,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
     let tower_on = tower_settings.enabled && tools.len() > 1;
     let by_plate_map = crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
-    let filament_count = settings.texts("filament_colour").map_or(0, <[String]>::len);
+    let filament_count = crate::grouping::filament_count(&settings);
     let cyclic = settings.text("toolchange_ordering") == Some("cyclic");
     // The nozzle of each filament and every layer's order: as the layers
     // stand, and again with each pass's as one at its lowest, the others
@@ -3824,6 +3863,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .map(|pattern| format!("sparse_infill_pattern \"{pattern}\": grid is used in its place"));
     order_notes.extend(size_notes);
     order_notes.extend(tower_moved);
+    if tower_settings.enabled && tools.len() > 1 {
+        order_notes.extend(crate::nozzle_process::tower_note(&settings, &tools)?);
+    }
     order_notes.extend(quality_notes);
     order_notes.extend(ironing_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
@@ -4332,27 +4374,25 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .collect();
     // The prime tower's ground, brim included: no brim is laid on it,
     // and the skirt goes round it.
-    let tower_ground: Vec<ExPolygon> = tower
-        .footprint
-        .map(|[min_x, min_y, max_x, max_y]| ExPolygon {
+    let square = |[min_x, min_y, max_x, max_y]: [f64; 4]| {
+        [
+            (min_x, min_y),
+            (max_x, min_y),
+            (max_x, max_y),
+            (min_x, max_y),
+        ]
+        .map(|(x, y)| Point2::from_mm(x, y))
+        .to_vec()
+    };
+    let tower_ground: Vec<ExPolygon> = (tower.footprint.into_iter())
+        .map(|ground| ExPolygon {
             contour: Polygon {
-                points: [
-                    (min_x, min_y),
-                    (max_x, min_y),
-                    (max_x, max_y),
-                    (min_x, max_y),
-                ]
-                .map(|(x, y)| Point2::from_mm(x, y))
-                .to_vec(),
+                points: square(ground),
             },
             holes: Vec::new(),
         })
-        .into_iter()
         .collect();
-    let tower_corners: Vec<Point2> = tower_ground
-        .iter()
-        .flat_map(|ground| ground.contour.points.iter().copied())
-        .collect();
+    let tower_corners = (tower.corners.or(tower.footprint)).map_or(Vec::new(), square);
     let brim = edge_adhesion::brim(&footings, &tower_ground, &adhesion, first_layer_height)?;
     // Nozzles of two sizes: brim and skirt are laid at the plate's first
     // layer width, where the reference takes that of the filament that lays
@@ -4494,6 +4534,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     plate_facts.labels = object_labels(&meshes, &instance_labels, &lifts, &settings)?;
     plate_facts.tower_at = Some(Point2::from_mm(tower_settings.x, tower_settings.y));
     plate_facts.nozzles = nozzles;
+    plate_facts.named = Some((plate + 1, plate_name));
     let mut around: Vec<Vec<ExtrusionLoop>> = vec![Vec::new(); layers.len()];
     for (index, lines) in around.iter_mut().enumerate() {
         if adhesion.has_skirt(index) {
@@ -4694,6 +4735,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         bounds: (min, max),
         sequence,
         settings,
+        tools: put_on_tools,
         layer_height,
         first_layer_height,
         heights,
@@ -5051,6 +5093,7 @@ fn plate_facts(
         tower_at: None,
         by_object: Vec::new(),
         nozzles: None,
+        named: None,
         first_layer_box,
         first_layer_centre,
         in_head_wrap_detect_zone,
@@ -5925,6 +5968,33 @@ impl Sliced {
 
 /// The filaments, from 1, that a body's walls, fill and surfaces print in.
 fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Vec<usize> {
+    body_features(plate, own, body).used()
+}
+
+/// Whether anything on the plate prints from a nozzle whose process is not
+/// the plate's: `nozzle` is what each filament's prints with instead. An
+/// object's own support filament counts, which is refused then.
+fn prints_otherwise(
+    nozzle: &[std::collections::BTreeMap<String, String>],
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> bool {
+    let painted = (painted.iter())
+        .flat_map(|object| &object.facets)
+        .map(|facet| usize::from(facet.filament));
+    let supports = (own.iter()).flat_map(|own| support_filaments(plate, Some(own)));
+    (bodies.iter())
+        .flat_map(|body| body_filaments(plate, own, body))
+        .chain(painted)
+        .chain(supports)
+        .filter_map(|filament| nozzle.get(filament.checked_sub(1)?))
+        .any(|own| !own.is_empty())
+}
+
+/// The filament of each of a body's features.
+pub(crate) fn body_features(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Features {
     let features = match body.part {
         Some((object, volume)) => {
             let object = &own[object];
@@ -5938,7 +6008,7 @@ fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Ve
         None if body.given => Features::all_in(body.filament),
         None => Features::of_plate(plate),
     };
-    features.within(crate::regions::filaments_in(plate)).used()
+    features.within(crate::regions::filaments_in(plate))
 }
 
 /// Everything of a plate that prints, with the height above its object's
@@ -6043,23 +6113,33 @@ fn printing(
     all
 }
 
-/// The filaments, from 1, chosen for an object's supports where it has
-/// any (MixedFilamentCliGates.cpp `append_support_filament_ids`).
-fn support_filaments(plate: &Settings, own: Option<&crate::OwnObject>) -> Vec<usize> {
+/// The filaments, from 1, chosen for an object's supports or raft where it
+/// has any, and for the dense layers its parts rest on (Print.cpp
+/// `support_material_extruders`). One the print has not is the first
+/// ([`crate::support_filaments::Tools`]).
+pub(crate) fn support_filaments(plate: &Settings, own: Option<&crate::OwnObject>) -> Vec<usize> {
+    let count = crate::regions::filaments_in(plate);
+    let read = |value: &str| value.trim().parse::<usize>().unwrap_or(0);
+    let named = |pairs: &[(String, String)], key: &str| -> Option<usize> {
+        (pairs.iter().find(|(name, _)| name == key)).map(|(_, value)| read(value))
+    };
     let number = |key: &str| -> usize {
-        (own.and_then(|own| own.settings.iter().find(|(name, _)| name == key)))
-            .map(|(_, value)| value.as_str())
-            .or_else(|| plate.text(key))
-            .and_then(|value| value.trim().parse().ok())
+        own.and_then(|own| named(&own.settings, key))
+            .or_else(|| plate.text(key).map(read))
             .unwrap_or(0)
     };
     if number("enable_support") == 0 && number("raft_layers") == 0 {
         return Vec::new();
     }
+    let parts = (own.into_iter().flat_map(|own| &own.volumes))
+        .filter(|part| part.kind == edge_3mf::PartKind::Normal)
+        .filter_map(|part| named(&part.settings, "support_interface_filament"));
     ["support_filament", "support_interface_filament"]
         .map(number)
         .into_iter()
+        .chain(parts)
         .filter(|filament| *filament > 0)
+        .map(|filament| if filament > count { 1 } else { filament })
         .collect()
 }
 
@@ -6269,6 +6349,56 @@ mod tests {
     use edge_geom::Polygon;
 
     use super::*;
+
+    /// Support in a filament of an object's own is printed from that
+    /// filament's nozzle, also where no part is.
+    #[test]
+    fn an_objects_support_filament_counts_among_the_nozzles_printed_from() {
+        let plate = Settings::from_json(
+            r#"{"filament_diameter": ["1.75", "1.75", "1.75"], "enable_support": "0"}"#,
+        )
+        .unwrap();
+        let mesh =
+            edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid([0.0; 3], [10.0; 3]));
+        let bodies = (crate::load::lone(std::path::Path::new("cube.3mf"), mesh).unwrap()).bodies;
+        let pairs = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+            (all.iter())
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let mut own = crate::OwnObject {
+            object: 0,
+            name: String::new(),
+            filament: None,
+            settings: pairs(&[("support_filament", "3")]),
+            volumes: vec![crate::OwnVolume {
+                kind: edge_3mf::PartKind::Normal,
+                name: String::new(),
+                filament: None,
+                settings: pairs(&[("support_interface_filament", "2")]),
+                mesh: Mesh::default(),
+                cut: None,
+            }],
+            ranges: Vec::new(),
+            support_paint: Vec::new(),
+            layer_height_profile: None,
+            bottom: 0.0,
+            solid: Mesh::default(),
+        };
+        let larger = [("nozzle_diameter".to_owned(), "0.6".to_owned())];
+        let nozzle = [[].into(), [].into(), larger.into()];
+        let otherwise = |own: &crate::OwnObject| {
+            prints_otherwise(&nozzle, &plate, std::slice::from_ref(own), &bodies, &[])
+        };
+        assert_eq!(support_filaments(&plate, Some(&own)), [0; 0]);
+        assert!(!otherwise(&own));
+        own.settings.extend(pairs(&[("raft_layers", "3")]));
+        assert_eq!(support_filaments(&plate, Some(&own)), [3, 2]);
+        assert!(otherwise(&own));
+        // One the print has not is its first.
+        own.settings[0].1 = "7".to_owned();
+        assert_eq!(support_filaments(&plate, Some(&own)), [1, 2]);
+    }
 
     #[test]
     fn what_prints_is_measured_from_its_objects_bottom() {

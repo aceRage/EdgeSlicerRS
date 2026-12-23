@@ -311,6 +311,18 @@ impl Features {
     }
 }
 
+impl Features {
+    /// Those of [`Self::used`] that print: not the sparse infill's where
+    /// nothing is `filled` (PrintRegion.cpp
+    /// `collect_object_printing_extruders`).
+    pub(crate) fn printed(mut self, filled: bool) -> Vec<usize> {
+        if !filled {
+            self.sparse = self.wall;
+        }
+        self.used()
+    }
+}
+
 /// The filament an object's brim is laid in (`brim_filament_id`, the
 /// plate's or the object's own), where one is chosen and the object asks
 /// for a brim (Print.cpp `append_brim_filament_extruders`).

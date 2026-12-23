@@ -28,6 +28,7 @@ mod octree;
 mod rectilinear;
 mod reinforce;
 mod settings;
+mod side_by_side;
 mod smooth;
 mod support_base;
 mod surfaces;

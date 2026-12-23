@@ -41,6 +41,19 @@ impl Value {
         }
     }
 
+    /// The value as a switch, where it reads as one.
+    fn as_switch(&self) -> Option<bool> {
+        match self {
+            Value::Bool(value) => Some(*value),
+            Value::Text(text) => match text.trim() {
+                "1" | "true" => Some(true),
+                "0" | "false" => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The value as a script writes it out or joins it to text: as
     /// [`fmt::Display`] does.
     pub(crate) fn brief(&self) -> String {
@@ -612,9 +625,18 @@ impl Parser<'_> {
             return Ok(Value::Bool(found == (operator == "=~")));
         }
         let right = self.sum()?;
-        // Numbers compare as numbers; anything else compares as text.
+        // Numbers compare as numbers; anything else compares as text. A
+        // switch among the settings is held as the text it is written with,
+        // `1` or `0`, and compares with `true` and `false` as a switch.
         let ordering = match (left.as_f64(), right.as_f64()) {
             (Some(a), Some(b)) => a.partial_cmp(&b),
+            _ if matches!(operator, "==" | "!=" | "<>")
+                && (matches!(left, Value::Bool(_)) != matches!(right, Value::Bool(_)))
+                && left.as_switch().is_some()
+                && right.as_switch().is_some() =>
+            {
+                Some(left.as_switch().cmp(&right.as_switch()))
+            }
             _ if matches!(operator, "==" | "!=" | "<>") => {
                 Some(left.to_string().cmp(&right.to_string()))
             }

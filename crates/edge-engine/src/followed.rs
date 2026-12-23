@@ -71,6 +71,7 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
         parts: Vec::new(),
         plate: 0,
         first_layer_sequence: Vec::new(),
+        plate_name: String::new(),
         plate_settings: Default::default(),
         bounds: (min, max),
         placed: false,
@@ -116,13 +117,19 @@ pub fn followed_in(
 /// The settings a model would be sliced with, complete: a project's own
 /// under the presets chosen, under what is set over them, with the
 /// reference's defaults for whatever a printer's profile leaves unsaid.
-/// What [`crate::prepare`] settles, without a model.
+/// What [`crate::prepare`] settles, without a model, and with the nozzle
+/// sizes set in the project left beside the printer's
+/// ([`Overrides::as_set`]).
 pub fn settled(
     chosen: &Chosen,
     overrides: &Overrides,
     project: Option<&Settings>,
 ) -> Result<Settings, Failure> {
-    crate::prepare(block(project, 1), chosen, overrides).map(|job| job.settings)
+    let overrides = Overrides {
+        as_set: true,
+        ..overrides.clone()
+    };
+    crate::prepare(block(project, 1), chosen, &overrides).map(|job| job.settings)
 }
 
 #[cfg(test)]
