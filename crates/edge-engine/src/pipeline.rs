@@ -2507,7 +2507,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 (bodies.iter()).flat_map(|body| body_filaments(settings, &own, body)),
             )?,
         );
-        heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
+        // Those laid nozzle by nozzle have their layers' heights already.
+        if nozzles.is_empty() {
+            heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
+        }
         // Supports are laid out for layers of one height: on an object of
         // layers of varying heights the gaps above and below them are
         // counted in layers of its layer height.

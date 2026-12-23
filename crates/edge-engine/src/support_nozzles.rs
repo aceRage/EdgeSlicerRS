@@ -228,11 +228,9 @@ impl Plate<'_> {
             filament => self.at(filament),
         };
         let (body, dense) = (chosen(support.filament), chosen(support.interface_filament));
-        let merges = (printed.iter())
-            .flat_map(|own| own.filaments.iter().filter_map(|own| self.at(*own)))
-            .chain(body)
-            .chain(dense)
-            .any(|at| layings[at].size > 1);
+        // Asked of the whole plate: objects of other layer heights are laid
+        // out by themselves, and theirs go by their nozzles too.
+        let merges = layings.iter().any(|laying| laying.size > 1);
         if !merges && !asked {
             return Ok(Vec::new());
         }
