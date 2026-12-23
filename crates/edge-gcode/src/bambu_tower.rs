@@ -361,6 +361,10 @@ impl Writer<'_> {
                 self.state.retracted_length += extra;
             }
             self.prime()?;
+        } else {
+            // Down to the tower, where the change or the photo after it
+            // left the head higher.
+            self.lower_to_lay()?;
         }
         // Each nozzle keeps its own filament's retraction: the reference
         // takes the new filament's up only after the travel and the push

@@ -7619,6 +7619,22 @@ fn two_nozzles_take_the_photo_at_the_farthest_point() {
     }
 }
 
+/// The heights of the moves across, once `text` has named one.
+fn heights_across(text: &str) -> Vec<f64> {
+    let mut z: Option<f64> = None;
+    let mut across = Vec::new();
+    for line in text.lines().filter(|line| line.starts_with("G1 ")) {
+        let code = line.split(';').next().unwrap();
+        if let Some(height) = code.split(' ').find_map(|word| word.strip_prefix('Z')) {
+            z = height.parse().ok();
+        }
+        if code.contains(" X") {
+            across.extend(z);
+        }
+    }
+    across
+}
+
 /// Three layers on Bambu's tower, each filled in filament 1 and then given
 /// its wall, the layer's farthest point, in filament 0, on the other nozzle.
 fn on_bambus_tower(settings: &mut [PrintSettings; 3]) -> String {
@@ -7698,6 +7714,99 @@ fn nothing_is_lost_behind_a_change_on_bambus_tower() {
             assert_eq!(told, acceleration > 0.0, "{to_tower}");
         }
     }
+}
+
+/// The photo inside a change, on Bambu's tower, taken just after the change
+/// away from the photo nozzle (GCode.cpp `append_tcr`, `case_b_timelapse`):
+/// the head goes to the tower at the height the change's template left it
+/// at, 3 mm over the layer, and down only there. It was put down on the
+/// layer after the photo and crossed the plate there at travel speed.
+#[test]
+fn a_photo_inside_a_change_leaves_the_head_up() {
+    let mut settings = photographed(true);
+    for s in &mut settings {
+        s.time_lapse = s.time_lapse.take().map(|(photo, place)| {
+            let photo = format!("{photo}\nM9711 M0\nG1 Z{{max_layer_z + 3.0}} F1200");
+            (photo, place)
+        });
+    }
+    let text = on_bambus_tower(&mut settings);
+    let mut photos = 0;
+    for (index, change) in text.split("; change ").skip(1).enumerate() {
+        let to_tower = change.split("; CP TOOLCHANGE WIPE").next().unwrap();
+        photos += usize::from(change.starts_with("1>0") && to_tower.contains("; PHOTO"));
+        // Two changes a layer but for the first, which starts on 1.
+        let layer = 0.2 * (index.div_ceil(2) + 1) as f64;
+        let across = heights_across(to_tower);
+        assert!(!across.is_empty(), "{change}");
+        for z in across {
+            assert!(z >= layer + 3.0 - 1e-6, "at {z} over {layer}:\n{to_tower}");
+        }
+        // The tower's own lines are laid on its layer.
+        let last = (to_tower.lines().rev()).find(|line| line.contains(" Z"));
+        let down = format!("G1 Z{layer:.3}");
+        assert!(last.unwrap().starts_with(&down), "{to_tower}");
+    }
+    assert_eq!(photos, 3, "{text}");
+}
+
+/// A tool changed by a plain command leaves the head on the layer, and so
+/// does a template that comes back down: the lift the retraction before it
+/// asked for is made before the head goes anywhere (GCodeWriter.cpp
+/// `travel_to_xyz`, `m_to_lift`). One left higher goes across as it is.
+#[test]
+fn the_travel_after_a_change_is_lifted() {
+    let changed_to = |tool: usize, template: Option<&str>, z_hop: f64| {
+        let settings = [215.0, 215.0].map(|temperature| PrintSettings {
+            machine_start_gcode: Some("G28".into()),
+            change_filament_gcode: template.map(Into::into),
+            nozzle_temperature: temperature,
+            nozzle_temperature_initial_layer: temperature,
+            single_nozzle: false,
+            tools: 2,
+            filaments: 2,
+            retraction_length: 0.8,
+            retract_length_toolchange: 2.0,
+            z_hop,
+            lift: Lift::Normal,
+            retract_when_changing_layer: true,
+            ..basic()
+        });
+        let (text, _) = in_filaments(&[&[0, 1], &[0, 1]], &settings);
+        // From the last change to the tool to the line after it.
+        let at = text.rfind(&format!("\nT{tool}")).expect(&text);
+        let line = at + text[at..].find(" E0").expect(&text);
+        text[at..line].to_owned()
+    };
+    let changed = |template: Option<&str>, z_hop: f64| changed_to(1, template, z_hop);
+    // On the second layer, at 0.4 mm. The layer starts with the change to
+    // the first tool, the filament pulled back for the new layer already.
+    let text = changed_to(0, None, 0.6);
+    assert_eq!(heights_across(&text)[0], 1.0, "{text}");
+    for template in [
+        None,
+        Some("G1 Z{layer_z + 5}\nT[next_extruder]\nG1 Z[layer_z]"),
+    ] {
+        let text = changed(template, 0.6);
+        assert_eq!(heights_across(&text)[0], 1.0, "{text}");
+        // With no lift asked for, across as it is.
+        let text = changed(template, 0.0);
+        assert!(!text.contains("G1 Z1.000"), "{text}");
+    }
+    let text = changed(Some("T[next_extruder]\nG1 Z{layer_z + 5} F600"), 0.6);
+    assert_eq!(heights_across(&text)[0], 5.4, "{text}");
+    assert!(!text.contains("G1 Z1.000"), "{text}");
+}
+
+/// What a template says of the height it leaves the head at: nothing where
+/// it names none and none was known before.
+#[test]
+fn a_templates_height_is_known_or_not() {
+    assert_eq!(height_after("T1\nG1 X5 F600", None), None);
+    assert_eq!(height_after("T1\nG91\nG1 Z3\nG90", None), None);
+    assert_eq!(height_after("T1", Some(0.4)), Some(0.4));
+    assert_eq!(height_after("G91\nG1 Z3\nG90", Some(0.4)), Some(3.4));
+    assert_eq!(height_after("G1 Z5\nT1\nG1 Z2 F600", None), Some(2.0));
 }
 
 /// Without the grouping's answer a printer of two nozzles is refused.
