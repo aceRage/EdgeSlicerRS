@@ -145,12 +145,12 @@ fn footprint(
         true => (f64::from(volume) * factor) as f32,
         false => volume,
     };
-    let min_depth = least_depth(f64::from(height)) as f32;
+    let min_depth = stands(type1, height);
     let (w, depth) = if count < 2 {
         // Nothing to purge: the least that stands at this height.
         match rib {
             Some((rib_width, extra)) => {
-                let side = rib_side(min_depth, min_depth, rib_width, extra, height);
+                let side = rib_side(type1, min_depth, min_depth, rib_width, extra, height);
                 (side, side)
             }
             None => (width, min_depth),
@@ -257,7 +257,7 @@ fn footprint(
             match rib {
                 Some((rib_width, extra)) => {
                     let square = align_ceil((blocks(width) * width).sqrt(), pw);
-                    let side = rib_side(square, blocks(square), rib_width, extra, height);
+                    let side = rib_side(type1, square, blocks(square), rib_width, extra, height);
                     (side, side)
                 }
                 None => (width, (blocks(width) + mixed_rows).max(min_depth + pw)),
@@ -268,7 +268,7 @@ fn footprint(
             Some((rib_width, extra)) => {
                 let square = align_ceil((bands.depth(width, layer, spacing) * width).sqrt(), pw);
                 let depth = bands.depth(square, layer, spacing);
-                let side = rib_side(square, depth, rib_width, extra, height);
+                let side = rib_side(type1, square, depth, rib_width, extra, height);
                 (side, side)
             }
             None => (
@@ -284,7 +284,7 @@ fn footprint(
                 } else {
                     min_depth
                 };
-                let side = rib_side(square, square, rib_width, extra, height);
+                let side = rib_side(type1, square, square, rib_width, extra, height);
                 (side, side)
             }
             None => {
@@ -339,14 +339,25 @@ fn align_ceil(value: f32, base: f32) -> f32 {
     (value / base).ceil() * base
 }
 
+/// The least depth a tower as tall as `height` stands at: Bambu's has a
+/// table of its own, 5 mm up to 5 mm tall, the other 20 mm for all up to
+/// 100 (WipeTower.cpp `get_limit_depth_by_height`).
+fn stands(type1: bool, height: f32) -> f32 {
+    if type1 {
+        crate::type1::limit_depth(height)
+    } else {
+        least_depth(f64::from(height)) as f32
+    }
+}
+
 /// How wide a tower with ribs stands, ribs and all, as a square
 /// (WipeTower.cpp `rib_footprint_side`).
-fn rib_side(width: f32, depth: f32, rib_width: f32, extra: f32, height: f32) -> f32 {
+fn rib_side(type1: bool, width: f32, depth: f32, rib_width: f32, extra: f32, height: f32) -> f32 {
     if width < 1e-4 || depth < 1e-4 {
         return 0.0;
     }
     let diagonal = (width * width + depth * depth).sqrt();
-    let least = least_depth(f64::from(height)) as f32;
+    let least = stands(type1, height);
     let mut length = diagonal;
     if depth + 1e-4 < least {
         length = length.max(least * 2f32.sqrt());

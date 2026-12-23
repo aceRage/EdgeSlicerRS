@@ -2823,7 +2823,9 @@ before the part. Against the reference, parts of 9 and 10 mm in one
 filament: on the P2S 116.29 mm of filament on both sides, the X2D and the
 H2C 90.54, the H2D 297.70, the A1 and the X1C 347.82, the H2S 104.49, the
 U1 with this tower 169.70, the same on every layer, at the same place and
-in the same turn. Only Bambu's tower (`wipe_tower_type` Type 1): of the
+in the same turn. Where it is kept on the bed, Bambu's tower is now taken
+to be as deep as the reference has it for its height (5 mm up to 5 mm
+tall; it was the other tower's 20). Only Bambu's tower (`wipe_tower_type` Type 1): of the
 other the reference lays the first layer and no more. Here none of that one
 is laid, nor of Bambu's in vase mode, and a note says so.
 

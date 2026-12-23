@@ -94,7 +94,11 @@ fn a_smooth_timelapse_in_one_filament_has_its_tower() {
     // The photo first, the tower next, and only then the part.
     for layer in &layers[1..] {
         assert_eq!(layer.order[..2], ["photo", "Prime tower"]);
-        assert!(!layer.order[2..].iter().any(|name| name == "Prime tower"), "{:?}", layer.order);
+        assert!(
+            !layer.order[2..].iter().any(|name| name == "Prime tower"),
+            "{:?}",
+            layer.order
+        );
     }
 }
 
