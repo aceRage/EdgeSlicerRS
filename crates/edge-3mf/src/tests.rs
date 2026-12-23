@@ -518,7 +518,6 @@ fn each_instances_parts_are_given_one_by_one_for_where_they_meet() {
             .iter()
             .all(|copy| copy.blockers.is_empty() && copy.enforcers.is_empty())
     );
-    assert!(project.unread_paint.is_empty());
     // The whole project: the first object has two copies.
     let all = project.instance_parts(None);
     assert_eq!(

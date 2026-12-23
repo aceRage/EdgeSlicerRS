@@ -101,9 +101,14 @@ fn paint_is_kept_saved_and_read_back() {
             &[(part, codes(&[(7, "4"), (8, "4")]))],
         )
         .unwrap();
-    // Supports painted are followed; fuzzy skin is noted as not.
-    let placed = model.place(None).unwrap();
-    assert_eq!(placed.unread_paint, ["fuzzy skin"]);
+    // Fuzzy skin painted goes with it to the slice.
+    let fuzzy = |model: &Model| -> usize {
+        (model.place(None).unwrap().fuzzy_painted.iter())
+            .flat_map(|object| &object.facets)
+            .filter(|facet| facet.filament == 1)
+            .count()
+    };
+    assert_eq!(fuzzy(&model), 2);
     // All of them on one triangle, in the reference's order.
     let file = dir.path().join("painted.3mf");
     model.save(&file, &Saving::None, Some(&BED)).unwrap();
@@ -137,9 +142,9 @@ fn paint_is_kept_saved_and_read_back() {
         text.contains(r#" paint_supports="4" paint_fuzzy_skin="4"/>"#),
         "{text}"
     );
-    assert_eq!(back.place(None).unwrap().unread_paint, ["fuzzy skin"]);
+    assert_eq!(fuzzy(&back), 2);
 
-    // Erased, it is gone, and so is its note.
+    // Erased, it is gone.
     model
         .set_paint(
             Some(&BED),
@@ -156,7 +161,7 @@ fn paint_is_kept_saved_and_read_back() {
             &[(part, Vec::new())],
         )
         .unwrap();
-    assert!(model.place(None).unwrap().unread_paint.is_empty());
+    assert!(model.place(None).unwrap().fuzzy_painted.is_empty());
     assert!(!model.objects()[0].shape().parts()[0].has_paint(PaintKind::Supports));
 }
 
@@ -505,18 +510,23 @@ fn printed_in(set: &str, features: [&str; 2]) -> [Vec<usize>; 2] {
 
 /// Paints the side of an object that is furthest along X in filament 2.
 fn paint_far_side(model: &mut Model, at: usize) {
+    paint_far_side_with(model, at, PaintKind::Color, "8");
+}
+
+/// Paints that side with `code` of a kind of paint.
+fn paint_far_side_with(model: &mut Model, at: usize, kind: PaintKind, code: &str) {
     let object = model.objects()[at].id();
     let shape = model.objects()[at].shape().clone();
     let mesh = &shape.parts()[0].mesh;
     let far = mesh.bounds().unwrap().1[0];
     let side: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
         .filter(|(_, corners)| (corners.iter()).all(|at| mesh.vertices[*at as usize][0] >= far))
-        .map(|(at, _)| (at as u32, "8".to_owned()))
+        .map(|(at, _)| (at as u32, code.to_owned()))
         .collect();
     assert_eq!(side.len(), 2);
     let part = shape.part_ids()[0];
     model
-        .set_paint(None, object, PaintKind::Color, &[(part, side)])
+        .set_paint(None, object, kind, &[(part, side)])
         .unwrap();
 }
 
@@ -823,4 +833,72 @@ fn colour_on_a_top_goes_as_deep_as_it_is_set_to() {
         layers(&[("top_color_penetration_layers", "8")], shell),
         [7, 8, 9, 10, 11, 12, 13, 14]
     );
+}
+
+/// PrintApply.cpp `fuzzy_skin_painted_regions`, FuzzySkin.cpp
+/// `apply_fuzzy_skin`: the outer wall is rough along the side fuzzy skin is
+/// painted on, whatever `fuzzy_skin` says but `disabled_fuzzy`, and every
+/// other line is as it was. A modifier that asks for it roughens the wall
+/// inside it and parts no walls.
+#[test]
+fn fuzzy_skin_painted_on_a_side_roughens_the_wall_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "cube.stl",
+        &[([125.0, 125.0, 0.0], [20.0, 20.0, 3.0])],
+    );
+    let plain = Model::open(&path).unwrap();
+    let mut painted = plain.clone();
+    paint_far_side_with(&mut painted, 0, PaintKind::FuzzySkin, "4");
+    let laid = |model: &Model, set: &str| {
+        let laid = lines_in(model.place(None).unwrap(), set);
+        let long = |name: &str| laid.get(&(name.to_owned(), 1, 7)).copied().unwrap_or(0.0);
+        (long("Outer wall"), long("Inner wall"))
+    };
+    let same = |a: f64, b: f64| (a - b).abs() < 0.05;
+    let (smooth, behind) = laid(&plain, "{}");
+    let (all_over, _) = laid(&plain, r#"{"fuzzy_skin": "external"}"#);
+    let (side, behind_side) = laid(&painted, "{}");
+    // One side of four.
+    let share = (side - smooth) / (all_over - smooth);
+    assert!((0.15..0.35).contains(&share), "{smooth} {side} {all_over}");
+    assert!(same(behind, behind_side), "{behind} {behind_side}");
+    let (off, _) = laid(&painted, r#"{"fuzzy_skin": "disabled_fuzzy"}"#);
+    assert!(same(off, smooth), "{off} {smooth}");
+
+    let mut modified = plain.clone();
+    let object = modified.objects()[0].id();
+    // A box over the right half of it and past its sides.
+    let (within, half) = {
+        let cube = &modified.objects()[0].shape().parts()[0];
+        let (low, high) = cube.mesh.bounds().unwrap();
+        let from = [(low[0] + high[0]) / 2.0, low[1] - 1.0, low[2]];
+        let to = [high[0] + 1.0, high[1] + 1.0, high[2]];
+        (cube.transform, Mesh::from_triangle_soup(cuboid(from, to)))
+    };
+    let part = modified
+        .add_part(
+            None,
+            object,
+            edge_engine::NewPart {
+                name: "rough".to_owned(),
+                kind: edge_engine::PartKind::Modifier,
+                mesh: half,
+                transform: within,
+            },
+        )
+        .unwrap();
+    modified
+        .set_part_settings(
+            None,
+            object,
+            part,
+            &[("fuzzy_skin".to_owned(), Some("external".to_owned()))],
+        )
+        .unwrap();
+    let (some, behind_some) = laid(&modified, "{}");
+    assert!(some > smooth + 0.2, "{some} {smooth}");
+    assert!(some < all_over, "{some} {all_over}");
+    assert!(same(behind, behind_some), "{behind} {behind_some}");
 }

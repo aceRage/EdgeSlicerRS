@@ -151,7 +151,7 @@ fn a_stroke_is_painted_kept_undone_and_redone() {
 }
 
 #[test]
-fn supports_painted_are_followed_without_a_note() {
+fn supports_painted_go_into_the_model() {
     let session = Arc::new(Session::new(None));
     let project = ask(
         &session,
@@ -191,8 +191,6 @@ fn supports_painted_are_followed_without_a_note() {
         args(json!({ "op": "commit", "name": "Block supports" })),
     );
     assert_eq!(done["done"], "Block supports");
-    // Painted supports are followed by the engine: no note.
-    assert!(done["note"].is_null(), "{done}");
     // A state the tool does not paint is refused.
     assert!(
         session

@@ -43,7 +43,6 @@
 .paint-key { color: var(--text-3); }
 
 .paint-foot { display: flex; justify-content: flex-end; gap: var(--space-2); }
-.paint-note { max-width: none; color: var(--text-3); font-size: var(--size-small); }
 
 /* The circle cursor: a ring round the pointer, as the reference draws it
    over the scene in white; it lets the pointer through. */

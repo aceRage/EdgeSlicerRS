@@ -223,6 +223,36 @@ pub fn segment(
         .collect()
 }
 
+/// Each layer's share of one kind of paint that is on the sides alone and
+/// `band` deep, in mm: what fuzzy skin painted on covers, which only the
+/// outer wall has (`fuzzy_skin_segmentation_by_painting`). A part too thin
+/// to keep a core of its own inside the band has none of it kept back.
+/// `facets` are of filament 1 where they are painted.
+pub fn segment_sides(
+    outlines: &[&[ExPolygon]],
+    planes: &[f64],
+    facets: &[Facet],
+    band: f32,
+) -> Result<Vec<Vec<ExPolygon>>, PaintError> {
+    assert_eq!(outlines.len(), planes.len(), "one plane per layer");
+    // The band is as narrow as a claim may be, so it is never tried
+    // narrower.
+    let depth = depth::Depth {
+        band,
+        min_claim_width: band,
+        ..depth::Depth::default()
+    };
+    (outlines.par_iter())
+        .zip(&side::cuts(facets, planes))
+        .enumerate()
+        .map(|(layer, (outline, cuts))| {
+            let mut shares = side::share(layer, outline, cuts, 2, 1.0)?;
+            depth::cut(layer, outline, &mut shares, &depth)?;
+            Ok(shares.swap_remove(1))
+        })
+        .collect()
+}
+
 /// Islands of the part's own filament left between painted claims too
 /// narrow to print, each given to the colour beside it that shares most
 /// with it (the interior inter-claim absorb at the end of the reference's

@@ -623,6 +623,41 @@ impl WallSettings {
         })
     }
 
+    /// The fuzzy skin asked for on layer `index` of the object.
+    pub fn fuzzy_config(&self, index: usize) -> edge_fuzzy::FuzzyConfig {
+        self.fuzzy.config(index + self.raft_layers)
+    }
+
+    /// Has the walls of layer `index` roughened where any of `configs`
+    /// asks for it: the walls laid round several regions that differ in
+    /// their fuzzy skin are, wherever one of them is
+    /// ([`crate::Around::fuzzy`] says where that is).
+    pub fn roughen(&self, params: &mut Params, index: usize, configs: &[edge_fuzzy::FuzzyConfig]) {
+        let layer = (index + self.raft_layers) as i32;
+        let asks = |config: &&edge_fuzzy::FuzzyConfig| {
+            (0..2).any(|depth| {
+                edge_fuzzy::should_fuzzify(config, layer, depth, true)
+                    || edge_fuzzy::should_fuzzify(config, layer, depth, false)
+            })
+        };
+        let Some(config) = configs.iter().find(asks) else {
+            return;
+        };
+        params.fuzzy = Some(crate::Fuzzy {
+            config: *config,
+            slice_z: 0.0,
+            smooth_over_air: (index > 0
+                && self.detect_overhang_wall
+                && edge_fuzzy::skip_overhangs_wanted(configs))
+            .then_some(self.nozzle_diameter),
+        });
+        // PerimeterGenerator.cpp: arc fitting's finer outline is for walls
+        // that are not about to be roughened.
+        if (configs.iter()).any(|config| edge_fuzzy::should_fuzzify(config, layer, 0, true)) {
+            params.resolution = scaled(self.resolution.max(1e-4));
+        }
+    }
+
     /// What the generator needs for layer `index` of `layer_count`, which
     /// adds to [`Self::params`] the rules that depend on where a layer is.
     /// The object's very last layer gets the single top wall all over; a
@@ -666,25 +701,7 @@ impl WallSettings {
             params.overhang_reverse = self.overhang_reverse;
         }
         // A fuzzy skin on this layer's walls, where any is asked for.
-        let config = self.fuzzy.config(number);
-        let layer = number as i32;
-        if (0..2).any(|depth| {
-            edge_fuzzy::should_fuzzify(&config, layer, depth, true)
-                || edge_fuzzy::should_fuzzify(&config, layer, depth, false)
-        }) {
-            params.fuzzy = Some(crate::Fuzzy {
-                config,
-                slice_z: 0.0,
-                // FuzzySkin.cpp `fuzzy_skip_overhangs_wanted`.
-                smooth_over_air: (index > 0 && self.detect_overhang_wall && config.skip_overhangs)
-                    .then_some(self.nozzle_diameter),
-            });
-            // PerimeterGenerator.cpp: arc fitting's finer outline is
-            // for walls that are not about to be roughened.
-            if edge_fuzzy::should_fuzzify(&config, layer, 0, true) {
-                params.resolution = scaled(self.resolution.max(1e-4));
-            }
-        }
+        self.roughen(&mut params, index, &[self.fuzzy_config(index)]);
         // Fill over air gets walls of its own where walls are checked
         // against the layer below at all, there are walls, and there is
         // a layer below (`PerimeterGenerator::apply_extra_perimeters`).

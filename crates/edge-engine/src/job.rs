@@ -398,11 +398,6 @@ fn prepare_at(
         .unwrap_or(1);
     let mut remarks: Vec<String> = replaced.into_iter().map(str::to_owned).collect();
     remarks.extend(missing.unwrap_or_default());
-    for kind in &loaded.unread_paint {
-        remarks.push(format!(
-            "the project has {kind} painted on it, which is not followed: the settings alone decide"
-        ));
-    }
     if loaded.precise_seams {
         remarks.push(
             "the project has Precise Seam parts, which are not followed: their seams are placed as any other's, by seam_position"

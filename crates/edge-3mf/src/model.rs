@@ -1,6 +1,5 @@
 //! One `.model` part: mesh and component objects plus the build list.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use edge_mesh::{Mesh, Transform};
@@ -20,10 +19,6 @@ use crate::{
 pub(crate) struct ModelFile {
     pub objects: Vec<RawObject>,
     pub items: Vec<Reference>,
-    /// What is painted on triangles here other than colour, seams and
-    /// supports, none of which this reader takes in: named so that it can
-    /// be said.
-    pub unread_paint: BTreeSet<&'static str>,
 }
 
 pub(crate) struct RawObject {
@@ -139,7 +134,6 @@ pub(crate) fn parse(text: &str, part: &str) -> Result<ModelFile, Error> {
                 let Some(object) = &mut open else { continue };
                 let mut corners = [u32::MAX; 3];
                 let (mut paint, mut seam) = (None, None);
-                let unread = &mut file.unread_paint;
                 // Everything but the corners, kept as written so that it
                 // can be written back unchanged.
                 let mut extra = String::new();
@@ -155,20 +149,9 @@ pub(crate) fn parse(text: &str, part: &str) -> Result<ModelFile, Error> {
                     }
                 }
                 attributes(&element, part, |key, value| {
-                    // bbs_3mf.cpp: the other things a triangle may be
-                    // painted with.
-                    // Supports painted on are read from what the
-                    // triangle keeps (`Part::support_paint`).
-                    let other = match key {
-                        "paint_fuzzy_skin" | "paint_fuzzy" => Some("fuzzy skin"),
-                        _ => None,
-                    };
-                    if let Some(other) = other {
-                        if !value.is_empty() {
-                            unread.insert(other);
-                        }
-                        return Ok(());
-                    }
+                    // Supports and fuzzy skin painted on are read from what
+                    // the triangle keeps (`Part::support_paint`,
+                    // `Project::fuzzy_painted`).
                     let corner = match key {
                         "v1" => 0,
                         "v2" => 1,
@@ -380,7 +363,7 @@ mod tests {
     use crate::paint::SeamPaint;
 
     #[test]
-    fn paint_that_is_not_colour_is_named_and_left_alone() {
+    fn seams_painted_on_a_triangle_are_read() {
         let model = |triangle: &str| {
             format!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -393,24 +376,6 @@ mod tests {
 </model>"#
             )
         };
-        let unread = |triangle: &str| -> Vec<&'static str> {
-            parse(&model(triangle), "3D/3dmodel.model")
-                .unwrap()
-                .unread_paint
-                .into_iter()
-                .collect()
-        };
-        assert!(unread("").is_empty());
-        assert!(unread(r#"paint_color="4""#).is_empty());
-        assert_eq!(unread(r#"paint_fuzzy_skin="4""#), ["fuzzy skin"]);
-        assert_eq!(unread(r#"paint_fuzzy="8""#), ["fuzzy skin"]);
-        // Seams painted on or off are read.
-        // Supports painted on are read (`Part::support_paint`).
-        assert!(unread(r#"paint_seam="4" paint_supports="8""#).is_empty());
-        assert_eq!(unread(r#"paint_fuzzy_skin="4""#), ["fuzzy skin"]);
-        // An empty attribute paints nothing.
-        assert!(unread(r#"paint_seam="""#).is_empty());
-
         // Seams painted on and off are read: the triangle cut in four
         // (the code read backwards, the last piece first), the middle
         // piece and one corner wanted, one corner kept off, one left; what

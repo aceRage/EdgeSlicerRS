@@ -345,7 +345,6 @@
       this.hit = answer.hit;
       if (answer.band !== undefined) this.setBand(answer.band);
       open.states = answer.states || [];
-      open.note = answer.note || '';
       if (answer.edited) {
         // The stroke is a step of the history: the project and its scene
         // as they now are, as any edit answers. The paint here is what the
@@ -689,10 +688,6 @@
       erase.addEventListener('click', () => this.queue(() => this.send({ op: 'erase_all', name: 'Reset selection' }).then(() => this.panel())));
       foot.append(erase);
       rows.push(foot);
-      // What the engine does with it (the engine's own notes, as a slice
-      // gives them).
-      const note = this.note();
-      if (note) rows.push(el('p', { className: 'edit-hint paint-note', textContent: note }));
       // Fuzzy skin off for the object: what is painted will not take
       // effect, and the link turns it on for the object alone.
       if (open.kind === 'fuzzy_skin' && open.fuzzyOff) {
@@ -706,13 +701,6 @@
         const again = [...node.querySelectorAll('[aria-label]')].find((one) => one.getAttribute('aria-label') === focused);
         if (again) again.focus();
       }
-    },
-
-    // What the engine says of the paint when it slices it, where it does
-    // not follow it (the session gives its note: painted supports and
-    // fuzzy skin, until the engine follows them).
-    note() {
-      return this.open ? this.open.note || '' : '';
     },
 
     // ---- the section view ----

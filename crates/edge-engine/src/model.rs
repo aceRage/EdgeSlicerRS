@@ -559,7 +559,6 @@ pub struct Model {
     objects: Vec<ModelObject>,
     plates: Vec<ModelPlate>,
     settings: Option<Arc<Settings>>,
-    unread_paint: Vec<&'static str>,
     /// A bare model as it was read: one mesh with no place on a bed.
     /// Slicing puts it in the middle, standing on the bed.
     bare: bool,
@@ -598,7 +597,6 @@ impl Model {
             objects: Vec::new(),
             plates: Vec::new(),
             settings: None,
-            unread_paint: Vec::new(),
             bare: false,
             placed: true,
             kept: None,
@@ -650,12 +648,6 @@ impl Model {
         } else {
             self.filament_lists = Some(Arc::new(settings));
         }
-    }
-
-    /// What is painted on it that a slice does not follow ("fuzzy skin",
-    /// "supports"), in order of name: a slice notes each.
-    pub fn unread_paint(&self) -> &[&'static str] {
-        &self.unread_paint
     }
 
     /// A bare model that nothing has been done to: it has no place on a
@@ -842,7 +834,6 @@ impl Model {
                 })
                 .collect(),
             settings: None,
-            unread_paint: self.unread_paint.clone(),
             custom_gcode: self.custom_gcode_by_plate(),
             kept: self.kept.clone(),
         }
@@ -1416,9 +1407,8 @@ impl Model {
     /// `seam_facets`, `mmu_segmentation_facets`, `fuzzy_skin_facets`):
     /// each part named takes `kind` as its codes say, by the triangle's
     /// place in its mesh (`edge_mesh::selector::Selector::serialize`). Its
-    /// slices go, its copies stay where they stand. Paint that is kept but
-    /// not followed by the slice (fuzzy skin) is noted as such.
-    /// False when nothing changed.
+    /// slices go, its copies stay where they stand. False when nothing
+    /// changed.
     pub fn set_paint(
         &mut self,
         bed: Option<&Bed>,
@@ -1453,25 +1443,6 @@ impl Model {
             Arc::get_mut(&mut next).expect("just made").look = shape.look.clone();
         }
         self.objects[at].shape = next;
-        // What is painted and not followed is said, as it is of a project
-        // read with it (`unread_paint`): fuzzy skin. Supports painted are
-        // followed (`regions`).
-        let name = match kind {
-            PaintKind::FuzzySkin => Some("fuzzy skin"),
-            PaintKind::Supports | PaintKind::Seam | PaintKind::Color => None,
-        };
-        if let Some(name) = name {
-            let anywhere = self
-                .objects
-                .iter()
-                .flat_map(|object| object.shape.parts.iter())
-                .any(|part| part.has_paint(kind));
-            self.unread_paint.retain(|other| *other != name);
-            if anywhere {
-                self.unread_paint.push(name);
-                self.unread_paint.sort_unstable();
-            }
-        }
         Ok(true)
     }
 
@@ -2269,13 +2240,6 @@ impl Model {
                 kept: object.kept.clone(),
             });
         }
-        self.unread_paint = {
-            let mut kinds = self.unread_paint.clone();
-            kinds.extend(other.unread_paint.iter().copied());
-            kinds.sort_unstable();
-            kinds.dedup();
-            kinds
-        };
         Ok(added)
     }
 
@@ -2494,7 +2458,6 @@ impl From<Opened> for Model {
                     }],
                     plates: Vec::new(),
                     settings: None,
-                    unread_paint: Vec::new(),
                     bare: true,
                     placed: false,
                     kept: None,
@@ -2581,7 +2544,6 @@ impl From<Opened> for Model {
                     objects,
                     plates,
                     settings: project.settings.map(Arc::new),
-                    unread_paint: project.unread_paint,
                     bare: false,
                     placed: false,
                     kept: project.kept,

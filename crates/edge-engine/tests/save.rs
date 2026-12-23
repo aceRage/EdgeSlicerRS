@@ -75,7 +75,6 @@ fn same(a: &Loaded, b: &Loaded, what: &str) {
         })
     };
     assert_eq!(open(a), open(b), "{what}: settings");
-    assert_eq!(a.unread_paint, b.unread_paint, "{what}: paint not read");
     assert_eq!(a.first_layer_sequence, b.first_layer_sequence, "{what}");
     assert_eq!(a.bounds, b.bounds, "{what}: bounds");
 }
