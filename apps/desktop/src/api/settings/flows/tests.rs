@@ -338,6 +338,49 @@ fn a_saved_project_keeps_the_flow_its_filaments_print_with() {
     assert_eq!(view["flows"]["flows"][1]["filaments"], json!([1]));
 }
 
+/// A project of Bambu Studio's says only which nozzles are fitted; opened
+/// with its own settings it prints, and is shown, at their flow.
+#[test]
+fn an_opened_bambu_project_shows_the_flow_of_its_nozzles() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = |nozzles: Value, flow: &str| {
+        let path = dir.path().join("bambu.3mf");
+        let from = reference("tests/data/bambu_compat_3mf/auto_pa_line_dual.3mf");
+        let mut from = zip::ZipArchive::new(std::fs::File::open(from).unwrap()).unwrap();
+        let mut to = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for at in 0..from.len() {
+            let mut entry = from.by_index(at).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+            if name == "Metadata/project_settings.config" {
+                let mut held: Value = serde_json::from_slice(&bytes).unwrap();
+                held["nozzle_volume_type"] = nozzles.clone();
+                held["outer_wall_speed"] = json!(["200", "500", "200", "500"]);
+                bytes = serde_json::to_vec(&held).unwrap();
+            }
+            to.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut to, &bytes).unwrap();
+        }
+        to.finish().unwrap();
+        let session = Arc::new(Session::with_settings(None, None));
+        let id = ask(&session, "project_open", json!({ "path": path }))["id"].clone();
+        let view = ask(&session, "process", json!({ "project": id, "flow": flow }));
+        let readers = |flow: usize| {
+            let filaments = view["flows"]["flows"][flow]["filaments"].as_array();
+            filaments.map_or(0, Vec::len)
+        };
+        let wall = view["values"]["outer_wall_speed"].clone();
+        (wall, readers(0), readers(1))
+    };
+    let high = json!(["High Flow", "High Flow"]);
+    assert_eq!(opened(high, "high_flow"), (json!("500"), 0, 8));
+    let plain = json!(["Standard", "Standard"]);
+    let (_, standard, high) = opened(plain, "standard");
+    assert_eq!((standard, high), (8, 0));
+}
+
 #[test]
 fn copying_makes_the_flows_alike() {
     let dir = tempfile::tempdir().unwrap();

@@ -1789,10 +1789,26 @@ Known gap: typed settings (values are text until a stage needs them).
     flow mode, and at its own extruder's where the extruders have values
     of their own (`process_extruder_values`), never by the filament's
     number; the prime tower takes the first. A filament set to high flow
-    whose preset has no high-flow values is noted. A model printed in a
-    filament its settings say nothing of gets no G-code and a sentence
-    saying which. Printer scripts are given a bed temperature for every
-    filament.
+    whose preset has no high-flow values is noted.
+  - A project of a Bambu printer with High Flow nozzles (`nozzle_volume_type`;
+    H2S, P2S, H2D, H2D Pro, H2C, H3C, P3C) prints with the High Flow values
+    of its process and filaments, as in the reference's window: each
+    filament at the flow of its nozzle, whatever `filament_volume_type` the
+    file has. The reference's command line leaves `nozzle_volume_type` alone
+    there and slices the same file with the Standard values, so the two
+    differ on such projects, on purpose. Checked against the command line
+    given the flows outright (`filament_volume_type`, the lists laid out by
+    flow): on six projects (P2S, H2S, H2C, and three of an H2D) every
+    feature's speed, width, acceleration and fan is the same, and its length
+    to 0.1%. Where a filament prints at High Flow, the lists Bambu Studio
+    packs by filament and kind of nozzle (`filament_self_index`) are read at
+    each filament's own entry; otherwise by the filament's number, as the
+    reference reads them. An H2D whose two nozzles differ in flow and whose
+    filaments are shared out while slicing still prints all at Standard
+    flow, with a note.
+  - A model printed in a filament its settings say nothing of gets no
+    G-code and a sentence saying which. Printer scripts are given a bed
+    temperature for every filament.
   - A project's filament list can be changed (`Model::add_filament`,
     `remove_filament`, `set_filament_colour`; the desktop app's "Add one
     filament", "Remove last filament", "Delete", "Merge with"). A filament

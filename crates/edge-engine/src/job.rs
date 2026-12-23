@@ -93,11 +93,19 @@ pub struct Job {
     pub tools: Option<Vec<usize>>,
 }
 
-/// Each filament's flow (`filament_volume_type`): as set by hand, else as
-/// the project has it, else standard for all. A filament past the list's
-/// end prints at standard flow, as in the reference (PrintConfig.cpp
+/// Each filament's flow (`filament_volume_type`): as set by hand, else on
+/// one of Bambu's printers its nozzle's ([`project_flows`]), else as the
+/// project has it, else standard for all. A filament past the list's end
+/// prints at standard flow, as in the reference (PrintConfig.cpp
 /// `get_config_idx`).
-fn flows(overrides: &Overrides, project: Option<&Settings>) -> Result<Vec<Flow>, Failure> {
+fn flows(
+    overrides: &Overrides,
+    project: Option<&Settings>,
+    of_nozzles: Option<&Vec<Flow>>,
+) -> Result<Vec<Flow>, Failure> {
+    if let Some(flows) = of_nozzles {
+        return Ok(flows.clone());
+    }
     let given = [Some(&overrides.settings), project]
         .into_iter()
         .flatten()
@@ -106,6 +114,43 @@ fn flows(overrides: &Overrides, project: Option<&Settings>) -> Result<Vec<Flow>,
         Some(texts) => Flow::list(texts)?,
         None => Vec::new(),
     })
+}
+
+/// The flows of the nozzles an opened project has fitted, for each of
+/// `filaments` filaments ([`crate::nozzle_set::nozzle_flows`]); none where
+/// the filaments' flows are set by hand, and where the printer chosen over
+/// the project's is another model, whose nozzles the project does not know
+/// (PresetBundle.cpp `follow_nozzle_overrides`).
+fn project_flows(
+    chosen: &Chosen,
+    overrides: &Overrides,
+    project: Option<&Settings>,
+    plate: &Settings,
+    filaments: usize,
+) -> Option<Vec<Flow>> {
+    let project = project?;
+    if overrides.settings.get("filament_volume_type").is_some() {
+        return None;
+    }
+    let machine = chosen.machine.as_ref().map(|(_, machine)| machine);
+    let model = |settings: &Settings| settings.text("printer_model").map(str::to_owned);
+    if machine.is_some_and(|machine| model(machine) != model(project)) {
+        return None;
+    }
+    let texts = |key: &str| {
+        // A plate grouped by hand has a map of its own, over everything.
+        ([
+            Some(plate),
+            Some(&overrides.settings),
+            machine,
+            Some(project),
+        ]
+        .into_iter())
+        .flatten()
+        .find_map(|settings| settings.texts(key))
+        .unwrap_or_default()
+    };
+    crate::nozzle_set::nozzle_flows(texts, filaments)
 }
 
 /// Sets entry `index` of a setting with a value for each filament or
@@ -231,11 +276,30 @@ fn inherits_group(settings: &Settings, chosen: &Chosen, described: usize) -> Opt
 /// the presets chosen over them, then what the person set.
 pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
     let mut project_settings = loaded.settings.take();
-    let flows = flows(overrides, project_settings.as_ref())?;
+    let described = (loaded.bodies.iter().map(|body| body.filament))
+        .chain([chosen.filaments.len()])
+        .chain(project_settings.as_ref().map(edge_config::filaments::count))
+        .max();
+    let of_nozzles = project_flows(
+        chosen,
+        overrides,
+        project_settings.as_ref(),
+        &loaded.plate_settings,
+        described.unwrap_or(1),
+    );
+    let flows = flows(overrides, project_settings.as_ref(), of_nozzles.as_ref())?;
     // A project saved by the reference's application may hold its
-    // filaments' flow variants side by side; one entry per filament here.
+    // filaments' flow variants side by side, and one of Bambu Studio's its
+    // filaments' values for each kind of nozzle; one entry per filament
+    // here. The latter only where a filament prints at High Flow: else its
+    // lists are read by the filament's number, as the reference's command
+    // line reads them.
     if let Some(project) = &mut project_settings {
         variants::unpack_flow_variants(project, &flows);
+        let said = overrides.settings.get("filament_volume_type").is_some();
+        if flows.contains(&Flow::HighFlow) && (of_nozzles.is_some() || said) {
+            variants::unpack_nozzle_variants(project, &flows);
+        }
         crate::paint::migrate_legacy_depth(project);
         // Not over a process preset named for it, which has the surfaces'
         // filaments as its own.
@@ -356,7 +420,8 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     settings.overlay(&overrides.settings);
     // The process's values go by each filament's flow too, where the
     // project says it and the presets came over the project's settings.
-    if !flows.is_empty() && settings.get("filament_volume_type").is_none() {
+    if !flows.is_empty() && (of_nozzles.is_some() || settings.get("filament_volume_type").is_none())
+    {
         settings.insert(
             "filament_volume_type",
             Value::Many(flows.iter().map(|flow| flow.name().to_owned()).collect()),
@@ -403,10 +468,13 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     // the settings are wanted to save or to show.
     if !overrides.as_set {
         remarks.extend(crate::nozzle_set::settle(&mut settings)?);
-        if crate::nozzle_set::declares_flows(chosen, overrides) {
+        if of_nozzles.is_some() || crate::nozzle_set::declares_flows(chosen, overrides, &settings) {
             crate::nozzle_set::declare_flows(&mut settings);
         }
-        remarks.extend(crate::nozzle_set::flow_note(&settings));
+        // Not where the plate's filaments are on nozzles by hand.
+        if loaded.plate_settings.get("filament_map_mode").is_none() {
+            remarks.extend(crate::nozzle_set::flow_note(&settings));
+        }
     }
     // The presets are named in the file, as the reference names them, for
     // whoever reads it back.
@@ -864,6 +932,86 @@ mod tests {
         };
         // A flow that is not one is refused, not read as standard.
         assert!(two_filaments_on_the_u1(&wrong).is_err());
+    }
+
+    /// Two cubes in two filaments on Bambu's H2D, from a project with its own
+    /// settings laid out as Bambu Studio's are; `plate` is what the plate
+    /// says for itself. Each filament's outer wall speed and temperature,
+    /// and the notes about flow.
+    fn on_the_h2d(nozzles: [&str; 2], mode: &str, plate: &str) -> ([(f64, String); 2], usize) {
+        let profiles = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../reference/EdgeSlicer/resources/profiles");
+        let vendor = edge_config::Vendor::open(&profiles, "BBL").unwrap();
+        let mut project = Settings::default();
+        for (kind, name) in [
+            (edge_config::Kind::Machine, "Bambu Lab H2D 0.4 nozzle"),
+            (edge_config::Kind::Process, "0.20mm Standard @BBL H2D"),
+        ] {
+            project.overlay(&vendor.resolve(kind, name).unwrap());
+        }
+        project.overlay(
+            &Settings::from_json(&format!(
+                r##"{{"nozzle_volume_type": ["{}", "{}"], "filament_map_mode": "{mode}",
+                    "filament_map": ["2", "1"], "filament_volume_type": ["standard"],
+                    "filament_colour": ["#FF0000", "#00FF00"], "filament_type": ["PLA", "PLA"],
+                    "filament_diameter": ["1.75", "1.75"], "filament_self_index": ["1", "1", "2", "2"],
+                    "filament_extruder_variant": ["Direct Drive Standard", "Direct Drive High Flow",
+                        "Direct Drive Standard", "Direct Drive High Flow"],
+                    "nozzle_temperature": ["220", "230", "240", "250"]}}"##,
+                nozzles[0], nozzles[1]
+            ))
+            .unwrap(),
+        );
+        let block = |x: f32| {
+            edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
+                [x, 0.0, 0.0],
+                [x + 10.0, 10.0, 1.0],
+            ))
+        };
+        let mut loaded = crate::load::lone(std::path::Path::new("two.3mf"), block(0.0)).unwrap();
+        let second = crate::load::lone(std::path::Path::new("two.3mf"), block(20.0)).unwrap();
+        loaded.bodies.extend(second.bodies);
+        loaded.bodies[1].filament = 2;
+        loaded.bounds = ([0.0; 3], [30.0, 10.0, 1.0]);
+        loaded.settings = Some(project);
+        loaded.plate_settings = Settings::from_json(plate).unwrap();
+        let job = prepare(loaded, &Chosen::default(), &Overrides::default()).unwrap();
+        let noted = |remark: &&String| remark.starts_with("nozzle_volume_type");
+        let notes = job.remarks.iter().filter(noted).count();
+        let of = |filament: usize| {
+            let print = edge_gcode::PrintSettings::for_filament(&job.settings, filament).unwrap();
+            let heat = job.settings.texts("nozzle_temperature").unwrap()[filament].clone();
+            (print.outer_wall_speed, heat)
+        };
+        ([of(0), of(1)], notes)
+    }
+
+    #[test]
+    fn a_bambu_project_prints_at_the_flow_of_its_nozzles() {
+        let said = |speeds: [(f64, &str); 2]| speeds.map(|(speed, heat)| (speed, heat.to_owned()));
+        const BOTH: [&str; 2] = ["High Flow", "High Flow"];
+        const RIGHT: [&str; 2] = ["Standard", "High Flow"];
+        let auto = "Auto For Flush";
+        // Whatever nozzle a filament lands on is a High Flow one; the file's
+        // own "standard" says nothing against it.
+        assert_eq!(
+            on_the_h2d(BOTH, auto, "{}"),
+            (said([(500.0, "230"), (500.0, "250")]), 0)
+        );
+        // By hand: filament 1 is on the right, the second on the left.
+        let by_hand = said([(500.0, "230"), (200.0, "240")]);
+        assert_eq!(on_the_h2d(RIGHT, "Manual", "{}"), (by_hand, 0));
+        // The plate's own map goes before the project's.
+        let plate = r#"{"filament_map_mode": "Manual", "filament_map": ["1", "2"]}"#;
+        assert_eq!(
+            on_the_h2d(RIGHT, auto, plate),
+            (said([(200.0, "220"), (500.0, "250")]), 0)
+        );
+        // Shared out while slicing over nozzles that differ: at Standard
+        // flow, with the note, and the lists read as they are.
+        let shared = said([(200.0, "220"), (200.0, "230")]);
+        assert_eq!(on_the_h2d(RIGHT, auto, "{}"), (shared.clone(), 1));
+        assert_eq!(on_the_h2d(["Standard"; 2], auto, "{}"), (shared, 0));
     }
 
     #[test]
