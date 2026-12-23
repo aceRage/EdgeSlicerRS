@@ -56,7 +56,7 @@ pub use lightning::{
     Lightning, LightningHow, LightningLayer, LightningObject, sparse_under_bridges,
 };
 pub use narrow::NarrowFill;
-pub use octree::{OctreeLayer, OctreeObject, OctreeSpacing, Octrees, Triangle};
+pub use octree::{OctreeLayer, OctreeObject, OctreeSpacing, Octrees, Triangle, flat_triangles};
 pub use reinforce::{Column, Reinforcement, reinforced, split_reinforced};
 pub use settings::{
     ExtraBridgeLayer, InfillSettings, Pattern, extra_solid_layer, steady_direction,

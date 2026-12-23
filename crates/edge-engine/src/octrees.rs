@@ -76,31 +76,11 @@ pub(crate) fn plant(
         let spanned = (layers.worth.surfaces(layers.surfaces))
             .filter(|(layer, _, area)| *layer > 0 && of_it(area))
             .map(|(layer, _, area)| {
-                let ring = |points: &[Point2]| -> Vec<[f64; 2]> {
-                    points
-                        .iter()
-                        .map(|p| {
-                            [
-                                (p.x - frame.origin.x) as f64 / UNITS_PER_MM,
-                                (p.y - frame.origin.y) as f64 / UNITS_PER_MM,
-                            ]
-                        })
-                        .collect()
-                };
-                let holes: Vec<_> = area.holes.iter().map(|hole| ring(&hole.points)).collect();
-                let flat =
-                    edge_mesh::primitives::flat_triangles(&ring(&area.contour.points), &holes)
-                        .ok_or(
-                            "a bridge over adaptive cubic infill could not be cut into triangles",
-                        )?;
                 let z = layers.tops[layer - 1];
-                let triangles = flat
-                    .iter()
-                    .map(|corners| corners.map(|[x, y]| [x, y, z]))
-                    .collect();
-                Ok((layer, area.contour.points[0], triangles))
+                let triangles = edge_infill::flat_triangles(area, frame.origin, z);
+                (layer, area.contour.points[0], triangles)
             })
-            .collect::<Result<_, Failure>>()?;
+            .collect();
         planted.push(OctreeObject {
             frame,
             pieces,

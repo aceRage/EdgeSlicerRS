@@ -4616,6 +4616,11 @@ of the reference's:
 | `table` | 2.47 / 2.47, 99.9% | 2.47 / 2.47, 99.9% |
 | Benchy | 12.60 / 12.55, 97.7% | 12.60 / 12.55, 97.8% |
 
+A bridge over such infill is cut into flat triangles to find the cubes it
+passes through (`edge_infill::flat_triangles`), whatever its outline is
+like: with one wall it often ends in a sliver that crosses itself by a
+nanometre, and until 2026-12-23 the plate was refused for that.
+
 Two things differ on purpose. Each region has cubes of its own density,
 where the reference gives all of an object's regions the mean of theirs
 (`steps` at 30% with a height range at 60%: 45% all over). And on a raft
