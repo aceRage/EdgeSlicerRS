@@ -383,6 +383,85 @@ pub fn unpack_flow_variants(settings: &mut Settings, flows: &[Flow]) {
     settings.remove("filament_flow_step_size");
 }
 
+/// Makes the filament lists of a project Bambu Studio saved one entry per
+/// filament: it holds each filament's values for every kind of nozzle side
+/// by side, `filament_self_index` naming the filament of each and
+/// `filament_extruder_variant` the kind of nozzle. A filament reads the
+/// entry of its flow, its first where it has none, and what does not go by
+/// flow at its first. Lists of another length are left as they are.
+///
+/// Not as the reference, which has no reading of this layout: its command
+/// line takes entry n for filament n whatever the entry is of
+/// (PrintConfig.cpp `get_config_idx` without `filament_flow_step_size`), and
+/// its application the same (PresetBundle.cpp `load_config_file_config`,
+/// `set_at(other_opt, 0, i)`) until it puts back the installed preset's
+/// value of each setting the project does not list as changed
+/// (`different_settings_to_system`). So what the application prints an
+/// unchanged setting with is what is read here; a changed one it reads at
+/// the wrong entry.
+pub fn unpack_nozzle_variants(settings: &mut Settings, flows: &[Flow]) {
+    let Some(slots) = crate::filaments::nozzle_slots(settings) else {
+        return;
+    };
+    let count = slots.len();
+    let size: usize = slots.iter().map(Vec::len).sum();
+    let table = table(settings);
+    let variants = entries(&table, VARIANT).unwrap_or(&[]);
+    let firsts: Vec<usize> = slots.iter().map(|own| own[0]).collect();
+    let own: Vec<usize> = (slots.iter().enumerate())
+        .map(|(filament, slots)| {
+            let flow = flows.get(filament).copied().unwrap_or_default();
+            (slots.iter().copied())
+                .find(|slot| flow_mode(variants[*slot].trim()) == Some(flow.name()))
+                .unwrap_or(slots[0])
+        })
+        .collect();
+    let unpacked: Vec<(String, Value)> = (table.iter())
+        .filter(|(key, _)| crate::filaments::is_per_filament(key))
+        .filter_map(|(key, value)| match value {
+            Value::Many(packed) if packed.len() == size => Some((*key, packed)),
+            _ => None,
+        })
+        .map(|(key, packed)| {
+            let by_flow = FILAMENT_FLOW_VARIANT_KEYS.contains(&key) || key == VARIANT;
+            let values = (0..count)
+                .map(|filament| match by_flow {
+                    // Nothing said for a flow is as at the first
+                    // ([`variant_entry`]).
+                    true if packed[own[filament]] != "nil" => packed[own[filament]].clone(),
+                    _ => packed[firsts[filament]].clone(),
+                })
+                .collect();
+            (key.to_owned(), Value::Many(values))
+        })
+        .collect();
+    drop(table);
+    for (key, value) in unpacked {
+        settings.insert(&key, value);
+    }
+    let own = (1..=count).map(|filament| filament.to_string());
+    settings.insert("filament_self_index", Value::Many(own.collect()));
+}
+
+/// The setting that names the kind of nozzle each of a filament's values
+/// is for.
+const VARIANT: &str = "filament_extruder_variant";
+
+/// Whether a printer's extruders leave Standard and High Flow to choose
+/// from, by the kinds of nozzle each can take (`extruder_variant_list`):
+/// Bambu's do, but for one with a Bowden extruder, which stays at Standard
+/// (BambuFlowSupport.cpp `printer_variants_offer_high_flow`).
+pub fn offers_high_flow(lists: &[String]) -> bool {
+    let has =
+        |list: &str, wanted: &dyn Fn(&str) -> bool| list.split(',').any(|kind| wanted(kind.trim()));
+    let bowden = |list: &String| has(list, &|kind| kind.starts_with("Bowden"));
+    let both = |list: &String| {
+        has(list, &|kind| kind == "Direct Drive Standard")
+            && has(list, &|kind| kind == "Direct Drive High Flow")
+    };
+    !lists.iter().any(bowden) && lists.iter().any(both)
+}
+
 /// The variant extruder `extruder` (from 0) prints with, as printer presets
 /// name it: "Direct Drive Standard". Its drive is Bowden where `extruder_type`
 /// or the first of its `extruder_variant_list` says so (PrintConfig.cpp

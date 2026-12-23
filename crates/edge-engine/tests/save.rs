@@ -418,6 +418,35 @@ fn a_files_own_settings_with_what_was_set_over_them_keep_the_rest_as_they_were()
     );
 }
 
+/// Bambu Studio's project holds each filament's values for two kinds of
+/// nozzle: what is set for the second goes in both of its own.
+#[test]
+fn what_is_set_for_a_filament_goes_in_its_own_entries_of_a_packed_list() {
+    let file = reference("tests/data/bambu_compat_3mf/h3c_cube_bs291.3mf");
+    let own = edge_3mf::Project::open(&file).unwrap().settings.unwrap();
+    let list = |texts: &[&str]| {
+        edge_config::Value::Many(texts.iter().map(|text| (*text).to_owned()).collect())
+    };
+    let mut settled = own.clone();
+    settled.insert(
+        "filament_max_volumetric_speed",
+        list(&["25", "9", "25", "25"]),
+    );
+    let mut changed = Changed {
+        filaments: vec![vec![], vec!["filament_max_volumetric_speed".into()]],
+        ..Changed::default()
+    };
+    let speeds = |changed: &Changed| {
+        let written = edge_engine::own_settings(&own, &settled, changed);
+        let speeds = written.texts("filament_max_volumetric_speed").unwrap();
+        speeds.join(" ")
+    };
+    assert_eq!(speeds(&changed), "25 40 9 9 25 40 25 40");
+    // Set for all of them.
+    changed.process = vec!["filament_max_volumetric_speed".into()];
+    assert_eq!(speeds(&changed), "25 25 9 9 25 25 25 25");
+}
+
 // ---- the parts of an object, edited and saved ----
 
 /// A part as a saved project holds it: everything of it a slice or the

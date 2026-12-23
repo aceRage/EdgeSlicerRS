@@ -108,7 +108,7 @@ pub(super) fn part_filament(model: &edge_engine::Model, object: u64, part: u64) 
         .and_then(|each| {
             let shape = each.shape();
             let at = shape.part_ids().iter().position(|id| *id == part)?;
-            u8::try_from(shape.parts()[at].filament).ok()
+            u8::try_from(model.part_filament(each, &shape.parts()[at])).ok()
         })
         .unwrap_or(1)
 }

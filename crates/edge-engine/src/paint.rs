@@ -329,12 +329,12 @@ const PAINT_MERGE: edge_geom::Coord = 1_000;
 /// parts are each closed by themselves (`edge_slice`), so a crack between
 /// two parts stays a crack when paint makes both sides one filament, and
 /// is walled round, as in the reference. A colour goes to the region that
-/// `becomes` has for it, or else to its filament's own.
+/// the map beside its object's areas has for it, or else to its filament's
+/// own.
 pub(crate) fn apply(
     layer: &mut LayerRegions,
-    painted: &[&[Share]],
+    painted: &[(&[Share], &BTreeMap<usize, usize>)],
     base: usize,
-    becomes: &BTreeMap<usize, usize>,
 ) -> Result<(), ClipError> {
     let regions = layer.regions.clone();
     for shares in [&mut layer.by_filament, &mut layer.cut_by_filament] {
@@ -344,7 +344,9 @@ pub(crate) fn apply(
         let mut by_filament: BTreeMap<usize, Vec<ExPolygon>> = shares.drain(..).collect();
         // What each filament keeps of what it had, and what it is given.
         let mut given: BTreeMap<usize, Vec<ExPolygon>> = BTreeMap::new();
-        for (colour, area) in painted.iter().flat_map(|object| object.iter()) {
+        let shared = (painted.iter())
+            .flat_map(|(shares, becomes)| shares.iter().map(move |share| (share, *becomes)));
+        for ((colour, area), becomes) in shared {
             let colour = usize::from(*colour);
             let colour = becomes.get(&colour).copied().unwrap_or(colour);
             let area = edge_clip::intersection(area, &regions)?;
@@ -419,6 +421,8 @@ mod tests {
             edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(min, max))
         };
         edge_3mf::Painted {
+            name: String::new(),
+            object: None,
             negative: None,
             facets: Vec::new(),
             parts: vec![
@@ -478,6 +482,7 @@ mod tests {
 
     #[test]
     fn paint_moves_material_from_one_filament_to_another() {
+        let own = BTreeMap::new();
         // A layer all in filament 1, a quarter of it painted for 3.
         let mut layer = LayerRegions {
             z: 0.1,
@@ -486,13 +491,7 @@ mod tests {
             cut_by_filament: Vec::new(),
             open_chains: 0,
         };
-        apply(
-            &mut layer,
-            &[&[(3, block(15.0, 30.0))]],
-            1,
-            &BTreeMap::new(),
-        )
-        .unwrap();
+        apply(&mut layer, &[(&[(3, block(15.0, 30.0))], &own)], 1).unwrap();
         let shares: Vec<(usize, f64)> = layer
             .by_filament
             .iter()
@@ -505,9 +504,11 @@ mod tests {
         // over another's, that one gives way.
         apply(
             &mut layer,
-            &[&[(1, block(0.0, 5.0))], &[(1, block(15.0, 18.0))]],
+            &[
+                (&[(1, block(0.0, 5.0))], &own),
+                (&[(1, block(15.0, 18.0))], &own),
+            ],
             1,
-            &BTreeMap::new(),
         )
         .unwrap();
         let shares: Vec<(usize, f64)> = layer
@@ -527,7 +528,7 @@ mod tests {
             cut_by_filament: Vec::new(),
             open_chains: 0,
         };
-        apply(&mut plain, &[], 2, &BTreeMap::new()).unwrap();
+        apply(&mut plain, &[], 2).unwrap();
         assert_eq!(plain.by_filament.len(), 1);
         assert_eq!(plain.by_filament[0].0, 2);
     }

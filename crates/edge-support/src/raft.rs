@@ -15,6 +15,7 @@ use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{ExPolygon, scaled};
 
+use crate::nozzles::{Kind, Nozzles, raft_line};
 use crate::outline::Outline;
 use crate::settings::Style;
 use crate::tree::paths::walls;
@@ -51,13 +52,14 @@ impl Raft {
         layer_height: f64,
         first_layer_height: f64,
         max_layer_height: f64,
+        highest: f64,
     ) -> Option<Self> {
         if settings.raft_layers == 0 {
             return None;
         }
         // "Use as large as possible layer height for the intermediate raft
         // layers."
-        let thick = layer_height.max(0.75 * settings.nozzle_diameter);
+        let thick = layer_height.max((0.75 * settings.nozzle_diameter).min(highest));
         let mut layers = vec![thick; settings.raft_layers];
         layers[0] = first_layer_height;
         // No gap where the supports leave none, or the raft is to have none.
@@ -173,11 +175,12 @@ pub(crate) fn lay(
     reaching: &Reaching,
     layer_height: f64,
     settings: &SupportSettings,
+    nozzles: Option<&Nozzles>,
 ) -> Result<(Vec<Vec<ExtrusionPath>>, Vec<ExPolygon>), SupportError> {
     if matches!(settings.style, Style::OlderTree(_)) {
         // The reference shelters no move on their raft: `needs_retraction`
         // asks a tree's `base_areas`, and a raft has none.
-        let lines = crate::tree::older::raft::lay(raft, stands, reaching, settings)?;
+        let lines = crate::tree::older::raft::lay(raft, stands, reaching, settings, nozzles)?;
         return Ok((lines, Vec::new()));
     }
     let union = |a: &[ExPolygon], b: &[ExPolygon]| edge_clip::union_ex(&[a, b].concat());
@@ -209,7 +212,11 @@ pub(crate) fn lay(
     let fine = scaled(if count > 1 { FINE } else { EPSILON });
     let dense = edge_clip::offset(&union(&contact, &reaching.dense)?, fine, Join::Square)?;
     let spread = (scaled(settings.first_layer_expansion) - fine).max(0);
-    let first_flow = settings.flow(raft.layers[0], true)?;
+    let line = |kind: Kind, height: f64, first_layer: bool| {
+        raft_line(nozzles, kind, height, first_layer, settings)
+    };
+    let first_line = line(Kind::Body, raft.layers[0], true)?;
+    let first_flow = first_line.flow;
     let angle = settings.angle;
     let first_spacing = first_flow.spacing / settings.first_layer_density.clamp(0.1, 1.0);
     let mut out = vec![Vec::new(); count];
@@ -217,7 +224,9 @@ pub(crate) fn lay(
     if count == 1 {
         // The contact layer is the first layer, and supports beside the
         // part spread out round it as they do without a raft.
-        let flow = settings.flow(raft.layers[0], false)?;
+        let top_line = line(Kind::Dense, raft.layers[0], false)?;
+        let flow = top_line.flow;
+        let close = flow.spacing + settings.interface_spacing;
         let mut columns = body(0).to_vec();
         if !columns.is_empty() {
             let trimming =
@@ -232,7 +241,9 @@ pub(crate) fn lay(
                 Laid::Grid,
                 &mut out[0],
             )?;
+            first_line.ask(&mut out[0]);
         }
+        let from = out[0].len();
         let top = union(&contact, &reaching.beside)?;
         fill(
             &top,
@@ -243,6 +254,7 @@ pub(crate) fn lay(
             Laid::Base,
             &mut out[0],
         )?;
+        top_line.ask(&mut out[0][from..]);
         return Ok((out, union(&top, &columns)?));
     }
 
@@ -278,9 +290,15 @@ pub(crate) fn lay(
                 Laid::Base,
                 paths,
             )?;
+            first_line.ask(paths);
             continue;
         }
-        let flow = settings.flow(raft.layers[index], false)?;
+        let own_line = line(Kind::Body, raft.layers[index], false)?;
+        let flow = own_line.flow;
+        let open = match nozzles {
+            Some(_) => flow.spacing + settings.base_spacing,
+            None => open,
+        };
         let through = if trunks { body(index) } else { &[][..] };
         let clear = |area: &[ExPolygon]| {
             if through.is_empty() {
@@ -306,12 +324,20 @@ pub(crate) fn lay(
         if !through.is_empty() {
             walls(through, &flow, settings.double_wall_over(), true, paths)?;
         }
+        own_line.ask(paths);
         if index >= raft.base {
             let area = if index + 1 == count {
                 union(&contact, &reaching.beside)?
             } else {
                 clear(&dense)?
             };
+            let own_line = line(Kind::Dense, raft.layers[index], false)?;
+            let flow = own_line.flow;
+            let close = match nozzles {
+                Some(_) => flow.spacing + settings.interface_spacing,
+                None => close,
+            };
+            let from = paths.len();
             fill(
                 &area,
                 close,
@@ -321,6 +347,7 @@ pub(crate) fn lay(
                 Laid::Base,
                 paths,
             )?;
+            own_line.ask(&mut paths[from..]);
         }
     }
     let covered = union(&union(&contact, &reaching.beside)?, body(count - 1))?;
