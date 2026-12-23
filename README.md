@@ -1653,8 +1653,14 @@ Known gap: typed settings (values are text until a stage needs them).
   air gap above, its gaps beside and below the part, and dense layers at
   the top and at a foot that stands on the part.
   - Normal (`normal(auto)`): a column down to the bed or to the part,
-    squared off to the reference's grid, with a wider, denser first layer
-    that has an edge round it. `tree_support_wall_count` over 0 puts a
+    squared off to the reference's grid, turned with the lines by
+    `support_angle`, or with `support_style` `snug` kept to the outline of
+    what it holds up, notches up to 4 mm wide filled (on the 3DBenchy half
+    the plastic); with a wider, denser first layer
+    that has an edge round it. The reference's snug supports also fill the
+    bore of a narrow tube they go round; here that stays empty. A step of
+    the part under a column gets a dense foot only where it is wide enough
+    for a top surface. `tree_support_wall_count` over 0 puts a
     wall round the rest of the column too, one whatever the number, as
     the reference does.
     `support_expansion` grows it in steps that stop at the part's walls,
@@ -2932,10 +2938,11 @@ the radius merge; the reference closes within one object only.
 Clipping is clipper2-rs, a port of Clipper2. The reference uses Clipper 6,
 so regions agree in shape and area but not vertex for vertex.
 
-Supports are a first working version, not a port: the grid of normal
-supports is always square to the bed, a support's lines are not sheltered
-from retraction, bridges are supported like any overhang, and where a brim
-and a support meet on the first layer neither gives way. Tree supports
+Supports are a first working version, not a port: the gap a normal support
+keeps from a square corner is square (the reference cuts the corner off),
+a support's lines are not sheltered from retraction, bridges are
+supported like any overhang, and where a brim and a support meet on the
+first layer neither gives way. Tree supports
 are a port of the reference's organic trees and of its older styles.
 What still differs in the older ones: where two branches run into one can
 be elsewhere, by where an outline starts; they are laid on the part's

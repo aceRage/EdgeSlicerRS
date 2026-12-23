@@ -105,7 +105,7 @@ pub(crate) fn weave(
             }
         }
     }
-    let across = settings.angle + 90.0;
+    let across = settings.dense_angle();
     for (depth, areas) in at_depth.iter().enumerate() {
         let angle = if depth % 2 == 0 {
             across + 90.0

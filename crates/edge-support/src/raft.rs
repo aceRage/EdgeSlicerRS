@@ -15,9 +15,10 @@ use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{ExPolygon, scaled};
 
+use crate::outline::Outline;
 use crate::settings::Style;
 use crate::tree::paths::walls;
-use crate::{GRID_MARGIN, Laid, SupportError, SupportSettings, fill, snap};
+use crate::{Laid, SupportError, SupportSettings, fill};
 
 /// How far a raft's dense layers reach past its contact layer, in mm, on
 /// a raft of more than one layer (`inflate_factor_fine`).
@@ -195,12 +196,13 @@ pub(crate) fn lay(
         nominal.spacing + settings.interface_spacing,
     );
     if settings.style == Style::Normal {
-        // Squared off to the grid their columns stand on, as every contact
-        // of normal supports is (SupportMaterial.cpp `fill_contact_layer`).
-        let cell = scaled(open);
+        // Squared off to the grid their columns stand on, or snug, as every
+        // contact of normal supports is (SupportMaterial.cpp
+        // `fill_contact_layer`).
+        let outline = Outline::new(settings, &nominal);
         contact = edge_clip::offset(
-            &snap(&contact, cell)?,
-            nominal.scaled_spacing() / 2 + GRID_MARGIN,
+            &outline.even(&contact)?,
+            outline.reach(&nominal),
             Join::MITER,
         )?;
     }

@@ -1958,3 +1958,139 @@ fn dense_layers_are_woven_in_supports_of_every_kind() {
         }
     }
 }
+
+fn snug() -> SupportSettings {
+    SupportSettings { snug: true, ..on() }
+}
+
+#[test]
+fn a_turned_grid_is_squared_off_once_and_for_all_too() {
+    let settings = SupportSettings {
+        angle: 54.0,
+        base_spacing: 1.6,
+        ..on()
+    };
+    let flow = settings.flow(0.2, false).unwrap();
+    let outline = Outline::new(&settings, &flow);
+    let cell = flow.spacing + 1.6;
+    let area = |found: &[ExPolygon]| found.iter().map(ExPolygon::area_mm2).sum::<f64>();
+    let once = outline.even(&[rect(0.5, 0.5, 9.0, 7.0)]).unwrap();
+    // Whole squares, lying as the lines do.
+    let squares = area(&once) / (cell * cell);
+    assert!((squares - squares.round()).abs() < 1e-4, "{squares}");
+    let (sin, cos) = 54.0f64.to_radians().sin_cos();
+    for p in &once[0].contour.points {
+        let (x, y) = (unscaled(p.x), unscaled(p.y));
+        for along in [x * cos + y * sin, y * cos - x * sin] {
+            let lines = along / cell;
+            assert!((lines - lines.round()).abs() < 1e-4, "{lines}");
+        }
+    }
+    // It is done again on every layer of a column, which stays as wide.
+    let mut again = once.clone();
+    for _ in 0..200 {
+        again = outline.even(&again).unwrap();
+    }
+    assert!((area(&again) - area(&once)).abs() < 1e-3);
+}
+
+#[test]
+fn a_snug_support_keeps_to_what_it_holds_up() {
+    // The cap reaches from -10 to 20; the grid's squares reach past it.
+    let beyond = |found: &[Vec<ExtrusionPath>]| {
+        points(&found[5])
+            .map(|(x, y)| (-10.0 - x).max(x - 20.0).max(-10.0 - y).max(y - 20.0))
+            .fold(f64::MIN, f64::max)
+    };
+    let (wide, close) = (supports(&mushroom(), &on()), supports(&mushroom(), &snug()));
+    assert!(beyond(&wide) > 0.1, "{}", beyond(&wide));
+    assert!(beyond(&close) <= 0.0, "{}", beyond(&close));
+    // With the same gap over it, and the same dense layers.
+    assert!(close[9..].iter().all(Vec::is_empty));
+    for layer in [6, 7, 8] {
+        assert!(laid(&close[layer], Role::SupportInterface) > 100.0);
+    }
+    assert!(close[5].iter().all(|path| path.role == Role::Support));
+    // And clear of the stem.
+    for layer in &close[..9] {
+        assert!(
+            points(layer).all(|(x, y)| !(-0.1..10.1).contains(&x) || !(-0.1..10.1).contains(&y))
+        );
+    }
+}
+
+#[test]
+fn a_snug_support_holds_up_a_slope() {
+    // Every layer hangs out by little more than a line.
+    let found = supports(&slope(0.5), &snug());
+    assert!(found.iter().filter(|layer| !layer.is_empty()).count() > 10);
+    let total: f64 = found[2].iter().map(length).sum();
+    assert!(total > 20.0, "{total}");
+}
+
+#[test]
+fn a_snug_support_leaves_the_bore_of_a_tube_empty() {
+    // A tube with a 3 mm bore up to a wide cap that has the bore as well.
+    let ring = |outer: ExPolygon| {
+        let mut bore = rect(3.0, 3.0, 6.0, 6.0).contour;
+        bore.points.reverse();
+        vec![ExPolygon {
+            holes: vec![bore],
+            ..outer
+        }]
+    };
+    let mut layers = vec![ring(rect(2.0, 2.0, 7.0, 7.0)); 10];
+    layers.extend(vec![ring(rect(-10.0, -10.0, 20.0, 20.0)); 5]);
+    let found = supports(&layers, &snug());
+    assert!(!found[5].is_empty());
+    for layer in &found {
+        assert!(!points(layer).any(|(x, y)| (3.0..6.0).contains(&x) && (3.0..6.0).contains(&y)));
+    }
+}
+
+#[test]
+fn plain_dense_lines_lie_askew_over_a_snug_support() {
+    let read = |style: &str, pattern: &str| {
+        SupportSettings::from_settings(
+            &Settings::from_json(&format!(
+                r#"{{"enable_support": "1", "support_type": "normal(auto)", "support_angle": "10",
+                    "support_style": "{style}", "support_interface_pattern": "{pattern}"}}"#
+            ))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    for (style, pattern, angle) in [
+        ("snug", "rectilinear", 55.0),
+        ("snug", "auto", 100.0),
+        ("grid", "rectilinear", 100.0),
+    ] {
+        let settings = read(style, pattern);
+        assert_eq!(settings.snug, style == "snug");
+        assert_eq!(settings.dense_angle(), angle, "{style} {pattern}");
+        assert!(
+            settings.unsupported.is_empty(),
+            "{:?}",
+            settings.unsupported
+        );
+    }
+}
+
+#[test]
+fn a_step_too_narrow_for_a_top_surface_gives_no_dense_foot() {
+    // A block that draws in by `step` on each layer, under a shelf.
+    let foot = |step: f64| {
+        let mut layers: Vec<Vec<ExPolygon>> = (0..15)
+            .map(|layer| vec![rect(0.0, 0.0, 14.0 - f64::from(layer) * step, 10.0)])
+            .collect();
+        layers.extend(vec![vec![rect(0.0, 0.0, 30.0, 10.0)]; 5]);
+        let settings = SupportSettings {
+            interface_bottom_layers: 2,
+            snug: true,
+            ..on()
+        };
+        laid(&supports(&layers, &settings)[7], Role::SupportInterface)
+    };
+    assert_eq!(foot(0.05), 0.0);
+    assert!(foot(0.4) > 5.0, "{}", foot(0.4));
+}
