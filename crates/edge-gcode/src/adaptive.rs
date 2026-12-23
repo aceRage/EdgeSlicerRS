@@ -460,7 +460,7 @@ mod tests {
         assert!(!out.contains(MARK), "{out}");
         (out.lines())
             .filter_map(|line| line.strip_prefix("SET_PRESSURE_ADVANCE ADVANCE="))
-            .map(|rest| rest.split(';').next().unwrap().parse().unwrap())
+            .map(|rest| rest.split(" ;").next().unwrap().parse().unwrap())
             .collect()
     }
 

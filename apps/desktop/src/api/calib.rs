@@ -889,7 +889,7 @@ mod tests {
         assert_eq!(advances.len(), gcode.matches(";LAYER_CHANGE").count());
         assert_eq!(
             advances.last().copied(),
-            Some("SET_PRESSURE_ADVANCE ADVANCE=0.04; Override pressure advance value")
+            Some("SET_PRESSURE_ADVANCE ADVANCE=0.04 ; Override pressure advance value")
         );
         // Another goes in a project of its own, the first staying open.
         let again = ask(

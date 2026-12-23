@@ -137,7 +137,7 @@ fn the_pa_tower_sets_its_pressure_advance_at_every_layer_change() {
     let expected = |index: usize| -> String {
         let value = edge_gcode::calib::stepped_layer_value(index, count, 0.0, 0.1, 0.002);
         format!(
-            "SET_PRESSURE_ADVANCE ADVANCE={}; Override pressure advance value",
+            "SET_PRESSURE_ADVANCE ADVANCE={} ; Override pressure advance value",
             edge_gcode::calib::general(f64::from(value), 4)
         )
     };
@@ -158,21 +158,21 @@ fn the_pa_tower_sets_its_pressure_advance_at_every_layer_change() {
     };
     assert_eq!(
         at(0),
-        "SET_PRESSURE_ADVANCE ADVANCE=0; Override pressure advance value"
+        "SET_PRESSURE_ADVANCE ADVANCE=0 ; Override pressure advance value"
     );
     // 5 / 254 * 51 = 1.004: the second band.
     assert_eq!(
         at(5),
-        "SET_PRESSURE_ADVANCE ADVANCE=0.002; Override pressure advance value"
+        "SET_PRESSURE_ADVANCE ADVANCE=0.002 ; Override pressure advance value"
     );
     // 127 / 254 * 51 = 25.5: band 25, 0.05.
     assert_eq!(
         at(127),
-        "SET_PRESSURE_ADVANCE ADVANCE=0.05; Override pressure advance value"
+        "SET_PRESSURE_ADVANCE ADVANCE=0.05 ; Override pressure advance value"
     );
     assert_eq!(
         at(254),
-        "SET_PRESSURE_ADVANCE ADVANCE=0.1; Override pressure advance value"
+        "SET_PRESSURE_ADVANCE ADVANCE=0.1 ; Override pressure advance value"
     );
     // The walls print at the test's speed, which the object carries.
     let speed: f64 = made.model.objects()[0]
@@ -280,19 +280,19 @@ fn the_pa_line_is_drawn_in_place_of_the_model() {
     assert_eq!(advances.len(), 1 + 51 + 1 + 1, "{advances:?}");
     assert_eq!(
         advances[1],
-        "SET_PRESSURE_ADVANCE ADVANCE=0; Override pressure advance value"
+        "SET_PRESSURE_ADVANCE ADVANCE=0 ; Override pressure advance value"
     );
     assert_eq!(
         advances[2],
-        "SET_PRESSURE_ADVANCE ADVANCE=0; Override pressure advance value"
+        "SET_PRESSURE_ADVANCE ADVANCE=0 ; Override pressure advance value"
     );
     assert_eq!(
         advances[3],
-        "SET_PRESSURE_ADVANCE ADVANCE=0.002; Override pressure advance value"
+        "SET_PRESSURE_ADVANCE ADVANCE=0.002 ; Override pressure advance value"
     );
     assert_eq!(
         advances[52],
-        "SET_PRESSURE_ADVANCE ADVANCE=0.1; Override pressure advance value"
+        "SET_PRESSURE_ADVANCE ADVANCE=0.1 ; Override pressure advance value"
     );
     // The end G-code follows.
     assert!(gcode.contains("; filament used [mm]"));
@@ -326,7 +326,7 @@ fn the_pa_pattern_draws_round_its_handle_on_the_first_four_layers() {
         for j in 0..17 {
             let value = edge_gcode::calib::general(f64::from(j) * 0.005, 4);
             assert!(
-                text.contains(&format!("ADVANCE={value}; Override")),
+                text.contains(&format!("ADVANCE={value} ; Override")),
                 "{index} {j}"
             );
         }
