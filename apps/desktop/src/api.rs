@@ -26,6 +26,7 @@ mod flushing;
 mod layout;
 mod menu;
 mod mesh;
+mod nozzles;
 mod paint;
 mod prefs;
 mod preset_files;
@@ -247,6 +248,8 @@ struct Choices {
     inside: Vec<edge_engine::InsidePreset>,
     /// Where the flushing multiplier comes from.
     flushing: flushing::Multiplier,
+    /// The size and flow of each nozzle, as set here.
+    nozzles: nozzles::Nozzles,
 }
 
 impl Choices {
@@ -259,6 +262,7 @@ impl Choices {
                 choices.over.clone(),
                 choices.filament_over.clone(),
                 choices.printer_over.clone(),
+                choices.nozzles.clone(),
             )
         };
         match (self.from_presets, other.from_presets) {
@@ -678,9 +682,10 @@ impl Project {
         };
         // A project's own bed type is in force until another is chosen
         // for it: the one that went with the printer the empty project
-        // was on is not a choice made for this file.
+        // was on is not a choice made for this file. Nor are its nozzles.
         if file.settings.is_some() {
             self.choices.bed_type = None;
+            self.choices.nozzles = nozzles::Nozzles::default();
         }
         self.baseline = self.choices.clone();
         self.opened = Some(file.clone());
@@ -784,6 +789,12 @@ impl Project {
             // whose filaments were never changed.
             "colours": file.and_then(|file| {
                 file.model.underlying().map(|_| file.model.filament_colours())
+            }),
+            // The nozzle each was put on by hand, and the map made of it: when
+            // it changes, the nozzles' tiles do.
+            "placed": file.and_then(|file| file.model.underlying()).map(|held| {
+                ["filament_nozzle_assignment", "filament_side_pin", "filament_map_mode", "filament_map"]
+                    .map(|key| held.get(key).map(|value| edge_config::serialized(key, value)))
             }),
             // The presets the file names itself as saved with.
             "saved": {
@@ -904,6 +915,7 @@ impl State {
         let machine = project.choices.machine.clone();
         if let Some(machine) = &machine {
             project.choices.flushing = flushing::Multiplier::of_printer(self, machine);
+            project.choices.nozzles = nozzles::Nozzles::of_printer(self, machine);
         }
         project.baseline = project.choices.clone();
         self.active = project.id;
@@ -1364,6 +1376,7 @@ impl Session {
             "settings" => self.settings(args, settings::Book::of(args)?),
             "settings_set" => self.settings_set(args, settings::Book::of(args)?),
             "settled" => self.settled(args),
+            "nozzle_set" => self.nozzle_set(args),
             "plate_view" => self.plate_view(args),
             "slice" => self.slice(args),
             "arrange_options" => self.arrange_options(args),
@@ -1685,6 +1698,7 @@ impl Session {
                 }
                 choices.from_presets = false;
                 choices.flushing = flushing::Multiplier::Own;
+                choices.nozzles = nozzles::Nozzles::default();
             }
             Some(other) => return Err(format!("source cannot be {other}")),
         }
@@ -1782,13 +1796,14 @@ impl Session {
         if let Some(view) = view {
             project.view = view;
         }
-        // Another printer brings its flushing multiplier.
+        // Another printer brings its flushing multiplier and nozzles.
         if choices.from_presets
             && let Some(machine) = &choices.machine
             && printers::machine_of(project).as_deref() != Some(machine)
         {
             let machine = machine.clone();
             choices.flushing = flushing::Multiplier::of_printer(&state, &machine);
+            choices.nozzles = nozzles::Nozzles::of_printer(&state, &machine);
         }
         let project = &mut state.projects[at];
         if !choices.settle_as(&project.choices) {
@@ -1950,7 +1965,10 @@ impl Session {
                 "closing_radius": number("slice_closing_radius"),
             })
         });
-        Ok(json!({ "printer": printer, "process": process }))
+        // Null while a preset chosen is not found: said when slicing.
+        let nozzles = (self.basis(&choices, file.as_deref()))
+            .map_or(Value::Null, |basis| self.nozzles_json(&choices, &basis));
+        Ok(json!({ "printer": printer, "process": process, "nozzles": nozzles }))
     }
 
     /// A plate seen from above, for Prepare: the bed of the printer chosen
@@ -2276,6 +2294,14 @@ const LEGEND: [Role; 18] = [
     Role::BottomOverSupport,
 ];
 
+/// The project's filament, from 1, that a slice's filament `slot` (from 1)
+/// is ([`edge_engine::Sliced::tools`]).
+pub(crate) fn filament_of(sliced: &edge_engine::Sliced, slot: usize) -> usize {
+    (sliced.tools.iter())
+        .find_map(|tools| tools.iter().position(|tool| tool + 1 == slot))
+        .map_or(slot, |filament| filament + 1)
+}
+
 fn summary(done: &Done, plate: Option<u32>) -> Value {
     let sliced = &done.sliced;
     let print = &sliced.print;
@@ -2449,6 +2475,10 @@ fn summary(done: &Done, plate: Option<u32>) -> Value {
         "bed": print.bed,
         "printer_ready": print.machine_start_gcode.is_some(),
         "filaments": sliced.used,
+        // Their numbers in the project, where they are put on other tools
+        // and the G-code goes by the tools'.
+        "filament_numbers": sliced.used.iter()
+            .map(|slot| filament_of(sliced, *slot)).collect::<Vec<_>>(),
         "colours": sliced.settings.texts("filament_colour"),
         "roles": present,
         "problems": problems,
@@ -3208,7 +3238,10 @@ mod tests {
         let session = Arc::new(Session::new(None));
         // Nothing chosen: nothing can be said.
         let nothing = ask(&session, "settled", json!({}));
-        assert_eq!(nothing, json!({ "printer": null, "process": null }));
+        assert_eq!(
+            nothing,
+            json!({ "printer": null, "process": null, "nozzles": null })
+        );
         assert_eq!(ask(&session, "plate_view", json!({}))["bed"], Value::Null);
 
         // An empty project shows the bed of the printer chosen.

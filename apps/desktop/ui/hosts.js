@@ -345,7 +345,7 @@ function showToolheads() {
   const heads = answer.toolheads;
   const label = (head) => `${head.index + 1}: ${head.loaded ? [head.vendor, head.type, head.sub_type].filter(Boolean).join(' ') || '?' : t('Empty')}`;
   $('send-map').replaceChildren(...answer.filaments.filter((filament) => filament.used).map((filament) => {
-    const select = el('select', { ariaLabel: `Toolhead for filament ${filament.index + 1}` });
+    const select = el('select', { ariaLabel: `Toolhead for filament ${filament.number}` });
     fill(select, heads.map((head) => String(head.index)), String(hostsState.mapping[filament.index]), heads.map(label));
     select.addEventListener('change', () => {
       hostsState.mapping = hostsState.mapping.slice();
@@ -355,7 +355,7 @@ function showToolheads() {
     });
     const head = heads[hostsState.mapping[filament.index]];
     return el('tr', {},
-      el('td', {}, swatch(filament.color), ` ${filament.index + 1} ${filament.type}`),
+      el('td', {}, swatch(filament.color), ` ${filament.number} ${filament.type}`),
       el('td', { textContent: '→' }),
       el('td', {}, head ? swatch(head.loaded ? head.color : '') : '', ' ', select));
   }));
@@ -364,7 +364,9 @@ function showToolheads() {
   if (answer.problem) lines.unshift(answer.problem);
   if (answer.state === 'printing' || answer.state === 'paused') lines.unshift(`${answer.printer} is ${answer.state === 'paused' ? 'paused mid-print' : 'printing'}.`);
   note.className = answer.problem ? 'warn' : 'quiet';
-  note.textContent = lines.join('\n') || 'Each filament on the toolhead nearest its colour; change any before "Upload and Print".';
+  note.textContent = lines.join('\n') || (answer.own_tools
+    ? 'Each filament on the toolhead it was sliced for.'
+    : 'Each filament on the toolhead nearest its colour; change any before "Upload and Print".');
 }
 
 // The reference's two questions about the name, asked before it is sent.

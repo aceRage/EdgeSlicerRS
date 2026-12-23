@@ -689,7 +689,7 @@
         }
         if (view.id === 1) {
           const filaments = index ? index.filaments : summary.filaments;
-          return [head(t('Filament'), t('Display')), ...filaments.map((filament) => toggle(kept.hidden, `f${filament}`, fmt(t('Filament %d'), filament), filamentColour(summary, filament), false)), ...options()];
+          return [head(t('Filament'), t('Display')), ...filaments.map((filament) => toggle(kept.hidden, `f${filament}`, fmt(t('Filament %d'), summary.filament_numbers[summary.filaments.indexOf(filament)] || filament), filamentColour(summary, filament), false)), ...options()];
         }
         const range = path ? path.range(view.id, this.hiddenFeatures(kept), kept.options.has('Travel'), kept.options.has('Wipe')) : [0, 0, 0];
         const steps = T.steps(range).reverse();

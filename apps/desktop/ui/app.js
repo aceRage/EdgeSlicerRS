@@ -1960,7 +1960,7 @@ function showLegend() {
       ...summary.roles.map((role) => toggle(role, t(role), featureColours[role] || '#ffffff')));
   } else if (mine.viewType === 'Filament') {
     rows.replaceChildren(head(t('Filament'), t('Display')),
-      ...summary.filaments.map((filament) => toggle(`f${filament}`, fmt(t('Filament %d'), filament), filamentColour(summary, filament))));
+      ...summary.filaments.map((filament, at) => toggle(`f${filament}`, fmt(t('Filament %d'), summary.filament_numbers[at]), filamentColour(summary, filament))));
   } else {
     // From most to least, as the reference lists a range.
     const range = type.range(summary) || [0, 0];
@@ -2337,7 +2337,7 @@ function editApplied(project) {
   $('empty').textContent = emptyText(project, state.tab === 'preview');
   // More or fewer filaments, or a project that is no longer empty: the
   // sidebar lists them.
-  const listed = (shown) => (shown ? JSON.stringify([shown.empty, shown.filament_count, shown.used, shown.colours, shown.choices.filaments]) : '');
+  const listed = (shown) => (shown ? JSON.stringify([shown.empty, shown.filament_count, shown.used, shown.colours, shown.placed, shown.choices.filaments]) : '');
   if (listed(before) !== listed(project)) {
     attempt(showSidebar);
     // The object list's lists of filaments, drawn before the project came.

@@ -18,7 +18,7 @@
 
 use edge_clip::Join;
 use edge_config::Settings;
-use edge_geom::{ExPolygon, Point2, Polygon, convex_hull, scaled};
+use edge_geom::{ExPolygon, Point2, convex_hull, scaled};
 use edge_mesh::Mesh;
 
 use crate::Failure;
@@ -58,68 +58,8 @@ fn clearance_radius(settings: &Settings) -> Result<f64, Failure> {
     Ok(settings.float("extruder_clearance_radius")?.unwrap_or(0.0))
 }
 
-/// The bed's excluded areas (PrintConfig.cpp `bed_exclude_area_polygons`):
-/// each four points a box where they all make boxes, else one outline.
-fn excluded(settings: &Settings) -> Result<Vec<ExPolygon>, Failure> {
-    let points: Vec<(f64, f64)> = settings
-        .texts("bed_exclude_area")
-        .unwrap_or_default()
-        .iter()
-        .flat_map(|text| text.split(','))
-        .filter_map(|point| {
-            let (x, y) = point.trim().split_once('x')?;
-            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
-        })
-        .collect();
-    if points.len() < 3 {
-        return Ok(Vec::new());
-    }
-    let rectangle = |group: &[(f64, f64)]| {
-        // PrintConfig.cpp `exclude_group_is_rectangle`: four corners,
-        // each edge along an axis.
-        (0..4).all(|i| {
-            let (a, b) = (group[i], group[(i + 1) % 4]);
-            a.0 == b.0 || a.1 == b.1
-        })
-    };
-    let ring = |corners: &[(f64, f64)]| Polygon {
-        points: corners
-            .iter()
-            .map(|(x, y)| Point2::from_mm(*x, *y))
-            .collect(),
-    };
-    if points.len() >= 4
-        && points
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|group| rectangle(group))
-    {
-        let mut out = Vec::new();
-        for group in points.as_chunks::<4>().0 {
-            let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-            for (x, y) in group {
-                lo = (lo.0.min(*x), lo.1.min(*y));
-                hi = (hi.0.max(*x), hi.1.max(*y));
-            }
-            if hi.0 - lo.0 < 1e-6 || hi.1 - lo.1 < 1e-6 {
-                continue;
-            }
-            out.push(ExPolygon {
-                contour: ring(&[lo, (hi.0, lo.1), hi, (lo.0, hi.1)]),
-                holes: Vec::new(),
-            });
-        }
-        return Ok(out);
-    }
-    let mut outline = ring(&points);
-    if outline.signed_area_mm2() < 0.0 {
-        outline.points.reverse();
-    }
-    Ok(edge_clip::union_ex(&[ExPolygon {
-        contour: outline,
-        holes: Vec::new(),
-    }])?)
+fn on_excluded(name: &str) -> String {
+    format!("{name} is too close to exclusion area, there may be collisions when printing.")
 }
 
 /// What the check knows of one copy (`print_instance_info`).
@@ -162,7 +102,8 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
     } else {
         0.5 * clearance_radius(settings)? - 0.1
     };
-    let excluded = excluded(settings)?;
+    let points = settings.texts("bed_exclude_area").unwrap_or_default();
+    let excluded = crate::excluded::areas(&crate::excluded::points(points))?;
     let mut said: Vec<String> = Vec::new();
     let mut infos: Vec<Info> = Vec::with_capacity(copies.len());
     for (at, copy) in copies.iter().enumerate() {
@@ -184,10 +125,7 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
             },
         )?;
         if !excluded.is_empty() && !edge_clip::intersection(&excluded, &outline)?.is_empty() {
-            said.push(format!(
-                "{} is too close to exclusion area, there may be collisions when printing.",
-                copy.name
-            ));
+            said.push(on_excluded(copy.name));
         }
         for other in &infos {
             if !edge_clip::intersection(&other.grown, &grown)?.is_empty() {
@@ -331,13 +269,24 @@ pub(crate) fn tower_off(settings: &mut Settings) -> Result<bool, Failure> {
 
 /// What printing object by object refuses besides the clearances
 /// (Print.cpp `validate`), and the order the copies are printed in, by
-/// their place in `copies`; none for a plate printed layer by layer.
+/// their place in `copies`; none for a plate printed layer by layer, which
+/// is refused only where a copy stands on an excluded area of the bed.
 pub(crate) fn validate(
     settings: &Settings,
     copies: &[Copy<'_>],
     calibration: bool,
 ) -> Result<Option<Vec<usize>>, Failure> {
     if !by_object(settings) {
+        // Print.cpp `layered_print_cleareance_valid`: the first one alone.
+        for copy in copies {
+            let hull = convex_hull(
+                (copy.mesh.vertices.iter())
+                    .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
+            );
+            if crate::excluded::meets(settings, hull)? {
+                return Err(on_excluded(copy.name).into());
+            }
+        }
         return Ok(None);
     }
     if settings.text("timelapse_type") == Some("1") {
@@ -441,6 +390,24 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_on_an_excluded_area_is_refused_by_layer_too() {
+        let corner = r#", "bed_exclude_area": ["0x0", "18x0", "18x28", "0x28"]"#;
+        let mut settings = u1(corner);
+        settings.insert("print_sequence", edge_config::Value::One("by layer".into()));
+        let place = |x: f32| {
+            let mesh = block(x, 10.0, 20.0, 10.0);
+            let copy = Copy {
+                name: "A",
+                mesh: &mesh,
+                lift: 0.0,
+            };
+            validate(&settings, &[copy], false).map_err(|err| err.to_string())
+        };
+        assert_eq!(place(18.5), Ok(None));
+        assert_eq!(place(17.0), Err(on_excluded("A")));
+    }
+
+    #[test]
     fn a_copy_above_the_rods_goes_after_those_level_with_it() {
         // The tall one listed first is printed last.
         let copies = [
@@ -541,6 +508,7 @@ mod tests {
             parts: Vec::new(),
             plate: 0,
             first_layer_sequence: Vec::new(),
+            plate_name: String::new(),
             plate_settings: Default::default(),
             bounds: ([20.0, 90.0, 0.0], [140.0, 110.0, 8.0]),
             placed: true,

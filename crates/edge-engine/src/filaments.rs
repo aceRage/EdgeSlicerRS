@@ -278,11 +278,7 @@ impl Model {
             "flush_volumes_vector",
             Value::Many(vector.iter().copied().map(written).collect()),
         );
-        if self.settings.is_some() {
-            self.settings = Some(Arc::new(settings));
-        } else {
-            self.filament_lists = Some(Arc::new(settings));
-        }
+        self.set_underlying(settings);
         self.filaments_edited = true;
     }
 
@@ -323,6 +319,11 @@ impl Model {
             count,
         );
         self.relay(&sources, &|at| at, &colours, &matrix, &vector);
+        if let Some(held) = self.underlying() {
+            let mut settings = (**held).clone();
+            super::filament_nozzles::added(&mut settings, count + 1);
+            self.set_underlying(settings);
+        }
         Ok(count + 1)
     }
 

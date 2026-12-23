@@ -1875,7 +1875,7 @@ impl PrintSettings {
             filament_end_gcode: template("filament_end_gcode"),
             // Prusa's presets write it as a list of one.
             change_filament_gcode: gcode_template(settings, "change_filament_gcode"),
-            retract_length_toolchange: number(
+            retract_length_toolchange: overridable(
                 "retract_length_toolchange",
                 defaults.retract_length_toolchange,
             )?,
@@ -2100,7 +2100,7 @@ fn listed_per_nozzle(settings: &Settings, key: &str) -> bool {
             return (settings.texts(key))
                 .is_some_and(|texts| texts.iter().any(|text| !text.trim().is_empty()));
         }
-        "filament_rack_nozzle_diameter" | "filament_rack_nozzle_slot" => {
+        "filament_rack_nozzle_diameter" | "filament_rack_nozzle_slot" | "filament_side_pin" => {
             return (settings.texts(key)).is_some_and(|texts| {
                 texts
                     .iter()
@@ -2331,7 +2331,8 @@ fn exhaust_fan(settings: &Settings, index: usize) -> Result<[Option<i64>; 2], Co
     let speed = |key: &'static str, default: i64| -> Result<i64, ConfigError> {
         match at(key) {
             None => Ok(default),
-            Some(text) => text.parse().map_err(|_| ConfigError::BadValue {
+            // "80%" is 80, as the reference's stream reads it (Sovol Zero).
+            Some(text) => (text.trim_end_matches('%').parse()).map_err(|_| ConfigError::BadValue {
                 key: key.into(),
                 found: text,
                 expected: "a whole number",
@@ -2697,6 +2698,8 @@ pub struct Plate {
     /// (edge-engine `grouping`). None on a printer of one nozzle, and
     /// where nothing was grouped.
     pub nozzles: Option<NozzleMap>,
+    /// The plate's number, from 1, and its name.
+    pub named: Option<(usize, String)>,
 }
 
 /// Bambu's tower interface features as a filament's change on the tower
@@ -2955,6 +2958,19 @@ fn variables(
     }
     if let Some(bed) = bed.or(bed_initial) {
         variables.set_list("bed_temperature", for_each("", bed));
+    }
+    // The presets' names (PrintApply.cpp `Print::apply`), where the settings
+    // say which they are.
+    for (name, key) in [
+        ("print_preset", "print_settings_id"),
+        ("printer_preset", "printer_settings_id"),
+    ] {
+        if let Some(preset) = settings.text(key).filter(|preset| !preset.is_empty()) {
+            variables.set(name, Value::text(preset));
+        }
+    }
+    if let Some(presets) = settings.texts("filament_settings_id") {
+        variables.set_list("filament_preset", presets.iter().map(Value::text).collect());
     }
     // One filament and no tool changes, until the writer has the print's.
     variables.set("has_wipe_tower", Value::Bool(false));
@@ -3780,6 +3796,37 @@ mod tests {
                 ("retraction_length", "0.8,nil"),
                 ("z_hop_types", "Auto Lift,Auto Lift"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_filaments_own_length_at_a_tool_change_replaces_the_printers() {
+        let read = |own: &str| {
+            let json = format!(
+                r#"{{"retract_length_toolchange": ["1.4"], "filament_retract_length_toolchange": ["{own}"]}}"#
+            );
+            PrintSettings::from_settings(&Settings::from_json(&json).unwrap())
+                .unwrap()
+                .retract_length_toolchange
+        };
+        assert_eq!(read("5.004"), 5.004);
+        assert_eq!(read("nil"), 1.4);
+    }
+
+    #[test]
+    fn templates_are_told_which_presets_were_chosen() {
+        let settings = PrintSettings::from_settings(
+            &Settings::from_json(
+                r#"{"printer_settings_id": "Snapmaker A350 (0.4 nozzle)", "print_settings_id": "0.20 Standard",
+                    "filament_settings_id": ["PLA", "PETG"]}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let text = "[printer_preset]|[print_preset]|{filament_preset[1]}";
+        assert_eq!(
+            edge_template::expand(text, &settings.variables).unwrap(),
+            "Snapmaker A350 (0.4 nozzle)|0.20 Standard|PETG"
         );
     }
 

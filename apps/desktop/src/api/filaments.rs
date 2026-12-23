@@ -366,6 +366,20 @@ impl Session {
                     .map_err(|e| e.to_string())?;
                 "Change Filament Color"
             }
+            // "Print on nozzle", "Print on": 0 for its own, or automatic.
+            "nozzle" => {
+                let basis = self.basis(&choices, stage.file.as_deref())?;
+                let choice =
+                    super::nozzles::choice(&choices, &basis).ok_or("the printer has one nozzle")?;
+                let nozzle = whole(args, "nozzle")? as usize;
+                model
+                    .set_filament_nozzle(bed.as_ref(), filament()?, nozzle, choice)
+                    .map_err(|e| e.to_string())?;
+                match choice {
+                    edge_engine::NozzleChoice::Tools(_) => "Print on nozzle",
+                    edge_engine::NozzleChoice::Sides => "Print on",
+                }
+            }
             "flush" => {
                 let matrix: Vec<f64> = args
                     .get("matrix")

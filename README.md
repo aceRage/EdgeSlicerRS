@@ -1970,15 +1970,22 @@ Known gap: typed settings (values are text until a stage needs them).
   in the reference, the expanded start G-code is identical to the
   reference's on every line. A bare model exports with a printer's own
   G-code when `--machine`, `--process` and `--filament` name its presets.
-  No shipped printer's template is refused for its grammar on a plate of
-  two filaments (the Kobra X's own filament change: 30 of 31 the
+  No shipped printer's template is refused, neither for its grammar nor
+  for a variable: with their own default presets, 1,044 of the 1,048
+  shipped machine presets slice a small box in one filament (the other
+  four name a filament preset their vendor does not have), and 1,023 a
+  plate in two (the Kobra X's own filament change: 30 of 31 the
   reference's to the line, the other but for one fan command; a CORE
-  One's `M600`: all 31). `random()` gives the same numbers each time a print
-  is sliced, where the reference's change with the clock. Some variables
-  are not given yet, and a template that names one is refused with its
-  name: `printer_preset` (Snapmaker's older printers), `adaptive_bed_mesh_min`
-  (Centauri Carbon 2), `extruded_weight_total` (Prusa), `extruded_volume`,
-  `e_retracted`, `first_layer_print_min_0`, `input_filename_base`, `year`.
+  One's `M600`: all 31). Templates are told the presets' names, the
+  model's (`input_filename_base`), the ground the bed's mesh is probed on
+  (`adaptive_bed_mesh_min` and the like), the plastic each filament has
+  laid (`extruded_weight`), where the nozzle is (`position`, `zhop`) and
+  how far each filament is pulled back (`e_retracted`), and what one sets
+  of the last three is gone on from. A variable that is not known where a
+  template stands is refused with its name. `random()` gives the same
+  numbers each time a print is sliced, where the reference's change with
+  the clock, and `year` to `second` are the time in the file's first line,
+  in UTC (so `SOURCE_DATE_EPOCH` sets them), not the computer's own.
 - G-code set at layers (the layers slider's "Add Pause", "Add Custom
   G-code", "Add Custom Template" and "Change Filament", kept per plate in
   `Metadata/custom_gcode_per_layer.xml`): read, kept with the plate
@@ -2427,11 +2434,27 @@ physical number (`M104 T`, `physical_extruder_map`), never the filament,
 and before a copy printed after another only the hotend about to print is
 heated (GCode.cpp `temperature_tool_for_filament`). On the H2C the templates read each rack
 nozzle's own diameter and kind (`nozzle_diameter_at_nozzle_id`), and the
-start G-code those of the nozzle the first filament prints from. Nozzles
+start G-code those of the nozzle the first filament prints from. A size set
+for one nozzle in the project (`nozzle_diameter_override`,
+`crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place,
+and a layer higher than a nozzle that prints it is refused in the
+reference's words. A filament put on another tool of a toolchanger ("Print on nozzle",
+`filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
+sliced for that tool, and the G-code names it; two filaments put on one tool
+of another size than their own are refused, where the reference names each
+filament's own tool. A filament kept on the left or the right nozzle of a
+Bambu printer (`filament_side_pin`, `crates/edge-engine/src/side_pins.rs`)
+stays there and the others are shared out around it, which the reference
+does in its window only, once (its slicing of a file does not read the
+setting). Nozzles
 of two sizes (0.4 + 0.6) print each filament with a system process of its
 nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
-`filament_map` puts it on; Bambu's prime tower on them lays each
+`filament_map` puts it on, on a toolchanger (the Snapmaker U1) by its own
+tool; nozzles all set to another size than the preset's do the same. A
+toolchanger's prime tower on them is laid at the finest nozzle's width
+throughout, with a note, where the reference lays each purge at its own
+nozzle's (the plastic is the same). Bambu's prime tower on them lays each
 filament's purge and ramming at its own nozzle's width over a structure
 of the finest nozzle's (WipeTower.cpp `tool_line_width`, 100 % of the
 reference's tower lines on the fixtures where the tool order agrees).
@@ -3307,7 +3330,44 @@ its own density gets none, as in the reference.
 tri-hexagon, cubic and quarter cubic with lines that turn back where they
 would cross (`fill_surface_trapezoidal`; `turning.rs`), their corners
 rounded by `sparse_infill_smooth_factor`. Adaptive and support cubic keep
-lines that cross, and `fill_multiline` is not done, either of which is noted.
+lines that cross, which is noted.
+
+`fill_multiline` lays 2 to 5 lines beside one another where a sparse
+pattern has one, the walls so made as many times further apart
+(`multiline_fill`, `fill_surface_by_multilines`, `multiline_outlines`;
+`side_by_side.rs`): for every pattern laid here but `zigzag`, `crosszag`
+and the plane-filling curves, which keep one line, with a note. Metres of
+sparse fill on `steps` at 20%, and the share of ours by length within
+0.01 mm of the reference's:
+
+| Pattern | 2 lines | together | 3 lines | together |
+|---|---|---|---|---|
+| grid | 11.76 / 11.76 | 98.3% | 10.94 / 10.95 | 96.7% |
+| grid, `non_crossing` | 10.28 / 10.28 | 98.9% | 9.64 / 9.64 | 98.1% |
+| cubic | 10.85 / 10.87 | 99.4% | 10.98 / 10.98 | 99.8% |
+| gyroid | 10.15 / 10.15 | 99.7% | 10.10 / 10.10 | 99.7% |
+| honeycomb | 13.43 / 13.43 | 100% | 13.47 / 13.47 | 100% |
+| 3D honeycomb | 9.76 / 9.76 | 99.8% | 9.52 / 9.51 | 96.0% |
+| adaptive cubic | 7.64 / 7.64 | 100% | | |
+| adaptive cubic, `crossing` | 7.53 / 7.64 | 94.7% | | |
+| rectilinear | 10.56 / 10.59 | 93.1% | | |
+| lateral lattice | 10.17 / 10.22 | 93.8% | | |
+| crosshatch | 10.38 / 10.40 | 96.5% | | |
+| quarter cubic | 12.49 / 12.01 | 53.3% | | |
+
+Where they lie apart on rectilinear and the lateral lattice, walls are
+joined along the opposite side of the part from the reference's, two ways
+of the same length; the rest is not traced. Quarter cubic differs on
+purpose: the reference leaves the shifts of its four sets of lines as they
+are for one line, which spoils the cells. Lightning's branches fall
+elsewhere, as with one line (3.87 / 4.01, and 1.16 / 1.37 on `table`).
+
+`gyroid_optimized` brings the gyroid's waves round sooner with height, up
+to twice as fast, the sparser the fill (`compute_omega_factor`). The
+reference draws them on a raster of 0.4 mm, this engine as the plain
+gyroid's waves a quarter turn on, both to within 0.04 mm. Metres of sparse fill on `steps` at 10, 20 and 40%:
+5.39 / 5.42, 9.98 / 10.01, 18.25 / 18.38; 97 to 99% of ours lies within
+0.05 mm of the reference's.
 
 In metres, C++ slicer / this engine:
 
@@ -4250,8 +4310,7 @@ small as a letter's the runs along the walls that join them are much of
 the plastic, and they are not always taken along the same wall.
 
 Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`,
-`concentric` and `spiralinset`. `fill_multiline` above one,
-`gyroid_optimized`, `sparse_infill_rotate_template`,
+`concentric` and `spiralinset`. `sparse_infill_rotate_template`,
 `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and

@@ -16,8 +16,8 @@ use super::{
     octoprint::OctoPrint,
     queue::Queue,
     snapmaker::{
-        BUSY, FileFilament, Preferences, SnapmakerLan, auto_match, identity_mapping,
-        mapping_problem, mapping_script, mapping_warnings,
+        BUSY, FileFilament, Preferences, SnapmakerLan, auto_match, first_offer, identity_mapping,
+        mapping_problem, mapping_script, mapping_warnings, nozzle_problem, unlike_nozzles,
     },
 };
 
@@ -807,6 +807,42 @@ fn a_u1_says_what_its_toolheads_hold_and_the_filaments_are_matched_by_colour() {
     // Nothing loaded at all: every filament on toolhead 1, as a suggestion.
     let none = vec![super::Toolhead::default(); 4];
     assert_eq!(auto_match(&file[..1], &none), [0]);
+}
+
+/// A filament sliced for a 0.6 mm nozzle is not offered the 0.4 mm one that
+/// holds its colour, nor sent there.
+#[test]
+fn nozzles_that_differ_keep_each_filament_on_its_own_toolhead() {
+    let settings = |sizes: &str, flows: &str| {
+        edge_config::Settings::from_json(&format!(
+            r#"{{"nozzle_diameter": [{sizes}], "nozzle_volume_type": [{flows}]}}"#
+        ))
+        .unwrap()
+    };
+    let (printer, _) = mock::u1(mock::U1Setup::default());
+    let heads = u1_host(&printer).toolheads().unwrap().unwrap();
+    let file = [
+        filament(0, "#1010F0", "PLA", true),
+        filament(1, "#F01010", "PLA", true),
+        filament(2, "#00FF00", "PLA", false),
+    ];
+    let alike = unlike_nozzles(&settings(r#""0.4", "0.4", "0.4", "0.4""#, r#""Standard""#));
+    assert!(alike.is_empty());
+    assert_eq!(first_offer(&file, &heads, &alike, false), [2, 0, -1]);
+    assert_eq!(first_offer(&file, &heads, &alike, true), [0, 1, -1]);
+    assert_eq!(nozzle_problem(&file, &[2, 0, -1], &alike), None);
+    let unlike = unlike_nozzles(&settings(r#""0.4", "0.6", "0.4", "0.4""#, ""));
+    assert_eq!(first_offer(&file, &heads, &unlike, false), [0, 1, -1]);
+    assert_eq!(nozzle_problem(&file, &[2, 1, -1], &unlike), None);
+    assert_eq!(
+        nozzle_problem(&file, &[2, 0, -1], &unlike).as_deref(),
+        Some("Filament 2 is sliced for a 0.6 mm nozzle, and toolhead 1 has a 0.4 mm one.")
+    );
+    let flows = r#""Standard", "High Flow", "Standard", "Standard""#;
+    assert_eq!(
+        unlike_nozzles(&settings(r#""0.4", "0.4", "0.4", "0.4""#, flows))[1],
+        "0.4 mm High Flow"
+    );
 }
 
 #[test]

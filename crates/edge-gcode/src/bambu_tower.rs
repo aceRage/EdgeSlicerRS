@@ -445,6 +445,10 @@ impl Writer<'_> {
                     used.0 += e;
                     used.1 += volume;
                 }
+                if let Some(apart) = self.state.apart.get_mut(self.state.tool) {
+                    apart.0 += e;
+                    apart.1 += volume;
+                }
                 self.state.primed = true;
             }
             _ => {

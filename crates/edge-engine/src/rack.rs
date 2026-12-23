@@ -1160,6 +1160,35 @@ mod tests {
         check_automatic(&settings, &[1]).unwrap();
     }
 
+    /// Printed object by object a rack pin moves a filament on the plate's
+    /// map; one kept on the other side by hand is refused, not moved.
+    #[test]
+    fn a_rack_pin_does_not_move_a_filament_kept_on_a_side() {
+        let mut settings = h2c();
+        settings.insert(
+            "extruder_rack_nozzle_override",
+            many(&["", "0.4,0.6,0.4,0.6"]),
+        );
+        settings.insert("filament_map", many(&["1", "1", "1"]));
+        settings.insert("filament_rack_nozzle_diameter", many(&["0.6", "0", "0"]));
+        let grouped = |settings: &Settings| {
+            crate::grouping::group(settings, vec![vec![0, 1]; 2], &[], None, true, &[])
+        };
+        let map = grouped(&settings).unwrap().input.manual_map;
+        assert_eq!(map[..2], [2, 1]);
+        settings.insert("filament_side_pin", many(&["2", "0", "0"]));
+        assert_eq!(grouped(&settings).unwrap().input.manual_map[..2], [2, 1]);
+        settings.insert("filament_side_pin", many(&["1", "0", "0"]));
+        let said = match grouped(&settings) {
+            Err(said) => said.to_string(),
+            Ok(_) => panic!("moved to the right"),
+        };
+        assert!(
+            said.contains("filament 1 is set to print on the left"),
+            "{said}"
+        );
+    }
+
     /// Rule P2 (RULE.md, with review change R2): an extruder its FORCED
     /// pins put on one size keeps the filaments of another size off, unless
     /// they could go nowhere else; the saved map plays no part.

@@ -47,6 +47,11 @@ pub struct Overrides {
     /// on a printer with nozzles of two sizes each nozzle prints with a
     /// process of its own size, picked from them (`crate::nozzle_process`).
     pub profiles: Option<std::path::PathBuf>,
+    /// The settings as the project and the presets hold them, not as they
+    /// are sliced with: the project's nozzle sizes stay beside the
+    /// printer's, and no nozzle gets a process of its own
+    /// ([`crate::settled`], for what is saved or shown).
+    pub as_set: bool,
 }
 
 /// A slicing setting's value and where it came from.
@@ -82,6 +87,10 @@ pub struct Job {
     pub remarks: Vec<String>,
     /// [`Overrides::calibration`].
     pub calibration: Option<crate::calib::CalibParams>,
+    /// Where filaments are put on other tools than their own ("Print on
+    /// nozzle"), the tool of each of the project's filaments, both from 0:
+    /// the job's filament numbers are then the tools' (`crate::tool_space`).
+    pub tools: Option<Vec<usize>>,
 }
 
 /// Each filament's flow (`filament_volume_type`): as set by hand, else as
@@ -102,10 +111,11 @@ fn flows(overrides: &Overrides, project: Option<&Settings>) -> Result<Vec<Flow>,
 /// Sets entry `index` of a setting with a value for each filament or
 /// extruder. A list too short to have that entry is first made long
 /// enough with its last value, which is what a filament past its end reads
-/// ([`edge_gcode::PrintSettings::for_filament`]), so no other entry reads
-/// anything new. Nothing here is noted as read: the list is not asked for,
+/// ([`edge_gcode::PrintSettings::for_filament`]), and so is one shorter than
+/// `count`, which is how many there are: no other entry reads anything new.
+/// Nothing here is noted as read: the list is not asked for,
 /// only set.
-fn set_entry(settings: &mut Settings, key: &str, index: usize, value: &Value) {
+fn set_entry(settings: &mut Settings, key: &str, index: usize, count: usize, value: &Value) {
     let own = match value {
         Value::One(text) => text.clone(),
         Value::Many(texts) => texts.first().cloned().unwrap_or_default(),
@@ -121,7 +131,7 @@ fn set_entry(settings: &mut Settings, key: &str, index: usize, value: &Value) {
     if list.is_empty() {
         list.push(own.clone());
     }
-    while list.len() <= index {
+    while list.len() < count.max(index + 1) {
         let last = list.last().cloned().unwrap_or_default();
         list.push(last);
     }
@@ -349,6 +359,18 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     // A printer laid out per extruder and nozzle variant: each extruder's
     // own variant's values.
     remarks.extend(variants::for_extruders(&mut settings));
+    // The size each nozzle has in this project; as the project has it where
+    // the settings are wanted to save or to show.
+    if !overrides.as_set {
+        remarks.extend(crate::nozzle_set::settle(&mut settings)?);
+        // As the reference does to a preset, never to a project's settings
+        // as they are (BambuFlowSupport.cpp `derive`).
+        let by_hand = overrides.settings.get("filament_volume_type").is_some();
+        if chosen.process.is_some() || by_hand {
+            crate::nozzle_set::declare_flows(&mut settings);
+        }
+        remarks.extend(crate::nozzle_set::flow_note(&settings));
+    }
     // The presets are named in the file, as the reference names them, for
     // whoever reads it back.
     if let Some((name, process)) = &chosen.process {
@@ -439,10 +461,12 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     // extruder that can take its pin before its walls are laid with that
     // pin's size (`crate::rack::settle_automatic`, rule P).
     crate::rack::settle_automatic(&mut settings);
-    remarks.extend(crate::nozzle_process::fill(
-        &mut settings,
-        overrides.profiles.as_deref(),
-    )?);
+    if !overrides.as_set {
+        remarks.extend(crate::nozzle_process::fill(
+            &mut settings,
+            overrides.profiles.as_deref(),
+        )?);
+    }
     // What a printer's profile leaves unsaid is as the reference has it
     // by default, so a model sliced with named presets comes out as the
     // same model in a project would.
@@ -453,10 +477,15 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     }
     // One filament's or one extruder's own value, over whatever the list
     // came to.
-    for own in [&overrides.extruders, &overrides.filaments] {
+    let nozzles = settings.texts("nozzle_diameter").map_or(0, <[String]>::len);
+    let filaments = crate::grouping::filament_count(&settings);
+    for (own, count) in [
+        (&overrides.extruders, nozzles),
+        (&overrides.filaments, filaments),
+    ] {
         for (index, values) in own.iter().enumerate() {
             for (key, value) in values.iter() {
-                set_entry(&mut settings, key, index, value);
+                set_entry(&mut settings, key, index, count, value);
             }
         }
     }
@@ -467,6 +496,12 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     let wall_loops = overrides
         .wall_loops
         .filter(|_| !matches!(crate::spiral::on(&settings), Ok(true)));
+    // Last, with every setting that names a filament in place.
+    let tools = if overrides.as_set {
+        None
+    } else {
+        crate::tool_space::place(&mut loaded, &mut settings, &mut remarks)?
+    };
     Ok(Job {
         loaded,
         is_project,
@@ -479,6 +514,7 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         bed_type,
         remarks,
         calibration: overrides.calibration.clone(),
+        tools,
     })
 }
 
@@ -803,10 +839,14 @@ mod tests {
         // A list shorter than the entry set is made long enough with what
         // the filaments past its end read already.
         let mut short = settings(r#"{"fan_min_speed": ["20", "30"]}"#);
-        set_entry(&mut short, "fan_min_speed", 3, &Value::One("50".into()));
+        set_entry(&mut short, "fan_min_speed", 3, 0, &Value::One("50".into()));
         assert_eq!(
             short.texts("fan_min_speed").unwrap(),
             ["20", "30", "30", "50"]
         );
+        // One value for all of them stays that of the others.
+        let mut one = settings(r#"{"fan_min_speed": ["20"]}"#);
+        set_entry(&mut one, "fan_min_speed", 0, 3, &Value::One("50".into()));
+        assert_eq!(one.texts("fan_min_speed").unwrap(), ["50", "20", "20"]);
     }
 }
