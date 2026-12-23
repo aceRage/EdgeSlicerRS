@@ -53,6 +53,10 @@ pub struct Loaded {
     /// seams and supports are laid about. Empty for a bare model, and may
     /// be where an object is not placed from a project.
     pub middles: Vec<[i64; 2]>,
+    /// How far each of those objects is turned from how it is modelled, in
+    /// radians (`edge_3mf::Project::instance_turns`), which fill goes with
+    /// where `align_infill_direction_to_model` asks.
+    pub turns: Vec<f64>,
     /// Who each of those objects is, for labelling it in the G-code so a
     /// printer can cancel it: its object and copy, its name and its
     /// number in a sliced file. Empty for a bare model.
@@ -544,6 +548,7 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
         precise_seams: false,
         objects: Vec::new(),
         middles: Vec::new(),
+        turns: Vec::new(),
         // One copy, named as the file is.
         labels: vec![InstanceLabel {
             object: 0,
@@ -682,6 +687,7 @@ pub(crate) fn placed(
         precise_seams: project.has_precise_seams(plate),
         objects,
         middles,
+        turns: project.instance_turns(plate),
         labels,
         negatives,
         brim_ears,

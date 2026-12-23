@@ -753,6 +753,7 @@ mod tests {
         let frame = Frame {
             origin: Point2 { x: 0, y: 0 },
             bounds: None,
+            turned: 0.0,
         };
         let how = |lines: f64| OctreeSpacing {
             lines,

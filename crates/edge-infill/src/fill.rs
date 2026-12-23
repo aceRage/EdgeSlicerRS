@@ -132,6 +132,9 @@ pub struct FillParams {
     pub z: f64,
     /// How far each set of a lateral lattice leans, in radians.
     pub lattice_leans: (f64, f64),
+    /// Whether fill turns with the object it is in (Fill.cpp `group_fills`,
+    /// "Align infill angle to model").
+    pub align_to_model: bool,
     /// Whether the square tops of 3D honeycomb's cells are filled.
     pub closed_tops: bool,
     /// Whether the sparse fill is mirrored left to right about the middle
@@ -462,6 +465,7 @@ pub fn fill(
     fill_from(surfaces, layer_index, params, &|_| Frame {
         origin: params.origin,
         bounds: None,
+        turned: 0.0,
     })
 }
 
@@ -476,6 +480,9 @@ pub struct Frame {
     /// the patterns laid over the whole object and cut to each area.
     /// Without them such a pattern is laid over the area's own bounds.
     pub bounds: Option<(Point2, Point2)>,
+    /// How far the object is turned from how it is modelled, in radians:
+    /// what fill turns by where [`FillParams::align_to_model`] asks.
+    pub turned: f64,
 }
 
 /// As [`fill`], with the object each surface belongs to given by
@@ -489,6 +496,46 @@ pub fn fill_from(
     frame_of: &dyn Fn(&Surface) -> Frame,
 ) -> Result<Vec<ExtrusionPath>, FillError> {
     fill_within(surfaces, layer_index, params, frame_of, &[])
+}
+
+/// As [`fill_within`], the fill of each object turned as the object is.
+fn fill_with_the_model(
+    surfaces: &[Surface],
+    layer_index: usize,
+    params: &FillParams,
+    frame_of: &dyn Fn(&Surface) -> Frame,
+    no_overlap: &[ExPolygon],
+) -> Result<Vec<ExtrusionPath>, FillError> {
+    // Objects turned alike are filled together.
+    let mut alike: Vec<(f64, Vec<Surface>)> = Vec::new();
+    for surface in surfaces {
+        let turned = frame_of(surface).turned;
+        match alike.iter_mut().find(|(other, _)| *other == turned) {
+            Some((_, own)) => own.push(surface.clone()),
+            None => alike.push((turned, vec![surface.clone()])),
+        }
+    }
+    let flags = ExtrusionPath::LOOPED | ExtrusionPath::KEPT_WAY;
+    let (mut paths, mut parts) = (Vec::<ExtrusionPath>::new(), 0);
+    for (turned, own) in alike {
+        let with = FillParams {
+            align_to_model: false,
+            sparse_angle: params.sparse_angle + turned,
+            solid_angle: params.solid_angle + turned,
+            top_angle: params.top_angle.map(|angle| angle + turned),
+            bottom_angle: params.bottom_angle.map(|angle| angle + turned),
+            ..params.clone()
+        };
+        let mut laid = fill_within(&own, layer_index, &with, frame_of, no_overlap)?;
+        for path in &mut laid {
+            path.part += parts;
+        }
+        parts = (laid.iter().map(|path| path.part & !flags))
+            .max()
+            .unwrap_or(parts);
+        paths.append(&mut laid);
+    }
+    Ok(paths)
 }
 
 /// An area as it is in a mirror that stands at `about`, across x.
@@ -555,6 +602,9 @@ pub fn fill_within(
     frame_of: &dyn Fn(&Surface) -> Frame,
     no_overlap: &[ExPolygon],
 ) -> Result<Vec<ExtrusionPath>, FillError> {
+    if params.align_to_model {
+        return fill_with_the_model(surfaces, layer_index, params, frame_of, no_overlap);
+    }
     if let Some(locked) = params.locked.as_ref().filter(|locked| locked.all) {
         if params.density <= 0.0 {
             return Ok(Vec::new());
@@ -2754,6 +2804,7 @@ mod tests {
             origin: Point2::from_mm(0.0, 0.0),
             z: 0.2,
             lattice_leans: (-FRAC_PI_2 / 2.0, FRAC_PI_2 / 2.0),
+            align_to_model: false,
             closed_tops: false,
             mirrored: false,
             locked: None,
@@ -3322,6 +3373,7 @@ mod tests {
                     Point2::from_mm(20.0 - half, 20.0 - half),
                     Point2::from_mm(20.0 + half, 20.0 + half),
                 )),
+                turned: 0.0,
             };
             fill_from(&[surface(SurfaceKind::Sparse, 40.0)], 0, &own, &|_| frame).unwrap()
         };
@@ -3346,6 +3398,7 @@ mod tests {
         let frame = Frame {
             origin: Point2::from_mm(20.0, 20.0),
             bounds: Some((Point2::from_mm(0.0, 0.0), Point2::from_mm(40.0, 40.0))),
+            turned: 0.0,
         };
         for pattern in [Pattern::ZigZag, Pattern::CrossZag] {
             let laid = |mirrored: bool, flip: bool| {
@@ -3368,6 +3421,69 @@ mod tests {
                 assert_eq!(back, plain.points, "{pattern:?}");
             }
             assert_ne!(laid(true, false), plain);
+        }
+    }
+
+    #[test]
+    fn fill_turns_with_the_object_it_is_in() {
+        // Two squares of two objects, the second turned by 30 degrees.
+        let moved = |kind: SurfaceKind| {
+            let mut other = surface(kind, 20.0);
+            for point in &mut other.area.contour.points {
+                point.x += 50_000_000;
+            }
+            [surface(kind, 20.0), other]
+        };
+        let frame = |surface: &Surface| {
+            let second = surface.area.contour.points[0].x >= 50_000_000;
+            Frame {
+                origin: Point2::from_mm(if second { 60.0 } else { 10.0 }, 10.0),
+                bounds: None,
+                turned: if second { 30f64.to_radians() } else { 0.0 },
+            }
+        };
+        let own = FillParams {
+            sparse_angle: 45f64.to_radians(),
+            top_angle: Some(20f64.to_radians()),
+            align_to_model: true,
+            ..params(Pattern::Lines, 0.2)
+        };
+        for (kind, plain) in [(SurfaceKind::Sparse, 45.0), (SurfaceKind::Top, 20.0)] {
+            let laid = |align_to_model: bool| {
+                let own = FillParams {
+                    align_to_model,
+                    ..own.clone()
+                };
+                fill_from(&moved(kind), 0, &own, &frame).unwrap()
+            };
+            // The direction of each square's longest line, in degrees.
+            let along = |paths: &[ExtrusionPath], second: bool| {
+                (paths.iter())
+                    .flat_map(|path| path.points.windows(2))
+                    .filter(|ends| (ends[0].x >= 50_000_000) == second)
+                    .map(|ends| {
+                        let (dx, dy) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+                        let (dx, dy) = (dx as f64, dy as f64);
+                        let angle = dy.atan2(dx).to_degrees().rem_euclid(180.0);
+                        (dx.hypot(dy), angle)
+                    })
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+                    .unwrap()
+                    .1
+            };
+            let (as_laid, with) = (laid(false), laid(true));
+            assert!((along(&as_laid, true) - along(&as_laid, false)).abs() < 0.1);
+            assert!((along(&with, false) - along(&as_laid, false)).abs() < 0.1);
+            assert!((along(&with, true) - along(&as_laid, true) - 30.0).abs() < 0.1);
+            assert!((along(&as_laid, false) - plain).abs() < 0.1, "{kind:?}");
+            // Each surface's lines are still told from the other's.
+            let parts = |second: bool| -> std::collections::BTreeSet<u32> {
+                (with.iter())
+                    .filter(|path| (path.points[0].x >= 50_000_000) == second)
+                    .map(|path| path.part)
+                    .collect()
+            };
+            assert!(parts(false).is_disjoint(&parts(true)));
         }
     }
 
@@ -3407,6 +3523,7 @@ mod tests {
             fill_from(std::slice::from_ref(&square), 0, &params, &|_| Frame {
                 origin,
                 bounds,
+                turned: 0.0,
             })
             .unwrap()
         };
@@ -3933,6 +4050,7 @@ mod tests {
         let frame = |_: &Surface| Frame {
             origin: Point2::from_mm(0.0, 0.0),
             bounds: None,
+            turned: 0.0,
         };
         let gaps = |kind, target, inside: bool| -> Vec<ExtrusionPath> {
             let surface = wedge(kind);
@@ -4097,6 +4215,7 @@ mod tests {
         let frame = |_: &Surface| Frame {
             origin: Point2::from_mm(0.0, 0.0),
             bounds: None,
+            turned: 0.0,
         };
         // Separate lines, swept in order, under a top.
         let params = FillParams {
@@ -4175,6 +4294,7 @@ mod tests {
                 &|_| Frame {
                     origin: thin.origin,
                     bounds: None,
+                    turned: 0.0,
                 },
                 &[area[0].area.clone()],
             )
@@ -4288,6 +4408,7 @@ mod tests {
         let frame = |_: &Surface| Frame {
             origin: Point2::from_mm(0.0, 0.0),
             bounds: None,
+            turned: 0.0,
         };
         let gaps = |density: f64, layer: usize| {
             let asked = FillParams {
@@ -4514,6 +4635,7 @@ mod tests {
         let frame = |_: &Surface| Frame {
             origin: params.origin,
             bounds: None,
+            turned: 0.0,
         };
         let mask = [square(40.0, 80.0)];
         let length = |params: &FillParams, high: bool| -> f64 {

@@ -296,18 +296,21 @@ pub struct Sliced {
 /// so an object stood inside another's outline is told from it.
 fn frame_of(
     objects: &[(Point2, Point2, Point2)],
+    turns: &[f64],
     point: Option<Point2>,
 ) -> Option<edge_infill::Frame> {
     let point = point?;
     objects
         .iter()
-        .filter(|(low, high, _)| {
+        .enumerate()
+        .filter(|(_, (low, high, _))| {
             point.x >= low.x && point.x <= high.x && point.y >= low.y && point.y <= high.y
         })
-        .min_by_key(|(low, high, _)| i128::from(high.x - low.x) * i128::from(high.y - low.y))
-        .map(|&(low, high, middle)| edge_infill::Frame {
+        .min_by_key(|(_, (low, high, _))| i128::from(high.x - low.x) * i128::from(high.y - low.y))
+        .map(|(at, &(low, high, middle))| edge_infill::Frame {
             origin: middle,
             bounds: Some((low, high)),
+            turned: turns.get(at).copied().unwrap_or(0.0),
         })
 }
 
@@ -329,7 +332,7 @@ fn reinforced_layers(
     }
     // Each object by its bounds; anything in none of them together.
     let object_of = |surface: &edge_infill::Surface| {
-        frame_of(objects, surface.area.contour.points.first().copied())
+        frame_of(objects, &[], surface.area.contour.points.first().copied())
             .map(|frame| (frame.origin, frame.bounds))
     };
     let mut found = Vec::new();
@@ -864,6 +867,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let plate_name = loaded.plate_name;
     let brim_ears = loaded.brim_ears;
     let object_middles = loaded.middles;
+    let object_turns = loaded.turns;
     let negatives = loaded.negatives;
     let seam_parts = loaded.parts;
     let painted = loaded.painted;
@@ -1110,6 +1114,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 ),
             )
         })
+        .collect();
+    // How far each is turned from how it is modelled.
+    let turned_by: Vec<f64> = (objects.iter().enumerate())
+        .filter(|(_, mesh)| mesh.bounds().is_some())
+        .map(|(at, _)| object_turns.get(at).copied().unwrap_or(0.0))
         .collect();
     // The same of each object for its seams, which the reference
     // reckons from the middle of each object's bounds; a bare model is
@@ -1358,6 +1367,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         let middles: Vec<(Point2, Point2, Point2)> = (places.iter())
             .filter_map(|place| middles.get(*place).copied())
+            .collect();
+        let turned_by: Vec<f64> = (places.iter())
+            .filter_map(|place| turned_by.get(*place).copied())
             .collect();
         // The raft these objects stand on. They are sliced as they would be
         // on the bed, but for their first layer, one like the others, and
@@ -2913,23 +2925,29 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         // How bridges over infill run, region by region; what is not turned
         // by the region's own fill beneath is by its `internal_bridge_angle`.
-        let bridge_turn = |slot: usize, index: usize| -> edge_infill::BridgeTurn {
+        let bridge_turn = |slot: usize, index: usize, at: Point2| -> edge_infill::BridgeTurn {
             let own = &bridge_turns[slot];
-            match &fill_turns[slot].sparse {
+            let own = match &fill_turns[slot].sparse {
                 Some(sparse) => {
                     let beneath = sparse[index - 1].to_degrees();
                     (stages[slot].infill.bridged_across(beneath), own.1)
                 }
                 None => *own,
+            };
+            if !stages[slot].infill.align_to_model {
+                return own;
             }
+            let turned = frame_of(&middles, &turned_by, Some(at)).map_or(0.0, |frame| frame.turned);
+            edge_infill::with_the_model(own, turned)
         };
         let hows: Vec<_> = (stages.iter().map(|stage| stage.infill.lightning_how())).collect();
         let worth = edge_infill::worth_bridging(&anchored_by, &beneath, &over_infill)?
             .with_lightning(hows.iter().map(Option::is_some).collect());
         let place = |point: Option<Point2>| {
-            frame_of(&middles, point).unwrap_or(edge_infill::Frame {
+            frame_of(&middles, &turned_by, point).unwrap_or(edge_infill::Frame {
                 origin: middle,
                 bounds: None,
+                turned: 0.0,
             })
         };
         // A bare model is one object, all its bodies together.
@@ -2945,7 +2963,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &(middles.iter().zip(objects))
                 .map(|(&(low, high, origin), mesh)| {
                     let bounds = Some((low, high));
-                    (edge_infill::Frame { origin, bounds }, mesh)
+                    let turned = 0.0;
+                    (
+                        edge_infill::Frame {
+                            origin,
+                            bounds,
+                            turned,
+                        },
+                        mesh,
+                    )
                 })
                 .chain(bare.as_ref().map(|mesh| (place(None), mesh)))
                 .collect::<Vec<_>>(),
@@ -2964,6 +2990,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(|&(low, high, origin)| edge_infill::Frame {
                     origin,
                     bounds: Some((low, high)),
+                    turned: 0.0,
                 })
                 .chain(objects.is_empty().then(|| place(None)))
                 .collect::<Vec<_>>(),
@@ -3095,7 +3122,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     &beneath,
                     &tops,
                     &over,
-                    &|at, index| bridge_turn(own[at], index),
+                    &|at, index, point| bridge_turn(own[at], index, point),
                     &worth,
                     &sparse_lines,
                 )?;
@@ -3488,8 +3515,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             )
                             .map_err(|e| e.to_string())?;
                             let origin_of = |area: &ExPolygon| {
-                                frame_of(&middles, area.contour.points.first().copied())
-                                    .map_or(middle, |frame| frame.origin)
+                                frame_of(&middles, &turned_by, area.contour.points.first().copied())
+                                    .map_or((middle, 0.0), |frame| {
+                                        let with = stages[filament].infill.align_to_model;
+                                        (frame.origin, if with { frame.turned } else { 0.0 })
+                                    })
                             };
                             // Numbered on from the layer's surfaces.
                             let first_part = surfaces[index].len() as u32 + 1;

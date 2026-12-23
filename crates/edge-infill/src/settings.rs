@@ -201,6 +201,9 @@ pub struct InfillSettings {
     /// How far a cross zag's lines move sideways every second layer, in
     /// mm (`infill_shift_step`).
     pub infill_shift_step: f64,
+    /// Whether fill turns with the object it is in
+    /// (`align_infill_direction_to_model`).
+    pub align_to_model: bool,
     /// Whether 3D honeycomb's cells are closed at the top
     /// (`infill_complete_top`).
     pub closed_tops: bool,
@@ -459,6 +462,7 @@ impl Default for InfillSettings {
             solid_turns: None,
             lateral_lattice_angles: (-45.0, 45.0),
             infill_shift_step: 0.4,
+            align_to_model: false,
             closed_tops: false,
             mirrored: false,
             locked: None,
@@ -701,12 +705,7 @@ impl InfillSettings {
             );
         }
         // Fill.cpp `group_fills`, "Align infill angle to model".
-        if flag("align_infill_direction_to_model", false)? {
-            unsupported.push(
-                "align_infill_direction_to_model \"1\": fill is turned by the bed's axes, not the model's"
-                    .to_owned(),
-            );
-        }
+        let align_to_model = flag("align_infill_direction_to_model", false)?;
         // Adaptive and support cubic stand on their corners however the
         // fill is turned, and lightning grows as it must.
         let turns = |key: &str| -> (Option<crate::TurnTemplate>, Option<String>) {
@@ -1151,6 +1150,7 @@ impl InfillSettings {
                     .float("lateral_lattice_angle_2")?
                     .unwrap_or(defaults.lateral_lattice_angles.1),
             ),
+            align_to_model,
             closed_tops,
             mirrored,
             locked,
@@ -1863,6 +1863,7 @@ impl InfillSettings {
                 self.lateral_lattice_angles.0.to_radians(),
                 self.lateral_lattice_angles.1.to_radians(),
             ),
+            align_to_model: self.align_to_model,
             closed_tops: self.closed_tops,
             mirrored: self.mirrored,
             locked: self.locked,
@@ -2548,10 +2549,6 @@ mod tests {
             (
                 r#"{"sparse_infill_rotate_template": "+30S5"}"#,
                 "sparse_infill_rotate_template",
-            ),
-            (
-                r#"{"align_infill_direction_to_model": "1"}"#,
-                "align_infill_direction_to_model",
             ),
             (
                 r#"{"solid_infill_rotate_template": "D3"}"#,
