@@ -15,6 +15,13 @@ use std::{
 use serde_json::Value;
 use tungstenite::Message;
 
+/// Whether an error says that nothing answered at a port nothing listens
+/// on. Which words it has is the system's: the Mac refuses the connection
+/// at once, Windows may still be trying when a short timeout is over.
+pub fn nothing_answered(error: &str) -> bool {
+    error.contains("Could not connect to the printer") || error.contains(super::TIMED_OUT)
+}
+
 /// One request as the mock received it.
 #[derive(Clone, Debug)]
 pub struct Got {

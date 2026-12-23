@@ -72,6 +72,31 @@ impl Reads {
     }
 }
 
+/// `rotate_solid_infill_direction` as the template it became.
+fn quarter_turns(switch: &str) -> &str {
+    match switch {
+        "1" => "0,90",
+        other => other,
+    }
+}
+
+/// What an object, a part or a height range sets, as pairs of key and
+/// value, with the settings that go by another name today under that one
+/// (`handle_legacy`, which the reference puts every setting it reads
+/// through). One set under both names keeps the new one's value.
+pub fn renamed(pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+    const OLD: &str = "rotate_solid_infill_direction";
+    const NEW: &str = "solid_infill_rotate_template";
+    let both = pairs.iter().any(|(key, _)| key == NEW);
+    (pairs.into_iter())
+        .filter(|(key, _)| !(both && key == OLD))
+        .map(|(key, value)| match key.as_str() {
+            OLD => (NEW.to_owned(), quarter_turns(&value).to_owned()),
+            _ => (key, value),
+        })
+        .collect()
+}
+
 impl Settings {
     /// From here on every setting asked for by name is noted in `reads`,
     /// in these settings and in every copy made of them afterwards.
@@ -140,6 +165,20 @@ impl Settings {
             settings.insert(
                 "reduce_infill_retraction_mode".to_owned(),
                 Value::One(mode.to_owned()),
+            );
+        }
+        // A switch that became a template (`handle_legacy`): on is a quarter
+        // turn every layer, off none, both from the x axis.
+        if let Some(old) = settings.remove("rotate_solid_infill_direction")
+            && !settings.contains_key("solid_infill_rotate_template")
+        {
+            let one = match &old {
+                Value::One(text) => text.as_str(),
+                Value::Many(items) => items.first().map_or("", String::as_str),
+            };
+            settings.insert(
+                "solid_infill_rotate_template".to_owned(),
+                Value::One(quarter_turns(one).to_owned()),
             );
         }
         Ok(Self(settings, None))
@@ -506,6 +545,42 @@ mod tests {
         assert_eq!(child.text("b"), Some("parent"));
         assert_eq!(child.text("name"), Some("c"));
         assert_eq!(child.get("x"), None);
+    }
+
+    /// The switch some 130 of the library's profiles still carry.
+    #[test]
+    fn the_old_switch_for_turning_solid_fill_is_a_template() {
+        let read = |json: &str| {
+            let settings = Settings::from_json(json).unwrap();
+            assert_eq!(settings.get("rotate_solid_infill_direction"), None);
+            settings
+                .text("solid_infill_rotate_template")
+                .map(str::to_owned)
+        };
+        let is = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            read(r#"{"rotate_solid_infill_direction": "1"}"#),
+            is("0,90")
+        );
+        assert_eq!(read(r#"{"rotate_solid_infill_direction": "0"}"#), is("0"));
+        assert_eq!(
+            read(
+                r#"{"rotate_solid_infill_direction": "1", "solid_infill_rotate_template": "+30"}"#
+            ),
+            is("+30")
+        );
+        assert_eq!(read("{}"), None);
+        // Set on an object, a part or a range of heights as well.
+        let pair = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+        let old = pair("rotate_solid_infill_direction", "1");
+        let new = pair("solid_infill_rotate_template", "0,90");
+        let other = pair("wall_loops", "3");
+        assert_eq!(
+            renamed(vec![old.clone(), other.clone()]),
+            [new, other.clone()]
+        );
+        let set = pair("solid_infill_rotate_template", "+30");
+        assert_eq!(renamed(vec![set.clone(), old]), [set]);
     }
 
     /// The reference's three ways with a "%" after a number.

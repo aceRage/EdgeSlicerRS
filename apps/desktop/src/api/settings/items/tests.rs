@@ -641,3 +641,58 @@ fn an_items_option_brings_what_it_needs_in_the_same_step() {
     let foreign = with(json!({ "op": "item_set", "with": { "spiral_mode": "1" } }));
     assert!(refused(&session, "scene_edit", foreign).contains("spiral_mode"));
 }
+
+#[test]
+fn an_items_value_for_one_flow_is_its_own_and_goes_back_alone() {
+    let session = Arc::new(Session::new(None));
+    let project = open(&session, &reference(SMALL));
+    choose_presets(&session, project);
+    let scene = ask(&session, "scene", json!({ "project": project }));
+    let object = scene["objects"][0]["id"].clone();
+    let view = |flow: &str| {
+        ask(
+            &session,
+            "item_settings",
+            json!({ "project": project, "object": object, "flow": flow }),
+        )
+    };
+    let set = |flow: &str, value: Value| {
+        edit(
+            &session,
+            json!({
+                "project": project, "op": "item_set", "object": object, "flow": flow,
+                "key": "outer_wall_speed", "value": value,
+            }),
+        )
+    };
+    let held = || {
+        let state = crate::api::lock(&session.state);
+        let at = state.target(&json!({ "project": project })).unwrap();
+        let model = &state.projects[at].file.as_ref().unwrap().model;
+        let id = object.as_u64().unwrap();
+        let named = super::Named::of(&json!({ "object": id })).unwrap();
+        (super::found(model, named).unwrap().own.into_iter())
+            .find(|(key, _)| key == "outer_wall_speed")
+            .map(|(_, value)| value)
+    };
+    assert_eq!(view("standard")["values"]["outer_wall_speed"], "200");
+    assert_eq!(view("high_flow")["values"]["outer_wall_speed"], "500");
+    // The list is kept whole; what the object did not set is not marked.
+    set("standard", json!(60));
+    assert_eq!(held().as_deref(), Some("60,500"));
+    assert_eq!(view("standard")["set"]["outer_wall_speed"], "60");
+    assert_eq!(view("high_flow")["set"], json!({}));
+    assert_eq!(view("high_flow")["changed"], 1);
+    assert_eq!(view("high_flow")["flows"]["flows"][0]["changed"], true);
+    // The other flow's value too; then one back, then the other.
+    set("high_flow", json!(70));
+    assert_eq!(held().as_deref(), Some("60,70"));
+    set("standard", Value::Null);
+    assert_eq!(held().as_deref(), Some("200,70"));
+    assert_eq!(view("standard")["set"], json!({}));
+    set("high_flow", Value::Null);
+    assert_eq!(held(), None);
+    // Each edit is a step of its own.
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(held().as_deref(), Some("200,70"));
+}

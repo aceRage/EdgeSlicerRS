@@ -633,6 +633,18 @@ The two-band ironing flow test does not fit on the bed in Y. Use a printer with 
 # The nozzle tiles of the Printer section (ui/printers.js).
 Click to change the nozzle.	GUI/Plater.cpp:6160
 Print on nozzle	GUI/GUI_Factories.cpp:2779
+# The nozzle flow whose speeds the Process section shows (ui/settings.js).
+Standard flow	GUI/Tab.cpp:1662
+High flow	GUI/Tab.cpp:1664
+Both	GUI/Tab.cpp:1673
+The nozzle whose speed settings this page shows	GUI/Tab.cpp:1696
+Copy Standard to High flow	GUI/Tab.cpp:1166
+High flow settings already differ from Standard. Overwrite High flow with Standard values?	GUI/Tab.cpp:1165
+Flow settings differ	GUI/Tab.cpp:1132
+Standard and High flow settings differ. Choose which values to keep for both flow modes. This will overwrite the other mode.	GUI/Tab.cpp:1130
+Standard and High flow settings of this nozzle differ. Choose which values to keep for both flow modes. This will overwrite the other mode.	GUI/Tab.cpp:1112
+Use Standard values	GUI/Tab.cpp:1134
+Use High-flow values	GUI/Tab.cpp:1134
 (its own)	GUI/GUI_Factories.cpp:2769
 The nozzle (tool) this filament prints on. It slices with that nozzle's diameter, line widths and process.	GUI/GUI_Factories.cpp:2780
 Print on	GUI/GUI_Factories.cpp:2824

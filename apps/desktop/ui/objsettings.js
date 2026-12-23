@@ -183,7 +183,7 @@ function markObjectsSwitch() {
 
 // What stands in place of the pages when there are none to show.
 function showNoPages(text) {
-  for (const id of ['process-tabs', 'process-search', 'process-found', 'process-refused']) $(id).hidden = true;
+  for (const id of ['process-tabs', 'process-flows', 'process-search', 'process-found', 'process-refused']) $(id).hidden = true;
   $('process-reset').hidden = true;
   $('process-none').hidden = true;
   $('process-page').replaceChildren(el('p', { className: 'quiet item-hint', textContent: text }));
@@ -214,7 +214,7 @@ async function itemSet(book, args) {
   if (!item) return;
   if (args.reset) { await itemEdit({ op: 'item_reset', ...itemArgs(item) }); return; }
   const project = state.project.id;
-  const set = { ...itemArgs(item), key: args.key, value: args.value };
+  const set = { ...itemArgs(item), key: args.key, value: args.value, flow: args.flow, nozzle: args.nozzle };
   // What the option brings with it goes in the same step.
   const needs = await answered((answers) => call('item_needs', { project, ...set, answers }));
   if (!needs) return;
@@ -235,7 +235,7 @@ function showRanges(objectId) {
   const object = sceneObject(objectId);
   const ranges = (object && object.ranges) || [];
   if (!ranges.length) { showNoPages(OBJECT_WORDS.noRanges); return; }
-  for (const id of ['process-tabs', 'process-search', 'process-found', 'process-refused', 'process-none', 'process-reset']) $(id).hidden = true;
+  for (const id of ['process-tabs', 'process-flows', 'process-search', 'process-found', 'process-refused', 'process-none', 'process-reset']) $(id).hidden = true;
   const height = (value, label, commit) => {
     const input = el('input', { type: 'text', className: 'number', value: String(value), autocomplete: 'off', spellcheck: false });
     input.inputMode = 'decimal';

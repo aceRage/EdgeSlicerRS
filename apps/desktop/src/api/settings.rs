@@ -36,6 +36,7 @@
 //!   `TabPrinter::toggle_options` in [`printer_rules`]).
 
 mod filament_rules;
+pub(super) mod flows;
 pub(super) mod items;
 pub(super) mod kept;
 mod needs;
@@ -50,6 +51,7 @@ use std::{
 
 use edge_config::{Settings, Value as Setting};
 use edge_engine::{Chosen, Overrides};
+use flows::{Layout, View};
 use serde_json::{Value, json};
 
 pub(super) use needs::Pair;
@@ -605,6 +607,15 @@ impl Basis {
             .map(|(_, settings)| settings)
             .or(self.project.as_deref())
     }
+
+    /// The process's settings, and how it lays out its values for each
+    /// nozzle flow.
+    pub(super) fn flows(&self) -> (&Settings, Layout) {
+        static NONE: OnceLock<Settings> = OnceLock::new();
+        let none = || NONE.get_or_init(Settings::default);
+        let process = self.under(Book::Process).unwrap_or_else(none);
+        (process, Layout::of(process))
+    }
 }
 
 /// What the person set over the presets and the project, for the engine:
@@ -614,6 +625,7 @@ impl Basis {
 pub(super) fn overrides(choices: &Choices, basis: &Basis) -> Overrides {
     let mut settings = Settings::default();
     let mut extruders: Vec<Settings> = Vec::new();
+    let (process, layout) = basis.flows();
     for (book, over) in [
         (Book::Process, &choices.over),
         (Book::Printer, &choices.printer_over),
@@ -624,6 +636,23 @@ pub(super) fn overrides(choices: &Choices, basis: &Basis) -> Overrides {
             let Some(option) = pages(book).options.get(key) else {
                 continue;
             };
+            // A process's value for one nozzle flow: its place in the
+            // list, over what is set for all of them (`key`, which comes
+            // before `key#..`).
+            if book == Book::Process && name.contains('#') {
+                let now = settings
+                    .get(key)
+                    .or_else(|| flows::value_in(process, key))
+                    .cloned();
+                let set = flows::split(name)
+                    .1
+                    .filter(|_| layout.takes(name, process))
+                    .and_then(|place| layout.with(now.as_ref(), place, stored(option, value)));
+                if let Some(set) = set {
+                    settings.insert(key, set);
+                }
+                continue;
+            }
             match extruder {
                 Some(extruder) => {
                     if extruders.len() <= extruder {
@@ -705,6 +734,8 @@ fn tidy(choices: &mut Choices) {
 struct Asked {
     book: Book,
     filament: usize,
+    /// Of a process's values for each nozzle flow, which.
+    view: View,
 }
 
 impl Session {
@@ -770,7 +801,15 @@ impl Session {
             (Book::Filament, None) => return Err("filament was not given".into()),
             _ => 0,
         };
-        Ok(Asked { book, filament })
+        let view = match book {
+            Book::Process => View::of(args)?,
+            _ => View::default(),
+        };
+        Ok(Asked {
+            book,
+            filament,
+            view,
+        })
     }
 
     /// The settings of a project of one kind (and filament): each option's
@@ -810,13 +849,51 @@ impl Session {
         };
         // A No to the offer of no gap under the support's interface.
         let mut declines = None;
-        let asked = Self::asked(args, book, filaments)?;
+        let mut asked = Self::asked(args, book, filaments)?;
         let was = choices.clone();
         let basis = self.basis(&choices, file.as_deref())?;
+        let (process, layout) = basis.flows();
+        if book == Book::Process {
+            choices.over = layout.spread(&choices.over, process);
+        }
         if args.get("reset").and_then(Value::as_bool) == Some(true) {
             over_mut(&mut choices, book, asked.filament).clear();
+        } else if let Some(from) = (book == Book::Process)
+            .then(|| flows::copy_from(args))
+            .transpose()?
+            .flatten()
+        {
+            // "Copy Standard to High flow", and the choice "Both" asks for
+            // (Tab.cpp `on_copy_standard_to_high_flow`,
+            // `enter_flow_variant_both`).
+            let settled = edge_engine::settled(
+                &basis.chosen,
+                &overrides(&choices, &basis),
+                basis.project.as_deref(),
+            )
+            .map_err(|failed| failed.to_string())?;
+            let preset = preset_values(asked, &choices, &basis);
+            for (key, place, value) in flows::copied(&layout, &settled, asked.view, from) {
+                let Some(option) = pages(Book::Process).options.get(key) else {
+                    continue;
+                };
+                give(
+                    &mut choices.over,
+                    &preset,
+                    place.name(key),
+                    shown_text(option, &value),
+                );
+            }
         } else {
-            let name = text(args, "key").ok_or("key was not given")?;
+            let mut name = text(args, "key").ok_or("key was not given")?;
+            // One value by the name it is set under (`preset_transfer`).
+            if let (Book::Process, (key, Some(place))) = (book, flows::split(name)) {
+                if !layout.takes(name, process) {
+                    return Err(format!("the process has no value of its own for {name}"));
+                }
+                asked.view = View::at(place);
+                name = key;
+            }
             let (key, extruder) = address(name);
             let option = pages(book)
                 .options
@@ -825,6 +902,15 @@ impl Session {
             let per_extruder = pages(book).pages.iter().any(|page| {
                 page.per_extruder && page.lines.iter().flatten().any(|named| named == key)
             });
+            // The values of a process setting the pages show of it.
+            let held_in: Vec<String> = if book == Book::Process && layout.holds(name) {
+                let under = flows::value_in(process, key);
+                (layout.seen(under, asked.view).iter())
+                    .map(|place| place.name(key))
+                    .collect()
+            } else {
+                vec![name.to_owned()]
+            };
             if name.contains('#') && (extruder.is_none() || !per_extruder) {
                 return Err(format!("{} is not an extruder's own", option.label));
             }
@@ -855,7 +941,10 @@ impl Session {
             match args.get("value") {
                 None => return Err("value was not given".into()),
                 Some(Value::Null) => {
-                    over_mut(&mut choices, book, asked.filament).remove(name);
+                    let own = over_mut(&mut choices, book, asked.filament);
+                    for name in &held_in {
+                        own.remove(name);
+                    }
                 }
                 Some(value) => {
                     let value = checked(option, value)?;
@@ -867,7 +956,7 @@ impl Session {
                     let mut brought = BTreeMap::new();
                     if book == Book::Process {
                         let answers = needs::answers(args)?;
-                        let edit = process_edit(name, option, &value, &choices, &basis);
+                        let edit = process_edit(name, option, &value, &choices, &basis, asked.view);
                         if let Some((settled, preset_style)) = edit {
                             let edit = needs::Edit {
                                 key: name,
@@ -892,17 +981,11 @@ impl Session {
                     let preset = preset_values(asked, &choices, &basis);
                     let options = &pages(book).options;
                     let own = over_mut(&mut choices, book, asked.filament);
-                    let wanted = std::iter::once((name, value.as_str())).chain(
-                        (brought.iter())
-                            .map(|(key, value)| (key.as_str(), value.as_str()))
-                            .filter(|(key, _)| options.contains_key(*key)),
-                    );
+                    let wanted = (held_in.iter())
+                        .map(|name| (name, &value))
+                        .chain(brought.iter().filter(|(key, _)| options.contains_key(*key)));
                     for (name, value) in wanted {
-                        if preset.get(name).is_some_and(|preset| preset == value) {
-                            own.remove(name);
-                        } else {
-                            own.insert(name.to_owned(), value.to_owned());
-                        }
+                        give(own, &preset, name.clone(), value.clone());
                     }
                 }
             }
@@ -954,6 +1037,20 @@ impl Session {
     }
 }
 
+/// Sets a value by hand; one that is the preset's is the preset's again.
+fn give(
+    own: &mut BTreeMap<String, String>,
+    preset: &BTreeMap<String, String>,
+    name: String,
+    value: String,
+) {
+    if preset.get(&name) == Some(&value) {
+        own.remove(&name);
+    } else {
+        own.insert(name, value);
+    }
+}
+
 /// The settings with a process option set to `value`, over the reference's
 /// defaults, and the support style the preset has: what [`needs`] goes by.
 /// None where the option has that value already (nothing is changed), or
@@ -964,6 +1061,7 @@ fn process_edit(
     value: &str,
     choices: &Choices,
     basis: &Basis,
+    view: View,
 ) -> Option<(Settings, Option<String>)> {
     let settled = edge_engine::settled(
         &basis.chosen,
@@ -973,6 +1071,8 @@ fn process_edit(
     .ok()?;
     let mut complete = edge_config::reference_defaults().clone();
     complete.overlay(&settled);
+    // Of the values for each nozzle flow, those the page shows.
+    let mut complete = basis.flows().1.as_seen(&complete, view);
     let was = complete.get(key).cloned();
     if was.as_ref().is_some_and(|was| shown(option, was) == value) {
         return None;
@@ -1039,25 +1139,49 @@ fn values_in(asked: Asked, settled: Option<&Settings>) -> BTreeMap<String, Strin
     let defaults = edge_config::reference_defaults();
     let extruders = settled.map_or(1, printer_rules::extruders);
     let book = pages(asked.book);
-    names(asked.book, extruders)
-        .into_iter()
-        .filter_map(|(name, key)| {
+    let layout = match (asked.book, settled) {
+        (Book::Process, Some(settled)) => Layout::of(settled),
+        _ => Layout::default(),
+    };
+    // Each value for a nozzle flow by its own name, beside the one shown.
+    let apart = (names(asked.book, extruders).into_iter())
+        .filter(|(_, key)| layout.holds(key))
+        .flat_map(|(_, key)| {
+            let value = settled.and_then(|settled| flows::value_in(settled, key));
             let option = &book.options[key];
-            let value = settled
-                .and_then(|settled| settled.get(key))
-                .or_else(|| defaults.get(key));
-            let shown = match (value, address(&name).1) {
-                (Some(value), Some(extruder)) => shown_at(option, value, extruder),
-                (Some(value), None) if asked.book == Book::Filament && option.vector => {
-                    shown_at(option, value, asked.filament)
-                }
-                (Some(value), None) => shown(option, value),
-                (None, _) if key == "extruders_count" => extruders.to_string(),
-                (None, _) => return None,
-            };
-            Some((name, shown))
-        })
-        .collect()
+            (layout.places(value).into_iter())
+                .filter_map(|place| {
+                    let shown = flows::shown_place(&layout, option, value, place)?;
+                    Some((place.name(key), shown))
+                })
+                .collect::<Vec<_>>()
+        });
+    let mut values: BTreeMap<String, String> = apart.collect();
+    values.extend(
+        names(asked.book, extruders)
+            .into_iter()
+            .filter_map(|(name, key)| {
+                let option = &book.options[key];
+                let value = settled
+                    .and_then(|settled| settled.get(key))
+                    .or_else(|| defaults.get(key));
+                let shown = match (value, address(&name).1) {
+                    (Some(value), Some(extruder)) => shown_at(option, value, extruder),
+                    (Some(value), None) if asked.book == Book::Filament && option.vector => {
+                        shown_at(option, value, asked.filament)
+                    }
+                    (Some(value), None) if layout.holds(key) => {
+                        let place = *layout.seen(Some(value), asked.view).first()?;
+                        flows::shown_place(&layout, option, Some(value), place)?
+                    }
+                    (Some(value), None) => shown(option, value),
+                    (None, _) if key == "extruders_count" => extruders.to_string(),
+                    (None, _) => return None,
+                };
+                Some((name, shown))
+            }),
+    );
+    values
 }
 
 /// What tells one set of settings to answer for from another: the
@@ -1076,6 +1200,11 @@ fn fingerprint(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filament
     choices.over.hash(&mut hasher);
     choices.filament_over.hash(&mut hasher);
     choices.printer_over.hash(&mut hasher);
+    // What a slice would get: the nozzles' sizes and flows and the flushing
+    // are set apart from the pages.
+    for (key, value) in overrides(choices, basis).settings.iter() {
+        (key, edge_config::serialized(key, value)).hash(&mut hasher);
+    }
     let presets = [&basis.chosen.machine, &basis.chosen.process]
         .into_iter()
         .flatten()
@@ -1112,9 +1241,14 @@ fn described(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filaments:
     answer
 }
 
-fn worked_out(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filaments: usize) -> Value {
+fn worked_out(
+    id: u32,
+    mut asked: Asked,
+    choices: &Choices,
+    basis: &Basis,
+    filaments: usize,
+) -> Value {
     let book = pages(asked.book);
-    let values = preset_values(asked, choices, basis);
     let set = overrides(choices, basis);
     let followed = edge_engine::followed_in(
         &basis.chosen,
@@ -1127,14 +1261,53 @@ fn worked_out(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filaments
     let settled = edge_engine::settled(&basis.chosen, &set, basis.project.as_deref())
         .unwrap_or_else(|_| set.settings.clone());
     let extruders = printer_rules::extruders(&settled);
+    let (process, layout) = basis.flows();
+    if asked.book == Book::Process {
+        asked.view = layout.honest(&settled, asked.view);
+    }
+    let mut values = preset_values(asked, choices, basis);
     let (toggles, labels) = match asked.book {
-        Book::Process => (rules::toggles(&settled, filaments, true), BTreeMap::new()),
+        Book::Process => (
+            rules::toggles(&layout.as_seen(&settled, asked.view), filaments, true),
+            BTreeMap::new(),
+        ),
         Book::Filament => filament_rules::toggles(&settled, asked.filament),
         Book::Printer => (printer_rules::toggles(&settled), BTreeMap::new()),
     };
-    let own = over_of(choices, asked.book, asked.filament)
+    let mut own = over_of(choices, asked.book, asked.filament)
         .cloned()
         .unwrap_or_default();
+    let mut flows = Value::Null;
+    // Every setting set by hand, whichever of its values.
+    let mut touched: BTreeSet<String> = own.keys().cloned().collect();
+    if asked.book == Book::Process {
+        let read = edge_engine::with_flows(&settled, &basis.chosen, &set);
+        let all = layout.spread(&own, process);
+        let set: Vec<&String> = (all.keys())
+            .filter(|name| layout.takes(name, process))
+            .collect();
+        touched = set.iter().map(|name| address(name).0.to_owned()).collect();
+        let changed = set.iter().filter_map(|name| flows::split(name).1).collect();
+        flows = layout.json(&read, asked.view, filaments, &changed);
+        // What is set of the values shown, by the setting's own name; of
+        // both flows' the Standard one, set where either is.
+        own = touched
+            .iter()
+            .filter_map(|key| {
+                if !layout.holds(key) {
+                    return Some((key.clone(), all.get(key)?.clone()));
+                }
+                let seen = layout.seen(flows::value_in(process, key), asked.view);
+                let names: Vec<String> = seen.iter().map(|place| place.name(key)).collect();
+                names.iter().any(|name| all.contains_key(name)).then(|| {
+                    let first = &names[0];
+                    let value = all.get(first).or_else(|| values.get(first));
+                    (key.clone(), value.cloned().unwrap_or_default())
+                })
+            })
+            .collect();
+        values.retain(|name, _| !name.contains('#'));
+    }
     // The pages as they stand: an extruder's page once for each extruder,
     // its options named for it.
     let mut shown_pages: Vec<(String, Vec<Vec<String>>, bool)> = Vec::new();
@@ -1205,7 +1378,7 @@ fn worked_out(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filaments
             let changed = lines
                 .iter()
                 .flatten()
-                .filter(|key| own.contains_key(*key))
+                .filter(|key| touched.contains(*key))
                 .count();
             (title.as_str(), changed)
         })
@@ -1269,8 +1442,13 @@ fn worked_out(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filaments
         "notes": notes,
         "refused": followed.refused,
         "counts": counts,
-        "changed": own.len(),
+        "changed": touched.len(),
     });
+    if asked.book == Book::Process
+        && let Some(answer) = answer.as_object_mut()
+    {
+        answer.insert("flows".into(), flows);
+    }
     if asked.book != Book::Process {
         let extra = json!({
             "filament": asked.filament + 1,

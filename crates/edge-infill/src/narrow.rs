@@ -299,10 +299,27 @@ fn outline(columns: &[Vec<(Coord, Coord, Coord)>], spacing: Coord) -> Vec<Polygo
     done
 }
 
+/// Tells the narrow parts of solid areas from the rest where the rest is
+/// filled with loops (`split_solid_surface`, "for non-line patterns"):
+/// what is under two spacings wide is narrow. None when nothing is.
+pub(crate) fn split_for_loops(
+    areas: &[ExPolygon],
+    spacing: Coord,
+) -> Result<Option<Split>, ClipError> {
+    let mut told = Split::default();
+    for area in areas {
+        let one = std::slice::from_ref(area);
+        let opened = edge_clip::offset2(one, -spacing, spacing, Join::MITER)?;
+        told.narrow.extend(edge_clip::difference(one, &opened)?);
+        told.wide.extend(edge_clip::intersection(one, &opened)?);
+    }
+    Ok((!told.narrow.is_empty()).then_some(told))
+}
+
 /// Tells the narrow parts of solid areas from the rest, for lines laid
 /// `spacing` apart in `direction`, radians counter-clockwise from +x
 /// (`split_solid_surface`, as it is done for the patterns of straight
-/// lines, which are all this engine lays there). None when nothing is
+/// lines; [`split_for_loops`] is the other way). None when nothing is
 /// narrow, and the areas are then filled as they are.
 ///
 /// Where lines would be laid is worked out much as the fill lays them:
@@ -437,7 +454,7 @@ pub(crate) fn split(
 
 /// Stops a line `distance` short of its end (`Polyline::clip_end`); it
 /// is left with fewer than two points when it is no longer than that.
-fn clip_end(line: &mut ThickPolyline, mut distance: f64) {
+pub(crate) fn clip_end(line: &mut ThickPolyline, mut distance: f64) {
     while distance > 0.0 {
         let Some(last) = line.points.pop() else {
             break;
@@ -494,77 +511,12 @@ pub(crate) fn loops(
     let nozzle = narrow.nozzle;
     let mut lines: Vec<ThickPolyline> = Vec::new();
     for piece in &pieces {
-        let Some((low, high)) = bounds(&piece.contour) else {
-            continue;
-        };
-        let loops = ((high.x - low.x).max(high.y - low.y) / spacing + 1) as usize;
-        let walls = edge_arachne::generate(
-            std::slice::from_ref(piece),
-            &edge_arachne::Params {
-                bead_width_0: spacing,
-                bead_width_x: spacing,
-                inset_count: loops,
-                wall_0_inset: 0,
-                layer_height: flow.height,
-                min_bead_width: (0.85 * nozzle) as f32,
-                min_feature_size: (0.25 * nozzle) as f32,
-                // The reference's own, whatever the walls are set to
-                // (`WallToolPathsParams`'s defaults).
-                min_length_factor: 0.5,
-                wall_transition_length: 0.4,
-                wall_transition_angle: 10.0,
-                wall_transition_filter_deviation: (0.25 * nozzle) as f32,
-                wall_distribution_count: 1,
-                is_top_or_bottom_layer: false,
-                keep_last_printed_line: false,
-                wall_maximum_resolution: scaled(0.5),
-                wall_maximum_deviation: scaled(0.025),
-            },
-        )?;
         let first = lines.len();
         let mut last_end = Point2 { x: 0, y: 0 };
-        for wall in walls.toolpaths.iter().flatten() {
-            if wall.junctions.len() < 2 {
-                continue;
-            }
-            let mut line = ThickPolyline {
-                points: wall.junctions.iter().map(|junction| junction.p).collect(),
-                widths: wall
-                    .junctions
-                    .windows(2)
-                    .flat_map(|pair| [pair[0].w as f64, pair[1].w as f64])
-                    .collect(),
-                open_ends: (true, true),
-            };
-            let count = line.points.len();
-            let closed = wall.is_closed
-                && line.points[0] == line.points[count - 1]
-                && line.widths[0] == line.widths[line.widths.len() - 1];
-            if closed {
-                // From the point nearest where the last line ended,
-                // the first being as near the origin as the reference
-                // has every one.
-                line.points.pop();
-                let nearest = (0..line.points.len())
-                    .min_by_key(|&at| {
-                        let (dx, dy) = (
-                            i128::from(line.points[at].x - last_end.x),
-                            i128::from(line.points[at].y - last_end.y),
-                        );
-                        dx * dx + dy * dy
-                    })
-                    .unwrap_or(0);
-                line.points.rotate_left(nearest);
-                line.widths.rotate_left(2 * nearest);
-                line.points.push(line.points[0]);
-            }
-            last_end = line.points[line.points.len() - 1];
-            if closed {
-                clip_end(&mut line, scaled(narrow.seam_gap) as f64);
-            }
-            if line.points.len() >= 2 {
-                lines.push(line);
-            }
+        // The reference's own transition length, whatever the nozzle
+        // (`WallToolPathsParams`'s default).
+        for wall in walls(piece, spacing, flow.height, nozzle, 0.4)? {
+            lines.extend(wall.laid_from(&mut last_end, scaled(narrow.seam_gap) as f64));
         }
         // Each after the one that starts nearest it. The reference
         // orders them by its chain of nearest pairs
@@ -583,9 +535,111 @@ pub(crate) fn loops(
     Ok(paths)
 }
 
+/// A wall that helps to fill an area.
+pub(crate) struct Wall {
+    /// How many walls lie between it and the area's edge.
+    pub inset: usize,
+    closed: bool,
+    line: ThickPolyline,
+}
+
+impl Wall {
+    /// The line it is laid as. A loop is begun at its point nearest
+    /// `last_end`, where the line before it ended, and stops `gap` units
+    /// short of where it began; nothing is left of one no longer than
+    /// that. The first is begun as near the origin as the reference has
+    /// every one.
+    pub fn laid_from(self, last_end: &mut Point2, gap: f64) -> Option<ThickPolyline> {
+        let mut line = self.line;
+        if self.closed {
+            line.points.pop();
+            let nearest = (0..line.points.len())
+                .min_by_key(|&at| {
+                    let (dx, dy) = (
+                        i128::from(line.points[at].x - last_end.x),
+                        i128::from(line.points[at].y - last_end.y),
+                    );
+                    dx * dx + dy * dy
+                })
+                .unwrap_or(0);
+            line.points.rotate_left(nearest);
+            line.widths.rotate_left(2 * nearest);
+            line.points.push(line.points[0]);
+        }
+        *last_end = line.points[line.points.len() - 1];
+        if self.closed {
+            clip_end(&mut line, gap);
+        }
+        (line.points.len() >= 2).then_some(line)
+    }
+}
+
+/// Walls of changing width, `spacing` units apart and as many as fit in
+/// `piece`, whose edge is the outermost's outer side; `transition` is how
+/// long in mm a change in their number takes.
+pub(crate) fn walls(
+    piece: &ExPolygon,
+    spacing: Coord,
+    height: f64,
+    nozzle: f64,
+    transition: f64,
+) -> Result<Vec<Wall>, crate::FillError> {
+    let Some((low, high)) = bounds(&piece.contour) else {
+        return Ok(Vec::new());
+    };
+    let loops = ((high.x - low.x).max(high.y - low.y) / spacing + 1) as usize;
+    let walls = edge_arachne::generate(
+        std::slice::from_ref(piece),
+        &edge_arachne::Params {
+            bead_width_0: spacing,
+            bead_width_x: spacing,
+            inset_count: loops,
+            wall_0_inset: 0,
+            layer_height: height,
+            min_bead_width: (0.85 * nozzle) as f32,
+            min_feature_size: (0.25 * nozzle) as f32,
+            // The reference's own, whatever the walls are set to
+            // (`WallToolPathsParams`'s defaults).
+            min_length_factor: 0.5,
+            wall_transition_length: transition as f32,
+            wall_transition_angle: 10.0,
+            wall_transition_filter_deviation: (0.25 * nozzle) as f32,
+            wall_distribution_count: 1,
+            is_top_or_bottom_layer: false,
+            keep_last_printed_line: false,
+            wall_maximum_resolution: scaled(0.5),
+            wall_maximum_deviation: scaled(0.025),
+        },
+    )?;
+    Ok(walls
+        .toolpaths
+        .iter()
+        .flatten()
+        .filter(|wall| wall.junctions.len() >= 2)
+        .map(|wall| {
+            let line = ThickPolyline {
+                points: wall.junctions.iter().map(|junction| junction.p).collect(),
+                widths: wall
+                    .junctions
+                    .windows(2)
+                    .flat_map(|pair| [pair[0].w as f64, pair[1].w as f64])
+                    .collect(),
+                open_ends: (true, true),
+            };
+            Wall {
+                inset: wall.inset_idx,
+                closed: wall.is_closed
+                    && line.points[0] == line.points[line.points.len() - 1]
+                    && line.widths[0] == line.widths[line.widths.len() - 1],
+                line,
+            }
+        })
+        .collect())
+}
+
 /// Puts lines in the order of a walk from the first to whichever starts
 /// nearest the start of the one before.
-fn nearest_next(lines: &mut [ThickPolyline]) {
+pub(crate) fn nearest_next(lines: &mut [ThickPolyline]) {
     for done in 1..lines.len() {
         let from = lines[done - 1].points[0];
         let nearest = (done..lines.len())
@@ -646,6 +700,15 @@ mod tests {
         assert_eq!(split(&square, SPACING, 0.0).unwrap(), None);
         assert_eq!(split(&square, SPACING, FRAC_PI_2).unwrap(), None);
         assert_eq!(split(&[], SPACING, 0.0).unwrap(), None);
+    }
+
+    #[test]
+    fn beside_loops_only_what_is_under_two_lines_wide_is_narrow() {
+        let told = |y| split_for_loops(&[rect(0.0, 0.0, 20.0, y)], SPACING).unwrap();
+        assert_eq!(told(1.0), None);
+        let thin = told(0.7).unwrap();
+        assert!(thin.wide.is_empty());
+        assert!((area(&thin.narrow) - 14.0).abs() < 1e-6);
     }
 
     #[test]

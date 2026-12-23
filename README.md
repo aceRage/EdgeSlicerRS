@@ -115,7 +115,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   ("Quality" to "Others", 433 options, drawn from data made from its
   source), any of which is set over the preset for the project, with a
   mark on each option the engine does not read and the engine's note on
-  each it follows in part; the scene in 3D: the printer's bed (the vendor's model
+  each it follows in part; the speeds for Standard and for High flow
+  nozzles apart ("Standard flow", "High flow", "Both", and each nozzle
+  where the process has values for each), an object's own too; the scene in 3D: the printer's bed (the vendor's model
   and picture of it where its profile has them), every plate of the
   project where the C++ application stands it, each object in its
   filaments' colours, painted colours included; a click selects an
@@ -148,8 +150,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   and the Elegoo Centauri Carbon ("Elegoo Link"); `src/hosts/`, with a
   mock of each printer in the tests. Nothing is asked of a printer
   unless the person asks. "Upload and Print" to a U1 reads what its four
-  toolheads hold, offers each filament the toolhead nearest its colour
-  (to be changed by hand), refuses an empty toolhead unless told to go
+  toolheads hold, offers each filament the slice prints in (a support's,
+  raft's or brim's too) the toolhead nearest its colour (to be changed by
+  hand), refuses an empty toolhead unless told to go
   on, and sends the U1's own "Print Preferences" (Auto Leveling,
   Extrusion Flow Calibration, Time-lapse Camera). A Bambu Lab printer's
   plate goes to the person's own Bambu Connect ("Send to Bambu
@@ -994,7 +997,8 @@ Known gap: typed settings (values are text until a stage needs them).
   1.4 and 1.7% short before). `top_surface_pattern`,
   `bottom_surface_pattern` and `internal_solid_infill_pattern` say whether
   lines are joined (`monotonic`, `rectilinear`) or left separate
-  (`monotonicline`); any other pattern is laid as joined lines, with a
+  (`monotonicline`), or are loops along the edge (`concentric`, below);
+  any other pattern is laid as joined lines, with a
   note, but `archimedeanchords` on a top surface, which is laid as the
   reference lays it (FillPlanePath.cpp: the spiral about the middle of the
   surface's own bounds, a quarter turn on from `solid_infill_direction`,
@@ -3386,6 +3390,39 @@ gyroid's waves a quarter turn on, both to within 0.04 mm. Metres of sparse fill 
 5.39 / 5.42, 9.98 / 10.01, 18.25 / 18.38; 97 to 99% of ours lies within
 0.05 mm of the reference's.
 
+`sparse_infill_rotate_template` and `solid_infill_rotate_template` turn
+the fill from layer to layer in the reference's small language of angles,
+ranges and curves (`calculate_infill_rotation_angle`; `turns.rs`), the
+ironing and the bridges over the fill with it; the old switch
+`rotate_solid_infill_direction`, which 128 of the library's profiles
+still carry, is read as `0,90`. Metres of sparse fill on `steps` at 20%,
+and the share of ours within 0.05 mm of the reference's:
+
+| Pattern, template | C++ slicer / this engine | together |
+|---|---|---|
+| rectilinear, `+30` | 10.22 / 10.23 | 99.7% |
+| the same on a raft of 3 | 10.22 / 10.23 | 99.7% |
+| aligned rectilinear, `+360~100%` | 10.42 / 10.42 | 100% |
+| zigzag, `0,25,50` | 10.14 / 10.14 | 100% |
+| grid, `+30/50%` | 10.15 / 10.19 | 97.7% |
+| gyroid, `+10/10` | 9.90 / 9.89 | 99.4% |
+| honeycomb, `0,20` | 12.57 / 12.56 | 97.7% |
+| crosshatch, `+15#5` | 10.03 / 10.04 | 97.7% |
+| Hilbert curve, `0,30` | 10.61 / 10.60 | 99.7% |
+
+Solid fill by `0,90` is 13.73 m on both sides and its ironing 7.19. Some
+of the bridge over infill on the turned grid (2.75 / 2.59 m) runs in
+another of the grid's directions, as on other near-square ones. Not as
+the reference, which there does not do what its own description says: a
+range counted in shell layers after a curve (`+45/B`), a range that is no
+whole number of layers or runs past the top, a repeated step after a
+first layer of another height, and a template with nothing left to lay
+(`90!, +30*`), on which the reference never comes back. A bridge over 3D
+honeycomb and crosshatch goes by the template's direction beneath it, not
+by `infill_direction`; and the narrow parts of solid fill are told from
+the wide along the lines as they are laid, where the reference takes
+every odd layer a quarter turn off.
+
 In metres, C++ slicer / this engine:
 
 | Part, set | Sparse infill | Bridge over infill |
@@ -4205,8 +4242,8 @@ it as the first ironing line begins and as the next line of another
 kind does; the file has no `;HEIGHT:` comment under `;TYPE:Ironing`
 (this engine writes a layer's height once, at its start); where the
 loops of a `concentric` area fall into several nests each is taken
-nearest first; `solid_infill_rotate_template` and
-`align_infill_direction_to_model` are noted and not followed;
+nearest first; `align_infill_direction_to_model` is noted and not
+followed;
 ironing the dense top of a support (`support_ironing`) is noted by the
 supports and not done; and the reference's dithering of ironing
 through an image is not here. The ironing flow calibration's ramp is
@@ -4326,9 +4363,31 @@ together: their lines are at the reference's offsets, but in areas as
 small as a letter's the runs along the walls that join them are much of
 the plastic, and they are not always taken along the same wall.
 
-Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`,
-`concentric` and `spiralinset`. `sparse_infill_rotate_template`,
-`infill_complete_top` (the closed tops of 3D honeycomb cells) and
+`concentric` is laid as sparse fill, on top and bottom surfaces and as
+solid fill inside (FillConcentric.cpp; `concentric.rs`): loops of one
+width where they lie apart, walls of changing width where the area is
+filled full, on top and bottom in the order of `top_surface_fill_order`
+and `bottom_surface_fill_order`. Metres, C++ slicer / this engine, and
+the share of ours within 0.05 mm of the reference's, all four patterns
+`concentric`:
+
+| | `steps`, 20% | together | `benchy`, 15% | together |
+|---|---|---|---|---|
+| top surface | 2.89 / 2.89 | 100% | 3.50 / 3.50 | 99.8% |
+| bottom surface | 2.16 / 2.16 | 100% | 0.46 / 0.46 | 99.0% |
+| solid fill inside | 13.79 / 13.76 | 100% | 21.44 / 21.46 | 99.3% |
+| sparse fill | 10.42 / 10.48 | 98.7% | 19.03 / 19.01 | 98.2% |
+| bridge over infill | 2.71 / 2.46 | | 3.63 / 3.57 | |
+
+The bridges over infill of `steps` run along the other pair of the loops'
+sides on two layers, where the area is near square; not explained. Not as
+the reference: a wall that is no loop keeps its whole length, where there
+it loses the seam gap; and a bottom surface on supports takes the order
+set for bottoms, which there it does not. `contourconcentric` is laid as
+straight lines, with a note.
+
+Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`
+and `spiralinset`. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and
 not followed, and `line` is noted as laid like `rectilinear`; the

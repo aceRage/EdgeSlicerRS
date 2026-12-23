@@ -245,7 +245,7 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
                 kind: part.kind,
                 name: part.name.clone().unwrap_or_default(),
                 filament,
-                settings: part.settings(),
+                settings: edge_config::renamed(part.settings()),
                 mesh,
                 cut,
             });
@@ -266,7 +266,7 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
             object: place - 1,
             name: object.name.clone().unwrap_or_default(),
             filament: object.filament,
-            settings: object.settings(),
+            settings: edge_config::renamed(object.settings()),
             volumes,
             support_paint,
             layer_height_profile: object.layer_height_profile(),
@@ -276,7 +276,7 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
                 .map(|range| edge_3mf::LayerRange {
                     min_z: range.min_z + bottom,
                     max_z: range.max_z + bottom,
-                    ..range
+                    settings: edge_config::renamed(range.settings),
                 })
                 .collect(),
         });

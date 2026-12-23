@@ -30,7 +30,10 @@ use edge_config::{Settings, Value as Setting};
 use edge_engine::{Bed, LayerRange, Model, PartKind, SettingChange};
 use serde_json::{Value, json};
 
-use super::{Book, Described, address, checked, held, needs, overrides, pages, rules, shown, tr};
+use super::flows::{self, Layout, View};
+use super::{
+    Book, Described, address, checked, held, needs, overrides, pages, rules, shown, shown_text, tr,
+};
 use crate::api::{Session, lock, needed, whole};
 
 /// The words of this work that are not the reference's, in one place.
@@ -307,7 +310,8 @@ impl Session {
         let file = file.ok_or("the project has no objects")?;
         let item = found(&file.model, named)?;
         let (global, filaments) = global(self, id)?;
-        Ok(described(id, named, &item, &global, filaments))
+        let view = View::of(args)?;
+        Ok(described(id, named, &item, &global, filaments, view))
     }
 
     /// What setting an item's option (`key`, `value`; null for its
@@ -333,11 +337,14 @@ impl Session {
         };
         let answers = needs::answers(args)?;
         let (global, filaments) = global(self, id)?;
-        let parent = match kind {
-            ItemKind::Object => global,
+        let parent_all = match kind {
+            ItemKind::Object => global.clone(),
             _ => laid_over(&global, &item.object_own),
         };
-        let mut settled = laid_over(&parent, &item.own);
+        // Of the values for each nozzle flow, those the page shows.
+        let (layout, view) = (Layout::of(&global), View::of(args)?);
+        let parent = layout.as_seen(&parent_all, view);
+        let mut settled = layout.as_seen(&laid_over(&parent_all, &item.own), view);
         let set = match args.get("value") {
             None => return Err("value was not given".into()),
             Some(Value::Null) => parent.get(key).cloned(),
@@ -415,7 +422,14 @@ impl Session {
 }
 
 /// The answer of `item_settings`.
-fn described(id: u32, named: Named, item: &Found, global: &Settings, filaments: usize) -> Value {
+fn described(
+    id: u32,
+    named: Named,
+    item: &Found,
+    global: &Settings,
+    filaments: usize,
+    view: View,
+) -> Value {
     let kind = named.kind();
     let book = pages(Book::Process);
     let keys = allowed(kind);
@@ -426,10 +440,18 @@ fn described(id: u32, named: Named, item: &Found, global: &Settings, filaments: 
         _ => laid_over(global, &item.object_own),
     };
     let effective = laid_over(&parent, &item.own);
+    let layout = Layout::of(global);
     let shown_in = |settings: &Settings, key: &str| -> Option<String> {
         let option = book.options.get(key)?;
-        settings.get(key).map(|value| shown(option, value))
+        let value = settings.get(key)?;
+        if layout.holds(key) {
+            let place = *layout.seen(Some(value), view).first()?;
+            return flows::shown_place(&layout, option, Some(value), place);
+        }
+        Some(shown(option, value))
     };
+    // Where the item's own list has a value of its own.
+    let mut changed = BTreeSet::new();
     let values: BTreeMap<&str, String> = keys
         .iter()
         .filter_map(|key| Some((key.as_str(), shown_in(&parent, key)?)))
@@ -440,13 +462,25 @@ fn described(id: u32, named: Named, item: &Found, global: &Settings, filaments: 
         .filter(|(key, _)| offered.contains(key.as_str()))
         .filter_map(|(key, value)| {
             let option = book.options.get(key.as_str())?;
-            Some((
-                key.as_str(),
-                shown(option, &edge_config::deserialized(value)),
-            ))
+            let value = edge_config::deserialized(value);
+            if layout.holds(key) {
+                let places = own_places(&layout, &value, parent.get(key));
+                changed.extend(places.iter().copied());
+                let seen = layout.seen(Some(&value), view);
+                if !seen.iter().any(|place| places.contains(place)) {
+                    return None;
+                }
+                let text = layout.get(Some(&value), *seen.first()?)?;
+                return Some((key.as_str(), shown_text(option, &text)));
+            }
+            Some((key.as_str(), shown(option, &value)))
         })
         .collect();
-    let toggles = rules::toggles(&effective, filaments, false);
+    let touched: BTreeSet<&str> = (item.own.iter())
+        .map(|(key, _)| key.as_str())
+        .filter(|key| offered.contains(key))
+        .collect();
+    let toggles = rules::toggles(&layout.as_seen(&effective, view), filaments, false);
     let hidden: Vec<&str> = keys
         .iter()
         .map(String::as_str)
@@ -484,7 +518,7 @@ fn described(id: u32, named: Named, item: &Found, global: &Settings, filaments: 
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|key| own.contains_key(key))
+            .filter(|key| touched.contains(key))
             .count();
         counts.insert(title.to_owned(), on);
     }
@@ -493,7 +527,7 @@ fn described(id: u32, named: Named, item: &Found, global: &Settings, filaments: 
             .lines
             .iter()
             .flatten()
-            .filter(|key| own.contains_key(key.as_str()))
+            .filter(|key| touched.contains(key.as_str()))
             .count();
         counts.insert(page.title.clone(), on);
     }
@@ -515,7 +549,8 @@ fn described(id: u32, named: Named, item: &Found, global: &Settings, filaments: 
         "keys": keys,
         "values": values,
         "set": own,
-        "changed": own.len(),
+        "changed": touched.len(),
+        "flows": layout.json(&effective, view, 0, &changed),
         "hidden": hidden,
         "off": off,
         "unread": unread,
@@ -525,6 +560,19 @@ fn described(id: u32, named: Named, item: &Found, global: &Settings, filaments: 
         "counts": counts,
         "refused": null,
     })
+}
+
+/// The values of an item's own list that are its own: those that differ
+/// from its parent's, or all of them where none does (it was set to what
+/// its parent has). The rest came along with the list, which the project
+/// file holds whole.
+fn own_places(layout: &Layout, own: &Setting, parent: Option<&Setting>) -> Vec<flows::Place> {
+    let all = layout.places(Some(own));
+    let differ: Vec<flows::Place> = (all.iter())
+        .filter(|place| layout.get(Some(own), **place) != layout.get(parent, **place))
+        .copied()
+        .collect();
+    if differ.is_empty() { all } else { differ }
 }
 
 fn reasons_differ(why: &BTreeMap<&str, String>) -> bool {
@@ -637,25 +685,64 @@ pub(crate) fn apply(
             if let Some(why) = option.fixed {
                 return Err(format!("{} cannot be changed here. {why}", option.label));
             }
+            let (layout, view) = (Layout::of(global), View::of(args)?);
+            let parent = match kind {
+                ItemKind::Object => global.clone(),
+                _ => laid_over(global, &item.object_own),
+            };
             match args.get("value") {
                 None => return Err("value was not given".into()),
                 // The arrow: the value goes back to the one over it.
                 Some(Value::Null) => {
-                    if !item.own.iter().any(|(held, _)| held == key) {
+                    let Some((_, own)) = item.own.iter().find(|(held, _)| held == key) else {
                         return Ok(None);
+                    };
+                    // One flow's value goes back; the list stays while
+                    // another's is the item's own (Tab.cpp l.5896,
+                    // `flow_variant_slots_differ`).
+                    let mut kept = None;
+                    if layout.holds(key) {
+                        let mut own = edge_config::deserialized(own);
+                        let places = own_places(&layout, &own, parent.get(key));
+                        let seen = layout.seen(Some(&own), view);
+                        if !places.iter().any(|place| seen.contains(place)) {
+                            return Ok(None);
+                        }
+                        for place in &seen {
+                            if let Some(back) = layout
+                                .get(parent.get(key), *place)
+                                .and_then(|text| layout.with(Some(&own), *place, text))
+                            {
+                                own = back;
+                            }
+                        }
+                        if places.iter().any(|place| {
+                            !seen.contains(place)
+                                && layout.get(Some(&own), *place)
+                                    != layout.get(parent.get(key), *place)
+                        }) {
+                            kept = Some(edge_config::serialized(key, &own));
+                        }
                     }
-                    changes.push((key.to_owned(), None));
+                    changes.push((key.to_owned(), kept));
                 }
                 Some(value) => {
                     let value = checked(option, value)?;
                     // In the shape the value over it has (a list with a
                     // value for each nozzle flow stays one), as the
-                    // reference's config would write it.
-                    let parent = match kind {
-                        ItemKind::Object => global.clone(),
-                        _ => laid_over(global, &item.object_own),
+                    // reference's config would write it. Of a list with a
+                    // value for each nozzle flow, those the page shows.
+                    let setting: Setting = if layout.holds(key) {
+                        let own = (item.own.iter().find(|(held, _)| held == key))
+                            .map(|(_, own)| edge_config::deserialized(own));
+                        let mut now = own.or_else(|| parent.get(key).cloned());
+                        for place in layout.seen(now.as_ref(), view) {
+                            now = layout.with(now.as_ref(), place, value.clone()).or(now);
+                        }
+                        now.ok_or_else(|| format!("there is no value of {key} to set"))?
+                    } else {
+                        held(option, &value, parent.get(address(key).0))
                     };
-                    let setting: Setting = held(option, &value, parent.get(address(key).0));
                     let text = edge_config::serialized(key, &setting);
                     if item
                         .own
@@ -680,10 +767,6 @@ pub(crate) fn apply(
                     .filter(|_| allowed(kind).contains(key))
                     .ok_or_else(|| format!("{key} {} {}", words::NOT_ON_THIS_ITEM, kind.said()))?;
                 let value = checked(option, value)?;
-                let parent = match kind {
-                    ItemKind::Object => global.clone(),
-                    _ => laid_over(global, &item.object_own),
-                };
                 let text =
                     edge_config::serialized(key, &held(option, &value, parent.get(key.as_str())));
                 changes.retain(|(changed, _)| changed != key);
