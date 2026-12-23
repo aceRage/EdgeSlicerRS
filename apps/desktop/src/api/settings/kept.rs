@@ -10,6 +10,7 @@ use edge_config::{Settings, Value as Setting};
 use serde_json::{Value, json};
 
 use super::super::i18n::{fill, tr};
+use super::flows::{Layout, View, split};
 use super::{
     Asked, Book, Session, address, held, lock, over_of, pages, preset_values, printer_rules,
     unescaped, values_in,
@@ -26,12 +27,28 @@ pub(in crate::api) fn with_edits(
     own: &BTreeMap<String, String>,
 ) -> Settings {
     let defaults = edge_config::reference_defaults();
+    let layout = match book {
+        Book::Process => Layout::of(preset),
+        _ => Layout::default(),
+    };
     let mut out = preset.clone();
     for (name, value) in own {
         let (key, extruder) = address(name);
         let Some(option) = pages(book).options.get(key) else {
             continue;
         };
+        // A process's value for one nozzle flow, in its place of the list.
+        if book == Book::Process && name.contains('#') {
+            let now = out.get(key).or_else(|| defaults.get(key));
+            let set = split(name)
+                .1
+                .filter(|_| layout.takes(name, preset))
+                .and_then(|place| layout.with(now, place, value.clone()));
+            if let Some(set) = set {
+                out.insert(key, set);
+            }
+            continue;
+        }
         let under = preset.get(key).or_else(|| defaults.get(key));
         let mut setting = match extruder {
             Some(extruder) => {
@@ -99,6 +116,8 @@ struct Row {
 fn by_page(
     book: Book,
     extruders: usize,
+    // A process setting's names, where it has a value for each flow.
+    apart: impl Fn(&str) -> Vec<String>,
     differs: impl Fn(&str) -> Option<(String, String)>,
 ) -> Value {
     let described = pages(book);
@@ -118,20 +137,23 @@ fn by_page(
                         .flatten()
                         .filter_map(Value::as_str)
                     {
-                        let name = if per_extruder {
-                            format!("{key}#{extruder}")
-                        } else {
-                            key.to_owned()
-                        };
-                        if !seen.insert(name.clone()) {
-                            continue;
+                        let mut names = apart(key);
+                        if per_extruder {
+                            names = vec![format!("{key}#{extruder}")];
+                        } else if names.is_empty() {
+                            names = vec![key.to_owned()];
                         }
-                        if let Some((old, new)) = differs(&name) {
-                            rows.push(Row {
-                                key: name,
-                                old,
-                                new,
-                            });
+                        for name in names {
+                            if !seen.insert(name.clone()) {
+                                continue;
+                            }
+                            if let Some((old, new)) = differs(&name) {
+                                rows.push(Row {
+                                    key: name,
+                                    old,
+                                    new,
+                                });
+                            }
                         }
                     }
                 }
@@ -145,7 +167,15 @@ fn by_page(
                                     .options
                                     .get(address(&row.key).0)
                                     .map_or(row.key.clone(), |option| option.label.clone());
-                                json!({ "key": row.key, "label": label, "old": row.old, "new": row.new })
+                                // The words after the label are ids of
+                                // their own: the page puts them in the
+                                // language ("Outer wall (High flow, 2)").
+                                let place = split(&row.key).1;
+                                json!({
+                                    "key": row.key, "label": label, "old": row.old, "new": row.new,
+                                    "flow": place.map(|place| place.flow.label()),
+                                    "nozzle": place.map(|place| place.nozzle + 1).filter(|n| *n > 1),
+                                })
                             })
                             .collect::<Vec<_>>(),
                     }));
@@ -171,7 +201,13 @@ pub(in crate::api) fn changes(
     own: &BTreeMap<String, String>,
     extruders: usize,
 ) -> Value {
-    by_page(book, extruders, |name| {
+    let apart = |key: &str| -> Vec<String> {
+        (own.keys())
+            .filter(|name| book == Book::Process && address(name).0 == key)
+            .cloned()
+            .collect()
+    };
+    by_page(book, extruders, apart, |name| {
         let new = own.get(name)?;
         let old = preset_values.get(name).cloned().unwrap_or_default();
         Some((old, new.clone()))
@@ -181,11 +217,23 @@ pub(in crate::api) fn changes(
 /// Where two presets of a kind differ, each as the pages show it: the
 /// list of "Compare presets". Of a filament, the first filament's.
 pub(in crate::api) fn differences(book: Book, left: &Settings, right: &Settings) -> Value {
-    let asked = Asked { book, filament: 0 };
+    let asked = Asked {
+        book,
+        filament: 0,
+        view: View::default(),
+    };
     let (old, new) = (values_in(asked, Some(left)), values_in(asked, Some(right)));
     let extruders = printer_rules::extruders(left).max(printer_rules::extruders(right));
     let pages_kind = pages(book);
-    by_page(book, extruders, |name| {
+    // Told apart where both have a value for each flow; else by the first.
+    let told = |key: &str| -> Vec<String> {
+        (old.keys())
+            .filter(|name| book == Book::Process && split(name).1.is_some())
+            .filter(|name| address(name).0 == key && new.contains_key(*name))
+            .cloned()
+            .collect()
+    };
+    by_page(book, extruders, told, |name| {
         pages_kind.options.get(address(name).0)?;
         let (a, b) = (old.get(name), new.get(name));
         if a == b {
@@ -226,9 +274,14 @@ impl Session {
         };
         let asked = Self::asked(args, book, filaments)?;
         let basis = self.basis(&choices, file.as_deref())?;
-        let own = over_of(&choices, book, asked.filament)
+        let mut own = over_of(&choices, book, asked.filament)
             .cloned()
             .unwrap_or_default();
+        if book == Book::Process {
+            let (process, layout) = basis.flows();
+            own = layout.spread(&own, process);
+            own.retain(|name, _| layout.takes(name, process));
+        }
         let values = preset_values(asked, &choices, &basis);
         let extruders = basis
             .chosen

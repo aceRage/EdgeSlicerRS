@@ -214,6 +214,11 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
         r#"{"initial_layer_print_height": "0.1"}"#,
         "first layer too thin",
     );
+    refused(
+        &apart,
+        r#"{"sparse_infill_rotate_template": "0,30"}"#,
+        "rotation template",
+    );
     refused(&two_blocks(dir.path(), 2.2, false), "{}", "both nozzles");
     // Of one object only: it is laid out by itself, and what it is refused
     // for has to be seen all the same.

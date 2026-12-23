@@ -301,6 +301,12 @@ settings of its own. Beside it, what the section is now about
 A switch (above) stays for a thing that is on or off; this is for which
 of two.
 
+The same control stands over the "Speed" page (`#process-flows`) for whose
+speeds are shown: the nozzles, where they have their own, then "Standard
+flow", "High flow" and "Both". A `.dots` in a button holds a 6 px dot in the
+colour of each filament that prints with those values; the `.set` mark
+stands clear of it.
+
 ### Tabs
 
 ```html

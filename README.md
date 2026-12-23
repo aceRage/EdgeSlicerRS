@@ -115,7 +115,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   ("Quality" to "Others", 433 options, drawn from data made from its
   source), any of which is set over the preset for the project, with a
   mark on each option the engine does not read and the engine's note on
-  each it follows in part; the scene in 3D: the printer's bed (the vendor's model
+  each it follows in part; the speeds for Standard and for High flow
+  nozzles apart ("Standard flow", "High flow", "Both", and each nozzle
+  where the process has values for each), an object's own too; the scene in 3D: the printer's bed (the vendor's model
   and picture of it where its profile has them), every plate of the
   project where the C++ application stands it, each object in its
   filaments' colours, painted colours included; a click selects an
@@ -148,8 +150,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   and the Elegoo Centauri Carbon ("Elegoo Link"); `src/hosts/`, with a
   mock of each printer in the tests. Nothing is asked of a printer
   unless the person asks. "Upload and Print" to a U1 reads what its four
-  toolheads hold, offers each filament the toolhead nearest its colour
-  (to be changed by hand), refuses an empty toolhead unless told to go
+  toolheads hold, offers each filament the slice prints in (a support's,
+  raft's or brim's too) the toolhead nearest its colour (to be changed by
+  hand), refuses an empty toolhead unless told to go
   on, and sends the U1's own "Print Preferences" (Auto Leveling,
   Extrusion Flow Calibration, Time-lapse Camera). A Bambu Lab printer's
   plate goes to the person's own Bambu Connect ("Send to Bambu
@@ -994,7 +997,8 @@ Known gap: typed settings (values are text until a stage needs them).
   1.4 and 1.7% short before). `top_surface_pattern`,
   `bottom_surface_pattern` and `internal_solid_infill_pattern` say whether
   lines are joined (`monotonic`, `rectilinear`) or left separate
-  (`monotonicline`); any other pattern is laid as joined lines, with a
+  (`monotonicline`), or are loops along the edge (`concentric`, below);
+  any other pattern is laid as joined lines, with a
   note, but `archimedeanchords` on a top surface, which is laid as the
   reference lays it (FillPlanePath.cpp: the spiral about the middle of the
   surface's own bounds, a quarter turn on from `solid_infill_direction`,
@@ -1548,9 +1552,15 @@ Known gap: typed settings (values are text until a stage needs them).
     the bed is waited for and every nozzle in use set ahead of it, as in
     the reference, and the first filament's nozzle waited for after it,
     which the reference does for Bambu Lab's printers only.
+  - The bed is heated for the hottest filament printed on the first layer,
+    of every copy's where they are printed one after another
+    (`get_bed_temperature_max`; the start G-code's
+    `bed_temperature_initial_layer_single`), whichever comes first there.
   - The chamber is heated only on a printer that can
     (`support_chamber_temp_control`), and not waited for on Bambu Lab's;
-    a note says so where a filament asks for it.
+    a note says so where a filament asks for it. What the start G-code is
+    told of it (`overall_chamber_temperature`, `chamber_cooling_mode`)
+    goes by the filaments printed, not by all that are loaded.
   - Object by object, the head goes 3 mm over the tallest copy before the
     end G-code where the last one is lower.
   - The first travel after a timelapse picture that moves nothing goes
@@ -1741,6 +1751,14 @@ Known gap: typed settings (values are text until a stage needs them).
     again within `preheat_time` is not cooled at all (GCodeProcessor.cpp
     `process_line_T`); a tool not needed again is switched off. After the
     change G-code the fans go back to the layer's speeds.
+  - After a change the head is taken to be at the height the change G-code's
+    moves leave it at, never at the layer's. Left on the layer, by a plain
+    tool command or a template that comes back down, it is lifted before
+    it goes anywhere, by the lift of the retraction before the change
+    (GCodeWriter.cpp `travel_to_xyz`, `m_to_lift`); left higher it goes
+    across as it is, where the reference lifts it once more. Left below
+    the layer it comes up to it first, lift or none, where the reference
+    goes across below.
   - Filament presets are named one for each filament (`--filament`
     given again for filament 2, and so on). One alone is used for every
     filament, and a filament past the last named takes the last; a note
@@ -2415,7 +2433,10 @@ total and not for when to pre-heat, and in the filament used; each extruder's
 hotend cools and heats at the rate of its own nozzle variant
 (`hotend_cooling_rate`, `hotend_heating_rate`: on the H2C the right
 one's 3.4 and 13.3 °C/s), in the change G-code's waits (`SYNC T`), in the
-pre-heating and on the tower. On the H2C the templates read each rack
+pre-heating and on the tower. A temperature names the hotend by its
+physical number (`M104 T`, `physical_extruder_map`), never the filament,
+and before a copy printed after another only the hotend about to print is
+heated (GCode.cpp `temperature_tool_for_filament`). On the H2C the templates read each rack
 nozzle's own diameter and kind (`nozzle_diameter_at_nozzle_id`), and the
 start G-code those of the nozzle the first filament prints from. A size set
 for one nozzle in the project (`nozzle_diameter_override`,
@@ -2484,7 +2505,7 @@ to put the tower on the layer between and writes nothing there. Refused by
 name with such slabs, until
 they are done: an object printed from both nozzles, a prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
-slabs too), supports, a raft, printing object by object, spiral vase, Z contouring,
+slabs too), supports, a raft, a rotation template for the fill, printing object by object, spiral vase, Z contouring,
 ironing, counterbore bridging, layer heights, supports or a raft of an
 object's own, parts or modifiers with settings of their own in an object
 laid in slabs (parts in several filaments of the larger nozzle are laid),
@@ -2573,7 +2594,9 @@ change away from it (on the tower before its visit, or before the change
 without one); in a timelapse without a farthest point, before a change
 away from the photo nozzle; and at the layer's end where none was taken.
 A smooth timelapse with its tower takes it as each layer starts, at one
-spot for the whole print. The template is told the photo and active
+spot for the whole print. After a photo inside a change the head goes to
+the tower at the height the change left it at, and down only there. The
+template is told the photo and active
 nozzles (`most_used_physical_extruder_id`, `curr_physical_extruder_id`),
 `timelapse_inline_photo`, `clear_to_x0` and the spot: the picker keeps
 it off the objects' boxes grown by `extruder_clearance_max_radius`
@@ -3384,6 +3407,39 @@ reference draws them on a raster of 0.4 mm, this engine as the plain
 gyroid's waves a quarter turn on, both to within 0.04 mm. Metres of sparse fill on `steps` at 10, 20 and 40%:
 5.39 / 5.42, 9.98 / 10.01, 18.25 / 18.38; 97 to 99% of ours lies within
 0.05 mm of the reference's.
+
+`sparse_infill_rotate_template` and `solid_infill_rotate_template` turn
+the fill from layer to layer in the reference's small language of angles,
+ranges and curves (`calculate_infill_rotation_angle`; `turns.rs`), the
+ironing and the bridges over the fill with it; the old switch
+`rotate_solid_infill_direction`, which 128 of the library's profiles
+still carry, is read as `0,90`. Metres of sparse fill on `steps` at 20%,
+and the share of ours within 0.05 mm of the reference's:
+
+| Pattern, template | C++ slicer / this engine | together |
+|---|---|---|
+| rectilinear, `+30` | 10.22 / 10.23 | 99.7% |
+| the same on a raft of 3 | 10.22 / 10.23 | 99.7% |
+| aligned rectilinear, `+360~100%` | 10.42 / 10.42 | 100% |
+| zigzag, `0,25,50` | 10.14 / 10.14 | 100% |
+| grid, `+30/50%` | 10.15 / 10.19 | 97.7% |
+| gyroid, `+10/10` | 9.90 / 9.89 | 99.4% |
+| honeycomb, `0,20` | 12.57 / 12.56 | 97.7% |
+| crosshatch, `+15#5` | 10.03 / 10.04 | 97.7% |
+| Hilbert curve, `0,30` | 10.61 / 10.60 | 99.7% |
+
+Solid fill by `0,90` is 13.73 m on both sides and its ironing 7.19. Some
+of the bridge over infill on the turned grid (2.75 / 2.59 m) runs in
+another of the grid's directions, as on other near-square ones. Not as
+the reference, which there does not do what its own description says: a
+range counted in shell layers after a curve (`+45/B`), a range that is no
+whole number of layers or runs past the top, a repeated step after a
+first layer of another height, and a template with nothing left to lay
+(`90!, +30*`), on which the reference never comes back. A bridge over 3D
+honeycomb and crosshatch goes by the template's direction beneath it, not
+by `infill_direction`; and the narrow parts of solid fill are told from
+the wide along the lines as they are laid, where the reference takes
+every odd layer a quarter turn off.
 
 In metres, C++ slicer / this engine:
 
@@ -4204,8 +4260,8 @@ it as the first ironing line begins and as the next line of another
 kind does; the file has no `;HEIGHT:` comment under `;TYPE:Ironing`
 (this engine writes a layer's height once, at its start); where the
 loops of a `concentric` area fall into several nests each is taken
-nearest first; `solid_infill_rotate_template` and
-`align_infill_direction_to_model` are noted and not followed;
+nearest first; `align_infill_direction_to_model` is noted and not
+followed;
 ironing the dense top of a support (`support_ironing`) is noted by the
 supports and not done; and the reference's dithering of ironing
 through an image is not here. The ironing flow calibration's ramp is
@@ -4325,9 +4381,31 @@ together: their lines are at the reference's offsets, but in areas as
 small as a letter's the runs along the walls that join them are much of
 the plastic, and they are not always taken along the same wall.
 
-Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`,
-`concentric` and `spiralinset`. `sparse_infill_rotate_template`,
-`infill_complete_top` (the closed tops of 3D honeycomb cells) and
+`concentric` is laid as sparse fill, on top and bottom surfaces and as
+solid fill inside (FillConcentric.cpp; `concentric.rs`): loops of one
+width where they lie apart, walls of changing width where the area is
+filled full, on top and bottom in the order of `top_surface_fill_order`
+and `bottom_surface_fill_order`. Metres, C++ slicer / this engine, and
+the share of ours within 0.05 mm of the reference's, all four patterns
+`concentric`:
+
+| | `steps`, 20% | together | `benchy`, 15% | together |
+|---|---|---|---|---|
+| top surface | 2.89 / 2.89 | 100% | 3.50 / 3.50 | 99.8% |
+| bottom surface | 2.16 / 2.16 | 100% | 0.46 / 0.46 | 99.0% |
+| solid fill inside | 13.79 / 13.76 | 100% | 21.44 / 21.46 | 99.3% |
+| sparse fill | 10.42 / 10.48 | 98.7% | 19.03 / 19.01 | 98.2% |
+| bridge over infill | 2.71 / 2.46 | | 3.63 / 3.57 | |
+
+The bridges over infill of `steps` run along the other pair of the loops'
+sides on two layers, where the area is near square; not explained. Not as
+the reference: a wall that is no loop keeps its whole length, where there
+it loses the seam gap; and a bottom surface on supports takes the order
+set for bottoms, which there it does not. `contourconcentric` is laid as
+straight lines, with a note.
+
+Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`
+and `spiralinset`. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and
 not followed, and `line` is noted as laid like `rectilinear`; the

@@ -10,7 +10,7 @@
 
 use edge_config::{Settings, Value};
 
-use crate::Failure;
+use crate::{Chosen, Failure, Overrides};
 
 /// Two nozzle sizes that are the same (ToolSlots.cpp `same_nozzle_diameter`).
 fn same(a: f64, b: f64) -> bool {
@@ -138,6 +138,13 @@ pub(crate) fn check_height(
     .into())
 }
 
+/// Whether a slice declares them ([`declare_flows`]): as the reference does
+/// to a preset, never to a project's settings as they are
+/// (BambuFlowSupport.cpp `derive`).
+pub(crate) fn declares_flows(chosen: &Chosen, overrides: &Overrides) -> bool {
+    chosen.process.is_some() || overrides.settings.get("filament_volume_type").is_some()
+}
+
 /// Declares the flows a process has values for, where it names them only by
 /// its slots (Bambu's: "Direct Drive Standard", "Direct Drive High Flow",
 /// ..), so that a filament at High Flow reads the High Flow ones
@@ -150,7 +157,11 @@ pub(crate) fn declare_flows(settings: &mut Settings) {
         .unwrap_or_default()
         .iter())
     .any(|flow| flow.trim() == "high_flow");
-    if !high || some("process_flow_support") {
+    // The default, "standard" alone, says nothing either
+    // (`flow_support_unauthored`).
+    let said = some("process_flow_support")
+        && settings.texts("process_flow_support") != Some(&["standard".to_owned()][..]);
+    if !high || said {
         return;
     }
     let kind = |slot: usize, flow: &str| {
@@ -298,6 +309,23 @@ mod tests {
         assert_eq!(read("standard", both), "200");
         let one = r#""Direct Drive Standard", "Direct Drive Standard", "Direct Drive Standard", "Direct Drive Standard""#;
         assert_eq!(read("high_flow", one), "200");
+    }
+
+    #[test]
+    fn standard_alone_says_no_flows_and_a_list_with_both_is_kept() {
+        let declared = |support: &str| {
+            let mut settings = Settings::from_json(&format!(
+                r#"{{"filament_volume_type": ["high_flow"], "process_flow_support": [{support}],
+                    "print_extruder_variant": ["Bowden Standard", "Bowden High Flow"]}}"#
+            ))
+            .unwrap();
+            declare_flows(&mut settings);
+            settings.texts("process_flow_support").unwrap().to_vec()
+        };
+        assert_eq!(declared(r#""standard""#), ["standard", "high_flow"]);
+        // What a process says of its own stays, in its own order.
+        let turned = r#""high_flow", "standard""#;
+        assert_eq!(declared(turned), ["high_flow", "standard"]);
     }
 
     #[test]

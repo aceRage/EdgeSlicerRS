@@ -557,7 +557,7 @@ impl Session {
         done.gcode
             .as_ref()
             .map_err(|_| tr("Cannot send the print job for empty plate"))?;
-        let used = self.plate_filaments(args, plate)?;
+        let used = super::print_host::printed_in(&done.sliced);
         let settings = &done.sliced.settings;
         let texts = |key: &str| {
             settings

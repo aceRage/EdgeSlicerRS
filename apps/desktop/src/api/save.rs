@@ -9,11 +9,15 @@
 //! set over them; or the presets chosen with what was set over those,
 //! complete, naming the presets and what was changed over each.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use edge_engine::{Changed, Model, Saving};
 use serde_json::{Value, json};
 
+use super::settings::Basis;
 use super::{Choices, File, Session, bed_of, lock, name_from_path, settings, shown};
 
 /// Where a project is offered to be saved when the person is asked: as
@@ -43,9 +47,15 @@ fn is_project(path: &Path) -> bool {
 }
 
 /// What was set by hand over each preset, by the reference's names.
-fn changed(choices: &Choices) -> Changed {
+fn changed(choices: &Choices, basis: &Basis) -> Changed {
+    let (process, layout) = basis.flows();
     Changed {
-        process: choices.over.keys().cloned().collect(),
+        process: (choices.over.keys())
+            .filter(|name| layout.takes(name, process))
+            .map(|name| settings::flows::split(name).0.to_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
         filaments: choices
             .filament_over
             .iter()
@@ -87,7 +97,7 @@ impl Session {
             let overrides = settings::overrides(choices, &basis);
             let settled = edge_engine::settled(&basis.chosen, &overrides, Some(own))
                 .map_err(|e| e.to_string())?;
-            let mut settings = edge_engine::own_settings(own, &settled, &changed(choices));
+            let mut settings = edge_engine::own_settings(own, &settled, &changed(choices, &basis));
             if from_colours {
                 for key in ["flush_volumes_matrix", "flush_multiplier"] {
                     if let Some(value) = settled.get(key) {
@@ -99,6 +109,13 @@ impl Session {
                 if let Some(value) = overrides.settings.get(key) {
                     settings.insert(key, value.clone());
                 }
+            }
+            // The flows a slice reads the process's values by.
+            let read = edge_engine::with_flows(&settled, &basis.chosen, &overrides);
+            if let Some(flows) = read.get("process_flow_support")
+                && settled.get("process_flow_support") != Some(flows)
+            {
+                settings.insert("process_flow_support", flows.clone());
             }
             if let Some(bed) = &choices.bed_type {
                 settings.insert("curr_bed_type", edge_config::Value::One(bed.clone()));
@@ -116,8 +133,12 @@ impl Session {
         let overrides = settings::overrides(choices, &basis);
         let settled = edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref())
             .map_err(|e| e.to_string())?;
+        // With the flows the slice reads the process's values by, as the
+        // reference has them on every preset it loads (Preset.cpp l.434):
+        // a project opened again is sliced by what it says itself.
+        let settled = edge_engine::with_flows(&settled, &basis.chosen, &overrides);
         Ok(Saving::Settings {
-            settings: edge_engine::project_settings(&settled, &changed(choices)),
+            settings: edge_engine::project_settings(&settled, &changed(choices, &basis)),
             presets: false,
         })
     }

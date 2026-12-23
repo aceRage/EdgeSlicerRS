@@ -7624,6 +7624,300 @@ fn two_nozzles_take_the_photo_at_the_farthest_point() {
     }
 }
 
+/// The heights of the moves across, once `text` has named one.
+fn heights_across(text: &str) -> Vec<f64> {
+    let mut z: Option<f64> = None;
+    let mut across = Vec::new();
+    for line in text.lines().filter(|line| line.starts_with("G1 ")) {
+        let code = line.split(';').next().unwrap();
+        if let Some(height) = code.split(' ').find_map(|word| word.strip_prefix('Z')) {
+            z = height.parse().ok();
+        }
+        if code.contains(" X") {
+            across.extend(z);
+        }
+    }
+    across
+}
+
+/// Three layers on Bambu's tower, each filled in filament 1 and then given
+/// its wall, the layer's farthest point, in filament 0, on the other nozzle.
+fn on_bambus_tower(settings: &mut [PrintSettings; 3]) -> String {
+    let at = |x: f64, y: f64| Point2::from_mm(x, y);
+    for s in settings.iter_mut() {
+        s.bambu_tower = true;
+        s.prime_tower = true;
+        s.retraction_length = 0.4;
+        s.machine_start_gcode = Some("M620 S1A\nT1 H-1\nM621 S1A".into());
+        s.change_filament_gcode = Some(
+            "; change [current_filament_id]>[next_filament_id]\nG1 Z{max_layer_z + 3.0} F1200\n\
+             T[next_filament_id] H[next_hotend]"
+                .into(),
+        );
+    }
+    let gcode = "; CP TOOLCHANGE START\n; WIPE_TOWER_START\n[filament_end_gcode]\n\
+                 [restore_layer_z_before_toolchange]\n[change_filament_gcode]\n\
+                 [deretraction_from_wipe_tower_generator]\n[filament_start_gcode]\nG4 S0\n\
+                 ; CP TOOLCHANGE WIPE\nG1 X9.000 Y2.000 E0.3000 F2000\n; CP TOOLCHANGE END\n";
+    let visits = [TowerVisit {
+        gcode: gcode.into(),
+        origin: [100.0, 50.0],
+        start: at(108.0, 52.0),
+        change_start: at(108.0, 52.0),
+        end: at(109.0, 52.0),
+        tool_change: true,
+        wipe_avoid_x: 163.5,
+        ..TowerVisit::default()
+    }];
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let fill = [line((20.0, 0.0), (30.0, 0.0), Role::SolidInfill)];
+    let bare = one_layer(&[], &[], &[])[0];
+    let plan: Vec<Layer<'_>> = (0..3)
+        .flat_map(|index| {
+            let z = 0.2 * (index + 1) as f64;
+            [
+                Layer {
+                    z,
+                    filament: 1,
+                    paths: &fill,
+                    visits: if index == 0 { &[] } else { &visits },
+                    ..bare
+                },
+                Layer {
+                    z,
+                    filament: 0,
+                    loops: &loops,
+                    islands: &[0..1],
+                    visits: &visits,
+                    ..bare
+                },
+            ]
+        })
+        .collect();
+    let mut out = Vec::new();
+    write_tools(&mut out, &plan, settings).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+/// The line behind a change on Bambu's tower is the acceleration of the
+/// travel to where the purge starts, or that travel where the printer is told
+/// no acceleration: it was lost, taken for the end of the fans' mark.
+#[test]
+fn nothing_is_lost_behind_a_change_on_bambus_tower() {
+    for acceleration in [0.0, 10000.0] {
+        let mut settings = two_nozzles();
+        for s in &mut settings {
+            s.default_acceleration = acceleration;
+            s.travel_acceleration = 9000.0;
+        }
+        let text = on_bambus_tower(&mut settings);
+        assert_eq!(text.matches("; change ").count(), 5, "{text}");
+        for change in text.split("; change ").skip(1) {
+            let to_tower = change.split("; CP TOOLCHANGE WIPE").next().unwrap();
+            assert!(to_tower.contains("G1 X108.000 Y52.000"), "{to_tower}");
+            let told = to_tower.contains("M204 S9000\nG1 X108.000");
+            assert_eq!(told, acceleration > 0.0, "{to_tower}");
+        }
+    }
+}
+
+/// The photo inside a change, on Bambu's tower, taken just after the change
+/// away from the photo nozzle (GCode.cpp `append_tcr`, `case_b_timelapse`):
+/// the head goes to the tower at the height the change's template left it
+/// at, 3 mm over the layer, and down only there. It was put down on the
+/// layer after the photo and crossed the plate there at travel speed.
+#[test]
+fn a_photo_inside_a_change_leaves_the_head_up() {
+    let mut settings = photographed(true);
+    for s in &mut settings {
+        s.time_lapse = s.time_lapse.take().map(|(photo, place)| {
+            let photo = format!("{photo}\nM9711 M0\nG1 Z{{max_layer_z + 3.0}} F1200");
+            (photo, place)
+        });
+    }
+    let text = on_bambus_tower(&mut settings);
+    let mut photos = 0;
+    for (index, change) in text.split("; change ").skip(1).enumerate() {
+        let to_tower = change.split("; CP TOOLCHANGE WIPE").next().unwrap();
+        photos += usize::from(change.starts_with("1>0") && to_tower.contains("; PHOTO"));
+        // Two changes a layer but for the first, which starts on 1.
+        let layer = 0.2 * (index.div_ceil(2) + 1) as f64;
+        let across = heights_across(to_tower);
+        assert!(!across.is_empty(), "{change}");
+        for z in across {
+            assert!(z >= layer + 3.0 - 1e-6, "at {z} over {layer}:\n{to_tower}");
+        }
+        // The tower's own lines are laid on its layer.
+        let last = (to_tower.lines().rev()).find(|line| line.contains(" Z"));
+        let down = format!("G1 Z{layer:.3}");
+        assert!(last.unwrap().starts_with(&down), "{to_tower}");
+    }
+    assert_eq!(photos, 3, "{text}");
+}
+
+/// A tool changed by a plain command leaves the head on the layer, and so
+/// does a template that comes back down: the lift the retraction before it
+/// asked for is made before the head goes anywhere (GCodeWriter.cpp
+/// `travel_to_xyz`, `m_to_lift`). One left higher goes across as it is.
+#[test]
+fn the_travel_after_a_change_is_lifted() {
+    let changed_to = |tool: usize, template: Option<&str>, z_hop: f64| {
+        let settings = [215.0, 215.0].map(|temperature| PrintSettings {
+            machine_start_gcode: Some("G28".into()),
+            change_filament_gcode: template.map(Into::into),
+            nozzle_temperature: temperature,
+            nozzle_temperature_initial_layer: temperature,
+            single_nozzle: false,
+            tools: 2,
+            filaments: 2,
+            retraction_length: 0.8,
+            retract_length_toolchange: 2.0,
+            z_hop,
+            lift: Lift::Normal,
+            retract_when_changing_layer: true,
+            ..basic()
+        });
+        let (text, _) = in_filaments(&[&[0, 1], &[0, 1]], &settings);
+        // From the last change to the tool to the line after it.
+        let at = text.rfind(&format!("\nT{tool}")).expect(&text);
+        let line = at + text[at..].find(" E0").expect(&text);
+        text[at..line].to_owned()
+    };
+    let changed = |template: Option<&str>, z_hop: f64| changed_to(1, template, z_hop);
+    // On the second layer, at 0.4 mm. The layer starts with the change to
+    // the first tool, the filament pulled back for the new layer already.
+    let text = changed_to(0, None, 0.6);
+    assert_eq!(heights_across(&text)[0], 1.0, "{text}");
+    for template in [
+        None,
+        Some("G1 Z{layer_z + 5}\nT[next_extruder]\nG1 Z[layer_z]"),
+    ] {
+        let text = changed(template, 0.6);
+        assert_eq!(heights_across(&text)[0], 1.0, "{text}");
+        // With no lift asked for, across as it is.
+        let text = changed(template, 0.0);
+        assert!(!text.contains("G1 Z1.000"), "{text}");
+    }
+    let text = changed(Some("T[next_extruder]\nG1 Z{layer_z + 5} F600"), 0.6);
+    assert_eq!(heights_across(&text)[0], 5.4, "{text}");
+    assert!(!text.contains("G1 Z1.000"), "{text}");
+}
+
+/// What a template says of the height it leaves the head at: nothing where
+/// it names none and none was known before.
+#[test]
+fn a_templates_height_is_known_or_not() {
+    assert_eq!(height_after("T1\nG1 X5 F600", None), None);
+    assert_eq!(height_after("T1\nG91\nG1 Z3\nG90", None), None);
+    assert_eq!(height_after("T1", Some(0.4)), Some(0.4));
+    assert_eq!(height_after("G91\nG1 Z3\nG90", Some(0.4)), Some(3.4));
+    assert_eq!(height_after("G1 Z5\nT1\nG1 Z2 F600", None), Some(2.0));
+}
+
+/// The bed is heated for the hottest filament of the first layer, whichever
+/// is printed first there (GCode.cpp `get_bed_temperature_max`, and
+/// `bed_temperature_initial_layer_single` for the start G-code): PETG laid
+/// after PLA on a bed at PLA's 65 °C comes off it.
+#[test]
+fn the_bed_is_heated_for_the_hottest_filament_on_it() {
+    let filament = |bed: f64, nozzle: f64| {
+        let mut own = PrintSettings {
+            machine_start_gcode: Some("M190 S[bed_temperature_initial_layer_single]".into()),
+            nozzle_temperature_initial_layer: nozzle,
+            nozzle_temperature: nozzle,
+            bed_temperature_initial_layer: Some(bed),
+            bed_temperature: Some(bed + 5.0),
+            config: vec![("filament_type".into(), "PLA;PETG".into())],
+            ..basic()
+        };
+        let single = Value::Int(bed as i64);
+        (own.variables).set("bed_temperature_initial_layer_single", single);
+        own
+    };
+    let settings = [filament(65.0, 215.0), filament(80.0, 245.0)];
+    let beds = |text: &str| -> Vec<String> {
+        (text.lines())
+            .filter(|line| {
+                line.starts_with("M190")
+                    || line.starts_with("M140 S") && *line != "M140 S0"
+                    || line.starts_with("; first_layer_")
+            })
+            .map(|line| line.split(" ;").next().unwrap().to_owned())
+            .collect()
+    };
+    let footer = |bed: i64, nozzle: i64| {
+        [
+            format!("; first_layer_bed_temperature = {bed}"),
+            format!("; first_layer_temperature = {nozzle}"),
+            "; first_layer_height = 0.200".to_owned(),
+        ]
+    };
+    // PLA first, PETG after it on the same layer. The end of the file says
+    // so too, with the nozzle of the filament the print starts with.
+    let (text, _) = in_filaments(&[&[0, 1], &[0, 1]], &settings);
+    let found = beds(&text);
+    assert_eq!(found[..2], ["M190 S80", "M140 S85"], "{text}");
+    assert_eq!(found[2..5], footer(80, 215), "{text}");
+    // PETG from the second layer up only does not touch the bed.
+    let (text, _) = in_filaments(&[&[0], &[0, 1]], &settings);
+    let found = beds(&text);
+    assert_eq!(found[..2], ["M190 S65", "M140 S70"], "{text}");
+    assert_eq!(found[2..5], footer(65, 215), "{text}");
+    // Object by object, a later copy's first layer does.
+    let mut in_turn = settings.clone();
+    for s in &mut in_turn {
+        s.plate.labels = vec![copy_at("a", 0, 1, 0.0), copy_at("b", 1, 2, 30.0)];
+        s.plate.by_object = (0..2)
+            .map(|copy| ObjectRun {
+                copy,
+                entries: 2 * copy..2 * copy + 2,
+            })
+            .collect();
+    }
+    let walls = [wall(0.0, 0.0, 10.0, 0), wall(30.0, 0.0, 10.0, 0)];
+    let layers: Vec<Layer<'_>> = (0..2)
+        .flat_map(|copy| (1..=2).map(move |n| (copy, n)))
+        .map(|(copy, n)| Layer {
+            z: 0.2 * n as f64,
+            filament: copy,
+            loops: &walls[copy..copy + 1],
+            islands: std::slice::from_ref(&(0..1)),
+            ..one_layer(&[], &[], &[])[0]
+        })
+        .collect();
+    let mut out = Vec::new();
+    write_tools(&mut out, &layers, &in_turn).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(beds(&text)[..2], ["M190 S80", "M140 S85"], "{text}");
+}
+
+/// The chamber is heated, and cooled, for the filaments that are printed
+/// (GCode.cpp `_do_export`, over the writer's extruders): ABS that is only
+/// loaded does not heat it round a PLA print, and PLA that is only loaded
+/// does not have it cooled round an ABS one.
+#[test]
+fn the_chamber_goes_by_the_filaments_printed() {
+    let read = |index: usize| {
+        let json = r#"{"filament_type": ["PLA", "ABS", "PETG"], "filament_diameter": ["1.75", "1.75", "1.75"],
+            "machine_start_gcode": "; chamber [overall_chamber_temperature] mode [chamber_cooling_mode] flow [outer_wall_volumetric_speed]",
+            "chamber_temperature": ["0", "60", "40"], "temperature_vitrification": ["45", "100", "70"],
+            "outer_wall_speed": "200", "layer_height": "0.2", "outer_wall_line_width": "0.42",
+            "nozzle_diameter": ["0.4"], "filament_max_volumetric_speed": ["12", "9", "10"]}"#;
+        PrintSettings::for_filament(&edge_config::Settings::from_json(json).unwrap(), index)
+            .unwrap()
+    };
+    let settings = [read(0), read(1), read(2)];
+    let told = |layers: &[&[usize]]| {
+        let (text, _) = in_filaments(layers, &settings);
+        let at = text.find("; chamber ").expect(&text);
+        text[at..].lines().next().unwrap().to_owned()
+    };
+    assert_eq!(told(&[&[0], &[0]]), "; chamber 0 mode 2 flow 12");
+    assert_eq!(told(&[&[1], &[1]]), "; chamber 60 mode 0 flow 9");
+    assert_eq!(told(&[&[2], &[2, 0]]), "; chamber 40 mode 2 flow 10");
+    assert_eq!(told(&[&[2], &[2, 1]]), "; chamber 60 mode 1 flow 10");
+}
+
 /// Without the grouping's answer a printer of two nozzles is refused.
 #[test]
 fn two_nozzles_without_a_grouping_are_refused() {
@@ -8032,4 +8326,67 @@ fn a_second_layers_temperature_is_for_the_nozzle_in_use() {
             .collect();
         assert_eq!(named, [first, second], "filament {filament}");
     }
+}
+
+/// On a printer of two nozzles a temperature names the nozzle on a
+/// temperature tower too, and between copies printed one after another,
+/// where only the nozzle about to print is heated.
+#[test]
+fn between_copies_and_on_a_tower_a_temperature_is_for_the_nozzle_in_use() {
+    let mut settings = two_nozzles();
+    for s in &mut settings {
+        s.nozzle_temperature_initial_layer += 5.0;
+        s.machine_start_gcode = Some("M104 S220".into());
+    }
+    let heats = |text: &str| -> Vec<String> {
+        (text.lines())
+            .filter(|line| line.starts_with("M104 ") && line.contains(" T"))
+            .map(|line| line.split(" ;").next().unwrap().to_owned())
+            .collect()
+    };
+    // Filament 2 prints from the left nozzle, physical 1.
+    let mut tower = settings.clone();
+    for s in &mut tower {
+        s.nozzle_temperature_initial_layer = s.nozzle_temperature;
+        s.calibration = Some(Calibration {
+            kind: CalibrationKind::TemperatureTower { start: 250.0 },
+            firmware: AdvanceFirmware::Bambu,
+            comments: false,
+            max_jerk: [9.0; 4],
+        });
+    }
+    let (text, _) = in_filaments(&[&[2], &[2]], &tower);
+    assert_eq!(heats(&text), ["M104 S250 T1"; 2], "{text}");
+
+    // Object by object, between the copies the next one's hotend alone is
+    // heated.
+    for s in &mut settings {
+        s.plate.labels = vec![copy_at("a", 0, 1, 0.0), copy_at("b", 1, 2, 30.0)];
+        s.plate.by_object = (0..2)
+            .map(|copy| ObjectRun {
+                copy,
+                entries: 2 * copy..2 * copy + 2,
+            })
+            .collect();
+    }
+    let walls = [wall(0.0, 0.0, 10.0, 0), wall(30.0, 0.0, 10.0, 0)];
+    let layers: Vec<Layer<'_>> = [(0, 0), (0, 1), (1, 2), (1, 2)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (copy, filament))| Layer {
+            z: 0.2 * (index % 2 + 1) as f64,
+            filament,
+            loops: &walls[copy..copy + 1],
+            islands: std::slice::from_ref(&(0..1)),
+            ..one_layer(&[], &[], &[])[0]
+        })
+        .collect();
+    let mut out = Vec::new();
+    write_tools(&mut out, &layers, &settings).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(
+        heats(&text),
+        ["M104 S220 T1", "M104 S245 T1", "M104 S240 T1"],
+        "{text}"
+    );
 }
