@@ -2219,6 +2219,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     if index >= bottom {
                         params.spiral = true;
                         params.arachne = None;
+                        params.thin_walls = walls.finds_thin_walls();
                         params.over_air = None;
                     }
                 }

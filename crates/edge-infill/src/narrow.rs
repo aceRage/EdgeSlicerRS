@@ -598,6 +598,10 @@ pub(crate) fn walls(
             layer_height: height,
             min_bead_width: (0.85 * nozzle) as f32,
             min_feature_size: (0.25 * nozzle) as f32,
+            thin_bead_width: 0.0,
+            thin_feature_size: 0.0,
+            min_odd_wall_width: 0.0,
+            min_even_wall_width: 0.0,
             // The reference's own, whatever the walls are set to
             // (`WallToolPathsParams`'s defaults).
             min_length_factor: 0.5,

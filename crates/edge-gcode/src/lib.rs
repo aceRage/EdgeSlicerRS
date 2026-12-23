@@ -6518,12 +6518,16 @@ impl Writer<'_> {
                     flow.height > self.part_height + 1e-4,
                 )
                 .map_err(|e| io::Error::other(e.to_string()))?;
+            let mut over_air = self.motion(Role::OverhangPerimeter, &bridge, false);
+            if let Some(limit) = self.fine_line_speed(role, flow) {
+                over_air.speed = over_air.speed.min(limit);
+            }
             let laid = Laid {
                 role,
                 flow,
                 motion,
                 bridge: &bridge,
-                over_air: self.motion(Role::OverhangPerimeter, &bridge, false),
+                over_air,
                 on_support: self.motion(Role::OverSupportPerimeter, flow, false),
                 cooled,
                 fan: fan.is_some(),
@@ -7114,6 +7118,13 @@ impl Writer<'_> {
         };
         let most = s.most_melted(flow);
         let melts = (most > 0.0).then(|| most / self.melted(role, flow));
+        // The least of both limits is what may not be passed on the way out
+        // of the resonance band either. The reference leaves the band
+        // upward past `fine_detail_speed`.
+        let melts = match (melts, self.fine_line_speed(role, flow)) {
+            (Some(melts), Some(limit)) => Some(melts.min(limit)),
+            (melts, limit) => melts.or(limit),
+        };
         let speed = melts.map_or(wanted, |melts| wanted.min(melts));
         let speed = match s.resonance_avoidance {
             Some(band) if role == Role::ExternalPerimeter => out_of_resonance(speed, band, melts),
@@ -7170,6 +7181,24 @@ impl Writer<'_> {
                 acceleration: own,
             },
         }
+    }
+
+    /// How fast a wall that `fine_detail` made narrower than the narrowest
+    /// line there is without it may go at most (GCode.cpp `_extrude`,
+    /// `fine_detail_speed`); none for any other line.
+    ///
+    /// A wall over air goes by the line it is part of ([`Self::lay_path`]).
+    /// The reference measures the thread itself, which comes out narrower
+    /// than a wall's line however wide the wall is (0.40 mm for 0.43 with a
+    /// 0.4 nozzle), so that there every wall over air is held to this speed.
+    fn fine_line_speed(&self, role: Role, flow: &Flow) -> Option<f64> {
+        let (spacing, speed) = self.settings.fine_detail?;
+        let wall = matches!(
+            role,
+            Role::ExternalPerimeter | Role::Perimeter | Role::OverSupportPerimeter
+        );
+        let usual = spacing + flow.height * (1.0 - 0.25 * std::f64::consts::PI);
+        (wall && flow.width < usual - 1e-4).then_some(speed)
     }
 
     /// The speed of a support line no longer than a circle of

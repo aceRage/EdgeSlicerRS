@@ -635,7 +635,7 @@ pub(crate) fn per_region(key: &str) -> bool {
 /// scarf) and the nozzle wiped off it, and the minimum layer time a layer
 /// with the region on it is paused to make up, and whether the way off an
 /// outer wall is always retracted.
-const WALLS_WRITTEN_BY_REGION: [&str; 25] = [
+const WALLS_WRITTEN_BY_REGION: [&str; 26] = [
     "seam_gap",
     "seam_slope_type",
     "seam_slope_conditional",
@@ -661,6 +661,7 @@ const WALLS_WRITTEN_BY_REGION: [&str; 25] = [
     "overhang_shadow_speed_ratio",
     "min_layer_time_pause",
     "retract_after_outer_wall",
+    "fine_detail_speed",
 ];
 
 /// What the stages worked out region by region read but take from the
@@ -1578,6 +1579,26 @@ const PERIMETER_KEYS: [&str; 53] = [
     "fuzzy_skin_ripples_per_layer",
 ];
 
+/// What an object sets of its walls that the reference has no need to
+/// compare, since only regions of one object meet there: which kind they
+/// are, and what those of changing width are tuned by.
+fn walls_of_an_object() -> &'static [&'static str] {
+    static KEYS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let reads = Reads::default();
+        for generator in ["classic", "arachne"] {
+            let mut settings = edge_config::reference_defaults().clone();
+            settings.insert("wall_generator", Value::One(generator.to_owned()));
+            settings.noted_by(&reads);
+            let _ = edge_perimeter::WallSettings::from_settings(&settings);
+        }
+        let read = reads.keys();
+        (OBJECT_KEYS.into_iter())
+            .filter(|key| read.contains(*key))
+            .collect()
+    })
+}
+
 /// For each region of `keys` (printed in `used`), the first region whose
 /// walls are alike enough to be laid with its own: itself where none
 /// before it is. Regions of the plate's settings, one to a filament, are
@@ -1604,6 +1625,13 @@ pub(crate) fn wall_groups(
             && (settings.float("top_surface_expansion").ok().flatten())
                 .is_some_and(|distance| distance > 0.0)
     };
+    // How thin a line and a part fine detail goes down to and how fast,
+    // whatever it is set to where it is off (FineDetail.cpp `same_walls`).
+    let fine_detail = |settings: &Settings| {
+        let floors = (edge_perimeter::FineDetail::from_settings(settings).ok()).flatten()?;
+        let speed = settings.float("fine_detail_speed").ok().flatten();
+        Some((floors, speed.unwrap_or(50.0)))
+    };
     let alike = |a: usize, b: usize| {
         let (own, other) = (regions.features(keys[a]), regions.features(keys[b]));
         used[a] == used[b]
@@ -1612,9 +1640,11 @@ pub(crate) fn wall_groups(
             && own.outer_wall() == other.outer_wall()
             && (regions.share_an_object(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))
-                    && all_alike(&WALLS_WRITTEN_BY_REGION, settings_of(a), settings_of(b))))
+                    && all_alike(&WALLS_WRITTEN_BY_REGION, settings_of(a), settings_of(b))
+                    && all_alike(walls_of_an_object(), settings_of(a), settings_of(b))))
             && all_alike(&PERIMETER_KEYS, settings_of(a), settings_of(b))
             && cuts_inner(settings_of(a)) == cuts_inner(settings_of(b))
+            && fine_detail(settings_of(a)) == fine_detail(settings_of(b))
     };
     let mut groups: Vec<usize> = Vec::with_capacity(keys.len());
     for slot in 0..keys.len() {
@@ -3015,6 +3045,42 @@ pub(crate) mod tests {
         for slot in 0..2 {
             assert_eq!(sliced.walls_by[slot][20].loops.len(), 2);
         }
+    }
+
+    #[test]
+    fn walls_of_two_objects_are_of_the_kind_each_asks_for() {
+        // A fin twice: how many walls go round it and how many lines down
+        // it, half way up, for each region that lays its own.
+        let laid = |thick: f32, second: &[(&str, &str)]| -> Vec<(usize, usize)> {
+            let fin = |x: f32| {
+                Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + thick, 20.0, 4.0]))
+            };
+            let plate = r#"{"wall_generator": "arachne", "detect_thin_wall": "0"}"#;
+            let sliced = two_of(&fin, second, &[], Vec::new(), Vec::new(), plate);
+            (sliced.walls_by.iter())
+                .map(|layers| (layers[10].loops.len(), layers[10].gap_fill.len()))
+                .collect()
+        };
+        // Too thin for a wall down each side: walls of changing width lay a
+        // line down it, and classic ones nothing.
+        let thin = |second: &[(&str, &str)]| laid(0.3, second);
+        assert_eq!(thin(&[]), [(0, 2)]);
+        assert_eq!(thin(&[("wall_generator", "classic")]), [(0, 1), (0, 0)]);
+        // Fine detail brings the thin line to classic walls, and to one
+        // object alone; how thin it may be is nothing while it is off, and
+        // the first region then lays both objects' lines.
+        let fine = [("wall_generator", "classic"), ("fine_detail", "balanced")];
+        assert_eq!(thin(&fine), [(0, 1), (0, 1)]);
+        assert_eq!(thin(&[("fine_detail", "balanced")]), [(0, 1), (0, 1)]);
+        assert_eq!(
+            thin(&[("thin_feature_line_width", "30%")]),
+            [(0, 2), (0, 0)]
+        );
+        // One line, and one made two early.
+        assert_eq!(
+            laid(0.5, &[("min_odd_wall_line_width", "20%")]),
+            [(0, 1), (1, 0)]
+        );
     }
 
     #[test]

@@ -442,7 +442,16 @@ Working:
   `initial_layer_min_bead_width`, `min_feature_size`,
   `wall_transition_length`, `wall_transition_angle`,
   `wall_transition_filter_deviation`, `wall_distribution_count`,
-  `min_length_factor`, `wall_maximum_resolution`, `wall_maximum_deviation`).
+  `min_length_factor`, `wall_maximum_resolution`, `wall_maximum_deviation`,
+  and `min_odd_wall_line_width` and `min_even_wall_line_width` for where one
+  line is made two and one is added between two).
+- Fine detail (`fine_detail`: `balanced`, `fine_text`, or `custom` with
+  `thin_feature_line_width` and `thin_feature_min_size`): a part thinner than
+  a wall gets a line of its own width, down to a share of the nozzle and never
+  narrower than the layer is tall, where it is otherwise widened to
+  `min_bead_width`; thicker walls stay as they are, and so does the first
+  layer. With classic walls it brings `detect_thin_wall`. Such lines go no
+  faster than `fine_detail_speed`.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind
@@ -834,7 +843,7 @@ Working:
 
   | Settings | Object | Part | Modifier | Height range |
   | --- | --- | --- | --- | --- |
-  | wall count, wall order, line widths, wall generator (object), Arachne options (object) | yes | yes | yes | yes |
+  | wall count, wall order, line widths, wall generator (object), Arachne options (object), fine detail (its odd and even minimums: object) | yes | yes | yes | yes |
   | top and bottom shell layers and thicknesses, solid infill | yes | yes | yes | yes |
   | sparse infill density and pattern, infill direction, anchors | yes | yes | yes | yes |
   | speeds, accelerations, flow ratios of walls and fill | yes | yes | yes | yes |
@@ -3392,6 +3401,53 @@ being split differently, not these walls. Not a port of the whole of
   the same inner-outer-inner order.
 - The check of a diagram that needs exact arithmetic
   (`is_voronoi_diagram_planar_angle`) is not here.
+
+### Fine detail
+
+`fine_detail` and the two minimums of odd and even walls, reference against
+this engine, `finetext` of `tools/make_fixture.py` (fins 0.08 to 0.8 mm
+thick, a wedge, a tube with a wall of 0.25 mm and letters in strokes of 0.3
+and 0.2 mm), walls in mm above and with lines under the usual narrowest
+(0.383 mm wide with a 0.4 nozzle at 0.2 mm layers, 0.191 with 0.2 at 0.1):
+
+| Printer, walls | `fine_detail` | Walls | Of them thin | Narrowest |
+|---|---|---|---|---|
+| U1 0.4, `arachne` | `off` | 3661.7 / 3661.7 | 0 / 31.7 | 0.383 / 0.377 |
+| | `balanced` | 3661.7 / 3661.7 | 1742.0 / 1776.2 | 0.283 / 0.283 |
+| | `fine_text` | 3748.1 / 3748.1 | 1831.2 / 1866.6 | 0.223 / 0.223 |
+| U1 0.4, `classic` | `off` | 2235.3 / 2235.3 | 468.5 / 468.5 | 0.379 / 0.379 |
+| | `balanced`, `fine_text` | 3739.6 / 3726.8 | 1647.4 / 1635.8 | 0.195 / 0.170 |
+| U1 0.2, `arachne` | `fine_text` | 12229.9 / 12229.9 | 818.7 / 870.8 | 0.111 / 0.111 |
+| Centauri Carbon 0.4, `arachne` | `fine_text` | 3749.6 / 3749.6 | 1831.4 / 1866.7 | 0.223 / 0.223 |
+| Centauri Carbon 0.2, `arachne` | `fine_text` | 11890.8 / 11890.8 | 778.2 / 827.6 | 0.111 / 0.111 |
+| X1 Carbon 0.4, `arachne` | `fine_text` | 3648.6 / 3648.6 | 1831.2 / 1865.9 | 0.223 / 0.223 |
+| X1 Carbon 0.2, `arachne` | `fine_text` | 12012.9 / 12013.1 | 1814.2 / 1908.9 | 0.111 / 0.111 |
+
+With fine detail on, thin lines go at 50 mm/s at the most in both. Set on an
+object, on parts or on a height range, over a raft, and beside a second
+filament with a prime tower the lengths agree as closely. A vase lays thin
+parts too, with fine detail or `detect_thin_wall`, whatever `wall_generator`
+says, and an object's own `wall_generator`, `min_bead_width` and the like
+count when nothing else sets it apart from its neighbours. What differs:
+
+- Where a wall goes over from one line to two its pieces are as wide as the
+  line is on average there; the reference takes each piece at its wider end,
+  0.02 mm more. 2% of the thin lines here (5 to 6% with a 0.2 nozzle) are such
+  pieces, which come out under the usual narrowest and so go at
+  `fine_detail_speed` too.
+- Classic: 0.3% less, in the corners of the letters, where the middle of so
+  thin a part branches; `detect_thin_wall` alone has the same difference.
+- A wipe after an open line runs back over its last piece, not over all of
+  it, so where the width changes near its end more of the pull-back is done
+  standing still (with `fine_text` on the U1 99 of 329 retractions have such a
+  rest, 60 of 320 in the reference).
+- A wall over air goes by the line it is part of. The reference measures the
+  thread over air, which is narrower than a wall's line whatever the wall, and
+  holds every overhang wall to `fine_detail_speed` (`ledge`, `bridge_speed`
+  90: 50 mm/s there, 90 here).
+- The notice of the thin features a slice widened or left out
+  (ThinFeatures.cpp) is not here, nor is the note of the percentages in
+  millimetres on the process page.
 
 ### Surfaces grown over what is beside them
 

@@ -1268,6 +1268,7 @@ pub fn vfa(
         ("sparse_infill_density", "0%"),
         ("overhang_reverse", "0"),
         ("detect_thin_wall", "0"),
+        ("fine_detail", "off"),
         ("spiral_mode", "1"),
     ]);
     let layer_height_text = written(layer_height);
@@ -1425,6 +1426,7 @@ pub fn input_shaping(
         ("bottom_shell_thickness", "0"),
         ("sparse_infill_density", "0%"),
         ("detect_thin_wall", "0"),
+        ("fine_detail", "off"),
         ("spiral_mode", "1"),
         ("spiral_mode_smooth", "0"),
         ("bottom_surface_pattern", "rectilinear"),
@@ -1551,6 +1553,7 @@ pub fn cornering(
         ("bottom_shell_thickness", "0"),
         ("sparse_infill_density", "0%"),
         ("detect_thin_wall", "0"),
+        ("fine_detail", "off"),
         ("spiral_mode", "1"),
         ("spiral_mode_smooth", "0"),
         ("bottom_surface_pattern", "rectilinear"),
