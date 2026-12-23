@@ -922,6 +922,7 @@ fn annotated(
         settings,
         annotations,
         None,
+        None,
     )
     .unwrap()
     .lines
@@ -1086,6 +1087,7 @@ fn an_enforcer_over_the_part_is_left_out_on_the_build_plate_only() {
             &settings,
             &annotations,
             None,
+            None,
         )
         .unwrap()
         .lines
@@ -1107,7 +1109,7 @@ fn rafted(layers: usize) -> SupportSettings {
 }
 
 fn plan(settings: &SupportSettings) -> Raft {
-    Raft::plan(settings, 0.2, 0.25, 0.32).unwrap()
+    Raft::plan(settings, 0.2, 0.25, 0.32, f64::INFINITY).unwrap()
 }
 
 fn on_raft(layers: &[Vec<ExPolygon>], settings: &SupportSettings) -> Vec<Vec<ExtrusionPath>> {
@@ -1120,6 +1122,7 @@ fn on_raft(layers: &[Vec<ExPolygon>], settings: &SupportSettings) -> Vec<Vec<Ext
         settings,
         &Annotations::default(),
         Some(&plan(settings)),
+        None,
     )
     .unwrap()
     .lines
@@ -1144,7 +1147,7 @@ fn a_raft_is_as_high_as_the_reference_makes_it() {
             assert!((a - b).abs() < 1e-9, "{found:?}, not {wanted:?}");
         }
     };
-    assert!(Raft::plan(&rafted(0), 0.2, 0.25, 0.32).is_none());
+    assert!(Raft::plan(&rafted(0), 0.2, 0.25, 0.32, f64::INFINITY).is_none());
     let three = plan(&rafted(3));
     // A gap of 0.1 mm is half a layer, which makes one whole layer.
     close(&three.tops(), &[0.25, 0.55, 0.85, 1.05]);
@@ -1162,7 +1165,7 @@ fn a_raft_is_as_high_as_the_reference_makes_it() {
     own.raft_contact_distance = 0.5;
     close(&plan(&own).tops(), &[0.25, 0.55, 0.8, 1.05]);
     // Thick layers stay thick in the raft.
-    let thick = Raft::plan(&rafted(2), 0.32, 0.25, 0.32).unwrap();
+    let thick = Raft::plan(&rafted(2), 0.32, 0.25, 0.32, f64::INFINITY).unwrap();
     close(&thick.layers, &[0.25, 0.32]);
 }
 
@@ -1627,7 +1630,7 @@ fn a_supports_islands_are_what_its_lines_cover() {
     let centre = Point2::from_mm(5.0, 5.0);
     let made = |settings: &SupportSettings, raft: Option<&Raft>| {
         let none = Annotations::default();
-        generate_with(&slices, centre, 0.2, 0.2, settings, &none, raft).unwrap()
+        generate_with(&slices, centre, 0.2, 0.2, settings, &none, raft, None).unwrap()
     };
     for settings in [on(), tree()] {
         let supports = made(&settings, None);
@@ -1667,7 +1670,17 @@ fn an_older_trees_raft_shelters_no_move() {
             ..older(style)
         };
         let raft = plan(&settings);
-        let made = generate_with(&slices, centre, 0.2, 0.2, &settings, &none, Some(&raft)).unwrap();
+        let made = generate_with(
+            &slices,
+            centre,
+            0.2,
+            0.2,
+            &settings,
+            &none,
+            Some(&raft),
+            None,
+        )
+        .unwrap();
         assert_eq!(made.islands.len(), raft.count() + layers.len());
         assert!(made.lines[..3].iter().all(|layer| !layer.is_empty()));
         assert!(made.islands[..raft.count()].iter().all(Vec::is_empty));
@@ -1699,8 +1712,17 @@ fn the_gap_over_an_older_tree_is_as_high_as_asked() {
             .chain(std::iter::repeat_n(&cap[..], 5))
             .collect();
         for style in ["tree_slim", "tree_strong", "tree_hybrid"] {
-            let made =
-                generate_with(&slices, centre, height, height, &older(style), &none, None).unwrap();
+            let made = generate_with(
+                &slices,
+                centre,
+                height,
+                height,
+                &older(style),
+                &none,
+                None,
+                None,
+            )
+            .unwrap();
             let top = made.lines.iter().rposition(|lines| !lines.is_empty());
             assert_eq!(top, Some(under - 1 - gap), "{style} at {height}");
         }
@@ -1978,6 +2000,7 @@ fn an_older_trees_islands_are_its_bodies() {
                 bed: None,
                 annotations: &Annotations::default(),
                 raft: raft.as_ref(),
+                nozzles: None,
             };
             let claims = Claims::whole(&settings);
             let (lines, reaching) = tree::older::build(&job, &claims, style).unwrap();
@@ -2182,4 +2205,199 @@ fn a_step_too_narrow_for_a_top_surface_gives_no_dense_foot() {
     };
     assert_eq!(foot(0.05), 0.0);
     assert!(foot(0.4) > 5.0, "{}", foot(0.4));
+}
+
+/// A 0.8 mm nozzle in filament 1 that takes layers together two by two
+/// from the second on, and a 0.4 mm one in filament 2, over `count` layers
+/// of 0.2 mm of a part printed in `own` of them.
+fn two_nozzles(own: usize, count: usize) -> Nozzles {
+    let nozzle = |filament: usize, diameter: f64, heights: (f64, f64)| {
+        let width = edge_config::FloatOrPercent::Value(diameter + 0.02);
+        Nozzle {
+            filament,
+            diameter,
+            line_width: width,
+            support_line_width: width,
+            initial_layer_line_width: width,
+            heights,
+            bands: None,
+            soluble: false,
+        }
+    };
+    let mut large = nozzle(1, 0.8, (0.16, 0.56));
+    large.bands = Some(
+        std::iter::once((0, 0))
+            .chain((1..count - 1).step_by(2).map(|low| (low, low + 1)))
+            .collect(),
+    );
+    Nozzles {
+        all: vec![large, nozzle(2, 0.4, (0.08, 0.3))],
+        own: vec![vec![own]; count],
+        body: None,
+        dense: None,
+        heights: vec![0.2; count],
+        slabs: vec![Vec::new(); count],
+        beside: vec![Some(1); count],
+    }
+}
+
+fn by_nozzles(
+    layers: &[Vec<ExPolygon>],
+    settings: &SupportSettings,
+    nozzles: &Nozzles,
+) -> Vec<Vec<ExtrusionPath>> {
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    generate_with(
+        &slices,
+        Point2::from_mm(0.0, 0.0),
+        0.2,
+        0.2,
+        settings,
+        &Annotations::default(),
+        None,
+        Some(nozzles),
+    )
+    .unwrap()
+    .lines
+}
+
+/// What lines take, in mm³.
+fn plastic(lines: &[Vec<ExtrusionPath>]) -> f64 {
+    let lines = lines.iter().flatten();
+    lines
+        .map(|path| path.length_mm() * path.flow.mm3_per_mm())
+        .sum()
+}
+
+#[test]
+fn a_larger_nozzles_supports_are_laid_several_layers_at_a_time() {
+    for settings in [on(), tree()] {
+        // The gap leaves the contact on layer 8, the end of a slab.
+        let plain = supports(&mushroom(), &settings);
+        let folded = by_nozzles(&mushroom(), &settings, &two_nozzles(0, 15));
+        for (layer, lines) in folded.iter().enumerate() {
+            let slab = layer > 0 && layer % 2 == 0;
+            assert_eq!(
+                !lines.is_empty(),
+                layer == 0 || (slab && layer <= 8),
+                "{layer}"
+            );
+            for line in lines {
+                assert_eq!(line.part, 1);
+                let height = if slab { 0.4 } else { 0.2 };
+                assert!(
+                    (line.flow.height - height).abs() < 1e-6,
+                    "{layer}: {}",
+                    line.flow.height
+                );
+                assert!(
+                    (line.flow.width - 0.82).abs() < 1e-6,
+                    "{layer}: {}",
+                    line.flow.width
+                );
+            }
+        }
+        // The finer nozzle's part keeps its supports as they were.
+        let fine = by_nozzles(&mushroom(), &settings, &two_nozzles(1, 15));
+        assert_eq!(fine.len(), plain.len());
+        for (own, plain) in fine.iter().zip(&plain) {
+            assert_eq!(own.is_empty(), plain.is_empty());
+            assert!(
+                own.iter()
+                    .all(|line| line.part == 2 && line.flow.height < 0.31)
+            );
+        }
+        // Dense layers are as solid whoever lays them.
+        let dense = |lines: &[Vec<ExtrusionPath>]| {
+            let own = |line: &&ExtrusionPath| line.role == Role::SupportInterface;
+            plastic(&[lines.iter().flatten().filter(own).cloned().collect()])
+        };
+        let (coarse, fine) = (dense(&folded), dense(&fine));
+        assert!(coarse > 0.0 && fine > 0.0, "{coarse} {fine}");
+    }
+}
+
+#[test]
+fn what_no_slab_takes_is_laid_by_the_nozzle_beside() {
+    // One layer less under the cap: the contact is on layer 7, inside one.
+    let mut layers = mushroom();
+    layers.remove(0);
+    let folded = by_nozzles(&layers, &on(), &two_nozzles(0, 14));
+    let contact = &folded[7];
+    assert!(!contact.is_empty());
+    assert!(
+        contact
+            .iter()
+            .all(|line| line.part == 2 && line.flow.height < 0.31)
+    );
+    assert!(folded[8..].iter().all(Vec::is_empty));
+    // No slab reaches into the gap, and none is laid into the contact.
+    for (layer, lines) in folded.iter().enumerate().take(7).skip(1) {
+        assert_eq!(lines.is_empty(), layer % 2 == 1, "{layer}");
+    }
+}
+
+#[test]
+fn a_filament_chosen_for_supports_lays_them_as_wide_as_its_nozzle() {
+    let mut nozzles = two_nozzles(1, 15);
+    nozzles.dense = Some(0);
+    let made = by_nozzles(&mushroom(), &on(), &nozzles);
+    for (layer, line) in made
+        .iter()
+        .enumerate()
+        .flat_map(|(layer, all)| all.iter().map(move |line| (layer, line)))
+    {
+        let dense = line.role == Role::SupportInterface;
+        assert_eq!(line.part, if dense { 1 } else { 2 }, "{layer}");
+        let width = if dense { 0.82 } else { 0.42 };
+        assert!(
+            (line.flow.width - width).abs() < 1e-6,
+            "{layer}: {}",
+            line.flow.width
+        );
+    }
+    assert!(
+        made[8]
+            .iter()
+            .all(|line| (line.flow.height - 0.4).abs() < 1e-6)
+    );
+    assert!(made[7].iter().all(|line| line.role == Role::Support));
+}
+
+#[test]
+fn a_rafts_lines_are_the_parts_own_nozzles() {
+    let settings = SupportSettings {
+        style: Style::Tree,
+        ..rafted(3)
+    };
+    let raft = plan(&settings);
+    let ground = raft.count();
+    let layers = vec![vec![rect(0.0, 0.0, 10.0, 10.0)]; 6];
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    let none = Annotations::default();
+    let middle = Point2::from_mm(0.0, 0.0);
+    for (own, filament, width) in [(0, 1, 0.82), (1, 2, 0.42)] {
+        let nozzles = two_nozzles(own, 6);
+        let made = generate_with(
+            &slices,
+            middle,
+            0.2,
+            0.2,
+            &settings,
+            &none,
+            Some(&raft),
+            Some(&nozzles),
+        )
+        .unwrap();
+        let lines = made.lines[..ground].iter().flatten();
+        assert!(lines.clone().count() > 0);
+        for line in lines {
+            assert_eq!(line.part, filament);
+            assert!(
+                (line.flow.width - width).abs() < 1e-6,
+                "{}",
+                line.flow.width
+            );
+        }
+    }
 }

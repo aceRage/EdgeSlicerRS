@@ -8,6 +8,7 @@
 //! of one size the preset is not made for. A single nozzle prints the
 //! plate's process with its widths scaled to its size ([`settle`]).
 
+use edge_config::variants::Flow;
 use edge_config::{Settings, Value};
 
 use crate::{Chosen, Failure, Overrides};
@@ -138,11 +139,78 @@ pub(crate) fn check_height(
     .into())
 }
 
+/// The flow each of `filaments` filaments of a Bambu printer prints at: its
+/// nozzle's, High Flow for a High Flow or an E3D High Flow one and Standard
+/// for any other (BambuFlowSupport.cpp `slicing_flow_of_nozzle`,
+/// `filament_volume_types_from_map`). On a printer of two nozzles that is
+/// the nozzle a filament is put on by hand; where they are shared out while
+/// slicing it can be said only of nozzles that are alike.
+///
+/// This is what the reference's window does with a project it opens: the
+/// project's `nozzle_volume_type` comes into the project's settings, the
+/// flows into the presets (`derive`), and before each slice every filament
+/// takes its nozzle's (FlowTypeHelper.cpp
+/// `sync_filament_volume_types_for_slice`), whatever `filament_volume_type`
+/// the file has. **Not as its command line**, which leaves
+/// `nozzle_volume_type` alone on a printer of one nozzle and slices such a
+/// project with the Standard values.
+///
+/// None for a printer that is not one of Bambu's with a choice of flow,
+/// where it cannot be said, and where nothing is at High Flow and nothing
+/// says so: the settings are then taken as they are. `texts` gives a
+/// setting's entries.
+pub(crate) fn nozzle_flows<'a>(
+    texts: impl Fn(&str) -> &'a [String],
+    filaments: usize,
+) -> Option<Vec<Flow>> {
+    let declared = texts("printer_flow_support");
+    let supported = declared.iter().any(|flow| flow.trim() == "high_flow")
+        // The default, "standard" alone, says nothing either.
+        || declared.iter().all(|flow| flow.trim() == "standard" || flow.is_empty());
+    if !supported || !edge_config::variants::offers_high_flow(texts("extruder_variant_list")) {
+        return None;
+    }
+    let kinds = texts("nozzle_volume_type");
+    let flow = |nozzle: usize| match kinds.get(nozzle).map(|kind| kind.trim()) {
+        Some("High Flow" | "E3D High Flow") => Flow::HighFlow,
+        _ => Flow::Standard,
+    };
+    let nozzles = texts("nozzle_diameter").len().max(1);
+    let one = (1..nozzles).all(|nozzle| flow(nozzle) == flow(0));
+    let mode = texts("filament_map_mode").first();
+    let flows = if one {
+        vec![flow(0); filaments]
+    } else if mode.is_some_and(|mode| crate::rack::hand_set(mode)) {
+        let map = texts("filament_map");
+        let on = |filament: usize| {
+            map.get(filament)?
+                .trim()
+                .parse::<usize>()
+                .ok()?
+                .checked_sub(1)
+        };
+        (0..filaments)
+            .map(|filament| on(filament).map_or(Flow::Standard, flow))
+            .collect()
+    } else {
+        return None;
+    };
+    let said = || (texts("filament_volume_type").iter()).any(|flow| flow.trim() == "high_flow");
+    (flows.contains(&Flow::HighFlow) || said()).then_some(flows)
+}
+
 /// Whether a slice declares them ([`declare_flows`]): as the reference does
-/// to a preset, never to a project's settings as they are
-/// (BambuFlowSupport.cpp `derive`).
-pub(crate) fn declares_flows(chosen: &Chosen, overrides: &Overrides) -> bool {
-    chosen.process.is_some() || overrides.settings.get("filament_volume_type").is_some()
+/// to a preset (BambuFlowSupport.cpp `derive`), and with that to an opened
+/// project's settings, whose filaments print at their nozzles' flows
+/// ([`nozzle_flows`]).
+pub(crate) fn declares_flows(chosen: &Chosen, overrides: &Overrides, settings: &Settings) -> bool {
+    chosen.process.is_some()
+        || overrides.settings.get("filament_volume_type").is_some()
+        || nozzle_flows(
+            |key| settings.texts(key).unwrap_or_default(),
+            crate::regions::filaments_in(settings),
+        )
+        .is_some()
 }
 
 /// Declares the flows a process has values for, where it names them only by
@@ -286,6 +354,62 @@ mod tests {
         // Not where nothing prints from it, nor at its own width.
         assert!(check_height(&settings, &[1, 3], 0.25, true).is_ok());
         assert!(check_height(&settings, &[1, 2], 0.2, false).is_ok());
+    }
+
+    #[test]
+    fn a_bambu_projects_filaments_print_at_their_nozzles_flow() {
+        const H2D: &str = r#""nozzle_diameter": ["0.4", "0.4"], "extruder_variant_list":
+            ["Direct Drive Standard,Direct Drive High Flow,Direct Drive E3D High Flow",
+             "Direct Drive Standard,Direct Drive High Flow,Direct Drive TPU High Flow"]"#;
+        const P2S: &str = r#""nozzle_diameter": ["0.4"], "extruder_variant_list":
+            ["Direct Drive Standard,Direct Drive High Flow"]"#;
+        let flows = |printer: &str, more: &str| {
+            let settings = Settings::from_json(&format!("{{{printer}, {more}}}")).unwrap();
+            let flows = nozzle_flows(|key| settings.texts(key).unwrap_or_default(), 3)?;
+            Some(flows.iter().map(|flow| flow.name()).collect::<Vec<_>>())
+        };
+        const STANDARD: &str = "standard";
+        const HIGH: &str = "high_flow";
+        let high = Some(vec![HIGH; 3]);
+        // One nozzle, whatever the file says of the filaments.
+        assert_eq!(flows(P2S, r#""nozzle_volume_type": ["High Flow"]"#), high);
+        assert_eq!(
+            flows(P2S, r#""nozzle_volume_type": ["E3D High Flow"]"#),
+            high
+        );
+        let stale = r#""nozzle_volume_type": ["High Flow"], "filament_volume_type": ["standard"]"#;
+        assert_eq!(flows(P2S, stale), high);
+        let stale = r#""nozzle_volume_type": ["Standard"], "filament_volume_type": ["high_flow"]"#;
+        assert_eq!(flows(P2S, stale), Some(vec![STANDARD; 3]));
+        // Nothing at High Flow: left as it is.
+        assert_eq!(flows(P2S, r#""nozzle_volume_type": ["Standard"]"#), None);
+        assert_eq!(flows(P2S, r#""nozzle_volume_type": ["Hybrid"]"#), None);
+        // Two alike, by hand or not; two that differ, by hand alone.
+        let both = r#""nozzle_volume_type": ["High Flow", "High Flow"]"#;
+        assert_eq!(flows(H2D, both), high);
+        let right = r#""nozzle_volume_type": ["Standard", "High Flow"],
+            "filament_map": ["2", "1", "2"]"#;
+        assert_eq!(flows(H2D, right), None);
+        for (mode, by_hand) in [
+            ("Manual", true),
+            ("Nozzle Manual", true),
+            ("Auto For Flush", false),
+        ] {
+            assert_eq!(
+                flows(H2D, &format!(r#"{right}, "filament_map_mode": "{mode}""#)),
+                by_hand.then(|| vec![HIGH, STANDARD, HIGH]),
+                "{mode}"
+            );
+        }
+        // A TPU nozzle prints with the Standard values, and so does a
+        // printer with a Bowden extruder.
+        let tpu = r#""nozzle_volume_type": ["TPU High Flow", "TPU High Flow"]"#;
+        assert_eq!(flows(H2D, tpu), None);
+        let x2d = H2D.replace("Direct Drive TPU High Flow", "Bowden High Flow");
+        assert_eq!(flows(&x2d, both), None);
+        // A U1 says its flows itself, and goes by its filaments' own.
+        let u1 = r#""nozzle_diameter": ["0.4"], "printer_flow_support": ["standard", "high_flow"]"#;
+        assert_eq!(flows(u1, r#""nozzle_volume_type": ["High Flow"]"#), None);
     }
 
     #[test]

@@ -948,3 +948,20 @@ Before you go on, look at the printer: the bed and the space around the toolhead
 No font is installed that the text can be written in.
 %d fonts could not be read and are not listed.
 Text placed letter by letter ("Per glyph") cannot be made here yet.
+Delete filament %d?
+It is in use here:
+and %d more
+Parts
+Modifiers
+Painted objects
+Process settings
+Object settings
+will print in filament %d
+will print in filament %1%, then number %2%
+will print in the filaments the process names
+will print in their object's filament
+will print in the filament around them
+the paint in it is removed
+will go back to "Default"
+will go by the process again
+will be removed

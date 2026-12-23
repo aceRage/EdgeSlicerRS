@@ -9,7 +9,7 @@
 // scene, so it is taken as one.
 //
 // Loaded before app.js, whose helpers (`$`, `el`, `call`, `attempt`,
-// `showMenu`, `listbox`, `fill`, `svg`) it uses when it runs.
+// `modal`, `showMenu`, `listbox`, `fill`, `svg`) it uses when it runs.
 const Filaments = (() => {
   // The reference's most (libslic3r.h `MAXIMUM_FILAMENT_NUMBER`).
   const MAX = 64;
@@ -52,6 +52,62 @@ const Filaments = (() => {
     // Taken as an edit of the scene is: the sidebar and the object list
     // are drawn again with the filaments as they now are (`editApplied`).
     window.EdgeGL.editor.take(answer);
+  }
+
+  // ---- "Delete" and "Remove last filament" of a filament in use ----
+
+  // The most names a list shows; a count stands for the rest.
+  const NAMES = 5;
+
+  // What is used, and what comes of it (`filament_uses`).
+  function useWords(use) {
+    const goes = use.to === null ? ''
+      : use.to === use.new ? fmt(t('will print in filament %d'), use.new)
+        : fmt(t('will print in filament %1%, then number %2%'), use.to, use.new);
+    switch (use.kind) {
+      case 'object': return [t('Objects'), goes || t('will print in the filaments the process names')];
+      case 'part': return [t('Parts'), t("will print in their object's filament")];
+      case 'modifier': return [t('Modifiers'), t('will print in the filament around them')];
+      case 'range': return [t('Height ranges'), t("will print in their object's filament")];
+      case 'paint': return [t('Painted objects'), t('the paint in it is removed')];
+      case 'process': return [t('Process settings'), goes || t('will go back to "Default"')];
+      case 'setting': return [t('Object settings'), t('will go by the process again')];
+      default: return [t('Filament changes'), t('will be removed')];
+    }
+  }
+
+  // Asks before a filament that is used goes, saying where it is used;
+  // one that is not goes at once. A colour that is gone cannot be told
+  // from the object's own afterwards, so this comes first, Undo or not.
+  async function askRemove(args) {
+    const project = state.project;
+    if (!project) return;
+    const { filament, uses } = await call('filament_uses', { project: project.id, filament: args.filament || null });
+    if (uses.length && !(await confirmGone(project, filament, uses))) return;
+    await edit(args);
+  }
+
+  function confirmGone(project, filament, uses) {
+    const dialog = $('filament-gone');
+    const colour = plain((project.colours || [])[filament - 1]);
+    const swatch = el('span', { className: 'swatch', textContent: String(filament) });
+    if (colour) {
+      swatch.style.background = colour;
+      swatch.style.color = brightness(colour) > 0.55 ? '#1c2026' : '#ffffff';
+    }
+    $('filament-gone-title').replaceChildren(swatch, fmt(t('Delete filament %d?'), filament));
+    $('filament-gone-text').textContent = t('It is in use here:');
+    $('filament-gone-uses').replaceChildren(...uses.flatMap((use) => {
+      const [what, then] = useWords(use);
+      const more = use.names.length - NAMES;
+      const names = use.names.slice(0, more > 0 ? NAMES : undefined);
+      const list = el('ul', {}, ...names.map((name) => el('li', { textContent: name, title: name })));
+      if (more > 0) list.append(el('li', { className: 'more', textContent: fmt(t('and %d more'), more) }));
+      return [el('dt', { textContent: what }), el('dd', {}, list, el('p', { textContent: then }))];
+    }));
+    $('filament-gone-ok').textContent = t('OK');
+    $('filament-gone-cancel').textContent = t('Cancel');
+    return modal(dialog);
   }
 
   // ---- the head ----
@@ -302,7 +358,7 @@ const Filaments = (() => {
     const nozzles = nozzleMenu(index);
     showMenu(x, y, [
       [t('Edit'), () => attempt(() => openPresetPanel('filament', index + 1))],
-      [t('Delete'), () => attempt(() => edit({ op: 'delete', filament: index + 1 })), { title: t('Delete this filament'), disabled: count <= 1 }],
+      [t('Delete'), () => attempt(() => askRemove({ op: 'delete', filament: index + 1 })), { title: t('Delete this filament'), disabled: count <= 1 }],
       [t('Merge with'), null, { items: targets, disabled: targets.length === 0 }],
       ...nozzles,
       ...(typeof favouriteMenuItem === 'function' ? favouriteMenuItem(index + 1) : []),
@@ -476,7 +532,7 @@ const Filaments = (() => {
     add.append(svg(PLUS));
     remove.append(svg(MINUS));
     add.addEventListener('click', () => attempt(() => edit({ op: 'add' })));
-    remove.addEventListener('click', () => attempt(() => edit({ op: 'remove_last' })));
+    remove.addEventListener('click', () => attempt(() => askRemove({ op: 'remove_last' })));
     listbox($('apply-all-preset'), { bare: true });
     $('apply-all-button').addEventListener('click', () => attempt(() => edit({ op: 'apply_all', preset: $('apply-all-preset').value })));
     $('flush-open').addEventListener('click', () => attempt(openFlush));

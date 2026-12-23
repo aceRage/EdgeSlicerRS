@@ -60,7 +60,9 @@
   }
 
   // The colour each filament is shown in, by number from 1.
-  function filamentColour(colours, filament) {
+  // One past the project's list prints in the first.
+  function filamentColour(colours, number) {
+    const filament = colours && colours.length && number > colours.length ? 1 : number;
     return forRendering(rgb((colours || [])[filament - 1]) || rgb(SPARE[(filament - 1) % SPARE.length]));
   }
 
