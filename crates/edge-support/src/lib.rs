@@ -397,7 +397,12 @@ fn drop_small(
                 tolerance: scaled(0.01),
             },
         )?;
-        Ok(!edge_clip::difference(own, &near)?.is_empty())
+        // By its corners: what lies on the layer below at both ends has none
+        // that far out, however long it is, and is a bridge.
+        let beyond = edge_clip::difference(own, &near)?;
+        let corners = &own[0].contour.points;
+        Ok((beyond.iter().flat_map(ExPolygon::rings))
+            .any(|ring| ring.points.iter().any(|p| corners.contains(p))))
     };
     let reach: Vec<bool> = (islands.par_iter())
         .map(reaches)
@@ -482,6 +487,10 @@ pub struct Annotations {
     /// tree branches may not pass through (TreeModelVolumes.cpp
     /// `m_anti_overhang`, `slice_support_blockers()` alone).
     pub blocking_volumes: Vec<Vec<ExPolygon>>,
+    /// What carries itself over a gap and is to have no support under it
+    /// that is not asked for by an enforcer (`bridge_no_support`,
+    /// `max_bridge_length`).
+    pub bridges: Vec<Vec<ExPolygon>>,
     /// The parts whose dense layers have settings of their own, first those
     /// that go by the object's; none where all do.
     pub groups: Vec<PartGroup>,
@@ -501,9 +510,21 @@ impl Annotations {
         self.blocking_volumes.get(index).map_or(&[], Vec::as_slice)
     }
 
+    /// What of layer `index` carries itself, a hair wider, so that nothing
+    /// is left along its edge (`ApplySafetyOffset`).
+    pub(crate) fn bridged(&self, index: usize) -> Result<Vec<ExPolygon>, SupportError> {
+        match self.bridges.get(index) {
+            Some(bridges) if !bridges.is_empty() => {
+                Ok(edge_clip::offset(bridges, 10, Join::MITER)?)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         (self.enforcers.iter())
             .chain(&self.blockers)
+            .chain(&self.bridges)
             .chain(&self.blocking_volumes)
             .all(Vec::is_empty)
             && self.groups.len() < 2
@@ -525,6 +546,7 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     enforcers: Vec::new(),
     blockers: Vec::new(),
     blocking_volumes: Vec::new(),
+    bridges: Vec::new(),
     groups: Vec::new(),
 };
 
@@ -609,6 +631,7 @@ pub fn generate_with(
             enforcers: shift(&annotations.enforcers),
             blockers: shift(&annotations.blockers),
             blocking_volumes: shift(&annotations.blocking_volumes),
+            bridges: shift(&annotations.bridges),
             groups: (annotations.groups.iter())
                 .map(|group| PartGroup {
                     settings: group.settings.clone(),
@@ -878,6 +901,12 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
             None => all.extend(hanging.iter().cloned()),
         }
         *all = edge_clip::union_ex(all)?;
+    }
+    for (index, overhang) in overhangs.iter_mut().enumerate() {
+        let bridged = job.annotations.bridged(index)?;
+        if !overhang.is_empty() && !bridged.is_empty() {
+            *overhang = edge_clip::difference(overhang, &bridged)?;
+        }
     }
     if settings.remove_small_overhang {
         drop_small(&mut overhangs, slices, &tails.slices, wall_width)?;

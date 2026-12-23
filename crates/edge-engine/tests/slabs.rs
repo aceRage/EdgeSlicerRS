@@ -1090,50 +1090,55 @@ fn a_missing_filaments_supports_are_laid_by_the_first_ones_nozzle() {
     same(&tower.replace('N', "14"), &tower.replace('N', "0"));
 }
 
+/// A deck 2.4 mm thick from `under` mm between two posts 15 mm apart, in
+/// one piece.
+fn deck(under: f32) -> Vec<[[f32; 3]; 3]> {
+    let top = under + 2.4;
+    let (y0, y1) = (150.0, 175.0);
+    let mut soup: Vec<[[f32; 3]; 3]> = Vec::new();
+    for [x0, x1, z0, z1] in [
+        [130.0, 135.0, 0.0, under],
+        [150.0, 155.0, 0.0, under],
+        [130.0, 135.0, under, top],
+        [135.0, 150.0, under, top],
+        [150.0, 155.0, under, top],
+    ] {
+        soup.push([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1]]);
+        soup.push([[x0, y0, z0], [x1, y0, z1], [x0, y0, z1]]);
+        soup.push([[x0, y1, z0], [x1, y1, z1], [x1, y1, z0]]);
+        soup.push([[x0, y1, z0], [x0, y1, z1], [x1, y1, z1]]);
+    }
+    let round = [
+        [130.0, 0.0],
+        [135.0, 0.0],
+        [135.0, under],
+        [150.0, under],
+        [150.0, 0.0],
+        [155.0, 0.0],
+        [155.0, under],
+        [155.0, top],
+        [150.0, top],
+        [135.0, top],
+        [130.0, top],
+        [130.0, under],
+    ];
+    for (at, [xa, za]) in round.into_iter().enumerate() {
+        let [xb, zb] = round[(at + 1) % round.len()];
+        soup.push([[xa, y0, za], [xa, y1, za], [xb, y1, zb]]);
+        soup.push([[xa, y0, za], [xb, y1, zb], [xb, y0, zb]]);
+    }
+    soup
+}
+
 /// A bridge under a slab fills the slab's height, as the same bridge does
 /// from a nozzle whose layers are that high. The reference gives it one
 /// layer's plastic there, half of it.
 #[test]
 fn a_bridge_under_a_slab_fills_the_slab() {
     let dir = tempfile::tempdir().unwrap();
-    // A deck from 6.2 mm, where a slab begins, between two posts, in one
-    // piece; and a block for the finer nozzle beside it.
-    let deck = || {
-        let (y0, y1) = (150.0, 175.0);
-        let mut soup: Vec<[[f32; 3]; 3]> = Vec::new();
-        for [x0, x1, z0, z1] in [
-            [130.0, 135.0, 0.0, 6.2],
-            [150.0, 155.0, 0.0, 6.2],
-            [130.0, 135.0, 6.2, 8.6],
-            [135.0, 150.0, 6.2, 8.6],
-            [150.0, 155.0, 6.2, 8.6],
-        ] {
-            soup.push([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1]]);
-            soup.push([[x0, y0, z0], [x1, y0, z1], [x0, y0, z1]]);
-            soup.push([[x0, y1, z0], [x1, y1, z1], [x1, y1, z0]]);
-            soup.push([[x0, y1, z0], [x0, y1, z1], [x1, y1, z1]]);
-        }
-        let round = [
-            [130.0, 0.0],
-            [135.0, 0.0],
-            [135.0, 6.2],
-            [150.0, 6.2],
-            [150.0, 0.0],
-            [155.0, 0.0],
-            [155.0, 6.2],
-            [155.0, 8.6],
-            [150.0, 8.6],
-            [135.0, 8.6],
-            [130.0, 8.6],
-            [130.0, 6.2],
-        ];
-        for (at, [xa, za]) in round.into_iter().enumerate() {
-            let [xb, zb] = round[(at + 1) % round.len()];
-            soup.push([[xa, y0, za], [xa, y1, za], [xb, y1, zb]]);
-            soup.push([[xa, y0, za], [xb, y1, zb], [xb, y0, zb]]);
-        }
-        soup
-    };
+    // A deck from 6.2 mm, where a slab begins, and a block for the finer
+    // nozzle beside it.
+    let deck = || deck(6.2);
     let opened = |name: &str, soup: Vec<[[f32; 3]; 3]>| {
         let path = dir.path().join(name);
         let mesh = Mesh::from_triangle_soup(soup);
@@ -1240,4 +1245,45 @@ fn matched_supports_stay_with_a_nozzle_that_lays_their_lines() {
     assert!((stays.0 - whole.0 / 2.0).abs() < 0.5 && (goes.0 - whole.0 / 2.0).abs() < 0.5);
     assert_eq!(dense(&matched, 0).0, 0.0);
     assert!(notes.len() == 1 && notes[0].contains("printed in filament 1, whose nozzle"));
+}
+
+/// Nothing is held up under a bridge a slab lays, whichever of the slab's
+/// layers it begins on. Where it is the first one the reference finds no
+/// walls and no fill on it, and holds the whole bridge up.
+#[test]
+fn no_support_goes_under_a_bridge_laid_in_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    // Slabs begin at 6.2 and at 6.6 mm.
+    for under in [6.2, 6.4] {
+        let block = cuboid([175.0, 150.0, 0.0], [195.0, 172.0, 6.0]);
+        let soup: Vec<[[f32; 3]; 3]> = deck(under).into_iter().chain(block).collect();
+        let mesh = Mesh::from_triangle_soup(soup);
+        let path = dir.path().join("deck.stl");
+        std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+        let mut model = Model::open(&path).unwrap();
+        let both = model.objects()[0].id();
+        model.split_to_objects(None, both).unwrap();
+        let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
+        assert_eq!(ids.len(), 2);
+        for (at, id) in ids.into_iter().enumerate() {
+            model.set_filament(None, id, at + 1).unwrap();
+        }
+        let held = |set: &str| !supports_of(&sliced(&model, set).unwrap()).is_empty();
+        let normal = r#""enable_support": "1", "support_type": "normal(auto)""#;
+        assert!(held(&format!("{{{normal}}}")), "{under}");
+        assert!(
+            !held(&format!(r#"{{{normal}, "bridge_no_support": "1"}}"#)),
+            "{under}"
+        );
+        let tree = r#""enable_support": "1", "support_type": "tree(auto)""#;
+        // The deck is 25 mm deep, and a short bridge is short both ways.
+        assert!(
+            held(&format!(r#"{{{tree}, "max_bridge_length": "20"}}"#)),
+            "{under}"
+        );
+        assert!(
+            !held(&format!(r#"{{{tree}, "max_bridge_length": "30"}}"#)),
+            "{under}"
+        );
+    }
 }

@@ -62,6 +62,7 @@ mod side_pins;
 mod slabs;
 pub mod sliced_file;
 mod spiral;
+mod support_bridges;
 mod support_filaments;
 mod support_matching;
 mod support_nozzles;

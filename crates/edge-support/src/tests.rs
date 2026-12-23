@@ -392,11 +392,17 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     assert!(enforced.unsupported[0].starts_with("enforce_support_layers \"5\""));
     let tree = read(r#"{"enable_support": "1", "support_type": "tree(auto)", "raft_layers": "2"}"#);
     assert!(tree.enabled);
-    // The support left under short bridges (the reference's
-    // max_bridge_length, 10 mm unless set) is noted; the raft is printed.
     assert_eq!((tree.style, tree.raft_layers), (Style::Tree, 2));
-    assert_eq!(tree.unsupported.len(), 1, "{:?}", tree.unsupported);
-    assert!(tree.unsupported[0].starts_with("max_bridge_length \"10\""));
+    assert!(tree.unsupported.is_empty(), "{:?}", tree.unsupported);
+    // Bridges are left without support as asked.
+    let bridging = read(
+        r#"{"enable_support": "1", "support_type": "normal(auto)", "bridge_no_support": "1"}"#,
+    );
+    assert!(
+        bridging.unsupported.is_empty(),
+        "{:?}",
+        bridging.unsupported
+    );
     // Organic trees stand on the part's layers in the reference as well,
     // so independent support layers are not noted for them.
     let tree = read(
@@ -2606,4 +2612,55 @@ fn a_snug_supports_top_is_widened_where_its_column_goes_on_beside_it() {
         reach(18),
         reach(17)
     );
+}
+
+#[test]
+fn what_bridges_is_left_without_support_unless_it_is_asked_for() {
+    // A deck between two posts, 12 mm apart, and a shelf past the second.
+    let posts = vec![rect(0.0, 0.0, 5.0, 10.0), rect(17.0, 0.0, 22.0, 10.0)];
+    let mut layers = vec![posts; 20];
+    layers.extend(vec![vec![rect(0.0, 0.0, 32.0, 10.0)]; 4]);
+    let mut bridges = vec![Vec::new(); 24];
+    bridges[20] = vec![rect(5.0, 0.0, 17.0, 10.0)];
+    let mut enforcers = vec![Vec::new(); 24];
+    enforcers[20] = vec![rect(8.0, 2.0, 14.0, 8.0)];
+    for settings in [on(), snug(), tree(), older("tree_slim")] {
+        let under = |found: &Annotations, x0: f64, x1: f64| {
+            let lines = annotated(&layers, &settings, found);
+            (lines[10..19].iter().flatten())
+                .flat_map(|line| &line.points)
+                .filter(|p| (x0..x1).contains(&unscaled(p.x)))
+                .count()
+        };
+        let bridged = Annotations {
+            bridges: bridges.clone(),
+            ..Annotations::default()
+        };
+        assert!(under(&Annotations::default(), 6.0, 16.0) > 0);
+        assert_eq!(under(&bridged, 6.0, 16.0), 0, "{:?}", settings.style);
+        assert!(under(&bridged, 23.0, 33.0) > 0);
+        let asked = Annotations {
+            enforcers: enforcers.clone(),
+            ..bridged
+        };
+        assert!(under(&asked, 6.0, 16.0) > 0, "{:?}", settings.style);
+    }
+}
+
+#[test]
+fn a_thin_strip_held_at_both_ends_is_no_cantilever() {
+    // Half a millimetre wide and 14 mm long: from one post to another, and
+    // from one post out into the air.
+    let strip = |second: bool| {
+        let mut posts = vec![rect(0.0, 0.0, 5.0, 10.0)];
+        if second {
+            posts.push(rect(19.0, 0.0, 24.0, 10.0));
+        }
+        let mut layers = vec![posts.clone(); 10];
+        posts.push(rect(5.0, 4.0, 19.0, 4.5));
+        layers.extend(vec![edge_clip::union_ex(&posts).unwrap(); 3]);
+        supports(&layers, &on())
+    };
+    assert!(strip(true).iter().all(Vec::is_empty));
+    assert!(!strip(false).iter().all(Vec::is_empty));
 }
