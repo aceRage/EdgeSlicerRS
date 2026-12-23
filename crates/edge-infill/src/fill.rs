@@ -1813,7 +1813,9 @@ pub fn fill_within(
                 // `fill_surface_by_lines` cuts it. They are turned and
                 // joined where solid lines are: the outlines they run
                 // to are drawn in by the line's own spacing there too.
-                if density < 1.0 {
+                // A bridge may be laid closer than solid (`bridge_density`
+                // up to 125%), and is then that much closer.
+                if density != 1.0 {
                     pitch = (spacing * edge_geom::UNITS_PER_MM / density).trunc();
                 }
                 // The reference's `FillParams::full_infill`. Fill that
@@ -2896,6 +2898,24 @@ mod tests {
         assert_ne!(lay(&own, 0), lay(&own, 1));
         own.solid_alternate = false;
         assert_eq!(lay(&own, 0), lay(&own, 1));
+    }
+
+    #[test]
+    fn a_bridge_denser_than_solid_has_its_lines_closer() {
+        for kind in [SurfaceKind::Bridge, SurfaceKind::InternalBridge] {
+            let length = |density: f64| -> f64 {
+                let full = params(Pattern::Lines, 0.2);
+                let own = FillParams {
+                    bridge_spacing: full.bridge.spacing / density,
+                    internal_bridge_spacing: full.internal_bridge.spacing / density,
+                    ..full
+                };
+                let paths = fill(&[surface(kind, 40.0)], 0, &own).unwrap();
+                paths.iter().map(ExtrusionPath::length_mm).sum()
+            };
+            let share = length(1.25) / length(1.0);
+            assert!((share - 1.25).abs() < 0.03, "{kind:?}: {share}");
+        }
     }
 
     #[test]

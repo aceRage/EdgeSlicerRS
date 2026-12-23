@@ -679,10 +679,13 @@ impl InfillSettings {
             },
         };
         // A share of full density, written as a percentage.
+        // How closely a bridge's lines lie, from a tenth to a quarter closer
+        // than side by side (PrintConfig.cpp, `bridge_density` and
+        // `internal_bridge_density`).
         let share = |key: &str, default: f64| -> Result<f64, ConfigError> {
             Ok(match settings.float_or_percent(key)? {
                 Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => {
-                    (percent / 100.0).clamp(0.1, 1.0)
+                    (percent / 100.0).clamp(0.1, 1.25)
                 }
                 None => default,
             })
@@ -2757,6 +2760,14 @@ mod tests {
         assert!((params.internal_bridge.width - thread).abs() < 1e-12);
         assert!((params.internal_bridge.height - thread).abs() < 1e-12);
         assert!((params.internal_bridge_spacing - (thread + 0.05)).abs() < 1e-12);
+        // Up to a quarter closer than side by side.
+        let close = read(r#"{"bridge_density": "125%", "internal_bridge_density": "125%"}"#)
+            .unwrap()
+            .params(0.2, false)
+            .unwrap();
+        assert!((close.bridge.spacing / close.bridge_spacing - 1.25).abs() < 1e-12);
+        let threads = close.internal_bridge.spacing / close.internal_bridge_spacing;
+        assert!((threads - 1.25).abs() < 1e-12);
         // Nothing else is touched.
         let plain = unset.params(0.2, false).unwrap();
         assert_eq!(

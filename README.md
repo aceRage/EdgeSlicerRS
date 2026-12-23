@@ -1066,7 +1066,7 @@ Known gap: typed settings (values are text until a stage needs them).
   each on into the next (`spiralinset`, below), or pieces of one curve
   (`archimedeanchords`, `octagramspiral`, `hilbertcurve`; FillPlanePath.cpp),
   as `undertop_surface_pattern` does: a spiral about the middle of the
-  surface's own bounds, a Hilbert curve from their corner, a quarter turn on
+  surface's own bounds, in chords that leave it by `resolution`, a Hilbert curve from their corner, a quarter turn on
   from `solid_infill_direction` on every layer, cut to the surface, its
   pieces in the order of `top_surface_fill_order` or
   `bottom_surface_fill_order` (a Hilbert curve has none) and joined along the
@@ -1101,7 +1101,8 @@ Known gap: typed settings (values are text until a stage needs them).
   differently (nine layers of the benchy, bridges over them included).
   Lines in one direction
   (`rectilinear`, `zig-zag`, `line`) are one zigzag that turns half a
-  spacing inside the wall. The first solid layer over sparse
+  spacing inside the wall, or each a line of its own where
+  `infill_anchor_max` is under 0.05 mm (`dont_connect`). The first solid layer over sparse
   fill is laid as an internal bridge: round threads across the lines
   beneath, at `internal_bridge_speed`. What it lies over is taken from
   the whole layer beneath, whatever the filament, so a colour that
@@ -1161,7 +1162,7 @@ Known gap: typed settings (values are text until a stage needs them).
   the thickness takes in layers of the layer height, which is not the
   shell's depth where the first layer or the last five are of another
   height. Fill over air takes `bridge_flow`
-  and `bridge_density`, and runs along the edges it has nothing beside,
+  and `bridge_density` (10 to 125%, as `internal_bridge_density`), and runs along the edges it has nothing beside,
   so its lines go from one support to the other. A bridge's lines,
   over air or over infill, are laid as the reference lays them
   (Fill.cpp `group_fills` and `Layer::make_fills`, FillRectilinear.cpp
