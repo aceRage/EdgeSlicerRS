@@ -3160,14 +3160,10 @@ set went at that in the reference and at the first layer's own here; since
 2611c93e95 the reference lays it at the first layer's own as well (500
 against 500 mm/s2 on `mcbrim_test.3mf` with it at 6000).
 
-Different on purpose:
-
-- A bridge over an empty inside runs the short way. The reference at the
-  pin lets the walls nearest the outline vote (`determine_bridging_angle`),
-  which says nothing of how far apart they are and leaves out the outline's
-  last edge, so a bridge over a plain rectangle runs the long way or the
-  short by where its outline starts. On one layer of `steps` it lays 2374
-  mm of bridge along the 39 mm where 981 mm across the 28 do.
+A bridge over an empty inside runs the short way, where the walls nearest
+the outline voted for the long one: found here, and since 827e151b7e the
+reference turns it as well. On `steps` (U1, nothing inside) both lay 2776
+mm of bridge over infill; the reference laid 4210 before.
 
 Not mended:
 
