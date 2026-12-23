@@ -516,10 +516,21 @@ fn the_flushing_volumes_dialog_reads_recalculates_and_sets_in_one_step() {
 /// `THREE_PLATES` as a project made elsewhere may come: its filaments'
 /// colours named, no flushing volumes and no multiplier.
 fn without_flushing_volumes(dir: &Path) -> std::path::PathBuf {
+    with_settings(dir, |settings| {
+        settings.remove("flush_volumes_matrix");
+        settings.remove("flush_multiplier");
+    })
+}
+
+/// `THREE_PLATES` with its settings changed.
+fn with_settings(
+    dir: &Path,
+    change: impl Fn(&mut serde_json::Map<String, Value>),
+) -> std::path::PathBuf {
     use std::io::{Read, Write};
     let mut from =
         zip::ZipArchive::new(std::fs::File::open(reference(THREE_PLATES)).unwrap()).unwrap();
-    let path = dir.join("no_matrix.3mf");
+    let path = dir.join("changed.3mf");
     let mut to = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
     let stored =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -531,8 +542,7 @@ fn without_flushing_volumes(dir: &Path) -> std::path::PathBuf {
         if name == "Metadata/project_settings.config" {
             let mut settings: serde_json::Map<String, Value> =
                 serde_json::from_slice(&bytes).unwrap();
-            settings.remove("flush_volumes_matrix");
-            settings.remove("flush_multiplier");
+            change(&mut settings);
             bytes = serde_json::to_vec_pretty(&settings).unwrap();
         }
         to.start_file(name, stored).unwrap();
@@ -976,4 +986,50 @@ fn what_a_process_preset_names_keeps_its_filament() {
             .map(|(key, value)| (key.to_owned(), value))
             .into()
     );
+}
+
+/// A project of Bambu Studio's holds each filament's values for two kinds
+/// of nozzle side by side: a deletion takes all of the filament's own, the
+/// slice still reads the others' and Undo brings every one back.
+#[test]
+fn a_bambu_projects_packed_values_go_with_their_filament_and_come_back() {
+    const SPEED: &str = "filament_max_volumetric_speed";
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let packed: serde_json::Map<String, Value> = {
+        let file = reference("tests/data/bambu_compat_3mf/h3c_cube_bs291.3mf");
+        let mut file = zip::ZipArchive::new(std::fs::File::open(file).unwrap()).unwrap();
+        let settings = file.by_name("Metadata/project_settings.config").unwrap();
+        serde_json::from_reader(settings).unwrap()
+    };
+    let path = with_settings(dir.path(), |settings| settings.clone_from(&packed));
+    let id = open(&session, &path);
+    let held = || {
+        let state = super::lock(&session.state);
+        let file = state.projects[0].file.as_ref().unwrap().clone();
+        file.settings.as_deref().unwrap().clone()
+    };
+    let read = || {
+        let (choices, file) = {
+            let state = super::lock(&session.state);
+            let project = &state.projects[0];
+            (project.choices.clone(), project.file.clone())
+        };
+        let settled = session.sliced_with(&choices, file.as_deref()).unwrap();
+        settled.texts(SPEED).unwrap().join(" ")
+    };
+    let of = |settings: &edge_config::Settings, key: &str| settings.texts(key).unwrap().join(" ");
+    let before = held();
+    assert_eq!(of(&before, SPEED), "25 40 6 6 25 40 25 40");
+    assert_eq!(read(), "25 6 25 25");
+    filaments(&session, id, json!({ "op": "delete", "filament": 1 }));
+    let after = held();
+    assert_eq!(of(&after, SPEED), "6 6 25 40 25 40");
+    assert_eq!(of(&after, "filament_self_index"), "1 1 2 2 3 3");
+    assert_eq!(read(), "6 25 25");
+    ask(&session, "undo", json!({ "project": id }));
+    assert!(held() == before);
+    assert_eq!(read(), "25 6 25 25");
+    ask(&session, "redo", json!({ "project": id }));
+    assert!(held() == after);
 }
