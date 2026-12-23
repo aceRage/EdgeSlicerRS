@@ -2742,7 +2742,16 @@ command line refuses the layers or lines, or lays them as they are.) A
 nozzle's process is the one named for the nozzle (`nozzle_process_presets`; the
 desktop app's "Process per nozzle"), which has to be at the plate's layer
 height, else one picked for its size: by the plate's process, or by the one
-a person's own process inherits. A
+a person's own process inherits. Single settings of one nozzle's process
+(`nozzle_process_edits`; the nozzle's page in the desktop app's Process
+section, `--nozzle-set T2 wall_loops=4` on the command line) lie over that,
+with nozzles of one size over the plate's process: speeds, line widths, and
+what walls, shells, infill and ironing are laid by. On a printer that shares
+its filaments out while slicing they are not used, and that is said. Two
+flaws of the reference are left out: its window writes the right nozzle's
+speeds where its slice does not read them, and any change moves an H2D's
+right nozzle to the process's speeds for that nozzle, which it does not
+print at otherwise. A
 toolchanger's prime tower on them is laid at the finest nozzle's width,
 each filament's purge and ram in it at its own nozzle's
 (WipeTower2.cpp `tool_line_width`). Bambu's prime tower on them lays each

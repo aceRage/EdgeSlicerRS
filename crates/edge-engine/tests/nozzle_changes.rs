@@ -1,0 +1,286 @@
+//! Single settings of one nozzle's process changed in the project
+//! (`nozzle_process_edits`), sliced whole on a Snapmaker U1 whose nozzles
+//! are all of one size.
+
+use std::path::{Path, PathBuf};
+
+use edge_config::{Kind, Settings, Vendor};
+use edge_engine::{Chosen, Model, NozzleEdits, Overrides, Unwatched};
+use edge_mesh::{Mesh, primitives::cuboid};
+
+fn reference(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../reference/EdgeSlicer")
+        .join(path)
+}
+
+/// Two blocks side by side in filaments 1 and 2, which are on tools 1 and
+/// 2: parts of one object.
+fn two_blocks(dir: &Path) -> Model {
+    let soup = (0..2).flat_map(|at| {
+        let x = 120.0 + 20.0 * at as f32;
+        cuboid([x, 120.0, 0.0], [x + 12.0, 132.0, 2.0])
+    });
+    let path = dir.join("blocks.stl");
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_parts(None, object).unwrap();
+    let parts = model.objects()[0].shape().part_ids().to_vec();
+    for (filament, part) in parts.iter().enumerate() {
+        model
+            .set_part_filament(None, object, &[*part], Some(filament + 1))
+            .unwrap();
+    }
+    model
+}
+
+fn u1() -> Chosen {
+    let vendor = Vendor::open(&reference("resources/profiles"), "Snapmaker").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let filament = preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle");
+    Chosen {
+        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
+        process: Some(preset(
+            Kind::Process,
+            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+        )),
+        filaments: vec![filament.clone(), filament],
+    }
+}
+
+/// "Cube" in filament 1 with one side painted in filament `colour`, and
+/// "Post" beside it in filament `other`, in the middle of the U1's bed.
+fn painted_cube(dir: &Path, colour: u8, other: usize) -> Model {
+    let mesh_xml = |x: f32, paint: &str| {
+        let mesh = Mesh::from_triangle_soup(cuboid([x, 0.0, 0.0], [x + 12.0, 12.0, 2.0]));
+        let mut text = String::from("<mesh><vertices>");
+        for [x, y, z] in &mesh.vertices {
+            text += &format!(r#"<vertex x="{x}" y="{y}" z="{z}"/>"#);
+        }
+        text += "</vertices><triangles>";
+        for [a, b, c] in &mesh.triangles {
+            let front = [a, b, c]
+                .iter()
+                .all(|at| mesh.vertices[**at as usize][1] == 0.0);
+            let paint = if front { paint } else { "" };
+            text += &format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"{paint}/>"#);
+        }
+        text + "</triangles></mesh>"
+    };
+    // TriangleSelector.cpp's codes for a whole triangle.
+    let code = ["4", "8"][usize::from(colour) - 1];
+    let model = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">
+ <metadata name="Application">EdgeSlicer-2.4.9.0</metadata>
+ <metadata name="BambuStudio:3mfVersion">1</metadata>
+ <resources><object id="1" type="model">{}</object><object id="2" type="model">{}</object></resources>
+ <build>
+  <item objectid="1" transform="1 0 0 0 1 0 0 0 1 119.5 130 0" printable="1"/>
+  <item objectid="2" transform="1 0 0 0 1 0 0 0 1 119.5 130 0" printable="1"/>
+ </build>
+</model>"#,
+        mesh_xml(0.0, &format!(r#" paint_color="{code}""#)),
+        mesh_xml(20.0, "")
+    );
+    let settings = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><metadata key="name" value="Cube"/><metadata key="extruder" value="1"/></object>
+  <object id="2"><metadata key="name" value="Post"/><metadata key="extruder" value="{other}"/></object>
+</config>"#
+    );
+    let path = dir.join(format!("painted{colour}{other}.3mf"));
+    let mut file = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (name, text) in [
+        ("3D/3dmodel.model", model),
+        ("Metadata/model_settings.config", settings),
+    ] {
+        file.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+    }
+    file.finish().unwrap();
+    Model::open(&path).unwrap()
+}
+
+/// The G-code with `plate` set for the plate and `entries` for single
+/// nozzles, and what is said of them.
+fn slice(model: &Model, plate: &str, entries: &[&str]) -> (String, Vec<String>) {
+    let entries: Vec<String> = entries.iter().map(|entry| (*entry).to_owned()).collect();
+    let overrides = Overrides {
+        settings: Settings::from_json(plate).unwrap(),
+        nozzle_edits: NozzleEdits::read(&entries),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
+    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+    let notes = (sliced.remarks.iter().chain(sliced.notes()))
+        .filter(|note| note.contains("nozzle_process"))
+        .cloned()
+        .collect();
+    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+    (String::from_utf8(gcode.text).unwrap(), notes)
+}
+
+/// What the printer does: everything but the comments.
+fn moves(gcode: &str) -> Vec<&str> {
+    gcode
+        .lines()
+        .filter(|line| !line.starts_with(';'))
+        .collect()
+}
+
+const WALLS: &str = "wall_loops = 4\nouter_wall_speed = 60,60\nouter_wall_line_width = 0.5";
+
+/// Tool 2's own walls on a plate as it is, and tool 1 kept as it was on a
+/// plate with those walls, are one print.
+#[test]
+fn one_nozzles_own_settings_are_printed_from_it_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    // The brim, skirt and tower would go by the plate's own.
+    let plain = r#""brim_type": "no_brim", "skirt_loops": "0", "enable_prime_tower": "0""#;
+    let process = u1().process.unwrap().1;
+    let text = |key: &str| process.texts(key).unwrap().join(",");
+    let back = format!(
+        "T1\nwall_loops = {}\nouter_wall_speed = {}\nouter_wall_line_width = {}",
+        text("wall_loops"),
+        text("outer_wall_speed"),
+        text("outer_wall_line_width")
+    );
+    let (second, notes) = slice(&model, &format!("{{{plain}}}"), &[&format!("T2\n{WALLS}")]);
+    assert_eq!(notes, Vec::<String>::new());
+    let (first, _) = slice(
+        &model,
+        &format!(
+            r#"{{{plain}, "wall_loops": "4", "outer_wall_speed": ["60", "60"],
+                "outer_wall_line_width": "0.5"}}"#
+        ),
+        &[&back],
+    );
+    let (none, _) = slice(&model, &format!("{{{plain}}}"), &[]);
+    assert_eq!(moves(&second), moves(&first));
+    assert_ne!(moves(&second), moves(&none));
+    // The file says them, as the reference's does, and only where there are
+    // any.
+    let said = r#"; nozzle_process_edits = "T2\nouter_wall_line_width = 0.5\nouter_wall_speed = 60,60\nwall_loops = 4""#;
+    assert!(second.lines().any(|line| line == said));
+    assert!(!none.contains("nozzle_process_edits"));
+
+    let same = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| slice(&model, &format!("{{{plain}}}"), &[&format!("T2\n{WALLS}")]).0);
+    assert_eq!(second, same);
+}
+
+/// Changes that say what the plate says already change nothing.
+#[test]
+fn changes_to_what_the_plate_has_change_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let process = u1().process.unwrap().1;
+    let walls = process.texts("wall_loops").unwrap().join(",");
+    let (same, _) = slice(&model, "{}", &[&format!("T2\nwall_loops = {walls}")]);
+    let (none, _) = slice(&model, "{}", &[]);
+    assert_eq!(moves(&same), moves(&none));
+}
+
+/// Paint is laid with the plate's settings alone: refused beside a nozzle
+/// with walls of its own, by the names of the object, the nozzle and the
+/// setting, with what to change.
+#[test]
+fn paint_beside_a_nozzles_own_walls_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = |model: &Model, plate: &str, entries: &[&str]| {
+        let entries: Vec<String> = entries.iter().map(|entry| (*entry).to_owned()).collect();
+        let overrides = Overrides {
+            settings: Settings::from_json(plate).unwrap(),
+            nozzle_edits: NozzleEdits::read(&entries),
+            profiles: Some(reference("resources/profiles")),
+            ..Overrides::default()
+        };
+        let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
+        edge_engine::slice(job, &Unwatched)
+            .err()
+            .map(|failed| failed.to_string())
+    };
+    let said = |filament: usize, tool: &str, what: &str, instead: &str| {
+        format!(
+            "colour painted on \"Cube\": filament {filament} prints from nozzle {tool}, which \
+             {what}, and painted colour is only laid with the plate's settings yet. Take the \
+             paint off \"Cube\", or {instead}; no G-code was written"
+        )
+    };
+    let walls = "has settings of its own (wall_loops 4)";
+    let back = |tool: &str| format!("give those of {tool} back to the plate's process");
+
+    // The nozzle of the colour, that of the part, that of another object.
+    let model = painted_cube(dir.path(), 2, 1);
+    let own = refused(&model, "{}", &["T2\nwall_loops = 4"]);
+    assert_eq!(own, Some(said(2, "T2", walls, &back("T2"))));
+    let own = refused(&model, "{}", &["T1\nwall_loops = 4"]);
+    assert_eq!(own, Some(said(1, "T1", walls, &back("T1"))));
+    let beside = painted_cube(dir.path(), 1, 2);
+    let own = refused(&beside, "{}", &["T2\nwall_loops = 4"]);
+    assert_eq!(own, Some(said(2, "T2", walls, &back("T2"))));
+    // Another size, whose process has much of its own.
+    let own = refused(
+        &model,
+        r#"{"nozzle_diameter_override": ["0", "0.6", "0", "0"]}"#,
+        &[],
+    );
+    assert_eq!(
+        own,
+        Some(said(
+            2,
+            "T2",
+            "is of another size (0.6 mm)",
+            "print the plate from nozzles of one size"
+        ))
+    );
+
+    // Not where no such nozzle prints, nor for speeds, which paint does not
+    // go by: those are the filament's.
+    assert_eq!(refused(&model, "{}", &[]), None);
+    assert_eq!(refused(&model, "{}", &["T3\nwall_loops = 4"]), None);
+    assert_eq!(
+        refused(&model, "{}", &["T2\nouter_wall_speed = 60,60"]),
+        None
+    );
+    let (slow, _) = slice(&model, "{}", &["T2\nouter_wall_speed = 7,7"]);
+    let (plain, _) = slice(&model, "{}", &[]);
+    // The greatest speed, in mm/min, a tool's outer walls are laid at above
+    // the first layer.
+    let fastest = |gcode: &str, tool: &str| {
+        let (mut on, mut outer, mut layer) = ("T0", false, 0);
+        let (mut feed, mut most) = (0.0_f64, 0.0_f64);
+        for line in gcode.lines() {
+            let word = |letter: char| {
+                (line.split_whitespace())
+                    .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+            };
+            match line {
+                "T0" | "T1" => on = line,
+                ";LAYER_CHANGE" => layer += 1,
+                _ if line.starts_with(";TYPE:") => outer = line == ";TYPE:Outer wall",
+                _ if line.starts_with("G1 ") => {
+                    feed = word('F').unwrap_or(feed);
+                    let lays = word('X').is_some() && word('E').is_some_and(|e| e > 0.0);
+                    if lays && outer && on == tool && layer > 1 {
+                        most = most.max(feed);
+                    }
+                }
+                _ => {}
+            }
+        }
+        most
+    };
+    assert_eq!(fastest(&slow, "T1"), 420.0);
+    assert!(fastest(&slow, "T0") > 420.0);
+    assert!(fastest(&plain, "T1") > 420.0);
+}

@@ -44,6 +44,7 @@ mod missing_filaments;
 mod model;
 mod names;
 mod neighbours;
+mod nozzle_edits;
 mod nozzle_process;
 mod nozzle_set;
 mod octrees;
@@ -114,8 +115,10 @@ pub use model::{
     Saving, Shape, connector_mesh, open_edges, own_settings, project_settings,
 };
 pub use names::Names;
+pub use nozzle_edits::{NozzleEdits, is_nozzles_own, nozzle_id};
 pub use nozzle_process::{
-    NozzleOffer, NozzleProcesses, ProcessReplacement, plate_nozzle, plate_replacement,
+    NozzleOffer, NozzleProcess, NozzleProcesses, ProcessReplacement, plate_nozzle,
+    plate_replacement,
 };
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
