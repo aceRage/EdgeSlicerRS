@@ -22,6 +22,9 @@ use edge_gcode::NozzleMap;
 /// What such a job's settings are with every filament at High Flow.
 #[derive(Clone, Debug)]
 pub(crate) struct HighFlow {
+    /// Those that are others than at Standard flow, as both were prepared:
+    /// what the slice has settled on the way to the grouping (no tower for
+    /// a print object by object) is no difference between the flows.
     settings: Settings,
     /// What is to be said only of filaments that do print at it: a preset
     /// without values for it.
@@ -35,11 +38,25 @@ fn about(filament: usize) -> String {
 }
 
 impl HighFlow {
-    pub(crate) fn new(settings: Settings, remarks: Vec<String>, standard: &[String]) -> Self {
+    /// `settings` and `remarks` with every filament at High Flow, and with
+    /// every one at Standard.
+    pub(crate) fn new(
+        (settings, remarks): (&Settings, Vec<String>),
+        (standard, said): (&Settings, &[String]),
+    ) -> Self {
+        let mut own = Settings::default();
+        for (key, theirs) in settings.iter() {
+            if standard.unnoted(key) != Some(theirs) {
+                own.insert(key, theirs.clone());
+            }
+        }
         let notes = (remarks.into_iter())
-            .filter(|remark| !standard.contains(remark))
+            .filter(|remark| !said.contains(remark))
             .collect();
-        Self { settings, notes }
+        Self {
+            settings: own,
+            notes,
+        }
     }
 
     /// What changes in the `standard` settings with the grouping's `map`,
@@ -64,9 +81,6 @@ impl HighFlow {
         let mut changed = Settings::default();
         for (key, theirs) in self.settings.iter() {
             let ours = standard.unnoted(key);
-            if ours == Some(theirs) {
-                continue;
-            }
             // What the process says of its flows is one for all of them.
             if !is_per_filament(key) {
                 changed.insert(key, theirs.clone());

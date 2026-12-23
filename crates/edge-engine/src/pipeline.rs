@@ -4741,6 +4741,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let (x, y) = (tower_settings.x, tower_settings.y);
             tower_settings = TowerSettings::from_settings(&own, plate)?;
             (tower_settings.x, tower_settings.y) = (x, y);
+            if tools.len() > 1 {
+                tower_settings.several();
+            }
             flow_settings = Some(changed);
             own
         }

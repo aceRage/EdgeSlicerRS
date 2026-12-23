@@ -67,15 +67,28 @@ fn slice(model: &Model, plain: bool, set: &str) -> (String, Vec<String>) {
         settings: Settings::from_json(set).unwrap(),
         ..Overrides::default()
     };
+    let (gcode, mut notes) = slice_with(model, plain, overrides);
+    notes.retain(|note| note.contains("flow"));
+    (gcode, notes)
+}
+
+/// The G-code and every note.
+fn slice_with(model: &Model, plain: bool, overrides: Overrides) -> (String, Vec<String>) {
     let loaded = model.place(None).unwrap();
     let job = edge_engine::prepare(loaded, &h2d(plain), &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     let notes = (sliced.remarks.iter().chain(sliced.notes()))
-        .filter(|note| note.contains("flow"))
         .cloned()
         .collect();
     let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
     (String::from_utf8(gcode.text).unwrap(), notes)
+}
+
+/// The file but for its line on how the map was made.
+fn but_the_mode(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| !line.starts_with("; filament_map_mode"))
+        .collect()
 }
 
 fn stated<'a>(gcode: &'a str, key: &str) -> &'a str {
@@ -95,12 +108,6 @@ fn a_filament_shared_out_prints_at_the_flow_of_the_nozzle_it_lands_on() {
             &format!(r#"{{"nozzle_volume_type": [{kinds}]{rest}}}"#),
         )
         .0
-    };
-    let mode = |text: &str| {
-        text.lines()
-            .filter(|line| !line.starts_with("; filament_map_mode"))
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
     };
     let speeds = [["25", "40"], ["11", "19"]];
     let heats = [["220", "220"], ["245", "255"]];
@@ -133,7 +140,7 @@ fn a_filament_shared_out_prints_at_the_flow_of_the_nozzle_it_lands_on() {
                 map[0], map[1]
             ),
         );
-        assert!(mode(&shared) == mode(&by_hand), "{kinds}");
+        assert!(but_the_mode(&shared) == but_the_mode(&by_hand), "{kinds}");
     }
 }
 
@@ -165,4 +172,72 @@ fn a_preset_without_high_flow_values_is_said_where_they_are_wanted() {
         said += wanted;
     }
     assert_eq!(said, 1);
+}
+
+/// What the plate has settled before the grouping stays: a tower that is
+/// there for its layers' time only with one filament, a process put in place
+/// for the nozzles' size, and no tower object by object.
+#[test]
+fn what_is_settled_before_the_grouping_stays_as_with_a_map_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = two_blocks(dir.path());
+    let mut objects = Model::open(&dir.path().join("blocks.stl")).unwrap();
+    let object = objects.objects()[0].id();
+    objects.split_to_objects(None, object).unwrap();
+    let ids: Vec<_> = objects.objects().iter().map(|own| own.id()).collect();
+    for (filament, id) in ids.iter().enumerate() {
+        objects.set_filament(None, *id, filament + 1).unwrap();
+    }
+    let mut apart = Vec::new();
+    let kinds = r#""nozzle_volume_type": ["Standard", "High Flow"]"#;
+    for (what, model, set) in [
+        (
+            "layer time",
+            &parts,
+            r#", "enable_prime_tower": "1", "consistent_layer_time": "1",
+                "consistent_layer_time_target": "30", "consistent_layer_time_tower": "1",
+                "consistent_layer_time_wait": "prime_tower""#,
+        ),
+        (
+            "a process for the size",
+            &parts,
+            r#", "nozzle_diameter_override": ["0.6", "0.6"]"#,
+        ),
+        (
+            "by object",
+            &objects,
+            r#", "print_sequence": "by object", "enable_prime_tower": "1",
+                "filament_map": ["1", "2"]"#,
+        ),
+    ] {
+        let run = |more: &str| {
+            let overrides = Overrides {
+                settings: Settings::from_json(&format!("{{{kinds}{set}{more}}}")).unwrap(),
+                profiles: Some(reference("resources/profiles")),
+                ..Overrides::default()
+            };
+            slice_with(model, false, overrides)
+        };
+        let (shared, notes) = run("");
+        let map: Vec<&str> = stated(&shared, "filament_map").split(',').collect();
+        assert!(
+            stated(&shared, "filament_volume_type").contains("high_flow"),
+            "{what}: {map:?}"
+        );
+        let (by_hand, said) = run(&format!(
+            r#", "filament_map_mode": "Manual", "filament_map": ["{}", "{}"]"#,
+            map[0], map[1]
+        ));
+        // The last of two settings of one name is read. Each note once,
+        // though the settings are prepared for both flows.
+        assert_eq!(notes, said, "{what}");
+        let swapped = notes.iter().any(|note| note.contains("was replaced by"));
+        assert_eq!(swapped, what == "a process for the size", "{notes:?}");
+        let (one, other) = (but_the_mode(&shared), but_the_mode(&by_hand));
+        let off = one.iter().zip(&other).find(|(one, other)| one != other);
+        if off.is_some() || one.len() != other.len() {
+            apart.push(format!("{what}: {off:?}"));
+        }
+    }
+    assert!(apart.is_empty(), "{apart:#?}");
 }

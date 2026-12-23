@@ -310,7 +310,9 @@ pub fn prepare(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result
     let all = |flow: Flow| Some(vec![flow; described]);
     match of_nozzles {
         None => prepare_at(loaded, chosen, overrides, None, replaced),
-        Some(NozzleFlows::Known(flows)) => prepare_at(loaded, chosen, overrides, Some(flows), replaced),
+        Some(NozzleFlows::Known(flows)) => {
+            prepare_at(loaded, chosen, overrides, Some(flows), replaced)
+        }
         // As they are where they are wanted to save or to show.
         Some(NozzleFlows::SharedOut) if overrides.as_set => {
             prepare_at(loaded, chosen, overrides, None, replaced)
@@ -327,7 +329,10 @@ pub fn prepare(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result
                 ..job.loaded
             };
             let high = prepare_at(again, chosen, overrides, all(Flow::HighFlow), replaced)?;
-            let landed = crate::by_flow::HighFlow::new(high.settings, high.remarks, &job.remarks);
+            let landed = crate::by_flow::HighFlow::new(
+                (&high.settings, high.remarks),
+                (&job.settings, &job.remarks),
+            );
             Ok(Job {
                 loaded: high.loaded,
                 high_flow: Some(landed),
