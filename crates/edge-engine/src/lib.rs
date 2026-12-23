@@ -55,6 +55,7 @@ mod scene;
 mod sequential;
 mod shared_pass;
 mod side_pins;
+mod slabs;
 pub mod sliced_file;
 mod spiral;
 mod support_filaments;

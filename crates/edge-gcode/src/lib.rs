@@ -260,7 +260,8 @@ pub struct Layer<'a> {
     pub shelter: &'a [ExPolygon],
     /// The outline of everything printed on the layer beneath, which
     /// walls are measured against to find where they overhang. Empty on
-    /// the first layer, or to leave overhangs alone.
+    /// the first layer, or to leave overhangs alone. For slabs of several
+    /// layers, what is under the lowest of them.
     pub below: &'a [ExPolygon],
     /// Which of what hangs over air on the layer comes to lie on support
     /// material: walls there are laid as walls and not as bridges, where
@@ -931,6 +932,8 @@ pub fn write_timed(
             },
         },
         below: None,
+        lain_on: (0, 0),
+        part_height: f64::INFINITY,
         ground: None,
         curled,
         seams: {
@@ -1893,6 +1896,10 @@ struct Writer<'a> {
     file: FileInfo,
     /// The outline of the layer beneath the one being written.
     below: Option<overhang::Below>,
+    /// Where the outline `below` was made of is kept, and its length.
+    lain_on: (usize, usize),
+    /// How high the layer of the part being written is.
+    part_height: f64,
     /// Where there is support material under the layer being written.
     ground: Option<overhang::Ground>,
     /// Where each layer's edges are expected to curl up; empty where no
@@ -2228,6 +2235,8 @@ struct State {
     width: f64,
     /// The height last said in the file (`Settings::own_heights`).
     height_tag: f64,
+    /// The top last said at a layer change (GCode.cpp `m_last_layer_z`).
+    layer_top: f64,
     summary: Summary,
     /// What is still to be written of the labels of the copies (see
     /// `labels.rs`): the start of the copy begun, with its first travel
@@ -3830,8 +3839,14 @@ impl Writer<'_> {
     ) -> Result<(), GcodeError> {
         let s = self.settings;
         let layer = &parts[0];
-        let (top, height) = layer.reported();
+        let (top, mut height) = layer.reported();
         self.begin_pass(parts)?;
+        // What lies between it and the layer before: more than its own
+        // height over layers that were laid with it as a slab.
+        if self.object_layer.is_none() && s.own_heights {
+            height = top - self.state.layer_top;
+        }
+        self.state.layer_top = top;
         // The layer's number among its object's, printing object by
         // object, for everything that goes by the first layers; the
         // print's own count otherwise.
@@ -4319,6 +4334,7 @@ impl Writer<'_> {
         }
         for (offset, layer) in parts.iter().enumerate() {
             self.pass_beneath(layer);
+            self.part_beneath(layer);
             // To the tower, a tool change and a picture from over a pass.
             if layer.filament != self.state.tool
                 || !layer.tower.is_empty()
@@ -6394,7 +6410,12 @@ impl Writer<'_> {
         } else {
             // A wall over air is a bridge.
             let bridge = s
-                .over_air_flow(flow, self.inner_wall, self.spiral_layer)
+                .over_air_flow(
+                    flow,
+                    self.inner_wall,
+                    self.spiral_layer,
+                    flow.height > self.part_height + 1e-4,
+                )
                 .map_err(|e| io::Error::other(e.to_string()))?;
             let laid = Laid {
                 role,

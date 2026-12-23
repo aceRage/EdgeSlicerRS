@@ -137,9 +137,9 @@ impl Blocks {
             let mut layer = bands::Layer::default();
             let mut row = Vec::new();
             for change in changes {
-                let ratio = settings.ram_shape(change.old);
+                let beads = settings.beads(change.old, change.filament);
                 let planned = |ram| {
-                    settings.planned_by(span, heights[at], at == 0, ram, change.volume, ratio)
+                    settings.planned_by(span, heights[at], at == 0, ram, change.volume, beads)
                 };
                 let whole = planned(change.ram);
                 let mut seen = bands::Change {
@@ -174,8 +174,12 @@ impl Blocks {
         }
 
         // The last row of a box may go half a line past it, so each band
-        // is that much deeper.
-        let guard = (line32 * settings.extra_flow as f32 - 0.5 * line32).max(0.0);
+        // is that much deeper, by the widest line there is.
+        let widest = (changes.iter().flatten())
+            .flat_map(|change| [old_of(change), change.filament])
+            .map(|tool| settings.line_of(tool) as f32)
+            .fold(line32, f32::max);
+        let guard = (widest * settings.extra_flow as f32 - 0.5 * line32).max(0.0);
         // The last filament's ram at the end of the print goes in its own
         // band, which has to hold it.
         let last_tool = changes.last()?.last()?.filament;
@@ -185,10 +189,10 @@ impl Blocks {
             .flatten()
             .filter(|_| settings.printer_ramming);
         if last_ram.is_some() {
-            let ratio = settings.ram_shape(Some(last_tool));
+            let beads = settings.beads(Some(last_tool), last_tool);
             let height = heights[changes.len() - 1];
             let depth = settings
-                .planned_by(span, height, false, last_ram, 0.0, ratio)
+                .planned_by(span, height, false, last_ram, 0.0, beads)
                 .ramming32;
             layers.push(bands::Layer {
                 changes: vec![bands::Change {
@@ -306,10 +310,18 @@ impl Blocks {
     /// Where the first row of a change lies that is laid whole, from a row
     /// of its own (`banded_first_wipe_row_y`): half a line further back
     /// than on a tower without bands, so that a band's lines stay in it.
-    pub(crate) fn first_row(&self, settings: &TowerSettings, cursor: f32, first: bool) -> f32 {
-        let step = settings.row_step32(first) * self.line;
-        let row = self.line * settings.extra_flow as f32;
-        0.5 * self.line + cursor + step - 0.5 * (self.line + row) + 0.5 * self.line
+    /// Its lines are `wipe` wide.
+    pub(crate) fn first_row(
+        &self,
+        settings: &TowerSettings,
+        cursor: f32,
+        first: bool,
+        wipe: f64,
+    ) -> f32 {
+        let wipe = wipe as f32;
+        let step = settings.row_step32(first) * wipe;
+        let row = wipe * settings.extra_flow as f32;
+        0.5 * self.line + cursor + step - 0.5 * (wipe + row) + 0.5 * self.line
     }
 
     /// What `band` has left on `layer`, front and back, where it is laid
@@ -375,12 +387,14 @@ impl Blocks {
             for (index, change) in changes[layer].iter().enumerate() {
                 let banded = &self.changes[layer][index];
                 let band = self.into[layer][index];
+                let wipe = settings.line_of(change.filament);
                 let at = if banded.split || change.ram.is_none() {
-                    self.first_row(settings, banded.at.wipe, first) - start[band] - 0.5 * line
+                    self.first_row(settings, banded.at.wipe, first, wipe) - start[band] - 0.5 * line
                 } else {
                     banded.at.ram + banded.ramming - start[band]
                 };
-                let stagger = settings.stagger_in(layer, index, f64::from(banded.rows)) as f32;
+                let stagger =
+                    settings.stagger_in(layer, index, f64::from(banded.rows), wipe) as f32;
                 let under = top[band][cell(band, at + stagger)];
                 slow.push(
                     !first && under.is_some_and(|tool| category(tool) != category(change.filament)),

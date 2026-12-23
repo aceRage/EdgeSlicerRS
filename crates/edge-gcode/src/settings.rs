@@ -668,13 +668,21 @@ impl OverAirWidth {
 impl PrintSettings {
     /// What a wall laid with `flow` is laid with over air, given the inner
     /// walls' flow on the layer, if it has any, and whether it is a vase's.
+    /// `slab` says that it is a wall of several layers laid as one, which
+    /// is all that fills their height: it is laid as high as the slab, never
+    /// as a round thread nor at a bridge's own width (LayerRegion.cpp
+    /// `make_perimeters`, `overhang_flow`).
     pub(crate) fn over_air_flow(
         &self,
         flow: &Flow,
         inner: Option<Flow>,
         vase: bool,
+        slab: bool,
     ) -> Result<Flow, FlowError> {
         let widths = self.over_air;
+        if slab {
+            return Ok(inner.unwrap_or(*flow).bridging(self.bridge_flow, false));
+        }
         if widths.own && !vase && !self.thick_bridges {
             // A line no wider than it is tall is left as it is.
             return Ok(if flow.width > flow.height {
@@ -992,6 +1000,18 @@ impl PrintSettings {
     /// variant is not one of those: `edge_config::variants::process_entry`
     /// says which of its entries the filament reads.
     pub fn for_filament(settings: &Settings, index: usize) -> Result<Self, ConfigError> {
+        Self::for_filament_from(settings, index, None)
+    }
+
+    /// The same for a filament that prints from a nozzle of `nozzle` mm,
+    /// where that is known: on a printer of two nozzles a filament's own
+    /// entry of `nozzle_diameter` is not its nozzle's, which `filament_map`
+    /// names.
+    pub fn for_filament_from(
+        settings: &Settings,
+        index: usize,
+        nozzle: Option<f64>,
+    ) -> Result<Self, ConfigError> {
         // The file lists the settings whole.
         let whole = settings;
         let own = edge_config::variants::process_for(settings, index);
@@ -1170,7 +1190,10 @@ impl PrintSettings {
                 }
                 .map_err(|_| bad())
             };
-        let nozzle_diameter = number("nozzle_diameter", defaults.nozzle_diameter)?;
+        let nozzle_diameter = match nozzle {
+            Some(size) => size,
+            None => number("nozzle_diameter", defaults.nozzle_diameter)?,
+        };
         let travel_speed = number("travel_speed", defaults.travel_speed)?;
         // The first layer's travel speed, a speed or a share of
         // `travel_speed` (GCodeWriter.cpp `active_travel_speed`), is not

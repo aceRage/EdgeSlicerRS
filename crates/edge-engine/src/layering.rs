@@ -1294,6 +1294,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         body_keys,
         below: (!alike).then_some(below),
         landings,
+        ground: Vec::new(),
     }
 }
 

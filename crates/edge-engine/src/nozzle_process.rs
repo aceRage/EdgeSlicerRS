@@ -45,8 +45,8 @@
 //! a nozzle no process is made for, and without the vendor profiles
 //! to pick from. A size set in the project (`nozzle_diameter_override`) is
 //! the printer's by the time this looks (`crate::nozzle_set`).
-//! [`check_merging`] refuses a plate where the reference would print the
-//! larger nozzle's layers merged into slabs (AdaptiveLayerMerge.cpp).
+//! [`merging`] says where the reference would
+//! print the larger nozzle's layers merged into slabs (AdaptiveLayerMerge.cpp).
 //!
 //! The first layer of a plate where only the larger nozzle prints on the
 //! bed is sized for that nozzle ([`first_layer`]).
@@ -1440,27 +1440,6 @@ pub(crate) fn filament_overrides(
     Ok(Some(out))
 }
 
-/// AdaptiveLayerMerge.cpp `adaptive_layer_band_size`: how many layers of
-/// `base` a nozzle of `diameter` lays as one next to the finest of
-/// `finest`, within `[min, max]`.
-fn band_size(diameter: f64, finest: f64, base: f64, min: f64, max: f64) -> usize {
-    if diameter <= EPSILON || finest <= EPSILON || base <= EPSILON || diameter <= finest + EPSILON {
-        return 1;
-    }
-    let mut size = (diameter / finest + 0.5).floor().max(1.0) as usize;
-    while (size as f64) * base + EPSILON < min {
-        size += 1;
-    }
-    while size > 1 && (size as f64) * base > max + EPSILON {
-        size -= 1;
-    }
-    if (size as f64) * base + EPSILON < min {
-        1
-    } else {
-        size
-    }
-}
-
 /// Whether a plate prints from nozzles of two sizes at all, `used` being
 /// the filaments (from 1) that print (Print.cpp
 /// `uses_multiple_nozzle_diameters`).
@@ -1552,6 +1531,14 @@ fn height_range(settings: &Settings, tools: &Tools, filament: usize) -> (f64, f6
     }
 }
 
+/// The highest layer `filament` (from 1) can be laid in, by its nozzle and
+/// its extruder's limits; no limit on a printer of one size.
+pub(crate) fn highest_layer(settings: &Settings, filament: usize) -> Result<f64, Failure> {
+    Ok(mixed(settings)?.map_or(f64::INFINITY, |tools| {
+        height_range(settings, &tools, filament).1
+    }))
+}
+
 /// The lowest whole number of `base` layers within `range`, as a height
 /// (AdaptiveLayerMerge.cpp `adaptive_first_reachable_slab`).
 fn reachable_slab(range: (f64, f64), base: f64) -> Option<f64> {
@@ -1611,6 +1598,42 @@ pub(crate) fn layer_height_notes(
         }
     }
     Ok(notes)
+}
+
+/// The prime tower stands on the finest nozzle's layers and every filament
+/// purges at their height: what the person is told where that is a height
+/// one of the nozzles does not lay well (Print.cpp `validate`,
+/// `tower_ladder_off`). `used` are the filaments, from 1, that print.
+pub(crate) fn thin_tower_note(
+    settings: &Settings,
+    used: &[usize],
+    layer_height: f64,
+    names: Names,
+) -> Result<Option<String>, Failure> {
+    let Some(tools) = mixed(settings)? else {
+        return Ok(None);
+    };
+    if !two_sizes(settings, used)? {
+        return Ok(None);
+    }
+    let mut used = used.to_vec();
+    used.sort_unstable();
+    Ok(used.into_iter().find_map(|filament| {
+        let (min, max) = height_range(settings, &tools, filament);
+        (layer_height < min - EPSILON || layer_height > max + EPSILON).then(|| {
+            format!(
+                "The prime tower prints every filament at the layer height of {} mm. Filament \
+                 {} prints with a {} mm nozzle, whose layer height range is {}-{} mm. Its \
+                 prime tower lines may be weak and the tower may lean or fall. Use a layer height \
+                 inside every nozzle's range, or check the tower in a test print.",
+                size_text(layer_height),
+                names.of(filament),
+                size_text(tools.size_of(filament)),
+                size_text(min),
+                size_text(max),
+            )
+        })
+    }))
 }
 
 /// Something that prints: its filaments, from 1, and how far above the
@@ -1744,50 +1767,83 @@ pub(crate) fn first_layer(
     })
 }
 
-/// Refuses a plate whose filaments print from nozzles of two sizes where
-/// the reference would lay the larger nozzle's walls as slabs of several
-/// layers (PrintObject.cpp `compute_adaptive_merge_groups`), which is not
-/// done: `walls` are the filaments (from 1) that lay walls, `used` every
-/// filament that prints.
-pub(crate) fn check_merging(
+/// How a filament's walls are laid on a plate where a larger nozzle takes
+/// several layers together ([`crate::slabs`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Laying {
+    pub nozzle: f64,
+    pub range: crate::slabs::Range,
+    /// How many layers it takes together: 1 where it prints every one.
+    pub size: usize,
+}
+
+/// How each of `walls`, the filaments (from 1) that lay walls, lays them
+/// where some nozzle takes several layers together; none where every one
+/// prints every layer. `used` is every filament that prints (PrintObject.cpp
+/// `compute_adaptive_merge_groups`).
+pub(crate) fn merging(
     settings: &Settings,
     walls: &[usize],
     used: &[usize],
     layer_height: f64,
-    names: Names,
-) -> Result<(), Failure> {
+) -> Result<Option<Vec<Laying>>, Failure> {
+    use crate::slabs::{Range, band_size, ladder_range};
     let Some(tools) = mixed(settings)? else {
-        return Ok(());
+        return Ok(None);
     };
-    let size_of = |filament: usize| tools.size_of(filament);
     if !two_sizes(settings, used)? {
-        return Ok(());
+        return Ok(None);
     }
-    let finest = walls
-        .iter()
+    let size_of = |filament: usize| tools.size_of(filament);
+    let finest = (walls.iter())
         .map(|filament| size_of(*filament))
         .fold(f64::INFINITY, f64::min);
     if !finest.is_finite() {
-        return Ok(());
+        return Ok(None);
     }
-    for filament in walls {
-        let diameter = size_of(*filament);
-        let (min, max) = height_range(settings, &tools, *filament);
-        let band = band_size(diameter, finest, layer_height, min, max);
-        if band >= 2 {
-            return Err(format!(
-                "nozzles of two sizes: filament {} prints from the {} mm nozzle, whose \
-                 layers the reference lays {band} at a time as slabs of {:.2} mm next to the {} \
-                 mm nozzle's; merging layers into slabs is not done yet; no G-code was written",
-                names.of(*filament),
-                size_text(diameter),
-                band as f64 * layer_height,
-                size_text(finest)
-            )
-            .into());
-        }
-    }
-    Ok(())
+    let layings: Vec<Laying> = (walls.iter())
+        .map(|filament| {
+            let nozzle = size_of(*filament);
+            let (min, max) = height_range(settings, &tools, *filament);
+            let limits = Range { min, max };
+            let range = ladder_range(limits, nozzle, finest, layer_height);
+            Laying {
+                nozzle,
+                range,
+                size: band_size(nozzle, finest, layer_height, range),
+            }
+        })
+        .collect();
+    Ok(layings
+        .iter()
+        .any(|laying| laying.size > 1)
+        .then_some(layings))
+}
+
+/// Refuses what is not laid right yet on a plate whose larger nozzle takes
+/// several layers together: each by its name, with the filament and its
+/// slabs.
+pub(crate) fn not_with_slabs(
+    layings: &[Laying],
+    filaments: &[usize],
+    layer_height: f64,
+    what: &str,
+    names: Names,
+) -> Failure {
+    let (laying, filament) = (layings.iter().zip(filaments))
+        .max_by_key(|(laying, _)| laying.size)
+        .map_or((None, 0), |(laying, filament)| {
+            (Some(laying), names.of(*filament))
+        });
+    let (nozzle, size) = laying.map_or((0.0, 1), |laying| (laying.nozzle, laying.size));
+    format!(
+        "nozzles of two sizes: filament {filament} prints from the {} mm nozzle, which lays {size} \
+         layers at a time as slabs of {:.2} mm beside the finer nozzle; {what} is not done with \
+         such slabs yet; no G-code was written",
+        size_text(nozzle),
+        size as f64 * layer_height,
+    )
+    .into()
 }
 
 /// The diameter of the nozzle each filament prints from, on a printer
@@ -1806,8 +1862,7 @@ pub(crate) fn filament_sizes(settings: &Settings) -> Result<Option<Vec<f64>>, Fa
 /// On a toolchanger, whose tower is the reference's Type 2, the finest
 /// nozzle among the filaments that print (`used`, from 1): the reference
 /// lays the tower's structure at that one's width and each purge at its own
-/// nozzle's (WipeTower2.cpp `set_extruder`); the purges are at the finest's
-/// here too, with the same plastic, which [`tower_note`] says.
+/// nozzle's ([`tower_nozzles`]; WipeTower2.cpp `set_extruder`).
 pub(crate) fn tower_view(settings: &Settings, used: &[usize]) -> Result<Option<Settings>, Failure> {
     let Some(tools) = mixed(settings)? else {
         return Ok(None);
@@ -1837,18 +1892,13 @@ pub(crate) fn tower_view(settings: &Settings, used: &[usize]) -> Result<Option<S
     Ok(Some(view))
 }
 
-/// Said of a toolchanger's prime tower printed from nozzles of different
-/// sizes (see [`tower_view`]).
-pub(crate) fn tower_note(settings: &Settings, used: &[usize]) -> Result<Option<String>, Failure> {
-    if crate::pipeline::groups_onto_nozzles(settings) || !two_sizes(settings, used)? {
-        return Ok(None);
+/// The nozzle each filament prints from on a toolchanger with nozzles of
+/// different sizes, for its tower's rams and purges (see [`tower_view`]).
+pub(crate) fn tower_nozzles(settings: &Settings) -> Result<Vec<f64>, Failure> {
+    if crate::pipeline::groups_onto_nozzles(settings) {
+        return Ok(Vec::new());
     }
-    Ok(Some(
-        "nozzle_diameter: the prime tower is laid at the line width of the finest nozzle on the \
-         plate, the larger nozzles' purges too, with the same plastic; EdgeSlicer lays those at \
-         their own nozzle's width"
-            .to_owned(),
-    ))
+    Ok(mixed(settings)?.map_or_else(Vec::new, |tools| tools.sizes))
 }
 
 #[cfg(test)]
@@ -1966,6 +2016,30 @@ mod tests {
         assert_eq!(inner_wall_speed(&settings, 1), ["300"]);
     }
 
+    /// The reference's warning (Print.cpp `tower_ladder_off`), where the
+    /// larger nozzle cannot purge at one of the finer one's layers.
+    #[test]
+    fn a_tower_too_thin_for_a_nozzle_is_told_of() {
+        let mut settings = h2d("0.8", ["1", "2"]);
+        settings.insert("min_layer_height", many(&["0.08", "0.16"]));
+        settings.insert("max_layer_height", many(&["0.28", "0.56"]));
+        fill(&mut settings, Some(&profiles())).unwrap();
+        let note = |used: &[usize], height: f64| {
+            thin_tower_note(&settings, used, height, Names::default()).unwrap()
+        };
+        let thin = note(&[1, 2], 0.12).unwrap();
+        assert!(
+            thin.contains(
+                "Filament 2 prints with a 0.8 mm nozzle, whose layer height range is 0.16-0.56 mm"
+            ),
+            "{thin}"
+        );
+        assert_eq!(note(&[1, 2], 0.2), None);
+        assert_eq!(note(&[2], 0.12), None);
+        assert!((highest_layer(&settings, 1).unwrap() - 0.28).abs() < 1e-9);
+        assert!((highest_layer(&settings, 2).unwrap() - 0.56).abs() < 1e-9);
+    }
+
     fn many(items: &[&str]) -> Value {
         Value::Many(items.iter().map(|item| (*item).to_owned()).collect())
     }
@@ -2030,11 +2104,11 @@ mod tests {
         let own = filament_overrides(&settings).unwrap().unwrap();
         assert!(!own[2].is_empty());
         assert!([0, 1, 3].iter().all(|filament| own[*filament].is_empty()));
-        // Its tower stands at the finest nozzle's width, which is said.
+        // Its tower stands at the finest nozzle's width, each purge in it
+        // at its own nozzle's.
         let view = tower_view(&settings, &[1, 3]).unwrap().unwrap();
         assert_eq!(view.texts("nozzle_diameter").unwrap(), ["0.4"; 4]);
-        assert!(tower_note(&settings, &[1, 3]).unwrap().is_some());
-        assert!(tower_note(&settings, &[1, 2]).unwrap().is_none());
+        assert_eq!(tower_nozzles(&settings).unwrap(), [0.4, 0.4, 0.6, 0.4]);
     }
 
     /// A filament put on another tool prints with that tool's process, at
@@ -2301,7 +2375,7 @@ mod tests {
     }
 
     #[test]
-    fn layers_merged_into_slabs_are_refused() {
+    fn a_larger_nozzle_takes_layers_together() {
         let mut settings = h2d("0.6", ["1", "2"]);
         let many =
             |items: &[&str]| Value::Many(items.iter().map(|item| (*item).to_owned()).collect());
@@ -2309,24 +2383,23 @@ mod tests {
         // layer, as in the reference: at 0.2 mm the 0.6 nozzle prints every
         // layer, whatever its ceiling.
         settings.insert("max_layer_height", many(&["0.28", "0.42"]));
-        check_merging(&settings, &[1, 2], &[1, 2], 0.2, Names::default()).unwrap();
+        assert_eq!(merging(&settings, &[1, 2], &[1, 2], 0.2).unwrap(), None);
         // 0.08 mm layers are thinner than the 0.6 nozzle's floor (0.12):
         // laid two at a time.
-        let said = check_merging(&settings, &[1, 2], &[1, 2], 0.08, Names::default())
-            .unwrap_err()
-            .to_string();
-        assert!(said.contains("slabs of 0.16 mm"), "{said}");
-        assert!(said.contains("filament 2 prints"), "{said}");
+        let layings = merging(&settings, &[1, 2], &[1, 2], 0.08).unwrap().unwrap();
+        assert_eq!((layings[0].size, layings[1].size), (1, 2));
+        let said =
+            not_with_slabs(&layings, &[1, 2], 0.08, "a prime tower", Names::default()).to_string();
+        assert!(
+            said.contains("filament 2 prints from the 0.6 mm nozzle") && said.contains("0.16 mm"),
+            "{said}"
+        );
         // Filaments that have changed places are called by their own numbers.
         let swapped = Names::new(Some(&[1, 0]));
-        let said = check_merging(&settings, &[1, 2], &[1, 2], 0.08, swapped)
-            .unwrap_err()
-            .to_string();
+        let said = not_with_slabs(&layings, &[1, 2], 0.08, "a prime tower", swapped).to_string();
         assert!(said.contains("filament 1 prints"), "{said}");
         // All on one nozzle: nothing to merge.
-        check_merging(&settings, &[2], &[2], 0.08, Names::default()).unwrap();
-        assert_eq!(band_size(0.8, 0.4, 0.1, 0.16, 0.56), 2);
-        assert_eq!(band_size(0.4, 0.4, 0.2, 0.08, 0.28), 1);
+        assert_eq!(merging(&settings, &[2], &[2], 0.08).unwrap(), None);
     }
 
     #[test]

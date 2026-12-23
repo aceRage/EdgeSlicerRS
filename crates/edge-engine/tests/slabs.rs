@@ -1,0 +1,517 @@
+//! Plates that print from nozzles of two sizes, where the larger takes
+//! several layers together as slabs (the reference's
+//! `AdaptiveLayerMerge.cpp`): a Bambu Lab H2D with a 0.4 and a 0.8 mm nozzle.
+
+use std::path::{Path, PathBuf};
+
+use edge_config::{Kind, Settings, Vendor};
+use edge_engine::{Chosen, Model, NewPart, Overrides, PartKind, Transform, Unwatched};
+use edge_mesh::{Mesh, primitives::cuboid};
+
+fn reference(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../reference/EdgeSlicer")
+        .join(path)
+}
+
+/// Two blocks 20 × 20 mm and `tall` high, 10 mm apart, the left one in
+/// filament 1 and the right one in filament 2: objects of their own, or
+/// parts of one.
+fn two_blocks(dir: &Path, tall: f32, objects: bool) -> Model {
+    let soup = [140.0_f32, 170.0]
+        .into_iter()
+        .flat_map(|x| cuboid([x, 150.0, 0.0], [x + 20.0, 170.0, tall]));
+    let path = dir.join("blocks.stl");
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    if objects {
+        model.split_to_objects(None, object).unwrap();
+        let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
+        assert_eq!(ids.len(), 2);
+        for (at, id) in ids.into_iter().enumerate() {
+            model.set_filament(None, id, at + 1).unwrap();
+        }
+    } else {
+        model.split_to_parts(None, object).unwrap();
+        let parts = model.objects()[0].shape().part_ids().to_vec();
+        for (at, part) in parts.into_iter().enumerate() {
+            model
+                .set_part_filament(None, object, &[part], Some(at + 1))
+                .unwrap();
+        }
+    }
+    model
+}
+
+fn sliced(model: &Model, set: &str) -> Result<String, String> {
+    sliced_in(model, 2, set)
+}
+
+/// The same in `count` filaments.
+fn sliced_in(model: &Model, count: usize, set: &str) -> Result<String, String> {
+    let vendor = Vendor::open(&reference("resources/profiles"), "BBL").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let filament = preset(Kind::Filament, "Bambu PLA Basic @BBL H2D");
+    let chosen = Chosen {
+        machine: Some(preset(Kind::Machine, "Bambu Lab H2D 0.4 nozzle")),
+        process: Some(preset(Kind::Process, "0.20mm Standard @BBL H2D")),
+        filaments: vec![filament; count],
+    };
+    // Filament 1 on the right nozzle, the 0.8.
+    let mut settings = Settings::from_json(
+        r##"{
+            "nozzle_diameter": ["0.4", "0.8"],
+            "min_layer_height": ["0.08", "0.16"],
+            "max_layer_height": ["0.28", "0.56"],
+            "filament_colour": ["#FF0000", "#00FF00"],
+            "filament_map": ["2", "1"],
+            "filament_map_mode": "Manual",
+            "enable_prime_tower": "0"
+        }"##,
+    )
+    .unwrap();
+    settings.overlay(&Settings::from_json(set).unwrap());
+    let overrides = Overrides {
+        settings,
+        profiles: Some(reference("resources/profiles")),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
+        .map_err(|error| error.to_string())?;
+    let sliced = edge_engine::slice(job, &Unwatched).map_err(|error| error.to_string())?;
+    Ok(String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap())
+}
+
+/// A height a tool lays at, the line height the file gives there for its
+/// outer walls, and the filament fed there, in all and for those walls, in
+/// mm.
+type Height = (f64, f64, f64, f64);
+
+/// What a tool lays at each height.
+fn laid(text: &str, tool: u32) -> Vec<Height> {
+    let mut out: Vec<Height> = Vec::new();
+    let (mut in_hand, mut z, mut height, mut layers) = (0, 0.0, 0.0, false);
+    let mut feature = "";
+    for line in text.lines() {
+        let number = |rest: &str| rest.trim().parse::<f64>().unwrap();
+        if line.starts_with("; CHANGE_LAYER") {
+            layers = true;
+        } else if let Some(rest) = line.strip_prefix("; Z_HEIGHT: ") {
+            z = number(rest);
+        } else if let Some(rest) = line.strip_prefix("; LAYER_HEIGHT: ") {
+            height = number(rest);
+        } else if let Some(rest) = line.strip_prefix("; FEATURE: ") {
+            feature = rest;
+        } else if let Some(rest) = line.strip_prefix('T')
+            && let Some(Ok(next)) = rest.split_whitespace().next().map(str::parse::<u32>)
+            && next < 4
+        {
+            in_hand = next;
+        } else if layers
+            && in_hand == tool
+            && feature != "Custom"
+            && feature != "Prime tower"
+            && (line.starts_with("G1 X") || line.starts_with("G1 Y"))
+            && let Some((_, fed)) = line.split_once(" E")
+        {
+            let fed = number(fed.split_whitespace().next().unwrap());
+            if fed <= 0.0 {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if (last.0 - z).abs() < 1e-6 => last.2 += fed,
+                _ => out.push((z, 0.0, fed, 0.0)),
+            }
+            if feature == "Outer wall" {
+                let last = out.last_mut().unwrap();
+                last.1 = height;
+                last.3 += fed;
+            }
+        }
+    }
+    out
+}
+
+fn is(found: &[Height], expected: &[(f64, f64)]) {
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for (one, (z, height)) in found.iter().zip(expected) {
+        assert!(
+            (one.0 - z).abs() < 1e-6 && (one.1 - height).abs() < 1e-6,
+            "{one:?} is not at {z}, {height} high: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn the_larger_nozzle_lays_two_layers_as_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path(), 2.2, true);
+    let text = sliced(&model, r#"{"sparse_infill_density": "100%"}"#).unwrap();
+    // The first layer as it is, then two at a time.
+    let slabs = laid(&text, 0);
+    let ladder = [
+        (0.2, 0.2),
+        (0.6, 0.4),
+        (1.0, 0.4),
+        (1.4, 0.4),
+        (1.8, 0.4),
+        (2.2, 0.4),
+    ];
+    is(&slabs, &ladder);
+    let layers: Vec<(f64, f64)> = (1..=11).map(|at| (f64::from(at) * 0.2, 0.2)).collect();
+    let finer = laid(&text, 1);
+    is(&finer, &layers);
+    // The finer nozzle's block is solid, its layers laid once each.
+    let mm3 = |fed: f64| fed * std::f64::consts::PI * (1.75_f64 / 2.0).powi(2);
+    let share = mm3(finer.iter().map(|one| one.2).sum()) / (20.0 * 20.0 * 2.2);
+    assert!((share - 1.0).abs() < 0.04, "{share} of the block");
+    // The other's process keeps its own sparse fill, so its outer walls:
+    // 0.82 mm wide once round, as high as the slab.
+    let round = 4.0 * (20.0 - 0.82);
+    let across = 0.4 * (0.82 - 0.4 * (1.0 - std::f64::consts::PI / 4.0));
+    for slab in &slabs[1..] {
+        let share = mm3(slab.3) / (round * across);
+        assert!(
+            (share - 1.0).abs() < 0.04,
+            "{share} of its outer wall: {slab:?}"
+        );
+    }
+}
+
+#[test]
+fn a_block_that_ends_inside_a_slab_ends_at_its_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = sliced(&two_blocks(dir.path(), 2.0, true), "{}").unwrap();
+    // Nine layers over the first: four slabs and a layer of its own.
+    let ladder = [
+        (0.2, 0.2),
+        (0.6, 0.4),
+        (1.0, 0.4),
+        (1.4, 0.4),
+        (1.8, 0.4),
+        (2.0, 0.2),
+    ];
+    is(&laid(&text, 0), &ladder);
+}
+
+#[test]
+fn what_is_not_done_with_slabs_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let apart = two_blocks(dir.path(), 2.2, true);
+    let refused = |model: &Model, set: &str, why: &str| {
+        let said = sliced(model, set).unwrap_err();
+        assert!(
+            said.contains(why) && said.contains("0.8 mm nozzle") && said.contains("no G-code"),
+            "{set}: {said}"
+        );
+    };
+    refused(&apart, r#"{"enable_support": "1"}"#, "support");
+    refused(&apart, r#"{"raft_layers": "2"}"#, "raft");
+    refused(
+        &apart,
+        r#"{"initial_layer_print_height": "0.1"}"#,
+        "first layer too thin",
+    );
+    refused(
+        &apart,
+        r#"{"sparse_infill_rotate_template": "0,30"}"#,
+        "rotation template",
+    );
+    refused(&two_blocks(dir.path(), 2.2, false), "{}", "both nozzles");
+    // Of one object only: it is laid out by itself, and what it is refused
+    // for has to be seen all the same.
+    let mut own = two_blocks(dir.path(), 2.2, true);
+    let first = own.objects()[0].id();
+    own.set_object_settings(None, first, &[("enable_support".into(), Some("1".into()))])
+        .unwrap();
+    refused(&own, "{}", "of their own");
+}
+
+/// Two parts of one object in two filaments of the larger nozzle, side by
+/// side, are both laid in its slabs.
+#[test]
+fn parts_in_two_filaments_of_the_larger_nozzle_are_laid_in_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_blocks(dir.path(), 2.2, true);
+    let object = model.objects()[0].id();
+    // As big as the block, right behind it.
+    let mesh = Mesh::from_triangle_soup(cuboid([140.0, 170.0, 0.0], [160.0, 180.0, 2.2]));
+    let part = model
+        .add_part(
+            None,
+            object,
+            NewPart {
+                name: "behind".into(),
+                kind: PartKind::Normal,
+                mesh,
+                transform: Transform::translation([0.0; 3]),
+            },
+        )
+        .unwrap();
+    model
+        .set_part_filament(None, object, &[part], Some(3))
+        .unwrap();
+    let set = r##"{"filament_map": ["2", "1", "2"],
+        "filament_colour": ["#FF0000", "#00FF00", "#0000FF"]}"##;
+    let text = sliced_in(&model, 3, set).unwrap();
+    let ladder = [
+        (0.2, 0.2),
+        (0.6, 0.4),
+        (1.0, 0.4),
+        (1.4, 0.4),
+        (1.8, 0.4),
+        (2.2, 0.4),
+    ];
+    is(&laid(&text, 0), &ladder);
+    is(&laid(&text, 2), &ladder);
+}
+
+/// What the prime tower lays at each height, by any tool: the height of its
+/// lines, and the filament fed there by each of three.
+fn tower(text: &str) -> Vec<(f64, f64, [f64; 3])> {
+    let mut out: Vec<(f64, f64, [f64; 3])> = Vec::new();
+    let (mut tool, mut z, mut height) = (0, 0.0_f64, 0.0);
+    let mut on = false;
+    for line in text.lines() {
+        let number = |rest: &str| rest.trim().parse::<f64>().unwrap();
+        if let Some(rest) = line.strip_prefix("; LAYER_HEIGHT: ") {
+            height = number(rest);
+        } else if let Some(rest) = line.strip_prefix("; FEATURE: ") {
+            on = rest == "Prime tower";
+        } else if let Some(rest) = line.strip_prefix('T')
+            && let Some(Ok(next)) = rest.split_whitespace().next().map(str::parse::<usize>)
+            && next < 3
+        {
+            tool = next;
+        } else if ["G1 ", "G2 ", "G3 "]
+            .iter()
+            .any(|word| line.starts_with(word))
+        {
+            let code = line.split(';').next().unwrap();
+            let word = |letter: char| {
+                (code.split_whitespace())
+                    .find_map(|word| word.strip_prefix(letter))
+                    .map(number)
+            };
+            z = word('Z').unwrap_or(z);
+            let fed = word('E').unwrap_or(0.0);
+            if on && fed > 0.0 && (word('X').is_some() || word('Y').is_some()) {
+                if out.last().is_none_or(|last| (last.0 - z).abs() > 1e-6) {
+                    out.push((z, height, [0.0; 3]));
+                }
+                let last = out.last_mut().unwrap();
+                assert!((last.1 - height).abs() < 1e-6, "{line} at {z}");
+                last.2[tool] += fed;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_tower_stands_on_the_finer_nozzles_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path(), 2.2, true);
+    let text = sliced(
+        &model,
+        r#"{"enable_prime_tower": "1", "wipe_tower_wall_type": "rectangle"}"#,
+    )
+    .unwrap();
+    let ladder = [
+        (0.2, 0.2),
+        (0.6, 0.4),
+        (1.0, 0.4),
+        (1.4, 0.4),
+        (1.8, 0.4),
+        (2.2, 0.4),
+    ];
+    is(&laid(&text, 0), &ladder);
+    // The reference's tower for this plate (H2D, pin 2611c93e95): the
+    // height, and what each filament feeds into it there, in mm.
+    let expected = [
+        (0.2, 6.50, 34.52),
+        (0.4, 0.0, 12.25),
+        (0.6, 24.13, 9.80),
+        (0.8, 6.50, 25.55),
+        (1.0, 24.13, 9.80),
+        (1.2, 6.50, 25.55),
+        (1.4, 24.13, 9.80),
+        (1.6, 6.50, 25.55),
+        (1.8, 24.13, 9.80),
+        (2.0, 6.50, 25.55),
+        (2.2, 19.08, 9.65),
+    ];
+    let found = tower(&text);
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for (one, (z, larger, finer)) in found.iter().zip(expected) {
+        assert!(
+            (one.0 - z).abs() < 1e-6
+                && (one.1 - 0.2).abs() < 1e-6
+                && (one.2[0] - larger).abs() < 0.05
+                && (one.2[1] - finer).abs() < 0.05,
+            "{one:?} for {z}: {larger} and {finer}"
+        );
+    }
+}
+
+/// The tower's speeds are those of the filament that prints first: with a
+/// 0.2 mm nozzle beside the 0.8, whose process has 40 mm/s for the first
+/// layer, the reference lays it at the 0.8's 50.
+#[test]
+fn the_tower_goes_at_the_first_filaments_speed() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path(), 1.0, true);
+    let set = r#"{"enable_prime_tower": "1", "wipe_tower_wall_type": "rectangle",
+        "nozzle_diameter": ["0.2", "0.8"], "min_layer_height": ["0.04", "0.16"],
+        "max_layer_height": ["0.14", "0.56"], "layer_height": "0.1"}"#;
+    let text = sliced(&model, set).unwrap();
+    let (mut on, mut speed, mut fastest) = (false, 0.0, 0.0_f64);
+    for line in text.lines() {
+        if line.starts_with("; Z_HEIGHT: 0.3") {
+            break;
+        } else if let Some(feature) = line.strip_prefix("; FEATURE: ") {
+            on = feature == "Prime tower";
+        } else if line.starts_with("G1 ") {
+            let words = || line.split_whitespace();
+            speed = (words().find_map(|word| word.strip_prefix('F')))
+                .map_or(speed, |f| f.parse().unwrap());
+            let fed = words().any(|word| word.starts_with('E') && !word.starts_with("E-"));
+            if on && fed && words().any(|word| word.starts_with('X')) {
+                fastest = fastest.max(speed);
+            }
+        }
+    }
+    assert!((fastest - 3000.0).abs() < 1.0, "{fastest}");
+}
+
+#[test]
+fn over_the_finer_nozzles_part_the_tower_goes_on_in_slabs() {
+    // Two blocks in filaments of the 0.8, 3.8 mm tall, with a lower one of
+    // the 0.4 between them.
+    let dir = tempfile::tempdir().unwrap();
+    let soup = [(110.0_f32, 3.8_f32), (140.0, 1.4), (170.0, 3.8)]
+        .into_iter()
+        .flat_map(|(x, tall)| cuboid([x, 150.0, 0.0], [x + 20.0, 170.0, tall]));
+    let path = dir.path().join("three.stl");
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_objects(None, object).unwrap();
+    let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
+    assert_eq!(ids.len(), 3);
+    for (at, id) in ids.into_iter().enumerate() {
+        model.set_filament(None, id, at + 1).unwrap();
+    }
+    let set = |tower: &str| {
+        format!(
+            r##"{{"enable_prime_tower": "{tower}", "filament_map": ["2", "1", "2"],
+                "filament_colour": ["#FF0000", "#00FF00", "#0000FF"]}}"##
+        )
+    };
+    let tops = [
+        0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.8, 2.2, 2.6, 3.0, 3.4, 3.8,
+    ];
+    for with in ["1", "0"] {
+        let text = sliced_in(&model, 3, &set(with)).unwrap();
+        // The file has no layer where every part is in the middle of a slab.
+        let said = |tag: &str| -> Vec<f64> {
+            (text.lines())
+                .skip_while(|line| !line.starts_with("; CHANGE_LAYER"))
+                .filter_map(|line| line.strip_prefix(tag)?.trim().parse().ok())
+                .collect()
+        };
+        let zs = said("; Z_HEIGHT: ");
+        assert_eq!(zs, tops, "tower {with}");
+        assert!(
+            text.contains("; total layer number: 13"),
+            "tower {with}: counted otherwise"
+        );
+        for tool in [0, 2] {
+            let ladder: Vec<(f64, f64)> = [0.2, 0.6, 1.0, 1.4, 1.8, 2.2, 2.6, 3.0, 3.4, 3.8]
+                .into_iter()
+                .map(|z| (z, if z < 0.3 { 0.2 } else { 0.4 }))
+                .collect();
+            is(&laid(&text, tool), &ladder);
+        }
+        if with == "0" {
+            continue;
+        }
+        // Each of the tower's layers lies on the one before it.
+        let found = tower(&text);
+        let at: Vec<f64> = found.iter().map(|one| one.0).collect();
+        assert_eq!(at, tops);
+        let mut below = 0.0;
+        for (z, height, _) in &found {
+            assert!((z - below - height).abs() < 1e-6, "{z}, {height} high");
+            below = *z;
+        }
+    }
+}
+
+/// A block that leans out on every side from its foot at `x`, 10 mm wide,
+/// to 25 mm wide 3 mm up.
+fn leaning(x: f32) -> Vec<[[f32; 3]; 3]> {
+    let ring = |out: f32, z: f32| {
+        [
+            [x - out, 160.0 - out, z],
+            [x + out, 160.0 - out, z],
+            [x + out, 160.0 + out, z],
+            [x - out, 160.0 + out, z],
+        ]
+    };
+    let (low, high) = (ring(5.0, 0.0), ring(12.5, 3.0));
+    let mut faces = vec![
+        [low[0], low[2], low[1]],
+        [low[0], low[3], low[2]],
+        [high[0], high[1], high[2]],
+        [high[0], high[2], high[3]],
+    ];
+    for at in 0..4 {
+        let next = (at + 1) % 4;
+        faces.push([low[at], low[next], high[next]]);
+        faces.push([low[at], high[next], high[at]]);
+    }
+    faces
+}
+
+#[test]
+fn no_wall_of_a_slab_is_a_round_thread() {
+    // Both blocks' walls hang over air: thick bridges would lay the larger
+    // nozzle's 0.8 mm high, in slabs of 0.4.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("leaning.stl");
+    let mesh = Mesh::from_triangle_soup([150.0, 180.0].into_iter().flat_map(leaning));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_objects(None, object).unwrap();
+    let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
+    assert_eq!(ids.len(), 2);
+    for (at, id) in ids.into_iter().enumerate() {
+        model.set_filament(None, id, at + 1).unwrap();
+    }
+    let set = r#"{"thick_bridges": "1", "detect_overhang_wall": "1"}"#;
+    let text = sliced(&model, set).unwrap();
+    let (mut feature, mut height, mut tool) = ("", 0.0, 0);
+    let mut highest = [0.0_f64; 2];
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("; FEATURE: ") {
+            feature = rest;
+        } else if let Some(rest) = line.strip_prefix("; LAYER_HEIGHT: ") {
+            height = rest.trim().parse::<f64>().unwrap();
+        } else if let Some(rest) = line.strip_prefix('T')
+            && let Some(Ok(next)) = rest.split_whitespace().next().map(str::parse::<usize>)
+            && next < 2
+        {
+            tool = next;
+        } else if feature == "Overhang wall" && line.starts_with("G1 X") && line.contains(" E") {
+            highest[tool] = highest[tool].max(height);
+        }
+    }
+    assert!((highest[0] - 0.4).abs() < 1e-6, "{highest:?}");
+    // The finer nozzle's are the round threads asked for.
+    assert!(highest[1] > 0.3, "{highest:?}");
+}

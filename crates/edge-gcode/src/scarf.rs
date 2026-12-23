@@ -945,10 +945,16 @@ impl Writer<'_> {
                 return Ok(false);
             }
         }
+        // The wall's own height, which on a slab of several layers is more
+        // than the layer's; a wall over air may be a round thread.
+        let height = match wall.flow {
+            flow if flow.height > layer.height && flow.width > flow.height + EPSILON => flow.height,
+            _ => layer.height,
+        };
         // "Get the ratio against current layer height"
         let start_ratio = match scarf.start_height {
             FloatOrPercent::Percent(percent) => percent / 100.0,
-            FloatOrPercent::Value(mm) => mm / layer.height,
+            FloatOrPercent::Value(mm) => mm / height,
         };
         let start_ratio = if start_ratio >= 1.0 {
             0.99
@@ -974,7 +980,7 @@ impl Writer<'_> {
         self.wipe_before_wall(own, wall, turned, &round, wall.flow.width)?;
         self.travel(first, false, Some(wall.role))?;
         for stretch in &made.starts {
-            self.lay_stretch(stretch, layer.height, wall.role)?;
+            self.lay_stretch(stretch, height, wall.role)?;
         }
         for run in &made.flat {
             // Arcs only where they were asked about.
@@ -982,7 +988,7 @@ impl Writer<'_> {
             self.lay_path(&run.line.points, parts, wall.role, &run.flow, true)?;
         }
         for stretch in &made.ends {
-            self.lay_stretch(stretch, layer.height, wall.role)?;
+            self.lay_stretch(stretch, height, wall.role)?;
         }
         // The nozzle is wiped on round the loop from where it stopped:
         // along the flat part and then the way down again ("Fix path
