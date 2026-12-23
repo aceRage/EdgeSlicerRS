@@ -508,6 +508,83 @@ pub(crate) fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> u
         .unwrap_or(0)
 }
 
+/// The last layer of each object: a plate is sliced as one, and a layer
+/// that is some object's last may be an inner one of a taller object.
+struct Ends {
+    objects: Vec<(Point2, Point2, Point2)>,
+    last: Vec<usize>,
+    count: usize,
+}
+
+impl Ends {
+    /// `planes` is where each layer is sliced. An object's last layer is the
+    /// last whose middle is still inside it (Slicing.cpp
+    /// `generate_object_layers`). A bare model is one object, and ends with
+    /// the print.
+    fn new(objects: &[Mesh], planes: &[f64]) -> Self {
+        let mut ends = Self {
+            objects: Vec::with_capacity(objects.len()),
+            last: Vec::with_capacity(objects.len()),
+            count: planes.len(),
+        };
+        for (lo, hi) in objects.iter().filter_map(Mesh::bounds) {
+            let (low, high) = (
+                Point2::from_mm(lo[0].into(), lo[1].into()),
+                Point2::from_mm(hi[0].into(), hi[1].into()),
+            );
+            ends.objects.push((low, high, low));
+            ends.last.push(
+                (planes.iter())
+                    .rposition(|plane| *plane <= f64::from(hi[2]))
+                    .unwrap_or(0),
+            );
+        }
+        ends
+    }
+
+    /// The last layers of the objects that are not the tallest.
+    fn below_the_plates(&self) -> Vec<usize> {
+        let mut lasts = self.last.clone();
+        lasts.retain(|last| last + 1 < self.count);
+        lasts.sort_unstable();
+        lasts.dedup();
+        lasts
+    }
+
+    /// Whether `layer` is the last of an object that is not the tallest.
+    fn some_end_below(&self, layer: usize) -> bool {
+        layer + 1 < self.count && self.last.contains(&layer)
+    }
+
+    /// Whether `layer` is the last of the object standing at a point.
+    fn at(&self, point: Point2, layer: usize) -> bool {
+        match self.last.is_empty() {
+            true => layer + 1 == self.count,
+            false => self.last[owner_of(&self.objects, point)] == layer,
+        }
+    }
+
+    /// The islands of a layer in runs of those whose object ends there and
+    /// those whose goes on.
+    fn runs<'a>(
+        &self,
+        islands: &'a [ExPolygon],
+        layer: usize,
+    ) -> impl Iterator<Item = (bool, &'a [ExPolygon])> {
+        let ends = |island: &ExPolygon| {
+            (island.contour.points.first()).is_some_and(|&point| self.at(point, layer))
+        };
+        let runs: Vec<(bool, &'a [ExPolygon])> = if self.some_end_below(layer) {
+            (islands.chunk_by(|a, b| ends(a) == ends(b)))
+                .map(|run| (run.first().is_some_and(ends), run))
+                .collect()
+        } else {
+            vec![(layer + 1 == self.count, islands)]
+        };
+        runs.into_iter()
+    }
+}
+
 /// Which of what hangs over air on each layer comes to lie on support
 /// material (PrintObject.cpp `over_support_settings`,
 /// `build_over_support_below`); none of it without a gap over the supports,
@@ -2166,6 +2243,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect()
         };
         let count = layers.len();
+        // The walls of an object's last layer are laid as such, whatever
+        // stands higher beside it (PerimeterGenerator.cpp, no
+        // `upper_slices`): how many layers those of a layer are told of.
+        let ends = Ends::new(objects, &planes);
+        let layers_for = |index: usize, last: bool| match last {
+            true => index + 1,
+            false => layers.len(),
+        };
         let walled: Vec<(Perimeters, Vec<ExPolygon>)> = (0..used.len() * count)
             .into_par_iter()
             .map(|at| {
@@ -2183,50 +2268,53 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     // `make_merged_perimeters`).
                     let mut all = Perimeters::default();
                     for slab in &laid.slabs {
-                        let area = edge_clip::intersection(share(filament, index), &slab.area)
+                        let whole = edge_clip::intersection(share(filament, index), &slab.area)
                             .map_err(|e| e.to_string())?;
-                        if area.is_empty() {
-                            continue;
+                        for (last, area) in ends.runs(&whole, index) {
+                            if area.is_empty() {
+                                continue;
+                            }
+                            let mut params = (stages[filament].walls)
+                                .params_at(slab.height, index, layers_for(index, last))
+                                .map_err(|e| e.to_string())?;
+                            if let Some(fuzzy) = &mut params.fuzzy {
+                                fuzzy.slice_z =
+                                    heights.top_of(index) - heights.height_of(index) / 2.0;
+                            }
+                            // A wall over air is all that fills the slab's
+                            // height there: laid as high as the others, never as
+                            // the round thread of a thick bridge (LayerRegion.cpp
+                            // `make_perimeters`, `overhang_flow`).
+                            if slab.bottom < index
+                                && let Some(over_air) = &mut params.over_air
+                            {
+                                over_air.flow = params
+                                    .inner
+                                    .bridging(stages[filament].walls.bridge_flow, false);
+                            }
+                            let lower = match slab.bottom.checked_sub(1) {
+                                Some(below) => Some(
+                                    slabs
+                                        .carried(below, outlines[below])
+                                        .map_err(|e| e.to_string())?,
+                                ),
+                                None => None,
+                            };
+                            let upper = match interfaces && index + 1 < layers.len() {
+                                true => share(filament, index + 1),
+                                false => outlines.get(index + 1).copied().unwrap_or(&[]),
+                            };
+                            let around = Some(edge_perimeter::Around {
+                                upper,
+                                lower: lower.as_deref(),
+                            });
+                            let mut made = edge_perimeter::classic_between(area, &params, around)
+                                .map_err(|e| e.to_string())?;
+                            circle_marks
+                                .flag(filament, index, &whole, &params, &mut made)
+                                .map_err(|e| e.to_string())?;
+                            all.append(made);
                         }
-                        let mut params = (stages[filament].walls)
-                            .params_at(slab.height, index, layers.len())
-                            .map_err(|e| e.to_string())?;
-                        if let Some(fuzzy) = &mut params.fuzzy {
-                            fuzzy.slice_z = heights.top_of(index) - heights.height_of(index) / 2.0;
-                        }
-                        // A wall over air is all that fills the slab's
-                        // height there: laid as high as the others, never as
-                        // the round thread of a thick bridge (LayerRegion.cpp
-                        // `make_perimeters`, `overhang_flow`).
-                        if slab.bottom < index
-                            && let Some(over_air) = &mut params.over_air
-                        {
-                            over_air.flow = params
-                                .inner
-                                .bridging(stages[filament].walls.bridge_flow, false);
-                        }
-                        let lower = match slab.bottom.checked_sub(1) {
-                            Some(below) => Some(
-                                slabs
-                                    .carried(below, outlines[below])
-                                    .map_err(|e| e.to_string())?,
-                            ),
-                            None => None,
-                        };
-                        let upper = match interfaces && index + 1 < layers.len() {
-                            true => share(filament, index + 1),
-                            false => outlines.get(index + 1).copied().unwrap_or(&[]),
-                        };
-                        let around = Some(edge_perimeter::Around {
-                            upper,
-                            lower: lower.as_deref(),
-                        });
-                        let mut made = edge_perimeter::classic_between(&area, &params, around)
-                            .map_err(|e| e.to_string())?;
-                        circle_marks
-                            .flag(filament, index, &area, &params, &mut made)
-                            .map_err(|e| e.to_string())?;
-                        all.append(made);
                     }
                     return Ok((all, Vec::new()));
                 }
@@ -2309,79 +2397,92 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 };
                 let height = heights.height_of(index);
                 let walls = &stages[lays].walls;
-                let mut params = walls
-                    .params_at(height, index, layers.len())
-                    .map_err(|e| e.to_string())?;
-                // A vase's layers above its bottom: one classic wall round
-                // the largest piece, with no extra walls over air
-                // (LayerRegion.cpp `make_perimeters`, `spiral_mode`).
-                if vase {
-                    let own = regions_ref
-                        .own(keys[lays])
-                        .map_or(settings, |region| &region.settings);
-                    let bottom = crate::spiral::bottom_layers(own, layers.len(), |index| {
-                        heights.bottom_of(index)
-                    })
-                    .map_err(|e| e.to_string())?;
-                    if index >= bottom {
-                        params.spiral = true;
-                        params.arachne = None;
-                        params.thin_walls = walls.finds_thin_walls();
-                        params.over_air = None;
-                    }
-                }
-                if let Some(fuzzy) = &mut params.fuzzy {
-                    // The middle of the layer, where it was sliced;
-                    // with Z contouring, where that was instead.
-                    fuzzy.slice_z = match zaa.zaa {
-                        Some(_) => planes[index] - f64::from(min[2]),
-                        None => heights.top_of(index) - height / 2.0,
-                    };
-                }
-                // A top surface is told from the part as a whole, on
-                // the layer above and the one below.
-                let own_above;
-                let upper = if interfaces && index + 1 < layers.len() {
-                    // What of the same share lies on the layer above.
-                    // A rim on it is the same region's in the reference.
-                    let above: Vec<ExPolygon> = (0..used.len())
-                        .filter(|slot| {
-                            group.contains(slot)
-                                || rim_loops[*slot].is_some()
-                                    && (group.iter()).any(|member| {
-                                        regions_ref.share_an_object(keys[*slot], keys[*member])
-                                    })
-                        })
-                        .flat_map(|slot| share(slot, index + 1).iter().cloned())
-                        .collect();
-                    own_above = edge_clip::union_ex(&above).map_err(|e| e.to_string())?;
-                    own_above.as_slice()
-                } else {
-                    outlines.get(index + 1).copied().unwrap_or(&[])
-                };
-                let around = Some(edge_perimeter::Around {
-                    upper,
-                    lower: index.checked_sub(1).map(|below| outlines[below]),
-                });
-                let bores = match (&walls.counterbore, index.checked_sub(1)) {
-                    (Some(bore), Some(below)) => Some(
-                        edge_perimeter::split_counterbores(regions, outlines[below], &params, bore)
-                            .map_err(|e| e.to_string())?,
-                    ),
-                    _ => None,
-                };
-                let (walled, bridged) = match bores {
-                    Some(split) => (Cow::Owned(split.walled), split.bridged),
-                    None => (Cow::Borrowed(regions), Vec::new()),
-                };
-                let mut made = edge_perimeter::classic_between(&walled, &params, around)
-                    .map_err(|e| e.to_string())?;
-                // The walls round a compensated circle are told apart,
-                // by the regions as they were cut.
-                for member in &group {
-                    circle_marks
-                        .flag(*member, index, share(*member, index), &params, &mut made)
+                let mut made = Perimeters::default();
+                let mut bridged = Vec::new();
+                for (last, regions) in ends.runs(regions, index) {
+                    let mut params = walls
+                        .params_at(height, index, layers_for(index, last))
                         .map_err(|e| e.to_string())?;
+                    // A vase's layers above its bottom: one classic wall round
+                    // the largest piece, with no extra walls over air
+                    // (LayerRegion.cpp `make_perimeters`, `spiral_mode`).
+                    if vase {
+                        let own = regions_ref
+                            .own(keys[lays])
+                            .map_or(settings, |region| &region.settings);
+                        let bottom = crate::spiral::bottom_layers(own, layers.len(), |index| {
+                            heights.bottom_of(index)
+                        })
+                        .map_err(|e| e.to_string())?;
+                        if index >= bottom {
+                            params.spiral = true;
+                            params.arachne = None;
+                            params.thin_walls = walls.finds_thin_walls();
+                            params.over_air = None;
+                        }
+                    }
+                    if let Some(fuzzy) = &mut params.fuzzy {
+                        // The middle of the layer, where it was sliced;
+                        // with Z contouring, where that was instead.
+                        fuzzy.slice_z = match zaa.zaa {
+                            Some(_) => planes[index] - f64::from(min[2]),
+                            None => heights.top_of(index) - height / 2.0,
+                        };
+                    }
+                    // A top surface is told from the part as a whole, on
+                    // the layer above and the one below.
+                    let own_above;
+                    let upper = if interfaces && index + 1 < layers.len() {
+                        // What of the same share lies on the layer above.
+                        // A rim on it is the same region's in the reference.
+                        let above: Vec<ExPolygon> = (0..used.len())
+                            .filter(|slot| {
+                                group.contains(slot)
+                                    || rim_loops[*slot].is_some()
+                                        && (group.iter()).any(|member| {
+                                            regions_ref.share_an_object(keys[*slot], keys[*member])
+                                        })
+                            })
+                            .flat_map(|slot| share(slot, index + 1).iter().cloned())
+                            .collect();
+                        own_above = edge_clip::union_ex(&above).map_err(|e| e.to_string())?;
+                        own_above.as_slice()
+                    } else {
+                        outlines.get(index + 1).copied().unwrap_or(&[])
+                    };
+                    let around = Some(edge_perimeter::Around {
+                        upper,
+                        lower: index.checked_sub(1).map(|below| outlines[below]),
+                    });
+                    let bores = match (&walls.counterbore, index.checked_sub(1)) {
+                        (Some(bore), Some(below)) => Some(
+                            edge_perimeter::split_counterbores(
+                                regions,
+                                outlines[below],
+                                &params,
+                                bore,
+                            )
+                            .map_err(|e| e.to_string())?,
+                        ),
+                        _ => None,
+                    };
+                    let walled = match bores {
+                        Some(split) => {
+                            bridged.extend(split.bridged);
+                            Cow::Owned(split.walled)
+                        }
+                        None => Cow::Borrowed(regions),
+                    };
+                    let mut own = edge_perimeter::classic_between(&walled, &params, around)
+                        .map_err(|e| e.to_string())?;
+                    // The walls round a compensated circle are told apart,
+                    // by the regions as they were cut.
+                    for member in &group {
+                        circle_marks
+                            .flag(*member, index, share(*member, index), &params, &mut own)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    made.append(own);
                 }
                 if lent.is_empty() {
                     return Ok((made, bridged));
@@ -2946,8 +3047,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 Ok((own.direction, own.set_angle))
             })
             .collect::<Result<_, edge_extrusion::FlowError>>()?;
+        // In whole nanometres, as the reference has it (`object->height()`):
+        // half of 9.4 mm in single precision ends a layer early.
+        let stands = (f64::from(group_top - min[2]) * 1e6).round() / 1e6;
         let fill_turns: Vec<edge_infill::Turns> = (stages.iter())
-            .map(|stage| (stage.infill).turns(&spans, layer_height, f64::from(group_top - min[2])))
+            .map(|stage| (stage.infill).turns(&spans, layer_height, stands))
             .collect();
         // A template goes by the layer's number, and the fill under a slab
         // is not that of the layer before it.
@@ -3195,6 +3299,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         surfaces,
                         &layer_heights,
                         &plan,
+                        Some(edge_infill::Endings {
+                            lasts: &ends.below_the_plates(),
+                            ends: &|point, layer| ends.at(point, layer),
+                            most,
+                            on_bed: raft.is_none(),
+                        }),
                         &reinforced,
                         clearance,
                         least,
@@ -3438,23 +3548,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // The filament of each ironing line, by slot and by layer.
         let mut ironed_in: Vec<Vec<Vec<usize>>> = vec![Vec::new(); keys.len()];
         if stages.iter().any(|own| own.ironing.enabled()) {
-            // The last layer of each object: the last whose middle, where it
-            // is sliced, is still inside the object. A bare model is one
-            // object, and ends with the print.
-            let lasts: Vec<(Point2, Point2, usize)> = objects
-                .iter()
-                .filter_map(Mesh::bounds)
-                .map(|(lo, hi)| {
-                    (
-                        Point2::from_mm(lo[0].into(), lo[1].into()),
-                        Point2::from_mm(hi[0].into(), hi[1].into()),
-                        planes
-                            .iter()
-                            .rposition(|plane| *plane <= f64::from(hi[2]))
-                            .unwrap_or(0),
-                    )
-                })
-                .collect();
             // The ironing flow calibration's least and most flow.
             let ramp_flows = calibration
                 .as_ref()
@@ -3490,26 +3583,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map(|index| {
                             let solid = fill_turns[filament].solid.as_ref();
                             let own = own.turned_with(solid.map(|solid| solid[index]));
-                            // The object standing at a point is the one with the
-                            // smallest bounds that hold it, as for sparse fill.
                             let ends_here = |point: Point2| {
-                                if let Some(floor) = rims.iter().find_map(|rim| rim.floor_at(point))
-                                {
-                                    return floor == index;
-                                }
-                                lasts
-                                    .iter()
-                                    .filter(|(low, high, _)| {
-                                        point.x >= low.x
-                                            && point.x <= high.x
-                                            && point.y >= low.y
-                                            && point.y <= high.y
-                                    })
-                                    .min_by_key(|(low, high, _)| {
-                                        i128::from(high.x - low.x) * i128::from(high.y - low.y)
-                                    })
-                                    .map_or(layers.len() - 1, |&(_, _, last)| last)
-                                    == index
+                                // Under a rim the floor is the last to be
+                                // filled, whatever stands on it.
+                                (rims.iter().find_map(|rim| rim.floor_at(point)))
+                                    .map_or_else(|| ends.at(point, index), |floor| floor == index)
                             };
                             let landed = match &over_support_of[filament] {
                                 Some(over) if index > 0 => {
@@ -3552,17 +3630,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             // first area, the test's project holding one.
                             let ramp = ramp_flows.and_then(|(start, end)| {
                                 let at = areas.first()?.contour.points.first().copied()?;
-                                let (low, high, _) = lasts
-                                    .iter()
-                                    .filter(|(low, high, _)| {
-                                        at.x >= low.x
-                                            && at.x <= high.x
-                                            && at.y >= low.y
-                                            && at.y <= high.y
-                                    })
-                                    .min_by_key(|(low, high, _)| {
-                                        i128::from(high.x - low.x) * i128::from(high.y - low.y)
-                                    })?;
+                                let (low, high, _) =
+                                    *ends.objects.get(owner_of(&ends.objects, at))?;
                                 Some(edge_infill::FlowRamp {
                                     start,
                                     end,

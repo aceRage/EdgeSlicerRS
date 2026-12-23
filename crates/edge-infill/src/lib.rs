@@ -38,7 +38,7 @@ mod surfaces;
 mod turning;
 mod turns;
 
-pub use combine::{Combined, combination_plan, combine_infill};
+pub use combine::{Combined, Endings, combination_plan, combine_infill};
 pub use concentric::{Follow, LoopOrder, Loops};
 pub use counterbore::bridge_counterbores;
 pub use curves::Curve;
