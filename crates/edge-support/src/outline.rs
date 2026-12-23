@@ -45,7 +45,7 @@ impl Outline {
         match *self {
             _ if regions.is_empty() => Ok(Vec::new()),
             // A grid turned by a right angle is the same grid.
-            Self::Grid { cell, turn } if turn == 0.0 => snap(regions, cell),
+            Self::Grid { cell, turn: 0.0 } => snap(regions, cell),
             Self::Grid { cell, turn } => {
                 // A square that is reached into by no more than the
                 // rounding is not: the areas would grow a square a layer.
