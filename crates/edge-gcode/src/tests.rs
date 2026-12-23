@@ -3680,6 +3680,74 @@ fn overhanging() -> PrintSettings {
     }
 }
 
+/// The speeds lines are laid at in features named `kind`, in mm/s.
+fn speeds_in(text: &str, kind: &str) -> Vec<f64> {
+    let (mut on, mut speed, mut found) = (false, 0.0, Vec::new());
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix(";TYPE:") {
+            on = name == kind;
+        } else if line.starts_with("G1 ") {
+            speed = word(line, 'F').map_or(speed, |set| set / 60.0);
+            if on && word(line, 'X').is_some() && word(line, 'E').is_some_and(|fed| fed > 0.0) {
+                found.push(speed);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_wall_thinner_than_the_narrowest_line_goes_at_a_speed_of_its_own() {
+    let wide = |y: f64, width: f64| ExtrusionPath {
+        flow: Flow::new(width, 0.2, 0.4).unwrap(),
+        ..line((0.0, y), (20.0, y), Role::ExternalPerimeter)
+    };
+    // The narrowest line of a 0.4 nozzle on this layer is 0.383 mm wide.
+    let lines = [wide(0.0, 0.45), wide(2.0, 0.3), wide(4.0, 0.385)];
+    let speeds = |fine_detail| {
+        let settings = PrintSettings {
+            initial_layer_speed: 100.0,
+            fine_detail,
+            ..basic()
+        };
+        let (text, _) = print(&one_layer(&[], &[], &lines), &settings);
+        speeds_in(&text, "Outer wall")
+    };
+    assert_eq!(speeds(None), [100.0; 3]);
+    assert_eq!(speeds(Some((0.34, 50.0))), [100.0, 50.0, 100.0]);
+    assert_eq!(speeds(Some((0.34, 120.0))), [100.0; 3]);
+    // Fill as thin as that is no wall.
+    let fill = [ExtrusionPath {
+        role: Role::GapFill,
+        ..wide(2.0, 0.3)
+    }];
+    let settings = PrintSettings {
+        initial_layer_infill_speed: 100.0,
+        fine_detail: Some((0.34, 50.0)),
+        ..basic()
+    };
+    let (text, _) = print(&one_layer(&[], &[], &fill), &settings);
+    assert_eq!(speeds_in(&text, "Gap infill"), [100.0]);
+}
+
+#[test]
+fn a_wall_over_air_is_as_thin_as_the_line_it_is_part_of() {
+    // A wall 0.45 mm wide; over air its plastic makes a line of 0.36.
+    let fastest = |narrowest: f64| {
+        let settings = PrintSettings {
+            bridge_speed: 90.0,
+            fine_detail: Some((narrowest, 20.0)),
+            ..overhanging()
+        };
+        let text = wall_over_a_smaller_plate(&settings, true);
+        let speeds = speeds_in(&text, "Overhang wall");
+        assert!(!speeds.is_empty());
+        speeds.into_iter().fold(0.0, f64::max)
+    };
+    assert_eq!(fastest(0.34), 90.0);
+    assert_eq!(fastest(0.45), 20.0);
+}
+
 #[test]
 fn a_wall_over_air_is_bridged_and_cooled() {
     let text = wall_over_a_smaller_plate(&overhanging(), true);

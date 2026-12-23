@@ -113,6 +113,10 @@ pub struct PrintSettings {
     /// up to below `max_resonance_avoidance_speed` is moved to the nearer
     /// end of it (GCode.cpp `_extrude`, "resonance-avoidance").
     pub resonance_avoidance: Option<(f64, f64)>,
+    /// Set with `fine_detail`: walls narrower than the narrowest line there
+    /// is without it (`min_bead_width`, here as a spacing in mm) go no
+    /// faster than the second (`fine_detail_speed`).
+    pub fine_detail: Option<(f64, f64)>,
     /// Walls and bridges go slower over edges of the layer beneath that are
     /// expected to have curled up (`slowdown_for_curled_perimeters`,
     /// `curled.rs`), and a wall with nothing under it goes at the last of
@@ -720,6 +724,7 @@ impl Default for PrintSettings {
             overhang_speeds: [FloatOrPercent::Value(0.0); 4],
             unsupported_speed: None,
             resonance_avoidance: None,
+            fine_detail: None,
             slowdown_for_curled_perimeters: false,
             overhang_shadow: None,
             over_support_surfaces: false,
@@ -1459,6 +1464,15 @@ impl PrintSettings {
             unsupported_speed: (overhangs.as_ref())
                 .map(|own| own.unsupported)
                 .filter(|speed| *speed >= 0.5),
+            fine_detail: {
+                let speed = number("fine_detail_speed", 50.0)?;
+                let usual = match settings.float_or_percent("min_bead_width")? {
+                    Some(FloatOrPercent::Percent(share) | FloatOrPercent::Value(share)) => share,
+                    None => 85.0,
+                };
+                let on = !matches!(settings.text("fine_detail"), None | Some("off"));
+                (on && speed > 0.0).then_some((usual * 0.01 * nozzle_diameter, speed))
+            },
             resonance_avoidance: if flag("resonance_avoidance", false)? {
                 Some((
                     number("min_resonance_avoidance_speed", 70.0)?,
@@ -3269,6 +3283,34 @@ mod tests {
 
     /// PrintConfig.hpp `reduce_infill_retraction_applies`, and the switch it
     /// was before.
+    #[test]
+    fn fine_detail_holds_thin_walls_to_its_speed() {
+        let read = |own: &str| {
+            let text = format!(r#"{{"nozzle_diameter": ["0.4"]{own}}}"#);
+            PrintSettings::from_settings(&Settings::from_json(&text).unwrap())
+                .unwrap()
+                .fine_detail
+        };
+        let near = |found: Option<(f64, f64)>, wide: f64, speed: f64| {
+            let (width, at) = found.unwrap();
+            assert!((width - wide).abs() < 1e-9 && at == speed, "{width}, {at}");
+        };
+        assert_eq!(read(""), None);
+        assert_eq!(
+            read(r#", "fine_detail": "off", "fine_detail_speed": "30""#),
+            None
+        );
+        near(read(r#", "fine_detail": "balanced""#), 0.34, 50.0);
+        let own =
+            r#", "fine_detail": "custom", "fine_detail_speed": "30", "min_bead_width": "70%""#;
+        near(read(own), 0.28, 30.0);
+        // Nothing leaves their speed alone.
+        assert_eq!(
+            read(r#", "fine_detail": "fine_text", "fine_detail_speed": "0""#),
+            None
+        );
+    }
+
     #[test]
     fn the_infill_retraction_goes_by_the_filament_on_auto() {
         let read = |json: &str, filament: usize| {
