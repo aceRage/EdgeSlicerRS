@@ -1933,6 +1933,7 @@ impl InfillSettings {
             solid_alternate: !self.steady_direction,
             // Both are shares of the line spacing when given as percentages
             // (Fill.cpp), and an anchor is never longer than a join may be.
+            resolution: self.resolution,
             sparse_link_max: self.infill_anchor_max.resolve(sparse.spacing).max(0.0),
             sparse_anchor: self
                 .infill_anchor

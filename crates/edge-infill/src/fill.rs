@@ -124,6 +124,9 @@ pub struct FillParams {
     /// Longest stretch of outline, in mm, that two sparse lines may be
     /// joined along; zero leaves sparse lines separate.
     pub sparse_link_max: f64,
+    /// How far, in mm, the chords of an Archimedean spiral may leave it
+    /// (`resolution`).
+    pub resolution: f64,
     /// How far along the outline, in mm, a sparse line's end runs when it
     /// is joined to no other; zero leaves it bare.
     pub sparse_anchor: f64,
@@ -349,6 +352,12 @@ impl FillParams {
 }
 
 impl FillParams {
+    /// Whether sparse lines may be joined at all (FillBase.hpp
+    /// `dont_connect`).
+    fn joins_sparse(&self) -> bool {
+        self.sparse_link_max >= 0.05
+    }
+
     /// The direction a bridge over infill is laid in on a layer, in
     /// radians: across the sparse lines beneath. For a grid that is along
     /// its other set; for plain lines, square to the layer below's.
@@ -789,7 +798,11 @@ pub fn fill_within(
     // (`infill_anchor_max` of zero), nor anchored.
     let sparse_joining = |flow: &Flow| {
         let line = flow.scaled_spacing();
-        let max_link = scaled(params.sparse_link_max);
+        let max_link = if params.joins_sparse() {
+            scaled(params.sparse_link_max)
+        } else {
+            0
+        };
         lines::Joining {
             max_link,
             anchor: if max_link > 0 {
@@ -1100,16 +1113,25 @@ pub fn fill_within(
                     let row = scaled(spacing) as f64;
                     first -= (0.5 * widest * std::f64::consts::SQRT_2 / row).ceil() * row;
                 }
-                // No join is too long: sparse lines have no limit there
-                // (Fill.cpp sets `link_max_length` only above 80% density).
-                let unlimited = edge_geom::Coord::MAX / 4;
+                // With no join allowed at all each line ends on the outline
+                // (FillRectilinear.cpp
+                // `connect_segment_intersections_by_contours`). Otherwise
+                // none is too long but above 80% density (Fill.cpp,
+                // `link_max_length`), where it is as for solid lines.
+                let max_link = if !params.joins_sparse() {
+                    0
+                } else if params.density > 0.8 {
+                    scaled(3.0 * flow.spacing)
+                } else {
+                    edge_geom::Coord::MAX / 4
+                };
                 for points in lines::paths_turned(
                     &outer,
                     &inner,
                     scaled(spacing) as f64,
                     first,
                     angles[0],
-                    unlimited,
+                    max_link,
                     // The zigzags keep their joins on the same side
                     // from layer to layer.
                     if consistent {
@@ -1411,7 +1433,13 @@ pub fn fill_within(
                                 Pattern::Archimedean => Curve::Archimedean,
                                 _ => Curve::Octagram,
                             };
-                            curves::plane_path(curve, over, flow.spacing, params.density, smoothing)
+                            curves::plane_path(
+                                curve,
+                                over,
+                                (flow.spacing, params.density),
+                                params.resolution,
+                                smoothing,
+                            )
                         }
                         _ => curves::crosshatch(
                             past,
@@ -1577,9 +1605,15 @@ pub fn fill_within(
                     }
                     _ => None,
                 };
-                for chords in
-                    spiral_chords(&inside, angle, (flow.spacing, density), curve, order, whole)?
-                {
+                for chords in spiral_chords(
+                    &inside,
+                    angle,
+                    (flow.spacing, density),
+                    params.resolution,
+                    curve,
+                    order,
+                    whole,
+                )? {
                     for (index, points) in chords.into_iter().enumerate() {
                         paths.push(ExtrusionPath {
                             points,
@@ -2277,6 +2311,7 @@ fn spiral_chords(
     areas: &[ExPolygon],
     angle: f64,
     (spacing, density): (f64, f64),
+    resolution: f64,
     curve: Curve,
     order: SpiralOrder,
     whole: Option<(Point2, Point2)>,
@@ -2329,7 +2364,13 @@ fn spiral_chords(
                 y: high.y + SCALED_EPSILON,
             },
         );
-        let pattern = curves::plane_path(curve, whole.unwrap_or(bounds), spacing, density, None);
+        let pattern = curves::plane_path(
+            curve,
+            whole.unwrap_or(bounds),
+            (spacing, density),
+            resolution,
+            None,
+        );
         if pattern.first().is_none_or(|line| line.len() < 2) {
             continue;
         }
@@ -2858,6 +2899,40 @@ mod tests {
     }
 
     #[test]
+    fn no_sparse_line_is_joined_where_the_profile_allows_no_join() {
+        let square = [surface(SurfaceKind::Sparse, 40.0)];
+        for pattern in [
+            Pattern::Lines,
+            Pattern::AlignedLines,
+            Pattern::ZigZag,
+            Pattern::CrossZag,
+        ] {
+            let laid = |sparse_link_max: f64, density: f64| {
+                let own = FillParams {
+                    sparse_link_max,
+                    sparse_angle: 0.0,
+                    ..params(pattern, density)
+                };
+                fill(&square, 0, &own).unwrap()
+            };
+            let length = |paths: &[ExtrusionPath]| -> f64 {
+                paths.iter().map(ExtrusionPath::length_mm).sum()
+            };
+            // One line after another, bends and all, with joins.
+            let joined = laid(20.0, 0.2);
+            assert_eq!(joined.len(), 1, "{pattern:?}");
+            // Without, each on its own: a hair allowed is none (FillBase.hpp
+            // `dont_connect`).
+            for none in [0.0, 0.04] {
+                let apart = laid(none, 0.2);
+                assert!(apart.len() > 15, "{pattern:?}: {}", apart.len());
+                assert!(apart.iter().all(|path| path.points.len() == 2));
+                assert!(length(&apart) < length(&joined) - 30.0, "{pattern:?}");
+            }
+        }
+    }
+
+    #[test]
     fn every_pattern_keeps_its_density_with_several_lines_side_by_side() {
         let square = [surface(SurfaceKind::Sparse, 60.0)];
         let metres = |pattern, count| {
@@ -3009,6 +3084,7 @@ mod tests {
             sparse_alternate: true,
             solid_alternate: true,
             sparse_link_max: 0.0,
+            resolution: 0.01,
             sparse_anchor: 0.0,
             origin: Point2::from_mm(0.0, 0.0),
             z: 0.2,
@@ -3449,7 +3525,10 @@ mod tests {
         let zigzag = fill(
             &[surface(SurfaceKind::Sparse, 60.0)],
             0,
-            &params(Pattern::Lines, 0.25),
+            &FillParams {
+                sparse_link_max: 20.0,
+                ..params(Pattern::Lines, 0.25)
+            },
         )
         .unwrap();
         assert_eq!(zigzag.len(), 1);
@@ -3467,7 +3546,7 @@ mod tests {
             };
             fill(&[surface(SurfaceKind::Sparse, 60.0)], 0, &params).unwrap()
         };
-        let (separate, joined, anchored) = (grid(0.0, 0.0), grid(20.0, 0.0), grid(0.01, 1.5));
+        let (separate, joined, anchored) = (grid(0.0, 0.0), grid(20.0, 0.0), grid(0.05, 1.5));
         assert!(
             joined.len() < separate.len() / 4,
             "{} paths joined from {}",
@@ -3576,6 +3655,7 @@ mod tests {
         // each way, and by two.
         let mut own = params(Pattern::ZigZag, 0.2);
         own.sparse_spacing = 0.4;
+        own.sparse_link_max = 20.0;
         let laid = |rows: f64| {
             let half = (20.5 + rows) * 2.0 / std::f64::consts::SQRT_2;
             let frame = Frame {
@@ -4916,6 +4996,7 @@ mod tests {
         let sparse = [Surface::new(SurfaceKind::Sparse, square(0.0, 80.0))];
         let params = FillParams {
             sparse_link_max: 0.0,
+            resolution: 0.01,
             sparse_anchor: 0.0,
             ..params(Pattern::Grid, 0.1)
         };
