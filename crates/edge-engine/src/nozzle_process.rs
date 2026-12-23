@@ -375,6 +375,18 @@ fn settled_by_pins(settings: &Settings, tools: &Tools) -> Result<bool, Failure> 
     Ok(pinned && !split && !slots_differ(settings))
 }
 
+/// Whether which nozzle a filament prints from, and so its process, is
+/// only settled after the walls are laid: refused.
+fn waits_for_grouping(settings: &Settings, tools: &Tools) -> Result<bool, Failure> {
+    let mode = settings
+        .text("filament_map_mode")
+        .unwrap_or("Auto For Flush");
+    // The filaments of a toolchanger are on tools of their own.
+    Ok(crate::pipeline::groups_onto_nozzles(settings)
+        && !crate::rack::hand_set(mode)
+        && !settled_by_pins(settings, tools)?)
+}
+
 /// The extruder each filament prints from, from 0: the one `filament_map`
 /// puts it on (see the module's notes on the reference), or on a
 /// toolchanger the tool of its own number or the one it was put on
@@ -649,6 +661,7 @@ fn pick(candidates: &[(String, f64)], plate_layer_height: f64, plate_name: &str)
 /// The plate's process as the vendors know it, and what it is to a nozzle
 /// of another size.
 struct PlateProcess {
+    /// The plate's own, whatever its process names.
     layer_height: f64,
     /// The printer's model, whose processes are picked from.
     model: String,
@@ -771,6 +784,93 @@ impl PlateProcess {
     fn picked(&mut self, diameter: f64) -> Option<String> {
         let candidates = self.candidates(diameter);
         pick(&candidates, self.layer_height, &self.named)
+    }
+}
+
+/// What decides which process each nozzle of a printer can print with,
+/// read from settings before [`fill`]: equal ones have equal answers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NozzleProcesses {
+    /// Each extruder's nozzle size.
+    pub sizes: Vec<f64>,
+    /// Whether a slice is refused as filaments are put on the nozzles
+    /// while it is made: they have to be put there by hand.
+    pub by_hand_only: bool,
+    /// The settings the answer is read from.
+    read: Settings,
+}
+
+/// What one nozzle can print with ([`NozzleProcesses::offers`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NozzleOffer {
+    /// Whether it prints with the plate's process: made for its size, or
+    /// for none in particular.
+    pub plates: bool,
+    /// The process picked for its size, where it does not; none where the
+    /// printer has none for it, which is refused.
+    pub picked: Option<String>,
+    /// The processes a slice follows when named for it
+    /// (`nozzle_process_presets`): made for its size, at the plate's layer
+    /// height.
+    pub choices: Vec<String>,
+}
+
+impl NozzleProcesses {
+    /// Of a printer with nozzles of two sizes, or all set to another than
+    /// its preset's; none of any other, whose nozzles all print with the
+    /// plate's process. `settings` have the sizes set in the project
+    /// beside the printer's ([`crate::settled`]).
+    pub fn of(settings: &Settings) -> Result<Option<Self>, Failure> {
+        let mut settings = settings.clone();
+        crate::nozzle_set::settle(&mut settings)?;
+        let Some(tools) = mixed(&settings)? else {
+            return Ok(None);
+        };
+        let mut read = Settings::default();
+        for key in [
+            "print_settings_id",
+            "inherits_group",
+            "print_compatible_printers",
+            "compatible_printers",
+            "layer_height",
+            "printer_model",
+        ] {
+            if let Some(value) = settings.get(key) {
+                read.insert(key, value.clone());
+            }
+        }
+        Ok(Some(Self {
+            by_hand_only: waits_for_grouping(&settings, &tools)?,
+            sizes: tools.extruder_sizes,
+            read,
+        }))
+    }
+
+    /// What each nozzle can print with. Reads the vendor's processes.
+    pub fn offers(&self, profiles: &Path) -> Result<Vec<NozzleOffer>, Failure> {
+        let mut plate = PlateProcess::of(&self.read, profiles)?;
+        Ok((self.sizes.iter())
+            .map(|size| {
+                if plate.fits(*size) {
+                    return NozzleOffer {
+                        plates: true,
+                        picked: None,
+                        choices: Vec::new(),
+                    };
+                }
+                let height = plate.layer_height;
+                let mut choices: Vec<String> = (plate.candidates(*size).into_iter())
+                    .filter(|(_, own)| (own - height).abs() <= EPSILON)
+                    .map(|(name, _)| name)
+                    .collect();
+                choices.sort();
+                NozzleOffer {
+                    plates: false,
+                    picked: plate.picked(*size),
+                    choices,
+                }
+            })
+            .collect())
     }
 }
 
@@ -956,7 +1056,7 @@ pub(crate) fn fill(
         .unwrap_or("Auto For Flush");
     // The filaments of a toolchanger are on tools of their own.
     let sides = crate::pipeline::groups_onto_nozzles(settings);
-    if sides && !crate::rack::hand_set(mode) && !settled_by_pins(settings, &tools)? {
+    if waits_for_grouping(settings, &tools)? {
         return Err(refuse(&format!(
             "with filament_map_mode \"{mode}\" which nozzle each filament prints from, and so \
              the process its walls and fill are laid with, is only settled after they are laid; \
@@ -2136,6 +2236,85 @@ mod tests {
         let (notes, width) = filled(&|_| ());
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(width, "0.63");
+    }
+
+    /// What is offered for a nozzle is what a slice takes when it is named.
+    #[test]
+    fn what_is_offered_for_a_nozzle_is_followed() {
+        let offers = |settings: &Settings| {
+            let asked = NozzleProcesses::of(settings).unwrap().unwrap();
+            (asked.by_hand_only, asked.offers(&profiles()).unwrap())
+        };
+        let mut settings = h2d("0.6", ["1", "2"]);
+        settings.insert("layer_height", Value::One("0.24".into()));
+        let (by_hand_only, offered) = offers(&settings);
+        assert!(!by_hand_only);
+        assert!(offered[0].plates && offered[0].choices.is_empty());
+        let strong = "0.24mm Balanced Strength @BBL H2D 0.6 nozzle";
+        assert_eq!(
+            offered[1],
+            NozzleOffer {
+                plates: false,
+                picked: Some("0.30mm Standard @BBL H2D 0.6 nozzle".into()),
+                choices: vec![strong.into()],
+            }
+        );
+        // At another layer height it is neither offered nor followed.
+        settings.insert("layer_height", Value::One("0.2".into()));
+        assert!(offers(&settings).1[1].choices.is_empty());
+        let mut named = settings.clone();
+        named.insert("nozzle_process_presets", many(&["", strong]));
+        assert!(fill(&mut named, Some(&profiles())).is_err());
+        // Put on the nozzles while slicing: refused, and said beforehand.
+        settings.insert("filament_map_mode", Value::One("Auto For Flush".into()));
+        assert!(offers(&settings).0);
+        assert!(fill(&mut settings, Some(&profiles())).is_err());
+        // Nozzles of the preset's size print with the plate's process.
+        assert_eq!(NozzleProcesses::of(&h2d("0.4", ["1", "2"])).unwrap(), None);
+        // A 0.4 nozzle beside 0.6 ones, at 0.2 mm.
+        let vendor = Vendor::open(&profiles(), "Snapmaker").unwrap();
+        let mut settings = u1(["0", "0.4", "0", "0"]);
+        for (kind, name) in [
+            (Kind::Machine, "Snapmaker U1 (0.6 nozzle)"),
+            (Kind::Process, "0.18mm Standard @Snapmaker U1 (0.6 nozzle)"),
+        ] {
+            settings.overlay(&vendor.resolve(kind, name).unwrap());
+            settings.insert(edge_config::user::id_key(kind), Value::One(name.into()));
+        }
+        settings.insert("layer_height", Value::One("0.2".into()));
+        settings.insert("nozzle_diameter_override", many(&["0", "0.4", "0", "0"]));
+        crate::nozzle_set::settle(&mut settings).unwrap();
+        let offered = offers(&settings).1;
+        assert!([0, 2, 3].iter().all(|nozzle| offered[*nozzle].plates));
+        let standard = "0.20mm Standard @Snapmaker U1 (0.4 nozzle)";
+        let quality = "0.20mm High Quality @Snapmaker U1 (0.4 nozzle)";
+        assert_eq!(offered[1].picked.as_deref(), Some(standard));
+        assert_eq!(offered[1].choices, [quality, standard]);
+        for (named, prints) in [("", standard), (standard, standard), (quality, quality)] {
+            let mut settings = settings.clone();
+            settings.insert("nozzle_process_presets", many(&["", named, "", ""]));
+            let notes = fill(&mut settings, Some(&profiles())).unwrap();
+            assert_eq!(notes.len(), usize::from(named.is_empty()), "{notes:?}");
+            let own = vendor.resolve(Kind::Process, prints).unwrap();
+            assert_eq!(
+                outer_speed(&settings, 1)[0],
+                own.texts("outer_wall_speed").unwrap()[0],
+                "{prints}"
+            );
+        }
+        // Sizes set in the project count, all of one size too.
+        let mut all = u1(["0"; 4]);
+        all.insert("nozzle_diameter_override", many(&["0.6"; 4]));
+        all.insert("layer_height", Value::One("0.24".into()));
+        let (by_hand_only, offered) = offers(&all);
+        assert!(!by_hand_only);
+        assert_eq!(offered.len(), 4);
+        for offer in offered {
+            assert_eq!(
+                offer.choices,
+                ["0.24mm Standard @Snapmaker U1 (0.6 nozzle)"]
+            );
+        }
     }
 
     /// A filament put on another tool prints with that tool's process, at
