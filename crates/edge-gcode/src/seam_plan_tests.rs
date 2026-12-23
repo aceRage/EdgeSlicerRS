@@ -64,7 +64,7 @@ fn wall(polygon: Polygon, depth: usize, is_hole: bool) -> ExtrusionLoop {
     }
 }
 
-fn layer<'a>(z: f64, loops: &'a [ExtrusionLoop], below: &'a [ExPolygon]) -> Layer<'a> {
+pub(crate) fn layer<'a>(z: f64, loops: &'a [ExtrusionLoop], below: &'a [ExPolygon]) -> Layer<'a> {
     Layer {
         pass: None,
         region: None,
@@ -873,6 +873,106 @@ fn a_line_of_seams_that_stops_short_of_the_top_takes_in_the_layer_beneath_its_fi
     }
     // The five above are too few to line up.
     assert!((25..30).all(|at| seams(&back, at).perimeters[0].finalized.is_none()));
+}
+
+#[test]
+fn seams_are_lined_up_past_the_layers_of_an_object_of_other_layer_heights() {
+    // A round wall in layers of 0.2 mm, its corners elsewhere on every
+    // layer, beside a square in layers of 0.12 mm: most of the plate's
+    // layers have only one of the two.
+    let object = |x: f64, seam: Option<Seam>| SeamObject {
+        lift: 0.0,
+        min: Point2::from_mm(x - 20.0, 30.0),
+        max: Point2::from_mm(x + 20.0, 70.0),
+        centre: Point2::from_mm(x, 50.0),
+        mesh: None,
+        parts: &[],
+        alone: false,
+        enforcers: &[],
+        blockers: &[],
+        seam,
+        part_joints: None,
+    };
+    let objects = [object(50.0, None), object(150.0, None)];
+    let scene = SeamScene {
+        objects: &objects,
+        ..SeamScene::default()
+    };
+    let round: Vec<[ExtrusionLoop; 1]> = (0..30)
+        .map(|at| {
+            [wall(
+                circle(20.0, 90, f64::from(at % 2).to_radians()),
+                0,
+                false,
+            )]
+        })
+        .collect();
+    let straight = [wall(square(140.0, 40.0, 20.0), 0, false)];
+    // Each layer's top in hundredths of a mm, whether it is the round
+    // wall's, and its walls.
+    let mut tops: Vec<(u32, bool, &[ExtrusionLoop])> = (round.iter().zip(1..))
+        .map(|(loops, at)| (at * 20, true, &loops[..]))
+        .chain((1..=50).map(|at| (at * 12, false, &straight[..])))
+        .collect();
+    tops.sort_by_key(|top| top.0);
+    // A layer's height is how far it is above the plate's last, 0.04 or
+    // 0.08 mm under many of the round wall's.
+    let layers: Vec<Layer<'_>> = (tops.iter())
+        .map(|&(z, _, loops)| {
+            let under = (tops.iter().map(|top| top.0)).filter(|top| *top < z).max();
+            Layer {
+                height: f64::from(z - under.unwrap_or(0)) / 100.0,
+                ..layer(f64::from(z) / 100.0, loops, &[])
+            }
+        })
+        .collect();
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    for (at, top) in tops.iter().enumerate() {
+        match groups.last_mut() {
+            Some(group) if tops[group.start].0 == top.0 => group.end = at + 1,
+            _ => groups.push(at..at + 1),
+        }
+    }
+    let plan = Plan::new(&layers, &groups, &settings(Seam::Aligned), &scene);
+    let starts: Vec<(f64, f64)> = (groups.iter().enumerate())
+        .flat_map(|(index, group)| group.clone().map(move |at| (index, at)))
+        .filter(|&(_, at)| tops[at].1)
+        .map(|(index, at)| {
+            assert!(
+                plan.objects[0].layers[index].perimeters[0]
+                    .finalized
+                    .is_some()
+            );
+            start(&plan, index, &layers[at].loops[0])
+        })
+        .collect();
+    assert_eq!(starts.len(), 30);
+    for pair in starts[8..22].windows(2) {
+        let moved = (pair[0].0 - pair[1].0).hypot(pair[0].1 - pair[1].1);
+        assert!(moved < 0.05, "moved {moved} mm: {starts:?}");
+    }
+}
+
+#[test]
+fn a_line_of_seams_ends_where_the_object_has_a_gap() {
+    // Twenty layers of a square wall and four more: the four are in the
+    // line where they lie on the rest, and too few for one of their own
+    // where nothing is printed for 0.4 mm beneath them.
+    let loops = [wall(square(0.0, 0.0, 20.0), 0, false)];
+    let lined = |gap: f64| -> Vec<bool> {
+        let layers: Vec<Layer<'_>> = (1..=24)
+            .map(|at| {
+                let z = 0.2 * f64::from(at) + if at > 20 { gap } else { 0.0 };
+                layer(z, &loops, &[])
+            })
+            .collect();
+        let plan = plan(&layers, Seam::Aligned);
+        (0..24)
+            .map(|at| seams(&plan, at).perimeters[0].finalized.is_some())
+            .collect()
+    };
+    assert_eq!(lined(0.0), [true; 24]);
+    assert_eq!(lined(0.4), std::array::from_fn::<bool, 24, _>(|at| at < 20));
 }
 
 /// A box from `min` to `max`, as triangles facing out.

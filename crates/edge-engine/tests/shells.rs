@@ -272,3 +272,39 @@ fn solid_layers_over_an_empty_inside_are_bridges() {
     assert!(text.contains(";TYPE:Internal Bridge"));
     assert!(!text.contains(";TYPE:Sparse infill"));
 }
+
+#[test]
+fn sparse_fill_on_the_first_layer_lies_under_the_next() {
+    // With no bottom shell the first layer is filled sparsely, with lines
+    // as wide as it has them and as far apart as on every other.
+    let sliced = sliced(
+        4.0,
+        0.2,
+        &[
+            ("bottom_shell_layers", "0"),
+            ("bottom_shell_thickness", "0"),
+            ("sparse_infill_pattern", "alignedrectilinear"),
+            ("sparse_infill_density", "20%"),
+            ("sparse_infill_line_width", "0.45"),
+            ("initial_layer_line_width", "0.6"),
+        ],
+    );
+    // How far to the side of the first line each lies, in hundredths.
+    let rows = |layer: usize| -> std::collections::BTreeSet<i64> {
+        (sliced.fills_by[0][layer].iter())
+            .filter(|path| path.role == edge_extrusion::Role::SparseInfill)
+            .flat_map(|path| path.points.windows(2))
+            .filter_map(|ends| {
+                let (dx, dy) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+                let along = dx.abs() > 2_000_000 && (dx - dy).abs() < 2_000;
+                along.then(|| (ends[0].y - ends[0].x + 5_000).div_euclid(10_000))
+            })
+            .collect()
+    };
+    let (first, third) = (rows(0), rows(2));
+    assert!(first.len() > 4, "{first:?}");
+    let shared = (first.iter())
+        .filter(|row| (-1..=1).any(|off| third.contains(&(*row + off))))
+        .count();
+    assert_eq!(shared, first.len(), "{first:?} over {third:?}");
+}

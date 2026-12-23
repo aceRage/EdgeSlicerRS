@@ -1081,8 +1081,8 @@ Known gap: typed settings (values are text until a stage needs them).
   from `solid_infill_direction` on every layer, cut to the surface, its
   pieces in the order of `top_surface_fill_order` or
   `bottom_surface_fill_order` (a Hilbert curve has none) and joined along the
-  edge up to half density (`center_of_surface_pattern` other than
-  `each_surface` is noted), and a top's chords in
+  edge up to half density, about each surface, each connected body or the
+  object (`center_of_surface_pattern`), and a top's chords in
   the flow rate calibration's order where an object sets
   `calib_flowrate_topinfill_special_order` (the chords, then the spiral in
   the middle from the inside out). Both monotonic patterns are swept from one side of the area to
@@ -1374,7 +1374,12 @@ Known gap: typed settings (values are text until a stage needs them).
     layer, the layer beneath the line's first seam is in the line, as in
     the reference since aceRage/EdgeSlicer#965 (SeamPlacer.cpp
     `find_seam_string`; before it, turning to look downward it stepped
-    down twice and left that layer out). What differs by intent: a wall is
+    down twice and left that layer out). A line goes on to the object's
+    own next layer, past those of the plate only an object of another
+    layer height is on, and ends at a gap in the object. What differs by
+    intent: slabs of several layers are lined up like any others, where
+    the reference ends every line at the layers between them, which are
+    empty there, and leaves their seams scattered; a wall is
     measured against everything on the layer beneath, not its own
     object's layer alone; a loop opened at a seam that is not one of
     its points is opened at the nearest point of the loop, where the
@@ -1746,7 +1751,12 @@ Known gap: typed settings (values are text until a stage needs them).
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
-  the top and at a foot that stands on the part.
+  the top and at a foot that stands on the part. Bridges get none where
+  the settings say so: any with normal supports (`bridge_no_support`),
+  those shorter than `max_bridge_length` both ways with trees, 10 mm unless
+  set. The strip of some 0.02 mm that leaves along a deck's edge gets none. A bridge is a straight stretch of wall from one place of the layer
+  below to another, and what the fill lays as one
+  (`crates/edge-engine/src/support_bridges.rs`).
   - Normal (`normal(auto)`): a column down to the bed or to the part,
     squared off to the reference's grid, turned with the lines by
     `support_angle`, or with `support_style` `snug` kept to the outline of
@@ -1940,9 +1950,10 @@ Known gap: typed settings (values are text until a stage needs them).
     given the flows outright (`filament_volume_type`, the lists laid out by
     flow): on six projects (P2S, H2S, H2C, and three of an H2D) every
     feature's speed, width, acceleration and fan is the same, and its length
-    to 0.1%. An H2D whose two nozzles differ in flow and whose
-    filaments are shared out while slicing still prints all at Standard
-    flow, with a note.
+    to 0.1%. Where the two nozzles of an H2D differ in flow and its
+    filaments are shared out while slicing, each takes the flow of the
+    nozzle the grouping puts it on, as in the reference: the same G-code as
+    with that map set by hand (`crates/edge-engine/src/by_flow.rs`).
   - The lists Bambu Studio packs by filament and kind of nozzle
     (`filament_self_index`, `filament_extruder_variant`; some 45 settings,
     the volumetric speed, temperatures and flow ratio among them) are read
@@ -2228,7 +2239,8 @@ Known gap: typed settings (values are text until a stage needs them).
 - File layout: the G-code file is laid out as the reference lays its own
   out, because printers and their hosts read it by that layout: a header
   block, the line widths, the G-code between `EXECUTABLE_BLOCK` markers
-  with progress (`M73`) at each layer, what each filament used, every
+  with progress (`M73`) at each layer, and on Bambu printers the filament
+  changes left (`M73 E`) after each change, what each filament used, every
   setting in a `CONFIG_BLOCK`, and totals with the time. The first line
   names OrcaSlicer and the reference's version, as the reference's does:
   the U1's host accepts files only from slicers on a fixed list. A setting
@@ -2804,9 +2816,13 @@ in hand at the first nozzle's width: the first layer (there all of it from
 the first tool), rafts (0.42 mm lines from the 0.8 mm nozzle), and chosen
 filaments' thin lines. Nor does a support's column rise and fall between
 both tools where only its dense layers have a filament, or the body right
-over the gap to the part move up into it. Refused by name there:
-`support_interface_interlock` and `support_interface_loop_pattern`. With
-each nozzle laying every layer, and no filament chosen, supports are laid as
+over the gap to the part move up into it. Woven layers
+(`support_interface_interlock`) are laid one by one and are in no slab, as
+in the reference; both kinds of stripe are on the grid of the widest
+nozzle's lines, and the finer nozzle lays as many lines as fill its stripes
+(there one to each of the wider's, unless both are 0.42 mm as they come). A
+contact's loop (`support_interface_loop_pattern`) is as high and wide as
+the slab it is laid with. With each nozzle laying every layer, and no filament chosen, supports are laid as
 on a plate of one size, at the first nozzle's width by the tool in hand.
 On 120 plates of the U1 and the H2D with parts from both nozzles in one
 object (side by side, one on or in the other, modifiers, height ranges) the
@@ -3249,7 +3265,8 @@ over edges of the layer beneath that are expected to have curled up
 (`edge-gcode` `curled.rs`), and a wall with nothing under it goes at the last
 overhang speed. The estimate is the reference's with two slips put right: it
 looks for bends by lengths that are off by one piece of the wall, and puts a
-curl where a wall happens to start on a corner. On `flare` (a square post
+curl where a wall happens to start on a corner. How far a wall curls goes
+by its own object's layer height, whatever the plate's others have. On `flare` (a square post
 that widens; inner walls at 150 mm/s) the print takes 4m 00s there and
 4m 03s here at the speeds written, against 2m 42s and 2m 41s with the
 setting off; 131 and 88 mm of inner wall go at 11 mm/s, and with the slips
@@ -3300,16 +3317,12 @@ so regions agree in shape and area but not vertex for vertex.
 
 Supports are a first working version, not a port: the gap a normal support
 keeps from a square corner is square (the reference cuts the corner off),
-a support's lines are not sheltered from retraction, and bridges are
-supported like any overhang. Tree supports
+and a support's lines are not sheltered from retraction. Tree supports
 are a port of the reference's organic trees and of its older styles.
 What still differs in the older ones: where two branches run into one can
 be elsewhere, by where an outline starts; they are laid on the part's
 layers alone; and points painted to be held up on a wall get no branch of
-their own. What still differs in the organic ones: the
-support under bridges shorter than `max_bridge_length` is kept (the
-reference leaves it out, which needs the walls and the fill's bridges;
-a note says so); the sharp corners between branches are filled as the
+their own. What still differs in the organic ones: the sharp corners between branches are filled as the
 reference fills them, but for a notch with one long side, where it moves
 the wrong end of the cut; and a second overhang on a layer joining a
 cluster is supported, as in the reference since aceRage/EdgeSlicer#984
@@ -3447,10 +3460,21 @@ Not mended:
   - `default_acceleration` 0 on a P2S still has the walls' and surfaces' own
     accelerations written here, and none there.
   - `sparse_infill_density` 0: the layer time slows each filament's walls by
-    other amounts.
+    other amounts. That is the reference's: where two filaments ask for the
+    same `slow_down_layer_time` it slows the second further (CoolingBuffer.cpp
+    `slow_down_to_feedrate` forgets the time its travels take). Two blocks on
+    an H2D asking for 14 s go at 69 and 56 mm/s there and both at 63 here,
+    and here at 68 and 56 with that put in.
   - `layer_time_speed_smoothing` on two shelves spreads a difference that is
-    there without it: layers slowed for their time have walls and infill up
-    to 8% apart in speed, on one nozzle size too.
+    there without it: layers slowed for their time have walls and infill at
+    other speeds. Since mended for the most part: it came of the seams, which
+    were not lined up on objects of different layer heights, so that a loop
+    begun at a corner took less time than one begun on a straight side. In
+    layers of 4 s of short lines, which never get past speeding up, 0.03 s
+    more on the way moves the speed by up to a quarter. On such a plate (0.2 and
+    0.12 mm layers, 83 of them) 30 layers were apart in speed and 12 are; both
+    sides take the 4 s asked for in every one, within 0.03 s, and what is
+    left is the order islands and fill lines are taken in.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
   height of 0.23 mm on `twotone`, longer travel in the reference in three
   cases, and the print time (4%) at a `travel_speed` of 1 mm/s.
@@ -3808,13 +3832,14 @@ its own density gets none, as in the reference.
 `sparse_infill_strategy` at `non_crossing` lays grid, triangles,
 tri-hexagon, cubic and quarter cubic with lines that turn back where they
 would cross (`fill_surface_trapezoidal`; `turning.rs`), their corners
-rounded by `sparse_infill_smooth_factor`. Adaptive and support cubic keep
-lines that cross, which is noted.
+rounded by `sparse_infill_smooth_factor`. Adaptive and support cubic lay
+the outlines of their cells so too (`multiline_paths`; `bounce.rs`),
+without rounding, as there.
 
 `fill_multiline` lays 2 to 5 lines beside one another where a sparse
 pattern has one, the walls so made as many times further apart
 (`multiline_fill`, `fill_surface_by_multilines`, `multiline_outlines`;
-`side_by_side.rs`): for every pattern laid here but `zigzag`, `crosszag`
+`side_by_side.rs`): for every pattern laid here but `zigzag`, `crosszag`, `lockedzag`
 and the plane-filling curves, which keep one line, with a note. Metres of
 sparse fill on `steps` at 20%, and the share of ours by length within
 0.01 mm of the reference's:
@@ -4706,20 +4731,20 @@ it as the first ironing line begins and as the next line of another
 kind does; the file has no `;HEIGHT:` comment under `;TYPE:Ironing`
 (this engine writes a layer's height once, at its start); where the
 loops of a `concentric` area fall into several nests each is taken
-nearest first; `align_infill_direction_to_model` is noted and not
-followed;
+nearest first;
 ironing the dense top of a support (`support_ironing`) is noted by the
 supports and not done; and the reference's dithering of ironing
 through an image is not here. The ironing flow calibration's ramp is
 `iron_ramped`.
 
-Sparse patterns. Nineteen of the reference's twenty-seven are laid:
+Sparse patterns. Of the reference's twenty-seven these are laid:
 `grid`, `rectilinear`, `alignedrectilinear`,
 `triangles`, `tri-hexagon`, `cubic`, `quartercubic`, `crosshatch` (the
 reference's default, and what 130 of the 184 Elegoo process profiles
 set), `gyroid`, `honeycomb`, `3dhoneycomb`, `lateral-honeycomb`,
 `lateral-lattice`, `zigzag`, `crosszag`, `hilbertcurve`,
-`archimedeanchords`, `octagramspiral`, `tpmsd` and `tpmsfk`. The first nine are
+`archimedeanchords`, `octagramspiral`, `tpmsd`, `tpmsfk` and, below,
+`lockedzag`. The first nine are
 every pattern the Snapmaker
 and Elegoo profiles in the reference ask for. The six made of straight
 lines are the sets of lines FillRectilinear.cpp hands to
@@ -4782,6 +4807,11 @@ of the reference's:
 | `table` | 2.47 / 2.47, 99.9% | 2.47 / 2.47, 99.9% |
 | Benchy | 12.60 / 12.55, 97.7% | 12.60 / 12.55, 97.8% |
 
+A bridge over such infill is cut into flat triangles to find the cubes it
+passes through (`edge_infill::flat_triangles`), whatever its outline is
+like: with one wall it often ends in a sliver that crosses itself by a
+nanometre, and until 2026-12-23 the plate was refused for that.
+
 Two things differ on purpose. Each region has cubes of its own density,
 where the reference gives all of an object's regions the mean of theirs
 (`steps` at 30% with a height range at 60%: 45% all over). And on a raft
@@ -4823,11 +4853,54 @@ objects of several parts each, cross hatch, gyroid, cubic and grid lie
 98% together and come to within 1% of the reference's length (they lay
 45 to 50% together before each object had its own middle), and
 honeycomb, 3D honeycomb, the Hilbert curve and the lateral lattice
-come to within 0.5% of its length. `rectilinear`, `zigzag` and
-`crosszag` are 1%, 3.7% and 0.6% from it there, and lie only 77 to 79%
-together: their lines are at the reference's offsets, but in areas as
+come to within 0.5% of its length. `rectilinear` is 1% from it there and
+lies 79% together: its lines are at the reference's offsets, but in areas as
 small as a letter's the runs along the walls that join them are much of
-the plastic, and they are not always taken along the same wall.
+the plastic, and they are not always taken along the same wall. `crosszag`,
+`lockedzag` and `tpmsfk` lie 99% to 100% together there and within 0.2% of
+the length; `zigzag` is 2.6% longer, joined on every second layer round one
+letter where the reference breaks off (not looked into).
+
+A zigzag begins its rows from alternate ends, counted from the edge of a
+box round the object (`extended_object_bounding_box`), not from its middle:
+at 25% and 30% every join lay at the other end of its row before (88% to 90%
+together; 99.9% and more now, on `cube` and `holes`). Sparse fill on the
+first layer, as with no bottom shell, lies as far apart as on the rest, not
+by the first layer's wider lines, and so under the next layer's.
+
+`lockedzag` (`FillLockedZag` in FillRectilinear.cpp; `locked_zag.rs`) lays
+a skin `skin_infill_depth` wide along the walls, which moves from layer to
+layer as a cross zag does, and square to it a skeleton inside that reaches
+`infill_lock_depth` into the skin; each has its density, its line width
+and, where `locked_skin_infill_pattern` or `locked_skeleton_infill_pattern`
+says so, another pattern. With `infill_instead_top_bottom_surfaces` the
+solid surfaces are laid as skin, bridges among them, which are then held up
+by supports whatever `bridge_no_support` and `max_bridge_length` say, as in
+the reference. Laid for several layers at once (`infill_combination`) and in
+a 0.8 mm nozzle's slabs each band keeps its own width. U1, metres of sparse
+fill, reference / here, and how much lies within 0.1 mm of the other's:
+
+| Part | Sparse, m | Together |
+|---|---|---|
+| `cube` | 28.81 / 28.81 | 100% |
+| `holes` | 50.42 / 50.46 | 99.6% |
+| `holes`, 30% and 10%, lines 0.5 and 0.6 mm, 4 and 2 mm deep | 43.65 / 43.62 | 99.6% |
+| `holes`, skin `rectilinear`, skeleton `gyroid` | 48.98 / 48.84 | 98.4% |
+| `steps`, instead of solid | 22.57 / 22.55 | 99.8% |
+| `holes`, instead of solid | 62.32 / 62.33 | 99.8% |
+
+Not as there: a bridge over a locked zigzag runs across the skeleton's
+lines. The reference looks for the lines a bridge ends on as if the fill
+were one zigzag that runs as the skin does
+(`generate_sparse_infill_polylines_for_anchoring`), and so lays the bridge
+along the skeleton's lines, where each of its own lies between two of them
+from wall to wall. The two bands of regions that differ on one layer are
+laid each by its own settings. In a slab of two layers the skin in place of
+a solid surface is as high as the slab; there it has one layer's height
+(`set_outlook_range` leaves out how thick the surface was) and fills half.
+With `infill_combination` as well the reference also lays the fill it has
+left out of the lower layers, for it takes their empty areas as solid ones:
+1214 mm of filament there and 938 here on two small blocks.
 
 `concentric` is laid as sparse fill, on top and bottom surfaces and as
 solid fill inside (FillConcentric.cpp; `concentric.rs`): loops of one
@@ -4919,13 +4992,101 @@ narrow or wide after what the reference fills before it is taken out of it
 (Fill.cpp `group_fills`): the rings round the holes are two lines wide to
 ten units, and were told wide before.
 
-Not laid, and printed as a grid with a note: `lockedzag`
-(and `spiralinset`, which the reference offers for solid surfaces alone). `infill_complete_top` (the closed tops of 3D honeycomb cells) and
-`symmetric_infill_y_axis` (a zigzag mirrored about the object's
-middle) are noted and
-not followed, and `line` is noted as laid like `rectilinear`; so is
-`adaptive_infill_mode` (gyroid, TPMS-D and TPMS-FK denser near the part's
-surface than deep inside it), which was passed over without a word.
+Not laid, and printed as a grid with a note: `spiralinset`, which the
+reference offers for solid surfaces alone. `line` is noted as laid like
+`rectilinear`.
+
+`adaptive_infill_mode` lays gyroid, TPMS-D and TPMS-FK denser near the
+part's surface than deep inside it, down to
+`adaptive_infill_interior_density` along `adaptive_infill_gradient`
+(AdaptiveInfillField.cpp; `graded.rs`): from a grid of how deep each point
+of the object lies, by that depth (`stepped_shells`, `smooth_blend`) or
+about the middle of each lobe of a body (`distance_warp`, `lobes`,
+`normal_x`, `normal_y`, `normal_z`). U1, 25% at the surface and 5% inside
+where nothing is said, metres of sparse fill, reference / here, and the
+lesser share within 0.1 mm of the other's:
+
+| Part and settings | Sparse, m | Together |
+|---|---|---|
+| `cube`, gyroid, `distance_warp` | 15.96 / 15.96 | 99.8% |
+| the same, `smooth_blend` | 18.53 / 18.57 | 99.2% |
+| the same, `stepped_shells` | 18.86 / 18.86 | 99.9% |
+| the same, `lobes` | 16.12 / 16.12 | 99.7% |
+| the same, `normal_z` | 15.17 / 15.16 | 99.6% |
+| the same, `normal_x` | 10.60 / 10.58 | 99.4% |
+| `holes`, gyroid, `lobes` | 26.71 / 26.69 | 99.7% |
+| `holes`, TPMS-D, `distance_warp`, `quadratic` | 35.52 / 35.50 | 99.1% |
+| `holes`, TPMS-FK, `lobes`, `exponential` | 24.86 / 24.87 | 99.7% |
+| `holes` turned 45 degrees, TPMS-D, `normal_z` | 24.82 / 24.79 | 98.7% |
+| `islands` separated, gyroid, `normal_y`, two lines | 5.10 / 5.10 | 100% |
+| `funnel` on a raft, gyroid, `distance_warp` | 2.91 / 2.91 | 100% |
+| `steps`, TPMS-D 30%, `stepped_shells` to 8% | 12.23 / 12.22 | 95.1% |
+
+On `steps` TPMS-D is off with the mode off as well (15.47 / 15.49 m,
+97.4%; not looked into). Where a wall runs through points of the grid the
+last digits say whether they are inside, and with that where a lobe's
+middle is: an outline is taken to a tenth of a micron for it here, the
+nanometres the cutting leaves having moved the pattern on `holes` (73%
+together).
+
+What the fill is laid about (2026-12-23, U1): `infill_complete_top` closes
+the square tops of 3D honeycomb's cells (`addTops`);
+`symmetric_infill_y_axis` mirrors a zigzag's areas about the object's
+middle and its lines back; `align_infill_direction_to_model` turns fill,
+ironing and the bridges over infill that go by an angle by how far the
+object is turned (`Project::instance_turns`); `separated_infills` lays
+sparse and inner solid fill about the middle of each connected body, and
+`center_of_surface_pattern` a top's or a bottom's curve about the body or
+the object (`connected.rs`, PrintObject.cpp `prepare_infill`, Fill.cpp
+`infill_body`). Metres, reference / here, and the lesser share of either's
+lines within 0.1 mm of the other's; `islands` is three blocks apart:
+
+| Part and settings | Lines | m | Together |
+|---|---|---|---|
+| `cube`, 3D honeycomb, closed | sparse | 13.67 / 13.65 | 97.2% |
+| `holes`, 3D honeycomb, closed | sparse | 23.97 / 23.82 | 94.8% |
+| the same, left open | sparse | 22.50 / 22.35 | 94.5% |
+| `holes`, zigzag mirrored | sparse | 23.76 / 23.80 | 99.7% |
+| `holes`, crosszag mirrored | sparse | 23.77 / 23.75 | 99.6% |
+| `cube`, locked zigzag mirrored | sparse | 28.81 / 28.81 | 100% |
+| `holes` turned 30 degrees, grid | sparse | 22.16 / 22.16 | 99.9% |
+| | ironing | 14.94 / 14.94 | 100% |
+| the same, octagram spiral | internal bridge | 5.30 / 5.31 | 99.9% |
+| `islands` separated, grid | sparse | 7.94 / 7.94 | 95.9% |
+| `islands` separated, gyroid | sparse | 8.12 / 8.12 | 99.8% |
+| `islands`, octagram spiral about each body | top | 2.43 / 2.43 | 100% |
+| `islands`, octagram spiral about the object | top | 2.41 / 2.41 | 100% |
+
+The grid's lines on `islands` are the reference's; which ends are joined
+differs in places (not looked into). Not as there: a mirrored locked zigzag
+on a part that is not symmetric is filled whole, where the reference cuts
+its bands with areas it did not mirror and leaves parts bare (`holes`:
+36.92 m there, 50.56 here); and the fixed direction of bridges over 3D
+honeycomb and cross hatch turns with the model as the lines under them do.
+The longest stretch of bridge with nothing under it on `holes`, in mm:
+
+| Under it | Turned, degrees | There | Here |
+|---|---|---|---|
+| 3D honeycomb | 20 / 45 / 70 | 8.7 / 40.6 / 8.9 | 4.3 |
+| the same, 20% | 20 / 45 | 6.8 / 40.1 | 3.0 |
+| cross hatch | 20 / 45 / 70 | 3.0 / 2.7 / 3.0 | 3.5 |
+| the same, 20% | 20 / 45 | 5.4 / 39.6 | 2.8 |
+
+An object of several parts that touch is laid about the middle of the box
+of its layers when its bodies are told apart, as there, not about its own
+middle: `abutting` (a sloping post against a block) with grid comes to
+5.80 / 5.80 m and 99.9% within 0.02 mm, where it was 27.5%.
+
+`bridge_angle` lays bridges that way, or turned by it from the way found
+(`relative_bridge_angle`), and turns with the model where the fill does:
+`bridge` at 30 degrees 0.722 / 0.722 m, `shelf` turned 30 degrees and set
+to 70 0.457 / 0.457 m, all of both together.
+
+`non_crossing` for adaptive and support cubic, metres and share within
+0.1 mm: `holes` adaptive, one line 17.87 / 17.85, 99.7%, two lines 16.67 /
+16.63, 99.6%; `steps` support cubic, two lines 5.07 / 5.00, 97.9%. What is
+left there is mirrored: which of two equally long ways round a symmetric
+outline is taken.
 
 The older tree styles, 2026-12-22, against the C++ slicer at the pin
 (four-filament U1 project; support and dense layers in m, from the
@@ -5124,9 +5285,54 @@ the reference measures to that edge's nearest corner, so by its code a
 long step 1 mm wide with a corner halfway along its outer side counts as
 a cantilever. No part here shows a difference.
 
-On plate 1 of `mcbrim_test.3mf` the reference's trees have no dense line
-and here 184 mm. That is the bridge rule named above (`max_bridge_length`):
-with it at 0 in both, dense lines are 184 / 184 mm and the rest 899 / 874.
+Bridges left without support, 2026-12-23, the same way ("before" is this
+engine holding them up like any overhang; `gates` is three beams over gaps
+of 6, 9 and 14 mm, the last going on 10 mm past its post, and a plate on
+four posts 8 mm apart; mm of line):
+
+| Part | Support, ref / before / now | Dense, ref / before / now |
+| --- | --- | --- |
+| `mcbrim_test.3mf` plate 1, trees | 1027 / 874 / 1018 | 0 / 184 / 0 |
+| plate 2, trees | 513 / 437 / 510 | 0 / 92 / 0 |
+| plate 3, trees | 513 / 437 / 510 | 0 / 92 / 0 |
+| `gates`, U1, trees, up to 10 mm | 15307 / 14016 / 15001 | 1256 / 1370 / 1251 |
+| the same, Centauri Carbon | 11613 / 14911 / 11624 | 1524 / 1786 / 1524 |
+| `gates`, U1, trees, up to 20 mm | 12016 / 14016 / 11761 | 91 / 1370 / 91 |
+| `gates`, U1, slim trees, up to 10 mm | 11307 / 11090 / 11260 | 1395 / 1691 / 1396 |
+| `gates`, U1, normal | 3768 / 23808 / 3764 | 337 / 2265 / 337 |
+| the same, Centauri Carbon | 4006 / 25538 / 4003 | 504 / 3480 / 503 |
+| `gates`, U1, snug | 2509 / 18010 / 2504 | 92 / 1414 / 92 |
+| 3DBenchy, U1, normal | 53777 / 61780 / 54295 | 4701 / 6420 / 4783 |
+| `table`, U1, normal | 2553 / 4810 / 2561 | 2359 / 5432 / 2266 |
+
+A wall counts from its sharpest corner round, so that no bridge of it is
+cut in two; the reference starts where the loop does. What lies on the
+layer below at both ends is no cantilever however long it is, which both go
+by. From nozzles of two sizes a slab's bridges are left out the same
+whichever of its layers they begin on. The reference looks for them on that
+layer alone, and where a slab begins there it finds none and holds all of
+it up: `gates` from the 0.8 mm nozzle has 139 / 139 mm of dense lines with
+the beams' undersides at 10.0 mm and 805 / 139 at 9.8.
+
+Woven layers and loops on a plate of two nozzle sizes, 2026-12-23: `gates`
+twice, from the 0.8 and the 0.4 mm nozzle of an H2D (mm of filament, ref /
+now; refused before):
+
+| Supports, dense layers in | Dense | Body |
+| --- | --- | --- |
+| normal, woven, 0.8 mm | 284 / 328 | 2087 / 2101 |
+| normal, woven, 0.4 mm | 284 / 279 | 2087 / 2103 |
+| organic, woven, 0.8 mm | 164 / 190 | 267 / 252 |
+| organic, woven, 0.4 mm | 164 / 163 | 267 / 248 |
+| slim trees, woven, 0.4 mm | 210 / 205 | 195 / 193 |
+| normal, loop, either | 147 / 142 | 2030 / 2049 |
+| normal, loop, 0.8 mm | 158 / 149 | 2030 / 2049 |
+| normal, loop, 0.4 mm | 136 / 136 | 2030 / 2049 |
+
+From the 0.8 mm nozzle the reference lays 0.42 mm lines where a layer is in
+no slab, and its loops in slabs too; here they are 0.82 mm, with the same
+gap between them. Where a stripe's edge is narrower than such a line, as on
+the tips of slim trees, it stays empty (41 mm for 59 on one layer).
 
 Normal supports called for by paint are dense at the top wherever the
 overhang goes more than 0.6 of a line past the layer below, as any are.
@@ -5530,10 +5736,6 @@ where that is in the middle of a straight side rounding leaves it a
 nanometre off, to either side. The hexagonal hole's first point lies a
 nanometre inside here; a corner counts as turning the wrong way only
 from a tenth of a micron.
-
-Noted and not done: with `bridge_angle` set and
-`align_infill_direction_to_model` on, the reference turns that
-direction with the model, whose turn on the bed is not known here.
 
 Travel round the walls (`reduce_crossing_wall`), against the C++
 slicer with the same settings (C++ slicer / this engine). The parts are

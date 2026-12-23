@@ -119,8 +119,13 @@ pub(crate) fn build(
         None => Reaching::default(),
     };
     clock.lap("interfaces");
+    // The topmost ones as they were made: the layers under them are woven by
+    // these, whatever is laid in one.
+    let tops: Vec<Vec<Polys>> = (layers.dense.iter())
+        .map(|dense| dense.contacts.clone())
+        .collect();
     let levels = folded(job, claims, &mut layers)?;
-    let (mut out, islands) = toolpaths(job, claims, &layers, levels.as_deref())?;
+    let (mut out, islands) = toolpaths(job, claims, &layers, &tops, levels.as_deref())?;
     clock.lap("toolpaths");
     out.resize(count, Vec::new());
     reaching.islands = islands;
@@ -401,6 +406,22 @@ fn folded(
         return Ok(None);
     }
     let own = &mut layers.dense[0];
+    let settings = &claims.settings[0];
+    let spacing = job.stripe_spacing(settings)?;
+    let woven = (0..layers.base.len())
+        .into_par_iter()
+        .map(|layer| -> Result<bool, SupportError> {
+            let woven = crate::interlock::weave(
+                &mut own.interfaces[layer].clone(),
+                &crate::interlock::over(&own.contacts, layer + 1, settings),
+                &own.contacts[layer],
+                crate::interlock::margin(settings, spacing),
+                settings,
+                spacing,
+            )?;
+            Ok(!woven.is_empty())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let piece = |areas: &Polys| Piece {
         areas: areas.clone(),
         down: 0,
@@ -411,6 +432,7 @@ fn folded(
             contact: piece(&own.contacts[layer]),
             dense: piece(&own.interfaces[layer]),
             body: piece(&layers.base[layer]),
+            woven: woven[layer],
             ..Level::default()
         })
         .collect();
@@ -431,11 +453,11 @@ fn toolpaths(
     job: &Job<'_>,
     claims: &Claims,
     layers: &Layers,
+    tops: &[Vec<Polys>],
     levels: Option<&[Level]>,
 ) -> Result<(Vec<Vec<ExtrusionPath>>, Vec<Polys>), SupportError> {
     let settings = job.settings;
     let count = layers.base.len();
-    let stripe_line = settings.flow(job.layer_height, false)?.scaled_spacing();
     (0..count)
         .into_par_iter()
         .map(|layer| -> Result<_, SupportError> {
@@ -493,7 +515,7 @@ fn toolpaths(
                 line.ask(&mut paths[from..]);
                 base.extend(slab.areas.iter().cloned());
             }
-            for (dense, own) in layers.dense.iter().zip(&claims.settings) {
+            for ((dense, tops), own) in layers.dense.iter().zip(tops).zip(&claims.settings) {
                 let from = paths.len();
                 let mut contacts = dense.contacts[layer].clone();
                 let mut interfaces = dense.interfaces[layer].clone();
@@ -511,14 +533,20 @@ fn toolpaths(
                     Laid::Base,
                     &mut paths,
                 )?;
-                let woven = crate::interlock::weave(
-                    &mut interfaces,
-                    &crate::interlock::over(&dense.contacts, layer + 1, own),
-                    &contacts,
-                    crate::interlock::margin(own, stripe_line),
-                    own,
-                    stripe_line,
-                )?;
+                // On slabs the layers that are woven are set beforehand.
+                let woven = if level.is_none_or(|level| level.woven) {
+                    let stripe_line = job.stripe_spacing(own)?;
+                    crate::interlock::weave(
+                        &mut interfaces,
+                        &crate::interlock::over(tops, layer + 1, own),
+                        &contacts,
+                        crate::interlock::margin(own, stripe_line),
+                        own,
+                        stripe_line,
+                    )?
+                } else {
+                    crate::interlock::Woven::default()
+                };
                 own.asks_for(&mut paths[from..]);
                 foot.ask(&mut paths[from..]);
                 // Those laid in one with others apart from those that are not.
@@ -548,7 +576,9 @@ fn toolpaths(
                     own.asks_for(&mut paths[from..]);
                     line.ask(&mut paths[from..]);
                 }
-                woven.lay(own, stripe_line, &flow, &mut paths)?;
+                if !woven.is_empty() {
+                    woven.lay(own, &job.stripes(layer, own)?, &mut paths)?;
+                }
             }
             // The bodies and every part's dense layers.
             let mut covered = base;

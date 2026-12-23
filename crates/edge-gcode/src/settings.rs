@@ -2332,6 +2332,14 @@ impl PrintSettings {
     pub(crate) fn pre_heats(&self) -> bool {
         self.pre_heating.is_some() && self.plate.nozzles.is_some()
     }
+
+    /// Whether the printer's screen is told the filament changes left
+    /// (`M73 E`; GCode.cpp `end_machine_start_gcode`): a Bambu Lab
+    /// printer's. `disable_m73` leaves them out as well: the reference
+    /// writes these in spite of it.
+    pub(crate) fn counts_changes(&self) -> bool {
+        self.bambu && self.progress && self.machine_start_gcode.is_some()
+    }
 }
 
 /// GCode.cpp `print_machine_envelope`, `write_input_shaping`: the input

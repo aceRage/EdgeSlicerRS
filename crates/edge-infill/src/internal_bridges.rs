@@ -54,6 +54,24 @@ pub enum BridgeDirection {
 /// [`OverInfill::set_angle`].
 pub type BridgeTurn = (BridgeDirection, Option<(f64, bool)>);
 
+/// How bridges run over the fill of an object `turned` that far, in radians,
+/// where fill goes with the model (`align_infill_direction_to_model`): what
+/// is told by an angle turns with it, but for an angle that is relative.
+/// (The reference leaves the one for 3D honeycomb and cross hatch as it is,
+/// over lines that have turned.)
+pub fn with_the_model((direction, set): BridgeTurn, turned: f64) -> BridgeTurn {
+    let direction = match direction {
+        BridgeDirection::AcrossPattern(angle) => BridgeDirection::AcrossPattern(angle + turned),
+        BridgeDirection::Fixed(angle) => BridgeDirection::Fixed(angle + turned),
+        BridgeDirection::FromLines => BridgeDirection::FromLines,
+    };
+    let set = set.map(|(angle, relative)| {
+        let turned = if relative { 0.0 } else { turned };
+        (angle + turned, relative)
+    });
+    (direction, set)
+}
+
 /// What laying bridges over infill needs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OverInfill {
@@ -325,7 +343,7 @@ pub fn bridge_over_infill_by<E>(
     beneath: &[Beneath],
     tops: &[f64],
     over: &OverInfill,
-    turned: &(dyn Fn(usize, usize) -> BridgeTurn + Sync),
+    turned: &(dyn Fn(usize, usize, Point2) -> BridgeTurn + Sync),
     worth: &WorthBridging,
     sparse_lines: &(dyn Fn(usize) -> Result<Vec<Vec<Point2>>, E> + Sync),
 ) -> Result<Vec<Vec<Vec<Surface>>>, E>
@@ -418,7 +436,7 @@ where
                     beneath,
                     tops,
                     over,
-                    &|filament| turned(filament, layer),
+                    &|filament, at| turned(filament, layer, at),
                     &lines[layer - 1],
                     &lower,
                     &worth.lightning,
@@ -589,7 +607,7 @@ fn bridges_on(
     beneath: &[Beneath],
     tops: &[f64],
     over: &OverInfill,
-    turned: &dyn Fn(usize) -> BridgeTurn,
+    turned: &dyn Fn(usize, Point2) -> BridgeTurn,
     lines: &[Vec<Point2>],
     lower: &[ExPolygon],
     lightning: &[bool],
@@ -676,7 +694,11 @@ fn bridges_on(
         .collect();
     let mut made: Vec<Bridged> = Vec::with_capacity(order.len());
     for (candidate, _) in order {
-        let (direction, set_angle) = turned(candidate.filament);
+        let Some(&corner) = (candidate.area.first()).and_then(|area| area.contour.points.first())
+        else {
+            continue;
+        };
+        let (direction, set_angle) = turned(candidate.filament, corner);
         let scan = match direction {
             BridgeDirection::AcrossPattern(_) => (spacing / 4).max(1),
             _ => spacing.max(1),
@@ -1187,7 +1209,7 @@ mod tests {
             &beneath,
             &tops,
             over,
-            &|_, _| (over.direction, over.set_angle),
+            &|_, _, _| (over.direction, over.set_angle),
             &worth,
             &|layer| Ok(sparse_lines(layer).unwrap()),
         ) {
@@ -1353,7 +1375,7 @@ mod tests {
                 &beneath,
                 &[0.2, 0.4],
                 &over,
-                &|_, _| (over.direction, over.set_angle),
+                &|_, _, _| (over.direction, over.set_angle),
                 &worth,
                 &|_| Ok(lines.clone()),
             )
@@ -1517,6 +1539,21 @@ mod tests {
         // The second's strip is a bridge, and its own.
         assert!(area(&found[1][1], InternalBridge) >= 120.0 - 1e-3);
         assert!(area(&found[1][1], InternalSolid) < 1e-6);
+    }
+
+    #[test]
+    fn what_is_told_by_an_angle_turns_with_the_model() {
+        use BridgeDirection::{AcrossPattern, Fixed, FromLines};
+        assert_eq!(
+            with_the_model((AcrossPattern(1.0), Some((0.5, false))), 0.25),
+            (AcrossPattern(1.25), Some((0.75, false)))
+        );
+        // A relative one is added to what has turned already.
+        assert_eq!(
+            with_the_model((Fixed(1.0), Some((0.5, true))), 0.25),
+            (Fixed(1.25), Some((0.5, true)))
+        );
+        assert_eq!(with_the_model((FromLines, None), 0.25), (FromLines, None));
     }
 
     #[test]

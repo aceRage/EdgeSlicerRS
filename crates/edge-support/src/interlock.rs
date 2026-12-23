@@ -8,9 +8,10 @@
 
 use edge_clip::Join;
 use edge_config::{ConfigError, Settings};
-use edge_extrusion::{ExtrusionPath, Flow, Role};
+use edge_extrusion::{ExtrusionPath, Role};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 
+use crate::nozzles::Stripes;
 use crate::{SupportError, SupportSettings};
 
 type Polys = Vec<ExPolygon>;
@@ -57,7 +58,7 @@ impl Interlock {
 }
 
 /// Stripes of one kind on one layer, `angle` degrees the way they run.
-struct Stripes {
+struct Woof {
     areas: Polys,
     angle: f64,
     body: bool,
@@ -66,7 +67,7 @@ struct Stripes {
 /// What is woven of one layer.
 #[derive(Default)]
 pub(crate) struct Woven {
-    stripes: Vec<Stripes>,
+    stripes: Vec<Woof>,
 }
 
 /// Weaves `dense`, a layer's dense areas, where they lie at most so many
@@ -117,7 +118,7 @@ pub(crate) fn weave(
         for (areas, body) in [(body, true), (own, false)] {
             if !areas.is_empty() {
                 *dense = edge_clip::difference(dense, &areas)?;
-                woven.stripes.push(Stripes { areas, angle, body });
+                woven.stripes.push(Woof { areas, angle, body });
             }
         }
     }
@@ -133,13 +134,13 @@ impl Woven {
     pub(crate) fn lay(
         &self,
         settings: &SupportSettings,
-        spacing: Coord,
-        flow: &Flow,
+        by: &Stripes,
         paths: &mut Vec<ExtrusionPath>,
     ) -> Result<(), SupportError> {
         for stripes in &self.stripes {
             let from = paths.len();
-            for points in lines(&stripes.areas, stripes.angle, spacing)? {
+            let line = if stripes.body { &by.body } else { &by.dense };
+            for points in lines(&stripes.areas, stripes.angle, by.step(line))? {
                 paths.push(ExtrusionPath {
                     points,
                     role: if stripes.body {
@@ -147,7 +148,7 @@ impl Woven {
                     } else {
                         Role::SupportInterface
                     },
-                    flow: *flow,
+                    flow: line.flow,
                     in_turn: false,
                     part: 0,
                 });
@@ -159,6 +160,7 @@ impl Woven {
             } else {
                 settings.asks_for(&mut paths[from..]);
             }
+            line.ask(&mut paths[from..]);
         }
         Ok(())
     }
