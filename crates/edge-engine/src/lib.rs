@@ -57,6 +57,7 @@ mod printable;
 pub mod pushfit;
 mod rack;
 mod regions;
+mod resin_rim;
 mod scene;
 mod sequential;
 mod shared_pass;
@@ -65,6 +66,7 @@ mod slabs;
 pub mod sliced_file;
 mod spiral;
 mod support_filaments;
+mod support_matching;
 mod support_nozzles;
 pub mod tac;
 mod tac_data;
@@ -111,7 +113,10 @@ pub use model::{
 };
 pub use names::Names;
 pub use nozzle_edits::{NozzleEdits, is_nozzles_own, nozzle_id};
-pub use nozzle_process::{NozzleOffer, NozzleProcess, NozzleProcesses};
+pub use nozzle_process::{
+    NozzleOffer, NozzleProcess, NozzleProcesses, ProcessReplacement, plate_nozzle,
+    plate_replacement,
+};
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;

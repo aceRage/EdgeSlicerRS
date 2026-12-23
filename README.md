@@ -426,8 +426,17 @@ Working:
   in the filament the part is made of. Not read: the option set for one
   part or modifier, as with every setting.
 - Every preset the reference ships resolves. `slice` takes layer heights and
-  the closing radius from the command line, a process preset, or the 3MF's
-  own settings, in that order.
+  the closing radius from the command line, a process preset, or where none
+  is named the 3MF's own settings. A preset named over a project takes the
+  place of everything of its kind the project says: what its file leaves
+  out is the reference's default, not the project's value, as a preset is
+  complete in the reference's application (`edge_config::preset_options`,
+  the lists of Preset.cpp by `tools/make_preset_options.py`, to be run
+  again when the pin moves). The project keeps what is its own whatever
+  the presets: the filaments' colours, the flushing volumes, the tower's
+  place, the nozzles' sizes and flows. The reference's command line does
+  otherwise (`update_full_config`): there a setting the preset's file
+  leaves out keeps the project's value.
 - Walls: the classic constant-width generator ported from the reference,
   with widths and counts from the same settings (`wall_loops`,
   `outer_wall_line_width`, `inner_wall_line_width`, `line_width`,
@@ -453,6 +462,14 @@ Working:
   `min_bead_width`; thicker walls stay as they are, and so does the first
   layer. With classic walls it brings `detect_thin_wall`. Such lines go no
   faster than `fine_detail_speed`.
+- Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`; `edge_engine`'s
+  `resin_rim`): an object's last layers are walls alone, as many as asked
+  for, closed without a seam gap and with nothing between them, and the
+  layer under them is its top surface, with the shell under that, ironed
+  as a topmost layer is. Set on the plate or on an object. A rim that would
+  not hold (a hole or a step in it, a floor that hangs over, walls that
+  leave no opening, a top that is not solid) stops the slice with the
+  reference's message, which names the object.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind
@@ -815,6 +832,28 @@ Working:
     `support_interface_filament`), the plate's or an object's: those lines
     take their turn with that filament, and those any will do for go on in
     the tool in hand (`support_filaments`).
+  - Supports in the filament of what they touch
+    (`support_filament_matching`, the plate's or an object's;
+    `support_matching`, Print.cpp `chameleon_assign_support_interfaces`):
+    each stretch of a line in that of the part's surface over it, painted
+    or its own, or else of the nearest wall that can be seen; at most two
+    filaments on a layer that would not be on it otherwise, and none for
+    less than 12 mm of line. A filament chosen for supports counts only
+    where there is nothing to match, and it is off, with a note, for an
+    object one of whose parts names a filament for its own dense layers.
+    Settled before the order of tools and the prime tower. With nozzles of
+    two sizes a line goes only to a filament whose nozzle lays it as it is,
+    and a note names the others; the reference warns and lays them anyway.
+    Not as the reference, each a flaw there: how near a surface beside a
+    support is goes by its edge and not its nearest corner; the most
+    pieces a line is cut into (8) are for each line and not for all the
+    lines of a layer joined end to end; and pieces that follow one another
+    in one filament count as one, for brims too. A U1 cap in filaments 2 and 3, half each, front and back: 3098
+    and 3104 mm of dense lines, 3783 and 2418 in the reference; its
+    underside painted: 5776 of 6201 mm in the paint, 5149 there. Bodies
+    are within 3 % of the reference's by filament on ten U1 and X1C plates,
+    as many tool changes but on a hybrid tree, 8 for 16, which spares those
+    for a layer's 22 mm of turns.
   - A temperature for a filament that prints nothing but support
     (`support_interface_nozzle_temperature`, `interface_temperature`): its
     own for the whole plate, with a note where it cannot be used.
@@ -1021,13 +1060,18 @@ Known gap: typed settings (values are text until a stage needs them).
   1.4 and 1.7% short before). `top_surface_pattern`,
   `bottom_surface_pattern` and `internal_solid_infill_pattern` say whether
   lines are joined (`monotonic`, `rectilinear`) or left separate
-  (`monotonicline`), or are loops along the edge (`concentric`, below);
-  any other pattern is laid as joined lines, with a
-  note, but `archimedeanchords` on a top surface, which is laid as the
-  reference lays it (FillPlanePath.cpp: the spiral about the middle of the
-  surface's own bounds, a quarter turn on from `solid_infill_direction`,
-  cut to the surface; `top_surface_fill_order` other than the default and
-  `center_of_surface_pattern` other than `each_surface` are noted), and in
+  (`monotonicline`), keep one direction on every layer
+  (`alignedrectilinear`), or are loops along the edge (`concentric`,
+  `contourconcentric`, below), or those loops in one line that winds from
+  each on into the next (`spiralinset`, below), or pieces of one curve
+  (`archimedeanchords`, `octagramspiral`, `hilbertcurve`; FillPlanePath.cpp),
+  as `undertop_surface_pattern` does: a spiral about the middle of the
+  surface's own bounds, a Hilbert curve from their corner, a quarter turn on
+  from `solid_infill_direction` on every layer, cut to the surface, its
+  pieces in the order of `top_surface_fill_order` or
+  `bottom_surface_fill_order` (a Hilbert curve has none) and joined along the
+  edge up to half density (`center_of_surface_pattern` other than
+  `each_surface` is noted), and a top's chords in
   the flow rate calibration's order where an object sets
   `calib_flowrate_topinfill_special_order` (the chords, then the spiral in
   the middle from the inside out). Both monotonic patterns are swept from one side of the area to
@@ -1561,6 +1605,11 @@ Known gap: typed settings (values are text until a stage needs them).
     slowed together up to the shortest time asked for, then the others
     up to the next. Each filament's fans are its own from the
     change to it on, set ahead of the command that takes it up.
+    Where the larger of two nozzles lays several layers as one, the layers
+    between have the finer nozzle's lines alone to slow; fans count the
+    plate's layers. Two filaments that ask for the same time are slowed to
+    one speed, where the reference slows the second further (52 and 45
+    mm/s on a U1 for 46.5 here), whatever the nozzles' sizes.
     On Klipper, tools with part fans of their own (`tool_part_fan_name`,
     Sovol M1D) hand the speed over at the change with `SET_FAN_SPEED`, and
     the other tools' fans stop.
@@ -1699,14 +1748,18 @@ Known gap: typed settings (values are text until a stage needs them).
     wall round the rest of the column too, one whatever the number, as
     the reference does.
     `support_expansion` grows it in steps that stop at the part's walls,
-    and with `support_on_build_plate_only` an enforcer over the part
-    holds nothing up.
+    the dense layers staying under the part, and with
+    `support_on_build_plate_only` an enforcer over the part holds nothing
+    up and no column comes down on a slope of the part. What starts in
+    mid-air and stays narrow is held at every step (`tails.rs`).
   - The lines of columns and dense layers are joined along the region's
     edge as the reference's support pattern joins them (FillBase.cpp
     `connect_base_support`, `crates/edge-infill/src/support_base.rs`).
   - Tree (`tree(auto)`, which the U1 profiles use): a port of the
     reference's organic trees (TreeSupport3D.cpp, TreeModelVolumes.cpp),
-    what `tree(auto)` with the default style builds. Overhangs as
+    what `tree(auto)` with the default style builds. A tip thinner than
+    the support line, and a branch thinner than two of them or than its
+    tip, are refused, as there (Print.cpp `validate`). Overhangs as
     TreeSupport::detect_overhangs finds them (sharp tails, cantilevers,
     small clusters dropped); roofs under them and tips along the lines a
     support fill would have there; every branch carried down as the whole
@@ -2015,9 +2068,9 @@ Known gap: typed settings (values are text until a stage needs them).
     (`prime_tower_rib_wall`, `prime_tower_rib_width`,
     `prime_tower_extra_rib_length`, `prime_tower_fillet_wall`,
     `prime_tower_max_speed`) are read for it, as the reference reads
-    them from a Bambu project. Not done, each said in a note where set:
-    a smooth timelapse's tower on every layer, sparse layers combined
-    into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
+    them from a Bambu project. In a smooth timelapse it stands on every
+    layer, for a print in one filament too (below). Not done, each said
+    in a note where set: sparse layers combined into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
     the tower's own
     acceleration (`prime_tower_acceleration`) and tower interfaces
     (`wipe_tower_interface_*`, `enable_tower_interface_features`). A
@@ -2325,8 +2378,8 @@ outside it (2026-12-23, as the reference does since 827e151b7e;
 copy skipped from several of its blocks on, and every line laid of the
 others is that of the whole print):
 
-- With several filaments and no prime tower (GCodeWriter.cpp
-  `set_neutral_object_blocks`) a block leaves the filament pulled back as
+- With several filaments (GCodeWriter.cpp `set_neutral_object_blocks`,
+  there only without a prime tower) a block leaves the filament pulled back as
   far as it found it, and the travel after it names the height. By layer
   every change of filament is outside the blocks; printed one after
   another, a copy's own changes are in its blocks, but for those of the last
@@ -2350,9 +2403,17 @@ Not as the reference: a block starts pulled back also where no travel did
 that, as before the print's first line; a retraction between two blocks
 that has nothing left to pull back does not wipe and pull 0.1 to 0.3 mm
 more; and the head goes up before it goes across to the next copy, not on
-the way. With a prime tower the filament is still left up to 0.8 mm
-further back by each skipped block before a change (the reference too, in
-fewer places); the tower's purge comes next.
+the way. And blocks beside a prime tower are kept neutral as well: what a
+change pulls back beyond a travel's retraction follows the block, and
+before a visit without a change the retraction is in it, as there. The
+reference leaves the filament pulled back 0.4 to 0.8 mm less far than it
+found it by each block before a change on one nozzle size (15 to 18 a
+plate on ten plates); here none of 959 blocks on 12 plates does.
+
+Open: on two nozzles, printed one after another in two filaments with no
+tower, skipping a copy from its first block on leaves the other nozzle
+2 mm further on than the next copy takes it for: the change that would
+have pulled it back is skipped too.
 
 **A prime tower with its sparse layers combined**
 (`wipe_tower_sparse_layers_combination`, off in the shipped profiles): on
@@ -2604,7 +2665,16 @@ total and not for when to pre-heat, and in the filament used; each extruder's
 hotend cools and heats at the rate of its own nozzle variant
 (`hotend_cooling_rate`, `hotend_heating_rate`: on the H2C the right
 one's 3.4 and 13.3 °C/s), in the change G-code's waits (`SYNC T`), in the
-pre-heating and on the tower. A temperature names the hotend by its
+pre-heating and on the tower. A nozzle that has no time to cool before its
+turn and is colder than that turn needs is heated at once: the second nozzle
+waits at the start G-code's 140 °C, and where its first turn was less than a
+full heating away (27 s on an H2D test plate) the reference writes no heating
+for it. Pre-cooling temperatures can differ from the reference's by 1 °C: the
+rule is the same (read from the reference's own files it gives the
+temperatures of an X2D and an H2D plate exactly and 146 of an H2C's 148), but
+the idle times differ by up to 0.2 s, half of it a second 0.4 mm lift after
+each change that is not made here, and the temperature is cut to a whole
+degree. A temperature names the hotend by its
 physical number (`M104 T`, `physical_extruder_map`), never the filament,
 and before a copy printed after another only the hotend about to print is
 heated (GCode.cpp `temperature_tool_for_filament`). On the H2C the templates read each rack
@@ -2627,7 +2697,12 @@ nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
 `filament_map` puts it on, on a toolchanger (the Snapmaker U1) by its own
 tool; nozzles all set to another size than the preset's do the same. The
-process is the one named for the nozzle (`nozzle_process_presets`; the
+plate's process has to be one for the finest nozzle, whose layer height is
+every nozzle's: one made for another size is replaced, and that is said, by
+one of the same layer height made for that nozzle, else by the usual one of
+the printer's preset for it. (The reference does so in its window; its
+command line refuses the layers or lines, or lays them as they are.) A
+nozzle's process is the one named for the nozzle (`nozzle_process_presets`; the
 desktop app's "Process per nozzle"), which has to be at the plate's layer
 height, else one picked for its size: by the plate's process, or by the one
 a person's own process inherits. Single settings of one nozzle's process
@@ -2806,7 +2881,24 @@ support's), with nothing pulled back and the template told
 `timelapse_inline_photo` and `farthest_point_timelapse_enabled`; on a
 layer with nothing to measure from, before anything is laid; and where
 no move gets there, at the layer's end. Nothing of it needs the prime
-tower.
+tower. An arc that passes the point is broken there for the picture. The
+reference looks at where an arc ends only, so that a round part's is taken
+there, on its near side as often as not; before, this engine left the
+part for it, as no move ended close enough.
+
+In a smooth timelapse the photo is taken before the nozzle wipes on the
+prime tower, which stands on every layer for it, in one filament as well
+(Print.cpp `has_wipe_tower`, `_make_wipe_tower`): with nothing to purge it
+is its wall, as small as its height allows, laid after the photo and
+before the part. Against the reference, parts of 9 and 10 mm in one
+filament: on the P2S 116.29 mm of filament on both sides, the X2D and the
+H2C 90.54, the H2D 297.70, the A1 and the X1C 347.82, the H2S 104.49, the
+U1 with this tower 169.70, the same on every layer, at the same place and
+in the same turn. Where it is kept on the bed, Bambu's tower is now taken
+to be as deep as the reference has it for its height (5 mm up to 5 mm
+tall; it was the other tower's 20). Only Bambu's tower (`wipe_tower_type` Type 1): of the
+other the reference lays the first layer and no more. Here none of that one
+is laid, nor of Bambu's in vase mode, and a note says so.
 
 On a Bambu Lab printer of two nozzles (the H2D, 2026-11-19;
 `crates/edge-gcode/src/timelapse.rs`, GCode.cpp `process_layer`,
@@ -3093,6 +3185,35 @@ provided stops the export with the variable's name.
   G-code is not retimed here. With absolute extrusion the reference reads
   the filament wrongly and slows such a print to 37m 35s; here it takes as
   long as with relative.
+- Every layer brought to one time (`consistent_layer_time` and its
+  companions; `crates/edge-gcode/src/even.rs`), in prints of one filament:
+  inner walls, sparse and solid fill and supports go faster or slower, the
+  outer wall never, and what a layer still lacks is waited off the print.
+  A layer that cannot reach the target sped up is left as it is. With no
+  target set the layers are laid once to see what they can reach, and the
+  target is worked out from that; where that takes too long it follows the
+  layers down, 2 % a layer. On a cone on the U1 all 44 layers have the
+  reference's status, their times within 0.05 s of its (0.24 s with no
+  wait), and the targets worked out are the same. Two things differ. A
+  layer short of the filament's minimum by less than a wait is worth is
+  slowed for the rest (the reference leaves one of 7.86 s where 8 are
+  asked); and on the U1's last layer the tower's wall is slowed with its
+  loops (the reference lays it at full speed and ends 7 s short).
+  With a prime tower switched on, what a layer lacks is first spent there
+  (`consistent_layer_time_tower`), on either kind of tower: it stands on
+  every layer, with `consistent_layer_time_tower_loops` loops inside its
+  wall, slowed down to `consistent_layer_time_tower_min_speed`, and the
+  last at what the outer walls take, so that the next layer starts with
+  the nozzle as it was. It ends the layer, after the wait, which is over
+  it (on the U1's own tower going to and fro). On the P2S, A1, X2D, H2D
+  and U1 the tower's filament is within 0.1 % of the reference's, and
+  layer times within the tolerance. Over a raft the port also fills the
+  gap under the object, where the reference's tower has a 0.2 mm hole.
+  Which prints are of one filament is asked after the supports are
+  matched to what they touch (`support_filament_matching`): an object in
+  filament 1 with another chosen for its supports is one, and is given
+  the tower too. The reference counts the filament chosen, which is laid
+  nowhere, for the tower alone: it evens the layers and lays none.
 - Acceleration limits for Klipper are written with both `ACCEL_TO_DECEL`
   and `MINIMUM_CRUISE_RATIO`, as the reference writes them: current
   Klipper reads only the second.
@@ -3101,7 +3222,10 @@ A top surface below the last layer
 keeps only its outer wall, as the reference's `only_one_wall_top` does
 (PerimeterGenerator.cpp `split_top_surfaces`); what stands on that surface
 and is too narrow for two walls a side, such as lettering, has none laid
-round it. `only_one_wall_bottom` does the same for a bottom surface above
+round it. The last layer of an object is its own, not the plate's: one
+wall, fill over it by `top_bottom_infill_wall_overlap`, and the sparse
+fill left for `infill_combination` laid together, whatever stands higher
+beside it. `only_one_wall_bottom` does the same for a bottom surface above
 the first layer, and both kinds can be grown (see "Surfaces grown over
 what is beside them" below). Overhangs are measured as the reference
 measures them, at the same places (see "Walls over overhangs" below), walls
@@ -3277,7 +3401,8 @@ first of the two purposely different below:
   internal bridge, as in the reference; it was ordinary solid fill.
 - `raft_layers` with supports off, and `timelapse_type` 1 (smooth) in one
   filament: the reference lays the raft, and a prime tower for the photos.
-  Rafts are printed since; the tower is not, and a note says so.
+  Both are printed since, the tower where it is Bambu's; of the other the
+  reference lays one layer, and a note says that there is none here.
 - A wall over air was as wide as the inner walls, whatever laid it. With
   walls of changing width it now keeps its own, less what `bridge_flow`
   takes off, and a vase's is as wide as an inner wall would be, though it
@@ -3301,18 +3426,14 @@ Not mended:
   the tower laid as before; a note says so.
 - 2026-12-23, seed 9, 120 cases over eight plates with paint, modifiers,
   supports, High Flow and nozzles of two sizes: 104 the same and 6
-  different, none of them new. Besides `flush_into_objects`:
+  different, none of them new; one, the last layer of an object that is
+  not the tallest, is mended since. Besides `flush_into_objects`:
   - `alternate_extra_wall` lays 14% less solid infill here on two objects in
     two filaments.
   - `default_acceleration` 0 on a P2S still has the walls' and surfaces' own
     accelerations written here, and none there.
   - `sparse_infill_density` 0: the layer time slows each filament's walls by
     other amounts.
-  - `outer_wall_line_width` 0.59 with `only_one_wall_top`: the last layer of
-    an object that is not the tallest on the plate has a thread of gap fill
-    behind its one wall here (0.11 mm wide, 1.3 mm³), and none there. The
-    last layer is the plate's here and the object's there; with both objects
-    as tall it is alike.
   - `layer_time_speed_smoothing` on two shelves spreads a difference that is
     there without it: layers slowed for their time have walls and infill up
     to 8% apart in speed, on one nozzle size too.
@@ -3561,6 +3682,24 @@ being split differently, not these walls. Not a port of the whole of
 - The check of a diagram that needs exact arithmetic
   (`is_voronoi_diagram_planar_angle`) is not here.
 
+### Resin rim
+
+`resin_rim_layers`, reference against this engine, a 20 mm cube with the
+0.4 mm presets (`tools/make_fixture.py`):
+
+| Printer, walls, rim | Off by more than 0.3 mm, features by layer | Path, m |
+|---|---|---|
+| U1 and Centauri Carbon, classic and Arachne, 3 layers | none | 36.62 / 36.62 (U1, classic) |
+| Centauri Carbon, classic, 5 layers of 4 walls, `alternate_extra_wall` on, tops ironed | none | 44.55 / 44.55 |
+| U1, classic, 3 layers, `interface_shells` and one wall on tops, topmost ironed | none | 39.18 / 39.18 |
+| U1, two cubes, one with 6 layers of 3 walls, topmost ironed | none | 78.70 / 78.70 |
+| Centauri Carbon, 4 layers, supports, a scarf seam, denser fill below tops | none | 36.91 / 36.91 |
+| X1 Carbon, Arachne, 3 layers of 1 wall, solid fill ironed | 19, as many as without a rim | 60.73 / 60.72 |
+
+Twenty-two settings and shapes a rim may or may not stand on were refused
+or sliced alike, each with the same words. Not with layers merged for a
+second nozzle size, which is an error here.
+
 ### Fine detail
 
 `fine_detail` and the two minimums of odd and even walls, reference against
@@ -3704,7 +3843,8 @@ the fill from layer to layer in the reference's small language of angles,
 ranges and curves (`calculate_infill_rotation_angle`; `turns.rs`), the
 ironing and the bridges over the fill with it; the old switch
 `rotate_solid_infill_direction`, which 128 of the library's profiles
-still carry, is read as `0,90`. Metres of sparse fill on `steps` at 20%,
+still carry, is read as `0,90`. A share of the height (`+30/50%`) is of
+each object's own. Metres of sparse fill on `steps` at 20%,
 and the share of ours within 0.05 mm of the reference's:
 
 | Pattern, template | C++ slicer / this engine | together |
@@ -4565,7 +4705,7 @@ Sparse patterns. Nineteen of the reference's twenty-seven are laid:
 reference's default, and what 130 of the 184 Elegoo process profiles
 set), `gyroid`, `honeycomb`, `3dhoneycomb`, `lateral-honeycomb`,
 `lateral-lattice`, `zigzag`, `crosszag`, `hilbertcurve`,
-`archimedeanchords`, `octagramspiral` and `tpmsd`. The first nine are
+`archimedeanchords`, `octagramspiral`, `tpmsd` and `tpmsfk`. The first nine are
 every pattern the Snapmaker
 and Elegoo profiles in the reference ask for. The six made of straight
 lines are the sets of lines FillRectilinear.cpp hands to
@@ -4581,7 +4721,8 @@ rest are laid over the area, cut to it, and their ends joined and
 anchored along the outline as the crossing lines' are: cross hatch
 (FillCrossHatch.cpp), gyroid (`make_gyroid_waves` in FillGyroid.cpp),
 honeycomb (FillHoneycomb.cpp), 3D honeycomb (Fill3DHoneycomb.cpp),
-TPMS-D (FillTpmsD.cpp) and the three curves that fill a plane with one
+TPMS-D (FillTpmsD.cpp), TPMS-FK (FillTpmsFK.cpp; traced through squares
+of 0.4 mm, `marching.rs`) and the three curves that fill a plane with one
 line (FillPlanePath.cpp), which are laid over the whole object and are
 joined only up to half density, as there. On a 20 mm cube with the U1's
 presets, C++ slicer against this engine, sparse fill in metres and how
@@ -4608,6 +4749,7 @@ much of each file's sparse plastic lies within 0.3 mm of the other's:
 | `archimedeanchords` | 14.16 / 14.16 | 99.8% | |
 | `octagramspiral` | 14.21 / 14.21 | 98% | |
 | `tpmsd` | 14.41 / 14.42 | 92% | |
+| `tpmsfk` | 13.87 / 13.85 | 99.5% | 30%: 25.72 / 25.73, 99.8% |
 
 `adaptivecubic` and `supportcubic` (FillAdaptive.cpp; `octree.rs` and
 `hooks.rs` in `edge-infill`) fill a part with cubes standing on a corner,
@@ -4693,15 +4835,83 @@ The bridges over infill of `steps` run along the other pair of the loops'
 sides on two layers, where the area is near square; not explained. Not as
 the reference: a wall that is no loop keeps its whole length, where there
 it loses the seam gap; and a bottom surface on supports takes the order
-set for bottoms, which there it does not. `contourconcentric` is laid as
-straight lines, with a note.
+set for bottoms, which there it does not.
 
-Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`
-and `spiralinset`. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
+`contourconcentric`, on top and bottom surfaces and as solid fill inside,
+lays loops along the outer edge alone and stops them at the holes, as near
+as straight lines end there. The reference does not offer it for sparse fill.
+
+`top_surface_global_fill` and `bottom_surface_global_fill` lay a surface in
+one sweep across its holes (FillRectilinear.cpp
+`polylines_from_global_sweep`): `monotonicline`, `rectilinear` and
+`alignedrectilinear` row after row, each the other way from the one before;
+`contourconcentric` from the edge in and `archimedeanchords` from the middle
+out, where no order is set. Other patterns are left as they are. As the
+orders do, both hold here on a bottom surface over supports too. `holes` of
+`tools/make_fixture.py`, U1 or Centauri Carbon, 0.4 mm; the lines of top and
+bottom surfaces, reference / here, how many of the reference's are the same
+line here, and how many the same line in the same place in the order:
+
+| Pattern | Order | Top | Same | In order | Bottom | Same | In order |
+|---|---|---|---|---|---|---|---|
+| `monotonicline` | one sweep | 526 / 526 | 526 | 466 | 281 / 281 | 281 | 281 |
+| `rectilinear` | one sweep | 220 / 220 | 220 | 200 | 126 / 126 | 126 | 126 |
+| `alignedrectilinear` | one sweep | 196 / 196 | 196 | 194 | 126 / 126 | 126 | 126 |
+| `contourconcentric` | one sweep | 228 / 228 | 221 | 221 | 127 / 127 | 126 | 126 |
+| `contourconcentric` | default | 233 / 233 | 220 | 2 | 127 / 127 | 127 | 5 |
+| `archimedeanchords`, tops | one sweep | 420 / 419 | 412 | 411 | | | |
+| `archimedeanchords`, tops | `inward` | 420 / 419 | 412 | 411 | | | |
+
+Where the straight lines are out of order they are the last layer's, whose
+islands are taken in another order, or a line alone on its surface laid from
+its other end. In the default order the pieces of
+`contourconcentric` are chained by the shortest hops as there, but from
+another first piece.
+
+`spiralinset` (FillSpiralInset.cpp; `spiral_inset.rs`) joins the loops of
+`concentric` where the next lies inside the one just laid and can be reached
+without leaving the surface, from the middle out unless the order is
+`inward`; walls that are no loop go at the middle of the spiral nearest. On
+all solid surfaces, reference / here, and how much of the lines lies within
+0.1 mm of the other's (at the least of both ways):
+
+| Part | Whole print, m | Top | Bottom | Solid inside |
+|---|---|---|---|---|
+| `cube` | 37.12 / 37.12 | 99.6% | 99.2% | 99.6% |
+| `holes` | 100.79 / 100.80 | 99.9% | 99.9% | 99.8% |
+| `holes`, `inward` | 100.80 / 100.80 | 99.9% | 99.9% | 99.8% |
+| `holes`, top 50%, bottom 70% | 96.48 / 96.48 | 93.7% | 94.7% | 99.8% |
+
+A spiral may begin at another corner than there and `holes` falls into 66
+lines on top for 67 and 41 for 36 at the bottom: the reference never begins
+at the first corner of a loop, whose point it has twice (with that corner
+passed over the cube is the same to the line), and nests side by side are
+taken in another order.
+
+The curves on `holes`, U1, 0.4 mm, top, bottom and solid fill inside all of
+one pattern, reference / here:
+
+| Pattern | Top | Same | Bottom | Same | Whole print, m |
+|---|---|---|---|---|---|
+| `archimedeanchords` | 420 / 419 | 412 | 259 / 260 | 256 | 99.16 / 99.20 |
+| `octagramspiral` | 533 / 533 | 533 | 255 / 255 | 255 | 99.01 / 99.05 |
+| `hilbertcurve` | 539 / 539 | 539 | 290 / 290 | 290 | 99.10 / 99.13 |
+
+`steps` with a Hilbert curve on tops at half density, where the pieces are
+joined, 37.99 / 38.00 m; on `holes` thinned so, an octagram spiral's joined
+top is 52 / 49 lines, 34 of them the same (which ends are joined differs;
+not looked into). Solid fill inside laid with loops or a curve is told
+narrow or wide after what the reference fills before it is taken out of it
+(Fill.cpp `group_fills`): the rings round the holes are two lines wide to
+ten units, and were told wide before.
+
+Not laid, and printed as a grid with a note: `lockedzag`
+(and `spiralinset`, which the reference offers for solid surfaces alone). `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and
-not followed, and `line` is noted as laid like `rectilinear`; the
-adaptive forms of the gyroid and corner smoothing are not looked at.
+not followed, and `line` is noted as laid like `rectilinear`; so is
+`adaptive_infill_mode` (gyroid, TPMS-D and TPMS-FK denser near the part's
+surface than deep inside it), which was passed over without a word.
 
 The older tree styles, 2026-12-22, against the C++ slicer at the pin
 (four-filament U1 project; support and dense layers in m, from the
@@ -4848,9 +5058,61 @@ there, which is most of what is left. On the 3DBenchy it does so from
 the third layer under the deck, and the branches run into the hull's
 walls elsewhere: 7.7% less support on the U1, 3.8% less on the X1C and
 4% more on the Centauri Carbon.
+
+Part of that is how touchy the trees are (2026-12-23): with every tip
+moved by no more than 2 nm, six times over, the same 3DBenchy takes 37.4
+to 39.3 m on the U1, 37.3 to 37.6 on the Centauri Carbon and 39.4 to 40.6
+on the X1C, while the `table` and the `cap` move by 0.3%. The reference's
+40.1, 35.9 and 41.3 m lie outside those, so it is not all of it. What is
+known of the rest: the roofs' own lines are the same on the U1's `table`,
+the branches right under it are not (48 of 155 in the same place, 53 of
+344 on `cap`, 80 of 87 on `slopeshelf`); with the lines leaning the other
+way, or walked from their other end, hardly any are; and the order
+branches are taken in to merge is the reference's, by its code. Why the
+branches differ there was not found.
 Of 40 random cases over twelve tree and support settings 33 came out the
 same, four had 3 to 7% more or less support, and three the reference
 refuses: a tip thinner than the support's line, which is laid here.
+
+Normal supports, 2026-12-23, against the reference at 827e151b7e (metres
+of line; "before" is this engine before columns for the build plate alone
+kept clear of the whole part below them, the grid's squares were worked
+out exactly, the small-overhang rule let cantilevers and tails through and
+an expanded support kept its dense layers under the part; `slopeshelf` is
+a shelf over a slope, `tail` a fin, a stud and a block that start in
+mid-air):
+
+| Part | Support, ref / before / now | Dense, ref / before / now |
+| --- | --- | --- |
+| 3DBenchy, U1, build plate only | 29.43 / 29.76 / 29.33 (-0.3%) | 2.07 / 2.22 / 2.09 |
+| 3DBenchy, Centauri Carbon, build plate only | 28.69 / 29.28 / 28.63 (-0.2%) | 2.35 / 2.62 / 2.40 |
+| `slopeshelf`, U1, build plate only | 14.71 / 15.77 / 14.89 (+1.2%) | 0.87 / 1.23 / 0.87 |
+| `slopeshelf`, Centauri Carbon, build plate only | 15.27 / 16.55 / 15.52 (+1.6%) | 1.22 / 1.81 / 1.25 |
+| 3DBenchy, U1 | 61.56 / 61.78 / 62.10 (+0.9%) | 5.87 / 6.42 / 5.91 |
+| 3DBenchy, Centauri Carbon | 63.27 / 63.97 / 64.13 (+1.4%) | 7.30 / 8.08 / 7.45 |
+| `slopeshelf`, U1 | 25.08 / 25.11 / 25.14 (+0.2%) | 3.39 / 3.51 / 3.40 |
+| `slopeshelf`, Centauri Carbon | 26.67 / 26.76 / 26.76 (+0.3%) | 4.53 / 4.64 / 4.55 |
+| `tail`, U1 | 57.18 / 57.19 / 57.19 (+0.0%) | 2.57 / 2.53 / 2.53 |
+| `tail`, U1, snug | 54.93 / 54.98 / 54.94 (+0.0%) | 2.18 / 2.04 / 2.14 |
+| 3DBenchy, U1, snug | 35.12 / 34.74 / 34.88 (-0.7%) | 3.88 / 3.77 / 3.87 |
+| `slopeshelf`, U1, snug | 18.33 / 18.32 / 18.32 (-0.0%) | 3.58 / 3.52 / 3.50 |
+| 3DBenchy, U1, expanded by 0.9 mm | 66.93 / 65.72 / 67.15 (+0.3%) | 6.89 / 9.57 / 7.05 |
+| the same, build plate only | 34.54 / 33.79 / 34.27 (-0.8%) | 2.57 / 4.00 / 2.67 |
+| the same, snug | 48.17 / 48.37 / 48.28 (+0.2%) | 6.71 / 6.63 / 6.40 |
+| `table`, U1, expanded by 0.9 mm | 8.39 / 8.24 / 8.41 (+0.2%) | 5.80 / 6.34 / 5.80 |
+| 3DBenchy, U1, drawn in by 0.4 mm | 19.16 / 20.62 / 19.47 (+1.6%) | 1.92 / 2.02 / 1.90 |
+
+Three are a little further off than before: the open lines of the 3DBenchy
+on both printers, and the dense ones under the snug `slopeshelf` (-2.1%)
+and the expanded snug 3DBenchy (-4.6%).
+How far an overhang reaches out is measured to the edge it starts from;
+the reference measures to that edge's nearest corner, so by its code a
+long step 1 mm wide with a corner halfway along its outer side counts as
+a cantilever. No part here shows a difference.
+
+On plate 1 of `mcbrim_test.3mf` the reference's trees have no dense line
+and here 184 mm. That is the bridge rule named above (`max_bridge_length`):
+with it at 0 in both, dense lines are 184 / 184 mm and the rest 899 / 874.
 
 Normal supports called for by paint are dense at the top wherever the
 overhang goes more than 0.6 of a line past the layer below, as any are.

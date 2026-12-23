@@ -463,6 +463,15 @@ fn areas_are_squared_off_to_a_grid_once_and_for_all() {
         .map(ExPolygon::area_mm2)
         .sum();
     assert!((area - 20.0).abs() < 1e-9, "{area}");
+    // A square a corner only just reaches into is taken too, one it comes
+    // within a hair of is not.
+    let peak = |high: f64| shape(&[(0.5, 0.5), (1.5, 0.5), (1.0, high)]);
+    for (high, squares) in [(1.95, 1.0), (2.003, 1.0), (2.03, 2.0)] {
+        let area: f64 = (snap(&[peak(high)], cell).unwrap().iter())
+            .map(ExPolygon::area_mm2)
+            .sum();
+        assert!((area - 4.0 * squares).abs() < 1e-9, "{high}: {area}");
+    }
 }
 
 fn tree() -> SupportSettings {
@@ -2400,4 +2409,201 @@ fn a_rafts_lines_are_the_parts_own_nozzles() {
             );
         }
     }
+}
+
+/// The length of a layer's lines of `role` with their middle at an x in
+/// `within`.
+fn laid_within(layer: &[ExtrusionPath], role: Role, within: std::ops::Range<f64>) -> f64 {
+    (layer.iter().filter(|path| path.role == role))
+        .flat_map(|path| path.points.windows(2))
+        .filter(|pair| within.contains(&(unscaled(pair[0].x + pair[1].x) / 2.0)))
+        .map(|pair| unscaled(pair[0].x - pair[1].x).hypot(unscaled(pair[0].y - pair[1].y)))
+        .sum()
+}
+
+#[test]
+fn supports_on_the_plate_alone_never_come_down_on_a_slope() {
+    // A cap reaching from over a slope to past its foot. What the slope's
+    // lower layers take from a column stays taken: it does not go on
+    // beside the slope's edge, and has no dense foot there.
+    let mut layers: Vec<Vec<ExPolygon>> = (0..25)
+        .map(|layer| vec![rect(-10.0, 0.0, 20.0 - 0.75 * f64::from(layer), 20.0)])
+        .collect();
+    layers.extend(vec![vec![rect(-10.0, 0.0, -5.0, 20.0)]; 25]);
+    layers.extend(vec![vec![rect(-10.0, 0.0, 40.0, 20.0)]; 4]);
+    let plate = SupportSettings {
+        interface_bottom_layers: 2,
+        on_build_plate_only: true,
+        ..on()
+    };
+    let found = supports(&layers, &plate);
+    for (index, layer) in found.iter().enumerate().skip(1) {
+        // Over the slope nothing, on any layer.
+        let over = points(layer).filter(|(x, _)| *x < 19.0).count();
+        assert_eq!(over, 0, "layer {index}");
+        assert!(
+            index > 47 || points(layer).any(|(x, _)| x > 30.0),
+            "{index}"
+        );
+    }
+    let dense = |layer: &Vec<ExtrusionPath>| layer.iter().any(|p| p.role == Role::SupportInterface);
+    assert!(!found[1..40].iter().any(dense));
+}
+
+#[test]
+fn a_long_step_beside_a_wall_is_too_small_to_support_and_a_fin_in_mid_air_is_not() {
+    // A step 0.6 mm out along a 30 mm wall reaches nowhere, however long.
+    let mut layers = vec![vec![rect(0.0, 0.0, 30.0, 10.0)]; 10];
+    layers.extend(vec![vec![rect(0.0, 0.0, 30.0, 10.6)]; 3]);
+    assert!(supports(&layers, &on()).iter().all(Vec::is_empty));
+    // As thin a fin that starts with nothing under it is held up.
+    let mut layers = vec![vec![rect(0.0, 0.0, 30.0, 10.0)]; 10];
+    layers.extend(vec![
+        vec![
+            rect(0.0, 0.0, 30.0, 10.0),
+            rect(0.0, 14.0, 8.0, 14.6)
+        ];
+        3
+    ]);
+    let found = supports(&layers, &on());
+    assert!(laid_within(&found[8], Role::SupportInterface, -3.0..11.0) > 5.0);
+}
+
+#[test]
+fn a_tail_hanging_in_mid_air_is_held_at_every_step() {
+    // A post, and beside it a spike that widens from its tip by 0.1 mm a
+    // layer all round, too little to need support by its angle.
+    let post = rect(0.0, 0.0, 10.0, 10.0);
+    let mut layers = vec![vec![post.clone()]; 20];
+    for step in 0..12 {
+        let half = 1.0 + 0.1 * f64::from(step);
+        let spike = rect(20.0 - half, 5.0 - half, 20.0 + half, 5.0 + half);
+        layers.push(vec![post.clone(), spike]);
+    }
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    let annotations = Annotations::default();
+    let settings = on();
+    let job = Job {
+        slices: &slices,
+        first_layer_height: 0.2,
+        layer_height: 0.2,
+        settings: &settings,
+        gap_above: 1,
+        gap_below: 1,
+        bed: None,
+        annotations: &annotations,
+        raft: None,
+        nozzles: None,
+    };
+    let found = tails::find(&job, 0.42).unwrap();
+    // The post is no tail, being wider than 6 mm where it stands.
+    assert!(found.slices[..20].iter().all(Vec::is_empty));
+    assert!(found.slices[20..].iter().all(|tails| tails.len() == 1));
+    let held = overhangs(&job).unwrap();
+    assert!((held[20][0].area_mm2() - 4.0).abs() < 1e-6);
+    // Every step, a ring 0.1 mm wide.
+    for (layer, held) in held.iter().enumerate().take(32).skip(21) {
+        let area: f64 = held.iter().map(ExPolygon::area_mm2).sum();
+        assert!((0.8..2.0).contains(&area), "layer {layer}: {area}");
+    }
+}
+
+#[test]
+fn a_spread_support_is_dense_only_under_the_part() {
+    // The cap's edge is at 20. Spread by 3 mm the body goes past it, but
+    // the dense top does not, but for what is left of its last square.
+    let spread = SupportSettings {
+        expansion: 3.0,
+        ..on()
+    };
+    let (plain, wide) = (supports(&mushroom(), &on()), supports(&mushroom(), &spread));
+    for layer in [6, 7, 8] {
+        let [a, b] = [&plain, &wide]
+            .map(|found| laid_within(&found[layer], Role::SupportInterface, -40.0..40.0));
+        assert!((a - b).abs() < 0.01 * a, "layer {layer}: {a} and {b}");
+    }
+    let reach = |found: &[Vec<ExtrusionPath>], layer: usize| {
+        points(&found[layer])
+            .map(|(x, _)| x)
+            .fold(f64::MIN, f64::max)
+    };
+    assert!(reach(&wide, 7) > reach(&plain, 7) + 2.0);
+    assert!((reach(&wide, 8) - reach(&plain, 8)).abs() < 1e-6);
+}
+
+#[test]
+fn a_dense_foot_keeps_its_distance_from_what_stands_in_its_gap() {
+    // A step, and on it a block whose lowest layer is wider than the rest:
+    // that layer lies in the gap under the foot, which keeps off it by the
+    // distance set, not only by the little of a layer it does not share.
+    let mut layers = vec![vec![rect(-5.0, 0.0, 35.0, 20.0)]; 5];
+    layers.push(vec![rect(0.0, 0.0, 12.0, 20.0)]);
+    layers.extend(vec![vec![rect(0.0, 0.0, 10.0, 20.0)]; 15]);
+    layers.extend(vec![vec![rect(0.0, 0.0, 30.0, 20.0)]; 4]);
+    let settings = SupportSettings {
+        interface_bottom_layers: 1,
+        ..on()
+    };
+    let found = supports(&layers, &settings);
+    let half = 0.5 * on().flow(0.2, false).unwrap().spacing;
+    let nearest = (found[6].iter())
+        .filter(|path| path.role == Role::SupportInterface)
+        .flat_map(|path| &path.points)
+        .map(|p| unscaled(p.x))
+        .filter(|x| *x > 5.0)
+        .fold(f64::MAX, f64::min);
+    let kept = nearest - half - 12.0;
+    assert!((settings.xy_distance - 0.02..1.0).contains(&kept), "{kept}");
+}
+
+#[test]
+fn a_column_does_not_creep_over_its_grid_through_a_gap() {
+    // A cap whose edge is on a line of the grid, over two blocks that come
+    // together towards that line and leave 0.1 mm between them just past
+    // it. The column's corner there must not come out longer than it was
+    // and take in the squares behind the blocks.
+    let settings = on();
+    let flow = settings.flow(0.2, false).unwrap();
+    let edge = 3.0 * (flow.spacing + settings.base_spacing);
+    let beyond = edge + 0.02;
+    let blocks = vec![
+        shape(&[(-5.05, beyond - 5.0), (-0.05, beyond), (-5.05, beyond)]),
+        shape(&[(5.05, beyond - 5.0), (5.05, beyond), (0.05, beyond)]),
+    ];
+    let mut layers = vec![blocks; 10];
+    layers.extend(vec![Vec::new(); 10]);
+    layers.extend(vec![vec![rect(-4.0, edge - 6.0, 4.0, edge - 0.05)]; 3]);
+    let found = supports(&layers, &settings);
+    for (index, layer) in found.iter().enumerate().take(18).skip(1) {
+        let furthest = points(layer).map(|(_, y)| y).fold(f64::MIN, f64::max);
+        assert!(
+            furthest < edge + 0.01,
+            "layer {index}: {furthest} and {edge}"
+        );
+        assert!(!layer.is_empty(), "layer {index}");
+    }
+}
+
+#[test]
+fn a_snug_supports_top_is_widened_where_its_column_goes_on_beside_it() {
+    // Two caps side by side, one five layers over the other.
+    let mut layers = vec![Vec::new(); 20];
+    layers.extend(vec![vec![rect(0.0, 0.0, 10.0, 10.0)]; 5]);
+    layers.extend(vec![vec![rect(0.0, 0.0, 20.0, 10.0)]; 3]);
+    let found = supports(&layers, &snug());
+    let reach = |layer: usize| {
+        (found[layer].iter())
+            .filter(|path| path.role == Role::SupportInterface)
+            .flat_map(|path| path.points.iter())
+            .map(|p| unscaled(p.x))
+            .fold(f64::MIN, f64::max)
+    };
+    // The low cap's own top is as wide as the dense layer under it.
+    assert!(reach(18) > 10.2, "{} and {}", reach(18), reach(17));
+    assert!(
+        (reach(18) - reach(17)).abs() < 0.05,
+        "{} {}",
+        reach(18),
+        reach(17)
+    );
 }

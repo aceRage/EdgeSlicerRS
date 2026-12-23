@@ -1,5 +1,5 @@
 use edge_config::variants::{self, Flow};
-use edge_config::{Reads, Settings, Value};
+use edge_config::{Kind, Reads, Settings, Value};
 
 use crate::nozzle_set::NozzleFlows;
 use crate::{Failure, Loaded};
@@ -197,7 +197,8 @@ fn set_entry(settings: &mut Settings, key: &str, index: usize, count: usize, val
 }
 
 /// Layer height, first layer height and closing radius, each from the first
-/// of: the person, process preset, the project's settings, default.
+/// of: the person, the process preset or without one the project's settings,
+/// default.
 fn slice_settings(
     overrides: &Overrides,
     preset: Option<&Settings>,
@@ -210,7 +211,7 @@ fn slice_settings(
         for (settings, source) in [
             (Some(&overrides.settings), "set by hand"),
             (preset, "process preset"),
-            (project, "project settings"),
+            (project.filter(|_| preset.is_none()), "project settings"),
         ] {
             if let Some(value) = settings
                 .map(|settings| settings.float(key))
@@ -287,6 +288,16 @@ fn inherits_group(settings: &Settings, chosen: &Chosen, described: usize) -> Opt
 /// Settles what a model is sliced with: the project's own settings, then
 /// the presets chosen over them, then what the person set.
 pub fn prepare(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
+    // The plate's process made for another nozzle size than the project
+    // has: one for its size, chosen as the reference's window does.
+    let replaced = match overrides.as_set {
+        true => None,
+        false => crate::nozzle_process::replaced(loaded.settings.as_ref(), chosen, overrides)?,
+    };
+    let (chosen, replaced) = match &replaced {
+        Some((chosen, note)) => (chosen, Some(note.as_str())),
+        None => (chosen, None),
+    };
     let described = (loaded.bodies.iter().map(|body| body.filament))
         .chain([chosen.filaments.len()])
         .chain(loaded.settings.as_ref().map(edge_config::filaments::count))
@@ -301,24 +312,26 @@ pub fn prepare(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result
     );
     let all = |flow: Flow| Some(vec![flow; described]);
     match of_nozzles {
-        None => prepare_at(loaded, chosen, overrides, None),
-        Some(NozzleFlows::Known(flows)) => prepare_at(loaded, chosen, overrides, Some(flows)),
+        None => prepare_at(loaded, chosen, overrides, None, replaced),
+        Some(NozzleFlows::Known(flows)) => {
+            prepare_at(loaded, chosen, overrides, Some(flows), replaced)
+        }
         // As they are where they are wanted to save or to show.
         Some(NozzleFlows::SharedOut) if overrides.as_set => {
-            prepare_at(loaded, chosen, overrides, None)
+            prepare_at(loaded, chosen, overrides, None, replaced)
         }
         // Which nozzle a filament prints from is worked out from the sliced
         // layers: the settings are made for both flows, and those of the
         // nozzle it lands on are taken then (`crate::by_flow`).
         Some(NozzleFlows::SharedOut) => {
             let (project, own) = (loaded.settings.clone(), loaded.own.clone());
-            let job = prepare_at(loaded, chosen, overrides, all(Flow::Standard))?;
+            let job = prepare_at(loaded, chosen, overrides, all(Flow::Standard), replaced)?;
             let again = Loaded {
                 settings: project,
                 own,
                 ..job.loaded
             };
-            let high = prepare_at(again, chosen, overrides, all(Flow::HighFlow))?;
+            let high = prepare_at(again, chosen, overrides, all(Flow::HighFlow), replaced)?;
             let landed = crate::by_flow::HighFlow::new(high.settings, high.remarks, &job.remarks);
             Ok(Job {
                 loaded: high.loaded,
@@ -330,12 +343,14 @@ pub fn prepare(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result
 }
 
 /// [`prepare`], for filaments that print at the flows of their nozzles where
-/// `of_nozzles` says those.
+/// `of_nozzles` says those. `replaced` is what is said of the plate's process
+/// where another took its place.
 fn prepare_at(
     mut loaded: Loaded,
     chosen: &Chosen,
     overrides: &Overrides,
     of_nozzles: Option<Vec<Flow>>,
+    replaced: Option<&str>,
 ) -> Result<Job, Failure> {
     let mut project_settings = loaded.settings.take();
     let flows = flows(overrides, project_settings.as_ref(), of_nozzles.as_ref())?;
@@ -381,7 +396,8 @@ fn prepare_at(
         .map(|body| body.filament)
         .max()
         .unwrap_or(1);
-    let mut remarks = missing.unwrap_or_default();
+    let mut remarks: Vec<String> = replaced.map(str::to_owned).into_iter().collect();
+    remarks.extend(missing.unwrap_or_default());
     for kind in &loaded.unread_paint {
         remarks.push(format!(
             "the project has {kind} painted on it, which is not followed: the settings alone decide"
@@ -436,12 +452,20 @@ fn prepare_at(
     // Later sources replace earlier ones: project, then the presets named.
     let mut settings = project_settings.unwrap_or_default();
     // A preset in the reference holds every setting of its kind, a default
-    // where its file names none, so nothing of the project's shows through
-    // it. Here a setting the preset leaves out keeps the project's value;
-    // `ooze_prevention` may not, for a Bambu printer is refused with it on
-    // and its processes never name it: a U1's project moved to a P1S.
-    if chosen.process.is_some() && settings.get("ooze_prevention").is_some() {
-        settings.insert("ooze_prevention", Value::One("0".to_owned()));
+    // where its file names none (Preset.cpp, `edge_config::preset_options`),
+    // so nothing of the project's shows through it: a U1's project moved to
+    // a P1S would keep `ooze_prevention` on, which a Bambu printer is
+    // refused with. The reference's command line lays the file's settings
+    // over the project's instead (Snapmaker_Orca.cpp `update_full_config`);
+    // its application is followed.
+    for (kind, named) in [
+        (Kind::Machine, chosen.machine.is_some()),
+        (Kind::Filament, !chosen.filaments.is_empty()),
+        (Kind::Process, chosen.process.is_some()),
+    ] {
+        if named {
+            settings.without_preset(kind);
+        }
     }
     for preset in [
         chosen.machine.as_ref().map(|(_, preset)| preset),
@@ -783,25 +807,100 @@ mod tests {
         assert_eq!(group(&project, &chosen).unwrap(), ["", "", "PLA", "m"]);
     }
 
-    #[test]
-    fn a_process_that_names_no_ooze_prevention_has_it_off() {
-        let ooze = |process: Option<&str>| {
-            let cube = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
-                [0.0; 3], [10.0; 3],
-            ));
-            let mut loaded = crate::load::lone(std::path::Path::new("cube.3mf"), cube).unwrap();
-            loaded.settings = Some(Settings::from_json(r#"{"ooze_prevention": "1"}"#).unwrap());
-            let chosen = Chosen {
-                process: process
-                    .map(|json| ("a process".to_owned(), Settings::from_json(json).unwrap())),
-                ..Chosen::default()
+    /// A project with a setting of each kind and two of its own, under
+    /// presets of `kinds` that name none of them.
+    fn under_presets(kinds: &[Kind], overrides: &Overrides) -> Settings {
+        let cube =
+            edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid([0.0; 3], [10.0; 3]));
+        let mut loaded = crate::load::lone(std::path::Path::new("cube.3mf"), cube).unwrap();
+        loaded.settings = Some(
+            Settings::from_json(
+                r##"{"ooze_prevention": "1", "layer_height": "0.12", "sparse_infill_density": "44%",
+                    "slice_closing_radius": "0.2", "filament_cost": ["99"], "fan_kickstart": "3",
+                    "retract_after_wipe": ["7%"], "filament_colour": ["#112233"],
+                    "wipe_tower_x": ["12"]}"##,
+            )
+            .unwrap(),
+        );
+        let of = |kind: Kind| {
+            let json = match kind {
+                Kind::Machine => {
+                    r#"{"machine_start_gcode": "G28", "nozzle_diameter": ["0.4"],
+                        "printable_area": ["0x0", "200x0", "200x200", "0x200"]}"#
+                }
+                Kind::Filament => r#"{"filament_type": ["PLA"]}"#,
+                _ => r#"{"wall_loops": "2"}"#,
             };
-            let job = prepare(loaded, &chosen, &Overrides::default()).unwrap();
-            job.settings.flag("ooze_prevention").unwrap()
+            (kinds.contains(&kind))
+                .then(|| ("a preset".to_owned(), Settings::from_json(json).unwrap()))
         };
-        assert_eq!(ooze(None), Some(true));
-        assert_eq!(ooze(Some(r#"{"wall_loops": "2"}"#)), Some(false));
-        assert_eq!(ooze(Some(r#"{"ooze_prevention": "1"}"#)), Some(true));
+        let chosen = Chosen {
+            machine: of(Kind::Machine),
+            process: of(Kind::Process),
+            filaments: of(Kind::Filament).into_iter().collect(),
+        };
+        let job = prepare(loaded, &chosen, overrides).unwrap();
+        let mut settings = job.settings;
+        settings.insert("sliced at", Value::One(job.layer_height.0.to_string()));
+        settings.insert("closed by", Value::One(job.closing_radius.0.to_string()));
+        settings
+    }
+
+    #[test]
+    fn what_a_preset_leaves_out_is_not_the_projects() {
+        let all = [Kind::Machine, Kind::Filament, Kind::Process];
+        let settings = under_presets(&all, &Overrides::default());
+        // The reference's defaults, as a preset's own there.
+        for (key, default) in [
+            ("ooze_prevention", "0"),
+            ("sparse_infill_density", "20%"),
+            ("fan_kickstart", "0"),
+            ("sliced at", "0.2"),
+            ("closed by", "0.049"),
+        ] {
+            assert_eq!(settings.text(key), Some(default), "{key}");
+        }
+        for key in ["filament_cost", "retract_after_wipe"] {
+            let default = edge_config::reference_defaults().get(key);
+            assert!(default.is_some(), "{key}");
+            assert_eq!(settings.get(key), default, "{key}");
+        }
+        // The project's own, whatever presets it has.
+        let texts = |key: &str| settings.texts(key).unwrap().to_vec();
+        assert_eq!(texts("filament_colour"), ["#112233"]);
+        assert_eq!(texts("wipe_tower_x"), ["12"]);
+    }
+
+    #[test]
+    fn a_preset_takes_the_place_of_its_own_kind_alone() {
+        let process = under_presets(&[Kind::Process], &Overrides::default());
+        assert_eq!(process.get("sparse_infill_density"), None);
+        assert_eq!(process.text("sliced at"), Some("0.2"));
+        assert_eq!(process.texts("filament_cost").unwrap(), ["99"]);
+        assert_eq!(process.text("fan_kickstart"), Some("3"));
+        let machine = under_presets(&[Kind::Machine], &Overrides::default());
+        assert_eq!(machine.text("sparse_infill_density"), Some("44%"));
+        assert_eq!(machine.text("sliced at"), Some("0.12"));
+        assert_eq!(machine.text("fan_kickstart"), Some("0"));
+        let filament = under_presets(&[Kind::Filament], &Overrides::default());
+        assert_eq!(filament.get("filament_cost"), None);
+        assert_eq!(filament.flag("ooze_prevention").unwrap(), Some(true));
+        let none = under_presets(&[], &Overrides::default());
+        assert_eq!(none.text("closed by"), Some("0.2"));
+    }
+
+    #[test]
+    fn what_is_set_by_hand_comes_over_a_preset() {
+        let overrides = Overrides {
+            settings: Settings::from_json(
+                r#"{"sparse_infill_density": "33%", "layer_height": "0.16"}"#,
+            )
+            .unwrap(),
+            ..Overrides::default()
+        };
+        let settings = under_presets(&[Kind::Process], &overrides);
+        assert_eq!(settings.text("sparse_infill_density"), Some("33%"));
+        assert_eq!(settings.text("sliced at"), Some("0.16"));
     }
 
     #[test]

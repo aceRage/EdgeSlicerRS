@@ -36,6 +36,7 @@ mod outline;
 mod raft;
 mod settings;
 mod smooth;
+mod tails;
 mod tree;
 
 use edge_clip::{ClipError, Join};
@@ -71,8 +72,8 @@ const NEIGHBOUR_GAP: f64 = 0.2;
 const GRID_MARGIN: i64 = 5;
 /// What of a snug support is narrower than this, in mm, both ways is dropped.
 const SPLINTER: f64 = 0.05;
-/// An overhang this long in any direction is kept however thin it is: it
-/// sticks out with nothing under its far end.
+/// An overhang that reaches this far from the layer below, in mm, is kept
+/// however thin it is: it sticks out with nothing under its far end.
 const CANTILEVER: f64 = 3.0;
 
 /// Extent of a region's contour in scaled units: min x, min y, max x, max y.
@@ -97,22 +98,49 @@ fn snap(regions: &[ExPolygon], cell: i64) -> Result<Vec<ExPolygon>, SupportError
     if regions.is_empty() || cell <= 0 {
         return Ok(regions.to_vec());
     }
-    // Rows of samples close enough together that nothing a line could be
-    // printed on slips between them.
-    let pitch = (cell / 8).max(1);
-    // How far in from a region's ends the last rows are.
-    let end = scaled(0.005);
+    // How far into a square its edge is still no part of it: squaring off
+    // twice changes nothing, and what is thinner is no reason to fill it.
+    let rim = scaled(0.005).min(cell / 4);
     let mut cells = std::collections::BTreeSet::new();
     for region in regions {
+        // Every square an edge passes through...
+        for ring in region.rings() {
+            let points = &ring.points;
+            for index in 0..points.len() {
+                let (a, b) = (points[index], points[(index + 1) % points.len()]);
+                let (low, high) = if a.y <= b.y { (a, b) } else { (b, a) };
+                for row in low.y.div_euclid(cell)..=high.y.div_euclid(cell) {
+                    // Its stretch within the row, off the row's rim.
+                    let (from, to) = (
+                        low.y.max(row * cell + rim),
+                        high.y.min((row + 1) * cell - rim),
+                    );
+                    if from > to {
+                        continue;
+                    }
+                    let at = |y: i64| {
+                        let along = (y - low.y) as f64 / (high.y - low.y) as f64;
+                        low.x + ((high.x - low.x) as f64 * along).round() as i64
+                    };
+                    let (x0, x1) = if low.y == high.y {
+                        (low.x, high.x)
+                    } else {
+                        (at(from), at(to))
+                    };
+                    let (left, right) = (x0.min(x1), x0.max(x1));
+                    for column in left.div_euclid(cell)..=right.div_euclid(cell) {
+                        if right >= column * cell + rim && left <= (column + 1) * cell - rim {
+                            cells.insert((row, column));
+                        }
+                    }
+                }
+            }
+        }
+        // ...and those between, which lie in it whole.
         let [_, min_y, _, max_y] = bounds(region);
-        let mut crossings: Vec<i64> = Vec::new();
-        // And at the ends of the region: the reference takes a square for
-        // any part of it that is covered.
-        let rows = (min_y.div_euclid(pitch)..=max_y.div_euclid(pitch))
-            .map(|row| row * pitch + pitch / 2)
-            .chain([min_y + end, max_y - end]);
-        for y in rows.filter(|y| (min_y..=max_y).contains(y)) {
-            crossings.clear();
+        for row in min_y.div_euclid(cell)..=max_y.div_euclid(cell) {
+            let y = row * cell + cell / 2;
+            let mut crossings: Vec<i64> = Vec::new();
             for ring in region.rings() {
                 let points = &ring.points;
                 for index in 0..points.len() {
@@ -124,17 +152,11 @@ fn snap(regions: &[ExPolygon], cell: i64) -> Result<Vec<ExPolygon>, SupportError
                 }
             }
             crossings.sort_unstable();
-            for pair in crossings
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .filter(|pair| pair[1] > pair[0])
-            {
-                // An edge lying on a grid line reaches into no further
-                // square, so squaring off twice changes nothing.
-                for column in pair[0].div_euclid(cell)..=(pair[1] - 1).div_euclid(cell) {
-                    cells.insert((y.div_euclid(cell), column));
-                }
+            for pair in crossings.as_chunks::<2>().0 {
+                // Those whose middle it covers.
+                let first = (pair[0] - cell / 2).div_euclid(cell) + 1;
+                let last = (pair[1] - cell / 2).div_euclid(cell);
+                cells.extend((first..=last).map(|column| (row, column)));
             }
         }
     }
@@ -277,12 +299,21 @@ fn dense_under(
 }
 
 /// Drops overhangs too small to need support (`support_remove_small_overhang`):
-/// groups of overhangs that touch from layer to layer and that, taken
-/// together, are under two walls wide and not a cantilever.
+/// groups of overhangs that all but touch, on a layer or the next, and that, taken
+/// together, are under two walls wide and neither a cantilever nor under a
+/// sharp tail.
 ///
-/// The reference also keeps "sharp tails", islands that start in mid-air;
-/// here only the size is looked at, and anything `CANTILEVER` long is kept.
-fn drop_small(overhangs: &mut [Vec<ExPolygon>], wall_width: f64) -> Result<(), SupportError> {
+/// A cantilever is one that reaches further than [`CANTILEVER`] from where
+/// it lies along the layer below; a step however long that runs beside a
+/// wall is none. The reference measures that to the nearest corner of where
+/// they meet, and so takes the middle of a long step for one where the
+/// outline happens to have a corner there; here it is to the edge.
+fn drop_small(
+    overhangs: &mut [Vec<ExPolygon>],
+    slices: &[&[ExPolygon]],
+    tails: &[Vec<ExPolygon>],
+    wall_width: f64,
+) -> Result<(), SupportError> {
     // Every island, with its layer, extent and a copy grown by a wall.
     let mut islands = Vec::new();
     for (layer, overhang) in overhangs.iter().enumerate() {
@@ -316,21 +347,21 @@ fn drop_small(overhangs: &mut [Vec<ExPolygon>], wall_width: f64) -> Result<(), S
             .position(|island| island.0 != layer + 1)
             .map_or(islands.len(), |offset| until + offset);
         let has_next = until < islands.len() && islands[until].0 == layer + 1;
-        if has_next {
-            for a in from..until {
-                for b in until..next_until {
-                    let ([a0, a1, a2, a3], [b0, b1, b2, b3]) = (islands[a].2, islands[b].2);
-                    let apart = a0 - margin > b2 + margin
-                        || b0 - margin > a2 + margin
-                        || a1 - margin > b3 + margin
-                        || b1 - margin > a3 + margin;
-                    if apart {
-                        continue;
-                    }
-                    if !edge_clip::intersection(&islands[a].3, &islands[b].3)?.is_empty() {
-                        let (ra, rb) = (root(&mut group, a), root(&mut group, b));
-                        group[ra.max(rb)] = ra.min(rb);
-                    }
+        // With those of its own layer, and with the next one's.
+        let last = if has_next { next_until } else { until };
+        for a in from..until {
+            for b in a + 1..last {
+                let ([a0, a1, a2, a3], [b0, b1, b2, b3]) = (islands[a].2, islands[b].2);
+                let apart = a0 - margin > b2 + margin
+                    || b0 - margin > a2 + margin
+                    || a1 - margin > b3 + margin
+                    || b1 - margin > a3 + margin;
+                if apart {
+                    continue;
+                }
+                if !edge_clip::intersection(&islands[a].3, &islands[b].3)?.is_empty() {
+                    let (ra, rb) = (root(&mut group, a), root(&mut group, b));
+                    group[ra.max(rb)] = ra.min(rb);
                 }
             }
         }
@@ -344,12 +375,43 @@ fn drop_small(overhangs: &mut [Vec<ExPolygon>], wall_width: f64) -> Result<(), S
         let [e, f, g, h] = extent[at];
         extent[at] = [a.min(e), b.min(f), c.max(g), d.max(h)];
     }
+    let reaches = |island: &(usize, usize, [i64; 4], Vec<ExPolygon>)| {
+        let (layer, index, [min_x, min_y, max_x, max_y], grown) = island;
+        if !edge_clip::intersection(grown, &tails[*layer])?.is_empty() {
+            return Ok(true);
+        }
+        if unscaled(max_x - min_x).hypot(unscaled(max_y - min_y)) <= CANTILEVER {
+            return Ok(false);
+        }
+        let own = std::slice::from_ref(&overhangs[*layer][*index]);
+        let lower = layer.checked_sub(1).map_or(&[][..], |lower| slices[lower]);
+        let near = edge_clip::offset(lower, scaled(wall_width + 0.1), Join::MITER)?;
+        let along = edge_clip::intersection(own, &near)?;
+        if along.is_empty() {
+            return Ok(false);
+        }
+        let near = edge_clip::offset(
+            &along,
+            scaled(CANTILEVER),
+            Join::Round {
+                tolerance: scaled(0.01),
+            },
+        )?;
+        Ok(!edge_clip::difference(own, &near)?.is_empty())
+    };
+    let reach: Vec<bool> = (islands.par_iter())
+        .map(reaches)
+        .collect::<Result<_, SupportError>>()?;
+    let mut far = vec![false; islands.len()];
+    for (index, reach) in reach.into_iter().enumerate() {
+        far[root(&mut group, index)] |= reach;
+    }
     let mut small: Vec<Vec<usize>> = vec![Vec::new(); overhangs.len()];
     for (index, island) in islands.iter().enumerate() {
         let at = root(&mut group, index);
         let [min_x, min_y, max_x, max_y] = extent[at];
         let (across, deep) = (unscaled(max_x - min_x), unscaled(max_y - min_y));
-        if across.min(deep) < 2.0 * wall_width && across.max(deep) <= CANTILEVER {
+        if across.min(deep) < 2.0 * wall_width && !far[at] {
             small[island.0].push(island.1);
         }
     }
@@ -767,17 +829,26 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
         .into_par_iter()
         .map(|index| detect(index, None))
         .collect::<Result<_, SupportError>>()?;
+    // Where the part starts in mid-air it is held up step by step.
+    let tails = if settings.auto {
+        tails::find(job, wall_width)?
+    } else {
+        tails::Tails::none(count)
+    };
     // With supports on the build plate only, nothing is held up that has
     // any of the part beneath it. What lies beneath a layer is everything
     // under it put together, which is only worth working out for the
     // layers that have an overhang at all.
     // Enforcers are held to it as well (SupportMaterial.cpp
     // `detect_overhangs`, EdgeSlicer #1478).
-    let enforces = |index: usize| index > ground && !job.annotations.enforcer(index).is_empty();
-    let highest = (0..count).rfind(|&index| !overhangs[index].is_empty() || enforces(index));
-    let mut under_enforcers: Vec<Vec<ExPolygon>> = Vec::new();
+    let covers_for = |index: usize| {
+        index > ground
+            && !(job.annotations.enforcer(index).is_empty() && tails.hanging[index].is_empty())
+    };
+    let highest = (0..count).rfind(|&index| !overhangs[index].is_empty() || covers_for(index));
+    let mut covers: Vec<Vec<ExPolygon>> = Vec::new();
     if let (true, Some(highest)) = (settings.on_build_plate_only, highest) {
-        under_enforcers.resize(count, Vec::new());
+        covers.resize(count, Vec::new());
         let mut beneath: Vec<ExPolygon> = Vec::new();
         for index in 1..=highest {
             beneath.extend(edge_clip::offset(
@@ -786,19 +857,30 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
                 Join::MITER,
             )?);
             let hangs = !overhangs[index].is_empty();
-            if hangs || enforces(index) {
+            if hangs || covers_for(index) {
                 beneath = edge_clip::union_ex(&beneath)?;
             }
             if hangs {
                 overhangs[index] = detect(index, Some(&beneath))?;
             }
-            if enforces(index) {
-                under_enforcers[index].clone_from(&beneath);
+            if covers_for(index) {
+                covers[index].clone_from(&beneath);
             }
         }
     }
+    for (index, hanging) in tails.hanging.iter().enumerate() {
+        if hanging.is_empty() {
+            continue;
+        }
+        let all = &mut overhangs[index];
+        match covers.get(index) {
+            Some(beneath) => all.extend(edge_clip::difference(hanging, beneath)?),
+            None => all.extend(hanging.iter().cloned()),
+        }
+        *all = edge_clip::union_ex(all)?;
+    }
     if settings.remove_small_overhang {
-        drop_small(&mut overhangs, wall_width)?;
+        drop_small(&mut overhangs, slices, &tails.slices, wall_width)?;
     }
     // Blockers take away what they cover; enforcers hold up whatever of
     // the layer within them the layer below does not, as if at 90 degrees
@@ -827,7 +909,7 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
                     &edge_clip::intersection(slices[index], enforcer)?,
                     &lower,
                 )?;
-                if let Some(beneath) = under_enforcers.get(index) {
+                if let Some(beneath) = covers.get(index) {
                     enforced = edge_clip::difference(&enforced, beneath)?;
                 }
                 if !enforced.is_empty() {
@@ -901,6 +983,7 @@ fn normal(
     // What each contact holds up, as it is (the reference's snug
     // `overhang_polygons`), for the contact's loop.
     let mut held: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
+    let mut spread: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
     for (layer, overhang) in overhangs.into_iter().enumerate() {
         // An overhang too near the bed for a support to fit under is left.
         // Over a raft one too near it is held up by its contact layer
@@ -913,7 +996,18 @@ fn normal(
         if claims.settings.iter().any(|own| own.interface_loops) {
             held[at].extend(overhang.iter().cloned());
         }
-        let contact = outline.even(&overhang)?;
+        // Where supports are spread (`support_expansion`), what goes past the
+        // part's own edge has nothing to hold up: the dense top keeps to the
+        // part and the spread body ends a layer under it (SupportMaterial.cpp
+        // `detect_contacts`, `bottom_contact_layers_and_layer_support_areas`).
+        let contact = if settings.expansion > 0.0 {
+            if let Some(under) = at.checked_sub(1) {
+                spread[under].extend(outline.even(&overhang)?);
+            }
+            outline.even(&edge_clip::intersection(&overhang, slices[layer])?)?
+        } else {
+            outline.even(&overhang)?
+        };
         if layer > 0 {
             // All of it under a gap of nothing and in a snug support
             // (`reduce_interfaces`).
@@ -945,17 +1039,40 @@ fn normal(
     } else {
         0.5 * flow.width
     });
+    // Supports that stand on the bed alone go down only where no layer of
+    // the part lies anywhere beneath (SupportMaterial.cpp
+    // `buildplate_covered`, `project_support_to_grid`): cut at the top of a
+    // slope, a column would else go on beside it, its foot on the slope.
+    let mut beneath: Vec<Vec<ExPolygon>> = Vec::new();
+    if settings.on_build_plate_only
+        && let Some(highest) = contacts.iter().rposition(|contact| !contact.is_empty())
+    {
+        beneath.push(Vec::new());
+        for index in 1..=highest {
+            let mut all = edge_clip::offset(slices[index - 1], scaled(0.01), Join::MITER)?;
+            all.extend(beneath[index - 1].iter().cloned());
+            beneath.push(edge_clip::union_ex(&all)?);
+        }
+    }
     let mut columns: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
     let mut above: Vec<ExPolygon> = Vec::new();
     for index in (0..count).rev() {
         above.extend(contacts[index].iter().cloned());
+        above.append(&mut spread[index]);
         if above.is_empty() {
             continue;
         }
-        let part = edge_clip::offset(slices[index], 1, Join::MITER)?;
+        // The layer itself is not among them, only kept off by the lines.
+        let part = match beneath.get(index) {
+            Some(beneath) => beneath.clone(),
+            None => edge_clip::offset(slices[index], 1, Join::MITER)?,
+        };
         let clear = edge_clip::difference(&edge_clip::union_ex(&above)?, &part)?;
         // Slivers left by the cut carry nothing.
-        let clear = edge_clip::opening(&clear, stick, Join::MITER)?;
+        // Sharp corners must not come out of it longer than they were, or
+        // the column would creep over its grid.
+        let clear =
+            edge_clip::intersection(&edge_clip::opening(&clear, stick, Join::MITER)?, &clear)?;
         // Evened out again, but never into a place the column did not
         // already reach: a square the part cuts in two keeps only the side
         // the column is on, and the bore of a narrow tube a snug support
@@ -979,7 +1096,17 @@ fn normal(
             let top = edge_clip::difference(slices[under], slices[under + 1])?;
             let top = edge_clip::opening(&top, scaled(0.1 * wall_width), Join::MITER)?;
             let landing = edge_clip::intersection(&columns[under + 1], &top)?;
-            let landing = edge_clip::offset(&landing, flow.scaled_width(), Join::Square)?;
+            let mut landing = edge_clip::offset(&landing, flow.scaled_width(), Join::Square)?;
+            // The foot counts as filling the gap under it, so it keeps the
+            // whole distance from what of the part goes on through that gap
+            // (`trim_support_layers_by_object`, a contact's `bottom_z`).
+            for beside in &slices[under + 1..index] {
+                if !landing.is_empty() {
+                    let beside =
+                        edge_clip::offset(beside, scaled(settings.xy_distance), Join::MITER)?;
+                    landing = edge_clip::difference(&landing, &beside)?;
+                }
+            }
             for (own, feet) in feet.iter_mut().enumerate() {
                 feet[index] = claims.piece(&landing, under, own)?;
             }
@@ -1047,7 +1174,10 @@ fn normal(
                     if top == index {
                         return Ok(Vec::new());
                     }
-                    let under: Vec<_> = dense[index + 1..top].iter().flatten().cloned().collect();
+                    // A snug support's own contact is widened like those
+                    // above it where the column goes on up beside it.
+                    let from = if settings.snug { index } else { index + 1 };
+                    let under: Vec<_> = dense[from..top].iter().flatten().cloned().collect();
                     let mut near = rounded(under, own.interface_spacing)?;
                     near.extend(tops[index].iter().cloned());
                     Ok(near)

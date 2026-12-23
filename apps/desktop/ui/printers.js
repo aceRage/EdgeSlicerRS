@@ -174,7 +174,8 @@ function showNozzleProcesses() {
   const tiles = fitted ? fitted.tiles : [];
   const shown = tiles.some((tile) => tile.process);
   const dropped = fitted ? fitted.dropped : [];
-  box.hidden = !shown && !dropped.length;
+  const replaced = fitted ? fitted.replaced : null;
+  box.hidden = !shown && !dropped.length && !replaced;
   if (box.hidden) { box.replaceChildren(); return; }
   const parts = [];
   const head = el('div', { className: 'np-head' }, el('span', { id: 'nozzle-processes-title', textContent: t('Process per nozzle') }));
@@ -188,6 +189,7 @@ function showNozzleProcesses() {
   if (shown && fitted.by_hand_only) {
     parts.push(el('p', { className: 'np-note warn', textContent: NOZZLE_WORDS.byHand }));
   }
+  if (replaced) parts.push(el('p', { className: 'np-note', role: 'status', textContent: replaced }));
   for (const gone of dropped) {
     parts.push(el('p', { className: 'np-note', role: 'status', textContent: fmt(NOZZLE_WORDS.dropped, gone.nozzle, gone.process) }));
   }

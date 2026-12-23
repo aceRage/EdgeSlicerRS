@@ -60,7 +60,7 @@ impl Chains {
 /// turned; if the chain has one of them the wrong way round, the lines
 /// are instead taken nearest first from the start, turning only those
 /// that may be.
-pub(crate) fn chain(
+pub fn chain(
     ends: &[[Point2; 2]],
     reversible: &dyn Fn(usize) -> bool,
     start: Option<Point2>,

@@ -849,8 +849,7 @@ impl Session {
             )
         };
         let asked = Self::asked(args, book, filaments)?;
-        let basis = self.basis(&choices, file.as_deref())?;
-        let choices = self.fit_nozzle_processes(id, choices, &basis);
+        let (choices, basis) = self.fitted(id, choices, file.as_deref())?;
         Ok(described(id, asked, &choices, &basis, filaments))
     }
 
@@ -1078,7 +1077,7 @@ impl Session {
             project.choices = current;
             project.kept_gaps.extend(declines);
         }
-        let choices = self.fit_nozzle_processes(id, choices, &basis);
+        let (choices, basis) = self.fitted(id, choices, file.as_deref())?;
         Ok(described(id, asked, &choices, &basis, filaments))
     }
 }
