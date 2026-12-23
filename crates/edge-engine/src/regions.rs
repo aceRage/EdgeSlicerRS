@@ -1607,13 +1607,13 @@ fn walls_of_an_object() -> &'static [&'static str] {
 /// before it is. Regions of the plate's settings, one to a filament, are
 /// never alike. Regions no object has both of, which the reference never
 /// lays together, are alike only where the walls are written alike too.
-/// One that lays slabs lays its walls alone (Layer.cpp `make_perimeters`).
+/// One `alone` is alike with no other.
 pub(crate) fn wall_groups(
     keys: &[usize],
     used: &[usize],
     regions: &Regions,
     plate: &Settings,
-    in_slabs: &dyn Fn(usize) -> bool,
+    alone: &dyn Fn(usize) -> bool,
 ) -> Vec<usize> {
     let settings_of = |slot: usize| -> &Settings {
         regions
@@ -1638,8 +1638,8 @@ pub(crate) fn wall_groups(
     let alike = |a: usize, b: usize| {
         let (own, other) = (regions.features(keys[a]), regions.features(keys[b]));
         used[a] == used[b]
-            && !in_slabs(a)
-            && !in_slabs(b)
+            && !alone(a)
+            && !alone(b)
             && own.outer_wall() == other.outer_wall()
             && (regions.share_an_object(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))
@@ -2109,34 +2109,6 @@ pub(crate) fn paints_a_wall(object: &crate::OwnObject) -> bool {
     })
 }
 
-/// Whether an object or a part of one names a filament for the supports it
-/// has.
-pub(crate) fn own_support_filament(
-    plate: &Settings,
-    own: &[crate::OwnObject],
-) -> Result<bool, edge_config::ConfigError> {
-    let names = |pairs: &[(String, String)]| {
-        pairs.iter().any(|(key, value)| {
-            ["support_filament", "support_interface_filament"].contains(&key.as_str())
-                && value
-                    .trim()
-                    .parse::<i64>()
-                    .is_ok_and(|filament| filament > 0)
-        })
-    };
-    for object in own {
-        let settings = laid_over(plate, &object_wide(plate, object));
-        let held = settings.flag("enable_support")? == Some(true)
-            || settings.integer("raft_layers")?.unwrap_or(0) > 0;
-        let parts = (object.volumes.iter()).filter(|part| part.kind == crate::PartKind::Normal);
-        if held && (names(&object.settings) || parts.into_iter().any(|part| names(&part.settings)))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// The parts of each object, by its place among `places`, whose supports'
 /// dense layers have settings of their own, first the object's others
 /// (PrintObject.cpp `support_groups`, `support_group_masks`); none for an
@@ -2258,6 +2230,7 @@ pub(crate) mod tests {
                     negative: None,
                     filament: 1,
                     given: true,
+                    of_object: None,
                     part: None,
                     object: None,
                     cut: None,
@@ -2268,6 +2241,7 @@ pub(crate) mod tests {
                     negative: None,
                     filament: 1,
                     given: true,
+                    of_object: None,
                     part: Some((0, 0)),
                     object: None,
                     cut: None,

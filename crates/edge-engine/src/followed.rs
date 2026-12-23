@@ -53,6 +53,7 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
             filament,
             // So that the plate's filaments for features are read.
             given: false,
+            of_object: None,
             part: None,
             object: None,
             cut: None,
@@ -161,7 +162,7 @@ pub fn settled(
 /// it is sliced as it is.
 pub fn with_flows(settled: &Settings, chosen: &Chosen, overrides: &Overrides) -> Settings {
     let mut settings = settled.clone();
-    if crate::nozzle_set::declares_flows(chosen, overrides) {
+    if crate::nozzle_set::declares_flows(chosen, overrides, settled) {
         crate::nozzle_set::declare_flows(&mut settings);
     }
     settings

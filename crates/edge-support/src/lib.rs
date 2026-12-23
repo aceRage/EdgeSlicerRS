@@ -31,6 +31,7 @@
 mod groups;
 mod interlock;
 mod loops;
+mod nozzles;
 mod outline;
 mod raft;
 mod settings;
@@ -41,12 +42,14 @@ use edge_clip::{ClipError, Join};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, Role};
 use edge_geom::{ExPolygon, Point2, Polygon, scaled, unscaled};
 use groups::Claims;
+use nozzles::{Kind, Level, Piece};
 use outline::Outline;
 use raft::Reaching;
 use rayon::prelude::*;
 
 pub use groups::PartGroup;
 pub use interlock::Interlock;
+pub use nozzles::{Nozzle, Nozzles};
 pub use raft::Raft;
 pub use settings::{OlderTree, Pattern, Style, SupportSettings};
 
@@ -398,6 +401,7 @@ pub fn generate(
         settings,
         &Annotations::default(),
         None,
+        None,
     )
     .map(|supports| supports.lines)
 }
@@ -463,12 +467,15 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
 };
 
 /// [`generate`], with support enforcers and blockers and parts that have
-/// settings of their own, and with the raft the part stands on: the result then has the lines of the raft's layers
-/// and of those in the gap over it ([`Raft::count`]) before those of the
-/// part's own, all of which are `layer_height` thick.
+/// settings of their own, and with the raft the part stands on: the result
+/// then has the lines of the raft's layers and of those in the gap over it
+/// ([`Raft::count`]) before those of the part's own, all of which are
+/// `layer_height` thick.
 ///
 /// Each line's [`ExtrusionPath::part`] is the filament it is asked to be
-/// laid in, from 1, and 0 where any will do.
+/// laid in, from 1, and 0 where any will do. With `nozzles` it is settled
+/// for every line, and some layers of the supports are laid as one
+/// (`nozzles.rs`).
 #[allow(clippy::too_many_arguments)]
 pub fn generate_with(
     slices: &[&[ExPolygon]],
@@ -478,7 +485,11 @@ pub fn generate_with(
     settings: &SupportSettings,
     annotations: &Annotations,
     raft: Option<&Raft>,
+    nozzles: Option<&Nozzles>,
 ) -> Result<Supports, SupportError> {
+    // Areas are made for the lines of the filament chosen for them.
+    let widened = nozzles.and_then(|nozzles| nozzles.widened(settings));
+    let settings = widened.as_ref().unwrap_or(settings);
     let supported = settings.enabled && slices.len() >= 2;
     let under = raft.map_or(0, Raft::count);
     if !supported && raft.is_none() || slices.is_empty() {
@@ -554,6 +565,19 @@ pub fn generate_with(
         }),
         holes: Vec::new(),
     });
+    let moved_nozzles = nozzles.map(|nozzles| Nozzles {
+        slabs: (nozzles.slabs.iter())
+            .map(|layer| {
+                (layer.iter())
+                    .map(|area| ExPolygon {
+                        contour: moved(&area.contour),
+                        holes: area.holes.iter().map(moved).collect(),
+                    })
+                    .collect()
+            })
+            .collect(),
+        ..nozzles.clone()
+    });
     let mut supports = about_origin(
         &local,
         first_layer_height,
@@ -562,6 +586,7 @@ pub fn generate_with(
         bed,
         &annotations,
         raft,
+        moved_nozzles.as_ref(),
     )?;
     for path in supports.lines.iter_mut().flatten() {
         if path.part == 0 {
@@ -606,6 +631,8 @@ pub(crate) struct Job<'a> {
     /// Where supports are asked for and kept off.
     pub annotations: &'a Annotations,
     pub raft: Option<&'a Raft>,
+    /// Who lays what, on a plate printed from nozzles of two sizes.
+    pub nozzles: Option<&'a Nozzles>,
 }
 
 impl Job<'_> {
@@ -652,6 +679,7 @@ impl Job<'_> {
 }
 
 /// [`generate`] for a part whose middle is at the origin.
+#[allow(clippy::too_many_arguments)]
 fn about_origin(
     slices: &[&[ExPolygon]],
     first_layer_height: f64,
@@ -660,6 +688,7 @@ fn about_origin(
     bed: Option<ExPolygon>,
     annotations: &Annotations,
     raft: Option<&Raft>,
+    nozzles: Option<&Nozzles>,
 ) -> Result<Supports, SupportError> {
     let groups = &annotations.groups;
     let whole = groups::shared(settings, groups);
@@ -678,6 +707,7 @@ fn about_origin(
         bed,
         annotations,
         raft,
+        nozzles,
     };
     let (mut lines, mut reaching) = if !settings.enabled || slices.len() < job.ground() + 2 {
         (vec![Vec::new(); slices.len()], Reaching::default())
@@ -702,6 +732,7 @@ fn about_origin(
             &reaching,
             layer_height,
             settings,
+            nozzles,
         )?;
         islands[laid.len() - 1] = contact;
         for (layer, paths) in lines.iter_mut().zip(laid) {
@@ -808,6 +839,42 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
         },
     )?;
     Ok(overhangs)
+}
+
+/// What normal supports come to on a layer.
+#[derive(Default)]
+struct Made {
+    /// All of it.
+    area: Vec<ExPolygon>,
+    /// Dense layers under what is held up and over the part, by the parts
+    /// whose settings they go by.
+    interfaces: Vec<Vec<ExPolygon>>,
+    footings: Vec<Vec<ExPolygon>>,
+    base: Vec<ExPolygon>,
+}
+
+/// The layers with what a larger nozzle lays in one folded together, those
+/// of a raft empty; none on a plate of one nozzle size. Not folded where
+/// parts of the object have dense layers of their own (`one` false), as in
+/// the reference.
+fn folded(job: &Job<'_>, made: &[Made], one: bool) -> Result<Option<Vec<Level>>, SupportError> {
+    if job.nozzles.is_none() || !one {
+        return Ok(None);
+    }
+    let piece = |areas: Option<&Vec<ExPolygon>>| Piece {
+        areas: areas.cloned().unwrap_or_default(),
+        down: 0,
+    };
+    let mut levels: Vec<Level> = (made.iter())
+        .map(|made| Level {
+            feet: piece(made.footings.first()),
+            dense: piece(made.interfaces.first()),
+            body: piece(Some(&made.base)),
+            ..Level::default()
+        })
+        .collect();
+    job.fold(&mut levels[job.ground()..], true)?;
+    Ok(Some(levels))
 }
 
 /// Normal supports: columns squared off to a grid and filled with lines.
@@ -949,38 +1016,27 @@ fn normal(
             tree::closed_up(&areas, stripe_line, stripe_line + scaled(open.max(0.0)))?;
         outline::fill_notches(&closed, smoothing)
     };
-    let (lines, islands): (Vec<_>, Vec<_>) = (0..count)
+    // What of each layer is dense, by the parts whose settings it goes by,
+    // and what is body; on the bed all of it is one.
+    let made: Vec<Made> = (0..count)
         .into_par_iter()
-        .map(|index| -> Result<_, SupportError> {
+        .map(|index| -> Result<Made, SupportError> {
             if index < in_raft || columns[index].is_empty() {
-                return Ok((Vec::new(), Vec::new()));
+                return Ok(Made::default());
             }
             let keep_off = job.keep_off(index)?;
             let first = index == 0;
             let flow = settings.flow(height_of(index), first)?;
             let reach = outline.reach(&flow);
-            let mut area = edge_clip::difference(
+            let area = edge_clip::difference(
                 &edge_clip::offset(&columns[index], reach, Join::MITER)?,
                 &keep_off,
             )?;
-            let mut paths = Vec::new();
             if first {
-                // On the bed a support spreads out for a firmer footing,
-                // keeping its own small distance from the part.
-                let trimming =
-                    edge_clip::offset(slices[0], scaled(settings.first_layer_gap), Join::Square)?;
-                let spread = scaled(settings.first_layer_expansion).max(0);
-                area = raft::spread_out(area, spread, &flow, &trimming)?;
-                let spacing = flow.spacing / settings.first_layer_density.clamp(0.1, 1.0);
-                raft::sheathed(
-                    &area,
-                    spacing,
-                    settings.angle + 90.0,
-                    &flow,
-                    Laid::Grid,
-                    &mut paths,
-                )?;
-                return Ok((paths, area));
+                return Ok(Made {
+                    area,
+                    ..Made::default()
+                });
             }
 
             // The contact and the layers just under it are dense, so the
@@ -1047,6 +1103,59 @@ fn normal(
             for dense in interfaces.iter().chain(&footings) {
                 base = edge_clip::difference(&base, dense)?;
             }
+            Ok(Made {
+                area,
+                interfaces,
+                footings,
+                base,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let levels = folded(job, &made, claims.settings.len() == 1)?;
+    let (lines, islands): (Vec<_>, Vec<_>) = (made.into_par_iter().enumerate())
+        .map(|(index, made)| -> Result<_, SupportError> {
+            let Made {
+                mut area,
+                mut interfaces,
+                mut footings,
+                mut base,
+            } = made;
+            if area.is_empty() {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            let mut paths = Vec::new();
+            if index == 0 {
+                // On the bed a support spreads out for a firmer footing,
+                // keeping its own small distance from the part.
+                let line = job.line(Kind::Body, index, 0, None, None)?;
+                let flow = line.flow;
+                let trimming =
+                    edge_clip::offset(slices[0], scaled(settings.first_layer_gap), Join::Square)?;
+                let spread = scaled(settings.first_layer_expansion).max(0);
+                area = raft::spread_out(area, spread, &flow, &trimming)?;
+                let spacing = flow.spacing / settings.first_layer_density.clamp(0.1, 1.0);
+                raft::sheathed(
+                    &area,
+                    spacing,
+                    settings.angle + 90.0,
+                    &flow,
+                    Laid::Grid,
+                    &mut paths,
+                )?;
+                line.ask(&mut paths);
+                return Ok((paths, area));
+            }
+            let nominal = settings.flow(height_of(index), false)?;
+            let reach = outline.reach(&nominal);
+            let level = levels.as_ref().map(|levels| &levels[index]);
+            let mut down = 0;
+            if let Some(level) = level {
+                interfaces[0].clone_from(&level.dense.areas);
+                footings[0].clone_from(&level.feet.areas);
+                base.clone_from(&level.body.areas);
+                down = level.dense.down;
+                area = level.covered()?;
+            }
             // The top contact edged with a loop where it faces the
             // overhang (SupportCommon.cpp `LoopInterfaceProcessor`, with
             // dense tops only, as there), its fill kept off the loop.
@@ -1067,7 +1176,7 @@ fn normal(
                     )?,
                 )?;
                 let contact = claims.piece(&contact, index + 1 + gap_above, at)?;
-                let (mut loops, covered) = loops::contact_loops(&contact, &held[index], &flow)?;
+                let (mut loops, covered) = loops::contact_loops(&contact, &held[index], &nominal)?;
                 if !loops.is_empty() {
                     interfaces[at] = edge_clip::difference(&interfaces[at], &covered)?;
                     own.asks_for(&mut loops);
@@ -1075,33 +1184,41 @@ fn normal(
                 }
             }
             for (foot, own) in footings.iter().zip(&claims.settings) {
+                if foot.is_empty() {
+                    continue;
+                }
                 let from = paths.len();
+                let line = job.line(Kind::Dense, index, 0, level, Some(own))?;
                 fill(
                     foot,
-                    flow.spacing + own.bottom_interface_spacing,
+                    line.flow.spacing + own.bottom_interface_spacing,
                     settings.dense_angle(),
                     Role::SupportInterface,
-                    &flow,
+                    &line.flow,
                     Laid::Base,
                     &mut paths,
                 )?;
                 own.asks_for(&mut paths[from..]);
+                line.ask(&mut paths[from..]);
             }
             // `tree_support_wall_count` is the walls of normal supports'
             // bodies too, one for any count (`with_sheath`).
-            let open = flow.spacing + settings.base_spacing;
-            if settings.tree_wall_count > 0 {
-                raft::sheathed(&base, open, settings.angle, &flow, Laid::Grid, &mut paths)?;
-            } else {
-                fill(
-                    &base,
-                    open,
-                    settings.angle,
-                    Role::Support,
-                    &flow,
-                    Laid::Base,
-                    &mut paths,
-                )?;
+            let slab = level.map(|level| &level.slab);
+            let bodies = std::iter::once((&base, 0))
+                .chain(slab.map(|slab| (&slab.areas, slab.down)))
+                .filter(|(areas, _)| !areas.is_empty());
+            for (areas, down) in bodies {
+                let from = paths.len();
+                let line = job.line(Kind::Body, index, down, level, None)?;
+                let (flow, angle) = (&line.flow, settings.angle);
+                let open = flow.spacing + settings.base_spacing;
+                if settings.tree_wall_count > 0 {
+                    raft::sheathed(areas, open, angle, flow, Laid::Grid, &mut paths)?;
+                } else {
+                    let role = Role::Support;
+                    fill(areas, open, angle, role, flow, Laid::Base, &mut paths)?;
+                }
+                line.ask(&mut paths[from..]);
             }
             for (((mut interface, own), dense), tops) in
                 (interfaces.into_iter().zip(&claims.settings).zip(&dense)).zip(&tops)
@@ -1121,18 +1238,23 @@ fn normal(
                 } else {
                     interlock::Woven::default()
                 };
-                woven.lay(own, stripe_line, &flow, &mut paths)?;
+                woven.lay(own, stripe_line, &nominal, &mut paths)?;
+                if interface.is_empty() {
+                    continue;
+                }
                 let from = paths.len();
+                let line = job.line(Kind::Dense, index, down, level, Some(own))?;
                 fill(
                     &interface,
-                    flow.spacing + own.interface_spacing,
+                    line.flow.spacing + own.interface_spacing,
                     settings.dense_angle(),
                     Role::SupportInterface,
-                    &flow,
+                    &line.flow,
                     Laid::Base,
                     &mut paths,
                 )?;
                 own.asks_for(&mut paths[from..]);
+                line.ask(&mut paths[from..]);
             }
             Ok((paths, area))
         })

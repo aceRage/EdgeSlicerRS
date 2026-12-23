@@ -496,6 +496,7 @@ mod tests {
             negative: None,
             filament: 1,
             given: true,
+            of_object: None,
             part: None,
             object: None,
             cut: None,

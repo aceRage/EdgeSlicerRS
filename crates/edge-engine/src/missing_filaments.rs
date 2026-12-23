@@ -1,0 +1,326 @@
+//! What is given a filament the project does not have (an object set to
+//! filament 14 of a project whose list was cut to 9) prints as the
+//! reference prints it, and is said.
+//!
+//! The reference takes the numbers back as it reads a project and as it
+//! lays out the print:
+//!
+//! - an object set to a filament past the last has none, and prints in
+//!   filament 1, or in those the process names for its features; a part or
+//!   a modifier set to one has none of its own either, and prints in its
+//!   object's (bbs_3mf.cpp `load_model_from_file`, "extruder" 0 past
+//!   `max_supported_filament_id_from_project_config`; in the window,
+//!   Model.cpp `ModelVolume::update_extruder_count`);
+//! - a height range set to one prints in filament 1, and so do walls, fills
+//!   and supports that name one (PrintObject.cpp
+//!   `region_config_from_model_volume`, `object_config_from_model_object`,
+//!   `clamp_exturder_to_default`);
+//! - an outer wall, a top or bottom surface, ironing or a brim that names
+//!   one goes back to what it follows (the same two, "0 = follow");
+//! - what is painted in one is not painted: it prints in the filament of
+//!   what it is painted on (PrintApply.cpp, `dropped_painted_states`);
+//! - a prime tower whose filament is one is laid as without it
+//!   (PrintConfig.cpp `normalize_fdm`; it goes by the number of nozzles
+//!   there, which `edge-tower` does not copy);
+//! - a change to one at a layer is a change to filament 1 (ToolOrdering.cpp
+//!   `assign_custom_gcodes`, CustomGCode.cpp `custom_tool_changes`).
+//!
+//! It says none of this but a line in its log for the paint. Here the job
+//! is renumbered before anything reads it, so that the tool order, the
+//! purges and the prime tower count what is printed, and each number that
+//! was asked for is listed with what asked for it.
+
+use std::collections::BTreeSet;
+
+use edge_3mf::{CustomKind, PartKind};
+use edge_config::{Settings, Value};
+
+use crate::Loaded;
+use crate::features::{KEYS, number};
+
+/// Settings beside the features' that name a filament a print is laid in.
+const OTHERS: [&str; 4] = [
+    "support_filament",
+    "support_interface_filament",
+    "brim_filament_id",
+    TOWER,
+];
+
+/// The filament the prime tower's wall and fill are laid in, 0 for none.
+const TOWER: &str = "wipe_tower_filament";
+
+/// What a setting that names a filament the project does not have goes to:
+/// filament 1, or 0, what it follows.
+pub(crate) fn instead(key: &str) -> usize {
+    match key {
+        "outer_wall_filament"
+        | "top_surface_filament"
+        | "bottom_surface_filament"
+        | "ironing_filament"
+        | "brim_filament_id"
+        | TOWER => 0,
+        _ => 1,
+    }
+}
+
+/// How many filaments a project's settings give it, none where they say
+/// nothing of any: such a model has as many as it prints in.
+pub(crate) fn project_has(settings: &Settings) -> Option<usize> {
+    let described = edge_config::filaments::described(settings)?;
+    Some(described.max(crate::regions::filaments_in(settings)))
+}
+
+/// The filament a part prints in that is set to `own`, in an object set to
+/// `object`, in a project that has `count` of them: the first of the two it
+/// has, else none, which is filament 1 ([`settle`]).
+pub(crate) fn given(
+    own: Option<usize>,
+    object: Option<usize>,
+    count: Option<usize>,
+) -> Option<usize> {
+    let has = 1..=count.unwrap_or(usize::MAX);
+    [own, object]
+        .into_iter()
+        .flatten()
+        .find(|filament| has.contains(filament))
+}
+
+/// Where an object, a part, a modifier prints instead.
+const FIRST: &str = "it prints in filament 1";
+const OBJECTS: &str = "it prints in its object's filament";
+const AROUND: &str = "it prints in the filament around it";
+
+fn has(count: usize) -> String {
+    match count {
+        1 => "it has one filament".to_owned(),
+        _ => format!("it has {count} filaments"),
+    }
+}
+
+/// An object as it is named in a note.
+fn called(name: &str) -> String {
+    match name.trim() {
+        "" => "an object without a name".to_owned(),
+        name => format!("\"{name}\""),
+    }
+}
+
+/// The notes, each once, in the order they came: copies of an object say
+/// the same.
+#[derive(Default)]
+struct Notes {
+    seen: BTreeSet<String>,
+    list: Vec<String>,
+}
+
+impl Notes {
+    fn add(&mut self, note: String) {
+        if self.seen.insert(note.clone()) {
+            self.list.push(note);
+        }
+    }
+
+    /// `what` is set to `filament`, and `prints` otherwise.
+    fn given(&mut self, what: &str, filament: usize, count: usize, prints: &str) {
+        self.add(format!(
+            "{what} is set to filament {filament}, which the project does not have ({}): {prints}",
+            has(count)
+        ));
+    }
+
+    /// `key` names `filament`, set for `what` (empty for the plate).
+    fn named(&mut self, key: &str, what: &str, filament: usize, count: usize) {
+        let becomes = match (key, instead(key)) {
+            (_, 1) => "filament 1 is used",
+            ("brim_filament_id", _) => "the brim prints in its object's filament",
+            ("outer_wall_filament", _) => "the outer wall prints in the walls' filament",
+            (TOWER, _) => "the prime tower is laid in the filaments that are changed to",
+            ("ironing_filament", _) => "ironing is laid in the filament of the surface it irons",
+            _ => "the surface prints in the outer wall's filament",
+        };
+        let of = if what.is_empty() {
+            String::new()
+        } else {
+            format!(" of {what}")
+        };
+        self.add(format!(
+            "{key}{of} is filament {filament}, which the project does not have ({}): {becomes}",
+            has(count)
+        ));
+    }
+}
+
+/// Takes the settings an object, a part or a range has for itself back to
+/// filaments there are.
+fn pairs(pairs: &mut [(String, String)], what: &str, count: usize, notes: &mut Notes) {
+    for (key, value) in pairs {
+        let filament = number(value);
+        if filament <= count {
+            continue;
+        }
+        if key == "extruder" {
+            notes.given(what, filament, count, FIRST);
+            "1".clone_into(value);
+        } else if KEYS.contains(&key.as_str()) || OTHERS.contains(&key.as_str()) {
+            notes.named(key, what, filament, count);
+            *value = instead(key).to_string();
+        }
+    }
+}
+
+/// Takes everything the model gives to a filament past `count` back to one
+/// the project has, and answers what was changed, as sentences.
+pub(crate) fn settle(loaded: &mut Loaded, count: usize) -> Vec<String> {
+    let count = count.max(1);
+    let mut notes = Notes::default();
+    // What is of an object that sets something else for itself is said by
+    // its own list, below, with its parts by name.
+    for body in &mut loaded.bodies {
+        let object = body.of_object.filter(|filament| *filament > count);
+        if body.part.is_none() && (object.is_some() || body.filament > count) {
+            let name = (body.object.and_then(|place| loaded.labels.get(place)))
+                .map_or("", |label| label.name.as_str());
+            let name = called(name);
+            if let Some(filament) = object {
+                notes.given(&name, filament, count, FIRST);
+            }
+            if body.filament > count && object != Some(body.filament) {
+                let what = format!("a part of {name}");
+                notes.given(&what, body.filament, count, OBJECTS);
+            }
+        }
+        if body.filament > count {
+            let given = given(None, body.of_object, Some(count));
+            body.given = given.is_some();
+            body.filament = given.unwrap_or(1);
+        }
+        body.of_object = body.of_object.filter(|filament| *filament <= count);
+    }
+    for object in &mut loaded.own {
+        let name = called(&object.name);
+        if let Some(filament) = object.filament.filter(|filament| *filament > count) {
+            notes.given(&name, filament, count, FIRST);
+            object.filament = None;
+        }
+        pairs(&mut object.settings, &name, count, &mut notes);
+        for volume in &mut object.volumes {
+            let kind = match volume.kind {
+                PartKind::Modifier => "the modifier",
+                PartKind::SupportBlocker => "the support blocker",
+                PartKind::SupportEnforcer => "the support enforcer",
+                _ => "the part",
+            };
+            let what = match volume.name.trim() {
+                "" => format!("{} of {name}", kind.replacen("the ", "a ", 1)),
+                own => format!("{kind} \"{own}\" of {name}"),
+            };
+            if let Some(filament) = volume.filament.filter(|filament| *filament > count) {
+                // Nothing is printed in a blocker's or an enforcer's.
+                match volume.kind {
+                    PartKind::Normal => notes.given(&what, filament, count, OBJECTS),
+                    PartKind::Modifier => notes.given(&what, filament, count, AROUND),
+                    _ => {}
+                }
+                volume.filament = None;
+            }
+            pairs(&mut volume.settings, &what, count, &mut notes);
+        }
+        for range in &mut object.ranges {
+            let mm = |z: f64| (z - object.bottom) * 1000.0;
+            let what = format!(
+                "the height range {} to {} mm of {name}",
+                mm(range.min_z).round() / 1000.0,
+                mm(range.max_z).round() / 1000.0
+            );
+            pairs(&mut range.settings, &what, count, &mut notes);
+        }
+    }
+    for painted in &mut loaded.painted {
+        let gone: BTreeSet<u8> = (painted.facets.iter())
+            .map(|facet| facet.filament)
+            .filter(|filament| usize::from(*filament) > count)
+            .collect();
+        if gone.is_empty() {
+            continue;
+        }
+        for facet in &mut painted.facets {
+            if usize::from(facet.filament) > count {
+                facet.filament = 0;
+            }
+        }
+        for filament in gone {
+            notes.add(format!(
+                "{} is painted in filament {filament}, which the project does not have ({}): what is painted in it prints as if it were not painted",
+                called(&painted.name),
+                has(count)
+            ));
+        }
+    }
+    (loaded.painted).retain(|painted| painted.facets.iter().any(|facet| facet.filament > 0));
+    // On a project of one filament no change is made at all, which
+    // `crate::layer_codes::switches` says.
+    if count > 1 {
+        for item in (loaded.custom_gcode.iter_mut()).flat_map(|info| &mut info.items) {
+            let filament = usize::try_from(item.extruder).unwrap_or(0);
+            if item.kind == CustomKind::ToolChange && filament > count {
+                notes.add(format!(
+                    "the filament change at {} mm is to filament {filament}, which the project does not have ({}): filament 1 is taken for it",
+                    (item.print_z * 1000.0).round() / 1000.0,
+                    has(count)
+                ));
+                item.extruder = 1;
+            }
+        }
+    }
+    notes.list
+}
+
+/// Takes the plate's own filaments for supports, the brim and the prime
+/// tower back to those the project has: which nozzle lays them, how high
+/// and how wide, and what is purged into them is asked in many places. The
+/// features' stay as they are, for [`crate::features::Features::within`]:
+/// a filament chosen for sparse infill is a choice, which paint leaves
+/// alone, also where the project does not have it (PrintApply.cpp
+/// `has_explicit_sparse_infill_filament` asks before the number is taken
+/// back).
+pub(crate) fn settle_plate(settings: &mut Settings, count: usize) {
+    for key in OTHERS {
+        if settings.text(key).map_or(0, number) > count.max(1) {
+            settings.insert(key, Value::One(instead(key).to_string()));
+        }
+    }
+}
+
+/// What the plate's own settings name for a feature and the project does
+/// not have, where the feature is asked for, as sentences.
+pub(crate) fn said(settings: &Settings, loaded: &Loaded, count: usize) -> Vec<String> {
+    let mut notes = Notes::default();
+    let on = |key: &str, off: &[&str]| {
+        let asked = |value: &str| !off.contains(&value.trim());
+        settings.text(key).is_some_and(asked)
+            || (loaded.own.iter())
+                .flat_map(|object| {
+                    let parts = object.volumes.iter().map(|volume| &volume.settings);
+                    let ranges = object.ranges.iter().map(|range| &range.settings);
+                    [&object.settings].into_iter().chain(parts).chain(ranges)
+                })
+                .flatten()
+                .any(|(name, value)| name == key && asked(value))
+    };
+    for key in KEYS.into_iter().chain(OTHERS) {
+        let filament = settings.text(key).map_or(0, number);
+        let asked = || match key {
+            "support_filament" | "support_interface_filament" => {
+                on("enable_support", &["0"]) || on("raft_layers", &["0"])
+            }
+            "brim_filament_id" => on("brim_type", &["no_brim"]),
+            "ironing_filament" => on("ironing_type", &["no ironing"]),
+            TOWER => on("enable_prime_tower", &["0"]),
+            _ => true,
+        };
+        if filament > count.max(1) && asked() {
+            notes.named(key, "", filament, count.max(1));
+        }
+    }
+    notes.list
+}
