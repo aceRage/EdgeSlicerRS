@@ -7678,6 +7678,41 @@ fn two_nozzles_take_a_photo_a_layer() {
     assert!(photos[1].0 > next_layer);
 }
 
+/// A photo whose template parks the head without saying where leaves the
+/// nozzle to be timed from where it was, as the reference's cooling reads
+/// it from the moves in the file (CoolingBuffer.cpp `m_current_pos`): the
+/// way back in from the corner of the bed is no time a layer cools in.
+#[test]
+fn a_layer_after_a_photo_is_slowed_as_one_without() {
+    // A closed wall is begun at the same place either way.
+    let loops = [wall(200.0, 200.0, 10.0, 0)];
+    let plan: Vec<Layer<'_>> = (1..=3)
+        .map(|index| Layer {
+            z: 0.2 * f64::from(index),
+            ..one_layer(&loops, &[0..1], &[])[0]
+        })
+        .collect();
+    let speeds = |template: &str| {
+        let mut settings = photographed(false);
+        for s in &mut settings {
+            s.time_lapse = Some((template.into(), Timelapse::TwoNozzles));
+            s.slow_down_for_layer_cooling = true;
+            s.slow_down_layer_time = 4.0;
+            s.slow_down_min_speed = 1.0;
+        }
+        let mut out = Vec::new();
+        write_tools(&mut out, &plan, &settings).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        (text.lines())
+            .filter(|line| word(line, 'X').is_some() && word(line, 'E') > Some(0.0))
+            .filter_map(|line| word(line, 'F'))
+            .collect::<Vec<_>>()
+    };
+    let still = speeds("M971 S11");
+    assert!(still.len() == 3 && still[1] < 1200.0, "{still:?}");
+    assert_eq!(speeds("M9711 M0 E1 S11"), still);
+}
+
 /// With a farthest-point timelapse: the photo nozzle printing the point
 /// farthest from the camera takes the photo there in passing, the head
 /// left where it is; where the other nozzle prints it, the photo is

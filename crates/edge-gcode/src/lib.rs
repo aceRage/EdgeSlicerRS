@@ -5708,11 +5708,13 @@ impl Writer<'_> {
             }
         }
         let text = text?;
+        // Reckoned from where the head is, before that is forgotten.
+        self.after_timelapse(&text, z + self.z_offset, true)?;
         if !inline && timelapse::moves_the_head(&text) {
             self.state.last_place = self.place();
             self.state.position = None;
         }
-        self.after_timelapse(&text, z + self.z_offset, true)
+        Ok(())
     }
 
     /// Marks the layer's photo on two nozzles as taken in passing or
@@ -5749,10 +5751,8 @@ impl Writer<'_> {
         // Its moves count towards the layer's time for cooling, as the
         // reference's cooling counts every move of the layer after its
         // first line (CoolingBuffer.cpp `parse`).
-        let from = self
-            .state
-            .position
-            .map_or([0.0, 0.0], |at| [unscaled(at.x), unscaled(at.y)]);
+        let [x, y, _] = self.starts_at(&self.state);
+        let from = [x, y];
         // Inside a change the head is where the change's template left it,
         // over the layer, and it is put back there, not down on the layer
         // (GCode.cpp `append_tcr`, which reads that height into the writer
@@ -8494,9 +8494,9 @@ impl Writer<'_> {
         let [x, y] = match (state.left_at, state.position) {
             (Some(at), _) => at,
             (None, Some(at)) => [self.gcode_x(at), self.gcode_y(at)],
-            (None, None) => [0.0; 2],
+            (None, None) => [state.last_place[0], state.last_place[1]],
         };
-        [x, y, state.height.unwrap_or(0.0)]
+        [x, y, state.height.unwrap_or(state.last_place[2])]
     }
 
     /// Notes where the layer's first line starts: one that begins with a
