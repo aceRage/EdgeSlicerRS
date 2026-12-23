@@ -42,6 +42,7 @@ const FLOW_WORDS = {
   label: 'Nozzle flow whose speeds are shown',
   readers: 'Printing with these values now: filament',
   noReaders: 'No filament prints with these values now.',
+  unknownReaders: 'Which filaments print with these values is settled while slicing, by the nozzle each is put on.',
   bothTip: 'A change is made for both flows.',
 };
 
@@ -752,7 +753,7 @@ function showFlows(book) {
       on: flows.flow === each.flow,
       set: each.changed,
       dots: each.filaments,
-      title: item ? '' : (each.filaments.length ? `${FLOW_WORDS.readers} ${each.filaments.join(', ')}` : FLOW_WORDS.noReaders),
+      title: item ? '' : (each.filaments.length ? `${FLOW_WORDS.readers} ${each.filaments.join(', ')}` : flows.known ? FLOW_WORDS.noReaders : FLOW_WORDS.unknownReaders),
       act: () => pickFlow(book, { flow: each.flow }),
     }));
     if (!item) nodes.push(button('both', FLOW_WORDS.both, { on: flows.flow === 'both', title: FLOW_WORDS.bothTip, act: () => pickBoth(book) }));

@@ -9208,3 +9208,48 @@ fn after_a_template_with_a_speed_of_its_own_the_next_move_says_its_speed() {
     assert!(crate::sets_speed("g1 x0 f18000"));
     assert!(!crate::sets_speed("G1 X0 ; F18000\nM106 F255\nG4 P300\n"));
 }
+
+/// GCodeProcessor.cpp `remaining_filament_change_lines`: a Bambu Lab
+/// printer's screen counts the changes down, from the end of its own start
+/// G-code to where its end G-code starts.
+#[test]
+fn a_bambu_printer_is_told_the_filament_changes_left() {
+    let bambu = PrintSettings {
+        bambu: true,
+        progress: true,
+        ..profile(&[
+            ("start", "T1\nG28\nT0"),
+            ("after", "T{layer_num % 2} H-1"),
+            ("end", "T5"),
+        ])
+    };
+    let told = |settings: &PrintSettings| -> Vec<(String, String)> {
+        let text = printed(4, settings);
+        assert!(!text.contains("_COUNT_CHANGES"));
+        let lines: Vec<&str> = text.lines().collect();
+        lines
+            .windows(2)
+            .filter(|pair| pair[1].starts_with("M73 E"))
+            .map(|pair| (pair[0].to_owned(), pair[1].to_owned()))
+            .collect()
+    };
+    let said = told(&bambu);
+    assert_eq!(said.len(), 3, "{said:?}");
+    for (index, (change, left)) in said.iter().enumerate() {
+        assert_eq!(change, &format!("T{} H-1", (index + 1) % 2));
+        assert_eq!(left, &format!("M73 E{}", 2 - index));
+    }
+    // No other printer, nor one that is to be told nothing (`disable_m73`).
+    for other in [
+        PrintSettings {
+            bambu: false,
+            ..bambu.clone()
+        },
+        PrintSettings {
+            progress: false,
+            ..bambu.clone()
+        },
+    ] {
+        assert!(told(&other).is_empty());
+    }
+}

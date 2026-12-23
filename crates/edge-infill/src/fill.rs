@@ -15,6 +15,8 @@ use crate::{marching, rectilinear};
 pub enum FillError {
     #[error(transparent)]
     Clip(#[from] ClipError),
+    #[error(transparent)]
+    Flow(#[from] edge_extrusion::FlowError),
     /// The loops a narrow solid area is filled with are walls of
     /// changing width, and are worked out as those are.
     #[error("the loops of a narrow solid area could not be worked out: {0}")]
@@ -80,9 +82,10 @@ pub struct FillParams {
     /// object asks for more than it has there and its pattern can be laid
     /// so ([`crate::Reinforcement`]).
     pub reinforced: Option<f64>,
-    /// Whether the lines of a grid, triangles, tri-hexagon, cubic or
-    /// quarter cubic pattern turn back where they would cross
-    /// (`sparse_infill_strategy` at `non_crossing`). False for any other.
+    /// Whether the lines of a grid, triangles, tri-hexagon, cubic,
+    /// quarter cubic, adaptive or support cubic pattern turn back where
+    /// they would cross (`sparse_infill_strategy` at `non_crossing`).
+    /// False for any other.
     pub non_crossing: bool,
     /// How many lines are laid beside one another where the sparse
     /// pattern has one (`fill_multiline`).
@@ -93,6 +96,9 @@ pub struct FillParams {
     /// Whether a gyroid comes round sooner with height the sparser it is
     /// (`gyroid_optimized`).
     pub gyroid_optimized: bool,
+    /// What a gyroid, TPMS-D or TPMS-FK that grows sparser inwards is
+    /// graded by on this layer; None where it is as dense all over.
+    pub graded: Option<crate::GradedLayer>,
     /// What adaptive or support cubic is laid from on this layer; None for
     /// any other pattern.
     pub octree: Option<crate::OctreeLayer>,
@@ -130,6 +136,22 @@ pub struct FillParams {
     pub z: f64,
     /// How far each set of a lateral lattice leans, in radians.
     pub lattice_leans: (f64, f64),
+    /// Whether fill turns with the object it is in (Fill.cpp `group_fills`,
+    /// "Align infill angle to model").
+    pub align_to_model: bool,
+    /// Whether the sparse fill, and the solid fill that is neither top nor
+    /// bottom, is laid about each connected body by itself (Fill.cpp
+    /// `infill_body`).
+    pub by_body: (bool, bool),
+    /// What the curves of tops and bottoms are laid about.
+    pub centre: SurfaceCentre,
+    /// Whether the square tops of 3D honeycomb's cells are filled.
+    pub closed_tops: bool,
+    /// Whether the sparse fill is mirrored left to right about the middle
+    /// of the object: a zigzag's alone.
+    pub mirrored: bool,
+    /// The bands of a locked zigzag, where the sparse pattern is one.
+    pub locked: Option<crate::Locked>,
     /// How far a cross zag's lines move sideways every second layer, mm.
     pub cross_step: f64,
     /// How steeply a lateral honeycomb's walls lean, in radians.
@@ -225,6 +247,7 @@ impl FillParams {
             | Pattern::AlignedLines
             | Pattern::ZigZag
             | Pattern::CrossZag
+            | Pattern::LockedZag
             | Pattern::CrossHatch
             | Pattern::Gyroid
             | Pattern::Honeycomb
@@ -452,7 +475,95 @@ pub fn fill(
     fill_from(surfaces, layer_index, params, &|_| Frame {
         origin: params.origin,
         bounds: None,
+        turned: 0.0,
+        body: None,
     })
+}
+
+/// What a spiral or a Hilbert curve on a top or a bottom is laid about
+/// (`center_of_surface_pattern`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfaceCentre {
+    /// Each surface by itself.
+    Surface,
+    /// The connected body it is of; a Hilbert curve, the object.
+    Model,
+    /// The object.
+    Assembly,
+}
+
+impl Frame {
+    /// Whether both are of one object: where it stands tells, and not what
+    /// else is said of it for one surface or another.
+    pub fn same_object(&self, other: &Self) -> bool {
+        (self.origin, self.bounds) == (other.origin, other.bounds)
+    }
+
+    /// The frame of the body alone, where there is one.
+    fn of_body(self) -> Self {
+        match self.body {
+            Some((low, high)) => Self {
+                origin: middle_of(low, high),
+                bounds: self.body,
+                ..self
+            },
+            None => self,
+        }
+    }
+}
+
+fn middle_of(low: Point2, high: Point2) -> Point2 {
+    Point2 {
+        x: (low.x + high.x) / 2,
+        y: (low.y + high.y) / 2,
+    }
+}
+
+/// The box a curve on a top or a bottom is laid by, in the frame turned
+/// back by `angle`; None for the surface's own (FillPlanePath.cpp
+/// `_fill_surface_single`).
+fn curve_box(
+    frame: Frame,
+    centre: SurfaceCentre,
+    curve: Curve,
+    angle: f64,
+) -> Option<(Point2, Point2)> {
+    let own = match (centre, frame.body) {
+        (SurfaceCentre::Model, Some(body)) if curve != Curve::Hilbert => Some(body),
+        _ => None,
+    };
+    let (middle, half) = match own {
+        Some((low, high)) => (
+            middle_of(low, high),
+            [(high.x - low.x) as f64 / 2.0, (high.y - low.y) as f64 / 2.0],
+        ),
+        None => {
+            let (low, high) = frame.bounds?;
+            let half = [(high.x - low.x) as f64 / 2.0, (high.y - low.y) as f64 / 2.0];
+            (frame.origin, half)
+        }
+    };
+    let half = match centre {
+        SurfaceCentre::Surface => return None,
+        SurfaceCentre::Model => {
+            let (sin, cos) = (angle.sin().abs(), angle.cos().abs());
+            [half[0] * cos + half[1] * sin, half[0] * sin + half[1] * cos]
+        }
+        // `extended_object_bounding_box`.
+        SurfaceCentre::Assembly => [half[0].max(half[1]) * 2f64.sqrt(); 2],
+    };
+    let middle = rotated(middle, -angle);
+    let half = half.map(|half| half.round() as Coord);
+    Some((
+        Point2 {
+            x: middle.x - half[0],
+            y: middle.y - half[1],
+        },
+        Point2 {
+            x: middle.x + half[0],
+            y: middle.y + half[1],
+        },
+    ))
 }
 
 /// The object a surface belongs to, as far as laying a sparse pattern in
@@ -466,6 +577,12 @@ pub struct Frame {
     /// the patterns laid over the whole object and cut to each area.
     /// Without them such a pattern is laid over the area's own bounds.
     pub bounds: Option<(Point2, Point2)>,
+    /// How far the object is turned from how it is modelled, in radians:
+    /// what fill turns by where [`FillParams::align_to_model`] asks.
+    pub turned: f64,
+    /// The box of the connected body the surface is of, where the object
+    /// is of more than one and some fill goes by that.
+    pub body: Option<(Point2, Point2)>,
 }
 
 /// As [`fill`], with the object each surface belongs to given by
@@ -479,6 +596,79 @@ pub fn fill_from(
     frame_of: &dyn Fn(&Surface) -> Frame,
 ) -> Result<Vec<ExtrusionPath>, FillError> {
     fill_within(surfaces, layer_index, params, frame_of, &[])
+}
+
+/// As [`fill_within`], the fill of each object turned as the object is.
+fn fill_with_the_model(
+    surfaces: &[Surface],
+    layer_index: usize,
+    params: &FillParams,
+    frame_of: &dyn Fn(&Surface) -> Frame,
+    no_overlap: &[ExPolygon],
+) -> Result<Vec<ExtrusionPath>, FillError> {
+    // Objects turned alike are filled together.
+    let mut alike: Vec<(f64, Vec<Surface>)> = Vec::new();
+    for surface in surfaces {
+        let turned = frame_of(surface).turned;
+        match alike.iter_mut().find(|(other, _)| *other == turned) {
+            Some((_, own)) => own.push(surface.clone()),
+            None => alike.push((turned, vec![surface.clone()])),
+        }
+    }
+    let flags = ExtrusionPath::LOOPED | ExtrusionPath::KEPT_WAY;
+    let (mut paths, mut parts) = (Vec::<ExtrusionPath>::new(), 0);
+    for (turned, own) in alike {
+        let with = FillParams {
+            align_to_model: false,
+            sparse_angle: params.sparse_angle + turned,
+            solid_angle: params.solid_angle + turned,
+            top_angle: params.top_angle.map(|angle| angle + turned),
+            bottom_angle: params.bottom_angle.map(|angle| angle + turned),
+            ..params.clone()
+        };
+        let mut laid = fill_within(&own, layer_index, &with, frame_of, no_overlap)?;
+        for path in &mut laid {
+            path.part += parts;
+        }
+        parts = (laid.iter().map(|path| path.part & !flags))
+            .max()
+            .unwrap_or(parts);
+        paths.append(&mut laid);
+    }
+    Ok(paths)
+}
+
+/// An area as it is in a mirror that stands at `about`, across x.
+fn mirrored(area: &ExPolygon, about: Coord) -> ExPolygon {
+    let ring = |ring: &edge_geom::Polygon| edge_geom::Polygon {
+        points: (ring.points.iter().rev())
+            .map(|p| Point2 {
+                x: 2 * about - p.x,
+                y: p.y,
+            })
+            .collect(),
+    };
+    ExPolygon {
+        contour: ring(&area.contour),
+        holes: area.holes.iter().map(ring).collect(),
+    }
+}
+
+/// What `lay` lays in an area; or, with a mirror, what it lays in the area
+/// as it is in there, brought back out (`symmetric_infill_y_axis`).
+fn laid_mirrored(
+    area: &ExPolygon,
+    about: Option<Coord>,
+    lay: impl FnOnce(&ExPolygon) -> Result<Vec<ExtrusionPath>, FillError>,
+) -> Result<Vec<ExtrusionPath>, FillError> {
+    let Some(about) = about else {
+        return lay(area);
+    };
+    let mut paths = lay(&mirrored(area, about))?;
+    for p in paths.iter_mut().flat_map(|path| &mut path.points) {
+        p.x = 2 * about - p.x;
+    }
+    Ok(paths)
 }
 
 /// As [`fill_from`], knowing the layer's fill area without its overlap
@@ -512,6 +702,39 @@ pub fn fill_within(
     frame_of: &dyn Fn(&Surface) -> Frame,
     no_overlap: &[ExPolygon],
 ) -> Result<Vec<ExtrusionPath>, FillError> {
+    if params.align_to_model {
+        return fill_with_the_model(surfaces, layer_index, params, frame_of, no_overlap);
+    }
+    if let Some(locked) = params.locked.as_ref().filter(|locked| locked.all) {
+        if params.density <= 0.0 {
+            return Ok(Vec::new());
+        }
+        let (whole, solid) = crate::locked_zag::all_sparse(surfaces)?;
+        let mut paths = Vec::new();
+        for (number, surface) in whole.iter().enumerate() {
+            let mut frame = frame_of(surface);
+            if params.by_body.0 {
+                frame = frame.of_body();
+            }
+            let about = params.mirrored.then_some(frame.origin.x);
+            let solid: Vec<ExPolygon> = match about {
+                Some(about) => solid.iter().map(|area| mirrored(area, about)).collect(),
+                None => solid.clone(),
+            };
+            paths.extend(laid_mirrored(&surface.area, about, |area| {
+                crate::locked_zag::fill(
+                    area,
+                    &solid,
+                    locked,
+                    layer_index,
+                    params,
+                    frame,
+                    number as u32 + 1,
+                )
+            })?);
+        }
+        return Ok(paths);
+    }
     let turned = |alternate: bool| {
         if alternate && layer_index % 2 == 1 {
             FRAC_PI_2
@@ -550,10 +773,22 @@ pub fn fill_within(
         Some((surfaces, narrow)) => (surfaces, narrow),
         None => (surfaces, &[]),
     };
+    // A sparse line's spacing as the reference has it, in `float`
+    // (`rounded_rectangle_extrusion_spacing`, `SurfaceFillParams`).
+    let float_spacing = |flow: &Flow| {
+        if (flow.spacing - params.sparse_spacing).abs() < 1e-12 {
+            f64::from(
+                flow.width as f32 - flow.height as f32 * (1.0 - 0.25 * std::f64::consts::PI) as f32,
+            )
+        } else {
+            f64::from(params.sparse_spacing as f32)
+        }
+    };
     // How sparse lines' ends are joined along the outline they are cut
     // to. Nothing is joined when the profile allows no join at all
     // (`infill_anchor_max` of zero), nor anchored.
-    let sparse_joining = |line: edge_geom::Coord| {
+    let sparse_joining = |flow: &Flow| {
+        let line = flow.scaled_spacing();
         let max_link = scaled(params.sparse_link_max);
         lines::Joining {
             max_link,
@@ -564,9 +799,9 @@ pub fn fill_within(
             },
             // FillBase.cpp `connect_infill`.
             min_link: if params.side_by_side > 1 {
-                line * params.side_by_side as Coord
+                float_spacing(flow) / 0.000_001 * params.side_by_side as f64
             } else {
-                0
+                0.0
             },
             half_width: line / 2,
             // FillBase.cpp `create_boundary_infill_graph`.
@@ -588,13 +823,55 @@ pub fn fill_within(
         // Each surface's lines are one part, laid together.
         let part = number as u32 + 1;
         let first_path = paths.len();
-        let frame = frame_of(surface);
+        let mut frame = frame_of(surface);
+        let by_body = match surface.kind {
+            // A graded pattern lies where the object is measured (FillBase.cpp
+            // `fill_surface`).
+            SurfaceKind::Sparse => {
+                params.by_body.0
+                    && (params.graded.as_ref()).is_none_or(|layer| layer.field(&frame).is_none())
+            }
+            SurfaceKind::Top | SurfaceKind::Bottom => false,
+            _ => params.by_body.1,
+        };
+        if by_body {
+            frame = frame.of_body();
+        }
         let origin = frame.origin;
         // (flow, role, line spacing in mm, how the lines end, directions)
         let (flow, role, spacing, lay, angles): (Flow, Role, f64, Lay, &[f64]) = match surface.kind
         {
             SurfaceKind::Sparse if params.density <= 0.0 => continue,
             SurfaceKind::Top if params.top_density <= 0.0 => continue,
+            SurfaceKind::Sparse if params.mirrored => {
+                let once = FillParams {
+                    mirrored: false,
+                    ..params.clone()
+                };
+                let laid = laid_mirrored(&surface.area, Some(origin.x), |area| {
+                    let area = Surface {
+                        area: area.clone(),
+                        ..surface.clone()
+                    };
+                    fill_from(&[area], layer_index, &once, &|_| frame)
+                })?;
+                paths.extend(laid.into_iter().map(|path| ExtrusionPath { part, ..path }));
+                continue;
+            }
+            SurfaceKind::Sparse if params.locked.is_some() => {
+                if let Some(locked) = &params.locked {
+                    paths.extend(crate::locked_zag::fill(
+                        &surface.area,
+                        &[],
+                        locked,
+                        layer_index,
+                        params,
+                        frame,
+                        part,
+                    )?);
+                }
+                continue;
+            }
             SurfaceKind::Sparse => match params.pattern {
                 Pattern::Lines if params.side_by_side == 1 => (
                     params.sparse,
@@ -812,8 +1089,17 @@ pub fn fill_within(
                 } else {
                     0.0
                 };
-                let first =
+                let mut first =
                     origin.y as f64 * cos - origin.x as f64 * sin + moved * edge_geom::UNITS_PER_MM;
+                let consistent = matches!(params.pattern, Pattern::ZigZag | Pattern::CrossZag);
+                // Rows begun from alternate ends are counted from the edge
+                // of a box round the object however it is turned
+                // (FillBase.cpp `extended_object_bounding_box`).
+                if let Some((low, high)) = frame.bounds.filter(|_| consistent) {
+                    let widest = (high.x - low.x).max(high.y - low.y) as f64;
+                    let row = scaled(spacing) as f64;
+                    first -= (0.5 * widest * std::f64::consts::SQRT_2 / row).ceil() * row;
+                }
                 // No join is too long: sparse lines have no limit there
                 // (Fill.cpp sets `link_max_length` only above 80% density).
                 let unlimited = edge_geom::Coord::MAX / 4;
@@ -826,7 +1112,7 @@ pub fn fill_within(
                     unlimited,
                     // The zigzags keep their joins on the same side
                     // from layer to layer.
-                    if matches!(params.pattern, Pattern::ZigZag | Pattern::CrossZag) {
+                    if consistent {
                         lines::Order::Consistent
                     } else {
                         lines::Order::Sweep
@@ -842,6 +1128,13 @@ pub fn fill_within(
                 }
             }
             Lay::Curved => {
+                // Laid apart as on a layer of the object's own height, also
+                // where the lines are thicker or wider.
+                let line_laid = flow;
+                let flow = Flow {
+                    spacing: params.sparse_spacing,
+                    ..flow
+                };
                 let line = flow.scaled_spacing();
                 let inside =
                     edge_clip::offset(std::slice::from_ref(&surface.area), -line / 2, Join::MITER)?;
@@ -882,7 +1175,22 @@ pub fn fill_within(
                 };
                 // A piece shorter than this is not worth laying.
                 let least = 0.8 * flow.spacing;
-                for area in &inside {
+                let graded =
+                    (params.graded.as_ref()).and_then(|layer| Some((layer, layer.field(&frame)?)));
+                // In shells, each area is parted and every part laid as an
+                // area of its own density.
+                let mut parts = Vec::with_capacity(inside.len());
+                for area in inside {
+                    let Some((layer, field)) = graded.filter(|(layer, _)| layer.in_shells()) else {
+                        parts.push((area, params.density));
+                        continue;
+                    };
+                    let laid = (params.density, flow.spacing);
+                    parts.extend(crate::graded::shells(field, layer, &area, origin, laid)?);
+                }
+                let graded = graded.filter(|(layer, _)| !layer.in_shells());
+                for (area, density) in &parts {
+                    let density = *density;
                     let area = edge_geom::ExPolygon {
                         contour: edge_geom::Polygon {
                             points: area.contour.points.iter().copied().map(turned).collect(),
@@ -942,28 +1250,78 @@ pub fn fill_within(
                             y: bounds.1.y + more,
                         },
                     );
+                    // Adaptive or support cubic whose lines turn back.
+                    let bounced = params.octree.is_some() && params.non_crossing;
+                    let graded_lines = graded.map(|(layer, field)| {
+                        let beside = params.side_by_side as Coord;
+                        let past = match params.pattern {
+                            Pattern::Gyroid => line * beside,
+                            _ => line * (beside + 1),
+                        };
+                        let bounds = (
+                            Point2 {
+                                x: bounds.0.x - past,
+                                y: bounds.0.y - past,
+                            },
+                            Point2 {
+                                x: bounds.1.x + past,
+                                y: bounds.1.y + past,
+                            },
+                        );
+                        let laid = crate::graded::Laid {
+                            pattern: params.pattern,
+                            density: params.density,
+                            spacing: flow.spacing,
+                            beside: params.side_by_side,
+                            angle,
+                        };
+                        crate::graded::lines(field, layer, &laid, bounds)
+                    });
                     let mut pattern = match params.pattern {
+                        _ if graded_lines.is_some() => graded_lines.unwrap_or_default(),
                         // Lines as the part's own cubes give them; turned
                         // with the part, not with the fill.
                         Pattern::AdaptiveCubic | Pattern::SupportCubic => {
                             let octree = params.octree.as_ref().ok_or(FillError::NoOctree)?;
-                            (octree.lines(&frame, back(first)).into_iter())
-                                .map(|(a, b)| vec![a, b])
-                                .collect()
+                            let lines = octree.lines(&frame, back(first));
+                            // Side by side to one another's middle; the
+                            // set they run along changes with the layer.
+                            let one = float_spacing(&flow) / 0.000_001;
+                            let apart = one * params.side_by_side as f64;
+                            let past = (4.0 * apart) as Coord;
+                            let cover = (
+                                Point2 {
+                                    x: bounds.0.x - past,
+                                    y: bounds.0.y - past,
+                                },
+                                Point2 {
+                                    x: bounds.1.x + past,
+                                    y: bounds.1.y + past,
+                                },
+                            );
+                            let paths = if bounced {
+                                let overlap = 0.5 * one;
+                                crate::bounce::paths(&lines, apart, overlap, layer_index % 3, cover)
+                            } else {
+                                None
+                            };
+                            paths.filter(|paths| !paths.is_empty()).unwrap_or_else(|| {
+                                lines.into_iter().map(|(a, b)| vec![a, b]).collect()
+                            })
                         }
                         Pattern::Lightning => {
                             let trees = params.lightning.as_ref().ok_or(FillError::NoLightning)?;
                             trees.lines(&frame, line / 2)
                         }
                         Pattern::Gyroid => {
-                            let density = params.density / count;
+                            let density = density / count;
                             let quicker = params.gyroid_optimized.then(|| {
                                 curves::gyroid_quicker(density, flow.spacing * count, flow.height)
                             });
                             curves::gyroid(past, flow.spacing, density, params.z, quicker)
                         }
                         Pattern::TpmsD => {
-                            curves::tpms_d(past, flow.spacing, params.density / count, params.z)
+                            curves::tpms_d(past, flow.spacing, density / count, params.z)
                         }
                         Pattern::TpmsFk => {
                             // Its lines close along the bounds, so those lie
@@ -982,7 +1340,7 @@ pub fn fill_within(
                             marching::tpms_fk(
                                 bounds,
                                 flow.spacing,
-                                params.density,
+                                density,
                                 params.side_by_side,
                                 params.z,
                             )
@@ -994,6 +1352,7 @@ pub fn fill_within(
                             params.z,
                             flow.height,
                             params.side_by_side,
+                            params.closed_tops,
                         ),
                         // A third of a turn on from each layer to the
                         // next, and a quarter on from the fill's
@@ -1098,12 +1457,20 @@ pub fn fill_within(
                         };
                         let copies =
                             |lines| crate::side_by_side::copies(lines, params.side_by_side, apart);
-                        pattern = if params.octree_crossing {
+                        pattern = if bounced {
+                            crate::side_by_side::outlines(
+                                pattern,
+                                params.side_by_side,
+                                float_spacing(&flow) / 0.000_001,
+                            )?
+                        } else if params.octree_crossing {
                             // Wall by wall, as the reference has them there
                             // (FillAdaptive.cpp `crossing_copies`).
-                            (pattern.into_iter())
-                                .flat_map(|wall| copies(vec![wall]))
-                                .collect()
+                            crate::side_by_side::walls(
+                                &pattern,
+                                params.side_by_side,
+                                float_spacing(&flow) / 0.000_001,
+                            )
                         } else {
                             copies(pattern)
                         };
@@ -1119,7 +1486,13 @@ pub fn fill_within(
                         _ => 0.0,
                     };
                     let mut pieces = edge_clip::clip_lines(&pattern, std::slice::from_ref(&area))?;
-                    if params.pattern == Pattern::TpmsFk {
+                    if bounced && params.side_by_side > 1 {
+                        pieces = crate::side_by_side::rejoined(
+                            pieces,
+                            &crate::side_by_side::starts(&pattern),
+                        );
+                    }
+                    if params.pattern == Pattern::TpmsFk || graded.is_some() {
                         pieces = marching::join_meeting_ends(pieces);
                     }
                     pieces.retain(|piece| {
@@ -1132,8 +1505,8 @@ pub fn fill_within(
                             .sum();
                         length >= scaled(least) as f64
                     });
-                    if params.octree.is_some() && !params.octree_crossing {
-                        let joining = sparse_joining(line);
+                    if params.octree.is_some() && !params.octree_crossing && !bounced {
+                        let joining = sparse_joining(&flow);
                         pieces = crate::hooks::join(
                             pieces,
                             &area,
@@ -1150,13 +1523,18 @@ pub fn fill_within(
                         {
                             lines::Joining::default()
                         }
-                        _ => sparse_joining(line),
+                        _ => sparse_joining(&flow),
                     };
                     // Several lines wide, a wall has twice the ends and
                     // which of them are joined matters more: the
                     // reference's own way.
                     let made = if params.side_by_side > 1 {
-                        lines::connected(pieces, std::slice::from_ref(&area), line as f64, joining)
+                        lines::connected(
+                            pieces,
+                            std::slice::from_ref(&area),
+                            float_spacing(&flow) / 0.000_001,
+                            joining,
+                        )
                     } else {
                         lines::paths_joined(&area, pieces, joining)
                     };
@@ -1164,7 +1542,7 @@ pub fn fill_within(
                         paths.push(ExtrusionPath {
                             points: points.into_iter().map(back).collect(),
                             role,
-                            flow,
+                            flow: line_laid,
                             in_turn: false,
                             part,
                         });
@@ -1193,7 +1571,14 @@ pub fn fill_within(
                 let angle = f64::from(angles[0] as f32 + std::f32::consts::FRAC_PI_2);
                 // Short of full density the spiral's turns lie that much
                 // further apart (FillPlanePath.cpp, `spacing / density`).
-                for chords in spiral_chords(&inside, angle, (flow.spacing, density), curve, order)?
+                let whole = match surface.kind {
+                    SurfaceKind::Top | SurfaceKind::Bottom => {
+                        curve_box(frame, params.centre, curve, angle)
+                    }
+                    _ => None,
+                };
+                for chords in
+                    spiral_chords(&inside, angle, (flow.spacing, density), curve, order, whole)?
                 {
                     for (index, points) in chords.into_iter().enumerate() {
                         paths.push(ExtrusionPath {
@@ -1219,22 +1604,14 @@ pub fn fill_within(
                 // the whole of it, cut to whole units, how far rows keep
                 // off the area's edge, and over the density per set of
                 // lines (a `float` too), how far apart the rows lie.
-                let ref_spacing = if (flow.spacing - params.sparse_spacing).abs() < 1e-12 {
-                    // `rounded_rectangle_extrusion_spacing`, in `float`.
-                    f64::from(
-                        flow.width as f32
-                            - flow.height as f32 * (1.0 - 0.25 * std::f64::consts::PI) as f32,
-                    )
-                } else {
-                    f64::from(params.sparse_spacing as f32)
-                };
+                let ref_spacing = float_spacing(&flow);
                 let scale = |mm: f64| mm / 0.000_001;
                 let inset = (scale(-0.5 * ref_spacing) as f32) as Coord;
                 let line_width = scale(ref_spacing) as Coord;
                 let inside =
                     edge_clip::offset(std::slice::from_ref(&surface.area), inset, Join::MITER)?;
                 let line = flow.scaled_spacing();
-                let joining = sparse_joining(line);
+                let joining = sparse_joining(&flow);
                 if params.non_crossing {
                     let made = turned_back(
                         &surface.area,
@@ -1566,11 +1943,7 @@ fn turned_back(
     }
     let mut pieces = edge_clip::clip_lines(&rows, &inside)?;
     if params.side_by_side > 1 {
-        let starts: Vec<Point2> = (rows.iter())
-            .filter(|row| row.first() == row.last())
-            .filter_map(|row| row.first().copied())
-            .collect();
-        pieces = crate::side_by_side::rejoined(pieces, &starts);
+        pieces = crate::side_by_side::rejoined(pieces, &crate::side_by_side::starts(&rows));
     }
     pieces.retain(|piece| {
         let length: f64 = (piece.windows(2))
@@ -1888,7 +2261,7 @@ fn rotated(point: Point2, angle: f64) -> Point2 {
 /// `_fill_surface_single`, for a solid surface with
 /// `center_of_surface_pattern` at `each_surface`): the area is turned by
 /// `-angle`, a spiral laid about the middle of its bounds (grown by
-/// `SCALED_EPSILON`), a Hilbert curve from their least corner, and cut to
+/// `SCALED_EPSILON`) or `whole`, a Hilbert curve from their least corner, and cut to
 /// it, and the pieces turned back. Up to half density they are joined along
 /// the area's outline, however far that is (`connect_infill`, with
 /// `anchor_length_max` 1000 mm for solid fill), and no order holds.
@@ -1906,6 +2279,7 @@ fn spiral_chords(
     (spacing, density): (f64, f64),
     curve: Curve,
     order: SpiralOrder,
+    whole: Option<(Point2, Point2)>,
 ) -> Result<Vec<Vec<Vec<Point2>>>, FillError> {
     /// libslic3r's `SCALED_EPSILON`.
     const SCALED_EPSILON: i64 = 100;
@@ -1955,7 +2329,7 @@ fn spiral_chords(
                 y: high.y + SCALED_EPSILON,
             },
         );
-        let pattern = curves::plane_path(curve, bounds, spacing, density, None);
+        let pattern = curves::plane_path(curve, whole.unwrap_or(bounds), spacing, density, None);
         if pattern.first().is_none_or(|line| line.len() < 2) {
             continue;
         }
@@ -1969,7 +2343,7 @@ fn spiral_chords(
             let joining = lines::Joining {
                 max_link: scaled(LONGEST_LINK),
                 anchor: scaled(LONGEST_LINK),
-                min_link: 0,
+                min_link: 0.0,
                 half_width: line / 2,
                 beside: (0.8 * line as f64) as i64,
                 beside_clip: (1.7 * line as f64) as i64,
@@ -2617,6 +2991,7 @@ mod tests {
             side_by_side: 1,
             octree_crossing: false,
             gyroid_optimized: false,
+            graded: None,
             octree: None,
             lightning: None,
             density,
@@ -2638,6 +3013,12 @@ mod tests {
             origin: Point2::from_mm(0.0, 0.0),
             z: 0.2,
             lattice_leans: (-FRAC_PI_2 / 2.0, FRAC_PI_2 / 2.0),
+            align_to_model: false,
+            by_body: (false, false),
+            centre: SurfaceCentre::Surface,
+            closed_tops: false,
+            mirrored: false,
+            locked: None,
             cross_step: 0.4,
             overhang_lean: 60f64.to_radians(),
             top_joined: false,
@@ -3190,6 +3571,228 @@ mod tests {
     }
 
     #[test]
+    fn a_zigzags_rows_are_counted_from_the_objects_edge() {
+        // Rows 2 mm apart; the box round the object grows by one of them
+        // each way, and by two.
+        let mut own = params(Pattern::ZigZag, 0.2);
+        own.sparse_spacing = 0.4;
+        let laid = |rows: f64| {
+            let half = (20.5 + rows) * 2.0 / std::f64::consts::SQRT_2;
+            let frame = Frame {
+                origin: Point2::from_mm(20.0, 20.0),
+                bounds: Some((
+                    Point2::from_mm(20.0 - half, 20.0 - half),
+                    Point2::from_mm(20.0 + half, 20.0 + half),
+                )),
+                turned: 0.0,
+                body: None,
+            };
+            fill_from(&[surface(SurfaceKind::Sparse, 40.0)], 0, &own, &|_| frame).unwrap()
+        };
+        assert_ne!(laid(0.0), laid(1.0));
+        assert_eq!(laid(0.0), laid(2.0));
+    }
+
+    #[test]
+    fn a_mirrored_zigzag_is_the_mirrored_parts_own() {
+        // A wedge, and the same wedge seen in a mirror at the object's
+        // middle: each is filled as the other's image.
+        let wedge = |flip: bool| {
+            let at = |x: f64, y: f64| Point2::from_mm(if flip { 40.0 - x } else { x }, y);
+            let mut points = vec![at(2.0, 2.0), at(38.0, 2.0), at(2.0, 30.0)];
+            if flip {
+                points.reverse();
+            }
+            let mut wedge = surface(SurfaceKind::Sparse, 40.0);
+            wedge.area.contour.points = points;
+            wedge
+        };
+        let frame = Frame {
+            origin: Point2::from_mm(20.0, 20.0),
+            bounds: Some((Point2::from_mm(0.0, 0.0), Point2::from_mm(40.0, 40.0))),
+            turned: 0.0,
+            body: None,
+        };
+        for pattern in [Pattern::ZigZag, Pattern::CrossZag] {
+            let laid = |mirrored: bool, flip: bool| {
+                let own = FillParams {
+                    mirrored,
+                    ..params(pattern, 0.2)
+                };
+                fill_from(&[wedge(flip)], 2, &own, &|_| frame).unwrap()
+            };
+            let (seen, plain) = (laid(true, true), laid(false, false));
+            assert!(!seen.is_empty());
+            assert_eq!(seen.len(), plain.len());
+            for (seen, plain) in seen.iter().zip(&plain) {
+                let back: Vec<Point2> = (seen.points.iter())
+                    .map(|p| Point2 {
+                        x: 40_000_000 - p.x,
+                        y: p.y,
+                    })
+                    .collect();
+                assert_eq!(back, plain.points, "{pattern:?}");
+            }
+            assert_ne!(laid(true, false), plain);
+        }
+    }
+
+    #[test]
+    fn fill_turns_with_the_object_it_is_in() {
+        // Two squares of two objects, the second turned by 30 degrees.
+        let moved = |kind: SurfaceKind| {
+            let mut other = surface(kind, 20.0);
+            for point in &mut other.area.contour.points {
+                point.x += 50_000_000;
+            }
+            [surface(kind, 20.0), other]
+        };
+        let frame = |surface: &Surface| {
+            let second = surface.area.contour.points[0].x >= 50_000_000;
+            Frame {
+                origin: Point2::from_mm(if second { 60.0 } else { 10.0 }, 10.0),
+                bounds: None,
+                turned: if second { 30f64.to_radians() } else { 0.0 },
+                body: None,
+            }
+        };
+        let own = FillParams {
+            sparse_angle: 45f64.to_radians(),
+            top_angle: Some(20f64.to_radians()),
+            align_to_model: true,
+            ..params(Pattern::Lines, 0.2)
+        };
+        for (kind, plain) in [(SurfaceKind::Sparse, 45.0), (SurfaceKind::Top, 20.0)] {
+            let laid = |align_to_model: bool| {
+                let own = FillParams {
+                    align_to_model,
+                    ..own.clone()
+                };
+                fill_from(&moved(kind), 0, &own, &frame).unwrap()
+            };
+            // The direction of each square's longest line, in degrees.
+            let along = |paths: &[ExtrusionPath], second: bool| {
+                (paths.iter())
+                    .flat_map(|path| path.points.windows(2))
+                    .filter(|ends| (ends[0].x >= 50_000_000) == second)
+                    .map(|ends| {
+                        let (dx, dy) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+                        let (dx, dy) = (dx as f64, dy as f64);
+                        let angle = dy.atan2(dx).to_degrees().rem_euclid(180.0);
+                        (dx.hypot(dy), angle)
+                    })
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+                    .unwrap()
+                    .1
+            };
+            let (as_laid, with) = (laid(false), laid(true));
+            assert!((along(&as_laid, true) - along(&as_laid, false)).abs() < 0.1);
+            assert!((along(&with, false) - along(&as_laid, false)).abs() < 0.1);
+            assert!((along(&with, true) - along(&as_laid, true) - 30.0).abs() < 0.1);
+            assert!((along(&as_laid, false) - plain).abs() < 0.1, "{kind:?}");
+            // Each surface's lines are still told from the other's.
+            let parts = |second: bool| -> std::collections::BTreeSet<u32> {
+                (with.iter())
+                    .filter(|path| (path.points[0].x >= 50_000_000) == second)
+                    .map(|path| path.part)
+                    .collect()
+            };
+            assert!(parts(false).is_disjoint(&parts(true)));
+        }
+    }
+
+    #[test]
+    fn separate_bodies_are_filled_each_about_its_own_middle() {
+        // A square of an object whose middle is elsewhere, and the square
+        // by itself as an object.
+        let mm = Point2::from_mm;
+        let body = Some((mm(0.0, 0.0), mm(20.0, 20.0)));
+        let part = Frame {
+            origin: mm(33.3, 27.7),
+            bounds: Some((mm(0.0, 0.0), mm(66.6, 55.4))),
+            turned: 0.0,
+            body,
+        };
+        let alone = Frame {
+            origin: mm(10.0, 10.0),
+            bounds: body,
+            turned: 0.0,
+            body: None,
+        };
+        for pattern in [Pattern::Grid, Pattern::Gyroid, Pattern::Octagram] {
+            for (kind, by_body) in [
+                (SurfaceKind::Sparse, (true, false)),
+                (SurfaceKind::InternalSolid, (false, true)),
+            ] {
+                let laid = |by_body: (bool, bool), frame: Frame| {
+                    let own = FillParams {
+                        by_body,
+                        solid_joined: false,
+                        ..params(pattern, 0.2)
+                    };
+                    fill_from(&[surface(kind, 20.0)], 0, &own, &|_| frame).unwrap()
+                };
+                assert_eq!(laid(by_body, part), laid((false, false), alone));
+                if kind == SurfaceKind::Sparse {
+                    assert_ne!(laid((false, true), part), laid(by_body, part));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tops_curve_is_laid_about_the_body_or_the_object() {
+        let mm = Point2::from_mm;
+        let frame = Frame {
+            origin: mm(50.0, 40.0),
+            bounds: Some((mm(0.0, 0.0), mm(100.0, 80.0))),
+            turned: 0.0,
+            body: Some((mm(0.0, 0.0), mm(30.0, 10.0))),
+        };
+        let turn = std::f64::consts::FRAC_PI_2;
+        let about = |centre, curve| {
+            curve_box(frame, centre, curve, turn).map(|(low, high)| {
+                let size = ((high.x - low.x) as f64 / 1e6, (high.y - low.y) as f64 / 1e6);
+                let middle = rotated(middle_of(low, high), turn);
+                let mm = |v: Coord| (v as f64 / 1e6).round();
+                (mm(middle.x), mm(middle.y), size.0.round(), size.1.round())
+            })
+        };
+        use SurfaceCentre::{Assembly, Model, Surface};
+        assert_eq!(about(Surface, Curve::Octagram), None);
+        // The box is turned back with the area.
+        assert_eq!(about(Model, Curve::Octagram), Some((15.0, 5.0, 10.0, 30.0)));
+        // A Hilbert curve goes by the object all the same.
+        assert_eq!(
+            about(Model, Curve::Hilbert),
+            Some((50.0, 40.0, 80.0, 100.0))
+        );
+        assert_eq!(
+            about(Assembly, Curve::Archimedean),
+            Some((50.0, 40.0, 141.0, 141.0))
+        );
+    }
+
+    #[test]
+    fn curves_lie_apart_by_the_objects_own_lines() {
+        // On a layer with wider lines, as the first, they are the same.
+        for pattern in [Pattern::Gyroid, Pattern::Honeycomb, Pattern::TpmsFk] {
+            let own = params(pattern, 0.2);
+            let mut wide = own.clone();
+            wide.sparse = Flow::new(0.7, own.sparse.height, 0.4).unwrap();
+            let laid = |params: &FillParams| {
+                fill(&[surface(SurfaceKind::Sparse, 30.0)], 0, params).unwrap()
+            };
+            let (own, wide) = (laid(&own), laid(&wide));
+            assert_eq!(own.len(), wide.len());
+            for (own, wide) in own.iter().zip(&wide) {
+                assert_eq!(own.points, wide.points, "{pattern:?}");
+                assert_eq!(wide.flow.width, 0.7);
+            }
+        }
+    }
+
+    #[test]
     fn a_curve_over_the_plane_is_laid_over_the_whole_object() {
         // A 20 mm square in the corner of an object 100 mm across: told
         // of the object, the curve is the object's, cut to the square.
@@ -3206,6 +3809,8 @@ mod tests {
             fill_from(std::slice::from_ref(&square), 0, &params, &|_| Frame {
                 origin,
                 bounds,
+                turned: 0.0,
+                body: None,
             })
             .unwrap()
         };
@@ -3732,6 +4337,8 @@ mod tests {
         let frame = |_: &Surface| Frame {
             origin: Point2::from_mm(0.0, 0.0),
             bounds: None,
+            turned: 0.0,
+            body: None,
         };
         let gaps = |kind, target, inside: bool| -> Vec<ExtrusionPath> {
             let surface = wedge(kind);
@@ -3896,6 +4503,8 @@ mod tests {
         let frame = |_: &Surface| Frame {
             origin: Point2::from_mm(0.0, 0.0),
             bounds: None,
+            turned: 0.0,
+            body: None,
         };
         // Separate lines, swept in order, under a top.
         let params = FillParams {
@@ -3974,6 +4583,8 @@ mod tests {
                 &|_| Frame {
                     origin: thin.origin,
                     bounds: None,
+                    turned: 0.0,
+                    body: None,
                 },
                 &[area[0].area.clone()],
             )
@@ -4087,6 +4698,8 @@ mod tests {
         let frame = |_: &Surface| Frame {
             origin: Point2::from_mm(0.0, 0.0),
             bounds: None,
+            turned: 0.0,
+            body: None,
         };
         let gaps = |density: f64, layer: usize| {
             let asked = FillParams {
@@ -4313,6 +4926,8 @@ mod tests {
         let frame = |_: &Surface| Frame {
             origin: params.origin,
             bounds: None,
+            turned: 0.0,
+            body: None,
         };
         let mask = [square(40.0, 80.0)];
         let length = |params: &FillParams, high: bool| -> f64 {

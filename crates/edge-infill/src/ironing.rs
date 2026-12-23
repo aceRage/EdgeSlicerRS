@@ -625,23 +625,23 @@ pub fn ironing_areas(
 /// order given (the reference's unsorted collection of extrusions for an
 /// area). `origin_of` gives the middle of the object an area belongs to,
 /// which its lines are placed by, as a solid fill's that is not fitted
-/// to its area are. Areas are numbered from `first_part` for the writer.
+/// to its area are, and how far they turn with it, in radians. Areas are numbered from `first_part` for the writer.
 pub fn iron(
     areas: &[ExPolygon],
     layer_index: usize,
     ironing: &Ironing,
-    origin_of: &dyn Fn(&ExPolygon) -> Point2,
+    origin_of: &dyn Fn(&ExPolygon) -> (Point2, f64),
     first_part: u32,
 ) -> Result<Vec<ExtrusionPath>, ClipError> {
     let mut paths = Vec::new();
     for (number, area) in areas.iter().enumerate() {
         let part = first_part + number as u32;
-        let origin = origin_of(area);
+        let (origin, turned) = origin_of(area);
         let lines = match ironing.pattern {
             IroningPattern::Rectilinear => rectilinear(
                 area,
                 ironing.spacing,
-                ironing.direction(layer_index),
+                ironing.direction(layer_index) + turned,
                 origin,
             )?,
             IroningPattern::Concentric => concentric::loops(
@@ -696,7 +696,7 @@ pub fn iron_ramped(
     areas: &[ExPolygon],
     layer_index: usize,
     ironing: &Ironing,
-    origin_of: &dyn Fn(&ExPolygon) -> Point2,
+    origin_of: &dyn Fn(&ExPolygon) -> (Point2, f64),
     first_part: u32,
     ramp: &FlowRamp,
 ) -> Result<Vec<ExtrusionPath>, ClipError> {
@@ -719,12 +719,12 @@ pub fn iron_ramped(
     for (number, area) in areas.iter().enumerate() {
         let part = first_part + number as u32;
         let reverse = mirrored && centre_y(area) > front_y;
-        let origin = origin_of(area);
+        let (origin, turned) = origin_of(area);
         let mut lines = match ironing.pattern {
             IroningPattern::Rectilinear => rectilinear(
                 area,
                 ironing.spacing,
-                ironing.direction(layer_index),
+                ironing.direction(layer_index) + turned,
                 origin,
             )?,
             IroningPattern::Concentric => concentric::loops(

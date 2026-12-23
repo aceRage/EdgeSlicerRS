@@ -1372,6 +1372,56 @@ fn matched_supports_stay_with_a_nozzle_that_lays_their_lines() {
     assert!(notes.len() == 1 && notes[0].contains("printed in filament 1, whose nozzle"));
 }
 
+/// The bands of a locked zigzag keep their widths in slabs, and what it lays
+/// in place of the solid surfaces is as high as the slab.
+#[test]
+fn a_locked_zigzags_bands_keep_their_widths_in_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocks = [[130.0, 150.0], [175.0, 195.0]]
+        .iter()
+        .flat_map(|[from, to]| cuboid([*from, 150.0, 0.0], [*to, 172.0, 6.0]));
+    let path = dir.path().join("blocks.stl");
+    let mesh = Mesh::from_triangle_soup(blocks);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let both = model.objects()[0].id();
+    model.split_to_objects(None, both).unwrap();
+    let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
+    for (at, id) in ids.iter().enumerate() {
+        model.set_filament(None, *id, at + 1).unwrap();
+    }
+    for all in ["0", "1"] {
+        let own = [
+            ("sparse_infill_pattern", "lockedzag"),
+            ("skin_infill_line_width", "0.9"),
+            ("skeleton_infill_line_width", "1"),
+            ("infill_instead_top_bottom_surfaces", all),
+        ]
+        .map(|(key, value)| (key.to_owned(), Some(value.to_owned())));
+        model.set_object_settings(None, ids[0], &own).unwrap();
+        let text = sliced(&model, "{}").unwrap();
+        let (mut height, mut sparse) = (0.0, false);
+        let mut widths = std::collections::BTreeSet::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("; LAYER_HEIGHT: ") {
+                height = rest.trim().parse::<f64>().unwrap();
+            } else if let Some(rest) = line.strip_prefix("; FEATURE: ") {
+                sparse = rest.trim() == "Sparse infill";
+            } else if let Some(rest) = line.strip_prefix("; LINE_WIDTH: ")
+                && sparse
+                && height > 0.35
+            {
+                widths.insert(rest.trim().to_owned());
+            }
+        }
+        assert_eq!(
+            widths.into_iter().collect::<Vec<_>>(),
+            ["0.9", "1"],
+            "{all}"
+        );
+    }
+}
+
 /// Nothing is held up under a bridge a slab lays, whichever of the slab's
 /// layers it begins on. Where it is the first one the reference finds no
 /// walls and no fill on it, and holds the whole bridge up.
@@ -1390,24 +1440,46 @@ fn no_support_goes_under_a_bridge_laid_in_slabs() {
         model.split_to_objects(None, both).unwrap();
         let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
         assert_eq!(ids.len(), 2);
+        let first = ids[0];
         for (at, id) in ids.into_iter().enumerate() {
             model.set_filament(None, id, at + 1).unwrap();
         }
-        let held = |set: &str| !supports_of(&sliced(&model, set).unwrap()).is_empty();
+        let held = |model: &Model, set: &str| !supports_of(&sliced(model, set).unwrap()).is_empty();
         let normal = r#""enable_support": "1", "support_type": "normal(auto)""#;
-        assert!(held(&format!("{{{normal}}}")), "{under}");
+        assert!(held(&model, &format!("{{{normal}}}")), "{under}");
         assert!(
-            !held(&format!(r#"{{{normal}, "bridge_no_support": "1"}}"#)),
+            !held(
+                &model,
+                &format!(r#"{{{normal}, "bridge_no_support": "1"}}"#)
+            ),
             "{under}"
         );
         let tree = r#""enable_support": "1", "support_type": "tree(auto)""#;
         // The deck is 25 mm deep, and a short bridge is short both ways.
         assert!(
-            held(&format!(r#"{{{tree}, "max_bridge_length": "20"}}"#)),
+            held(&model, &format!(r#"{{{tree}, "max_bridge_length": "20"}}"#)),
             "{under}"
         );
         assert!(
-            !held(&format!(r#"{{{tree}, "max_bridge_length": "30"}}"#)),
+            !held(&model, &format!(r#"{{{tree}, "max_bridge_length": "30"}}"#)),
+            "{under}"
+        );
+        // Laid as a locked zigzag's skin it is no bridge, and is held up.
+        let own = [
+            ("sparse_infill_pattern", "lockedzag"),
+            ("infill_instead_top_bottom_surfaces", "1"),
+        ]
+        .map(|(key, value)| (key.to_owned(), Some(value.to_owned())));
+        model.set_object_settings(None, first, &own).unwrap();
+        assert!(
+            held(
+                &model,
+                &format!(r#"{{{normal}, "bridge_no_support": "1"}}"#)
+            ),
+            "{under}"
+        );
+        assert!(
+            held(&model, &format!(r#"{{{tree}, "max_bridge_length": "30"}}"#)),
             "{under}"
         );
     }

@@ -22,7 +22,7 @@
 //! reaches a wall's width onto what is under them.
 
 use edge_clip::Join;
-use edge_geom::{Coord, ExPolygon, Polygon, scaled};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 
 use crate::{Error, Params, SAFETY_OFFSET, bridge_detector::BridgeDetector};
 
@@ -53,6 +53,9 @@ pub struct Counterbore {
     /// `relative_bridge_angle`): what can be spanned is then judged
     /// that way round alone.
     pub fixed_angle: Option<f64>,
+    /// Whether that direction turns with the object
+    /// (`align_infill_direction_to_model`).
+    pub align_to_model: bool,
     /// What is added to the direction found for a bridge, in radians
     /// (`bridge_angle` with `relative_bridge_angle`).
     pub added_angle: f64,
@@ -145,6 +148,7 @@ pub fn split_counterbores(
     lower: &[ExPolygon],
     params: &Params,
     bore: &Counterbore,
+    turned_at: &dyn Fn(Point2) -> f64,
 ) -> Result<Counterbores, Error> {
     let join = Join::MITER;
     let spacing = params.inner.scaled_spacing();
@@ -204,9 +208,14 @@ pub fn split_counterbores(
             // the bridge algorithm)": a detector for each island, with
             // lines a quarter of a wall apart.
             let mut bridgeable: Vec<ExPolygon> = Vec::new();
+            let fixed_angle = bore.fixed_angle.map(|angle| {
+                let at = surface.contour.points.first();
+                let turned = at.filter(|_| bore.align_to_model);
+                angle + turned.map_or(0.0, |&at| turned_at(at))
+            });
             for island in &filtered {
                 let detector = BridgeDetector::new(island, &support, spacing / 4)?;
-                if let Some(angle) = detector.detect_angle(bore.fixed_angle)? {
+                if let Some(angle) = detector.detect_angle(fixed_angle)? {
                     bridgeable.extend(detector.coverage(angle)?);
                 }
             }
@@ -387,7 +396,6 @@ pub fn split_counterbores(
 
 #[cfg(test)]
 mod tests {
-    use edge_geom::Point2;
 
     use super::*;
     use crate::WallSettings;
@@ -443,13 +451,14 @@ mod tests {
         Counterbore {
             mode,
             fixed_angle: None,
+            align_to_model: false,
             added_angle: 0.0,
             unprintable: 0.4 / 3.0,
         }
     }
 
     fn split(layer: &[ExPolygon], lower: &[ExPolygon], mode: CounterboreMode) -> Counterbores {
-        split_counterbores(layer, lower, &params(), &bore(mode)).unwrap()
+        split_counterbores(layer, lower, &params(), &bore(mode), &|_| 0.0).unwrap()
     }
 
     /// A hole 4 mm square over one 12 mm by 8 mm: the wide hole is
@@ -622,9 +631,10 @@ mod tests {
         // Along x, the long way: the slot then runs along x.
         let along_x = Counterbore {
             fixed_angle: Some(0.0001),
+            align_to_model: false,
             ..bore(CounterboreMode::Partial)
         };
-        let made = split_counterbores(&layer, &lower, &params(), &along_x).unwrap();
+        let made = split_counterbores(&layer, &lower, &params(), &along_x, &|_| 0.0).unwrap();
         assert_eq!(made.bridged.len(), 2, "{:?}", made.bridged);
         assert!(overlap(&made.bridged, &[solid(-6.0, -1.5, 6.0, 1.5)]) < 1e-6);
         assert!(overlap(&made.bridged, &[solid(-6.0, 2.6, 6.0, 4.0)]) > 12.0 * 1.4 - 0.5);

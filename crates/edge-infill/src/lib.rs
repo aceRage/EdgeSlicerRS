@@ -10,6 +10,7 @@
 //! turned to cross them, as `PrintObject::bridge_over_infill` does.
 
 mod anchored;
+mod bounce;
 mod bridges;
 mod combine;
 mod concentric;
@@ -18,12 +19,14 @@ mod counterbore;
 mod curves;
 mod cxx_sort;
 mod fill;
+mod graded;
 mod growth;
 mod hooks;
 mod internal_bridges;
 mod ironing;
 mod lightning;
 pub mod lines;
+mod locked_zag;
 mod marching;
 mod narrow;
 mod octree;
@@ -44,13 +47,14 @@ pub use concentric::{Follow, LoopOrder, Loops};
 pub use counterbore::bridge_counterbores;
 pub use curves::Curve;
 pub use fill::{
-    FillError, FillParams, Frame, GapFillTarget, SolidLines, append_parts, fill, fill_from,
-    fill_layer, fill_under_tops, fill_within,
+    FillError, FillParams, Frame, GapFillTarget, SolidLines, SurfaceCentre, append_parts, fill,
+    fill_from, fill_layer, fill_under_tops, fill_within,
 };
+pub use graded::{Graded, GradedFields, GradedLayer, GradedMode, GradedObject, Gradient};
 pub use growth::{Growth, GrowthDirection};
 pub use internal_bridges::{
     BridgeDirection, BridgeTurn, InternalBridgeFilter, OverInfill, WorthBridging,
-    bridge_over_infill_by, second_internal_bridges, worth_bridging,
+    bridge_over_infill_by, second_internal_bridges, with_the_model, worth_bridging,
 };
 pub use ironing::{
     FlowRamp, IronedLayer, IronedSurface, Ironing, IroningPattern, IroningSettings, IroningType,
@@ -59,8 +63,9 @@ pub use ironing::{
 pub use lightning::{
     Lightning, LightningHow, LightningLayer, LightningObject, sparse_under_bridges,
 };
+pub use locked_zag::{Band, Locked};
 pub use narrow::NarrowFill;
-pub use octree::{OctreeLayer, OctreeObject, OctreeSpacing, Octrees, Triangle};
+pub use octree::{OctreeLayer, OctreeObject, OctreeSpacing, Octrees, Triangle, flat_triangles};
 pub use reinforce::{Column, Reinforcement, reinforced, split_reinforced};
 pub use settings::{
     ExtraBridgeLayer, InfillSettings, Pattern, extra_solid_layer, steady_direction,

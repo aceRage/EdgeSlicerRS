@@ -90,8 +90,8 @@ impl LightningLayer {
     /// each stopping `short` of the junction or wall it grows from
     /// (`Layer::convertToLines`).
     pub(crate) fn lines(&self, frame: &Frame, short: Coord) -> Paths {
-        let grown =
-            (self.trees.grown.iter()).find(|(object, how, _)| object == frame && *how == self.how);
+        let grown = (self.trees.grown.iter())
+            .find(|(object, how, _)| object.same_object(frame) && *how == self.how);
         let Some(layer) = grown.and_then(|(_, _, layers)| layers.get(self.layer)) else {
             return Vec::new();
         };
@@ -1188,6 +1188,8 @@ mod tests {
             frame: Frame {
                 origin: Point2::default(),
                 bounds: None,
+                turned: 0.0,
+                body: None,
             },
             heights: vec![0.2; sparse.len()],
             sparse,
@@ -1358,6 +1360,8 @@ mod tests {
         let frame = Frame {
             origin: at(50.0, 50.0),
             bounds: None,
+            turned: 0.0,
+            body: None,
         };
         let path = vec![at(3.0, 0.0), at(1.0, 0.0), at(0.0, 0.0)];
         let short = vec![at(0.0, 0.1), at(0.0, 0.0)];

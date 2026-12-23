@@ -2969,6 +2969,36 @@ fn what_bridges_is_left_without_support_unless_it_is_asked_for() {
     }
 }
 
+/// The walls that bridge are taken off as wide as they are laid, which
+/// leaves some hundredths of a mm along the edge of a deck.
+#[test]
+fn nothing_goes_under_the_hair_bridges_leave_of_an_edge() {
+    let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+    let turned = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        let mut area = rect(x0, y0, x1, y1);
+        for p in &mut area.contour.points {
+            let (x, y) = (unscaled(p.x), unscaled(p.y));
+            *p = Point2::from_mm(cos * x - sin * y, sin * x + cos * y);
+        }
+        area
+    };
+    let posts = vec![
+        turned(-12.0, -12.0, -5.0, 12.0),
+        turned(5.0, -12.0, 12.0, 12.0),
+    ];
+    let mut layers = vec![posts; 20];
+    layers.extend(vec![vec![turned(-12.0, -12.0, 12.0, 12.0)]; 4]);
+    let mut most = vec![Vec::new(); 24];
+    most[20] = vec![turned(-5.0, -11.975, 5.0, 11.975)];
+    assert!(!supports(&layers, &on()).iter().all(Vec::is_empty));
+    let left = Annotations {
+        bridges: most,
+        ..Annotations::default()
+    };
+    let laid = annotated(&layers, &on(), &left);
+    assert!(laid.iter().all(Vec::is_empty));
+}
+
 #[test]
 fn a_thin_strip_held_at_both_ends_is_no_cantilever() {
     // Half a millimetre wide and 14 mm long: from one post to another, and

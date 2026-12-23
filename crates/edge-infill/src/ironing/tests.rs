@@ -623,7 +623,7 @@ fn length(paths: &[ExtrusionPath]) -> f64 {
 fn straight_lines_cover_the_area_at_the_spacing_and_in_one_sweep() {
     let own = ironing("top");
     let areas = [block(0.0, 0.0, 10.0, 10.0)];
-    let origin = |_: &ExPolygon| Point2::from_mm(5.0, 5.0);
+    let origin = |_: &ExPolygon| (Point2::from_mm(5.0, 5.0), 0.0);
     let even = iron(&areas, 0, &own, &origin, 7).unwrap();
     assert!(!even.is_empty());
     // Ironing lines, the line worked out for them, one area's as one
@@ -699,7 +699,7 @@ fn lines_lie_on_a_grid_through_the_objects_middle() {
     let areas = [block(0.0, 0.0, 10.0, 10.0)];
     // Upright lines: where the long stretches stand along x.
     let columns = |middle: f64| -> Vec<f64> {
-        iron(&areas, 0, &own, &|_| Point2::from_mm(middle, 5.0), 1)
+        iron(&areas, 0, &own, &|_| (Point2::from_mm(middle, 5.0), 0.0), 1)
             .unwrap()
             .iter()
             .flat_map(|path| path.points.windows(2))
@@ -726,7 +726,7 @@ fn lines_lie_on_a_grid_through_the_objects_middle() {
 fn each_area_is_a_part_of_its_own() {
     let own = ironing("top");
     let areas = [block(0.0, 0.0, 5.0, 5.0), block(10.0, 0.0, 15.0, 5.0)];
-    let lines = iron(&areas, 0, &own, &|_| Point2::from_mm(0.0, 0.0), 4).unwrap();
+    let lines = iron(&areas, 0, &own, &|_| (Point2::from_mm(0.0, 0.0), 0.0), 4).unwrap();
     let parts: Vec<u32> = lines.iter().map(|path| path.part).collect();
     assert!(parts.contains(&4) && parts.contains(&5));
     // Each begins a run of its own.
@@ -739,7 +739,7 @@ fn each_area_is_a_part_of_its_own() {
     // An area too slight for a line gets none.
     let speck = [block(0.0, 0.0, 0.1, 0.1)];
     assert!(
-        iron(&speck, 0, &own, &|_| Point2::from_mm(0.0, 0.0), 1)
+        iron(&speck, 0, &own, &|_| (Point2::from_mm(0.0, 0.0), 0.0), 1)
             .unwrap()
             .is_empty()
     );
@@ -753,7 +753,7 @@ fn concentric_loops_follow_the_edge_from_the_outside_in() {
     .unwrap()
     .for_filament(1, 0.2);
     let areas = [block(0.0, 0.0, 10.0, 10.0)];
-    let loops = iron(&areas, 0, &own, &|_| Point2::from_mm(5.0, 5.0), 1).unwrap();
+    let loops = iron(&areas, 0, &own, &|_| (Point2::from_mm(5.0, 5.0), 0.0), 1).unwrap();
     // The first a quarter of a millimetre in and one every half
     // millimetre from there, down to the last that leaves room for a
     // line inside it: nine, the innermost 1.5 mm across.
@@ -779,7 +779,7 @@ fn concentric_loops_follow_the_edge_from_the_outside_in() {
     // The same on every layer: loops have no direction to turn.
     assert_eq!(
         loops,
-        iron(&areas, 1, &own, &|_| Point2::from_mm(5.0, 5.0), 1).unwrap()
+        iron(&areas, 1, &own, &|_| (Point2::from_mm(5.0, 5.0), 0.0), 1).unwrap()
     );
 
     // Round a hole, loops go round the hole too, and none crosses it.
@@ -789,7 +789,7 @@ fn concentric_loops_follow_the_edge_from_the_outside_in() {
         contour: block(0.0, 0.0, 10.0, 10.0).contour,
         holes: vec![hole],
     }];
-    let round = iron(&ring, 0, &own, &|_| Point2::from_mm(5.0, 5.0), 1).unwrap();
+    let round = iron(&ring, 0, &own, &|_| (Point2::from_mm(5.0, 5.0), 0.0), 1).unwrap();
     assert!(!round.is_empty());
     assert!(
         round
