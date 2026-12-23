@@ -219,6 +219,9 @@ fn run(lines: &[Line<'_>], how: &Printing<'_>) -> Vec<Laid> {
                     *target = degrees;
                 }
             }
+            // The firmware's own retraction, 1 for its length.
+            "G10" => pulled[if how.one_nozzle { 0 } else { tool }] -= 1.0,
+            "G11" => pulled[if how.one_nozzle { 0 } else { tool }] += 1.0,
             "G0" | "G1" | "G2" | "G3" => {
                 let from = place;
                 for (axis, letter) in place.iter_mut().zip(['X', 'Y', 'Z']) {
@@ -293,14 +296,27 @@ fn same_print(what: &str, left: &Laid, whole: &Laid) {
     );
 }
 
-const BY_LAYER: [&str; 4] = [
+const BY_LAYER: [&str; 5] = [
     "",
     // The travel, not the change of layer, pulls the filament back.
     r#", "retract_when_changing_layer": ["0"], "filament_retract_when_changing_layer": ["0", "0"]"#,
     // No lift names the height again.
     r#", "z_hop": ["0"], "filament_z_hop": ["0", "0"], "wipe": ["0"], "filament_wipe": ["0", "0"]"#,
     r#", "single_extruder_multi_material": "0""#,
+    FIRMWARE,
 ];
+
+/// Where the firmware pulls the filament back, it is never pulled by a
+/// length of ours as well: the firmware would push on its own.
+fn by_firmware(text: &str, asked: bool) {
+    let first = text.find("\n; printing object").unwrap();
+    let laid = &text[first..text.rfind("\nM625").unwrap()];
+    assert_eq!(laid.contains("\nG10"), asked);
+    assert_eq!(laid.contains("\nG1 E"), !asked);
+}
+
+const FIRMWARE: &str =
+    r#", "use_firmware_retraction": "1", "wipe": ["0"], "filament_wipe": ["0", "0"]"#;
 
 #[test]
 fn by_layer_no_skipped_copy_takes_a_change_of_filament_with_it() {
@@ -312,6 +328,7 @@ fn by_layer_no_skipped_copy_takes_a_change_of_filament_with_it() {
                 .filter(|line| line.block.is_some() && line.code.starts_with("M620"))
                 .count();
             assert_eq!(inside, 0);
+            by_firmware(&text, set == FIRMWARE);
             skipped(&text, at != 3, same_print);
         }
     }
@@ -333,9 +350,11 @@ fn by_object_the_next_copy_finds_the_filament_it_is_written_for() {
             // Filaments that are not pulled back alike.
             r#", "filament_retraction_length": ["0.8", "0.5"]"#,
             r#", "z_hop": ["0"], "filament_z_hop": ["0", "0"], "wipe": ["0"], "filament_wipe": ["0", "0"]"#,
+            FIRMWARE,
         ] {
             let set = format!(r#"{{{PLAIN_CHANGE}, "print_sequence": "by object"{other}}}"#);
             let text = gcode(&X1C, &blocks, 10.0, &set);
+            by_firmware(&text, other == FIRMWARE);
             skipped(&text, true, same_print);
             // A copy's own changes are skipped with it, but for those of
             // the last layer with one: as many in the blocks as the

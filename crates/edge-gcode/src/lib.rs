@@ -1133,7 +1133,11 @@ pub fn write_timed(
                 writer.state.blocks = labels::Neutral::for_copy(
                     writer.state.tool,
                     filaments.iter().map(Vec::as_slice),
-                    |filament| settings[filament].retraction_length,
+                    // The firmware's own counts as 1 (`retraction_length`).
+                    |filament| match settings[filament].firmware_retraction {
+                        Some(_) => 1.0,
+                        None => settings[filament].retraction_length,
+                    },
                 );
             }
         }
@@ -2614,10 +2618,7 @@ impl Writer<'_> {
         if more <= 1e-4 {
             return Ok(());
         }
-        self.feed(s.retraction_speed);
-        let feed_word = self.feed_word();
-        writeln!(self.out, "G1 E-{more:.5}{feed_word}")?;
-        self.spend(more / s.retraction_speed);
+        self.pull_back(more)?;
         if !self.state.retracted {
             self.state.retracted = true;
             self.state.restart_extra = s.retract_restart_extra;
@@ -2641,11 +2642,11 @@ impl Writer<'_> {
             self.state.blocks.joined = true;
             return Ok(());
         }
-        let change = self.settings.retract_length_toolchange;
+        let change = self.change_retraction();
         if self.state.blocks.start_retracted + 1e-4 < change {
             self.retract(false)?;
         } else {
-            self.retract_by(change, false)?;
+            self.retract_for_change(change)?;
         }
         self.flush_labels()
     }
