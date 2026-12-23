@@ -1814,7 +1814,9 @@ impl Session {
         {
             let machine = machine.clone();
             choices.flushing = flushing::Multiplier::of_printer(&state, &machine);
-            choices.nozzles = nozzles::Nozzles::of_printer(&state, &machine);
+            let before = &state.projects[at];
+            choices.nozzles = nozzles::Nozzles::of_printer(&state, &machine)
+                .keeping_edits(&before.choices.nozzles, before.underlying());
         }
         let project = &mut state.projects[at];
         if !choices.settle_as(&project.choices) {

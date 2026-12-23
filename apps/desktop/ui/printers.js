@@ -179,9 +179,9 @@ function showNozzleProcesses() {
   const parts = [];
   const head = el('div', { className: 'np-head' }, el('span', { id: 'nozzle-processes-title', textContent: t('Process per nozzle') }));
   parts.push(head);
-  if (tiles.some((tile) => tile.process && tile.process.chosen)) {
-    const reset = el('button', { type: 'button', className: 'quiet', textContent: t('Reset choices') });
-    reset.addEventListener('click', () => attempt(() => nozzlesChanged(call('nozzle_processes_reset', { project: activeId() }))));
+  if (tiles.some((tile) => (tile.process && tile.process.chosen) || tile.edited)) {
+    const reset = el('button', { type: 'button', className: 'quiet', textContent: TOOL_WORDS.reset });
+    reset.addEventListener('click', () => attempt(resetTools));
     head.append(reset);
   }
   if (shown) parts.push(...tiles.map(nozzleProcess));
@@ -243,15 +243,17 @@ function nozzleProcess(tile, index) {
 }
 
 // Reads anew what the nozzles print with, after a setting that decides it
-// (the layer height). A process that no longer fits is taken off by it.
+// (the layer height). A process that no longer fits is taken off by it. So
+// after a change for one nozzle, which its chip marks.
 async function refreshNozzleProcesses() {
   const fitted = state.settled && state.settled.nozzles;
-  if (!fitted || !fitted.tiles.some((tile) => tile.process)) return;
+  if (!fitted || !(shownTool() || fitted.tiles.some((tile) => tile.process))) return;
   const id = activeId();
   const settled = await call('settled', { project: id });
   if (id !== activeId()) return;
   state.settled = settled;
   showNozzleProcesses();
+  if (!objectsMode.on) showTools(processPages);
 }
 
 async function nozzlesChanged(asked) {

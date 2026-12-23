@@ -221,6 +221,7 @@ pub(in crate::api) fn differences(book: Book, left: &Settings, right: &Settings)
         book,
         filament: 0,
         view: View::default(),
+        tool: None,
     };
     let (old, new) = (values_in(asked, Some(left)), values_in(asked, Some(right)));
     let extruders = printer_rules::extruders(left).max(printer_rules::extruders(right));

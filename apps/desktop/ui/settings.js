@@ -46,6 +46,23 @@ const FLOW_WORDS = {
   bothTip: 'A change is made for both flows.',
 };
 
+// The words over the pages where the printer has several nozzles (Tab.cpp
+// `create_tool_selector`, `use_one_process`); the last ones are this
+// app's own.
+const TOOL_WORDS = {
+  title: t('Process per nozzle'),
+  about: t('Give each nozzle a process profile of its own: walls, infill, line widths, speeds and the other settings that can differ per nozzle. Layer height, supports, prime tower and the other plate-wide settings stay shared.'),
+  plate: t('Plate'),
+  shared: t('Settings shared by all nozzles'),
+  changed: t('Changed in this project'),
+  one: t('Use one process'),
+  oneTip: t("Print every nozzle with the plate's process again."),
+  oneAsk: t("Use the plate's process for every nozzle?"),
+  reset: t('Reset choices'),
+  resetAsk: t('Reset the processes chosen per nozzle and their changes?'),
+  sharedOut: 'Not printed yet: which nozzle a filament prints from is settled while slicing, so every nozzle prints with the plate\'s process. Put each filament on a nozzle ("Print on" in the menu of its row) to use what is changed here.',
+};
+
 // One kind of preset's pages, drawn into the elements named `${prefix}-…`.
 function settingsBook(kind, prefix) {
   return {
@@ -406,6 +423,9 @@ function showSettingsRow(book, name, { force = false, row: given = null } = {}) 
     row.tick.disabled = off;
     row.tick.title = nil ? OVERRIDE_OFF[option.override] : '';
   }
+  // On a nozzle's pages, one the nozzles share is the plate's.
+  const shared = Boolean(answer.tool && answer.tool.shared && answer.tool.shared.includes(key));
+  if (shared) row.label.dataset.shared = `(${TOOL_WORDS.plate})`; else delete row.label.dataset.shared;
   const more = row.node.querySelector('.opt-more');
   if (more) more.disabled = off || nil;
   // What the engine does with it. Nothing is said of one the rules have
@@ -420,7 +440,7 @@ function showSettingsRow(book, name, { force = false, row: given = null } = {}) 
   row.follow.hidden = !said;
   row.follow.title = said;
   row.follow.setAttribute('aria-label', said);
-  const tip = [said, fixed || '', nil ? OVERRIDE_OFF[option.override] : '', option.tooltip, `${PARAMETER}: ${key}`].filter(Boolean).join('\n\n');
+  const tip = [said, shared ? TOOL_WORDS.shared : '', fixed || '', nil ? OVERRIDE_OFF[option.override] : '', option.tooltip, `${PARAMETER}: ${key}`].filter(Boolean).join('\n\n');
   row.label.title = tip;
 }
 
@@ -592,6 +612,7 @@ function showSettingsPage(book) {
     return tab;
   }));
   layPageTabs($(`${prefix}-tabs`));
+  showTools(book);
   showFlows(book);
   $(`${prefix}-reset`).hidden = answer.changed === 0;
   const refused = $(`${prefix}-refused`);
@@ -654,6 +675,93 @@ function openSettingsPage(book, title, { focus = false } = {}) {
   }
 }
 
+// ---- whose process: the plate's, or one nozzle's ----
+
+const nozzleTiles = () => (state.settled && state.settled.nozzles && state.settled.nozzles.tiles) || [];
+
+// The nozzle whose process is shown, from 1; 0 for the plate's.
+function shownTool() {
+  const picked = (state.project && kept(state.project.id).tool) || 0;
+  return picked <= nozzleTiles().length && nozzleTiles().length > 1 ? picked : 0;
+}
+
+async function pickTool(tool) {
+  // A value typed just before the click is set first, where it was typed.
+  await processPages.setting;
+  if (!state.project) return;
+  Object.assign(kept(state.project.id), { tool, toolsOpen: true });
+  await showSettings(processPages);
+}
+
+// Every nozzle on the plate's process again, or the one picked for its
+// size, once that is said yes to: what is changed for single nozzles goes.
+async function resetTools() {
+  const mixed = nozzleTiles().some((tile) => tile.process);
+  const id = activeId();
+  const [title, text] = mixed ? [TOOL_WORDS.reset, TOOL_WORDS.resetAsk] : [TOOL_WORDS.one, TOOL_WORDS.oneAsk];
+  if (!await confirmBox(title, text, t('Yes'), t('No')) || id !== activeId()) return;
+  if (!mixed) Object.assign(kept(id), { tool: 0, toolsOpen: false });
+  await nozzlesChanged(call('nozzle_processes_reset', { project: id }));
+}
+
+// The plate and the printer's nozzles over the pages. One quiet button
+// while the nozzles are of one size and nothing is set for one of them.
+function showTools(book) {
+  if (book.prefix !== 'process') return;
+  const box = $('process-tools');
+  const tiles = nozzleTiles();
+  box.hidden = book.kind !== 'process' || tiles.length < 2;
+  if (box.hidden) { box.replaceChildren(); return; }
+  const tool = shownTool();
+  const edited = tiles.some((tile) => tile.edited);
+  const mixed = tiles.some((tile) => tile.process);
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.pick : null;
+  const parts = [];
+  if (!mixed && !edited && !tool && !kept(state.project.id).toolsOpen) {
+    const open = el('button', { type: 'button', className: 'quiet', title: TOOL_WORDS.about, textContent: `${TOOL_WORDS.title}…` });
+    open.dataset.pick = 'open';
+    open.setAttribute('aria-expanded', 'false');
+    open.addEventListener('click', () => { kept(state.project.id).toolsOpen = true; showTools(book); });
+    parts.push(open);
+  } else {
+    const chip = (pick, words, title, set) => {
+      const node = el('button', { type: 'button', title }, ...words);
+      node.dataset.pick = pick;
+      node.setAttribute('aria-pressed', String(tool === pick));
+      node.classList.toggle('set', set);
+      node.addEventListener('click', () => { if (tool !== pick) attempt(() => pickTool(pick)); });
+      return node;
+    };
+    const chips = el('div', { className: 'joined segmented' },
+      chip(0, [TOOL_WORDS.plate], TOOL_WORDS.shared, false),
+      ...tiles.map((tile, index) => {
+        const about = [`${tile.name}: ${tile.size} mm, ${flowName(tile.flow)}`, (tile.process && tile.process.name) || t("The plate's process")];
+        if (tile.filaments.length) about.push(fmt(t('Filaments on this nozzle: %s'), tile.filaments.join(', ')));
+        if (tile.edited) about.push(TOOL_WORDS.changed);
+        const words = mixed ? [`${tile.label} `, el('small', { textContent: tile.size })] : [tile.label];
+        return chip(index + 1, words, about.join('\n'), tile.edited);
+      }));
+    chips.setAttribute('role', 'group');
+    chips.setAttribute('aria-label', TOOL_WORDS.title);
+    parts.push(chips);
+    if (edited && !mixed) {
+      const one = el('button', { type: 'button', className: 'quiet', title: TOOL_WORDS.oneTip, textContent: TOOL_WORDS.one });
+      one.dataset.pick = 'one';
+      one.addEventListener('click', () => attempt(resetTools));
+      parts.push(one);
+    }
+    const said = book.answer && book.answer.tool;
+    if (said && said.nozzle === tool && (said.refused || said.shared_out)) {
+      parts.push(el('p', { className: 'np-note warn', textContent: said.refused || TOOL_WORDS.sharedOut }));
+    }
+  }
+  box.replaceChildren(...parts);
+  if (focused !== null) {
+    const again = box.querySelector(`[data-pick="${focused}"]`) || box.querySelector('[aria-pressed="true"]') || box.querySelector('button');
+    if (again) again.focus();
+  }
+}
+
 // ---- whose speeds: the nozzle flows ----
 
 // The pages with a value for each nozzle flow: "Speed", as the reference's
@@ -664,21 +772,30 @@ const FLOW_PAGE = 'Speed';
 // the project. An item's pages have no "Both".
 function flowArgs(book) {
   if (!['process', 'item'].includes(book.kind) || !state.project) return {};
+  const tool = book.kind === 'process' ? shownTool() : 0;
+  if (tool) {
+    // The flow the nozzle has, until another is picked.
+    const own = nozzleTiles()[tool - 1].flow === 'High Flow' ? 'high_flow' : 'standard';
+    return { tool, flow: (kept(state.project.id).toolFlows || {})[tool] || own };
+  }
   const { flow = 'standard', nozzle = 1 } = kept(state.project.id).flows || {};
   return { flow: book.kind === 'item' && flow === 'both' ? 'standard' : flow, nozzle };
 }
 
 // The values a change is for: those the page shows now.
 function shownFlow(book) {
-  const flows = book.answer && book.answer.flows;
-  return flows ? { flow: flows.flow, nozzle: flows.nozzle } : {};
+  const { flows = null, tool = null } = book.answer || {};
+  return { ...(tool ? { tool: tool.nozzle } : {}), ...(flows ? { flow: flows.flow, nozzle: flows.nozzle } : {}) };
 }
 
 async function pickFlow(book, picked) {
   // A value typed just before the click is set first, where it was typed.
   await book.setting;
   if (!state.project) return;
-  kept(state.project.id).flows = { ...flowArgs(book), ...picked };
+  const mine = kept(state.project.id);
+  const { tool, ...now } = flowArgs(book);
+  if (tool) mine.toolFlows = { ...mine.toolFlows, [tool]: picked.flow || now.flow };
+  else mine.flows = { ...now, ...picked };
   await showSettings(book);
 }
 
@@ -782,8 +899,12 @@ function takeAnswer(book, answer, asked) {
   for (const list of ['hidden', 'off', 'unread']) answer[list] = new Set(answer[list]);
   book.answer = answer;
   // "Both" ends where the flows' values part (given back, undone).
-  const picked = state.project && kept(state.project.id).flows;
-  if (book.kind === 'process' && answer.flows && picked && picked.flow === 'both') picked.flow = answer.flows.flow;
+  const { flows: picked, toolFlows } = (state.project && kept(state.project.id)) || {};
+  if (book.kind === 'process' && answer.flows) {
+    const tool = answer.tool && answer.tool.nozzle;
+    if (tool) { if (toolFlows && toolFlows[tool] === 'both') toolFlows[tool] = answer.flows.flow; }
+    else if (picked && picked.flow === 'both') picked.flow = answer.flows.flow;
+  }
   return true;
 }
 

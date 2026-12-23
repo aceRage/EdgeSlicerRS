@@ -682,7 +682,10 @@ impl Session {
         } else {
             (
                 super::flushing::Multiplier::of_printer(&state, machine),
-                super::nozzles::Nozzles::of_printer(&state, machine),
+                super::nozzles::Nozzles::of_printer(&state, machine).keeping_edits(
+                    &state.projects[at].choices.nozzles,
+                    state.projects[at].underlying(),
+                ),
             )
         };
         let project = &mut state.projects[at];
