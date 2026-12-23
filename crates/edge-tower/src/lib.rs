@@ -272,6 +272,21 @@ pub struct TowerSettings {
     /// unless a smooth timelapse wants a tower on every layer
     /// (WipeTower.cpp `wipe_tower_sparse_layers_skipped`).
     pub skip_sparse: bool,
+    /// Whether a print in one filament has a tower too, one that nothing is
+    /// purged into: for the photos of a smooth timelapse, taken before the
+    /// head wipes on it, on every layer (Print.cpp `has_wipe_tower`). Not in
+    /// vase mode, whose outline goes up without a stop.
+    pub idle: bool,
+    /// The loops laid inside the tower's wall on every layer for the time
+    /// they take (`consistent_layer_time_tower`, `_tower_loops`), in a print
+    /// in one filament with its layers brought to one time
+    /// (ConsistentLayerTime.cpp `consistent_layer_time_tower_possible`):
+    /// the tower is then [`Self::idle`] too, whichever it is. None where
+    /// there is no such tower; for the pipeline to take out
+    /// ([`Self::several`]) where several filaments print.
+    pub time_loops: Option<usize>,
+    /// Whether it stands for the photos of a smooth timelapse.
+    pub smooth: bool,
     /// A run of the tower's layers with no tool change is laid as one
     /// thicker layer (`wipe_tower_sparse_layers_combination`), no thicker
     /// than this, by filament: the `max_layer_height` of its nozzle. Empty
@@ -337,6 +352,9 @@ impl Default for TowerSettings {
             forced_filament: false,
             cone_wall: false,
             skip_sparse: false,
+            idle: false,
+            time_loops: None,
+            smooth: false,
             combined_most: Vec::new(),
             unsupported: Vec::new(),
         }
@@ -578,6 +596,27 @@ impl TowerSettings {
                 }
             }
         }
+        // Every layer of it has to be there: not with those without a
+        // change left out or laid as one, which a smooth timelapse does not
+        // do.
+        let on = |key: &str| Ok::<_, ConfigError>(settings.flag(key)? == Some(true));
+        let timed = enabled
+            && on("consistent_layer_time")?
+            && settings.flag("consistent_layer_time_tower")? != Some(false)
+            && !on("spiral_mode")?
+            && settings.text("print_sequence") != Some("by object")
+            && (settings.text("timelapse_type") == Some("1")
+                || !on("wipe_tower_no_sparse_layers")?
+                    && !on("wipe_tower_sparse_layers_combination")?);
+        let smooth = enabled
+            && bambu_tower
+            && settings.text("timelapse_type") == Some("1")
+            && settings.flag("spiral_mode")? != Some(true);
+        let time_loops = if timed {
+            Some(number("consistent_layer_time_tower_loops", 2.0)?.max(0.0) as usize)
+        } else {
+            None
+        };
         Ok(Self {
             enabled,
             x: placed("wipe_tower_x", defaults.x)?,
@@ -686,9 +725,20 @@ impl TowerSettings {
             forced_filament: number("wipe_tower_filament", 0.0)? > 0.0,
             cone_wall: wall_kind == Some("cone"),
             skip_sparse,
+            idle: time_loops.is_some() || smooth,
+            time_loops,
+            smooth,
             combined_most,
             unsupported,
         })
+    }
+
+    /// The same with several filaments in the print, whose layers are not
+    /// brought to one time.
+    pub fn several(&mut self) {
+        if self.time_loops.take().is_some() {
+            self.idle = self.smooth;
+        }
     }
 
     /// `flush_volumes_matrix` from filament `old` to filament `new`
@@ -1254,6 +1304,12 @@ pub struct Tower {
     /// works it out (type1 `Plan::mesh_bottom`), on the bed; the
     /// timelapse photo's spot is kept clear of it.
     pub mesh_bottom: Option<[f64; 4]>,
+    /// How wide the body of a tower that is there for the time its loops
+    /// take is, ribs aside, the way it is narrowest, in mm; not for Bambu's.
+    pub body: Option<f64>,
+    /// Whether it is there for the time its loops take
+    /// ([`TowerSettings::time_loops`]).
+    pub timed: bool,
     /// The filaments primed along the front of the bed before the print
     /// ([`priming`]); set by the pipeline.
     pub primed: Vec<Primed>,
@@ -1625,6 +1681,32 @@ fn clipper_one_points(points: &[Point2]) -> Vec<Point2> {
         }
         out = kept;
     }
+}
+
+/// The loops inside the `wall` of a tower that a layer's time is evened out
+/// on: up to `count` of them, a line's width inward each, as long as they
+/// are worth laying (WipeTower.cpp `time_tower_loops`).
+pub(crate) fn time_loops(
+    wall: &ExPolygon,
+    count: usize,
+    line: f64,
+) -> Result<Vec<Polygon>, ClipError> {
+    let mut loops = Vec::with_capacity(count);
+    for index in 1..=count {
+        let inward = -scaled(index as f64 * line);
+        let inner = edge_clip::offset(std::slice::from_ref(wall), inward, Join::MITER)?;
+        let biggest = (inner.into_iter().map(|region| region.contour)).max_by(|a, b| {
+            a.signed_area_mm2()
+                .abs()
+                .total_cmp(&b.signed_area_mm2().abs())
+        });
+        let long = |own: &Polygon| own.perimeter_mm() >= 4.0 * line;
+        let Some(own) = biggest.filter(long) else {
+            break;
+        };
+        loops.push(own);
+    }
+    Ok(loops)
 }
 
 /// How the tower is laid out, in mm from the corner of its wall: the
@@ -2340,14 +2422,21 @@ pub fn plan_changes(
         corners: None,
         envelope: None,
         mesh_bottom: None,
+        body: None,
+        timed: false,
         primed: Vec::new(),
     };
-    let Some(last) = changes.iter().rposition(|changes| !changes.is_empty()) else {
+    // For the time its loops take it stands on every layer, with no change
+    // of filament on any.
+    let last = changes.iter().rposition(|changes| !changes.is_empty());
+    let timed = settings.time_loops.filter(|_| last.is_none());
+    let Some(last) = last.or_else(|| timed.and_then(|_| count.checked_sub(1))) else {
         return Ok(tower);
     };
     if !settings.enabled {
         return Ok(tower);
     }
+    tower.timed = timed.is_some();
     let line = WIDTH_TO_NOZZLE * settings.nozzle_diameter;
     // The layers the tower is laid on: every one up to the last tool
     // change, or with the layers that have none left out, only those that
@@ -2403,6 +2492,12 @@ pub fn plan_changes(
         span = (((deep + line) * span).sqrt() / line).ceil() * line;
     }
     let banded = banded_at(span);
+    // The time tower is as deep all the way up as its height needs, and with
+    // ribs a square (`apply_time_tower_depth`).
+    let timed_depth = timed.map(|_| least_depth(heights.iter().sum()));
+    if let Some(depth) = timed_depth.filter(|_| matches!(settings.wall, Wall::Ribs { .. })) {
+        span = (depth / line - 1e-6).ceil() * line;
+    }
     // The same, summed as the reference sums them, in single precision
     // (WipeTower2.cpp `toolchanges_depth`, `plan_tower`): the ribs are
     // laid from these to the unit.
@@ -2429,6 +2524,10 @@ pub fn plan_changes(
         most32 = most32.max(used32(layer));
         deep32[layer] = most32;
     }
+    if let Some(depth) = timed_depth {
+        most32 = (depth - line) as f32;
+        deep32.fill(most32);
+    }
     if let Some(banded) = &banded {
         most32 = banded.total();
         for (layer, deep) in deep32.iter_mut().enumerate() {
@@ -2437,7 +2536,11 @@ pub fn plan_changes(
     }
     let shape = Shape {
         span,
-        blocks: (banded.as_ref()).map_or_else(|| blocks_at(span), |b| f64::from(b.total())),
+        blocks: match (timed_depth, &banded) {
+            (Some(depth), _) => depth - line,
+            (None, Some(banded)) => f64::from(banded.total()),
+            (None, None) => blocks_at(span),
+        },
         height: own_heights[..=last].iter().sum(),
         line,
         wall: settings.wall,
@@ -2453,6 +2556,11 @@ pub fn plan_changes(
     }
     if banded.is_some() {
         deep = deep32.iter().map(|deep| f64::from(*deep)).collect();
+    }
+    if let Some(depth) = timed_depth {
+        deep.fill(depth - line);
+        // Its middle lines, as the reference takes it (`z_and_depth_pairs`).
+        tower.body = Some((depth - line).min(span));
     }
     // How far back each layer is laid (`m_y_shift`): in the middle of the
     // tower, or with bands where they stand on their own ground.
@@ -3067,7 +3175,16 @@ pub fn plan_changes(
         // The depth no tool change uses, or what of the bands the filament
         // that lays the wall has to fill (`finish_layer`).
         let mut finish = Vec::new();
-        let ends = if let Some(banded) = &banded {
+        // Above its first layer the time tower has no fill, but loops.
+        let loops_here = timed.filter(|_| !first);
+        let ends = if loops_here.is_some() {
+            let x = if finish_left_to_right {
+                span - line
+            } else {
+                line
+            };
+            (x, blocks)
+        } else if let Some(banded) = &banded {
             let by = finish_after.map_or(blocks::FillBy::Start, blocks::FillBy::Change);
             let fills = banded.fills(layer, by, true, first_slow);
             fill_bands(&mut finish, &fills, finish_left_to_right, finish_slow)
@@ -3295,6 +3412,33 @@ pub fn plan_changes(
                 ..path(closed(&begun))
             });
             ring = vec![region(&outline)];
+        }
+        // The loops inside the wall, a line apart, for the time they take
+        // (WipeTower2.cpp `finish_layer`, `time_tower_loops`).
+        let insides = match loops_here {
+            Some(count) => time_loops(&region(&wall), count, line)?,
+            None => Vec::new(),
+        };
+        for (index, inside) in insides.iter().enumerate() {
+            let points: Vec<(f64, f64)> = (inside.points.iter())
+                .map(|p| (unscaled(p.x), unscaled(p.y)))
+                .collect();
+            let round = points.iter().chain(points.first()).copied();
+            let round: Vec<(f64, f64)> = round.collect();
+            let mut sides: Vec<_> = round.windows(2).map(|pair| (pair[0], pair[1])).collect();
+            if let Some(first) = nearest_side(&sides, writer_at, lift) {
+                sides.rotate_left(first);
+            }
+            writer_at = sides.first().map_or(writer_at, |side| side.0);
+            let laid = (sides.iter().map(|side| side.0)).chain([writer_at]);
+            finish.push(ExtrusionPath {
+                part: if index + 1 == insides.len() {
+                    ExtrusionPath::TOWER_LAST
+                } else {
+                    ExtrusionPath::TOWER_LOOP
+                },
+                ..path(laid.map(|(x, y)| place(x, y)).collect())
+            });
         }
         let made_before = made;
         made += changes[layer].len();
@@ -5108,6 +5252,76 @@ mod tests {
         // Left out altogether, or wanted on every layer, none are.
         assert!(read(r#", "wipe_tower_no_sparse_layers": "1""#).is_empty());
         assert!(read(r#", "timelapse_type": "1""#).is_empty());
+    }
+
+    /// ConsistentLayerTime.cpp `consistent_layer_time_tower_possible`, and
+    /// the reference's test "when the time tower is asked for".
+    #[test]
+    fn one_filament_has_loops_on_the_tower_for_its_layers_time() {
+        let read = |more: &str| {
+            let json = format!(
+                r#"{{"consistent_layer_time": "1", "enable_prime_tower": "1",
+                    "wipe_tower_type": "type2"{more}}}"#
+            );
+            TowerSettings::from_settings(&Settings::from_json(&json).unwrap(), 0).unwrap()
+        };
+        let own = read("");
+        assert!(own.idle && own.time_loops == Some(2));
+        assert_eq!(
+            read(r#", "consistent_layer_time_tower_loops": "5""#).time_loops,
+            Some(5)
+        );
+        for off in [
+            r#", "consistent_layer_time_tower": "0""#,
+            r#", "spiral_mode": "1""#,
+            r#", "print_sequence": "by object""#,
+            r#", "wipe_tower_no_sparse_layers": "1""#,
+            r#", "wipe_tower_sparse_layers_combination": "1""#,
+        ] {
+            let off = read(off);
+            assert!(!off.idle && off.time_loops.is_none());
+        }
+        // Several filaments have their usual tower.
+        let mut several = own;
+        several.several();
+        assert!(!several.idle && several.time_loops.is_none());
+    }
+
+    #[test]
+    fn the_loops_are_laid_inside_the_wall_the_last_one_last() {
+        let heights = [0.2; 10];
+        let none = counts(&[0; 10]);
+        let of = |time_loops: Option<usize>| {
+            let settings = TowerSettings { time_loops, ..on() };
+            plan(&none, &heights, &settings).unwrap()
+        };
+        assert!(of(None).footprint.is_none());
+        let tower = of(Some(3));
+        assert!(tower.timed && tower.body.is_some());
+        let parts = |layer: usize| -> Vec<u32> {
+            tower.layers[layer]
+                .finish
+                .iter()
+                .map(|path| path.part)
+                .collect()
+        };
+        assert!(!parts(0).contains(&ExtrusionPath::TOWER_LAST));
+        let (looped, last) = (ExtrusionPath::TOWER_LOOP, ExtrusionPath::TOWER_LAST);
+        for layer in 1..10 {
+            assert!(parts(layer).ends_with(&[looped, looped, last]), "{layer}");
+            assert!(!parts(layer).contains(&ExtrusionPath::TOWER_FILL));
+        }
+        // Each a line's width further in than the one before.
+        let line = tower.layers[5].finish.last().unwrap().flow.width;
+        let wide = |path: &ExtrusionPath| {
+            let x = path.points.iter().map(|p| unscaled(p.x));
+            x.clone().fold(f64::MIN, f64::max) - x.fold(f64::MAX, f64::min)
+        };
+        let loops: Vec<f64> = (tower.layers[5].finish.iter().rev().take(3))
+            .map(wide)
+            .collect();
+        assert!((loops[1] - loops[0] - 2.0 * line).abs() < 0.01, "{loops:?}");
+        assert!((loops[2] - loops[1] - 2.0 * line).abs() < 0.01, "{loops:?}");
     }
 
     #[test]

@@ -20,6 +20,14 @@
 //!
 //! All are kept with the printer, as its flushing multiplier is.
 //!
+//! - The plate's process is one for the finest nozzle, or for the size they
+//!   all have where that is not the printer preset's: one made for another
+//!   size is replaced as soon as it is looked at, and said, with the
+//!   engine's choice ([`edge_engine::plate_replacement`], PresetBundle.cpp
+//!   `replace_incompatible_plate_process`). What was set over it goes with
+//!   it, and both come back once the sizes are the preset's again (the
+//!   reference leaves the finer nozzle's process there).
+//!
 //! **Differs** from the reference: on a toolchanger whose nozzles differ in
 //! flow it prints every filament at Standard flow unless they are mapped
 //! by hand in a dialog of their own (PrintConfig.hpp
@@ -85,6 +93,58 @@ pub(super) struct Dropped {
 /// The processes last looked up, with the profiles and the settings they
 /// were looked up for: reading a vendor's takes hundreds of files.
 pub(super) type Offers = Option<(PathBuf, NozzleProcesses, Vec<NozzleOffer>)>;
+
+/// A process put in the place of the plate's, which was made for another
+/// nozzle size.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Replaced {
+    by: edge_engine::ProcessReplacement,
+    /// What was set over the one it took the place of.
+    over: std::collections::BTreeMap<String, String>,
+}
+
+impl Replaced {
+    /// The process that stands aside and what was set over it.
+    pub(super) fn aside(&self) -> (String, std::collections::BTreeMap<String, String>) {
+        (self.by.from.clone(), self.over.clone())
+    }
+
+    /// What was set over `process`, where that is the one that stands aside.
+    pub(super) fn set_aside(
+        &mut self,
+        process: Option<&str>,
+    ) -> Option<&mut std::collections::BTreeMap<String, String>> {
+        (process == Some(self.by.from.as_str())).then_some(&mut self.over)
+    }
+}
+
+/// The last look for one ([`Session::plate_replacement`]): what it was
+/// looked up for and what was found, as it can take reading every process
+/// of a vendor.
+pub(super) type Plates = Option<(Looked, Option<edge_engine::ProcessReplacement>)>;
+
+/// The settings that decide whether the plate's process fits and what
+/// takes its place (edge-engine `nozzle_process.rs`).
+const DECIDES: [&str; 8] = [
+    "print_settings_id",
+    "inherits_group",
+    "print_compatible_printers",
+    "compatible_printers",
+    "printer_model",
+    "nozzle_diameter",
+    "layer_height",
+    "single_extruder_multi_material",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Looked {
+    profiles: PathBuf,
+    /// Of the settings, [`DECIDES`].
+    settings: Vec<Option<Setting>>,
+    nozzle: f64,
+    own: Vec<(String, Settings)>,
+    hidden: std::collections::BTreeSet<String>,
+}
 
 /// Two sizes that are one (ToolSlots.cpp `same_nozzle_diameter`).
 fn same(a: f64, b: f64) -> bool {
@@ -271,6 +331,15 @@ impl Set {
         })
     }
 
+    /// The nozzle size the plate's process has to be for; none where the
+    /// printer preset's are in force ([`edge_engine::plate_nozzle`]).
+    fn plate(&self) -> Option<f64> {
+        let mut sizes = Settings::default();
+        sizes.insert("nozzle_diameter", many(&self.preset));
+        sizes.insert("nozzle_diameter_override", many(&self.own));
+        edge_engine::plate_nozzle(&sizes).ok().flatten()
+    }
+
     fn choice(&self) -> NozzleChoice {
         match self.sides {
             true => NozzleChoice::Sides,
@@ -399,6 +468,8 @@ impl Session {
     /// `automatic`, whether filaments are put on nozzles while slicing;
     /// `sides`, whether they are left and right; and `by_hand`, the nozzle
     /// (from 1) each filament was put on by hand, else 0.
+    /// `plate` is the size the plate's process has to be for where it is
+    /// not the printer preset's, else null.
     /// Null for a printer with one nozzle.
     ///
     /// Where nozzles of more than one size are fitted, each tile has a
@@ -491,8 +562,185 @@ impl Session {
             "automatic": on.is_none(),
             "sides": set.sides,
             "by_hand": by_hand,
+            "plate": set.plate(),
             "by_hand_only": found.as_ref().is_some_and(|(asked, _)| asked.by_hand_only),
         })
+    }
+
+    /// The preset of a printer's model for nozzles of `size`.
+    pub(super) fn variant_of_size(&self, vendor: &str, machine: &str, size: f64) -> Option<String> {
+        let (model, _) = self.located(vendor, machine)?;
+        (model.machines.iter())
+            .find(|preset| preset.variant.parse().is_ok_and(|own| same(own, size)))
+            .map(|preset| preset.name.clone())
+    }
+
+    /// A project's choices with processes made for its nozzles, the plate's
+    /// and each nozzle's own, and what they are laid over: what is shown
+    /// and sliced. Those that were not are changed in the project.
+    pub(super) fn fitted(
+        &self,
+        id: u32,
+        choices: Choices,
+        file: Option<&super::File>,
+    ) -> Result<(Choices, Basis), String> {
+        let basis = self.basis(&choices, file)?;
+        let (choices, basis) = match self.fit_plate_process(id, &choices, &basis) {
+            Some(next) => {
+                let basis = self.basis(&next, file)?;
+                (next, basis)
+            }
+            None => (choices, basis),
+        };
+        let choices = self.fit_nozzle_processes(id, choices, &basis);
+        Ok((choices, basis))
+    }
+
+    /// The process for the plate instead of the one it has, where that is
+    /// made for another nozzle size than the project has fitted.
+    fn plate_replacement(
+        &self,
+        choices: &Choices,
+        basis: &Basis,
+        nozzle: f64,
+    ) -> Option<edge_engine::ProcessReplacement> {
+        let profiles = self.profiles()?;
+        // As the file or the presets have it, not as the engine changes it.
+        let overrides = edge_engine::Overrides {
+            profiles: None,
+            ..settings::overrides(choices, basis)
+        };
+        let settled =
+            edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref()).ok()?;
+        let vendor = choices.vendor.as_deref().filter(|_| choices.from_presets);
+        let own: Vec<(String, Settings)> = vendor.map_or_else(Vec::new, |vendor| {
+            let kind = edge_config::Kind::Process;
+            let users = self.users();
+            let names = (users.of(kind).filter(|preset| preset.visible))
+                .map(|preset| preset.name.clone())
+                .chain(
+                    (choices.inside.iter().filter(|preset| preset.kind == kind))
+                        .map(|preset| preset.name.clone()),
+                );
+            let names: std::collections::BTreeSet<String> = names.collect();
+            (names.iter())
+                .filter_map(|name| {
+                    self.choose_presets(vendor, None, Some(name), &[], &choices.inside)
+                        .ok()?
+                        .process
+                })
+                .collect()
+        });
+        let looked = Looked {
+            settings: (DECIDES.iter())
+                .map(|key| settled.get(key).cloned())
+                .collect(),
+            profiles,
+            nozzle,
+            own,
+            hidden: self.hidden_processes(),
+        };
+        if let Some((last, found)) = &*lock(&self.plates)
+            && *last == looked
+        {
+            return found.clone();
+        }
+        let hidden = |name: &str| looked.hidden.contains(name);
+        let found = edge_engine::plate_replacement(
+            &settled,
+            nozzle,
+            &looked.profiles,
+            &looked.own,
+            &hidden,
+        )
+        .ok()
+        .flatten();
+        *lock(&self.plates) = Some((looked, found.clone()));
+        found
+    }
+
+    /// Puts a process made for the nozzles in the place of the plate's
+    /// that is not ([`plate_replacement`]), noting it in the project, and
+    /// answers the choices then; none where nothing changes. Once the
+    /// nozzles are as they were before, the process that was replaced comes
+    /// back with what was set over it. A project sliced with its own
+    /// settings stays on them: the engine lays the process over them, and
+    /// it is said here.
+    ///
+    /// [`plate_replacement`]: Self::plate_replacement
+    fn fit_plate_process(&self, id: u32, choices: &Choices, basis: &Basis) -> Option<Choices> {
+        let set = Set::of(choices, basis)?;
+        let before = {
+            let state = lock(&self.state);
+            state.projects[state.index_of(id)?].replaced.clone()
+        };
+        let plate = set.plate();
+        // With the preset's sizes any process may be chosen: one is looked
+        // for only where the one there was put or picked for others.
+        let wanted = match (plate, &before) {
+            (Some(nozzle), _) => Some(nozzle),
+            (None, Some(_)) if choices.from_presets => set.preset.first().copied(),
+            (None, _) => None,
+        };
+        let found = wanted.and_then(|nozzle| self.plate_replacement(choices, basis, nozzle));
+        let mut next = choices.clone();
+        let mut replaced = None;
+        if let Some(mut by) = found {
+            let over = choices.over.clone();
+            let back = (before.as_ref()).filter(|was| same(was.by.made_for, by.nozzle));
+            if !choices.from_presets {
+                replaced = Some(Replaced { by, over });
+            } else if let Some(was) = back {
+                next.process = Some(was.by.from.clone());
+                next.over.clone_from(&was.over);
+                // Said where something the person did goes.
+                if choices.process.as_ref() != Some(&was.by.to) || !over.is_empty() {
+                    by.to.clone_from(&was.by.from);
+                    replaced = Some(Replaced { by, over });
+                }
+            } else {
+                next.process = Some(by.to.clone());
+                next.over.clear();
+                replaced = Some(match before {
+                    // From one finer nozzle to the next: the first is what
+                    // comes back.
+                    Some(was) if was.by.to == by.from && over.is_empty() => {
+                        by.from = was.by.from;
+                        by.made_for = was.by.made_for;
+                        Replaced { by, over: was.over }
+                    }
+                    _ => Replaced { by, over },
+                });
+            }
+        } else if choices.from_presets {
+            // It fits. What was replaced for these nozzles can still come
+            // back, and is still said.
+            let told = |was: &Replaced| {
+                choices.process.as_ref() == Some(&was.by.to)
+                    && wanted.is_some_and(|nozzle| same(nozzle, was.by.nozzle))
+            };
+            if plate.is_some() || before.as_ref().is_none_or(told) {
+                return None;
+            }
+        }
+        let mut state = lock(&self.state);
+        let at = state.index_of(id)?;
+        let project = &mut state.projects[at];
+        // Changed since it was looked at: looked at again when next asked.
+        if project.choices != *choices {
+            return None;
+        }
+        project.replaced = replaced;
+        if next == *choices {
+            return None;
+        }
+        // What a project starts with is not a change to it.
+        if project.baseline == project.choices {
+            project.baseline = next.clone();
+        }
+        project.choices = next.clone();
+        project.forget();
+        Some(next)
     }
 
     /// What each nozzle can print with, where nozzles of more than one
@@ -705,7 +953,18 @@ impl Session {
             self.nozzles_put(id, next.clone())?;
             self.printer_select(&json!({ "project": id, "variant": variant }))?;
         }
-        self.nozzles_put(id, next)
+        self.nozzles_put(id, next)?;
+        let (choices, file) = {
+            let state = lock(&self.state);
+            let at = (state.index_of(id)).ok_or_else(|| format!("there is no project {id}"))?;
+            let project = &state.projects[at];
+            (project.choices.clone(), project.file.clone())
+        };
+        // A process no longer made for the nozzles is changed at once.
+        self.fitted(id, choices, file.as_deref())?;
+        let state = lock(&self.state);
+        let at = (state.index_of(id)).ok_or_else(|| format!("there is no project {id}"))?;
+        Ok(state.projects[at].detail())
     }
 
     /// Whether the printer chosen is a vendor's, not the person's own nor
@@ -785,6 +1044,21 @@ pub(super) fn swap_processes(state: &mut State, at: usize, step: Processes) -> P
     project.forget();
     keep_processes(state, at);
     (step.0, was)
+}
+
+/// What the page is told of the plate's process, where one was put in the
+/// place of another (Plater.cpp `replace_incompatible_nozzle_processes`).
+pub(super) fn replaced_json(project: &Project) -> Value {
+    let on = |replaced: &&Replaced| {
+        !project.choices.from_presets || project.choices.process.as_ref() == Some(&replaced.by.to)
+    };
+    (project.replaced.as_ref().filter(on)).map_or(Value::Null, |Replaced { by, .. }| {
+        let why = i18n::fill(&i18n::tr("made for a %1% mm nozzle"), &[&shown(by.made_for)]);
+        Value::String(i18n::fill(
+            &i18n::tr("%1% process \"%2%\" was replaced by \"%3%\": %4%, not the %5% mm nozzle it prints with. The project's changes to it were dropped."),
+            &[&i18n::tr("Plate"), &by.from, &by.to, &why, &shown(by.nozzle)],
+        ))
+    })
 }
 
 /// What the page is told of the processes taken off.

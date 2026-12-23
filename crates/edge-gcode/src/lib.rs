@@ -21,13 +21,13 @@ mod bambu_vars;
 mod block_fans;
 pub mod calib;
 mod calib_draw;
-mod chain;
 mod circle;
 mod clock;
 mod contour;
 mod cooling;
 mod copy_order;
 mod curled;
+mod even;
 mod fan_mover;
 mod fans;
 mod file_vars;
@@ -69,6 +69,7 @@ use std::{
 use cooling::{Cooled, Slowdown};
 use edge_avoid::Kind;
 use edge_config::FloatOrPercent;
+use edge_extrusion::tower_marks::{LAST_LOOP, PACE_END, PACE_START};
 use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Flow, Landing, Role, SwapMove, TowerStroke};
 use edge_geom::{ExPolygon, Point2, scaled, unscaled};
 use edge_template::{TemplateError, Value, Variables, stream_double};
@@ -82,6 +83,7 @@ pub use calib::{
 pub use calib_draw::{HANDLE_SIZE as PA_HANDLE_SIZE, PaLine, PaPattern, Pen, pa_pattern};
 pub use contour::Contours;
 pub use edge_avoid::{Detour, Slices};
+pub use even::{ConsistentLayerTime, Evened, Wait};
 pub use fan_mover::FanTiming;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
@@ -234,6 +236,13 @@ pub struct Layer<'a> {
     /// layer: the tower's first layer, with the layers below it left out
     /// (WipeTower2.cpp `finish_layer`).
     pub tower_first: bool,
+    /// Where the tower's part is there for the time it takes
+    /// (`consistent_layer_time_tower`): how much plastic a second the
+    /// slowest of the layer's outer walls takes, in mm³/s, which the last of
+    /// its loops is laid at so that the nozzle comes to the next layer's as
+    /// it left this one's (Print.cpp `consistent_layer_time_conditioning`);
+    /// 0 where no wall says.
+    pub time_tower: Option<f64>,
     /// On Bambu's tower (edge-tower `type1`): the tower's visits this part
     /// starts with, as its writer wrote them, in place of `ram`, `wipe` and
     /// `tower` (GCode.cpp `append_tcr`, once for each).
@@ -355,6 +364,9 @@ pub struct Summary {
     pub slowed_layers: usize,
     /// Layers paused to make up a minimum layer time (`pause.rs`).
     pub paused_layers: usize,
+    /// How the layers brought to one time came out
+    /// (`consistent_layer_time`).
+    pub evened: Option<Evened>,
     pub tool_changes: usize,
 }
 
@@ -395,6 +407,18 @@ const TOWER_MERGE_SPEED: f64 = 120.0;
 /// How fast it crosses a gap in the tower's wall, in mm/s (WipeTower2.cpp
 /// `generate_path`, `travel(..., 600.)`).
 const TOWER_GAP_SPEED: f64 = 10.0;
+
+/// What a line of the prime tower is to a layer whose time is evened out on
+/// the tower (`consistent_layer_time_tower`).
+#[derive(Clone, Copy, PartialEq)]
+enum LoopKind {
+    /// None of the loops that are there for their time.
+    Plain,
+    /// Slowed for the layer's time.
+    Paced,
+    /// The last, at this many mm³/s.
+    Last(f64),
+}
 
 /// How the nozzle comes to the start of one of the prime tower's own lines.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -565,6 +589,40 @@ pub fn write_timed(
     regions: &[PrintSettings],
     spiral: &[bool],
 ) -> Result<(Summary, WriteTimings), GcodeError> {
+    let layout = (
+        layers, slices, scene, contours, codes, settings, regions, spiral,
+    );
+    let mut even = even::Run::of(layers, settings);
+    if let Some(run) = even.as_mut().filter(|run| run.asked.target.is_none()) {
+        // The target all the layers are brought to goes by what they can
+        // reach: they are laid once to see.
+        run.probes = Some(Vec::with_capacity(layers.len()));
+        let probed = pass(out, layout, even.take())?.2;
+        even = probed.map(even::Run::planned);
+    }
+    let (summary, timings, _) = pass(out, layout, even)?;
+    Ok((summary, timings))
+}
+
+/// What [`write_timed`] is given.
+type Layout<'a, 'b> = (
+    &'a [Layer<'b>],
+    &'a [Slices<'b>],
+    &'a SeamScene<'b>,
+    &'a Contours<'b>,
+    &'a [AtLayer],
+    &'a [PrintSettings],
+    &'a [PrintSettings],
+    &'a [bool],
+);
+
+/// [`write_timed`] once over; nothing is written where the layers are only
+/// looked into for the time they can be brought to (`even.rs`).
+fn pass(
+    out: &mut impl Write,
+    (layers, slices, scene, contours, codes, settings, regions, spiral): Layout<'_, '_>,
+    even: Option<even::Run>,
+) -> Result<(Summary, WriteTimings, Option<even::Run>), GcodeError> {
     let mut timings = WriteTimings::default();
     let started = Instant::now();
     let profiles = if contours.layers.len() == layers.len() {
@@ -911,6 +969,12 @@ pub fn write_timed(
         tool_changes_before: 0,
         slowdowns: Vec::new(),
         held_walls: Vec::new(),
+        even,
+        factor: None,
+        reaches: Vec::new(),
+        evens_out: false,
+        tower_last: false,
+        loop_rate: None,
         wall_speeds: Vec::new(),
         last_use,
         file: FileInfo {
@@ -1037,7 +1101,13 @@ pub fn write_timed(
                 })
                 .collect(),
         ),
-        timer: writer.settings.layer_times.map(|asked| {
+        // Not over layers brought to one time already (GCode.cpp
+        // `_do_export`).
+        timer: (writer
+            .settings
+            .layer_times
+            .filter(|_| writer.even.is_none()))
+        .map(|asked| {
             layer_time::LayerTimer::new(
                 asked,
                 (settings.iter())
@@ -1095,13 +1165,16 @@ pub fn write_timed(
     }
     // Whether the copies' blocks are kept neutral: where a printer that
     // drops them may skip one of several copies, and changes filament
-    // between them with no prime tower to do it on (GCode.cpp `_do_export`).
+    // between them or goes to a prime tower (GCode.cpp `_do_export`). Not
+    // as the reference, which leaves plates with a tower out: a block
+    // before a change ends there up to 0.8 mm short of where it began, and
+    // the next copy is laid as much too thin when it is skipped.
+    let towered = !layers
+        .iter()
+        .all(|layer| layer.visits.is_empty() && layer.tower.is_empty() && layer.wipe.is_none());
     let neutral = writer.labelling() == Some(Labelling::Bambu)
         && writer.copies().len() > 1
-        && writer.file.filaments.len() > 1
-        && layers
-            .iter()
-            .all(|layer| layer.visits.is_empty() && layer.tower.is_empty() && layer.wipe.is_none());
+        && (writer.file.filaments.len() > 1 || towered);
     writer.state.blocks.on = neutral;
     for (index, group) in laid.iter().enumerate() {
         writer.out.clear();
@@ -1139,6 +1212,10 @@ pub fn write_timed(
                         None => settings[filament].retraction_length,
                     },
                 );
+                // A change on the tower is outside every block.
+                if towered {
+                    writer.state.blocks.outside_from = 0;
+                }
             }
         }
         // Where in the file is known once it is let out.
@@ -1212,6 +1289,13 @@ pub fn write_timed(
         writer.state.summary.seconds += smoother.longer;
         output.layer(layer, smoother.rest());
     }
+    if writer
+        .even
+        .as_ref()
+        .is_some_and(|even| even.probes.is_some())
+    {
+        return Ok((Summary::default(), timings, writer.even.take()));
+    }
     output.flush();
     // Where each layer starts, and how much later for the layers retimed.
     let mut later = 0.0;
@@ -1228,7 +1312,12 @@ pub fn write_timed(
     let started = Instant::now();
     let printed = output.whole.len();
     writer.out.clear();
+    let evened = writer.even.as_ref().map(even::Run::evened);
+    if let Some(even) = &writer.even {
+        writer.out.extend_from_slice(even.summary().as_bytes());
+    }
     let mut summary = writer.finish()?;
+    summary.evened = evened;
     output.between(&writer.out);
     let Output { whole, changes, .. } = output;
     summary.seconds_at_speeds = summary.seconds;
@@ -1508,7 +1597,7 @@ pub fn write_timed(
         summary.seconds_at_speeds
     )?;
     timings.estimate = started.elapsed();
-    Ok((summary, timings))
+    Ok((summary, timings, writer.even.take()))
 }
 
 /// A layer laid and written: its place in the print, and in its copy where
@@ -1910,6 +1999,19 @@ fn sets_jerk(text: &str) -> bool {
     })
 }
 
+/// Whether G-code moves at a speed of its own, which is then the one in
+/// force: the writer's next move is to say its own.
+fn sets_speed(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut words = line.split(';').next().unwrap_or("").split_whitespace();
+        words.next().is_some_and(|command| {
+            ["G0", "G1", "G2", "G3"]
+                .iter()
+                .any(|own| command.eq_ignore_ascii_case(own))
+        }) && words.any(|word| word.starts_with(['F', 'f']))
+    })
+}
+
 /// Whether G-code sets an acceleration itself, which the writer then
 /// forgets (GCode.cpp `custom_gcode_motion_state_changes`): `M201`,
 /// `M202` or `M204`, or `SET_VELOCITY_LIMIT` with an acceleration.
@@ -1956,6 +2058,9 @@ struct Motion {
     speed: f64,
     /// In mm/s²; zero leaves the printer's setting alone.
     acceleration: f64,
+    /// Whether it is slower than its path for what lies under it, and kept
+    /// so where layers are brought to one time (`even.rs`).
+    slowed: bool,
 }
 
 struct Writer<'a> {
@@ -2002,6 +2107,21 @@ struct Writer<'a> {
     /// printer rings at while the rest of the layer is slowed: those laid
     /// at the first speed or faster go at the second. Empty if none are.
     held_walls: Vec<Option<(f64, f64)>>,
+    /// Every layer brought to one time, where asked (`even.rs`); the factor
+    /// for the inner lines of the layer being laid, if it is one of those;
+    /// and how far the speed of each line of `free` may then be moved.
+    even: Option<even::Run>,
+    factor: Option<f64>,
+    reaches: Vec<Option<even::Reach>>,
+    /// Whether the pause laid out at the layer's end is the wait for that.
+    evens_out: bool,
+    /// Whether the layer ends with the tower that is there for the time its
+    /// loops take.
+    tower_last: bool,
+    /// While such a tower's visit is laid, above its first layer: how much
+    /// plastic a second its last loop is to take, in mm³/s, 0 where nothing
+    /// says ([`Layer::time_tower`]).
+    loop_rate: Option<f64>,
     /// With `resonance_avoidance`, the speeds of the layer's outer walls
     /// that may be slowed, each with its filament.
     wall_speeds: Vec<(usize, f64)>,
@@ -2320,6 +2440,9 @@ struct State {
     /// Whether the tower's lines go at the first layer's speed
     /// ([`Layer::tower_first`]).
     tower_first: bool,
+    /// The speed of the loop the tower's visit ends with, in mm/s, while that
+    /// is laid ([`Layer::time_tower`]).
+    last_loop: Option<f64>,
     /// What was just printed, in the order the wipe retraces it.
     wipe_path: Vec<Point2>,
     /// Speed of the line just printed, before any slowdown, in mm/s.
@@ -3089,6 +3212,9 @@ impl Writer<'_> {
         }
         if sets_jerk(&text) {
             self.state.jerk = 0.0;
+        }
+        if sets_speed(&text) {
+            self.state.feedrate = 0.0;
         }
         self.template_text(&text)?;
         Ok(text)
@@ -4381,8 +4507,26 @@ impl Writer<'_> {
             Some((number, count)) => number + 1 == count,
             None => index + 1 == self.laid_layers,
         };
+        // One brought to the time all the layers are to take waits for that
+        // instead, where it may (`even.rs`).
+        let controlled = self.even.as_ref().filter(|even| even.controls(own));
+        let target = controlled.map(|even| even.target(index));
+        // The tower that is there for the time its loops take comes last
+        // then, after the wait, so that the nozzle does not go from the wait
+        // straight back to the part; not with a smooth timelapse, whose
+        // photo it follows (GCode.cpp `process_layer`, `deferred_time_tower`).
+        self.tower_last = own > 0
+            && !last
+            && controlled.is_some()
+            && !self.on_smooth()
+            && parts.iter().any(|part| part.time_tower.is_some())
+            && (parts.iter()).all(|part| part.filament == self.state.tool);
+        self.evens_out =
+            own > 0 && !last && controlled.is_some_and(|even| even.asked.wait != even::Wait::Off);
         self.pause_target = if own == 0 || last || s.spiral.is_some() {
             0.0
+        } else if self.evens_out {
+            target.unwrap_or(0.0).max(1.0)
         } else {
             (parts.iter())
                 .map(|part| {
@@ -4402,6 +4546,7 @@ impl Writer<'_> {
         self.held_walls.clear();
         self.measured.clear();
         self.measured_used = 0;
+        self.factor = target.map(|_| 1.0);
         self.body(own, parts, cursor)?;
         // The last spiral layer is laid again after itself, flat, and
         // the reference's cooling sees it twice (`spiral_vase.rs`).
@@ -4443,14 +4588,62 @@ impl Writer<'_> {
                 s.fan_cooling_layer_time.max(layer_time)
             })
             .fold(self.pause_target, f64::max);
+        let longest = match self.even {
+            // How long every layer takes is told in the end.
+            Some(_) => f64::INFINITY,
+            None => longest,
+        };
         let asked = clock::Asked { filaments, longest };
         let (mut slowdowns, mut seconds) = self.time_layer(start, tools, doubled, &asked);
+        // The same without the tower that is there for the time it takes.
+        let without = self.time_without(start, tools, doubled, &asked);
+        // What the fans go by, and the wait the layer ends with.
+        let mut fanned = None;
+        let mut waits = None;
+        let mut shuttles = None;
+        let mut pace = None;
+        let mut said = None;
+        let controlled = target.is_some() && self.extruding;
+        if let (true, Some(target)) = (controlled, target) {
+            let wanted = self.wanted(target, &asked);
+            let off = without.unwrap_or(seconds);
+            let mut probe = None;
+            if let Some(even) = &self.even
+                && even.probes.is_some()
+            {
+                probe = Some(self.probe(start, tools, &wanted, off));
+            } else {
+                let (raw, settled) = self.even_out(start, tools, &wanted);
+                seconds = settled.time;
+                fanned = Some(target);
+                waits = settled.parks.then_some(settled.wait).flatten();
+                shuttles = settled.shuttles;
+                pace = settled.pace;
+                said = Some(even::comment(raw, target, &settled));
+                if settled.factor != 1.0 {
+                    self.out.truncate(head);
+                    self.take_back(before.clone());
+                    self.factor = Some(settled.factor);
+                    self.body(own, parts, cursor)?;
+                }
+                if settled.factor < 1.0 {
+                    self.state.summary.slowed_layers += 1;
+                }
+                if let Some(even) = &mut self.even {
+                    even.added.count(&settled, off);
+                }
+            }
+            if let Some(probes) = self.even.as_mut().and_then(|even| even.probes.as_mut()) {
+                probes.extend(probe);
+            }
+            slowdowns.clear();
+        }
         // Slowed, an outer wall may come into the speeds the printer rings
         // at, which it was kept out of when laid: it is then held at the
         // top of them and the rest of the layer slowed more, or, where that
         // falls short, at the bottom (CoolingBuffer.cpp
         // `slow_down_layer_as_off`, Orca #17534).
-        if let Some(band) = s.resonance_avoidance {
+        if let Some(band) = s.resonance_avoidance.filter(|_| !controlled) {
             let ringing = self.ringing(&slowdowns, band);
             if ringing.iter().any(|rings| *rings) {
                 let wanted = 0.998 * seconds.min(asked.longest_layer_time());
@@ -4468,6 +4661,18 @@ impl Writer<'_> {
                 }
             }
         }
+        if let Some(even) = self.even.as_mut().filter(|_| !controlled) {
+            let off = without.unwrap_or(seconds);
+            even.added.longer += seconds - off;
+            even.added.off += off;
+            if let Some(probes) = &mut even.probes {
+                probes.push(even::Probe {
+                    on: seconds,
+                    off,
+                    ..even::Probe::default()
+                });
+            }
+        }
         let slowed = slowdowns.iter().any(|slowdown| *slowdown != Slowdown::NONE);
         if slowed {
             self.out.truncate(head);
@@ -4478,10 +4683,24 @@ impl Writer<'_> {
         if slowed || !self.held_walls.is_empty() {
             self.state.summary.slowed_layers += 1;
         }
+        if let Some(pace) = pace {
+            clock::pace_loops(&mut self.out, head, pace);
+        }
         self.clock.remember(&self.out);
-        if self.pause_target > 0.0 && pause::settle(&mut self.out, head, seconds) {
+        let paused = if self.evens_out {
+            let shuttled =
+                shuttles.and_then(|seconds| pause::Shuttle::read(&self.out[head..])?.wait(seconds));
+            pause::settle_by(&mut self.out, head, |_| {
+                shuttled.clone().or_else(|| waits.map(pause::wait))
+            })
+        } else {
+            self.pause_target > 0.0 && pause::settle(&mut self.out, head, seconds)
+        };
+        if paused {
             self.state.summary.paused_layers += 1;
         }
+        clock::take_out_marks(&mut self.out, head);
+        self.factor = None;
 
         // The fans, now that the layer's time is known: its first
         // filament's ahead of the layer, where the reference sets them.
@@ -4492,8 +4711,12 @@ impl Writer<'_> {
             Vec::new()
         };
         let number = self.number(own);
-        let speeds = |tool: usize| fans::Speeds::of(&all[tool], number, seconds);
-        let text = std::mem::take(&mut self.out);
+        let fanned = fanned.unwrap_or(seconds);
+        let speeds = |tool: usize| fans::Speeds::of(&all[tool], number, fanned);
+        let mut text = std::mem::take(&mut self.out);
+        if let Some(said) = said {
+            text.splice(0..0, said.into_bytes());
+        }
         self.out = fans::settle(&text, &times, tools, &mut self.state.fans, &speeds);
         Ok(())
     }
@@ -4520,7 +4743,7 @@ impl Writer<'_> {
         let smoothed =
             (self.smoother.as_ref()).map(|smoother| smoother.ahead(&self.out, self.timed_from));
         let (text, free, from) = match &smoothed {
-            Some((text, free, from)) => (text.as_slice(), free.as_slice(), *from),
+            Some(ahead) => (ahead.text.as_slice(), ahead.free.as_slice(), ahead.from),
             None => (self.out.as_slice(), self.free.as_slice(), self.timed_from),
         };
         let laid = clock::Laid {
@@ -4531,6 +4754,106 @@ impl Writer<'_> {
             tools,
         };
         self.clock.cool(start, &laid, asked)
+    }
+
+    /// How long the layer just laid takes with nothing in it that is there
+    /// for its time alone; none where there is no such thing.
+    fn time_without(
+        &self,
+        start: clock::Start,
+        tools: fans::Tools<'_>,
+        twice: bool,
+        asked: &clock::Asked,
+    ) -> Option<f64> {
+        find(&self.out, clock::ONLY_START)?;
+        let ahead =
+            (self.smoother.as_ref()).map(|smoother| smoother.ahead(&self.out, self.timed_from));
+        let laid = clock::Laid {
+            text: ahead.as_ref().map_or(&self.out, |ahead| &ahead.text),
+            free: ahead.as_ref().map_or(&self.free, |ahead| &ahead.free),
+            from: ahead.as_ref().map_or(self.timed_from, |ahead| ahead.from),
+            twice,
+            tools,
+        };
+        Some(self.clock.cooled_without(start, &laid, asked))
+    }
+
+    /// What a layer is to be brought to.
+    fn wanted(&self, target: f64, asked: &clock::Asked) -> even::Wanted {
+        let own = self.even.as_ref().map(|even| even.asked);
+        even::Wanted {
+            target,
+            tolerance: own.map_or(0.0, |own| own.tolerance),
+            speedup: own.map_or(0.0, |own| own.speedup),
+            slowdown: own.map_or(0.0, |own| own.slowdown),
+            floor: asked.longest_layer_time(),
+            least: 1.0,
+            loops: own.map_or(1.0, |own| own.tower_min_speed),
+        }
+    }
+
+    /// Hands `with` the clock, the layer just laid and how far each of its
+    /// lines may be retimed, all of it as the smoothing will leave it.
+    fn retimed<T>(
+        &self,
+        tools: fans::Tools<'_>,
+        with: impl FnOnce(&clock::Laid<'_>, &[Option<even::Reach>]) -> T,
+    ) -> T {
+        let smoothed =
+            (self.smoother.as_ref()).map(|smoother| smoother.ahead(&self.out, self.timed_from));
+        match &smoothed {
+            Some(ahead) => {
+                let reaches: Vec<_> = (ahead.whose.iter())
+                    .map(|whose| self.reaches.get(*whose).copied().flatten())
+                    .collect();
+                let laid = clock::Laid {
+                    text: &ahead.text,
+                    free: &ahead.free,
+                    from: ahead.from,
+                    twice: false,
+                    tools,
+                };
+                with(&laid, &reaches)
+            }
+            None => {
+                let laid = clock::Laid {
+                    text: &self.out,
+                    free: &self.free,
+                    from: self.timed_from,
+                    twice: false,
+                    tools,
+                };
+                with(&laid, &self.reaches)
+            }
+        }
+    }
+
+    /// The layer just laid brought to one time: how long it takes as laid,
+    /// and what it is brought to.
+    fn even_out(
+        &self,
+        start: clock::Start,
+        tools: fans::Tools<'_>,
+        wanted: &even::Wanted,
+    ) -> (f64, even::Settled) {
+        let waits = (self.even.as_ref()).is_some_and(|even| even.asked.wait != even::Wait::Off);
+        self.retimed(tools, |laid, reaches| {
+            self.clock.even(start, laid, reaches, wanted, waits)
+        })
+    }
+
+    /// What the layer just laid could be brought to; `off` is how long it
+    /// takes with none of that.
+    fn probe(
+        &self,
+        start: clock::Start,
+        tools: fans::Tools<'_>,
+        wanted: &even::Wanted,
+        off: f64,
+    ) -> even::Probe {
+        self.retimed(tools, |laid, reaches| {
+            self.clock.probe(start, laid, reaches, wanted, off)
+        })
     }
 
     /// For each filament, whether being slowed brings one of its outer
@@ -4547,6 +4870,7 @@ impl Writer<'_> {
     /// Everything the layer prints, each filament's part in turn.
     fn body(&mut self, index: usize, parts: &[Layer<'_>], cursor: usize) -> Result<(), GcodeError> {
         self.free.clear();
+        self.reaches.clear();
         self.wall_speeds.clear();
         self.timed_from = 0;
         self.tool_changes_before = self.state.tool_changes;
@@ -4556,6 +4880,24 @@ impl Writer<'_> {
         let towered_layer = parts
             .iter()
             .any(|part| !part.tower.is_empty() || part.wipe.is_some() || !part.visits.is_empty());
+        // The tower that is there for its time comes last ([`Self::tower_last`]).
+        let last_visit = (parts.iter())
+            .find(|part| self.tower_last && part.time_tower.is_some())
+            .copied();
+        let bare: Vec<Layer<'_>>;
+        let parts = if last_visit.is_some() {
+            bare = (parts.iter())
+                .map(|part| Layer {
+                    tower: &[],
+                    visits: &[],
+                    time_tower: None,
+                    ..*part
+                })
+                .collect();
+            &bare
+        } else {
+            parts
+        };
         let traditional = matches!(&self.settings.time_lapse, Some((_, Timelapse::Traditional)))
             && !self.smooth_on_tower();
         // A farthest-point picture is taken the moment the nozzle gets
@@ -4634,6 +4976,12 @@ impl Writer<'_> {
                     .is_some_and(|(number, _)| number < self.state.blocks.outside_from);
                 self.leave_block(inside)?;
             } else {
+                // Off to the tower with no change: pulled back within the
+                // block, as before any travel (GCode.cpp `append_tcr`).
+                let to_tower = !layer.tower.is_empty() || !layer.visits.is_empty();
+                if to_tower && self.state.label_end.is_some() {
+                    self.retract(false)?;
+                }
                 self.flush_labels()?;
             }
             // To a prime tower, on it and away from it are moves outside
@@ -4644,6 +4992,11 @@ impl Writer<'_> {
             let towered = layer.filament != self.state.tool
                 || !layer.tower.is_empty()
                 || !layer.visits.is_empty();
+            let own_only = layer.time_tower.is_some() && !self.on_smooth();
+            if own_only {
+                self.out.extend_from_slice(clock::ONLY_START);
+            }
+            self.loop_rate = layer.time_tower.filter(|_| index > 0);
             if towered {
                 self.state.routing.kind = Kind::Outside;
             }
@@ -4777,6 +5130,10 @@ impl Writer<'_> {
             if !self.pass_leaves_tower() {
                 self.leave_tower()?;
             }
+            self.loop_rate = None;
+            if own_only {
+                self.out.extend_from_slice(clock::ONLY_END);
+            }
             self.pass_visit(layer.z);
             self.state.routing.outside_once |= towered;
             // Ironing has a fan speed of its own once the fan is on at
@@ -4858,8 +5215,20 @@ impl Writer<'_> {
             }
         }
         self.pass_lift()?;
+        // Over the tower for the wait where the tower comes next.
+        let over = (last_visit.filter(|_| self.evens_out))
+            .and_then(|_| self.sites().over_tower())
+            .map(|at| Point2::from_mm(at[0], at[1]));
+        if let Some(over) = over {
+            self.out.extend_from_slice(clock::ONLY_START);
+            self.flush_labels()?;
+            self.travel(over, false, None)?;
+        }
         if self.pause_target > 0.0 {
             self.pause_block()?;
+        }
+        if over.is_some() {
+            self.out.extend_from_slice(clock::ONLY_END);
         }
         // Two nozzles: the photo missed at the farthest point, and any
         // photo not yet taken, at the layer's end (GCode.cpp `process_layer`).
@@ -4875,7 +5244,7 @@ impl Writer<'_> {
             }
             self.state.farthest = None;
         }
-        if traditional && !towered_layer && !self.state.pictured {
+        if traditional && (!towered_layer || last_visit.is_some()) && !self.state.pictured {
             self.timelapse(parts[0].reported().0)?;
         }
         // The farthest point missed (nothing laid ended within 0.5 mm of
@@ -4883,9 +5252,47 @@ impl Writer<'_> {
         if self.state.farthest.take().is_some() && !self.state.pictured {
             self.timelapse(parts[0].reported().0)?;
         }
+        if let Some(layer) = &last_visit {
+            self.last_visit(layer, index)?;
+        }
         self.interface_fan(None)?;
         self.fan_over_air(false)?;
         Ok(())
+    }
+
+    /// The visit of the tower that is there for the time its loops take,
+    /// where it ends the layer: the next one starts from it.
+    fn last_visit(&mut self, layer: &Layer<'_>, index: usize) -> Result<(), GcodeError> {
+        self.out.extend_from_slice(clock::ONLY_START);
+        self.flush_labels()?;
+        self.interface_fan(None)?;
+        self.fan_over_air(false)?;
+        self.state.routing.kind = Kind::Outside;
+        self.loop_rate = layer.time_tower;
+        let low = layer.tower_z.filter(|tower| *tower < layer.z - 1e-6);
+        for visit in layer.visits {
+            self.bambu_visit(layer, visit, index, low)?;
+        }
+        self.state.tower_first = layer.tower_first;
+        self.tower_lines(layer.tower, low, false)?;
+        self.state.tower_first = false;
+        self.loop_rate = None;
+        self.leave_tower()?;
+        self.out.extend_from_slice(clock::ONLY_END);
+        self.state.routing.outside_once = true;
+        Ok(())
+    }
+
+    /// What the head parks clear of.
+    fn sites(&self) -> pause::Sites {
+        let s = self.settings;
+        pause::Sites {
+            bed: s.bed,
+            bed_outline: s.bed_outline.clone(),
+            objects: s.plate.objects.clone(),
+            tower: s.tower_footprint,
+            exclusions: s.bed_exclusions.clone(),
+        }
     }
 
     /// The minimum layer time pause laid out at the layer's end, after its
@@ -4920,17 +5327,42 @@ impl Writer<'_> {
                 },
             )
         });
-        let sites = pause::Sites {
-            bed: s.bed,
-            bed_outline: s.bed_outline.clone(),
-            objects: s.plate.objects.clone(),
-            tower: s.tower_footprint,
-            exclusions: s.bed_exclusions.clone(),
-        };
+        let sites = self.sites();
         let from = [unscaled(at.x), unscaled(at.y)];
-        let Some(park) = sites.park_point(s.pause_park, from, current) else {
+        // A layer brought to one time waits over the prime tower where it
+        // may, else where the pause parks.
+        let even = self.even.as_ref().filter(|_| self.evens_out);
+        let over_tower = even
+            .filter(|even| even.asked.wait == even::Wait::PrimeTower && current.is_none())
+            .and_then(|_| sites.over_tower());
+        // Over the tower that is there for its loops the wait may be a slow
+        // way to and fro, 1 mm inside the tower's body at most, whichever
+        // way it is turned: what oozes is then spread.
+        let shuttle = (over_tower.zip(s.tower_body))
+            .filter(|_| self.tower_last)
+            .zip(even)
+            .map(|((from, body), even)| pause::Shuttle {
+                from,
+                reach: 0.5 * body - 1.0,
+                fastest: even.asked.tower_min_speed,
+            })
+            .filter(|way| way.reach >= 1.0)
+            .filter(|way| sites.on_bed([way.from[0] + way.reach, way.from[1]]))
+            .map(|way| pause::Shuttle {
+                from: [
+                    way.from[0] - s.extruder_offset[0],
+                    way.from[1] - s.extruder_offset[1],
+                ],
+                ..way
+            });
+        let park = over_tower.or_else(|| sites.park_point(s.pause_park, from, current));
+        let Some(park) = park else {
             return Ok(());
         };
+        // Pulled back further there, and given back there before the way
+        // back (GCodeWriter.cpp `park_and_return`, `extra_retract`).
+        let further = (even.map(|even| even.asked.wait_retract))
+            .filter(|length| *length > 1e-4 && s.firmware_retraction.is_none());
         let nominal = self.state.z;
         let clearance = s.z_hop.max(1.0);
         let mut park_z = head_z.max(nominal + clearance);
@@ -4971,12 +5403,25 @@ impl Writer<'_> {
             "G1 X{x:.3} Y{y:.3} F{:.0}\n",
             feed(s.travel_speed)
         ));
-        let mut back = format!(
+        let mut back = String::new();
+        if let Some(length) = further {
+            let back_speed = if s.deretraction_speed > 0.0 {
+                s.deretraction_speed
+            } else {
+                s.retraction_speed
+            };
+            there.push_str(&format!(
+                "G1 E-{length:.5} F{:.0}\n",
+                feed(s.retraction_speed)
+            ));
+            back.push_str(&format!("G1 E{length:.5} F{:.0}\n", feed(back_speed)));
+        }
+        back.push_str(&format!(
             "G1 X{:.3} Y{:.3} F{:.0}\n",
             self.gcode_x(at),
             self.gcode_y(at),
             feed(s.travel_speed)
-        );
+        ));
         if lift {
             back.push_str(&format!("G1 Z{head_z:.3} F{:.0}\n", feed(s.z_speed)));
         }
@@ -4990,6 +5435,10 @@ impl Writer<'_> {
         )?;
         self.out.extend_from_slice(there.as_bytes());
         self.out.extend_from_slice(pause::DWELL);
+        if let Some(shuttle) = shuttle {
+            self.out.extend_from_slice(shuttle.said().as_bytes());
+        }
+        self.out.push(b'\n');
         self.out.extend_from_slice(back.as_bytes());
         self.out.extend_from_slice(pause::END);
         Ok(())
@@ -5084,19 +5533,21 @@ impl Writer<'_> {
     fn smooth_on_tower(&self) -> bool {
         matches!(&self.settings.time_lapse, Some((_, Timelapse::Traditional)))
             && self.settings.tower_footprint.is_some()
-            && self
-                .variables
-                .value("timelapse_type")
-                .is_some_and(|kind| matches!(kind.to_string().trim(), "1" | "smooth"))
+            && self.on_smooth()
+    }
+
+    /// Whether the profile asks for a smooth timelapse.
+    fn on_smooth(&self) -> bool {
+        self.variables
+            .value("timelapse_type")
+            .is_some_and(|kind| matches!(kind.to_string().trim(), "1" | "smooth"))
     }
 
     /// Whether the printer takes its timelapse picture where each layer
     /// reaches farthest from the camera (`farthest_point_timelapse`,
     /// Bambu Studio 2.8; GCode.cpp `process_layer`): a Bambu Lab printer
-    /// of one nozzle that is not a bed-slinger, in the traditional
-    /// timelapse (`timelapse_type` 0). Two-nozzle printers, the only
-    /// others the reference does it on, are refused here; a smooth
-    /// timelapse's tower is not done.
+    /// that is not a bed-slinger, in the traditional timelapse
+    /// (`timelapse_type` 0).
     fn farthest_timelapse(&self) -> bool {
         let on = |name: &str| {
             self.variables
@@ -5861,7 +6312,7 @@ impl Writer<'_> {
                 .collect();
             let ends: Vec<[Point2; 2]> = runs.iter().map(|run| run_ends(run)).collect();
             let turnable: Vec<bool> = runs.iter().map(|run| run_reversible(run)).collect();
-            let order = chain::chain(&ends, &|run| turnable[run], self.state.position);
+            let order = edge_extrusion::chain(&ends, &|run| turnable[run], self.state.position);
             for (run, reversed) in order {
                 let mut members = runs[run].clone();
                 if reversed {
@@ -6101,9 +6552,27 @@ impl Writer<'_> {
                 ExtrusionPath::TOWER_WALL,
                 ExtrusionPath::TOWER_BRIM,
                 ExtrusionPath::TOWER_WAY,
+                ExtrusionPath::TOWER_LOOP,
+                ExtrusionPath::TOWER_LAST,
             ]
             .contains(&path.part)
         });
+        // The loops inside the wall that are there for their time: the
+        // wall is slowed with them, and what is left of the brim, and the
+        // two are the last themselves without any.
+        let looped = (paths.iter()).any(|path| {
+            [ExtrusionPath::TOWER_LOOP, ExtrusionPath::TOWER_LAST].contains(&path.part)
+        });
+        let loops = self.loop_rate.map(|rate| {
+            move |part: u32| match part {
+                ExtrusionPath::TOWER_LOOP => LoopKind::Paced,
+                ExtrusionPath::TOWER_LAST => LoopKind::Last(rate),
+                ExtrusionPath::TOWER_WALL | ExtrusionPath::TOWER_BRIM if looped => LoopKind::Paced,
+                ExtrusionPath::TOWER_WALL | ExtrusionPath::TOWER_BRIM => LoopKind::Last(rate),
+                _ => LoopKind::Plain,
+            }
+        });
+        let (mut paced, mut ended) = (false, false);
         while !items.is_empty() {
             // Where each item may be started: an open line at either end,
             // a closed one or the wall at any corner.
@@ -6129,6 +6598,7 @@ impl Writer<'_> {
             let item = items.remove(nearest);
             let role = item[0].role;
             let flow = item[0].flow;
+            let kind = (loops.as_ref()).map_or(LoopKind::Plain, |loops| loops(item[0].part));
             // The writer's way between the lines: travelled through.
             if item[0].part == ExtrusionPath::TOWER_WAY {
                 for point in &item[0].points {
@@ -6179,9 +6649,31 @@ impl Writer<'_> {
                     way = TowerWay::Gap;
                 }
                 self.tower_move(run[0], way, low, role)?;
+                if index == 0 {
+                    // Not the move to it, which may be from the part.
+                    let slows = matches!(kind, LoopKind::Paced);
+                    if slows != paced {
+                        let mark = if slows { PACE_START } else { PACE_END };
+                        self.out.extend_from_slice(mark.as_bytes());
+                        // Said again, whatever the last was.
+                        self.state.feedrate = -self.state.feedrate.abs();
+                        paced = slows;
+                    }
+                    if let LoopKind::Last(rate) = kind {
+                        if !std::mem::replace(&mut ended, true) {
+                            self.out.extend_from_slice(LAST_LOOP.as_bytes());
+                        }
+                        self.state.last_loop = self.loop_speed(rate, flow.mm3_per_mm());
+                    }
+                }
                 self.lay_path(run, None, role, &flow, false)?;
                 way = TowerWay::Glide;
             }
+            self.state.last_loop = None;
+        }
+        if paced {
+            self.out.extend_from_slice(PACE_END.as_bytes());
+            self.state.feedrate = -self.state.feedrate.abs();
         }
         Ok(())
     }
@@ -7089,7 +7581,17 @@ impl Writer<'_> {
             // `F = speed * 60`).
             let speed = if set == own { motion.speed } else { set / 60.0 };
             self.fan_over_air(fan)?;
-            self.extrude(to, role, flow, Motion { speed, ..motion })?;
+            let slowed = set < own - 60.0;
+            self.extrude(
+                to,
+                role,
+                flow,
+                Motion {
+                    speed,
+                    slowed,
+                    ..motion
+                },
+            )?;
         }
         Ok(())
     }
@@ -7117,7 +7619,23 @@ impl Writer<'_> {
                         }
                     }
                 }
-                arc::Kind::Arc(arc) => self.lay(arc.end, Some(arc), role, flow, motion)?,
+                arc::Kind::Arc(arc) => {
+                    // An arc past the layer's farthest point stops there
+                    // for the photo. The reference counts an arc by its
+                    // end only (`compute_farthest_point`), so the photo
+                    // of a round part can fall on its near side.
+                    let parted = self
+                        .state
+                        .farthest
+                        .filter(|_| self.on_photo_nozzle())
+                        .and_then(|far| arc.parted_by(far, arc::tolerance(PHOTO_REACH)));
+                    if let Some((head, tail)) = parted {
+                        self.lay(head.end, Some(&head), role, flow, motion)?;
+                        self.lay(tail.end, Some(&tail), role, flow, motion)?;
+                    } else {
+                        self.lay(arc.end, Some(arc), role, flow, motion)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -7223,7 +7741,9 @@ impl Writer<'_> {
                 } else {
                     s.wipe_tower_max_purge_speed.min(s.sparse_infill_speed)
                 };
-                if role == Role::PrimeLine {
+                if let Some(speed) = self.state.last_loop {
+                    speed
+                } else if role == Role::PrimeLine {
                     0.33 * usual
                 } else {
                     usual
@@ -7344,10 +7864,12 @@ impl Writer<'_> {
             Some(limit) => Motion {
                 speed: speed.min(limit.speed),
                 acceleration: own.min(limit.acceleration),
+                slowed: false,
             },
             None => Motion {
                 speed,
                 acceleration: own,
+                slowed: false,
             },
         }
     }
@@ -8205,13 +8727,29 @@ impl Writer<'_> {
         } else {
             (own, held)
         };
-        let speed = if held { own } else { self.slowed(own) };
         let short = s.small_area.as_ref().filter(|_| self.state.short_lines);
         let share = share
             * short.map_or(1.0, |model| model.share(length))
             * contoured.as_ref().map_or(1.0, |contoured| contoured.flow);
         let volume = length * flow.mm3_per_mm() * ratios * share;
         let feed = volume / self.filament_area;
+        let speed = match self.factor {
+            _ if held => own,
+            // A layer brought to one time is retimed by its inner lines, and
+            // slowed no other way.
+            Some(factor) => {
+                let scaled = contoured.as_ref().is_some_and(|c| c.speed.is_some());
+                let reach = (even::inner(role) && !motion.slowed && !scaled)
+                    .then(|| {
+                        let melts = s.filament_max_volumetric_speed;
+                        even::Reach::of(own, volume / length, melts, s.slow_down_min_speed)
+                    })
+                    .flatten();
+                self.reaches.push(reach);
+                reach.map_or(own, |reach| reach.at(own, factor))
+            }
+            None => self.slowed(own),
+        };
         self.mark_advance(role, flow, motion);
         self.feed(speed);
         if !held {
@@ -8293,25 +8831,28 @@ impl Writer<'_> {
         if self
             .state
             .farthest
-            .is_some_and(|farthest| distance(to, farthest) < 0.5)
+            .is_some_and(|farthest| distance(to, farthest) < PHOTO_REACH)
+            && self.on_photo_nozzle()
         {
-            let taken = match &self.photos {
-                // Two nozzles: only while the photo nozzle prints, the
-                // other being elsewhere (`check_and_insert_inline_timelapse`).
-                Some(photos) => (photos.map.extruder(self.state.tool)
-                    == photos.photo_extruder(self.current_run))
-                .then(|| {
-                    let taken = self.nozzle_photo(self.state.z - self.z_offset, None, true);
-                    self.inserted_photo();
-                    taken
-                }),
-                None => Some(self.inline_timelapse()),
+            let taken = if self.photos.is_some() {
+                let taken = self.nozzle_photo(self.state.z - self.z_offset, None, true);
+                self.inserted_photo();
+                taken
+            } else {
+                self.inline_timelapse()
             };
-            if let Some(taken) = taken {
-                taken.map_err(|error| io::Error::other(error.to_string()))?;
-            }
+            taken.map_err(|error| io::Error::other(error.to_string()))?;
         }
         Ok(())
+    }
+
+    /// Whether the nozzle printing takes the timelapse photos: on two
+    /// nozzles one of them does, and the other is elsewhere meanwhile
+    /// (`check_and_insert_inline_timelapse`).
+    fn on_photo_nozzle(&self) -> bool {
+        self.photos.as_ref().is_none_or(|photos| {
+            photos.map.extruder(self.state.tool) == photos.photo_extruder(self.current_run)
+        })
     }
 
     /// The bed temperature the reference's writer has on record
@@ -9004,7 +9545,7 @@ fn nested(
             let ends: Vec<[Point2; 2]> = (side_by_side.iter())
                 .map(|&wall| [self.begun[wall]; 2])
                 .collect();
-            let mut order = chain::chain(&ends, &|_| true, self.at);
+            let mut order = edge_extrusion::chain(&ends, &|_| true, self.at);
             if !self.outward {
                 order.reverse();
             }
@@ -9384,6 +9925,10 @@ const FAN_OVER_FILL: &[u8] = b";_FAN_OVER_FILL_ON\n";
 /// interface begins and where it ends, when it has a fan speed of its
 /// own: `ON` or `OFF`, and that speed.
 const FAN_IRONING: &[u8] = b";_FAN_IRONING_";
+
+/// How near the layer's farthest point a move ends for the photo to be
+/// taken there, in mm (GCode.cpp `check_and_insert_inline_timelapse`).
+const PHOTO_REACH: f64 = 0.5;
 
 /// The arcs in a path, when arcs are asked for and it has the three
 /// points one takes: the path within the tolerance of its kind, and how

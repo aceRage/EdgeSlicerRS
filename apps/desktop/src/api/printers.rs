@@ -702,6 +702,7 @@ impl Session {
         }
         if choices.machine != project.choices.machine {
             project.dropped.clear();
+            project.replaced = None;
         }
         project.choices = choices.clone();
         if other_nozzles && let Some(file) = &project.file {

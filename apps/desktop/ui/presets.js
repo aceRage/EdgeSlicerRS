@@ -409,7 +409,7 @@ const Presets = (() => {
     if (changes.transfer) {
       // Where the reference can transfer, it does so without asking
       // (UnsavedChangesDialog.cpp `ShowModal`) and says what was kept.
-      say(changes.note);
+      if (changes.note) say(changes.note);
       // The pages are told the preset changed under what is set, so that
       // they do not say it a second time (settings.js `showSettings`).
       const book = bookOf(kind);

@@ -51,8 +51,30 @@ pub(super) struct FilamentChoices {
     pub(super) flushing: Option<(Option<String>, Multiplier)>,
     /// For a step that renumbered the filaments, the process settings set
     /// over the preset that name one, as they were (none: not set). The
-    /// others are not in the history and stay as they are.
-    pub(super) named: BTreeMap<String, Option<String>>,
+    /// others are not in the history and stay as they are. The first are of
+    /// the process the project was on, another's of the one that stood
+    /// aside for it ([`super::nozzles::Replaced`]).
+    pub(super) named: Vec<Named>,
+}
+
+/// Settings set over a process, as they were (none: not set).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Named {
+    process: Option<String>,
+    values: BTreeMap<String, Option<String>>,
+}
+
+impl Named {
+    /// Puts these in `over` and keeps what was there.
+    fn swap_into(&mut self, over: &mut BTreeMap<String, String>) {
+        for (key, value) in &mut self.values {
+            let held = match value.take() {
+                Some(value) => over.insert(key.clone(), value),
+                None => over.remove(key),
+            };
+            *value = held;
+        }
+    }
 }
 
 impl FilamentChoices {
@@ -61,7 +83,7 @@ impl FilamentChoices {
             presets: project.choices.filaments.clone(),
             over: project.choices.filament_over.clone(),
             flushing: None,
-            named: BTreeMap::new(),
+            named: Vec::new(),
         }
     }
 
@@ -76,12 +98,23 @@ impl FilamentChoices {
                 was.flushing = Some((machine, multiplier));
             }
         }
-        for (key, value) in self.named {
-            let held = match value {
-                Some(value) => project.choices.over.insert(key.clone(), value),
-                None => project.choices.over.remove(&key),
-            };
-            was.named.insert(key, held);
+        // A process may have been put in another's place since, or be back
+        // in it: each has its own again, wherever it stands now. What is of
+        // one that is gone altogether waits for it.
+        let now = project.choices.process.clone();
+        let there = self.named.iter().any(|named| named.process == now);
+        was.named = self.named;
+        for (index, named) in was.named.iter_mut().enumerate() {
+            let aside = (project.replaced.as_mut())
+                .filter(|_| project.choices.from_presets && named.process != now)
+                .and_then(|replaced| replaced.set_aside(named.process.as_deref()));
+            match aside {
+                Some(over) => named.swap_into(over),
+                None if named.process == now || (index == 0 && !there) => {
+                    named.swap_into(&mut project.choices.over);
+                }
+                None => {}
+            }
         }
         project.choices.filaments = self.presets;
         project.choices.filament_over = self.over;
@@ -598,7 +631,7 @@ impl Session {
         let bed = stage.bed();
         let op = needed(args, "op")?;
         let filament = || -> Result<usize, String> { Ok(whole(args, "filament")? as usize) };
-        let (mut model, count, mut wanted, choices, next) = {
+        let (mut model, count, mut wanted, choices, aside, next) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
             if project.id != stage.id {
@@ -614,6 +647,9 @@ impl Session {
                 count,
                 FilamentChoices::of(project),
                 project.choices.clone(),
+                (project.replaced.as_ref())
+                    .filter(|_| project.choices.from_presets)
+                    .map(super::nozzles::Replaced::aside),
                 state.next_colour,
             )
         };
@@ -687,11 +723,28 @@ impl Session {
                     .remove_filament(bed.as_ref(), gone, into)
                     .map_err(|e| e.to_string())?;
                 // As the engine renumbers the model.
-                wanted.named = renamed(&choices.over, process.as_ref(), &|old| match old {
+                let map = |old: usize| match old {
                     old if old > count => 0,
                     old if old == gone => into.map_or(0, |into| into - usize::from(into > gone)),
                     old => old - usize::from(old > gone),
-                });
+                };
+                wanted.named = vec![Named {
+                    process: choices.process.clone(),
+                    values: renamed(&choices.over, process.as_ref(), &map),
+                }];
+                // And what comes back with the process that stands aside.
+                if let Some((from, over)) = &aside {
+                    let own = Choices {
+                        process: Some(from.clone()),
+                        over: over.clone(),
+                        ..choices.clone()
+                    };
+                    let preset = self.process_preset(&own, stage.file.as_deref());
+                    wanted.named.push(Named {
+                        process: own.process,
+                        values: renamed(over, preset.as_ref(), &map),
+                    });
+                }
                 if gone <= wanted.presets.len() {
                     wanted.presets.remove(gone - 1);
                 }

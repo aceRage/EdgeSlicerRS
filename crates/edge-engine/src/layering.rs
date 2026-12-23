@@ -588,10 +588,13 @@ pub(crate) fn settle(
 }
 
 /// Whether the plate has a prime tower, going by its settings (Print.cpp
-/// `has_wipe_tower`).
+/// `has_wipe_tower`). With one filament alone there is one for the time its
+/// loops take too (`edge_tower::TowerSettings::time_loops`).
 fn has_tower(settings: &Settings) -> Result<bool, Failure> {
+    let timed = || edge_tower::TowerSettings::from_settings(settings, 0).map(|own| own.time_loops);
     Ok(settings.flag("enable_prime_tower")? == Some(true)
         && (settings.text("timelapse_type") == Some("1")
+            || timed()?.is_some()
             || (settings.flag("spiral_mode")? != Some(true)
                 && settings
                     .texts("filament_diameter")
@@ -866,9 +869,12 @@ fn excluded(
 
 /// The group a body is sliced in.
 fn group_of_body(layering: &Layering, own: &[crate::OwnObject], body: &edge_3mf::Body) -> usize {
-    body.part
+    // An object with nothing of its own set has no part to be found by.
+    (body.part)
         .and_then(|(at, _)| own.get(at))
-        .and_then(|object| layering.group_of.get(object.object))
+        .map(|object| object.object)
+        .or(body.object)
+        .and_then(|place| layering.group_of.get(place))
         .copied()
         .unwrap_or(0)
 }
@@ -876,9 +882,7 @@ fn group_of_body(layering: &Layering, own: &[crate::OwnObject], body: &edge_3mf:
 /// Slices each group of objects at its own layers (`stage`, given the
 /// group, its bodies, its painted objects, its objects' meshes and their
 /// places on the plate) and
-/// lays the groups' layers together by their tops, layers whose tops are
-/// within `EPSILON` of one another as one, at the middle of them
-/// (GCode.cpp `collect_layers_to_print`).
+/// gives each group's, for [`lay_together`].
 pub(crate) fn slice_groups(
     layering: &Layering,
     bodies: &[edge_3mf::Body],
@@ -892,7 +896,7 @@ pub(crate) fn slice_groups(
         &[edge_mesh::Mesh],
         &[usize],
     ) -> Result<ObjectStage, Failure>,
-) -> Result<ObjectStage, Failure> {
+) -> Result<Vec<ObjectStage>, Failure> {
     // A painted object's group: the object whose bounds are its parts'.
     let bounds_of = |meshes: &mut dyn Iterator<Item = &edge_mesh::Mesh>| {
         meshes
@@ -946,7 +950,7 @@ pub(crate) fn slice_groups(
         }
         stages.push(made);
     }
-    Ok(lay_together(stages))
+    Ok(stages)
 }
 
 /// Unites the islands of several layers' walls, each group's after the
@@ -967,8 +971,10 @@ fn add_walls(into: &mut Perimeters, from: &Perimeters) {
     into.over_air.extend(from.over_air.iter().cloned());
 }
 
-/// Each group's layers laid together by their tops.
-fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
+/// Each group's layers laid together by their tops, layers whose tops are
+/// within `EPSILON` of one another as one, at the middle of them
+/// (GCode.cpp `collect_layers_to_print`).
+pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     if stages.len() == 1 {
         return stages.pop().expect("one stage");
     }
@@ -1315,6 +1321,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         support_group,
         support_filament,
         support_woven,
+        matching: None,
         support: first.support,
         infill: first.infill,
         object_filaments,
