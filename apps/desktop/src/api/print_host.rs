@@ -82,15 +82,17 @@ impl Printer {
     }
 }
 
-/// A plate's filaments (from 0) by the numbers its G-code has for them.
-fn on_tools(sliced: &edge_engine::Sliced, filaments: Vec<usize>) -> Vec<usize> {
-    let mut slots: Vec<usize> = match &sliced.tools {
-        Some(tools) => (filaments.into_iter())
-            .map(|filament| tools.get(filament).copied().unwrap_or(filament))
-            .collect(),
-        None => return filaments,
-    };
+/// The filaments a slice prints in (from 0), by the numbers its G-code has
+/// for them: also one only a support, a raft, a brim or a change at a layer
+/// is laid in, which the plate's objects do not name. A printer is told of
+/// each, or it would print one from whatever toolhead has its number.
+pub(super) fn printed_in(sliced: &edge_engine::Sliced) -> Vec<usize> {
+    let mut slots: Vec<usize> = (sliced.used.iter())
+        .filter(|filament| **filament > 0)
+        .map(|filament| filament - 1)
+        .collect();
     slots.sort_unstable();
+    slots.dedup();
     slots
 }
 
@@ -386,7 +388,7 @@ impl Session {
             return Err("The file name is empty.".into());
         }
         let start = args.get("start").and_then(Value::as_bool).unwrap_or(false);
-        let (done, plate) = self.done(args)?;
+        let (done, _) = self.done(args)?;
         let gcode = done.gcode.as_ref().map_err(String::clone)?;
         let printer = self
             .printer(args)?
@@ -400,7 +402,7 @@ impl Session {
             .shown()
             .to_owned();
         let flag = |key: &str| args["options"][key].as_bool().unwrap_or(false);
-        let filaments = on_tools(&done.sliced, self.plate_filaments(args, plate)?);
+        let filaments = printed_in(&done.sliced);
         // "Upload and Print" to a U1: the toolhead of each filament, as
         // chosen, else as the reference first offers it; checked against
         // what the printer holds before anything is sent (RemoteSend.cpp
@@ -480,7 +482,7 @@ impl Session {
     /// on the tool it was sliced for. A filament's `index` is the G-code's,
     /// its `number` the project's.
     fn printer_toolheads(&self, args: &Value) -> Result<Value, String> {
-        let (done, plate) = self.done(args)?;
+        let (done, _) = self.done(args)?;
         let (host, _) = self.host(args)?;
         let printer = self
             .printer(args)?
@@ -492,7 +494,7 @@ impl Session {
             Some(Ok(status)) => status.state,
             _ => String::new(),
         };
-        let used = on_tools(&done.sliced, self.plate_filaments(args, plate)?);
+        let used = printed_in(&done.sliced);
         let file = self.file_filaments(&done.sliced.settings, &used);
         let nozzles = snapmaker::unlike_nozzles(&done.sliced.settings);
         let mapping: Vec<i32> = match args.get("mapping").and_then(Value::as_array) {
