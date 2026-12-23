@@ -601,13 +601,16 @@ fn has_tower(settings: &Settings) -> Result<bool, Failure> {
 
 /// The raft that objects sliced by `settings` stand on, if any, their
 /// layers `layer_height` thick and the plate's first `first_layer_height`;
-/// `filaments` are those the objects print in, from 1.
+/// `filaments` are those the objects print in, from 1, and `highest` the
+/// highest layer the raft's nozzles lay
+/// ([`crate::support_nozzles::highest_raft_layer`]).
 pub(crate) fn raft_of(
     settings: &Settings,
     support: &edge_support::SupportSettings,
     layer_height: f64,
     first_layer_height: f64,
     filaments: &[usize],
+    highest: f64,
 ) -> Result<Option<edge_support::Raft>, edge_config::ConfigError> {
     if support.raft_layers == 0 {
         return Ok(None);
@@ -618,13 +621,21 @@ pub(crate) fn raft_of(
         first_layer_height
     };
     let (_, max) = crate::layer_heights::limits(settings, layer_height, filaments)?;
-    Ok(edge_support::Raft::plan(support, layer_height, first, max))
+    Ok(edge_support::Raft::plan(
+        support,
+        layer_height,
+        first,
+        max,
+        highest,
+    ))
 }
 
 /// How far an object is lifted off the bed by the raft it stands on, in
-/// mm: 0 without one (`object_print_z_min`).
+/// mm: 0 without one (`object_print_z_min`). `on_plate` is what prints
+/// beside it.
 pub(crate) fn lift_of(
     plate: &Settings,
+    on_plate: &dyn Fn() -> crate::nozzle_process::OnPlate,
     own: Option<&crate::OwnObject>,
     layer_height: f64,
     first_layer_height: f64,
@@ -641,7 +652,15 @@ pub(crate) fn lift_of(
         None => layer_height,
     };
     let support = edge_support::SupportSettings::from_settings(&settings)?;
-    let raft = raft_of(&settings, &support, layer_height, first_layer_height, &[])?;
+    let highest = crate::support_nozzles::highest_raft_layer(&settings, &on_plate(), layer_height)?;
+    let raft = raft_of(
+        &settings,
+        &support,
+        layer_height,
+        first_layer_height,
+        &[],
+        highest,
+    )?;
     Ok(raft.map_or(0.0, |raft| raft.top()))
 }
 

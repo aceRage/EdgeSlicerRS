@@ -28,10 +28,11 @@ use rayon::prelude::*;
 
 use super::geometry::{offset, offset2, union};
 use super::{overhangs, paths};
+use crate::nozzles::{Kind, Level, Piece};
 use crate::raft::{Reaching, sheathed};
 use crate::settings::{OlderTree, Pattern};
 use crate::{Claims, Job, Laid, SupportError, SupportSettings, fill};
-use draw::Drawn;
+use draw::{Body, Drawn};
 use nodes::Rules;
 
 pub(crate) fn build(
@@ -104,8 +105,12 @@ pub(crate) fn build(
     if filled == Filled::Nothing {
         draw::hold_holes(&mut drawn, rules.line_width)?;
     }
+    let slabs = folded(job, claims, &mut drawn)?;
     let paths: Vec<Vec<ExtrusionPath>> = (drawn.par_iter().enumerate())
-        .map(|(layer, drawn)| toolpaths(job, claims, layer, drawn, filled))
+        .map(|(layer, drawn)| {
+            let slab = slabs.as_ref().map(|slabs| &slabs[layer]);
+            toolpaths(job, claims, layer, drawn, slab, filled)
+        })
         .collect::<Result<_, _>>()?;
     for (layer, paths) in lines[ground..].iter_mut().zip(paths) {
         *layer = paths;
@@ -117,8 +122,9 @@ pub(crate) fn build(
         islands: vec![Vec::new(); ground],
         ..Reaching::default()
     };
-    (reaching.islands).extend((drawn.iter()).map(|drawn| {
-        let bodies = drawn.base.iter();
+    (reaching.islands).extend((drawn.iter().enumerate()).map(|(layer, drawn)| {
+        let slab = (slabs.iter()).flat_map(|slabs| &slabs[layer].bodies);
+        let bodies = drawn.base.iter().chain(slab);
         bodies.map(|body| body.area.clone()).collect::<Vec<_>>()
     }));
     if job.raft.is_some() {
@@ -128,6 +134,74 @@ pub(crate) fn build(
         reaching.contacts = first.roofs.iter().chain(&first.floors).cloned().collect();
     }
     Ok((lines, reaching))
+}
+
+/// What of a layer's bodies a larger nozzle lays in one with those under
+/// it (`crate::nozzles`).
+struct Slab {
+    bodies: Vec<Body>,
+    level: Level,
+}
+
+/// Takes the slabs out of the bodies, a slab's islands as wide and as slant
+/// as the one each is of; the dense layers stay as they are
+/// (`fold_base_areas_multi_diameter`). None on a plate of one nozzle size.
+fn folded(
+    job: &Job<'_>,
+    claims: &Claims,
+    drawn: &mut [Drawn],
+) -> Result<Option<Vec<Slab>>, SupportError> {
+    if job.nozzles.is_none() {
+        return Ok(None);
+    }
+    let piece = |areas: Vec<ExPolygon>| Piece { areas, down: 0 };
+    let mut levels: Vec<Level> = (drawn.iter())
+        .map(|drawn| Level {
+            feet: piece(drawn.floors.clone()),
+            dense: piece(
+                (drawn.roofs.iter().chain(&drawn.lowest_roofs))
+                    .cloned()
+                    .collect(),
+            ),
+            body: piece(drawn.base.iter().map(|body| body.area.clone()).collect()),
+            ..Level::default()
+        })
+        .collect();
+    if claims.settings.len() == 1 {
+        job.fold(&mut levels, false)?;
+    }
+    let slabs = (levels.into_iter().zip(drawn))
+        .map(|(level, drawn)| {
+            if level.slab.areas.is_empty()
+                && (level.body.areas.iter()).eq(drawn.base.iter().map(|body| &body.area))
+            {
+                let bodies = Vec::new();
+                return Ok(Slab { bodies, level });
+            }
+            let whole = std::mem::take(&mut drawn.base);
+            let of = |areas: &[ExPolygon]| -> Result<Vec<Body>, SupportError> {
+                (areas.iter())
+                    .map(|area| {
+                        let mut own = whole.first().cloned().unwrap_or_default();
+                        for body in &whole {
+                            let both =
+                                [std::slice::from_ref(&body.area), std::slice::from_ref(area)];
+                            if !super::intersection(both[0], both[1])?.is_empty() {
+                                own = body.clone();
+                                break;
+                            }
+                        }
+                        own.area = area.clone();
+                        Ok(own)
+                    })
+                    .collect()
+            };
+            drawn.base = of(&level.body.areas)?;
+            let bodies = of(&level.slab.areas)?;
+            Ok(Slab { bodies, level })
+        })
+        .collect::<Result<_, SupportError>>()?;
+    Ok(Some(slabs))
 }
 
 /// How many layers the gap over a roof takes ([`Rules::gap`]).
@@ -151,34 +225,44 @@ fn toolpaths(
     claims: &Claims,
     layer: usize,
     drawn: &Drawn,
+    slab: Option<&Slab>,
     filled: Filled,
 ) -> Result<Vec<ExtrusionPath>, SupportError> {
     let settings = job.settings;
     let whole = layer + job.ground();
     let first = whole == 0;
-    let flow = settings.flow(job.height_of(whole), first)?;
+    let level = slab.map(|slab| &slab.level);
     let mut out = Vec::new();
-    for body in &drawn.base {
-        let own = std::slice::from_ref(&body.area);
-        if first {
-            sheathed(
-                own,
-                flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
-                settings.angle,
-                &flow,
-                Laid::Swept,
-                &mut out,
-            )?;
-        } else if filled == Filled::All || (filled == Filled::Wide && body.wide) {
-            infilled(own, settings, &flow, &mut out)?;
-        } else {
-            let double_over = if body.leans && settings.tree_wall_count == 0 {
-                0.0
+    let bodies = std::iter::once((&drawn.base, 0))
+        .chain(slab.map(|slab| (&slab.bodies, slab.level.slab.down)))
+        .filter(|(bodies, _)| !bodies.is_empty());
+    for (bodies, down) in bodies {
+        let from = out.len();
+        let line = job.line(Kind::Body, whole, down, level, None)?;
+        let flow = line.flow;
+        for body in bodies {
+            let own = std::slice::from_ref(&body.area);
+            if first {
+                sheathed(
+                    own,
+                    flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
+                    settings.angle,
+                    &flow,
+                    Laid::Swept,
+                    &mut out,
+                )?;
+            } else if filled == Filled::All || (filled == Filled::Wide && body.wide) {
+                infilled(own, settings, &flow, &mut out)?;
             } else {
-                settings.double_wall_over()
-            };
-            paths::walls(own, &flow, double_over, true, &mut out)?;
+                let double_over = if body.leans && settings.tree_wall_count == 0 {
+                    0.0
+                } else {
+                    settings.double_wall_over()
+                };
+                paths::walls(own, &flow, double_over, true, &mut out)?;
+            }
         }
+        line.ask(&mut out[from..]);
     }
     let count = job.slices.len();
     // The part's layer a roof is under, and the one a floor is on.
@@ -203,10 +287,13 @@ fn toolpaths(
         if !woven.is_empty() {
             roofs = crate::tree::intersection(&roofs, &both)?;
             lowest = crate::tree::intersection(&lowest, &both)?;
+            let flow = settings.flow(job.height_of(whole), first)?;
             woven.lay(settings, stripe_line, &flow, &mut out)?;
         }
     }
     for (group, own) in claims.settings.iter().enumerate() {
+        let line = job.line(Kind::Dense, whole, 0, level, Some(own))?;
+        let flow = line.flow;
         let dense = flow.spacing + own.interface_spacing;
         let roofs = claims.piece(&roofs, over, group)?;
         let lowest = claims.piece(&lowest, over, group)?;
@@ -245,6 +332,7 @@ fn toolpaths(
             )?;
         }
         own.asks_for(&mut out[from_dense..]);
+        line.ask(&mut out[from_dense..]);
     }
     Ok(out)
 }

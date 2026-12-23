@@ -2102,34 +2102,6 @@ pub(crate) fn paints_a_wall(object: &crate::OwnObject) -> bool {
     })
 }
 
-/// Whether an object or a part of one names a filament for the supports it
-/// has.
-pub(crate) fn own_support_filament(
-    plate: &Settings,
-    own: &[crate::OwnObject],
-) -> Result<bool, edge_config::ConfigError> {
-    let names = |pairs: &[(String, String)]| {
-        pairs.iter().any(|(key, value)| {
-            ["support_filament", "support_interface_filament"].contains(&key.as_str())
-                && value
-                    .trim()
-                    .parse::<i64>()
-                    .is_ok_and(|filament| filament > 0)
-        })
-    };
-    for object in own {
-        let settings = laid_over(plate, &object_wide(plate, object));
-        let held = settings.flag("enable_support")? == Some(true)
-            || settings.integer("raft_layers")?.unwrap_or(0) > 0;
-        let parts = (object.volumes.iter()).filter(|part| part.kind == crate::PartKind::Normal);
-        if held && (names(&object.settings) || parts.into_iter().any(|part| names(&part.settings)))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// The parts of each object, by its place among `places`, whose supports'
 /// dense layers have settings of their own, first the object's others
 /// (PrintObject.cpp `support_groups`, `support_group_masks`); none for an

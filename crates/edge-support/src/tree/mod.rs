@@ -37,6 +37,7 @@ use edge_extrusion::{ExtrusionPath, Role};
 use edge_geom::{ExPolygon, scaled};
 use rayon::prelude::*;
 
+use crate::nozzles::{Kind, Level, Piece};
 use crate::raft::{Raft, Reaching, sheathed, spread_out};
 use crate::{Claims, Job, Laid, SupportError, fill};
 use config::{EPSILON, SCALED_EPSILON, TreeConfig};
@@ -118,7 +119,8 @@ pub(crate) fn build(
         None => Reaching::default(),
     };
     clock.lap("interfaces");
-    let (mut out, islands) = toolpaths(job, claims, &layers)?;
+    let levels = folded(job, claims, &mut layers)?;
+    let (mut out, islands) = toolpaths(job, claims, &layers, levels.as_deref())?;
     clock.lap("toolpaths");
     out.resize(count, Vec::new());
     reaching.islands = islands;
@@ -386,12 +388,50 @@ pub(crate) fn closed_up(
     Ok((closed, smoothing))
 }
 
+/// Folds what a larger nozzle lays in one (`crate::nozzles`): `layers` are
+/// left as they come out, with what of each is laid how in the answer. As
+/// for normal supports, none on a plate of one nozzle size nor where parts
+/// have dense layers of their own.
+fn folded(
+    job: &Job<'_>,
+    claims: &Claims,
+    layers: &mut Layers,
+) -> Result<Option<Vec<Level>>, SupportError> {
+    if job.nozzles.is_none() || claims.settings.len() != 1 {
+        return Ok(None);
+    }
+    let own = &mut layers.dense[0];
+    let piece = |areas: &Polys| Piece {
+        areas: areas.clone(),
+        down: 0,
+    };
+    let mut levels: Vec<Level> = (0..layers.base.len())
+        .map(|layer| Level {
+            feet: piece(&own.bottom_interfaces[layer]),
+            contact: piece(&own.contacts[layer]),
+            dense: piece(&own.interfaces[layer]),
+            body: piece(&layers.base[layer]),
+            ..Level::default()
+        })
+        .collect();
+    if levels.len() > job.ground() {
+        job.fold(&mut levels[job.ground()..], true)?;
+    }
+    for (layer, level) in levels.iter().enumerate() {
+        own.contacts[layer].clone_from(&level.contact.areas);
+        own.interfaces[layer].clone_from(&level.dense.areas);
+        layers.base[layer].clone_from(&level.body.areas);
+    }
+    Ok(Some(levels))
+}
+
 /// The lines of every layer (`generate_raft_base` for the first layer and
 /// `generate_support_toolpaths`).
 fn toolpaths(
     job: &Job<'_>,
     claims: &Claims,
     layers: &Layers,
+    levels: Option<&[Level]>,
 ) -> Result<(Vec<Vec<ExtrusionPath>>, Vec<Polys>), SupportError> {
     let settings = job.settings;
     let count = layers.base.len();
@@ -401,7 +441,9 @@ fn toolpaths(
         .map(|layer| -> Result<_, SupportError> {
             // Over a raft no layer of theirs is on the bed.
             let first = layer == 0 && job.raft.is_none();
-            let flow = settings.flow(job.height_of(layer), first)?;
+            let level = levels.map(|levels| &levels[layer]);
+            let line = job.line(Kind::Body, layer, 0, level, None)?;
+            let flow = line.flow;
             let mut paths = Vec::new();
             let mut base = layers.base[layer].clone();
             if first {
@@ -441,6 +483,16 @@ fn toolpaths(
             } else {
                 paths::walls(&base, &flow, settings.double_wall_over(), true, &mut paths)?;
             }
+            line.ask(&mut paths);
+            let slab = level.map(|level| &level.slab);
+            if let Some(slab) = slab.filter(|slab| !slab.areas.is_empty()) {
+                let from = paths.len();
+                let line = job.line(Kind::Body, layer, slab.down, level, None)?;
+                let over = settings.double_wall_over();
+                paths::walls(&slab.areas, &line.flow, over, true, &mut paths)?;
+                line.ask(&mut paths[from..]);
+                base.extend(slab.areas.iter().cloned());
+            }
             for (dense, own) in layers.dense.iter().zip(&claims.settings) {
                 let from = paths.len();
                 let mut contacts = dense.contacts[layer].clone();
@@ -449,12 +501,13 @@ fn toolpaths(
                     contacts = intersection(&contacts, std::slice::from_ref(bed))?;
                     interfaces = intersection(&interfaces, std::slice::from_ref(bed))?;
                 }
+                let foot = job.line(Kind::Dense, layer, 0, level, Some(own))?;
                 fill(
                     &dense.bottom_interfaces[layer],
-                    flow.spacing + own.bottom_interface_spacing,
+                    foot.flow.spacing + own.bottom_interface_spacing,
                     settings.angle + 90.0,
                     Role::SupportInterface,
-                    &flow,
+                    &foot.flow,
                     Laid::Base,
                     &mut paths,
                 )?;
@@ -466,17 +519,35 @@ fn toolpaths(
                     own,
                     stripe_line,
                 )?;
-                let dense = geometry::union2(&contacts, &interfaces)?;
-                fill(
-                    &dense,
-                    flow.spacing + own.interface_spacing,
-                    settings.angle + 90.0,
-                    Role::SupportInterface,
-                    &flow,
-                    Laid::Base,
-                    &mut paths,
-                )?;
                 own.asks_for(&mut paths[from..]);
+                foot.ask(&mut paths[from..]);
+                // Those laid in one with others apart from those that are not.
+                let mut pieces = Vec::with_capacity(2);
+                match level {
+                    Some(level) if level.contact.down != level.dense.down => {
+                        pieces.push((contacts, level.contact.down));
+                        pieces.push((diff(&interfaces, &pieces[0].0)?, level.dense.down));
+                    }
+                    _ => pieces.push((
+                        geometry::union2(&contacts, &interfaces)?,
+                        level.map_or(0, |level| level.dense.down),
+                    )),
+                }
+                for (dense, down) in pieces {
+                    let from = paths.len();
+                    let line = job.line(Kind::Dense, layer, down, level, Some(own))?;
+                    fill(
+                        &dense,
+                        line.flow.spacing + own.interface_spacing,
+                        settings.angle + 90.0,
+                        Role::SupportInterface,
+                        &line.flow,
+                        Laid::Base,
+                        &mut paths,
+                    )?;
+                    own.asks_for(&mut paths[from..]);
+                    line.ask(&mut paths[from..]);
+                }
                 woven.lay(own, stripe_line, &flow, &mut paths)?;
             }
             // The bodies and every part's dense layers.
@@ -514,6 +585,7 @@ mod tests {
             bed: None,
             annotations: &crate::NO_ANNOTATIONS,
             raft: None,
+            nozzles: None,
         };
         let config = TreeConfig::new(&job).unwrap();
         // Two circles of 1 mm that meet at a sharp angle at (0, 0.2).
