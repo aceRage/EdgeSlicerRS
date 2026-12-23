@@ -511,8 +511,8 @@ Working:
   and smaller, growing first and shrinking after, as the reference does
   it (`_shrink_contour_holes`). On a layer in several filaments the layer
   is resized as a whole and each filament keeps its share of it. Not
-  used on a plate with colour painted on it, and a note says so: the
-  reference leaves out the painted object only.
+  used on an object with colour painted on it, and a note says so, as in
+  the reference; the others on its plate are resized.
 - Polyholes (`hole_to_polyhole`): a round hole that runs up through
   the part is walled as a polygon of few sides with its flats on the
   circle, so the hole prints the size it is drawn (PrintObject.cpp
@@ -910,9 +910,7 @@ Working:
   own where the reference lays one set and fuzzes each piece by its
   region; painted triangles that stand upright, which the reference
   hands tree supports as points to grow a tip from, are not followed
-  (a note says so);
-  colour painted on an object with settings of its own prints with the
-  plate's settings (a note says so). An object is cut for Z contouring
+  (a note says so). An object is cut for Z contouring
   where the lowest `zaa_min_z` of its contoured regions asks
   (PrintObjectSlice.cpp `compute_slice_z`); not as the reference, one with
   a variable layer height profile, which neither contours, is then cut
@@ -3071,8 +3069,15 @@ runs given to the colours about them (`colorize_contours`,
 `filter_colorized_polygon`), and the layer is divided along the edges
 of the Voronoi diagram of those lines that part two colours, traced
 through the reference's graph (`MMU_Graph`, `extract_colored_segments`).
-What is painted on a top or bottom face is carried through the shell
-layers behind it, in by a wall and a space, where it wins over what the
+Colour prints with the settings of what it is painted on: its object's,
+its part's, and those of a modifier or a height range it runs through,
+each of which gives the paint a region of its own (PrintApply.cpp, "add
+painting regions"). A modifier with "Override paint" (`override_paint`)
+keeps the paint off all it covers. What is painted on a top or bottom
+face is carried through the shell
+layers behind it, or as many layers as `top_color_penetration_layers` and
+`bottom_color_penetration_layers` say (Bambu Lab's H2 and P2S processes
+set them), in by a wall and a space, where it wins over what the
 sides say; with classic walls, islands of paint on a face too narrow for
 a wall's first loop are dropped. How deep a colour reaches follows
 `paint_depth_mode` (`edge_paint::depth`): unlimited, the default, takes
@@ -3086,8 +3091,10 @@ claims too narrow to print go to the colour beside them. Where one
 colour meets another above or below, each gets a solid skin of its own
 (`paint_depth_solid_interfaces`, as `interface_shells`, which is
 followed too); the reference does that for the painted object, here it
-is done for the whole plate. The band is worked out from the plate's
-walls, where the reference takes the widest over an object's regions.
+is done for the whole plate. The band is worked out from the walls of
+the object's first part, where the reference takes the widest over an
+object's regions. With `paint_infill_override` off and a bounded depth
+the sparse infill keeps the part's filament.
 An old project's `mmu_segmented_region_max_width` is read as a depth in
 millimetres. Two parts of an object rarely meet exactly: their meshes
 follow the same curve with different corners, and cracks a few
@@ -3095,9 +3102,9 @@ micrometres wide are left between them. This engine closes those
 cracks when it slices. The reference does not, so where paint makes
 both sides of a crack one filament it
 lays walls round the crack, a slit of two loops in the middle of a
-solid area. That is not copied. Beam interlocking (`interlocking_beam`),
-`paint_infill_override` off and `top_color_penetration_layers` are noted
-and not followed. Seams
+solid area. That is not copied; nor is the hair of solid infill it lays
+beside paint where another height of the object has more walls. Beam interlocking
+(`interlocking_beam`) is noted and not followed. Seams
 painted on or off are followed (G-code, Seams, below), and so are
 supports painted on or off (Regions, below). Painted fuzzy skin is not
 read; a project that has it painted on says so when it is sliced. Paint

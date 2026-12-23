@@ -865,7 +865,6 @@ mod tests {
             "machine_switch_extruder_time",
             "master_extruder_id",
             "nozzle_temperature_range_high",
-            "override_paint",
             "physical_extruder_map",
             "retraction_distances_when_ec",
             "skeleton_infill_density",

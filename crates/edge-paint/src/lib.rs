@@ -43,6 +43,11 @@ pub struct Shell {
     pub layers: usize,
     /// In mm.
     pub thickness: f64,
+    /// Where set, how many layers a face's colour is carried through, its
+    /// own among them, in place of the shell and of a bounded depth
+    /// (`top_color_penetration_layers`, `bottom_color_penetration_layers`);
+    /// with a shell as well, the larger of the two.
+    pub penetration: usize,
 }
 
 /// What sharing a painted part out needs to know of how it is printed.
