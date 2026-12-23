@@ -8442,3 +8442,52 @@ fn the_firmware_retracts_where_it_is_asked_to() {
         }
     }
 }
+
+/// With idle tools kept from oozing by a difference of 0 they are not
+/// cooled, but one that is not needed again is switched off all the same,
+/// and the others are told the temperature of their next layer ahead of
+/// it (GCode.cpp `OozePrevention::standby_temperature`); not while another
+/// filament prints with the same heater (`physical_heater_for`).
+#[test]
+fn a_finished_tool_is_switched_off_with_no_standby_difference() {
+    let heaters = |delta: f64, map: Option<[i64; 2]>| -> Vec<String> {
+        let mut settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+            standby_temperature_delta: Some(delta),
+            ..tool
+        });
+        for tool in &mut settings {
+            if let Some(map) = map {
+                (tool.variables).set_list("physical_extruder_map", map.map(Value::Int).to_vec());
+            }
+        }
+        let text = in_filaments(&[&[0, 1], &[1, 0], &[0, 1], &[1]], &settings).0;
+        (text.lines())
+            .filter(|line| line.contains("cooldown"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let off = "M104 S0 T0 ; set nozzle temperature ;cooldown";
+    assert_eq!(heaters(0.0, None), [off]);
+    assert_eq!(heaters(-50.0, None).last().unwrap(), off);
+    assert_eq!(heaters(-50.0, None).len(), 3);
+    // One heater for both.
+    assert!(heaters(0.0, Some([0, 0])).is_empty());
+}
+
+/// A tool cooled to its filament's idle temperature is heated for its turn
+/// where the difference for the others is 0.
+#[test]
+fn a_tool_with_an_idle_temperature_is_heated_again_after_its_change() {
+    let settings = two_tools(Some("T[next_extruder]")).map(|tool| PrintSettings {
+        standby_temperature_delta: Some(0.0),
+        idle_temperature: Some(150.0),
+        tool_change_temperature_wait: true,
+        ..tool
+    });
+    let text = in_filaments(&[&[0, 1], &[1, 0]], &settings).0;
+    let last = text.rsplit("\nT0\n").next().expect(&text);
+    assert!(
+        last.contains("M109 S210 T0 ; set nozzle temperature"),
+        "{text}"
+    );
+}

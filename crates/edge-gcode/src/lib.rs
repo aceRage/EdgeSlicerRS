@@ -673,6 +673,24 @@ pub fn write_timed(
             last_use[layers[index].filament] = if runs.is_empty() { index } else { usize::MAX };
         }
     }
+    // Filaments of one heater (`physical_extruder_map`) are done with it
+    // together: the last of them keeps it on (GCode.cpp
+    // `physical_heater_for`).
+    let heaters = settings[first].variables.list("physical_extruder_map");
+    let heater = |filament: usize| -> usize {
+        heaters
+            .and_then(|list| list.get(filament)?.to_string().trim().parse().ok())
+            .unwrap_or(filament)
+    };
+    let last_use: Vec<usize> = (0..last_use.len())
+        .map(|filament| {
+            (last_use.iter().enumerate())
+                .filter(|(other, _)| heater(*other) == heater(filament))
+                .map(|(_, last)| *last)
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
     // The top of the print: printing object by object the last layer is
     // the last copy's, not the highest.
     let top = layers.iter().map(|layer| layer.z).fold(0.0, f64::max);
@@ -3354,9 +3372,10 @@ impl Writer<'_> {
             if !s.prime_tower {
                 writeln!(self.out, "M104 S{temperature:.0} ; set nozzle temperature")?;
             }
-        } else if s.standby_temperature_delta.is_none() {
+        } else if s.standby_temperature_delta.unwrap_or(0.0) == 0.0 && s.idle_temperature.is_none()
+        {
             // A nozzle to each filament, with idle nozzles not kept
-            // cooler (`ooze_prevention` off): its temperature is not set
+            // cooler (`ooze_prevention` off, or by 0): its temperature is not set
             // after the change (GCode.cpp `set_extruder`, which sets it in
             // `OozePrevention::post_toolchange` alone). The H2D's own
             // change G-code heats it.
@@ -3565,15 +3584,16 @@ impl Writer<'_> {
         // its filament's own idle temperature where it has one, else by
         // the delta; one that is not needed again is switched off
         // (GCode.cpp `OozePrevention::pre_toolchange`).
-        if s.standby_temperature_delta.is_some() || s.idle_temperature.is_some() {
-            let standby = if self.last_use[from] < cursor {
-                0.0
-            } else if let Some(idle) = s.idle_temperature {
-                idle
-            } else {
-                let delta = s.standby_temperature_delta.unwrap_or(0.0);
-                (self.temperature(from, layer == 0) + delta).max(0.0)
-            };
+        let standby = match (s.standby_temperature_delta, s.idle_temperature) {
+            (None, None) => None,
+            _ if self.last_use[from] < cursor => Some(0.0),
+            (_, Some(idle)) => Some(idle),
+            (Some(delta), None) if delta != 0.0 => {
+                Some((self.temperature(from, layer == 0) + delta).max(0.0))
+            }
+            (Some(_), None) => None,
+        };
+        if let Some(standby) = standby {
             writeln!(
                 self.out,
                 "M104 S{standby:.0} T{from} ; set nozzle temperature ;cooldown"

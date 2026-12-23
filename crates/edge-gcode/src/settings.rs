@@ -474,7 +474,8 @@ pub struct PrintSettings {
     /// (`use_firmware_retraction`): the two commands for it.
     pub firmware_retraction: Option<[&'static str; 2]>,
     /// What a tool waiting its turn is cooled by, when the profile keeps
-    /// idle nozzles from oozing; and how long before its turn it is heated
+    /// idle nozzles from oozing (0: not cooled, only switched off once it
+    /// is not needed again); and how long before its turn it is heated
     /// again, in seconds.
     pub standby_temperature_delta: Option<f64>,
     /// The filament's own temperature for its tool while it waits, in
@@ -1890,8 +1891,7 @@ impl PrintSettings {
                 (true, _) => Some(["G10 ; retract", "G11 ; unretract"]),
             },
             standby_temperature_delta: match ooze_prevention {
-                true => Some(settings.float("standby_temperature_delta")?.unwrap_or(-5.0))
-                    .filter(|delta| *delta != 0.0),
+                true => Some(settings.float("standby_temperature_delta")?.unwrap_or(-5.0)),
                 false => None,
             },
             idle_temperature: match ooze_prevention {
