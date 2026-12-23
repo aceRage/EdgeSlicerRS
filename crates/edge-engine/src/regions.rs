@@ -3306,6 +3306,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_locked_zigzags_bands_keep_their_widths_where_two_layers_are_laid_as_one() {
+        let cube = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 20.0, 20.0, 6.0]))
+        };
+        let process = r#"{"sparse_infill_pattern": "lockedzag", "sparse_infill_line_width": "0.45",
+            "skin_infill_line_width": "0.5", "skeleton_infill_line_width": "0.6",
+            "layer_height": "0.2", "initial_layer_print_height": "0.2",
+            "infill_combination": "1", "infill_combination_max_layer_height": "0.4"}"#;
+        let sliced = two_of(&cube, &[], &[], Vec::new(), Vec::new(), process);
+        let mut lines = std::collections::BTreeMap::new();
+        for path in sliced.fills_by.iter().flatten().flatten() {
+            if path.role == edge_extrusion::Role::SparseInfill && path.flow.height > 0.3 {
+                *lines
+                    .entry((path.flow.width * 100.0).round() as i64)
+                    .or_insert(0) += 1;
+            }
+        }
+        assert_eq!(lines.into_keys().collect::<Vec<_>>(), [50, 60]);
+    }
+
+    #[test]
     fn an_objects_last_layer_is_laid_as_such_beside_a_taller_one() {
         // 10 mm and 5 mm high: layer 24 is the last of the lower one, and an
         // inner one of the other.

@@ -3456,9 +3456,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         // same bridge itself with 0.4 mm layers.
                         let mut paths = Vec::new();
                         for fill in &thick_by[filament][index] {
+                            // A locked zigzag in place of the solid ones
+                            // is one with the sparse fill beside it.
+                            let all = (stages[filament].infill.locked.as_ref())
+                                .is_some_and(|locked| locked.all);
                             let (sparse, solid): (Vec<_>, Vec<_>) = (fill.surfaces.iter().cloned())
                                 .partition(|surface| {
-                                    surface.kind == edge_infill::SurfaceKind::Sparse
+                                    all || surface.kind == edge_infill::SurfaceKind::Sparse
                                 });
                             let lay = |surfaces: &[edge_infill::Surface], height: f64| {
                                 let params = params_of(filament, index, height)
@@ -3479,12 +3483,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             // object's layer height, and are as high as the
                             // slab.
                             let mut own = lay(&sparse, layer_height)?;
-                            let thick = (stages[filament].infill)
-                                .sparse_flow(fill.height)
-                                .map_err(|e| e.to_string())?;
                             for path in &mut own {
                                 if path.role == edge_extrusion::Role::SparseInfill {
-                                    path.flow = thick;
+                                    path.flow = (stages[filament].infill)
+                                        .sparse_flow_as(path.flow, fill.height)
+                                        .map_err(|e| e.to_string())?;
                                 }
                             }
                             edge_infill::append_parts(&mut paths, own);
@@ -3503,10 +3506,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             angle: None,
                         })
                         .collect();
-                    let thick = stages[filament]
-                        .infill
-                        .sparse_flow(combined.thickness)
-                        .map_err(|e| e.to_string())?;
                     let mut paths = edge_infill::fill_within(
                         &surfaces,
                         number(index) / combined.layers,
@@ -3520,6 +3519,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             // Loops are laid as wide as they lie apart when
                             // full (Fill.cpp `use_arachne`), whatever their
                             // height, so that the fill is as dense as set.
+                            let thick = (stages[filament].infill)
+                                .sparse_flow_as(path.flow, combined.thickness)
+                                .map_err(|e| e.to_string())?;
                             path.flow = match stages[filament].infill.pattern {
                                 edge_infill::Pattern::Concentric => thick
                                     .with_spacing(path.flow.spacing)

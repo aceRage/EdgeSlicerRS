@@ -1735,6 +1735,15 @@ impl InfillSettings {
         )
     }
 
+    /// The same for a line of `laid`: each band of a locked zigzag keeps its
+    /// own width (Fill.cpp `group_fills`, `skin_flow_params`).
+    pub fn sparse_flow_as(&self, laid: Flow, height: f64) -> Result<Flow, FlowError> {
+        if self.locked.is_some() {
+            return Flow::new(laid.width, height, laid.nozzle_diameter);
+        }
+        self.sparse_flow(height)
+    }
+
     /// How far apart an octree pattern's lines lie at their closest, where
     /// the sparse fill is one (FillAdaptive.cpp `adaptive_fill_line_spacing`:
     /// the line's width over a third of the density, for three sets of
