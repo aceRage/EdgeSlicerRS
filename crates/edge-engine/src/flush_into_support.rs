@@ -15,6 +15,7 @@ use edge_tower::TowerSettings;
 use crate::{
     Failure,
     pipeline::{OverRaft, owner_of},
+    support_filaments::Lean,
 };
 
 /// Which of the plate's copies are one object of the reference's
@@ -121,13 +122,16 @@ pub(crate) struct Taken {
 /// `laid` is the plastic in each object's body and dense layers there, in
 /// mm³, and none for an object with no support layer or none of its own
 /// layers there; a filament of `keeps_out`, soluble or a support material,
-/// is neither flushed into supports nor out of the nozzle into them. The
+/// is neither flushed into supports nor out of the nozzle into them, and
+/// one of an object's `unfit` prints from a nozzle that does not lay its
+/// body or its dense layers there. The
 /// objects have their `turns` as [`crate::flush_into_objects::turns`] says,
 /// `into` flushing into the walls and fill of each ahead of its supports.
 /// Gives what each object's supports take and what is left of each change.
 pub(crate) fn flush(
     objects: &[Object],
     laid: &[Option<[f64; 2]>],
+    unfit: &[[BTreeSet<usize>; 2]],
     changes: &[Change],
     keeps_out: &dyn Fn(usize) -> bool,
     turns: &[(usize, bool)],
@@ -150,9 +154,12 @@ pub(crate) fn flush(
                 };
                 let off =
                     (object.keeps_off).is_some_and(|own| own == change.new || own == change.old);
+                let fits = |kind: usize| {
+                    (unfit.get(at)).is_none_or(|unfit| !unfit[kind].contains(&change.new))
+                };
                 for (may, volume, taken) in [
-                    (object.body && !off, body, &mut taken.body),
-                    (object.dense, dense, &mut taken.dense),
+                    (object.body && !off && fits(0), body, &mut taken.body),
+                    (object.dense && fits(1), dense, &mut taken.dense),
                 ] {
                     // Of what it has not, nothing is taken, so that the rest
                     // of the supports goes by the filament that lays them.
@@ -217,6 +224,7 @@ pub(crate) fn plan(
     supports: &[Vec<ExtrusionPath>],
     support_group: &[Vec<usize>],
     support_filament: &[Vec<usize>],
+    leans: &[Vec<Option<Lean>>],
     woven: &[Vec<bool>],
     group_of: &[usize],
     changes: &mut [Vec<edge_tower::Change>],
@@ -282,7 +290,9 @@ pub(crate) fn plan(
         for (line, path) in lines.iter().enumerate() {
             let (asked, copy) = (support_filament[layer][line], copies[layer][line]);
             let objects = if dense[copy] > count { 1 } else { dense[copy] };
-            if path.role == Role::SupportInterface && asked != 0 && asked != objects {
+            // What a nozzle was planned for is no part's choice.
+            let planned = leans.get(layer).is_some_and(|lines| lines[line].is_some());
+            if path.role == Role::SupportInterface && asked != 0 && asked != objects && !planned {
                 parts_own[alike[copy]] = true;
             }
         }
@@ -349,6 +359,7 @@ pub(crate) fn plan(
         // The plastic in each copy's supports on the pass; an object's is
         // that of the first of its copies.
         let mut laid: Vec<Option<[f64; 2]>> = vec![None; objects.len()];
+        let mut unfit: Vec<[BTreeSet<usize>; 2]> = vec![Default::default(); objects.len()];
         if !volumes.is_empty() {
             for layer in passes.members(pass) {
                 let weaves: BTreeSet<usize> = (woven.get(layer).into_iter().flatten())
@@ -360,6 +371,15 @@ pub(crate) fn plan(
                         || !over_raft(layer, group_at(layer, line))
                     {
                         continue;
+                    }
+                    let lean = (leans.get(layer).and_then(|lines| lines.get(line)))
+                        .and_then(Option::as_ref);
+                    if let Some(lean) = lean {
+                        let kind = usize::from(path.role == Role::SupportInterface);
+                        unfit[alike[copies[layer][line]]][kind].extend(
+                            (volumes.iter().map(|change| change.new))
+                                .filter(|filament| !lean.may(filament + 1)),
+                        );
                     }
                     let both = laid[copies[layer][line]].get_or_insert_default();
                     match path.role {
@@ -381,6 +401,7 @@ pub(crate) fn plan(
         let (taken, left) = flush(
             &objects,
             &laid,
+            &unfit,
             &volumes,
             &keeps_out,
             &turns,
@@ -448,6 +469,7 @@ mod tests {
         flush(
             objects,
             laid,
+            &[],
             changes,
             keeps_out,
             &turns,
@@ -485,6 +507,23 @@ mod tests {
         );
         assert_eq!(all, [taken(None, Some(1)), taken(None, None)]);
         assert_eq!(left, [80.0]);
+    }
+
+    #[test]
+    fn a_nozzle_that_does_not_lay_them_is_not_flushed_into_supports() {
+        // The body is too thin for filament 1's nozzle, not for the next's.
+        let unfit = [[BTreeSet::from([1]), BTreeSet::new()]];
+        let (all, left) = flush(
+            &[ANY],
+            &[Some([30.0, 20.0])],
+            &unfit,
+            &[change(0, 1, 100.0), change(1, 2, 100.0)],
+            &|_| false,
+            &[(0, true)],
+            &mut |_, _, _, _| false,
+        );
+        assert_eq!(all, [taken(Some(2), Some(1))]);
+        assert_eq!(left, [80.0, 70.0]);
     }
 
     #[test]
