@@ -2225,7 +2225,7 @@ fn pressure_advance_is_set_once_before_the_first_layer() {
     };
     let text = printed(1, &klipper);
     assert_eq!(
-        text.matches("SET_PRESSURE_ADVANCE ADVANCE=0.02; Override pressure advance value")
+        text.matches("SET_PRESSURE_ADVANCE ADVANCE=0.02 ; Override pressure advance value")
             .count(),
         1
     );
@@ -4182,7 +4182,7 @@ fn pressure_advance_goes_by_the_speed_and_flow_of_each_wall() {
         assert!(!text.contains(";_ADVANCE"), "{text}");
         (text.lines())
             .filter_map(|line| line.strip_prefix("SET_PRESSURE_ADVANCE ADVANCE="))
-            .map(|rest| rest.split(';').next().unwrap().parse().unwrap())
+            .map(|rest| rest.split(" ;").next().unwrap().parse().unwrap())
             .collect()
     };
     assert_eq!(advances(false, 1.0), [0.02]);
@@ -4252,7 +4252,7 @@ fn pressure_advance_is_set_again_after_a_change_between_two_copies() {
     let text = copies_in_filaments(&[0, 1, 0], 2, &[first, other]);
     let set: Vec<&str> = (text.lines())
         .filter_map(|line| line.strip_prefix("SET_PRESSURE_ADVANCE ADVANCE="))
-        .map(|rest| rest.split(';').next().unwrap())
+        .map(|rest| rest.split(" ;").next().unwrap())
         .collect();
     let measured = set[1];
     assert_ne!(measured, "0.02");
