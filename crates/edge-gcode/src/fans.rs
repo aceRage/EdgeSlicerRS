@@ -19,6 +19,9 @@ pub(crate) struct Speeds {
     pub(crate) layer: u8,
     /// For bridges and overhangs, where that is more than the layer's.
     pub(crate) over_air: Option<u8>,
+    /// For bridges over sparse fill: their own (`internal_bridge_fan_speed`),
+    /// more than the layer's or less, or else what bridges get.
+    pub(crate) over_fill: Option<u8>,
     /// Each auxiliary fan's `P` and speed.
     pub(crate) auxiliary: Vec<(u8, u8)>,
     /// How many seconds ahead of an overhang its speed is set.
@@ -40,15 +43,22 @@ impl Speeds {
             off_layers: s.close_fan_the_first_x_layers,
             full_speed_layer: s.full_fan_speed_layer,
             keep_running: s.reduce_fan_stop_start_freq,
+            first_speed: s.initial_layer_fan_speed,
         };
         let speed = cooling::pwm(fan.percent(layer, seconds));
+        // CoolingBuffer.cpp `overhang_fan_control`.
+        let over_air = (s.overhang_fan)
+            .and_then(|wanted| fan.overhang_percent(layer, wanted.speed))
+            .map(cooling::pwm)
+            .filter(|over_air| *over_air > speed);
         Self {
             layer: speed,
-            // CoolingBuffer.cpp `overhang_fan_control`.
-            over_air: (s.overhang_fan)
-                .and_then(|wanted| fan.overhang_percent(layer, wanted.speed))
-                .map(cooling::pwm)
-                .filter(|over_air| *over_air > speed),
+            over_air,
+            // `internal_bridge_fan_control`: as it is, off the ramp.
+            over_fill: match s.internal_bridge_fan_speed {
+                Some(own) => fan.by_role(layer).then(|| cooling::pwm(own)),
+                None => over_air,
+            },
             auxiliary: (s.auxiliary_fans.iter())
                 .map(|fan| (fan.index, cooling::auxiliary_pwm(fan.percent(layer))))
                 .collect(),
@@ -127,11 +137,13 @@ fn raised_early(
 ) -> Vec<usize> {
     let mut found = Vec::new();
     let (mut tool, mut early) = (tools.first, speeds(tools.first).early);
+    // Not while a bridge over fill has the fan (`role_fan_active`).
+    let mut over_fill = false;
     // Since when nothing told the fan, and the time to each line since.
     let mut since = 0;
     let mut elapsed = vec![0.0];
     for (index, line) in lines.iter().enumerate() {
-        if *line == FAN_OVER_AIR && early > 0.0 {
+        if *line == FAN_OVER_AIR && early > 0.0 && !over_fill {
             let now = elapsed[index - since];
             let ahead = elapsed.partition_point(|at| now - at > early);
             if since + ahead < index {
@@ -145,6 +157,7 @@ fn raised_early(
         }
         if taken_up.is_some() || tells_the_fan(line) {
             since = index + 1;
+            over_fill = *line == FAN_OVER_FILL;
             elapsed.clear();
             elapsed.push(0.0);
         } else {
@@ -190,6 +203,8 @@ pub(crate) fn settle(
         running.auxiliary.clone_from(&now.auxiliary);
     };
     change(&mut out, &now);
+    // What the fan was last told of these.
+    let mut told = now.layer;
     // Raised for an overhang that has not begun yet.
     let mut waiting = false;
     for (index, line) in lines.iter().enumerate() {
@@ -197,17 +212,22 @@ pub(crate) fn settle(
             && let Some(speed) = now.over_air
         {
             part(&mut out, speed, now.floor);
+            told = speed;
             waiting = true;
         }
-        if *line == FAN_OVER_AIR || *line == FAN_OVER_FILL {
-            if let Some(speed) = now.over_air.filter(|_| !waiting) {
+        if *line == FAN_OVER_AIR || *line == FAN_OVER_FILL || *line == FAN_AS_LAYER {
+            let own = match *line {
+                FAN_OVER_AIR => now.over_air,
+                FAN_OVER_FILL => now.over_fill,
+                _ => None,
+            };
+            let speed = own.unwrap_or(now.layer);
+            // Said only where it is another (Orca #15158).
+            if speed != told {
                 part(&mut out, speed, now.floor);
+                told = speed;
             }
             waiting = false;
-        } else if *line == FAN_AS_LAYER {
-            if now.over_air.is_some() {
-                part(&mut out, now.layer, now.floor);
-            }
         } else if let Some(marked) = line.strip_prefix(FAN_IRONING) {
             // Nothing where ironing's speed is the layer's.
             let marked = String::from_utf8_lossy(marked);
@@ -222,12 +242,14 @@ pub(crate) fn settle(
                 auxiliary(&mut out, *fan);
             }
             part(&mut out, now.layer, now.floor);
+            told = now.layer;
         } else {
             let taken_up = tools.taken_up(line).filter(|taken| *taken != tool);
             if let Some(taken) = taken_up {
                 tool = taken;
                 now = speeds(tool);
                 change(&mut out, &now);
+                told = now.layer;
             }
             out.extend_from_slice(line);
             if taken_up.is_some() {
@@ -264,6 +286,7 @@ mod tests {
             Speeds {
                 layer: 100,
                 over_air: Some(255),
+                over_fill: Some(255),
                 auxiliary: vec![(2, 50), (10, 60)],
                 early: 2.0,
                 floor: 0,
@@ -272,6 +295,7 @@ mod tests {
             Speeds {
                 layer: 30,
                 over_air: None,
+                over_fill: Some(20),
                 auxiliary: vec![(2, 50), (10, 0)],
                 early: 0.0,
                 floor: 0,
@@ -331,6 +355,7 @@ mod tests {
         let speeds = |tool: usize| Speeds {
             layer: [255, 89, 0][tool],
             over_air: None,
+            over_fill: None,
             auxiliary: Vec::new(),
             early: 0.0,
             floor: 0,
@@ -391,6 +416,30 @@ mod tests {
                 "M106 S255",
                 "G1 X9",
             ]
+        );
+    }
+
+    /// CoolingBuffer.cpp `internal_bridge_fan_control`: a speed of its own
+    /// for bridges over sparse fill holds whether it is more than the
+    /// layer's or less, and is not said again where it is the same.
+    #[test]
+    fn bridges_over_fill_have_their_own_speed() {
+        let mut running = Running {
+            part: Some(30),
+            auxiliary: vec![(2, 50), (10, 0)],
+        };
+        let tools = Tools {
+            first: 1,
+            count: 2,
+            prefix: "T",
+        };
+        let text = b";_FAN_OVER_FILL_ON\nG1 X1\n;_FAN_OVER_AIR_ON\nG1 X2\n\
+            ;_FAN_OVER_FILL_ON\nG1 X3\n;_FAN_OVER_AIR_OFF\nG1 X4\n";
+        let out = settle(text, &[], tools, &mut running, &speeds);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            // Over air this filament has the layer's.
+            "M106 S20\nG1 X1\nM106 S30\nG1 X2\nM106 S20\nG1 X3\nM106 S30\nG1 X4\n"
         );
     }
 }

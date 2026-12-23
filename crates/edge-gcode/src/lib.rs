@@ -94,9 +94,9 @@ pub use scarf::{Scarf, ScarfSeam};
 pub use seam::Seam;
 pub use seam_plan::{SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, measure_seams};
 pub use settings::{
-    AccelerationForm, FinalPurge, Labelling, Lift, NozzleMap, ObjectLabel, ObjectRun, OverAirWidth,
-    OverhangFan, OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse, TowerInterface,
-    WallDirection, WallOrder, gcode_template,
+    AccelerationForm, FinalPurge, Labelling, Lift, LiftOver, NozzleMap, ObjectLabel, ObjectRun,
+    OverAirWidth, OverhangFan, OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse,
+    TowerInterface, WallDirection, WallOrder, gcode_template,
 };
 pub use shared_pass::Pass;
 pub use smoothing::RateSmoothing;
@@ -2488,8 +2488,9 @@ struct State {
     travel_acceleration: f64,
     /// The last layer speeds written for the fans.
     fans: fans::Running,
-    /// Whether the fan has been asked to run for an overhang or a bridge.
-    over_air: bool,
+    /// Whether the fan has been asked to run for an overhang or a bridge,
+    /// and whether that is one over sparse fill.
+    over_air: Option<bool>,
     /// Whether the path in hand is a bridge over sparse fill.
     inside: bool,
     role: Option<Role>,
@@ -2497,6 +2498,9 @@ struct State {
     /// the G-code for a change of kind goes by (GCode.cpp
     /// `m_last_extrusion_role`).
     line_role: Option<Role>,
+    /// The same but for gap fill, which does not count for where the
+    /// nozzle lifts (GCode.cpp `m_last_notgapfill_extrusion_role`).
+    surface: Option<Role>,
     /// Whether that G-code has set an acceleration, or a jerk, which the
     /// writer goes on from only up to the next path.
     forgotten: (bool, bool),
@@ -3288,6 +3292,9 @@ impl Writer<'_> {
     /// kinds it is between. The prime tower's lines are none of them, as
     /// there.
     fn change_role(&mut self, role: Role) -> Result<(), GcodeError> {
+        if !matches!(role, Role::PrimeTower | Role::PrimeLine | Role::GapFill) {
+            self.state.surface = Some(role);
+        }
         if matches!(role, Role::PrimeTower | Role::PrimeLine) || self.state.line_role == Some(role)
         {
             return Ok(());
@@ -3736,7 +3743,7 @@ impl Writer<'_> {
         // had been already, as at a layer's start (GCode.cpp `retract`,
         // `needs_lift`).
         self.state.pending_lift = None;
-        self.state.lift_due = if self.state.primed && self.lifts() {
+        self.state.lift_due = if self.state.primed && self.lifts(false) {
             self.settings.z_hop
         } else {
             0.0
@@ -4193,11 +4200,11 @@ impl Writer<'_> {
         // head up.
         let left = std::mem::take(&mut self.state.blocks.height_left);
         if left || self.state.height.is_none_or(|height| height < up - 1e-9) {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{up:.3}{feed_word}")?;
             if let Some(height) = self.state.height {
-                self.spend((up - height) / s.z_speed);
+                self.spend((up - height) / self.climb_speed());
             }
             self.state.height = Some(up);
         }
@@ -4205,7 +4212,7 @@ impl Writer<'_> {
             .state
             .position
             .map_or(f64::INFINITY, |from| distance(from, centre));
-        self.go(centre, None, s.travel_speed, length)?;
+        self.go(centre, None, self.travel_speed(), length)?;
         self.state.wipe_path.clear();
         self.state.z = up;
         // The next layer's travel goes straight from here.
@@ -4306,11 +4313,11 @@ impl Writer<'_> {
         // spiral vase mode").
         let z = layer.level() + self.z_offset;
         if s.spiral.is_some() {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
             if let Some(height) = self.state.height {
-                self.spend((z - height).abs() / s.z_speed);
+                self.spend((z - height).abs() / self.climb_speed());
             }
             self.state.height = Some(z);
             self.state.pending_lift = None;
@@ -5133,11 +5140,11 @@ impl Writer<'_> {
                     self.go(wipe.start, None, s.travel_speed, length)?;
                     let z = self.state.z;
                     if self.state.height != Some(z) {
-                        self.feed(s.z_speed);
+                        self.feed(self.climb_speed());
                         let feed_word = self.feed_word();
                         writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
                         if let Some(height) = self.state.height {
-                            self.spend((height - z).abs() / s.z_speed);
+                            self.spend((height - z).abs() / self.climb_speed());
                         }
                         self.state.height = Some(z);
                     }
@@ -5172,7 +5179,7 @@ impl Writer<'_> {
             let ironing_fan = self
                 .settings
                 .ironing_fan_speed
-                .filter(|_| index >= self.settings.close_fan_the_first_x_layers)
+                .filter(|_| self.fan_by_role(self.settings, index))
                 .map(cooling::pwm);
             let picture = traditional && !towered_layer;
             let homes = homes(layer);
@@ -5427,11 +5434,14 @@ impl Writer<'_> {
         }
         let lift = park_z > head_z + 1e-4;
         if lift {
-            there.push_str(&format!("G1 Z{park_z:.3} F{:.0}\n", feed(s.z_speed)));
+            there.push_str(&format!(
+                "G1 Z{park_z:.3} F{:.0}\n",
+                feed(self.climb_speed())
+            ));
         }
         there.push_str(&format!(
             "G1 X{x:.3} Y{y:.3} F{:.0}\n",
-            feed(s.travel_speed)
+            feed(self.travel_speed())
         ));
         let mut back = String::new();
         if let Some(length) = further {
@@ -5450,10 +5460,13 @@ impl Writer<'_> {
             "G1 X{:.3} Y{:.3} F{:.0}\n",
             self.gcode_x(at),
             self.gcode_y(at),
-            feed(s.travel_speed)
+            feed(self.travel_speed())
         ));
         if lift {
-            back.push_str(&format!("G1 Z{head_z:.3} F{:.0}\n", feed(s.z_speed)));
+            back.push_str(&format!(
+                "G1 Z{head_z:.3} F{:.0}\n",
+                feed(self.climb_speed())
+            ));
         }
         back.push_str(&unretract);
         self.out.extend_from_slice(pause::START);
@@ -5794,7 +5807,7 @@ impl Writer<'_> {
     fn resume_fans(&mut self) {
         self.out.extend_from_slice(RESUME_FAN_MARK);
         self.out.push(b'\n');
-        self.state.over_air = false;
+        self.state.over_air = None;
         self.state.interface_fan = None;
     }
 
@@ -5802,14 +5815,14 @@ impl Writer<'_> {
     /// speeds those are is only known once the layer has been timed, so
     /// a marker is written for [`fans::settle`] to fill in.
     fn fan_over_air(&mut self, wanted: bool) -> io::Result<()> {
+        let wanted = wanted.then_some(self.state.inside);
         if wanted != self.state.over_air {
             self.state.over_air = wanted;
-            self.out
-                .extend_from_slice(match (wanted, self.state.inside) {
-                    (true, false) => FAN_OVER_AIR,
-                    (true, true) => FAN_OVER_FILL,
-                    (false, _) => FAN_AS_LAYER,
-                });
+            self.out.extend_from_slice(match wanted {
+                Some(false) => FAN_OVER_AIR,
+                Some(true) => FAN_OVER_FILL,
+                None => FAN_AS_LAYER,
+            });
         }
         Ok(())
     }
@@ -5896,8 +5909,7 @@ impl Writer<'_> {
         let s = self.settings;
         let wanted = (s.support_interface_fan_speed)
             .filter(|_| {
-                role == Some(Role::SupportInterface)
-                    && self.state.layer >= s.close_fan_the_first_x_layers
+                role == Some(Role::SupportInterface) && self.fan_by_role(s, self.state.layer)
             })
             .map(cooling::pwm);
         if wanted == self.state.interface_fan {
@@ -6987,11 +6999,11 @@ impl Writer<'_> {
         }
         self.state.pending_lift = None;
         if self.state.height != Some(z) {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
             if let Some(height) = self.state.height {
-                self.spend((height - z).abs() / s.z_speed);
+                self.spend((height - z).abs() / self.climb_speed());
             }
             self.state.height = Some(z);
         }
@@ -7464,12 +7476,18 @@ impl Writer<'_> {
 
     /// How fast the travel in hand goes across, and up and down.
     fn travel_speed(&self) -> f64 {
-        let own = self.settings.travel_speed;
+        let own = match self.state.first_layer {
+            true => self.settings.first_layer_travel_speed,
+            false => self.settings.travel_speed,
+        };
         self.limit.map_or(own, |limit| own.min(limit.speed))
     }
 
     fn climb_speed(&self) -> f64 {
-        let own = self.settings.z_speed;
+        let own = match self.state.first_layer {
+            true => self.settings.first_layer_z_speed,
+            false => self.settings.z_speed,
+        };
         self.limit.map_or(own, |limit| own.min(limit.speed))
     }
 
@@ -9080,7 +9098,7 @@ impl Writer<'_> {
         self.state.restart_extra = s.retract_restart_extra;
         self.state.summary.retractions += 1;
 
-        if self.lifts() {
+        if self.lifts(layer_change) {
             self.state.pending_lift = Some(match s.lift {
                 // In spiral vase mode the nozzle goes straight up at once
                 // (GCodeWriter.cpp `lift`, `spiral_vase`).
@@ -9095,11 +9113,34 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Whether a retraction on this layer is followed by a lift.
-    fn lifts(&self) -> bool {
+    /// Whether kinds of line may have fan speeds of their own on this
+    /// layer: not while the filament keeps the fan off, nor on a first
+    /// layer with a speed for all of it (`cooling::Fan::by_role`).
+    fn fan_by_role(&self, s: &PrintSettings, layer: usize) -> bool {
+        layer >= s.close_fan_the_first_x_layers
+            && (layer > 0 || s.initial_layer_fan_speed.is_none())
+    }
+
+    /// Whether a retraction on this layer is followed by a lift. One made
+    /// to leave the first layer is no longer on it (GCode.cpp
+    /// `change_layer`, which counts the layer first).
+    fn lifts(&self, layer_change: bool) -> bool {
         let (s, z) = (self.settings, self.state.z);
         let below = s.retract_lift_below <= 0.0 || z <= s.retract_lift_below;
-        s.z_hop > 0.0 && z >= s.retract_lift_above && below
+        // GCode.cpp `retract`, `retract_lift_enforce`. Gap fill does not
+        // count, nor what the prime tower lays.
+        let over_top = matches!(
+            self.state.surface,
+            Some(Role::TopSolidInfill | Role::Ironing)
+        );
+        let on_first = self.state.first_layer && !layer_change;
+        let over = match s.lift_over {
+            LiftOver::All => true,
+            LiftOver::Top => over_top,
+            LiftOver::Bottom => on_first,
+            LiftOver::TopAndBottom => over_top || on_first,
+        };
+        over && s.z_hop > 0.0 && z >= s.retract_lift_above && below
     }
 
     /// Brings the nozzle down to the layer and undoes a retraction, ready
@@ -9115,15 +9156,14 @@ impl Writer<'_> {
 
     /// Straight up or down to the height the next line is laid at.
     fn lower_to_lay(&mut self) -> io::Result<()> {
-        let s = self.settings;
         // The layer's height, or the foot of a scarf seam.
         let z = self.laying_height();
         if self.state.height != Some(z) {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
             if let Some(height) = self.state.height {
-                self.spend((height - z).abs() / s.z_speed);
+                self.spend((height - z).abs() / self.climb_speed());
             }
             self.state.height = Some(z);
         }
@@ -9255,10 +9295,10 @@ impl Writer<'_> {
         }
         let height = self.head_height().unwrap_or(self.state.z);
         if clear > height + 1e-4 {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{clear:.3}{feed_word}")?;
-            self.spend((clear - height) / s.z_speed);
+            self.spend((clear - height) / self.climb_speed());
             self.state.height = Some(clear);
             self.state.pending_lift = None;
         }
