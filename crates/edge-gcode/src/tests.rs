@@ -8006,3 +8006,25 @@ fn a_layers_own_gcode_reads_the_entry_of_the_tool_in_use() {
     assert_eq!(said(";BEFORE "), ["210", "240", "240", "210"]);
     assert_eq!(said(";AFTER "), ["210", "240", "240", "210"]);
 }
+
+/// On a printer of two nozzles a temperature names the nozzle, as the
+/// printer numbers them, and not the filament.
+#[test]
+fn a_second_layers_temperature_is_for_the_nozzle_in_use() {
+    let settings = two_nozzles().map(|filament| PrintSettings {
+        nozzle_temperature_initial_layer: filament.nozzle_temperature + 10.0,
+        ..filament
+    });
+    // Filaments 1 and 3 are on the left nozzle, which is T1; 2 on T0.
+    for (filament, first, second) in [
+        (0, "M104 S230 T1 ; set nozzle temperature", "M104 S220 T1"),
+        (1, "M104 S240 T0 ; set nozzle temperature", "M104 S230 T0"),
+        (2, "M104 S250 T1 ; set nozzle temperature", "M104 S240 T1"),
+    ] {
+        let text = in_filaments(&[&[filament], &[filament]], &settings).0;
+        let named: Vec<&str> = (text.lines())
+            .filter(|line| line.starts_with("M104 S2") && line.contains(" T"))
+            .collect();
+        assert_eq!(named, [first, second], "filament {filament}");
+    }
+}
