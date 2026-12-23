@@ -3018,13 +3018,10 @@ layers alone; and points painted to be held up on a wall get no branch of
 their own. What still differs in the organic ones: the
 support under bridges shorter than `max_bridge_length` is kept (the
 reference leaves it out, which needs the walls and the fill's bridges;
-a note says so); a tip wider than the smallest roof does not turn
-the branch's top layers back into roof (EdgeSlicer's
-`recover_pending_branch_roofs`); `smooth_outward` is a closing; the
-areas are merged in groups of neighbours ordered as the reference's
-bounding box tree orders them, not by that tree itself;
-and a second overhang on a layer joining a cluster is
-supported, as in the reference since aceRage/EdgeSlicer#984
+a note says so); the sharp corners between branches are filled as the
+reference fills them, but for a notch with one long side, where it moves
+the wrong end of the cut; and a second overhang on a layer joining a
+cluster is supported, as in the reference since aceRage/EdgeSlicer#984
 (TreeSupport.cpp `detect_overhangs`; before it, never). The smoothing pushes a ball clear of the part by the
 square of the distance, as the reference does (it reads like a slip,
 but moved the distance itself the balls swing back and forth instead of
@@ -4598,9 +4595,46 @@ dense there, a line's spacing out from it, as under any roof. In 24
 random cases of the raft's and the supports' settings on three of these,
 14 came out the same but for what the projects differ in already.
 
-What the trees still have over the reference is low down, where the
-branches here join into trunks a little later (24 against 18 of them
-2.45 mm up the `mushroom`).
+Organic trees once more, 2026-12-22, since branches merge on every layer
+in the reference's order, the notches between joined branches are
+filled, square corners stay square and wide tips get all their dense
+layers (these take the place of the trees' figures above; `wide` is a
+60 mm plate on a stem, `steep` a post whose top steps out twice; metres
+of line):
+
+| Part | Support, ref / before / now | Dense, ref / before / now |
+| --- | --- | --- |
+| 3DBenchy, U1 | 40.15 / 36.52 / 37.05 (-7.7%) | 0.65 / 0.66 / 0.64 |
+| 3DBenchy, Centauri Carbon | 35.89 / 38.46 / 37.32 (+4.0%) | 1.97 / 2.06 / 1.97 |
+| 3DBenchy, X1C | 41.34 / 43.66 / 39.76 (-3.8%) | 0.84 / 0.86 / 0.84 |
+| `bridge`, U1 | 7.55 / 8.23 / 7.59 (+0.5%) | 0.69 / 0.69 / 0.69 |
+| `bridge`, Centauri Carbon | 7.66 / 8.00 / 7.56 (-1.3%) | 1.07 / 1.07 / 1.07 |
+| `bridge`, X1C | 8.62 / 9.01 / 8.57 (-0.6%) | 1.09 / 1.09 / 1.09 |
+| `wide`, U1 | 123.78 / 126.32 / 127.57 (+3.1%) | 8.12 / 8.12 / 8.12 |
+| `wide`, Centauri Carbon | 108.11 / 108.46 / 109.05 (+0.9%) | 13.19 / 13.19 / 13.19 |
+| `wide`, X1C | 132.47 / 135.06 / 135.32 (+2.2%) | 13.29 / 13.29 / 13.29 |
+| `steep`, U1 | 27.48 / 28.69 / 27.43 (-0.2%) | 0.87 / 0.88 / 0.86 |
+| `steep`, Centauri Carbon | 25.48 / 22.00 / 25.63 (+0.6%) | 1.06 / 0.48 / 1.04 |
+| `steep`, X1C | 27.51 / 30.30 / 27.50 (-0.1%) | 1.33 / 1.24 / 1.29 |
+| `ledge`, U1 | 6.68 / 7.46 / 6.75 (+1.0%) | 0.19 / 0.19 / 0.19 |
+| `ledge`, Centauri Carbon | 6.95 / 8.13 / 6.86 (-1.3%) | 0.56 / 0.80 / 0.56 |
+| `ledge`, X1C | 6.82 / 7.63 / 6.61 (-3.0%) | 0.26 / 0.26 / 0.26 |
+| `mushroom`, U1 | 21.80 / 22.63 / 21.43 (-1.7%) | 1.91 / 1.90 / 1.91 |
+| `mushroom`, Centauri Carbon | 19.27 / 20.07 / 19.04 (-1.2%) | 2.90 / 2.90 / 2.90 |
+| `mushroom`, X1C | 23.52 / 24.34 / 23.83 (+1.3%) | 3.00 / 2.99 / 3.00 |
+| `table`, U1 | 7.62 / 8.13 / 7.59 (-0.4%) | 4.15 / 4.14 / 4.12 |
+| `table`, Centauri Carbon | 6.94 / 6.84 / 6.91 (-0.5%) | 4.87 / 4.77 / 4.87 |
+| `table`, X1C | 8.11 / 8.46 / 8.21 (+1.3%) | 5.37 / 5.52 / 5.46 |
+
+The tips are the reference's (41 of 41 on the U1's `bridge`, two of them
+slightly off). Lower down a branch can go into another neighbour than
+there, which is most of what is left. On the 3DBenchy it does so from
+the third layer under the deck, and the branches run into the hull's
+walls elsewhere: 7.7% less support on the U1, 3.8% less on the X1C and
+4% more on the Centauri Carbon.
+Of 40 random cases over twelve tree and support settings 33 came out the
+same, four had 3 to 7% more or less support, and three the reference
+refuses: a tip thinner than the support's line, which is laid here.
 
 Normal supports called for by paint are dense at the top wherever the
 overhang goes more than 0.6 of a line past the layer below, as any are.

@@ -9,8 +9,9 @@ use crate::SupportError;
 pub(crate) type Polys = Vec<ExPolygon>;
 
 /// The reference's `jtMiter` with a limit of 1.2, which most of the tree
-/// code offsets with.
-pub(crate) const MITER: Join = Join::Miter { limit: 1.2 };
+/// code offsets with. ClipperLib takes no limit under 2, so a square corner
+/// stays square.
+pub(crate) const MITER: Join = Join::Miter { limit: 2.0 };
 /// The reference's `ApplySafetyOffset::Yes`: the clip grown by 10 units.
 pub(crate) const SAFETY: Coord = 10;
 
@@ -374,6 +375,16 @@ mod tests {
 
     fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> ExPolygon {
         rectangle(scaled(x0), scaled(y0), scaled(x1), scaled(y1))
+    }
+
+    #[test]
+    fn a_square_corner_stays_square() {
+        let grown = offset(
+            &[rectangle(0, 0, scaled(4.0), scaled(4.0))],
+            scaled(1.0),
+            MITER,
+        );
+        assert!((area(&grown.unwrap()) / 1e12 - 36.0).abs() < 1e-6);
     }
 
     #[test]

@@ -40,7 +40,7 @@ pub(crate) struct Roofs {
 }
 
 impl Roofs {
-    fn add(&mut self, polys: Polys, layer: usize, dtt_roof: usize) {
+    pub(super) fn add(&mut self, polys: Polys, layer: usize, dtt_roof: usize) {
         let target = if dtt_roof == 0 {
             &mut self.contacts
         } else {
@@ -316,7 +316,7 @@ impl Placer<'_> {
         (point, status): (Point2, Status),
         layer: usize,
         dont_move_until: usize,
-        roof: bool,
+        roofs_above: usize,
         skip_ovalisation: bool,
         out: &mut Placed,
     ) {
@@ -324,6 +324,13 @@ impl Placer<'_> {
         if !self.config.rests_on_model && !to_bp {
             return;
         }
+        // Layers a tip has no room for as a roof of its own, but its branch
+        // may.
+        let pending = if self.force_tip_to_roof {
+            dont_move_until
+        } else {
+            0
+        };
         let state = State {
             target_height: layer,
             target_position: point,
@@ -339,8 +346,10 @@ impl Placer<'_> {
                     Status::ToModelGracious | Status::ToModelGraciousSafe
                 ),
             use_min_xy_dist: self.min_xy_dist,
-            supports_roof: roof,
+            supports_roof: roofs_above > 0,
             dont_move_until,
+            roofs_to_come: pending,
+            roofs_above: if pending > 0 { roofs_above } else { 0 },
             can_use_safe_radius: matches!(status, Status::ToBpSafe | Status::ToModelGraciousSafe),
             skip_ovalisation,
             ..State::default()
@@ -375,7 +384,7 @@ impl Placer<'_> {
                         point,
                         this_layer,
                         roof_tip_layers - dtt_roof_tip,
-                        dtt_roof_tip + supports_roof_layers > 0,
+                        dtt_roof_tip + supports_roof_layers,
                         false,
                         out,
                     );
@@ -392,7 +401,7 @@ impl Placer<'_> {
             }
             dtt_roof_tip += 1;
         }
-        let roof = dtt_roof_tip + supports_roof_layers > 0;
+        let roofs_above = dtt_roof_tip + supports_roof_layers;
         for line in &lines {
             // A long line of tips a line apart stands for a fill of
             // support lines; it is not made oval.
@@ -405,7 +414,7 @@ impl Placer<'_> {
                     point,
                     insert_layer - dtt_roof_tip,
                     dont_move_until.saturating_sub(dtt_roof_tip),
-                    roof,
+                    roofs_above,
                     disable,
                     out,
                 );

@@ -771,6 +771,18 @@ fn connect(mesh: &mut Mesh, from: (u32, u32), to: (u32, u32)) {
 pub(crate) struct Drawn {
     pub base: Vec<Polys>,
     pub bottom_contacts: Vec<Polys>,
+    /// Tops of branches that are dense layers, each with its layer and how
+    /// many dense ones are over it.
+    pub roofs: Vec<(Polys, usize, usize)>,
+}
+
+/// One branch: its first layer, its body on each layer from there, where it
+/// stands on the part, and the dense layers at its top.
+struct DrawnBranch {
+    first: usize,
+    slices: Vec<Polys>,
+    foot: Polys,
+    roofs: Vec<(Polys, usize, usize)>,
 }
 
 /// Cuts a branch's closed tube at each plane (`slice_mesh`): every
@@ -949,112 +961,109 @@ pub(crate) fn draw(
     // Every branch on its own, in parallel; the reference goes tree by
     // tree, which leaves a few large trees to a few threads.
     let all: Vec<&Branch> = trees.iter().flatten().collect();
-    let drawn_branches: Vec<Option<(usize, Vec<Polys>, Polys)>> = all
+    let drawn_branches: Vec<Option<DrawnBranch>> = all
         .par_iter()
-        .map(
-            |branch| -> Result<Option<(usize, Vec<Polys>, Polys)>, SupportError> {
-                {
-                    let (mesh, zmin, zmax) =
-                        extrude_branch(&branch.path, layers, config, &heights, branch.has_root);
-                    let (front, back) = (branch.path[0].0, branch.path[branch.path.len() - 1].0);
-                    let mut layer_begin = if branch.has_root {
-                        front
-                    } else {
-                        front.min(heights.ceil(zmin))
-                    };
-                    let layer_end = if branch.has_tip {
-                        back
-                    } else {
-                        back.max(heights.floor(zmax))
-                    } + 1;
-                    let planes: Vec<f64> = (layer_begin..layer_end)
-                        .map(|l| 0.5 * (heights.bottom(l) + heights.top(l)))
-                        .collect();
-                    let cut = slice_tube(&mesh, &planes);
-                    let mut slices: Vec<Polys> = Vec::with_capacity(cut.len());
-                    for (i, layer) in cut.iter().enumerate() {
-                        let polys = edge_clip::union_positive(layer)?;
-                        let mut polys = cut_clear(polys, layer_begin + i)?;
-                        remove_small(&mut polys, tiny);
-                        slices.push(polys);
-                    }
-                    let empty = slices.iter().take_while(|s| s.is_empty()).count();
-                    if empty >= slices.len() {
-                        return Ok(None);
-                    }
-                    slices.drain(..empty);
-                    layer_begin += empty;
-                    let front_contact = slices[0].clone();
-                    let mut bottom_contacts: Vec<Polys> = Vec::new();
-                    if branch.has_root {
-                        let root = &layers[branch.path[0].0][branch.path[0].1];
-                        if root.state.to_model_gracious {
-                            if config.floor_layers > 0 {
-                                let mut contacts = if config.rests_on_model
-                                    && config.z_distance_bottom_layers > 0
-                                    && layer_begin > 0
-                                {
-                                    front_contact.clone()
-                                } else {
-                                    intersection(&front_contact, volumes.placeable(0, layer_begin))?
-                                };
-                                remove_small(&mut contacts, tiny);
-                                if contacts.is_empty() && config.rests_on_model && layer_begin > 0 {
-                                    contacts = front_contact.clone();
-                                }
-                                if !contacts.is_empty() {
-                                    bottom_contacts.push(contacts);
-                                }
-                            }
-                        } else if layer_begin > 0 {
-                            // Resting on the part where there is no flat top:
-                            // carried on down until it meets the part, or less
-                            // of it is left than is worth it.
-                            let bottom_radius = root.state.radius(config);
-                            let propagate = (5 * bottom_radius / config.layer_height) as usize;
-                            let bottommost = if root.state.verylost {
-                                0
+        .map(|branch| -> Result<Option<DrawnBranch>, SupportError> {
+            {
+                let (mesh, zmin, zmax) =
+                    extrude_branch(&branch.path, layers, config, &heights, branch.has_root);
+                let (front, back) = (branch.path[0].0, branch.path[branch.path.len() - 1].0);
+                let mut layer_begin = if branch.has_root {
+                    front
+                } else {
+                    front.min(heights.ceil(zmin))
+                };
+                let layer_end = if branch.has_tip {
+                    back
+                } else {
+                    back.max(heights.floor(zmax))
+                } + 1;
+                let planes: Vec<f64> = (layer_begin..layer_end)
+                    .map(|l| 0.5 * (heights.bottom(l) + heights.top(l)))
+                    .collect();
+                let cut = slice_tube(&mesh, &planes);
+                let mut slices: Vec<Polys> = Vec::with_capacity(cut.len());
+                for (i, layer) in cut.iter().enumerate() {
+                    let polys = edge_clip::union_positive(layer)?;
+                    let mut polys = cut_clear(polys, layer_begin + i)?;
+                    remove_small(&mut polys, tiny);
+                    slices.push(polys);
+                }
+                let empty = slices.iter().take_while(|s| s.is_empty()).count();
+                if empty >= slices.len() {
+                    return Ok(None);
+                }
+                slices.drain(..empty);
+                layer_begin += empty;
+                let front_contact = slices[0].clone();
+                let mut bottom_contacts: Vec<Polys> = Vec::new();
+                if branch.has_root {
+                    let root = &layers[branch.path[0].0][branch.path[0].1];
+                    if root.state.to_model_gracious {
+                        if config.floor_layers > 0 {
+                            let mut contacts = if config.rests_on_model
+                                && config.z_distance_bottom_layers > 0
+                                && layer_begin > 0
+                            {
+                                front_contact.clone()
                             } else {
-                                layer_begin.saturating_sub(propagate)
+                                intersection(&front_contact, volumes.placeable(0, layer_begin))?
                             };
-                            let min_area = PI * (config.branch_radius as f64).powi(2);
-                            let stop =
-                                (0.2 * PI * (bottom_radius as f64).powi(2)).max(0.5 * min_area);
-                            let mut extra: Vec<Polys> = Vec::new();
-                            let mut rest: Polys = Vec::new();
-                            let mut l = layer_begin;
-                            while l > bottommost {
-                                l -= 1;
-                                // Each layer is cut by its own layer's
-                                // collision, which takes in the part on the
-                                // `z_distance_bottom_layers` under it, so no
-                                // layer comes nearer the part than the bottom
-                                // gap; and the foot this leaves is printed
-                                // (`finish` in mod.rs), so none is further
-                                // either. The reference does the same since
-                                // EdgeSlicer #1003 and #1431: it puts the
-                                // seed of the dense layers one layer under
-                                // the foot.
-                                let collision = volumes.collision(0, l, false);
-                                rest = diff_safe(
-                                    if rest.is_empty() {
-                                        &front_contact
-                                    } else {
-                                        &rest
-                                    },
-                                    collision,
-                                )?;
-                                remove_small(&mut rest, tiny);
-                                if area(&rest) < stop {
-                                    break;
-                                }
-                                extra.push(rest.clone());
+                            remove_small(&mut contacts, tiny);
+                            if contacts.is_empty() && config.rests_on_model && layer_begin > 0 {
+                                contacts = front_contact.clone();
                             }
-                            if config.floor_layers > 0 {
-                                let source = extra.last().unwrap_or(&front_contact);
-                                let mut contacts = if config.rests_on_model
-                                    && config.z_distance_bottom_layers > 0
-                                {
+                            if !contacts.is_empty() {
+                                bottom_contacts.push(contacts);
+                            }
+                        }
+                    } else if layer_begin > 0 {
+                        // Resting on the part where there is no flat top:
+                        // carried on down until it meets the part, or less
+                        // of it is left than is worth it.
+                        let bottom_radius = root.state.radius(config);
+                        let propagate = (5 * bottom_radius / config.layer_height) as usize;
+                        let bottommost = if root.state.verylost {
+                            0
+                        } else {
+                            layer_begin.saturating_sub(propagate)
+                        };
+                        let min_area = PI * (config.branch_radius as f64).powi(2);
+                        let stop = (0.2 * PI * (bottom_radius as f64).powi(2)).max(0.5 * min_area);
+                        let mut extra: Vec<Polys> = Vec::new();
+                        let mut rest: Polys = Vec::new();
+                        let mut l = layer_begin;
+                        while l > bottommost {
+                            l -= 1;
+                            // Each layer is cut by its own layer's
+                            // collision, which takes in the part on the
+                            // `z_distance_bottom_layers` under it, so no
+                            // layer comes nearer the part than the bottom
+                            // gap; and the foot this leaves is printed
+                            // (`finish` in mod.rs), so none is further
+                            // either. The reference does the same since
+                            // EdgeSlicer #1003 and #1431: it puts the
+                            // seed of the dense layers one layer under
+                            // the foot.
+                            let collision = volumes.collision(0, l, false);
+                            rest = diff_safe(
+                                if rest.is_empty() {
+                                    &front_contact
+                                } else {
+                                    &rest
+                                },
+                                collision,
+                            )?;
+                            remove_small(&mut rest, tiny);
+                            if area(&rest) < stop {
+                                break;
+                            }
+                            extra.push(rest.clone());
+                        }
+                        if config.floor_layers > 0 {
+                            let source = extra.last().unwrap_or(&front_contact);
+                            let mut contacts =
+                                if config.rests_on_model && config.z_distance_bottom_layers > 0 {
                                     match (extra.last(), bed) {
                                         (Some(last), Some(bed)) => {
                                             intersection(last, std::slice::from_ref(bed))?
@@ -1064,54 +1073,81 @@ pub(crate) fn draw(
                                 } else {
                                     intersection(source, volumes.placeable(0, layer_begin))?
                                 };
-                                remove_small(&mut contacts, tiny);
-                                if !contacts.is_empty() {
-                                    bottom_contacts.push(contacts);
-                                }
-                                if bottom_contacts.is_empty() && config.rests_on_model {
-                                    bottom_contacts.push(front_contact.clone());
-                                }
+                            remove_small(&mut contacts, tiny);
+                            if !contacts.is_empty() {
+                                bottom_contacts.push(contacts);
                             }
-                            layer_begin -= extra.len();
-                            let mut moved: Vec<Polys> = extra.into_iter().rev().collect();
-                            moved.extend(slices);
-                            slices = moved;
+                            if bottom_contacts.is_empty() && config.rests_on_model {
+                                bottom_contacts.push(front_contact.clone());
+                            }
                         }
-                        if config.rests_on_model
-                            && branch.path[0].0 > 0
-                            && config.floor_layers > 0
-                            && config.z_distance_bottom_layers > 0
-                            && bottom_contacts.is_empty()
-                            && !front_contact.is_empty()
-                        {
-                            bottom_contacts.push(front_contact.clone());
-                        }
+                        layer_begin -= extra.len();
+                        let mut moved: Vec<Polys> = extra.into_iter().rev().collect();
+                        moved.extend(slices);
+                        slices = moved;
                     }
-                    while slices.last().is_some_and(Vec::is_empty) {
-                        slices.pop();
+                    if config.rests_on_model
+                        && branch.path[0].0 > 0
+                        && config.floor_layers > 0
+                        && config.z_distance_bottom_layers > 0
+                        && bottom_contacts.is_empty()
+                        && !front_contact.is_empty()
+                    {
+                        bottom_contacts.push(front_contact.clone());
                     }
-                    if slices.is_empty() {
-                        return Ok(None);
-                    }
-                    let foot = bottom_contacts.into_iter().next().unwrap_or_default();
-                    Ok(Some((layer_begin, slices, foot)))
                 }
-            },
-        )
+                // A tip as wide as the smallest roof is to have all its
+                // dense layers. Those the tip itself had no room for,
+                // beside the part, are its branch's topmost ones
+                // (`recover_pending_branch_roofs`).
+                let mut roofs = Vec::new();
+                for &(layer, index) in branch.path.iter().rev() {
+                    let state = &layers[layer][index].state;
+                    if state.roofs_to_come == 0 {
+                        break;
+                    }
+                    if state.roofs_above <= config.roof_layers
+                        && let Some(slice) =
+                            (layer.checked_sub(layer_begin)).and_then(|at| slices.get_mut(at))
+                        && !slice.is_empty()
+                    {
+                        roofs.push((std::mem::take(slice), layer, state.roofs_above));
+                    }
+                }
+                while slices.last().is_some_and(Vec::is_empty) {
+                    slices.pop();
+                }
+                let foot = if slices.is_empty() {
+                    Polys::new()
+                } else {
+                    bottom_contacts.into_iter().next().unwrap_or_default()
+                };
+                Ok(Some(DrawnBranch {
+                    first: layer_begin,
+                    slices,
+                    foot,
+                    roofs,
+                }))
+            }
+        })
         .collect::<Result<_, _>>()?;
     let count = drawn_branches
         .iter()
         .flatten()
-        .map(|(first, slices, _)| first + slices.len())
+        .map(|branch| branch.first + branch.slices.len())
         .max()
         .unwrap_or(0);
     let mut base: Vec<Polys> = vec![Vec::new(); count];
     let mut bottom_contacts: Vec<Polys> = vec![Vec::new(); count];
-    for (first, slices, foot) in drawn_branches.into_iter().flatten() {
-        bottom_contacts[first].extend(foot);
-        for (j, polys) in slices.into_iter().enumerate() {
-            base[first + j].extend(polys);
+    let mut roofs = Vec::new();
+    for branch in drawn_branches.into_iter().flatten() {
+        if !branch.foot.is_empty() {
+            bottom_contacts[branch.first].extend(branch.foot);
         }
+        for (j, polys) in branch.slices.into_iter().enumerate() {
+            base[branch.first + j].extend(polys);
+        }
+        roofs.extend(branch.roofs);
     }
     let base = base
         .into_par_iter()
@@ -1124,6 +1160,7 @@ pub(crate) fn draw(
     Ok(Drawn {
         base,
         bottom_contacts,
+        roofs,
     })
 }
 
