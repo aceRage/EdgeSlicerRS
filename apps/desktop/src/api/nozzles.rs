@@ -10,7 +10,7 @@
 //! - A flow is the nozzle's (`nozzle_volume_type`), and each filament
 //!   prints at the flow of the nozzle it is on (`filament_volume_type`).
 //!   Where filaments are shared out over the nozzles while slicing and
-//!   the nozzles differ, all print at Standard flow, which the engine says.
+//!   the nozzles differ, that is known only then, and left to the engine.
 //!
 //! - A process is the nozzle's (`nozzle_process_presets`, a preset's name)
 //!   where nozzles of more than one size are fitted: one made for its size
@@ -175,12 +175,15 @@ impl Nozzles {
             if raised || holds("nozzle_volume_type") {
                 settings.insert("nozzle_volume_type", many(&flows));
             }
-            if raised || holds("filament_volume_type") {
+            let filaments = match &set {
+                Some(set) => set.high_flow(basis),
+                None => Some(vec![false; basis.filaments.max(1)]),
+            };
+            if let Some(filaments) = filaments
+                && (raised || holds("filament_volume_type"))
+            {
                 let of = |high| if high { "high_flow" } else { "standard" };
-                let filaments: Vec<&str> = match &set {
-                    Some(set) => set.high_flow(basis).into_iter().map(of).collect(),
-                    None => vec![of(false); basis.filaments.max(1)],
-                };
+                let filaments: Vec<&str> = filaments.into_iter().map(of).collect();
                 settings.insert("filament_volume_type", many(&filaments));
             }
         }
@@ -331,12 +334,17 @@ impl Set {
     }
 
     /// Whether each filament prints at High Flow: as its nozzle does
-    /// (BambuFlowSupport.cpp `slicing_flow_of_nozzle`).
-    fn high_flow(&self, basis: &Basis) -> Vec<bool> {
+    /// (BambuFlowSupport.cpp `slicing_flow_of_nozzle`). None where the slice
+    /// shares the filaments out over nozzles that differ.
+    fn high_flow(&self, basis: &Basis) -> Option<Vec<bool>> {
         let high = |flow: &String| matches!(flow.as_str(), HIGH_FLOW | "E3D High Flow");
         match self.of_filaments(basis) {
-            Some(on) => on.iter().map(|nozzle| high(&self.flows[*nozzle])).collect(),
-            None => vec![self.flows.iter().all(high); basis.filaments.max(1)],
+            Some(on) => Some(on.iter().map(|nozzle| high(&self.flows[*nozzle])).collect()),
+            None => {
+                let first = self.flows.first().is_some_and(high);
+                (self.flows.iter().all(|flow| high(flow) == first))
+                    .then(|| vec![first; basis.filaments.max(1)])
+            }
         }
     }
 

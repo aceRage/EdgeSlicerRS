@@ -437,6 +437,44 @@ fn a_filament_is_kept_on_a_side_of_an_h2d() {
     assert!(refused.is_err());
 }
 
+/// One High Flow nozzle of an H2D and an automatic map: the slice gives a
+/// filament the flow of the nozzle it lands on.
+#[test]
+fn a_filament_shared_out_takes_its_nozzles_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = part_in_third(&session);
+    select(&session, id, H2D);
+    let path = dir.path().join("h2d.gcode");
+    let mut seen = Vec::new();
+    for high in [1, 2] {
+        for nozzle in [1, 2] {
+            let flow = if nozzle == high {
+                "High Flow"
+            } else {
+                "Standard"
+            };
+            set(&session, id, nozzle, "0.4", flow);
+        }
+        let gcode = slice(&session, id, &path);
+        let stated = |key: &str| -> String {
+            (gcode.lines())
+                .find_map(|line| line.strip_prefix(&format!("; {key} = ")))
+                .unwrap()
+                .split(',')
+                .nth(2)
+                .unwrap()
+                .to_owned()
+        };
+        let on_high = stated("filament_map") == high.to_string();
+        let flow = if on_high { "high_flow" } else { "standard" };
+        assert_eq!(stated("filament_volume_type"), flow);
+        seen.push(on_high);
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, [false, true]);
+}
+
 /// The U1 with 0.6 mm nozzles, its second a 0.4 one, at 0.2 mm: the one
 /// place its presets leave a choice.
 fn mixed_u1(session: &Arc<Session>) -> u64 {

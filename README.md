@@ -1876,9 +1876,10 @@ Known gap: typed settings (values are text until a stage needs them).
     given the flows outright (`filament_volume_type`, the lists laid out by
     flow): on six projects (P2S, H2S, H2C, and three of an H2D) every
     feature's speed, width, acceleration and fan is the same, and its length
-    to 0.1%. An H2D whose two nozzles differ in flow and whose
-    filaments are shared out while slicing still prints all at Standard
-    flow, with a note.
+    to 0.1%. Where the two nozzles of an H2D differ in flow and its
+    filaments are shared out while slicing, each takes the flow of the
+    nozzle the grouping puts it on, as in the reference: the same G-code as
+    with that map set by hand (`crates/edge-engine/src/by_flow.rs`).
   - The lists Bambu Studio packs by filament and kind of nozzle
     (`filament_self_index`, `filament_extruder_variant`; some 45 settings,
     the volumetric speed, temperatures and flow ratio among them) are read
