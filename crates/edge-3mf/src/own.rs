@@ -96,9 +96,7 @@ impl ObjectKept {
             .split_whitespace()
             .map(|value| value.parse().unwrap_or(0.0))
             .collect();
-        (values.chunks_exact(4))
-            .map(|ear| [ear[0], ear[1], ear[2], ear[3]])
-            .collect()
+        values.as_chunks::<4>().0.to_vec()
     }
 
     /// The object with this layer height profile, or with none, written as
