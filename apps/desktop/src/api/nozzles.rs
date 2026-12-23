@@ -103,6 +103,21 @@ pub(super) struct Replaced {
     over: std::collections::BTreeMap<String, String>,
 }
 
+impl Replaced {
+    /// The process that stands aside and what was set over it.
+    pub(super) fn aside(&self) -> (String, std::collections::BTreeMap<String, String>) {
+        (self.by.from.clone(), self.over.clone())
+    }
+
+    /// What was set over `process`, where that is the one that stands aside.
+    pub(super) fn set_aside(
+        &mut self,
+        process: Option<&str>,
+    ) -> Option<&mut std::collections::BTreeMap<String, String>> {
+        (process == Some(self.by.from.as_str())).then_some(&mut self.over)
+    }
+}
+
 /// The last look for one ([`Session::plate_replacement`]): what it was
 /// looked up for and what was found, as it can take reading every process
 /// of a vendor.

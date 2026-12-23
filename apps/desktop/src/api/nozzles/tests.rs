@@ -789,3 +789,53 @@ fn a_projects_own_process_is_said_to_be_replaced() {
     set(&session, id, 1, "0.4", "Standard");
     assert_eq!(shown(&session, id)["replaced"], Value::Null);
 }
+
+/// What is set over the process that stands aside names filaments too: it is
+/// renumbered with them, and put back with them.
+#[test]
+fn a_process_that_stands_aside_goes_with_the_filaments_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = part_in_third(&session);
+    for (key, value) in [("support_filament", 3), ("wall_filament", 2)] {
+        let set = json!({ "project": id, "key": key, "value": value });
+        ask(&session, "process_set", set);
+    }
+    let over = || {
+        let project = ask(&session, "project", json!({ "project": id }));
+        let over = project["choices"]["over"].clone();
+        [
+            over["support_filament"].clone(),
+            over["wall_filament"].clone(),
+        ]
+    };
+    let step = |name: &str| ask(&session, name, json!({ "project": id }));
+    let delete = || {
+        let edit = json!({ "project": id, "op": "delete", "filament": 1 });
+        ask(&session, "filament_edit", edit);
+    };
+    let (before, after) = ([json!("3"), json!("2")], [json!("2"), json!("1")]);
+    let none = [Value::Null, Value::Null];
+    assert_eq!(over(), before);
+    set(&session, id, 1, "0.2", "Standard");
+    assert_eq!(over(), none);
+    delete();
+    assert_eq!(over(), none);
+    set(&session, id, 1, "0.4", "Standard");
+    assert_eq!(over(), after);
+    // Taken back with the process in its place again, and made again.
+    step("undo");
+    assert_eq!(over(), before);
+    step("redo");
+    assert_eq!(over(), after);
+    step("undo");
+    // Deleted with the process in its place, taken back while it stands
+    // aside.
+    delete();
+    assert_eq!(over(), after);
+    set(&session, id, 1, "0.2", "Standard");
+    step("undo");
+    assert_eq!(over(), none);
+    set(&session, id, 1, "0.4", "Standard");
+    assert_eq!(over(), before);
+}
