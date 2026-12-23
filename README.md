@@ -2283,6 +2283,42 @@ plate's corner). With labels off
 (`exclude_object` off, not a Bambu Lab printer) and `gcode_label_objects`
 off, nothing changes.
 
+A Bambu Lab printer skips a copy by dropping its blocks, `M624` to `M625`,
+whole. What a block changes for the copies after it is therefore put right
+outside it (2026-12-23, as the reference does since 827e151b7e;
+`edge-engine`'s `tests/skipped_copies.rs` runs the finished file with each
+copy skipped from several of its blocks on, and every line laid of the
+others is that of the whole print):
+
+- With several filaments and no prime tower (GCodeWriter.cpp
+  `set_neutral_object_blocks`) a block leaves the filament pulled back as
+  far as it found it, and the travel after it names the height. By layer
+  every change of filament is outside the blocks; printed one after
+  another, a copy's own changes are in its blocks, but for those of the last
+  layer with one, which the next copy counts on, so skipping a copy skips
+  its flushing too. Before, every change was outside, and each skipped
+  block could leave the filament further back than the next copy takes it
+  for: by up to 6.4 mm over the five layers of the test plates, and 10 mm
+  printed one after another. On 57
+  plates (three small blocks in one to three filaments on an X1 Carbon)
+  both files come through every skip whole, with as many blocks and as
+  many changes in them.
+- A fan that a block leaves at another speed is set again before the next
+  copy, or before what is laid outside the blocks (`block_fans.rs`,
+  ObjectBlockFans.hpp).
+- On two nozzles, a heating of the idle one that falls into a block is
+  written again after it (`pre_heating.rs`). Printed one after another, the
+  coolings that go with a skipped copy's own changes are skipped with them,
+  so the idle nozzle may stay warm, as there.
+
+Not as the reference: a block starts pulled back also where no travel did
+that, as before the print's first line; a retraction between two blocks
+that has nothing left to pull back does not wipe and pull 0.1 to 0.3 mm
+more; and the head goes up before it goes across to the next copy, not on
+the way. With a prime tower the filament is still left up to 0.8 mm
+further back by each skipped block before a change (the reference too, in
+fewer places); the tower's purge comes next.
+
 **A prime tower with its sparse layers combined**
 (`wipe_tower_sparse_layers_combination`, off in the shipped profiles): on
 the Type2 tower a run of layers without a tool change is laid by the last of
@@ -3176,14 +3212,10 @@ set went at that in the reference and at the first layer's own here; since
 2611c93e95 the reference lays it at the first layer's own as well (500
 against 500 mm/s2 on `mcbrim_test.3mf` with it at 6000).
 
-Different on purpose:
-
-- A bridge over an empty inside runs the short way. The reference at the
-  pin lets the walls nearest the outline vote (`determine_bridging_angle`),
-  which says nothing of how far apart they are and leaves out the outline's
-  last edge, so a bridge over a plain rectangle runs the long way or the
-  short by where its outline starts. On one layer of `steps` it lays 2374
-  mm of bridge along the 39 mm where 981 mm across the 28 do.
+A bridge over an empty inside runs the short way, where the walls nearest
+the outline voted for the long one: found here, and since 827e151b7e the
+reference turns it as well. On `steps` (U1, nothing inside) both lay 2776
+mm of bridge over infill; the reference laid 4210 before.
 
 Not mended:
 

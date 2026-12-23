@@ -456,7 +456,9 @@ impl AdvanceFirmware {
 
 /// The line that sets the pressure advance (GCodeWriter.cpp
 /// `set_pressure_advance`): nothing for a value below zero, the value to
-/// four significant digits (`std::setprecision(4)`).
+/// four significant digits (`std::setprecision(4)`). Anycubic's Klipper
+/// reads a value with the `;` right behind it as text and sets none, so
+/// there a space comes between.
 pub fn pressure_advance_line(advance: f64, firmware: AdvanceFirmware) -> String {
     if advance < 0.0 {
         return String::new();
@@ -467,7 +469,7 @@ pub fn pressure_advance_line(advance: f64, firmware: AdvanceFirmware) -> String 
             format!("M900 K{value} L1000 M10 ; Override pressure advance value\n")
         }
         AdvanceFirmware::Klipper => {
-            format!("SET_PRESSURE_ADVANCE ADVANCE={value}; Override pressure advance value\n")
+            format!("SET_PRESSURE_ADVANCE ADVANCE={value} ; Override pressure advance value\n")
         }
         AdvanceFirmware::RepRapFirmware => {
             format!("M572 D0 S{value}; Override pressure advance value\n")
@@ -797,7 +799,7 @@ mod tests {
             lines,
             [
                 "M900 K0.04 L1000 M10 ; Override pressure advance value\n",
-                "SET_PRESSURE_ADVANCE ADVANCE=0.04; Override pressure advance value\n",
+                "SET_PRESSURE_ADVANCE ADVANCE=0.04 ; Override pressure advance value\n",
                 "M572 D0 S0.04; Override pressure advance value\n",
                 "M233 X0.04 Y0.04 ; Override pressure advance value\n",
                 "M900 K0.04; Override pressure advance value\n",
