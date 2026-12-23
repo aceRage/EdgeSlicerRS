@@ -5329,8 +5329,8 @@ the tips of slim trees, it stays empty (41 mm for 59 on one layer).
 One part's dense layers laid its own way, 2026-12-23, the same way:
 `shelves`, four parts of one object, a post with a shelf on either side,
 the right one 2 mm higher and over a low plate (mm of filament under the
-left / the right shelf; the body and what is not set within 0.5%, organic
-bodies within 3.4%):
+left / the right shelf; the bodies and what is not set within 0.5%, with
+organic trees within 3.4%):
 
 | Set on one part | Normal, ref / now | `tree_hybrid`, ref / now | Organic, ref / now |
 | --- | --- | --- | --- |
