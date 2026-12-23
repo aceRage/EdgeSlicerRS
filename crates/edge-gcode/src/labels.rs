@@ -12,6 +12,12 @@
 //! and the stop are written with the first travel or extrusion after
 //! them, so the retraction before a copy's first travel stays outside it,
 //! as there.
+//!
+//! A Bambu Lab printer skips a copy by dropping its blocks (`M624` to
+//! `M625`) whole, so whatever a block changes for what comes after it is
+//! lost with it: how far the filament is pulled back, the head's height,
+//! a change of filament. On a plate of several copies in several filaments
+//! without a prime tower the blocks are kept neutral ([`Neutral`]).
 
 use edge_extrusion::ExtrusionLoop;
 use edge_geom::{Point2, unscaled};
@@ -111,6 +117,69 @@ pub(crate) fn sorted_numbers(labels: &[ObjectLabel]) -> Vec<u32> {
     let mut numbers: Vec<u32> = labels.iter().map(|label| label.identify).collect();
     numbers.sort_unstable();
     numbers
+}
+
+/// Blocks that leave the printer as they found it, run or dropped
+/// (GCodeWriter.cpp `set_neutral_object_blocks`, GCode.cpp
+/// `plan_sequential_object_blocks`): the filament as far pulled back, no
+/// change of filament that a later copy counts on, and a height that is
+/// named again after.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Neutral {
+    pub on: bool,
+    /// Printing object by object, how far back the filament is at both
+    /// ends of every block at least: the longest retraction among the
+    /// copy's filaments. The blocks of one copy follow each other with no
+    /// travel between, and may start in one filament and end in another.
+    pub ends: f64,
+    /// Printing object by object, the first of the copy's layers whose
+    /// changes of filament go outside its blocks: the last with one. The
+    /// next copy is written for the filament that one takes up; the
+    /// changes before it matter to this copy alone and are skipped with it.
+    pub outside_from: usize,
+    /// How far back the filament was as the block in hand started, and how
+    /// high the head was, where known.
+    pub start_retracted: f64,
+    pub start_height: Option<f64>,
+    /// What the last block pulled back beyond the travel's retraction, to
+    /// be pushed on again before the next starts.
+    pub give_back: f64,
+    /// The last block left the head at another height than it found it,
+    /// with no lift to come that would name it: the next travel does.
+    pub height_left: bool,
+    /// The filament is changed inside the block: the copy's next one goes
+    /// on in it.
+    pub joined: bool,
+}
+
+impl Neutral {
+    /// For a copy printed on its own, from filament `loaded` on:
+    /// `layers` are the filaments of each of its layers in turn,
+    /// `retraction` each filament's length.
+    pub(crate) fn for_copy<'a>(
+        loaded: usize,
+        layers: impl IntoIterator<Item = &'a [usize]>,
+        retraction: impl Fn(usize) -> f64,
+    ) -> Self {
+        let mut in_hand = loaded;
+        let mut ends = retraction(loaded);
+        let mut outside_from = 0;
+        for (number, filaments) in layers.into_iter().enumerate() {
+            for &filament in filaments {
+                if filament != in_hand {
+                    in_hand = filament;
+                    outside_from = number;
+                    ends = ends.max(retraction(filament));
+                }
+            }
+        }
+        Self {
+            on: true,
+            ends,
+            outside_from,
+            ..Self::default()
+        }
+    }
 }
 
 /// What goes into the file as a copy starts and as it stops.

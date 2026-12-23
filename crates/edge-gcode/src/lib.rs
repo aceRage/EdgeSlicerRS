@@ -1056,6 +1056,16 @@ pub fn write_timed(
             *count += 1;
         }
     }
+    // Whether the copies' blocks are kept neutral: where a printer that
+    // drops them may skip one of several copies, and changes filament
+    // between them with no prime tower to do it on (GCode.cpp `_do_export`).
+    let neutral = writer.labelling() == Some(Labelling::Bambu)
+        && writer.copies().len() > 1
+        && writer.file.filaments.len() > 1
+        && layers
+            .iter()
+            .all(|layer| layer.visits.is_empty() && layer.tower.is_empty() && layer.wipe.is_none());
+    writer.state.blocks.on = neutral;
     for (index, group) in laid.iter().enumerate() {
         writer.out.clear();
         if !runs.is_empty() {
@@ -1078,6 +1088,17 @@ pub fn write_timed(
             }
             writer.object_layer = Some((number, run_layers[run]));
             writer.current_run = Some(run);
+            if number == 0 && neutral {
+                let filaments: Vec<Vec<usize>> = (laid.iter().zip(&own).skip(index))
+                    .take_while(|(_, (of, _))| *of == run)
+                    .map(|(group, _)| layers[group.clone()].iter().map(|l| l.filament).collect())
+                    .collect();
+                writer.state.blocks = labels::Neutral::for_copy(
+                    writer.state.tool,
+                    filaments.iter().map(Vec::as_slice),
+                    |filament| settings[filament].retraction_length,
+                );
+            }
         }
         // Where in the file is known once it is let out.
         reached.push((0, writer.state.summary.seconds));
@@ -2253,6 +2274,8 @@ struct State {
     /// or line, and the stop of the one finished, with the next travel.
     label_start: Option<String>,
     label_end: Option<String>,
+    /// What those blocks leave behind, on a printer that drops them.
+    blocks: labels::Neutral,
     /// Printing object by object: whether the copy being printed has had
     /// its second layer's things (power-loss recovery opened; GCode.cpp
     /// `m_second_layer_things_done`).
@@ -2403,12 +2426,137 @@ impl Writer<'_> {
     /// reset after a stop.
     fn flush_labels(&mut self) -> io::Result<()> {
         if let Some(stop) = self.state.label_end.take() {
+            // The copy goes on in the block its filament was changed in.
+            if std::mem::take(&mut self.state.blocks.joined) && self.state.label_start.is_some() {
+                self.state.label_start = None;
+                return Ok(());
+            }
+            self.end_neutral_block()?;
             self.out.extend_from_slice(stop.as_bytes());
+            if self.labelling() == Some(Labelling::Bambu) {
+                // The feed rate may be lost with the block: said again.
+                self.state.feedrate = -self.state.feedrate.abs();
+            }
         }
         if let Some(start) = self.state.label_start.take() {
+            self.start_neutral_block()?;
             self.out.extend_from_slice(start.as_bytes());
         }
         Ok(())
+    }
+
+    /// How far the filament is pulled back.
+    fn pulled(&self) -> f64 {
+        match self.state.retracted {
+            true => self.state.retracted_length,
+            false => 0.0,
+        }
+    }
+
+    /// How far back the filament is at least at both ends of a neutral
+    /// block: a copy's own length printing object by object, else the
+    /// filament's retraction, which the travel to a copy leaves as a rule.
+    /// (The reference trusts to that travel; one too short to retract, or
+    /// the print's first, would leave the next copy pushed on too far.)
+    fn block_ends(&self) -> f64 {
+        match self.current_run {
+            Some(_) => self.state.blocks.ends,
+            None => self.retraction_length(),
+        }
+    }
+
+    /// Before a neutral block's start (GCodeWriter.cpp
+    /// `add_object_start_labels`): what the last block pulled back for its
+    /// own end's sake is pushed on again, as far as the ends of a block go.
+    fn start_neutral_block(&mut self) -> io::Result<()> {
+        if !self.state.blocks.on {
+            return Ok(());
+        }
+        let s = self.settings;
+        let least = self.block_ends();
+        let (pulled, over) = (self.pulled(), self.state.blocks.give_back);
+        self.state.blocks.give_back = 0.0;
+        let back = over.min(pulled - least);
+        if back > 1e-4 {
+            let speed = if s.deretraction_speed > 0.0 {
+                s.deretraction_speed
+            } else {
+                s.retraction_speed
+            };
+            self.feed(speed);
+            let feed_word = self.feed_word();
+            writeln!(self.out, "G1 E{back:.5}{feed_word}")?;
+            self.state.retracted_length = pulled - back;
+            self.state.retracted = self.state.retracted_length > 1e-4;
+            self.spend(back / speed);
+        }
+        self.pull_to(least)?;
+        self.state.blocks.start_retracted = self.pulled();
+        self.state.blocks.start_height = self.head_height();
+        Ok(())
+    }
+
+    /// Before a neutral block's stop (GCodeWriter.cpp
+    /// `add_object_end_labels`): the filament pulled back as far as it was
+    /// at the block's start.
+    fn end_neutral_block(&mut self) -> io::Result<()> {
+        if !self.state.blocks.on {
+            return Ok(());
+        }
+        self.pull_to(self.block_ends())?;
+        let own = self.pulled();
+        self.pull_to(self.state.blocks.start_retracted)?;
+        self.state.blocks.give_back = self.pulled() - own;
+        self.state.blocks.height_left = self.state.pending_lift.is_none()
+            && match (self.state.blocks.start_height, self.head_height()) {
+                (Some(before), Some(after)) => (before - after).abs() > 1e-4,
+                _ => true,
+            };
+        Ok(())
+    }
+
+    /// Pulls the filament back to `depth` mm in all where it is less far
+    /// back, on the spot: no wipe and no lift.
+    fn pull_to(&mut self, depth: f64) -> io::Result<()> {
+        let s = self.settings;
+        let more = depth - self.pulled();
+        if more <= 1e-4 {
+            return Ok(());
+        }
+        self.feed(s.retraction_speed);
+        let feed_word = self.feed_word();
+        writeln!(self.out, "G1 E-{more:.5}{feed_word}")?;
+        self.spend(more / s.retraction_speed);
+        if !self.state.retracted {
+            self.state.retracted = true;
+            self.state.restart_extra = s.retract_restart_extra;
+            self.state.summary.retractions += 1;
+        }
+        self.state.retracted_length = depth;
+        Ok(())
+    }
+
+    /// Leaves the copy in hand for a change of filament with no prime
+    /// tower (GCode.cpp `set_extruder`): the block ends before the change,
+    /// or skipping the copy would drop the change too. Of the change's
+    /// retraction the block makes what a travel would, wipe and all, and
+    /// the rest follows the stop. With `inside` the change stays in the
+    /// block, and the copy's next one is joined to it.
+    fn leave_block(&mut self, inside: bool) -> io::Result<()> {
+        if !self.state.blocks.on || self.state.label_end.is_none() {
+            return self.flush_labels();
+        }
+        if inside {
+            self.state.blocks.joined = true;
+            return Ok(());
+        }
+        let change = self.settings.retract_length_toolchange;
+        if self.state.blocks.start_retracted + 1e-4 < change {
+            self.retract(false)?;
+        } else {
+            self.retract_by(change, false)?;
+        }
+        self.flush_labels()
     }
 
     /// The stringing grid being printed, if it is.
@@ -3612,6 +3760,7 @@ impl Writer<'_> {
         if !s.single_nozzle {
             self.park(from, to);
         }
+        self.state.blocks.give_back = 0.0;
         self.state.tool = to;
         self.state.tool_changes += 1;
         self.state.summary.tool_changes += 1;
@@ -3744,8 +3893,7 @@ impl Writer<'_> {
     /// `travel_to_z` to the height it last knew, which writes nothing when
     /// that is already the highest layer's. And the stop of the copy just
     /// finished comes before the change's retraction, as it does before a
-    /// change within a layer here (`body`), where the reference writes it
-    /// after (`add_object_change_labels`).
+    /// change within a layer here (`body`).
     fn next_object(&mut self, run: usize, first: &Layer<'_>) -> Result<(), GcodeError> {
         // Power-loss recovery opened on the copy's second layer is closed
         // as the copy ends (Orca #11582 / #11616).
@@ -3764,7 +3912,7 @@ impl Writer<'_> {
             self.accelerate_travel(s.travel_acceleration)?;
         }
         if first.filament != self.state.tool {
-            self.flush_labels()?;
+            self.leave_block(false)?;
             self.change_tool(first.filament, 0, first.z, 0, None, &[], None, None, true)?;
             // The fans the change G-code may have touched are not known:
             // the next copy's first layer sets them, whatever they were
@@ -3789,7 +3937,10 @@ impl Writer<'_> {
         // (GCode.cpp `_do_export`, `travel_to_z(m_max_layer_z)`), into the
         // copy just printed when the offset is above 0; not copied.
         let up = lifted.max(self.state.max_z + self.z_offset);
-        if self.state.height.is_none_or(|height| height < up - 1e-9) {
+        // Also where the block just ended may be dropped, which took the
+        // head up.
+        let left = std::mem::take(&mut self.state.blocks.height_left);
+        if left || self.state.height.is_none_or(|height| height < up - 1e-9) {
             self.feed(s.z_speed);
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{up:.3}{feed_word}")?;
@@ -4383,8 +4534,15 @@ impl Writer<'_> {
             // (`append_tcr2`): it leaves the stop to the first travel
             // after the change G-code, so the retraction, wipe and lift
             // before the change are part of that copy and are skipped
-            // with it.
-            self.flush_labels()?;
+            // with it. With no tower on the plate the change itself may be
+            // part of the copy, printing object by object (`leave_block`).
+            if layer.filament != self.state.tool {
+                let inside = (self.object_layer)
+                    .is_some_and(|(number, _)| number < self.state.blocks.outside_from);
+                self.leave_block(inside)?;
+            } else {
+                self.flush_labels()?;
+            }
             // To a prime tower, on it and away from it are moves outside
             // the part (GCode.cpp `append_tcr`: `use_external_mp_once`
             // before the move to the tower and after the tower). The
@@ -7464,6 +7622,9 @@ impl Writer<'_> {
         // A copy's labels, after the retraction and before the move
         // (GCode.cpp `travel_to`).
         self.flush_labels()?;
+        // A block that moved the head up or down may be dropped: the height
+        // is named (GCodeWriter.hpp `take_object_block_z_left`).
+        let height_left = std::mem::take(&mut self.state.blocks.height_left);
         self.state.routing.passed();
         // The lift is made over the first stretch of the way and the
         // rest is gone along at that height (GCode.cpp `travel_to`,
@@ -7547,7 +7708,8 @@ impl Writer<'_> {
                 .min(self.climb_speed() * run.hypot(rise) / rise)
         };
         if rise.abs() < 1e-9 {
-            self.go(to, None, self.travel_speed(), length)?;
+            let named = height_left.then_some(top);
+            self.go(to, named, self.travel_speed(), length)?;
         } else if rise < 0.0 {
             self.go(to, Some(top), self.travel_speed(), length)?;
         } else {
@@ -8072,6 +8234,11 @@ impl Writer<'_> {
     /// retraction length.
     fn retract_by(&mut self, total: f64, layer_change: bool) -> io::Result<()> {
         let s = self.settings;
+        // Of what the last block pulled back for its own end's sake, what
+        // is asked for now is not pushed on again (GCodeWriter.cpp
+        // `_retract`).
+        let beyond = (self.pulled() - total).max(0.0);
+        self.state.blocks.give_back = self.state.blocks.give_back.min(beyond);
         let path = std::mem::take(&mut self.state.wipe_path);
         if self.state.retracted && std::mem::take(&mut self.state.retraction_set) {
             // The rest of it (Extruder.cpp `retract`).
@@ -8241,6 +8408,7 @@ impl Writer<'_> {
             let length = self.state.retracted_length + extra;
             writeln!(self.out, "G1 E{length:.5}{feed_word}")?;
             self.state.retracted = false;
+            self.state.blocks.give_back = 0.0;
             self.state.retraction_set = false;
             self.state.retracted_length = 0.0;
             self.state.summary.filament_mm += extra;
