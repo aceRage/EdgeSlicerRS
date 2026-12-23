@@ -6994,12 +6994,15 @@ impl Writer<'_> {
             _ if first_layer => wanted,
             _ => self.slowed_down(role, wanted),
         };
-        let wanted = match self.fine_line_speed(role, flow) {
-            Some(limit) => wanted.min(limit),
-            None => wanted,
-        };
         let most = s.most_melted(flow);
         let melts = (most > 0.0).then(|| most / self.melted(role, flow));
+        // The least of both limits is what may not be passed on the way out
+        // of the resonance band either. The reference leaves the band
+        // upward past `fine_detail_speed`.
+        let melts = match (melts, self.fine_line_speed(role, flow)) {
+            (Some(melts), Some(limit)) => Some(melts.min(limit)),
+            (melts, limit) => melts.or(limit),
+        };
         let speed = melts.map_or(wanted, |melts| wanted.min(melts));
         let speed = match s.resonance_avoidance {
             Some(band) if role == Role::ExternalPerimeter => out_of_resonance(speed, band, melts),

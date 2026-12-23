@@ -3716,6 +3716,15 @@ fn a_wall_thinner_than_the_narrowest_line_goes_at_a_speed_of_its_own() {
     assert_eq!(speeds(None), [100.0; 3]);
     assert_eq!(speeds(Some((0.34, 50.0))), [100.0, 50.0, 100.0]);
     assert_eq!(speeds(Some((0.34, 120.0))), [100.0; 3]);
+    // Out of a resonance band the thin wall goes down, not up past its own.
+    let settings = PrintSettings {
+        initial_layer_speed: 200.0,
+        fine_detail: Some((0.34, 100.0)),
+        resonance_avoidance: Some((70.0, 120.0)),
+        ..basic()
+    };
+    let (text, _) = print(&one_layer(&[], &[], &lines), &settings);
+    assert_eq!(speeds_in(&text, "Outer wall"), [200.0, 70.0, 200.0]);
     // Fill as thin as that is no wall.
     let fill = [ExtrusionPath {
         role: Role::GapFill,
