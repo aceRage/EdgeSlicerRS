@@ -1543,28 +1543,35 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // What a colour paints of a part some of whose features are in
             // filaments of their own.
             let features = regions.features(base);
-            let own_outer = match bodies.first().and_then(|body| body.part) {
-                Some((object, volume)) => {
-                    let (object, volume) = (&own[object], &own[object].volumes[volume]);
-                    Features::own_outer(
+            let own_sparse = match bodies.first() {
+                Some(Body {
+                    part: Some((object, volume)),
+                    ..
+                }) => {
+                    let (object, volume) = (&own[*object], &own[*object].volumes[*volume]);
+                    Features::own_sparse(
                         plate_settings,
                         (object.filament, &object.settings),
                         (volume.filament, &volume.settings),
-                        crate::regions::filaments_in(plate_settings),
                     )
                 }
-                None => 0,
+                Some(body) => {
+                    let given = body.given.then_some(body.filament);
+                    Features::own_sparse(plate_settings, (given, &[]), (None, &[]))
+                }
+                None => false,
             };
             let mut becomes = std::collections::BTreeMap::new();
-            if !features.one() {
-                let colours: std::collections::BTreeSet<usize> = (painted.iter())
-                    .flat_map(|object| &object.facets)
-                    .map(|facet| usize::from(facet.filament))
-                    .filter(|colour| *colour > 0)
-                    .collect();
-                for colour in colours {
+            let colours: std::collections::BTreeSet<usize> = (painted.iter())
+                .flat_map(|object| &object.facets)
+                .map(|facet| usize::from(facet.filament))
+                .filter(|colour| *colour > 0)
+                .collect();
+            for colour in colours {
+                let theirs = features.painted(colour, own_sparse);
+                if !features.one() || theirs != Features::all_in(colour) {
                     let mut overrides = Default::default();
-                    features.painted(colour, own_outer).store(&mut overrides);
+                    theirs.store(&mut overrides);
                     becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
                 }
             }

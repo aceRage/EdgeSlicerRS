@@ -951,9 +951,12 @@ Working:
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
   changes to it and purges for nothing (gap fill, which is in the walls'
-  filament, brings one); and paint colours an outer wall the process has
-  given a filament of its own, where the reference leaves it. One a part
-  or its object has given one keeps it under the paint, as there.
+  filament, brings one). As the reference: an outer wall with a filament
+  of its own (`outer_wall_filament` of the process, the object or the
+  part) keeps it where the surface is painted, and so does sparse infill
+  a filament was chosen for (the process's 1 is no choice); the walls
+  behind, the solid infill and the surfaces take the paint, whatever is
+  set for them.
   Parity (`edge-parity` on the Snapmaker U1 with its prime tower,
   reference and here, each feature's length in each filament alike): cube
   with walls in 2 and sparse infill in 3: 4774.8 and 4774.3 mm of
@@ -962,6 +965,11 @@ Working:
   2: 1708.5 and 1708.3 mm; two objects' brims in filaments 2 and 3:
   2602.1 and 2601.9 mm. With one wall on top surfaces, outer walls 2:
   4796.3 mm there and 4230.1 here, for the reason above.
+  The cube with one side painted, all filaments the process's: outer
+  walls 3 and paint 2, 12.96 m of outer wall in 3 in both (4.44 m of it
+  went to the paint here before); walls 2 and paint 3, the 2.92 m of
+  sparse infill behind the paint in 3 in both; walls and sparse infill 2
+  and paint 3, all 12.89 m of sparse infill in 2 in both.
   A deck in filament 2 between two posts in filament 1 (`span`): every
   feature's length as the reference's to 10 mm, with walls of either
   kind (the bridge was 27% short before it was anchored on the posts).
