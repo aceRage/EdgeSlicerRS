@@ -363,21 +363,27 @@ fn finish(
 /// Areas that dense layers are made for, closed up by one and a half times
 /// a line's `spacing`, `radius` wider and rounded (SupportCommon.cpp
 /// `generate_interface_layers`, `regularize`).
-pub(crate) fn regularize(
+fn regularize(polys: &[ExPolygon], spacing: i64, radius: i64) -> Result<Polys, SupportError> {
+    let (closed, smoothing) = closed_up(polys, spacing, radius)?;
+    crate::smooth::outward(&closed, smoothing)
+}
+
+/// [`regularize`] before its corners are rounded, and how far they are to be.
+pub(crate) fn closed_up(
     polys: &[ExPolygon],
     spacing: i64,
     radius: i64,
-) -> Result<Polys, SupportError> {
-    if polys.is_empty() {
-        return Ok(Vec::new());
-    }
+) -> Result<(Polys, i64), SupportError> {
     let smoothing = (spacing as f64 * 1.5) as i64;
+    if polys.is_empty() {
+        return Ok((Vec::new(), smoothing));
+    }
     let closed = offset(
         &offset(polys, smoothing + radius, Join::Square)?,
         -smoothing,
         Join::Square,
     )?;
-    crate::smooth::outward(&closed, smoothing)
+    Ok((closed, smoothing))
 }
 
 /// The lines of every layer (`generate_raft_base` for the first layer and
@@ -487,4 +493,67 @@ fn toolpaths(
         })
         .collect::<Result<Vec<_>, _>>()
         .map(|laid| laid.into_iter().unzip())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SupportSettings;
+    use edge_geom::Point2;
+
+    #[test]
+    fn the_notch_between_two_joined_branches_is_filled() {
+        let settings = SupportSettings::default();
+        let job = Job {
+            slices: &[&[]],
+            first_layer_height: 0.2,
+            layer_height: 0.2,
+            settings: &settings,
+            gap_above: 1,
+            gap_below: 1,
+            bed: None,
+            annotations: &crate::NO_ANNOTATIONS,
+            raft: None,
+        };
+        let config = TreeConfig::new(&job).unwrap();
+        // Two circles of 1 mm that meet at a sharp angle at (0, 0.2).
+        let apart = (1.0_f64 - 0.04).sqrt();
+        let circle = |x: f64| edge_geom::ExPolygon {
+            contour: edge_geom::Polygon {
+                points: (0..64)
+                    .map(|i| {
+                        let turn = std::f64::consts::TAU * f64::from(i) / 64.0;
+                        Point2::from_mm(x + turn.cos(), turn.sin())
+                    })
+                    .collect(),
+            },
+            holes: Vec::new(),
+        };
+        let both = union(&[circle(-apart), circle(apart)]).unwrap();
+        let reach = |body: &[edge_geom::ExPolygon]| {
+            let s = scaled(0.01);
+            let slit = geometry::rectangle(-s, 0, s, scaled(1.0));
+            let cut = intersection(body, &[slit]).unwrap();
+            let ys = cut.iter().flat_map(|r| &r.contour.points).map(|p| p.y);
+            edge_geom::unscaled(ys.max().unwrap())
+        };
+        assert!(reach(&both) < 0.25);
+        let drawn = branch::Drawn {
+            base: vec![both],
+            bottom_contacts: vec![Polys::new()],
+            roofs: Vec::new(),
+        };
+        let claims = Claims::whole(&settings);
+        let layers = finish(&job, &config, &claims, drawn, tips::Roofs::default()).unwrap();
+        // The cut lies where the circles are a line's width apart. They
+        // leave it at 131 degrees, still sharper than 135, so its ends are
+        // cut in their turn, which takes its middle a little further.
+        let half = edge_geom::unscaled(config.line_width) / 2.0;
+        let wanted = (1.0 - (apart - half).powi(2)).sqrt();
+        let filled = reach(&layers.base[0]);
+        assert!(
+            (wanted..wanted + 0.05).contains(&filled),
+            "{filled}, not {wanted}"
+        );
+    }
 }

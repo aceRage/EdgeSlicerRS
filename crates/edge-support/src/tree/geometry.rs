@@ -378,6 +378,16 @@ mod tests {
     }
 
     #[test]
+    fn a_square_corner_stays_square() {
+        let grown = offset(
+            &[rectangle(0, 0, scaled(4.0), scaled(4.0))],
+            scaled(1.0),
+            MITER,
+        );
+        assert!((area(&grown.unwrap()) / 1e12 - 36.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn an_area_grows_round_an_obstacle_but_not_through_it() {
         // A wall 0.2 mm thick between a seed and the far side.
         let seed = [square(0.0, 0.0, 1.0, 10.0)];

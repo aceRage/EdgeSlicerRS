@@ -1052,3 +1052,122 @@ pub(crate) fn create_layer_pathing(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::geometry::rectangle;
+    use crate::{Job, SupportSettings};
+    use edge_geom::scaled;
+
+    fn at(x: f64, y: f64, name: u32) -> Merging {
+        let (x, y) = (scaled(x), scaled(y));
+        Merging {
+            state: State::default(),
+            parents: vec![name],
+            influence: Vec::new(),
+            to_bp: Vec::new(),
+            to_model: Vec::new(),
+            bbox: [x - 100, y - 100, x + 100, y + 100],
+        }
+    }
+
+    #[test]
+    fn areas_come_in_the_order_of_the_references_tree() {
+        // Five along x: the lower half is the first three, not two, and
+        // those are ordered along y, where they spread more.
+        let mut items = vec![
+            at(0.0, 5.0, 0),
+            at(60.0, 0.0, 4),
+            at(2.0, 2.0, 2),
+            at(50.0, 0.0, 3),
+            at(1.0, 0.0, 1),
+        ];
+        order_by_place(&mut items);
+        let order: Vec<u32> = items.iter().map(|item| item.parents[0]).collect();
+        assert_eq!(order, [1, 2, 0, 3, 4]);
+    }
+
+    #[test]
+    fn branches_merge_where_they_first_can_and_keep_their_dense_tops() {
+        let settings = SupportSettings::default();
+        let job = Job {
+            slices: &[],
+            first_layer_height: 0.2,
+            layer_height: 0.2,
+            settings: &settings,
+            gap_above: 1,
+            gap_below: 1,
+            bed: None,
+            annotations: &crate::NO_ANNOTATIONS,
+            raft: None,
+        };
+        let config = TreeConfig::new(&job).unwrap();
+        let top = 80;
+        let nothing: Vec<&[ExPolygon]> = vec![&[]; top + 1];
+        let mut volumes = Volumes::new(&nothing, &config).unwrap();
+        volumes.anti_overhang = vec![Polys::new(); top + 1];
+        volumes.precalculate(&config, top).unwrap();
+        let carried = |places: &[f64], pending: usize| {
+            let mut layers: Vec<Vec<Element>> = vec![Vec::new(); top + 1];
+            for &x in places {
+                let point = Point2::from_mm(x, 0.0);
+                let r = scaled(0.01);
+                layers[top].push(Element {
+                    state: State {
+                        target_height: top,
+                        target_position: point,
+                        next_position: point,
+                        layer: top,
+                        result: Some(point),
+                        to_buildplate: true,
+                        to_model_gracious: true,
+                        can_use_safe_radius: true,
+                        roofs_to_come: pending,
+                        ..State::default()
+                    },
+                    parents: Vec::new(),
+                    area: vec![rectangle(point.x - r, -r, point.x + r, r)],
+                });
+            }
+            create_layer_pathing(&volumes, &config, &mut layers).unwrap();
+            layers
+        };
+        // Far enough apart to go down side by side for many layers.
+        let (left, right) = (carried(&[0.0], 0), carried(&[9.0], 0));
+        let meet = (0..top)
+            .rev()
+            .find(|&layer| {
+                let both = intersection(&left[layer][0].area, &right[layer][0].area).unwrap();
+                !offset(&both, -scaled(0.025), MITER).unwrap().is_empty()
+            })
+            .unwrap();
+        assert!((10..top - 10).contains(&meet), "{meet}");
+        let together = carried(&[0.0, 9.0], 0);
+        assert_eq!(together[meet + 1].len(), 2);
+        assert_eq!(together[meet].len(), 1);
+
+        // Three dense layers a tip had no room for are its branch's
+        // topmost: none, one and two dense ones over them, and none of the
+        // branch's open body there (`propagate_down`,
+        // `recover_pending_branch_roofs`).
+        let drawn = |pending: usize| {
+            let mut layers = carried(&[0.0], pending);
+            crate::tree::nodes::create_nodes_from_area(&volumes, &config, &mut layers).unwrap();
+            crate::tree::branch::draw(&job, &volumes, &config, &mut layers).unwrap()
+        };
+        let (open, dense) = (drawn(0), drawn(3));
+        assert!(open.roofs.is_empty());
+        let mut roofs: Vec<(usize, usize)> = dense
+            .roofs
+            .iter()
+            .map(|(_, layer, above)| (top - layer, *above))
+            .collect();
+        roofs.sort_unstable();
+        assert_eq!(roofs, [(0, 0), (1, 1), (2, 2)]);
+        for (layer, body) in dense.base.iter().enumerate() {
+            let wanted = !open.base[layer].is_empty() && layer + 3 <= top;
+            assert_eq!(!body.is_empty(), wanted, "{layer}");
+        }
+    }
+}
