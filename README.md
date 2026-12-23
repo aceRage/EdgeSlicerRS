@@ -2824,10 +2824,10 @@ nozzle's lines, and the finer nozzle lays as many lines as fill its stripes
 contact's loop (`support_interface_loop_pattern`) is as high and wide as
 the slab it is laid with. With each nozzle laying every layer, and no filament chosen, supports are laid as
 on a plate of one size, at the first nozzle's width by the tool in hand.
-On 120 plates of the U1 and the H2D with parts from both nozzles in one
+On 144 plates of the U1 and the H2D with parts from both nozzles in one
 object (side by side, one on or in the other, modifiers, height ranges) the
-heights and the tool changes are the reference's, and on 102 each tool's
-plastic (0.3 %); the rest differ by the bridges, rafts and tower layers told of
+heights and the tool changes are the reference's, and on 126 each tool's
+plastic (0.4 %); the rest differ by the bridges, rafts and tower layers told of
 here, or have lightning fill (2 %). Not as the reference: a part whose
 own features print from both nozzles is laid no higher at a time than each of
 them can, which is layer by layer at 0.2 mm, and that is said. The reference
