@@ -111,10 +111,11 @@ fn flows(overrides: &Overrides, project: Option<&Settings>) -> Result<Vec<Flow>,
 /// Sets entry `index` of a setting with a value for each filament or
 /// extruder. A list too short to have that entry is first made long
 /// enough with its last value, which is what a filament past its end reads
-/// ([`edge_gcode::PrintSettings::for_filament`]), so no other entry reads
-/// anything new. Nothing here is noted as read: the list is not asked for,
+/// ([`edge_gcode::PrintSettings::for_filament`]), and so is one shorter than
+/// `count`, which is how many there are: no other entry reads anything new.
+/// Nothing here is noted as read: the list is not asked for,
 /// only set.
-fn set_entry(settings: &mut Settings, key: &str, index: usize, value: &Value) {
+fn set_entry(settings: &mut Settings, key: &str, index: usize, count: usize, value: &Value) {
     let own = match value {
         Value::One(text) => text.clone(),
         Value::Many(texts) => texts.first().cloned().unwrap_or_default(),
@@ -130,7 +131,7 @@ fn set_entry(settings: &mut Settings, key: &str, index: usize, value: &Value) {
     if list.is_empty() {
         list.push(own.clone());
     }
-    while list.len() <= index {
+    while list.len() < count.max(index + 1) {
         let last = list.last().cloned().unwrap_or_default();
         list.push(last);
     }
@@ -476,10 +477,15 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     }
     // One filament's or one extruder's own value, over whatever the list
     // came to.
-    for own in [&overrides.extruders, &overrides.filaments] {
+    let nozzles = settings.texts("nozzle_diameter").map_or(0, <[String]>::len);
+    let filaments = crate::grouping::filament_count(&settings);
+    for (own, count) in [
+        (&overrides.extruders, nozzles),
+        (&overrides.filaments, filaments),
+    ] {
         for (index, values) in own.iter().enumerate() {
             for (key, value) in values.iter() {
-                set_entry(&mut settings, key, index, value);
+                set_entry(&mut settings, key, index, count, value);
             }
         }
     }
@@ -833,10 +839,14 @@ mod tests {
         // A list shorter than the entry set is made long enough with what
         // the filaments past its end read already.
         let mut short = settings(r#"{"fan_min_speed": ["20", "30"]}"#);
-        set_entry(&mut short, "fan_min_speed", 3, &Value::One("50".into()));
+        set_entry(&mut short, "fan_min_speed", 3, 0, &Value::One("50".into()));
         assert_eq!(
             short.texts("fan_min_speed").unwrap(),
             ["20", "30", "30", "50"]
         );
+        // One value for all of them stays that of the others.
+        let mut one = settings(r#"{"fan_min_speed": ["20"]}"#);
+        set_entry(&mut one, "fan_min_speed", 0, 3, &Value::One("50".into()));
+        assert_eq!(one.texts("fan_min_speed").unwrap(), ["50", "20", "20"]);
     }
 }
