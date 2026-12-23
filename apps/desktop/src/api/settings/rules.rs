@@ -1634,8 +1634,70 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Every option functions of Tab.cpp show, hide or grey has its rule in
+    /// `ruled`, but for `besides`, so that a move of the pin cannot leave
+    /// one out. An extruder's own is looked for as the first one's.
+    pub(in crate::api::settings) fn ruled_as_in_tab_cpp(
+        functions: &[&str],
+        ruled: &Toggles,
+        besides: &[&str],
+    ) {
+        let has = |key: &str| {
+            let first = format!("{key}#0");
+            [key, &first].iter().any(|key| {
+                besides.contains(key)
+                    || ruled.line.contains_key(*key)
+                    || ruled.field.contains_key(*key)
+            })
+        };
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../reference/EdgeSlicer/src/slic3r/GUI/Tab.cpp"
+        );
+        let Ok(source) = std::fs::read_to_string(path) else {
+            eprintln!("no reference checkout; skipped");
+            return;
+        };
+        for function in functions {
+            let start = source.find(function).expect(function);
+            let end = start + source[start..].find("\n}\n").unwrap();
+            let body: String = source[start..end]
+                .lines()
+                .map(|line| line.split("//").next().unwrap_or("").to_owned() + "\n")
+                .collect();
+            let first = |at: usize| body[at..].split('"').nth(1).unwrap_or("").to_owned();
+            let mut keys: Vec<String> = Vec::new();
+            for call in ["toggle_line(\"", "toggle_option(\""] {
+                keys.extend(body.match_indices(call).map(|(at, _)| first(at)));
+            }
+            // The lists a loop goes through, straight or by a name.
+            let lists = [
+                "for (auto el : {",
+                "for (const char *opt_key : {",
+                "for (auto is : {",
+            ];
+            let named = [
+                "for (const std::string opt_key : {",
+                "vec = {",
+                "opt_keys = {",
+            ];
+            for list in lists.iter().chain(&named) {
+                for (at, _) in body.match_indices(list) {
+                    let close = at + body[at..].find('}').unwrap();
+                    let words = body[at..close].split('"').skip(1).step_by(2);
+                    keys.extend(words.map(str::to_owned));
+                }
+            }
+            assert!(keys.len() > 10, "{function}: {} keys", keys.len());
+            let missing: Vec<&String> = (keys.iter())
+                .filter(|key| !has(key.split('#').next().unwrap_or(key)))
+                .collect();
+            assert!(missing.is_empty(), "{function}: no rule for {missing:?}");
+        }
+    }
 
     fn with(json: &str) -> Toggles {
         toggles(&Settings::from_json(json).unwrap(), 1, true)
