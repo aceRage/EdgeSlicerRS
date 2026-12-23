@@ -34,6 +34,7 @@ mod loops;
 mod outline;
 mod raft;
 mod settings;
+mod smooth;
 mod tree;
 
 use edge_clip::{ClipError, Join};
@@ -944,7 +945,9 @@ fn normal(
         if !settings.snug {
             return Ok(areas);
         }
-        tree::regularize(&areas, stripe_line, stripe_line + scaled(open.max(0.0)))
+        let (closed, smoothing) =
+            tree::closed_up(&areas, stripe_line, stripe_line + scaled(open.max(0.0)))?;
+        outline::fill_notches(&closed, smoothing)
     };
     let (lines, islands): (Vec<_>, Vec<_>) = (0..count)
         .into_par_iter()
