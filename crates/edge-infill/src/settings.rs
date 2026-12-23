@@ -662,6 +662,13 @@ impl InfillSettings {
                     .to_owned(),
             );
         }
+        // Fill.cpp `group_fills`, "Align infill angle to model".
+        if flag("align_infill_direction_to_model", false)? {
+            unsupported.push(
+                "align_infill_direction_to_model \"1\": fill is turned by the bed's axes, not the model's"
+                    .to_owned(),
+            );
+        }
         // Adaptive and support cubic stand on their corners however the
         // fill is turned, and lightning grows as it must.
         let turns = |key: &str| -> (Option<crate::TurnTemplate>, Option<String>) {
@@ -2291,6 +2298,10 @@ mod tests {
             (
                 r#"{"sparse_infill_rotate_template": "+30S5"}"#,
                 "sparse_infill_rotate_template",
+            ),
+            (
+                r#"{"align_infill_direction_to_model": "1"}"#,
+                "align_infill_direction_to_model",
             ),
             (
                 r#"{"solid_infill_rotate_template": "D3"}"#,
