@@ -263,7 +263,7 @@ impl Set {
             // PrintConfig.cpp `support_different_extruders`.
             sides: preset.len() == 2 && kinds.len() > 1,
             high: if declared.iter().all(String::is_empty) {
-                offers_high_flow(&lists)
+                edge_config::variants::offers_high_flow(&lists)
             } else {
                 declared.iter().any(|flow| flow == "high_flow")
             },
@@ -369,21 +369,6 @@ pub(super) fn layout(printer: &Settings) -> (usize, Vec<String>, bool) {
 /// none on a printer with one.
 pub(super) fn choice(choices: &Choices, basis: &Basis) -> Option<NozzleChoice> {
     Set::of(choices, basis).map(|set| set.choice())
-}
-
-/// Whether the extruders' nozzle kinds leave Standard and High Flow to
-/// choose from (BambuFlowSupport.cpp `printer_variants_offer_high_flow`).
-fn offers_high_flow(lists: &[String]) -> bool {
-    let kinds = |list: &String| -> Vec<String> {
-        list.split(',').map(|kind| kind.trim().to_owned()).collect()
-    };
-    lists
-        .iter()
-        .all(|list| !kinds(list).iter().any(|kind| kind.starts_with("Bowden")))
-        && lists.iter().any(|list| {
-            let has = |wanted: &str| kinds(list).iter().any(|kind| kind == wanted);
-            has("Direct Drive Standard") && has("Direct Drive High Flow")
-        })
 }
 
 /// A size in the page's list: "0.4".

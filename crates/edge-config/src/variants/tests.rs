@@ -172,6 +172,54 @@ fn a_project_packed_per_flow_variant_is_unpacked_by_filament() {
     assert_eq!(same, flat);
 }
 
+/// Bambu Studio's layout: each filament's values for the kinds of nozzle
+/// its preset knows, three for the first filament here and two for the
+/// second.
+#[test]
+fn a_bambu_projects_filaments_read_the_entry_of_their_nozzles_kind() {
+    let packed = settings(
+        r#"{"filament_self_index": ["1", "1", "1", "2", "2"],
+            "filament_extruder_variant": ["Direct Drive Standard", "Direct Drive High Flow",
+                "Direct Drive E3D High Flow", "Direct Drive Standard", "Direct Drive High Flow"],
+            "filament_max_volumetric_speed": ["21", "40", "22", "12", "nil"],
+            "nozzle_temperature": ["220", "230", "225", "255", "260"],
+            "filament_type": ["PLA", "PETG"], "filament_colour": ["red", "green"],
+            "flush_volumes_vector": ["1", "2", "3", "4", "5"]}"#,
+    );
+    let read = |flows: &[Flow]| {
+        let mut project = packed.clone();
+        unpack_nozzle_variants(&mut project, flows);
+        project
+    };
+    let high = read(&[Flow::HighFlow, Flow::HighFlow]);
+    assert_eq!(texts(&high, "nozzle_temperature"), ["230", "260"]);
+    // Nothing said for a flow is as at the first.
+    assert_eq!(texts(&high, "filament_max_volumetric_speed"), ["40", "12"]);
+    assert_eq!(texts(&high, "filament_self_index"), ["1", "2"]);
+    assert_eq!(
+        texts(&high, "filament_extruder_variant"),
+        ["Direct Drive High Flow", "Direct Drive High Flow"]
+    );
+    // One per filament already, and what is no filament's: as they are.
+    assert_eq!(texts(&high, "filament_type"), ["PLA", "PETG"]);
+    assert_eq!(texts(&high, "flush_volumes_vector").len(), 5);
+    let mixed = read(&[Flow::Standard, Flow::HighFlow]);
+    assert_eq!(texts(&mixed, "nozzle_temperature"), ["220", "260"]);
+    // And again changes nothing.
+    let mut again = mixed.clone();
+    unpack_nozzle_variants(&mut again, &[Flow::Standard, Flow::HighFlow]);
+    assert_eq!(again, mixed);
+    // The reference's own projects say 1 for every entry.
+    let own = settings(
+        r#"{"filament_self_index": ["1", "1"], "filament_colour": ["red", "green"],
+            "filament_extruder_variant": ["Direct Drive Standard", "Direct Drive Standard"],
+            "nozzle_temperature": ["220", "255"]}"#,
+    );
+    let mut same = own.clone();
+    unpack_nozzle_variants(&mut same, &[Flow::HighFlow, Flow::HighFlow]);
+    assert_eq!(same, own);
+}
+
 /// Bambu's H2D as its preset has it: seven (extruder, variant) slots.
 fn two_extruders_by_variant(volumes: &str) -> Settings {
     settings(&format!(

@@ -1376,5 +1376,16 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
 /* A menu entry with a colour that means something (a filament's). */
 .menu button .swatch { margin-right: var(--space-2); vertical-align: -1px; }
 
+/* Where a filament is used, asked before it is deleted (`filaments.js`). */
+#filament-gone h2 { display: flex; align-items: center; gap: var(--space-2); }
+#filament-gone h2 .swatch { display: grid; place-items: center; width: 20px; height: 20px; font-size: var(--size-small); font-weight: 650; }
+.uses { display: grid; grid-template-columns: max-content minmax(0, 1fr); margin: 0; max-height: 50vh; overflow-y: auto; border: 1px solid var(--line-1); border-radius: var(--radius-m); }
+.uses dt, .uses dd { margin: 0; padding: var(--space-2) var(--space-3); }
+.uses dt { color: var(--text-2); }
+.uses dd ~ dt, .uses dd ~ dd { border-top: 1px solid var(--line-1); }
+.uses ul { margin: 0; padding: 0; list-style: none; }
+.uses li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uses .more, .uses p { color: var(--text-2); font-size: var(--size-small); }
+
 /* A long path or URL in a question wraps inside the box. */
 #confirm-text { overflow-wrap: anywhere; white-space: pre-line; }

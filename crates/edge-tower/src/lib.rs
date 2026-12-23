@@ -533,25 +533,22 @@ impl TowerSettings {
             .and_then(|values| values.first().copied().flatten())
             .unwrap_or(defaults.flush_multiplier);
         if enabled {
-            // Where the reference would flush into the print instead
+            // Where the reference would flush into the infill instead
             // (ToolOrdering.cpp `mark_wiping_extrusions`), on Bambu's tower
-            // from two nozzles too. Into supports, so does the engine.
+            // from two nozzles too. Into supports, so does the engine; into
+            // objects is said with the settings nothing follows, tower or
+            // none.
             if bambu_tower || (single_nozzle && purge_in_tower) {
                 let into = if bambu_tower {
                     "the printer's own purge"
                 } else {
                     "the prime tower"
                 };
-                for (key, what) in [
-                    ("flush_into_infill", "infill"),
-                    ("flush_into_objects", "objects"),
-                ] {
-                    if settings.flag(key)?.unwrap_or(false) {
-                        unsupported.push(format!(
-                            "{key} \"1\": nothing is flushed into {what}; the whole flushing \
-                             volume goes into {into}"
-                        ));
-                    }
+                if settings.flag("flush_into_infill")?.unwrap_or(false) {
+                    unsupported.push(format!(
+                        "flush_into_infill \"1\": nothing is flushed into infill; the whole \
+                         flushing volume goes into {into}"
+                    ));
                 }
             }
         }
@@ -4999,11 +4996,11 @@ mod tests {
         // Nor on Bambu's tower for two nozzles, a filament on each.
         let two = read(
             r#"{"enable_prime_tower": "1", "single_extruder_multi_material": "0",
-            "wipe_tower_type": "type1", "flush_into_objects": "1"}"#,
+            "wipe_tower_type": "type1", "flush_into_infill": "1"}"#,
         );
         assert!(two.bambu_tower);
         assert!(
-            (two.unsupported.iter()).any(|note| note.starts_with("flush_into_objects")),
+            (two.unsupported.iter()).any(|note| note.starts_with("flush_into_infill")),
             "{:?}",
             two.unsupported
         );
