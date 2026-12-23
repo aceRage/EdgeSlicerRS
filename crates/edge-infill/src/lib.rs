@@ -12,6 +12,7 @@
 mod anchored;
 mod bridges;
 mod combine;
+mod concentric;
 mod connect;
 mod counterbore;
 mod curves;
@@ -36,6 +37,7 @@ mod turning;
 mod turns;
 
 pub use combine::{Combined, combination_plan, combine_infill};
+pub use concentric::{LoopOrder, Loops};
 pub use counterbore::bridge_counterbores;
 pub use fill::{
     FillError, FillParams, Frame, GapFillTarget, append_parts, fill, fill_from, fill_layer,

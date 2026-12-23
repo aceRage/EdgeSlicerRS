@@ -982,7 +982,8 @@ Known gap: typed settings (values are text until a stage needs them).
   1.4 and 1.7% short before). `top_surface_pattern`,
   `bottom_surface_pattern` and `internal_solid_infill_pattern` say whether
   lines are joined (`monotonic`, `rectilinear`) or left separate
-  (`monotonicline`); any other pattern is laid as joined lines, with a
+  (`monotonicline`), or are loops along the edge (`concentric`, below);
+  any other pattern is laid as joined lines, with a
   note, but `archimedeanchords` on a top surface, which is laid as the
   reference lays it (FillPlanePath.cpp: the spiral about the middle of the
   surface's own bounds, a quarter turn on from `solid_infill_direction`,
@@ -4245,8 +4246,31 @@ together: their lines are at the reference's offsets, but in areas as
 small as a letter's the runs along the walls that join them are much of
 the plastic, and they are not always taken along the same wall.
 
-Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`,
-`concentric` and `spiralinset`. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
+`concentric` is laid as sparse fill, on top and bottom surfaces and as
+solid fill inside (FillConcentric.cpp; `concentric.rs`): loops of one
+width where they lie apart, walls of changing width where the area is
+filled full, on top and bottom in the order of `top_surface_fill_order`
+and `bottom_surface_fill_order`. Metres, C++ slicer / this engine, and
+the share of ours within 0.05 mm of the reference's, all four patterns
+`concentric`:
+
+| | `steps`, 20% | together | `benchy`, 15% | together |
+|---|---|---|---|---|
+| top surface | 2.89 / 2.89 | 100% | 3.50 / 3.50 | 99.8% |
+| bottom surface | 2.16 / 2.16 | 100% | 0.46 / 0.46 | 99.0% |
+| solid fill inside | 13.79 / 13.76 | 100% | 21.44 / 21.46 | 99.3% |
+| sparse fill | 10.42 / 10.48 | 98.7% | 19.03 / 19.01 | 98.2% |
+| bridge over infill | 2.71 / 2.46 | | 3.63 / 3.57 | |
+
+The bridges over infill of `steps` run along the other pair of the loops'
+sides on two layers, where the area is near square; not explained. Not as
+the reference: a wall that is no loop keeps its whole length, where there
+it loses the seam gap; and a bottom surface on supports takes the order
+set for bottoms, which there it does not. `contourconcentric` is laid as
+straight lines, with a note.
+
+Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`
+and `spiralinset`. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and
 not followed, and `line` is noted as laid like `rectilinear`; the

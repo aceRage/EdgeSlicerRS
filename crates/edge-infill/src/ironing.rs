@@ -22,10 +22,11 @@ use std::f64::consts::FRAC_PI_2;
 use edge_clip::{ClipError, Join};
 use edge_config::{ConfigError, Settings};
 use edge_extrusion::{ExtrusionPath, Flow, Role};
-use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
+use edge_geom::{Coord, ExPolygon, Point2, scaled};
 
 use crate::{
     Shells, Surface, SurfaceKind,
+    concentric::{self, LoopOrder},
     fill::{LINES_INSET, TURN_INSET},
     lines,
     surfaces::{self, Faces},
@@ -643,7 +644,14 @@ pub fn iron(
                 ironing.direction(layer_index),
                 origin,
             )?,
-            IroningPattern::Concentric => concentric(area, ironing.spacing, origin)?,
+            IroningPattern::Concentric => concentric::loops(
+                area,
+                ironing.spacing,
+                ironing.spacing,
+                None,
+                origin,
+                LoopOrder::Default,
+            )?,
         };
         // "Don't sort the ironing infill lines as they are monotonicly
         // ordered."
@@ -719,7 +727,14 @@ pub fn iron_ramped(
                 ironing.direction(layer_index),
                 origin,
             )?,
-            IroningPattern::Concentric => concentric(area, ironing.spacing, origin)?,
+            IroningPattern::Concentric => concentric::loops(
+                area,
+                ironing.spacing,
+                ironing.spacing,
+                None,
+                origin,
+                LoopOrder::Default,
+            )?,
         };
         // "Iron from left to right."
         for line in &mut lines {
@@ -824,133 +839,6 @@ fn rectilinear(
         scaled(LINK_SPACINGS * spacing),
         lines::Order::Monotonic,
     ))
-}
-
-/// Loops `spacing` mm apart that follow the edge of `area`, the first
-/// half a spacing inside it, from the outside in, each begun at the
-/// corner nearest where the one before ended (FillConcentric.cpp
-/// `_fill_surface_single`, with FillBase.cpp `fill_surface` before it).
-/// The first is begun nearest `origin`, the middle of the object, which
-/// is where the reference's own coordinates have their zero.
-///
-/// Not as the reference in one thing: where the loops fall into several
-/// nests, as round two holes, the reference takes the nests in the order
-/// of a shortest path through their first corners; here each is taken
-/// nearest first from where the nozzle is.
-fn concentric(
-    area: &ExPolygon,
-    spacing: f64,
-    origin: Point2,
-) -> Result<Vec<Vec<Point2>>, ClipError> {
-    let step = scaled(spacing);
-    if step <= 0 {
-        return Ok(Vec::new());
-    }
-    let mut paths = Vec::new();
-    for start in edge_clip::offset(std::slice::from_ref(area), -step / 2, Join::MITER)? {
-        // The edge itself, then what is left a spacing further in, for
-        // as long as anything is: narrow necks are dropped on the way,
-        // as there, by shrinking half a spacing too far and growing back.
-        let mut loops: Vec<Polygon> = start.rings().cloned().collect();
-        let mut last = vec![start];
-        while !last.is_empty() {
-            last = edge_clip::offset2(&last, -(step + step / 2), step / 2, Join::MITER)?;
-            loops.extend(last.iter().flat_map(ExPolygon::rings).cloned());
-        }
-        loops.retain(|ring| ring.points.len() >= 3);
-        // Which loop lies inside which: the smallest that holds it.
-        let sizes: Vec<f64> = loops
-            .iter()
-            .map(|ring| ring.signed_area_mm2().abs())
-            .collect();
-        let parent: Vec<Option<usize>> = (0..loops.len())
-            .map(|inner| {
-                (0..loops.len())
-                    .filter(|&outer| {
-                        outer != inner
-                            && sizes[outer] > sizes[inner]
-                            && holds(&loops[outer], loops[inner].points[0])
-                    })
-                    .min_by(|&a, &b| sizes[a].total_cmp(&sizes[b]).then(a.cmp(&b)))
-            })
-            .collect();
-        // Outside in: a loop, then all that lies within it.
-        let mut at = origin;
-        let mut waiting: Vec<Vec<usize>> = vec![
-            (0..loops.len())
-                .filter(|&ring| parent[ring].is_none())
-                .collect(),
-        ];
-        while let Some(siblings) = waiting.last_mut() {
-            if siblings.is_empty() {
-                waiting.pop();
-                continue;
-            }
-            let (nearest, corner) = siblings
-                .iter()
-                .enumerate()
-                .map(|(place, &ring)| {
-                    let (corner, apart) = nearest_corner(&loops[ring], at);
-                    (apart, place, corner)
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-                .map(|(_, place, corner)| (place, corner))
-                .expect("a nest that is not empty");
-            let ring = siblings.remove(nearest);
-            // Every loop is laid counter-clockwise, from its corner
-            // round to that corner again.
-            let mut points = loops[ring].points.clone();
-            if loops[ring].signed_area_mm2() < 0.0 {
-                let kept = points[corner];
-                points.reverse();
-                let moved = points.iter().position(|&point| point == kept).unwrap_or(0);
-                points.rotate_left(moved);
-            } else {
-                points.rotate_left(corner);
-            }
-            points.push(points[0]);
-            at = points[0];
-            paths.push(points);
-            waiting.push(
-                (0..loops.len())
-                    .filter(|&inner| parent[inner] == Some(ring))
-                    .collect(),
-            );
-        }
-    }
-    Ok(paths)
-}
-
-/// The corner of `ring` nearest `to`, and how far off it is.
-fn nearest_corner(ring: &Polygon, to: Point2) -> (usize, f64) {
-    ring.points
-        .iter()
-        .enumerate()
-        .map(|(corner, point)| {
-            (
-                corner,
-                ((point.x - to.x) as f64).hypot((point.y - to.y) as f64),
-            )
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
-        .unwrap_or((0, f64::INFINITY))
-}
-
-/// Whether `point` lies inside `ring`, whichever way round the ring goes.
-fn holds(ring: &Polygon, point: Point2) -> bool {
-    let points = &ring.points;
-    let mut inside = false;
-    for (index, &a) in points.iter().enumerate() {
-        let b = points[(index + 1) % points.len()];
-        if (a.y > point.y) != (b.y > point.y) {
-            let cross =
-                (b.x - a.x) as f64 * (point.y - a.y) as f64 / (b.y - a.y) as f64 + a.x as f64;
-            if (point.x as f64) < cross {
-                inside = !inside;
-            }
-        }
-    }
-    inside
 }
 
 #[cfg(test)]
