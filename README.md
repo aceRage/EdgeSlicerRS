@@ -2670,7 +2670,10 @@ On fifteen such plates every slab's height and place in the tool order is
 the reference's, and the larger nozzle's plastic within 0.2 % on thirteen
 (0.3 % on a ball; the other is the next sentence). Not as the reference: a
 bridge over air under a slab fills the slab's height, where the reference
-lays it one layer high and leaves the rest of the slab empty; and how far
+gives it one layer's plastic and leaves the rest of the slab empty (a 0.8 mm
+nozzle at the top of a slab from 6.2 to 6.6 mm: 0.152 mm³ for each mm there,
+0.196 of the 0.4 mm; 0.288 and 0.392 mm here, as the reference's own walls
+round that bridge, and as it lays the same bridge with 0.4 mm layers); and how far
 a slab's walls hang over is measured from the layer the slab lies on,
 where the reference slows them by the layer below its top, which nobody
 printed. How such a plate cools has not been matched: its print times are
@@ -3282,21 +3285,27 @@ mm of bridge over infill; the reference laid 4210 before.
 
 Not mended:
 
-- `flush_into_objects`: on `bands` the reference lays no prime tower at
-  all, here it is laid as before, with no note; and two objects in two
-  filaments (2026-12-23) are printed there partly in the other's filament,
-  here each in its own.
+- `flush_into_objects`: the reference prints parts of an object in the
+  filament just changed to, with a prime tower or without, and on `bands`
+  lays no tower at all. Here each object is printed in its own filaments and
+  the tower laid as before; a note says so.
 - 2026-12-23, seed 9, 120 cases over eight plates with paint, modifiers,
   supports, High Flow and nozzles of two sizes: 104 the same and 6
-  different. Two are on supports beside slabs, which were refused before
-  this: the gap fill's width and the speeds that go by layer time, where a
-  bridge under a slab holds twice the reference's plastic (above). The
-  others are older; besides `flush_into_objects`, `alternate_extra_wall` lays
-  14% less solid infill here on two objects in two filaments;
-  `default_acceleration` 0 on a P2S still has the walls' and surfaces' own
-  accelerations written here, and none there; and with
-  `sparse_infill_density` 0 the layer time slows each filament's walls by
-  other amounts.
+  different, none of them new. Besides `flush_into_objects`:
+  - `alternate_extra_wall` lays 14% less solid infill here on two objects in
+    two filaments.
+  - `default_acceleration` 0 on a P2S still has the walls' and surfaces' own
+    accelerations written here, and none there.
+  - `sparse_infill_density` 0: the layer time slows each filament's walls by
+    other amounts.
+  - `outer_wall_line_width` 0.59 with `only_one_wall_top`: the last layer of
+    an object that is not the tallest on the plate has a thread of gap fill
+    behind its one wall here (0.11 mm wide, 1.3 mm³), and none there. The
+    last layer is the plate's here and the object's there; with both objects
+    as tall it is alike.
+  - `layer_time_speed_smoothing` on two shelves spreads a difference that is
+    there without it: layers slowed for their time have walls and infill up
+    to 8% apart in speed, on one nozzle size too.
 - Not looked into: speeds with `zaa_enabled` on `comb` and at a layer
   height of 0.23 mm on `twotone`, longer travel in the reference in three
   cases, and the print time (4%) at a `travel_speed` of 1 mm/s.
