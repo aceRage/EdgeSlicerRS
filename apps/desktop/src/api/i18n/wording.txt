@@ -45,6 +45,8 @@ Add fuzzy skin	GUI/Gizmos/GLGizmoFuzzySkin.cpp:47
 All non-solid parts (modifiers) were deleted	GUI/Plater.cpp:16185
 Angular width of one lug, in degrees. It has to share its slice of the bore with the entry channel and the track.	GUI/Gizmos/GLGizmoCut.cpp:7551
 Apply All	GUI/Plater.cpp:3688
+made for a %1% mm nozzle	GUI/Plater.cpp:5906
+%1% process "%2%" was replaced by "%3%": %4%, not the %5% mm nozzle it prints with. The project's changes to it were dropped.	GUI/Plater.cpp:5910
 Filament manager	GUI/PresetManagerDialog.cpp:54
 Favorite filaments	GUI/PresetComboBoxes.cpp:384
 Favorite process presets	GUI/PresetComboBoxes.cpp:383

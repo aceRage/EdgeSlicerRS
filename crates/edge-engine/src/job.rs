@@ -232,6 +232,16 @@ fn inherits_group(settings: &Settings, chosen: &Chosen, described: usize) -> Opt
 /// the presets chosen over them, then what the person set.
 pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
     let mut project_settings = loaded.settings.take();
+    // The plate's process made for another nozzle size than the project
+    // has: one for its size, chosen as the reference's window does.
+    let replaced = match overrides.as_set {
+        true => None,
+        false => crate::nozzle_process::replaced(project_settings.as_ref(), chosen, overrides)?,
+    };
+    let (chosen, replaced) = match &replaced {
+        Some((chosen, note)) => (chosen, Some(note.clone())),
+        None => (chosen, None),
+    };
     let flows = flows(overrides, project_settings.as_ref())?;
     // A project saved by the reference's application may hold its
     // filaments' flow variants side by side; one entry per filament here.
@@ -256,7 +266,7 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         .map(|body| body.filament)
         .max()
         .unwrap_or(1);
-    let mut remarks = Vec::new();
+    let mut remarks: Vec<String> = replaced.into_iter().collect();
     for kind in &loaded.unread_paint {
         remarks.push(format!(
             "the project has {kind} painted on it, which is not followed: the settings alone decide"

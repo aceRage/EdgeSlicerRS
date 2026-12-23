@@ -2585,7 +2585,12 @@ nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
 `filament_map` puts it on, on a toolchanger (the Snapmaker U1) by its own
 tool; nozzles all set to another size than the preset's do the same. The
-process is the one named for the nozzle (`nozzle_process_presets`; the
+plate's process has to be one for the finest nozzle, whose layer height is
+every nozzle's: one made for another size is replaced, and that is said, by
+one of the same layer height made for that nozzle, else by the usual one of
+the printer's preset for it. (The reference does so in its window; its
+command line refuses the layers or lines, or lays them as they are.) A
+nozzle's process is the one named for the nozzle (`nozzle_process_presets`; the
 desktop app's "Process per nozzle"), which has to be at the plate's layer
 height, else one picked for its size: by the plate's process, or by the one
 a person's own process inherits. A

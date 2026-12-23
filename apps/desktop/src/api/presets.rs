@@ -443,8 +443,21 @@ impl Session {
                 .map(|at| state.projects[at].choices.inside.clone())
                 .unwrap_or_default()
         };
-        let offered = self.offered_in(&shelf, machine, &inside);
-        let (process, filament) = shelf.usual_for(&self.system_printer(machine));
+        let mut offered = self.offered_in(&shelf, machine, &inside);
+        let (mut process, filament) = shelf.usual_for(&self.system_printer(machine));
+        // The project's nozzles are of another size than the printer
+        // preset's: the processes for the one the plate's has to be for
+        // (PresetBundle.cpp `apply_tool_view_compatibility`), which are
+        // those of the printer's preset for that size.
+        if let Some(size) = args.get("nozzle").and_then(Value::as_f64)
+            && let Some(variant) = self.variant_of_size(needed(args, "vendor")?, machine, size)
+        {
+            let theirs = self.offered_in(&shelf, &variant, &inside);
+            offered.processes = theirs.processes;
+            offered.user_processes = theirs.user_processes;
+            offered.inside_processes = theirs.inside_processes;
+            process = shelf.usual_for(&variant).0;
+        }
         Ok(json!({
             "processes": offered.processes,
             "filaments": offered.filaments,
