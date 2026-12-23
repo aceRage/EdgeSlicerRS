@@ -8491,3 +8491,27 @@ fn a_tool_with_an_idle_temperature_is_heated_again_after_its_change() {
         "{text}"
     );
 }
+
+/// A filament with a temperature for its first layer alone keeps it: 0 is
+/// not a temperature to print at (GCode.cpp `process_layer`,
+/// `temperature > 0`).
+#[test]
+fn a_temperature_of_nought_never_reaches_the_nozzle() {
+    let one = PrintSettings {
+        machine_start_gcode: Some("G28\nM109 S220".into()),
+        machine_end_gcode: Some("M84".into()),
+        nozzle_temperature_initial_layer: 220.0,
+        nozzle_temperature: 0.0,
+        ..basic()
+    };
+    let (text, _) = in_filaments(&[&[0], &[0], &[0]], &[one]);
+    assert!(!text.contains("M104 S0"), "{text}");
+    let two = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+        nozzle_temperature: 0.0,
+        machine_end_gcode: Some("M84".into()),
+        standby_temperature_delta: None,
+        ..tool
+    });
+    let (text, _) = in_filaments(&[&[0], &[0], &[0]], &two);
+    assert!(!text.contains("M104 S0"), "{text}");
+}

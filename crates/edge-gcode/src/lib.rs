@@ -4051,7 +4051,11 @@ impl Writer<'_> {
                     writeln!(self.out, "M104 S{to:.0} T{tool}")?;
                 }
             }
-            if s.nozzle_temperature != s.nozzle_temperature_initial_layer && !grid {
+            // One of 0 says nothing: the first layer's stays.
+            if s.nozzle_temperature > 0.0
+                && s.nozzle_temperature != s.nozzle_temperature_initial_layer
+                && !grid
+            {
                 // With several tools the one in use is named; the others
                 // get their temperature when their turn comes. One nozzle
                 // is never named (GCodeWriter.cpp `set_temperature`).
