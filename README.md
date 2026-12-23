@@ -2614,7 +2614,16 @@ total and not for when to pre-heat, and in the filament used; each extruder's
 hotend cools and heats at the rate of its own nozzle variant
 (`hotend_cooling_rate`, `hotend_heating_rate`: on the H2C the right
 one's 3.4 and 13.3 °C/s), in the change G-code's waits (`SYNC T`), in the
-pre-heating and on the tower. A temperature names the hotend by its
+pre-heating and on the tower. A nozzle that has no time to cool before its
+turn and is colder than that turn needs is heated at once: the second nozzle
+waits at the start G-code's 140 °C, and where its first turn was less than a
+full heating away (27 s on an H2D test plate) the reference writes no heating
+for it. Pre-cooling temperatures can differ from the reference's by 1 °C: the
+rule is the same (read from the reference's own files it gives the
+temperatures of an X2D and an H2D plate exactly and 146 of an H2C's 148), but
+the idle times differ by up to 0.2 s, half of it a second 0.4 mm lift after
+each change that is not made here, and the temperature is cut to a whole
+degree. A temperature names the hotend by its
 physical number (`M104 T`, `physical_extruder_map`), never the filament,
 and before a copy printed after another only the hotend about to print is
 heated (GCode.cpp `temperature_tool_for_filament`). On the H2C the templates read each rack
