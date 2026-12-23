@@ -3037,6 +3037,96 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn loops_laid_for_two_layers_hold_as_much_as_the_density_asks() {
+        let cube = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]))
+        };
+        // The plastic in the sparse fill, in mm³.
+        let laid = |combined: &str| -> f64 {
+            let process = format!(
+                r#"{{"sparse_infill_pattern": "concentric", "sparse_infill_density": "30%",
+                    "layer_height": "0.2", "initial_layer_print_height": "0.2",
+                    "top_shell_layers": "0", "bottom_shell_layers": "0",
+                    "infill_combination": "{combined}",
+                    "infill_combination_max_layer_height": "0.4"}}"#
+            );
+            let sliced = two_of(&cube, &[], &[], Vec::new(), Vec::new(), &process);
+            (sliced.fills_by.iter().flatten().flatten())
+                .filter(|path| path.role == edge_extrusion::Role::SparseInfill)
+                .map(|path| path.length_mm() * path.flow.mm3_per_mm())
+                .sum()
+        };
+        let (apart, together) = (laid("0"), laid("1"));
+        assert!(
+            (together / apart - 1.0).abs() < 0.01,
+            "{together} for {apart}"
+        );
+    }
+
+    #[test]
+    fn a_template_that_goes_by_height_goes_by_each_objects_own() {
+        // 10 mm and 5 mm high.
+        let cube = |x: f32| {
+            let high = if x > 0.0 { 5.0 } else { 10.0 };
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, high]))
+        };
+        // The direction of each layer's sparse lines, in whole degrees.
+        let within = |ranges, raft: &str, template: &str, low: f64| -> Vec<f64> {
+            let process = format!(
+                r#"{{"sparse_infill_pattern": "alignedrectilinear", "sparse_infill_density": "30%",
+                    "raft_layers": "{raft}", "layer_height": "0.2",
+                    "initial_layer_print_height": "0.2", "top_shell_layers": "0",
+                    "bottom_shell_layers": "0", "sparse_infill_rotate_template": "{template}"}}"#
+            );
+            let sliced = two_of(&cube, &[], &[], Vec::new(), ranges, &process);
+            let count = sliced.fills_by.iter().map(Vec::len).max().unwrap();
+            (0..count)
+                .filter_map(|layer| {
+                    (sliced.fills_by.iter())
+                        .filter_map(|fills| fills.get(layer))
+                        .flatten()
+                        .filter(|path| path.role == edge_extrusion::Role::SparseInfill)
+                        .flat_map(|path| path.points.windows(2))
+                        .filter(|pair| {
+                            let x = edge_geom::unscaled(pair[0].x);
+                            (low..low + 10.0).contains(&x)
+                        })
+                        .map(|pair| {
+                            let along = [pair[1].x - pair[0].x, pair[1].y - pair[0].y];
+                            along.map(|along| along as f64)
+                        })
+                        .max_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))
+                        .map(|[x, y]| y.atan2(x).to_degrees().round().rem_euclid(180.0))
+                })
+                .collect()
+        };
+        let directions =
+            |raft: &str, template: &str, low: f64| within(Vec::new(), raft, template, low);
+        for raft in ["0", "3"] {
+            // 80° over the whole height: 1.6° a layer, and 3.2°.
+            let (tall, low) = (
+                directions(raft, "+80/100%", 0.0),
+                directions(raft, "+80/100%", 15.0),
+            );
+            assert_eq!((tall.len(), low.len()), (50, 25));
+            assert_eq!((tall[24], tall[49]), (40.0, 80.0), "raft {raft}");
+            assert_eq!((low[9], low[24]), (32.0, 80.0), "raft {raft}");
+        }
+        assert_eq!(directions("0", "0,70", 15.0)[..3], [0.0, 70.0, 0.0]);
+        // So does one that only a range of heights has.
+        let range = edge_3mf::LayerRange {
+            min_z: 1.0,
+            max_z: 5.0,
+            settings: vec![(
+                "sparse_infill_rotate_template".to_owned(),
+                "+80/100%".to_owned(),
+            )],
+        };
+        let low = within(vec![range], "0", "0", 15.0);
+        assert_eq!((low[0], low[9], low[24]), (0.0, 32.0, 80.0));
+    }
+
+    #[test]
     fn the_branches_of_lightning_are_each_objects_own() {
         let [thin, dense, mixed, raised] = each_objects_own("lightning");
         assert_eq!(mixed, [thin[0].clone(), dense[1].clone()]);

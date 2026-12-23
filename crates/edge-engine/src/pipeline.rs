@@ -2433,6 +2433,36 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|index| heights.top_of(index))
             .collect();
         let over_infill = infill.over_infill(layer_height)?;
+        // How templates turn each region's fill from layer to layer. Objects
+        // of different heights are not sliced together where a template goes
+        // by height (`crate::layering`).
+        let spans: Vec<(f64, f64)> = (0..layers.len())
+            .map(|index| {
+                let bottom = heights.bottom_of(index);
+                (bottom, bottom + heights.height_of(index))
+            })
+            .collect();
+        let bridge_turns: Vec<edge_infill::BridgeTurn> = (stages.iter())
+            .map(|stage| {
+                let own = stage.infill.over_infill(layer_height)?;
+                Ok((own.direction, own.set_angle))
+            })
+            .collect::<Result<_, edge_extrusion::FlowError>>()?;
+        let fill_turns: Vec<edge_infill::Turns> = (stages.iter())
+            .map(|stage| (stage.infill).turns(&spans, layer_height, f64::from(group_top - min[2])))
+            .collect();
+        // How bridges over infill run, region by region; what is not turned
+        // by the region's own fill beneath is by its `internal_bridge_angle`.
+        let bridge_turn = |slot: usize, index: usize| -> edge_infill::BridgeTurn {
+            let own = &bridge_turns[slot];
+            match &fill_turns[slot].sparse {
+                Some(sparse) => {
+                    let beneath = sparse[index - 1].to_degrees();
+                    (stages[slot].infill.bridged_across(beneath), own.1)
+                }
+                None => *own,
+            }
+        };
         let hows: Vec<_> = (stages.iter().map(|stage| stage.infill.lightning_how())).collect();
         let worth = edge_infill::worth_bridging(&anchored_by, &beneath, &over_infill)?
             .with_lightning(hows.iter().map(Option::is_some).collect());
@@ -2498,6 +2528,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .infill
                         .space_sparse(&mut params, layer_height)?;
                 }
+                fill_turns[filament].turn(&mut params, index);
                 params.origin = middle;
                 params.z = lift + heights.top_of(index);
                 // The trees stand on the object's foot, on a raft as on
@@ -2584,6 +2615,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &beneath,
             &tops,
             &over_infill,
+            &bridge_turn,
             &worth,
             &sparse_lines,
         )?;
@@ -2665,7 +2697,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map_err(|e| e.to_string())?;
                     for path in &mut paths {
                         if path.role == edge_extrusion::Role::SparseInfill {
-                            path.flow = thick;
+                            // Loops are laid as wide as they lie apart when
+                            // full (Fill.cpp `use_arachne`), whatever their
+                            // height, so that the fill is as dense as set.
+                            path.flow = match stages[filament].infill.pattern {
+                                edge_infill::Pattern::Concentric => thick
+                                    .with_spacing(path.flow.spacing)
+                                    .map_err(|e| e.to_string())?,
+                                _ => thick,
+                            };
                         }
                     }
                     Ok(paths)
@@ -2836,6 +2876,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let ironed = (0..layers.len())
                         .into_par_iter()
                         .map(|index| {
+                            let solid = fill_turns[filament].solid.as_ref();
+                            let own = own.turned_with(solid.map(|solid| solid[index]));
                             // The object standing at a point is the one with the
                             // smallest bounds that hold it, as for sparse fill.
                             let ends_here = |point: Point2| {

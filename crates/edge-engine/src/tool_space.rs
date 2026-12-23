@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use edge_config::{Settings, Value};
 
 use crate::features::{KEYS, number};
-use crate::{Failure, Loaded, Names};
+use crate::{Failure, Loaded};
 
 /// The features' filaments that are filament 1 where nothing names one.
 const FIRST: [&str; 3] = [
@@ -141,10 +141,13 @@ fn used(loaded: &Loaded, settings: &Settings) -> Result<Vec<usize>, Failure> {
     let real = |filament: &usize| (1..=count).contains(filament);
     named.retain(real);
     let named: Vec<usize> = named.into_iter().collect();
-    // The changes alone: what the notes call a filament does not matter.
-    let names = Names::default();
-    let codes = loaded.custom_gcode.as_ref();
-    let changes = crate::layer_codes::switches(codes, settings, &named, names).0;
+    let changes = crate::layer_codes::switches(
+        loaded.custom_gcode.as_ref(),
+        settings,
+        &named,
+        crate::Names::default(),
+    )
+    .0;
     used.extend(changes.into_iter().map(|(_, filament)| filament));
     used.retain(real);
     // Its wall and fill, on the layers that change to it.

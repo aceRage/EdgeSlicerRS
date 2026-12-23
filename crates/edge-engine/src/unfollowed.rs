@@ -321,9 +321,20 @@ const SILENT: &[Silent] = &[
         ],
     ),
     // Fill.
-    // Fill.cpp l.1526: one pattern over a layer's whole surface.
-    silent("top_surface_global_fill", Is("0")),
-    silent("bottom_surface_global_fill", Is("0")),
+    // Fill.cpp l.1526: one pattern over a layer's whole surface. For loops
+    // it is their order alone, and followed.
+    with(
+        "top_surface_global_fill",
+        Is("0"),
+        "top_surface_pattern",
+        Is("concentric"),
+    ),
+    with(
+        "bottom_surface_global_fill",
+        Is("0"),
+        "bottom_surface_pattern",
+        Is("concentric"),
+    ),
     // PrintObject.cpp l.554.
     silent("separated_infills", Is("0")),
     // CurvedTops.cpp: top surfaces bent to follow the model's slope.
@@ -572,6 +583,17 @@ mod tests {
         .unwrap();
         let said = notes(&off, 1);
         assert!(said.is_empty(), "{said:?}");
+    }
+
+    #[test]
+    fn one_pattern_over_a_whole_surface_is_said_for_all_but_loops() {
+        let said = |pattern: &str| {
+            let set = format!(
+                r#"{{"top_surface_global_fill": "1", "top_surface_pattern": "{pattern}"}}"#
+            );
+            notes(&Settings::from_json(&set).unwrap(), 1).len()
+        };
+        assert_eq!((said("monotonicline"), said("concentric")), (1, 0));
     }
 
     #[test]
@@ -891,7 +913,10 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 17] = [
+    const PARTLY: [&str; 19] = [
+        // Followed for loops, said for any other pattern.
+        "top_surface_global_fill",
+        "bottom_surface_global_fill",
         // Read for Bambu printers of two nozzles alone.
         "enable_pre_heating",
         "stabilizer_supports",

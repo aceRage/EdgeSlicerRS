@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use edge_geom::{Coord, Point2};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon};
 
 /// libslic3r's `EPSILON`.
 const EPSILON: f64 = 1e-4;
@@ -226,13 +226,15 @@ fn tangent_polygon(cosine: f64, count: usize) -> UnitCorner {
 }
 
 /// Rounds the corners of a path given point by point (`CornerSmoother`).
-pub(crate) struct Smoother {
+pub(crate) struct Smoother<'a> {
     /// How far a curve reaches along the shorter leg, as a share of it.
     ratio: f64,
     /// How far it reaches at most.
     most: f64,
     /// The least radius it may turn in.
     tightest: f64,
+    /// The area no curve may cut out of.
+    within: Option<&'a [ExPolygon]>,
     /// The G-code resolution, in the units of the points.
     tolerance: f64,
     window: [Vec2; 3],
@@ -240,13 +242,14 @@ pub(crate) struct Smoother {
     shapes: Shapes,
 }
 
-impl Smoother {
+impl Smoother<'_> {
     /// `factor` as set, `tolerance` in the units the points come in.
     pub(crate) fn new(factor: f64, tolerance: f64) -> Self {
         Self {
             ratio: 0.5 * sanitize(factor),
             most: f64::INFINITY,
             tightest: 0.0,
+            within: None,
             tolerance,
             window: [(0.0, 0.0); 3],
             held: 0,
@@ -318,6 +321,26 @@ impl Smoother {
         if self.tightest > 0.0 && reach < self.tightest * self.shapes.peak_by_reach(cosine) {
             emit(corner);
             return;
+        }
+        // The straight line between the ends of the curve is the deepest
+        // it can cut.
+        if let Some(areas) = self.within {
+            let from = sub(corner, mul(reach, incoming));
+            let to = add(corner, mul(reach, outgoing));
+            let inside = [0.25, 0.5, 0.75].iter().all(|&along| {
+                let at = add(from, mul(along, sub(to, from)));
+                let at = Point2 {
+                    x: at.0 as Coord,
+                    y: at.1 as Coord,
+                };
+                areas
+                    .iter()
+                    .any(|area| crate::fill::expolygon_contains(area, at))
+            });
+            if !inside {
+                emit(corner);
+                return;
+            }
         }
         let Some(vertices) = self.vertices(reach, cosine) else {
             emit(corner);
@@ -412,6 +435,54 @@ pub(crate) fn smooth_lines_within(
         smoother.flush(&mut emit);
         smoothed.dedup();
         *line = smoothed;
+    }
+}
+
+/// The same for closed rings, whose every point is a corner
+/// (`smooth_polygons_corners`), no curve cutting out of `within`.
+pub(crate) fn smooth_rings(
+    rings: &mut [Polygon],
+    factor: f64,
+    tolerance: f64,
+    most: f64,
+    within: &[ExPolygon],
+) {
+    let mut smoother = Smoother {
+        most,
+        within: Some(within),
+        ..Smoother::new(factor, tolerance)
+    };
+    if !smoother.enabled() {
+        return;
+    }
+    for ring in rings.iter_mut().filter(|ring| ring.points.len() >= 3) {
+        let mut smoothed: Vec<Point2> = Vec::with_capacity(2 * ring.points.len());
+        // The last point is fed first, and what comes of it left out.
+        let mut first = true;
+        let mut emit = |p: Vec2| {
+            if !std::mem::take(&mut first) {
+                smoothed.push(Point2 {
+                    x: (p.0 + 0.5).floor() as Coord,
+                    y: (p.1 + 0.5).floor() as Coord,
+                });
+            }
+        };
+        let points = &ring.points;
+        for p in points
+            .last()
+            .into_iter()
+            .chain(points)
+            .chain(points.first())
+        {
+            smoother.push((p.x as f64, p.y as f64), &mut emit);
+        }
+        smoother.flush(&mut emit);
+        smoothed.pop();
+        smoothed.dedup();
+        if smoothed.len() > 1 && smoothed.first() == smoothed.last() {
+            smoothed.pop();
+        }
+        ring.points = smoothed;
     }
 }
 
