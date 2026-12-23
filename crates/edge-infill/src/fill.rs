@@ -4,11 +4,11 @@ use edge_clip::{ClipError, Join};
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{Coord, ExPolygon, Point2, scaled};
 
-use crate::rectilinear;
 use crate::{
     Curve, Follow, LoopOrder, NarrowFill, Pattern, Surface, SurfaceKind, concentric, curves, lines,
     narrow,
 };
+use crate::{marching, rectilinear};
 
 /// Why a layer could not be filled.
 #[derive(Debug, thiserror::Error)]
@@ -230,6 +230,7 @@ impl FillParams {
             | Pattern::Honeycomb
             | Pattern::Honeycomb3D
             | Pattern::TpmsD
+            | Pattern::TpmsFk
             | Pattern::Hilbert
             | Pattern::Archimedean
             | Pattern::Octagram
@@ -626,6 +627,7 @@ pub fn fill_within(
                 Pattern::CrossHatch
                 | Pattern::Gyroid
                 | Pattern::TpmsD
+                | Pattern::TpmsFk
                 | Pattern::Honeycomb3D
                 | Pattern::Honeycomb
                 | Pattern::Hilbert
@@ -851,7 +853,9 @@ pub fn fill_within(
                 // The curves that fill the plane are a quarter turn on
                 // (`_infill_direction`).
                 let angle = match params.pattern {
-                    Pattern::Gyroid | Pattern::TpmsD => angles[0] - std::f64::consts::FRAC_PI_4,
+                    Pattern::Gyroid | Pattern::TpmsD | Pattern::TpmsFk => {
+                        angles[0] - std::f64::consts::FRAC_PI_4
+                    }
                     Pattern::Honeycomb
                     | Pattern::AdaptiveCubic
                     | Pattern::SupportCubic
@@ -960,6 +964,28 @@ pub fn fill_within(
                         }
                         Pattern::TpmsD => {
                             curves::tpms_d(past, flow.spacing, params.density / count, params.z)
+                        }
+                        Pattern::TpmsFk => {
+                            // Its lines close along the bounds, so those lie
+                            // clear of the area.
+                            let clear = scaled((count + 1.0) * flow.spacing);
+                            let bounds = (
+                                Point2 {
+                                    x: bounds.0.x - clear,
+                                    y: bounds.0.y - clear,
+                                },
+                                Point2 {
+                                    x: bounds.1.x + clear,
+                                    y: bounds.1.y + clear,
+                                },
+                            );
+                            marching::tpms_fk(
+                                bounds,
+                                flow.spacing,
+                                params.density,
+                                params.side_by_side,
+                                params.z,
+                            )
                         }
                         Pattern::Honeycomb3D => curves::honeycomb_3d(
                             bounds,
@@ -1088,10 +1114,14 @@ pub fn fill_within(
                         Pattern::CrossHatch
                         | Pattern::Gyroid
                         | Pattern::TpmsD
+                        | Pattern::TpmsFk
                         | Pattern::Honeycomb3D => least,
                         _ => 0.0,
                     };
                     let mut pieces = edge_clip::clip_lines(&pattern, std::slice::from_ref(&area))?;
+                    if params.pattern == Pattern::TpmsFk {
+                        pieces = marching::join_meeting_ends(pieces);
+                    }
                     pieces.retain(|piece| {
                         let length: f64 = piece
                             .windows(2)
@@ -2476,6 +2506,7 @@ mod tests {
             Pattern::Lines,
             Pattern::Gyroid,
             Pattern::TpmsD,
+            Pattern::TpmsFk,
             Pattern::CrossHatch,
             Pattern::Honeycomb,
             Pattern::Honeycomb3D,
@@ -3107,6 +3138,7 @@ mod tests {
             (Pattern::Archimedean, 0.95, 1.05),
             (Pattern::Octagram, 0.95, 1.05),
             (Pattern::TpmsD, 0.88, 1.16),
+            (Pattern::TpmsFk, 0.8, 1.2),
         ] {
             for layer in [0usize, 1, 2, 3, 7, 12, 20, 33] {
                 let params = FillParams {
@@ -3150,6 +3182,7 @@ mod tests {
             Pattern::LateralLattice,
             Pattern::LateralHoneycomb,
             Pattern::TpmsD,
+            Pattern::TpmsFk,
         ] {
             assert_ne!(at(pattern, 0), at(pattern, 9), "{pattern:?}");
         }

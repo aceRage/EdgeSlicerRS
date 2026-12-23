@@ -49,6 +49,9 @@ pub enum Pattern {
     /// Waves along the diagonals that open and close as the layers go up,
     /// after the Schwarz D surface (`tpmsd`).
     TpmsD,
+    /// The Fischer-Koch S surface, a hollow one of two sides that meet
+    /// nowhere (`tpmsfk`).
+    TpmsFk,
     /// One line that visits every square of a grid over the object
     /// (`hilbertcurve`).
     Hilbert,
@@ -577,6 +580,7 @@ impl InfillSettings {
                 "3dhoneycomb" => (Pattern::Honeycomb3D, None),
                 "lateral-honeycomb" => (Pattern::LateralHoneycomb, None),
                 "tpmsd" => (Pattern::TpmsD, None),
+                "tpmsfk" => (Pattern::TpmsFk, None),
                 "hilbertcurve" => (Pattern::Hilbert, None),
                 "archimedeanchords" => (Pattern::Archimedean, None),
                 "octagramspiral" => (Pattern::Octagram, None),
@@ -712,6 +716,17 @@ impl InfillSettings {
                     .to_owned(),
             );
         }
+        let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD | Pattern::TpmsFk);
+        // PrintConfig.hpp `is_adaptive_infill_pattern`: the pattern denser near
+        // the part's surface than deep inside it.
+        if graded
+            && let Some(mode) = settings.text("adaptive_infill_mode")
+            && mode != "disabled"
+        {
+            unsupported.push(format!(
+                "adaptive_infill_mode \"{mode}\": the fill is as dense near the part's surface as inside it"
+            ));
+        }
         if settings.text("sparse_infill_pattern") == Some("line") {
             unsupported.push(
                 "sparse_infill_pattern \"line\": laid as rectilinear, joined along the walls"
@@ -825,8 +840,6 @@ impl InfillSettings {
             }
         };
         // PrintConfig.hpp `supports_under_top_infill`.
-        let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD)
-            || unsupported_pattern.as_deref() == Some("tpmsfk");
         let can_reinforce = unsupported_pattern.as_deref() != Some("lockedzag")
             && !octree
             && pattern != Pattern::Lightning
@@ -2432,6 +2445,7 @@ mod tests {
             ("archimedeanchords", Pattern::Archimedean),
             ("octagramspiral", Pattern::Octagram),
             ("tpmsd", Pattern::TpmsD),
+            ("tpmsfk", Pattern::TpmsFk),
             ("lightning", Pattern::Lightning),
         ] {
             let found = read(&format!(r#"{{"sparse_infill_pattern": "{name}"}}"#)).unwrap();
@@ -2798,6 +2812,16 @@ mod tests {
         assert_eq!(density(r#", "sparse_infill_pattern": "gyroid""#), Some(0.4));
         let graded = r#", "sparse_infill_pattern": "gyroid", "adaptive_infill_mode": "lobes""#;
         assert_eq!(density(graded), None);
+        // Which is said, for the patterns that have it alone.
+        let noted = |pattern: &str| {
+            read(&format!(
+                r#", "sparse_infill_pattern": "{pattern}", "adaptive_infill_mode": "lobes""#
+            ))
+            .unsupported
+            .iter()
+            .any(|note| note.starts_with("adaptive_infill_mode \"lobes\""))
+        };
+        assert!(noted("gyroid") && noted("tpmsd") && noted("tpmsfk") && !noted("grid"));
         let off = InfillSettings::from_settings(&Settings::from_json("{}").unwrap()).unwrap();
         assert_eq!(off.reinforcement, None);
     }

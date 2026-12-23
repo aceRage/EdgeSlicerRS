@@ -4586,7 +4586,7 @@ Sparse patterns. Nineteen of the reference's twenty-seven are laid:
 reference's default, and what 130 of the 184 Elegoo process profiles
 set), `gyroid`, `honeycomb`, `3dhoneycomb`, `lateral-honeycomb`,
 `lateral-lattice`, `zigzag`, `crosszag`, `hilbertcurve`,
-`archimedeanchords`, `octagramspiral` and `tpmsd`. The first nine are
+`archimedeanchords`, `octagramspiral`, `tpmsd` and `tpmsfk`. The first nine are
 every pattern the Snapmaker
 and Elegoo profiles in the reference ask for. The six made of straight
 lines are the sets of lines FillRectilinear.cpp hands to
@@ -4602,7 +4602,8 @@ rest are laid over the area, cut to it, and their ends joined and
 anchored along the outline as the crossing lines' are: cross hatch
 (FillCrossHatch.cpp), gyroid (`make_gyroid_waves` in FillGyroid.cpp),
 honeycomb (FillHoneycomb.cpp), 3D honeycomb (Fill3DHoneycomb.cpp),
-TPMS-D (FillTpmsD.cpp) and the three curves that fill a plane with one
+TPMS-D (FillTpmsD.cpp), TPMS-FK (FillTpmsFK.cpp; traced through squares
+of 0.4 mm, `marching.rs`) and the three curves that fill a plane with one
 line (FillPlanePath.cpp), which are laid over the whole object and are
 joined only up to half density, as there. On a 20 mm cube with the U1's
 presets, C++ slicer against this engine, sparse fill in metres and how
@@ -4629,6 +4630,7 @@ much of each file's sparse plastic lies within 0.3 mm of the other's:
 | `archimedeanchords` | 14.16 / 14.16 | 99.8% | |
 | `octagramspiral` | 14.21 / 14.21 | 98% | |
 | `tpmsd` | 14.41 / 14.42 | 92% | |
+| `tpmsfk` | 13.87 / 13.85 | 99.5% | 30%: 25.72 / 25.73, 99.8% |
 
 `adaptivecubic` and `supportcubic` (FillAdaptive.cpp; `octree.rs` and
 `hooks.rs` in `edge-infill`) fill a part with cubes standing on a corner,
@@ -4764,12 +4766,13 @@ narrow or wide after what the reference fills before it is taken out of it
 (Fill.cpp `group_fills`): the rings round the holes are two lines wide to
 ten units, and were told wide before.
 
-Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`
+Not laid, and printed as a grid with a note: `lockedzag`
 and `spiralinset`. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and
-not followed, and `line` is noted as laid like `rectilinear`; the
-adaptive forms of the gyroid and corner smoothing are not looked at.
+not followed, and `line` is noted as laid like `rectilinear`; so is
+`adaptive_infill_mode` (gyroid, TPMS-D and TPMS-FK denser near the part's
+surface than deep inside it), which was passed over without a word.
 
 The older tree styles, 2026-12-22, against the C++ slicer at the pin
 (four-filament U1 project; support and dense layers in m, from the

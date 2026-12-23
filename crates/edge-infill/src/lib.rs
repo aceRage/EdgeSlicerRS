@@ -24,6 +24,7 @@ mod internal_bridges;
 mod ironing;
 mod lightning;
 pub mod lines;
+mod marching;
 mod narrow;
 mod octree;
 mod rectilinear;
