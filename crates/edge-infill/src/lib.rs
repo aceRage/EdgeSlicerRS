@@ -63,7 +63,7 @@ pub use settings::{
 };
 pub use support_base::support_lines;
 pub use surfaces::{
-    Anchoring, Beneath, OverSupport, Shells, Surface, SurfaceKind, WallsAround, anchor, classify,
-    classify_over, inside_walls, inside_walls_by_layer, internal, shell_depths,
+    Anchoring, Beneath, Ensure, OverSupport, Shells, Surface, SurfaceKind, WallsAround, anchor,
+    classify, classify_over, inside_walls, inside_walls_by_layer, internal, shell_depths,
 };
 pub use turns::{TurnTemplate, TurnedObject, Turns};
