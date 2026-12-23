@@ -183,6 +183,8 @@ mod tests {
         let frame = Frame {
             origin,
             bounds: None,
+            turned: 0.0,
+            body: None,
         };
         let paths = fill_from(surfaces, layer, &params(all), &|_| frame).unwrap();
         let (skin, skeleton) = paths.into_iter().partition(|path| path.flow.width < 0.55);
@@ -251,6 +253,8 @@ mod tests {
         let frame = Frame {
             origin: Point2::from_mm(20.0, 20.0),
             bounds: None,
+            turned: 0.0,
+            body: None,
         };
         let laid = |area: ExPolygon| {
             fill_from(&[sparse(area)], 4, &params(false).bearing(), &|_| frame).unwrap()

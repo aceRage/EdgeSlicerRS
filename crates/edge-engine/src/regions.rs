@@ -2289,6 +2289,7 @@ pub(crate) mod tests {
             }],
             objects: vec![cube(0.0), cube(15.0)],
             middles: Vec::new(),
+            turns: Vec::new(),
             labels: Vec::new(),
             negatives: vec![Mesh::default(), Mesh::default()],
             brim_ears: Vec::new(),

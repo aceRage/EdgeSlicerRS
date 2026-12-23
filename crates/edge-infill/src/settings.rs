@@ -201,6 +201,21 @@ pub struct InfillSettings {
     /// How far a cross zag's lines move sideways every second layer, in
     /// mm (`infill_shift_step`).
     pub infill_shift_step: f64,
+    /// Whether fill turns with the object it is in
+    /// (`align_infill_direction_to_model`).
+    pub align_to_model: bool,
+    /// Whether fill is laid about each connected body of an object by
+    /// itself (`separated_infills`).
+    pub separated: bool,
+    /// What the curves of tops and bottoms are laid about
+    /// (`center_of_surface_pattern`).
+    pub centre: crate::SurfaceCentre,
+    /// Whether 3D honeycomb's cells are closed at the top
+    /// (`infill_complete_top`).
+    pub closed_tops: bool,
+    /// Whether a zigzag is mirrored about the object's middle
+    /// (`symmetric_infill_y_axis`).
+    pub mirrored: bool,
     /// The bands of `lockedzag`, where it is the sparse pattern.
     pub locked: Option<crate::Locked>,
     /// How steeply a lateral honeycomb's walls lean, in degrees from
@@ -453,6 +468,11 @@ impl Default for InfillSettings {
             solid_turns: None,
             lateral_lattice_angles: (-45.0, 45.0),
             infill_shift_step: 0.4,
+            align_to_model: false,
+            separated: false,
+            centre: crate::SurfaceCentre::Surface,
+            closed_tops: false,
+            mirrored: false,
             locked: None,
             infill_overhang_angle: 60.0,
             minimum_sparse_infill_area: 15.0,
@@ -693,12 +713,8 @@ impl InfillSettings {
             );
         }
         // Fill.cpp `group_fills`, "Align infill angle to model".
-        if flag("align_infill_direction_to_model", false)? {
-            unsupported.push(
-                "align_infill_direction_to_model \"1\": fill is turned by the bed's axes, not the model's"
-                    .to_owned(),
-            );
-        }
+        let align_to_model = flag("align_infill_direction_to_model", false)?;
+        let separated = flag("separated_infills", false)?;
         // Adaptive and support cubic stand on their corners however the
         // fill is turned, and lightning grows as it must.
         let turns = |key: &str| -> (Option<crate::TurnTemplate>, Option<String>) {
@@ -718,22 +734,12 @@ impl InfillSettings {
         unsupported.extend(unread);
         let (solid_turns, unread) = turns("solid_infill_rotate_template");
         unsupported.extend(unread);
-        if pattern == Pattern::Honeycomb3D && settings.flag("infill_complete_top")? == Some(true) {
-            unsupported.push(
-                "infill_complete_top \"1\": the tops of 3D honeycomb cells are left open"
-                    .to_owned(),
-            );
-        }
-        if matches!(
+        let closed_tops =
+            pattern == Pattern::Honeycomb3D && settings.flag("infill_complete_top")? == Some(true);
+        let mirrored = matches!(
             pattern,
             Pattern::ZigZag | Pattern::CrossZag | Pattern::LockedZag
-        ) && settings.flag("symmetric_infill_y_axis")? == Some(true)
-        {
-            unsupported.push(
-                "symmetric_infill_y_axis \"1\": the zigzag is not mirrored about the object's middle"
-                    .to_owned(),
-            );
-        }
+        ) && settings.flag("symmetric_infill_y_axis")? == Some(true);
         let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD | Pattern::TpmsFk);
         // PrintConfig.hpp `is_adaptive_infill_pattern`: the pattern denser near
         // the part's surface than deep inside it.
@@ -963,18 +969,18 @@ impl InfillSettings {
             }
             _ => None,
         };
-        // A spiral turns about the middle of each surface; the reference
-        // can lay a top's and a bottom's about the object's or the plate's
+        // A spiral turns about the middle of each surface, or a top's and a
+        // bottom's about the body's or the object's
         // (FillPlanePath.cpp `_fill_surface_single`; a Hilbert curve is laid
         // from that box's corner).
         let centre = settings
             .text("center_of_surface_pattern")
             .unwrap_or("each_surface");
-        if centre != "each_surface" && (top_lines.curve.or(bottom_lines.curve)).is_some() {
-            unsupported.push(format!(
-                "center_of_surface_pattern \"{centre}\": each surface's curve is laid about that surface's own middle"
-            ));
-        }
+        let centre = match centre {
+            "each_model" => crate::SurfaceCentre::Model,
+            "each_assembly" => crate::SurfaceCentre::Assembly,
+            _ => crate::SurfaceCentre::Surface,
+        };
         // One pattern over the whole surface (Fill.cpp `group_fills`,
         // PrintConfig.hpp `is_global_fill_pattern`): straight lines that are
         // not `monotonic` are swept across the holes, and what is laid along
@@ -1153,6 +1159,11 @@ impl InfillSettings {
                     .float("lateral_lattice_angle_2")?
                     .unwrap_or(defaults.lateral_lattice_angles.1),
             ),
+            align_to_model,
+            separated,
+            centre,
+            closed_tops,
+            mirrored,
             locked,
             infill_shift_step: settings
                 .float("infill_shift_step")?
@@ -1591,6 +1602,28 @@ impl InfillSettings {
         })
     }
 
+    /// Whether some fill goes by the connected bodies of an object.
+    pub fn goes_by_body(&self) -> bool {
+        self.by_body() != (false, false) || self.centre == crate::SurfaceCentre::Model
+    }
+
+    /// Which of the sparse and the inner solid fill is laid about each
+    /// connected body by itself: patterns that lie by the object and not by
+    /// the surface they fill (PrintConfig.hpp `is_separable_infill_pattern`).
+    fn by_body(&self) -> (bool, bool) {
+        let by_surface = matches!(
+            self.pattern,
+            Pattern::Concentric
+                | Pattern::AdaptiveCubic
+                | Pattern::SupportCubic
+                | Pattern::Lightning
+        );
+        (
+            self.separated && !by_surface,
+            self.separated && self.solid_loops.is_none(),
+        )
+    }
+
     /// Which way a bridge is laid over sparse fill that runs at `direction`,
     /// in degrees. (For 3D honeycomb and cross hatch the reference goes by
     /// `infill_direction` where a template turns the fill, which then says
@@ -1863,6 +1896,11 @@ impl InfillSettings {
                 self.lateral_lattice_angles.0.to_radians(),
                 self.lateral_lattice_angles.1.to_radians(),
             ),
+            align_to_model: self.align_to_model,
+            by_body: self.by_body(),
+            centre: self.centre,
+            closed_tops: self.closed_tops,
+            mirrored: self.mirrored,
             locked: self.locked,
             cross_step: self.infill_shift_step,
             overhang_lean: self.infill_overhang_angle.to_radians(),
@@ -2248,15 +2286,28 @@ mod tests {
             other.under_top.map(|lines| lines.curve),
             Some(Some(Curve::Hilbert))
         );
-        // About another middle than each surface's own: said.
-        for pattern in ["top_surface_pattern", "bottom_surface_pattern"] {
-            let set = format!(
-                r#"{{"{pattern}": "octagramspiral", "center_of_surface_pattern": "each_model"}}"#
-            );
-            let said = read(&set).unwrap().unsupported;
-            assert_eq!(said.len(), 1);
-            assert!(said[0].starts_with("center_of_surface_pattern"));
+        // About another middle than each surface's own, where asked.
+        for (asked, centre) in [
+            ("each_surface", crate::SurfaceCentre::Surface),
+            ("each_model", crate::SurfaceCentre::Model),
+            ("each_assembly", crate::SurfaceCentre::Assembly),
+        ] {
+            let set = read(&format!(
+                r#"{{"top_surface_pattern": "octagramspiral", "center_of_surface_pattern": "{asked}"}}"#
+            ))
+            .unwrap();
+            assert!(set.unsupported.is_empty(), "{:?}", set.unsupported);
+            assert_eq!(set.params(0.2, false).unwrap().centre, centre);
+            assert_eq!(set.goes_by_body(), asked == "each_model");
         }
+        // Patterns that go by the surface have no bodies to go by.
+        let separated = |pattern: &str| {
+            let set =
+                format!(r#"{{"sparse_infill_pattern": "{pattern}", "separated_infills": "1"}}"#);
+            read(&set).unwrap().params(0.2, false).unwrap().by_body
+        };
+        assert_eq!(separated("gyroid"), (true, true));
+        assert_eq!(separated("concentric"), (false, true));
         // The calibration's order gives way to an order set by hand, as
         // in the reference.
         assert!(!outward.flow_calib_order);
@@ -2548,10 +2599,6 @@ mod tests {
                 "sparse_infill_rotate_template",
             ),
             (
-                r#"{"align_infill_direction_to_model": "1"}"#,
-                "align_infill_direction_to_model",
-            ),
-            (
                 r#"{"solid_infill_rotate_template": "D3"}"#,
                 "solid_infill_rotate_template",
             ),
@@ -2559,29 +2606,25 @@ mod tests {
                 r#"{"sparse_infill_pattern": "zigzag", "fill_multiline": "2"}"#,
                 "fill_multiline",
             ),
-            (
-                r#"{"sparse_infill_pattern": "3dhoneycomb", "infill_complete_top": "1"}"#,
-                "infill_complete_top",
-            ),
-            (
-                r#"{"sparse_infill_pattern": "zigzag", "symmetric_infill_y_axis": "1"}"#,
-                "symmetric_infill_y_axis",
-            ),
-            (
-                r#"{"sparse_infill_pattern": "crosszag", "symmetric_infill_y_axis": "1"}"#,
-                "symmetric_infill_y_axis",
-            ),
         ] {
             let notes = read(asked).unwrap().unsupported;
             assert!(notes.iter().any(|note| note.starts_with(key)), "{asked}");
         }
-        // Neither is said of a pattern it does not touch.
-        assert!(
-            read(r#"{"sparse_infill_pattern": "grid", "infill_complete_top": "1", "symmetric_infill_y_axis": "1"}"#)
-                .unwrap()
-                .unsupported
-                .is_empty()
-        );
+        // Each is followed by the patterns it touches, and no others.
+        let followed = |pattern: &str| {
+            let read = read(&format!(
+                r#"{{"sparse_infill_pattern": "{pattern}", "infill_complete_top": "1", "symmetric_infill_y_axis": "1"}}"#
+            ))
+            .unwrap();
+            assert!(read.unsupported.is_empty(), "{:?}", read.unsupported);
+            let params = read.params(0.2, false).unwrap();
+            (params.closed_tops, params.mirrored)
+        };
+        assert_eq!(followed("grid"), (false, false));
+        assert_eq!(followed("3dhoneycomb"), (true, false));
+        for pattern in ["zigzag", "crosszag", "lockedzag"] {
+            assert_eq!(followed(pattern), (false, true), "{pattern}");
+        }
         // What shapes the lateral patterns and the cross zag is read.
         let leaning = read(
             r#"{"sparse_infill_pattern": "lateral-lattice", "lateral_lattice_angle_1": "-30",

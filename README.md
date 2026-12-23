@@ -1070,8 +1070,8 @@ Known gap: typed settings (values are text until a stage needs them).
   from `solid_infill_direction` on every layer, cut to the surface, its
   pieces in the order of `top_surface_fill_order` or
   `bottom_surface_fill_order` (a Hilbert curve has none) and joined along the
-  edge up to half density (`center_of_surface_pattern` other than
-  `each_surface` is noted), and a top's chords in
+  edge up to half density, about each surface, each connected body or the
+  object (`center_of_surface_pattern`), and a top's chords in
   the flow rate calibration's order where an object sets
   `calib_flowrate_topinfill_special_order` (the chords, then the spiral in
   the middle from the inside out). Both monotonic patterns are swept from one side of the area to
@@ -4682,8 +4682,7 @@ it as the first ironing line begins and as the next line of another
 kind does; the file has no `;HEIGHT:` comment under `;TYPE:Ironing`
 (this engine writes a layer's height once, at its start); where the
 loops of a `concentric` area fall into several nests each is taken
-nearest first; `align_infill_direction_to_model` is noted and not
-followed;
+nearest first;
 ironing the dense top of a support (`support_ironing`) is noted by the
 supports and not done; and the reference's dithering of ironing
 through an image is not here. The ironing flow calibration's ramp is
@@ -4932,12 +4931,46 @@ narrow or wide after what the reference fills before it is taken out of it
 ten units, and were told wide before.
 
 Not laid, and printed as a grid with a note: `spiralinset`, which the
-reference offers for solid surfaces alone. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
-`symmetric_infill_y_axis` (a zigzag mirrored about the object's
-middle) are noted and
-not followed, and `line` is noted as laid like `rectilinear`; so is
+reference offers for solid surfaces alone. `line` is noted as laid like
+`rectilinear`; noted and not followed is
 `adaptive_infill_mode` (gyroid, TPMS-D and TPMS-FK denser near the part's
 surface than deep inside it), which was passed over without a word.
+
+What the fill is laid about (2026-12-23, U1): `infill_complete_top` closes
+the square tops of 3D honeycomb's cells (`addTops`);
+`symmetric_infill_y_axis` mirrors a zigzag's areas about the object's
+middle and its lines back; `align_infill_direction_to_model` turns fill,
+ironing and the bridges over infill that go by an angle by how far the
+object is turned (`Project::instance_turns`); `separated_infills` lays
+sparse and inner solid fill about the middle of each connected body, and
+`center_of_surface_pattern` a top's or a bottom's curve about the body or
+the object (`connected.rs`, PrintObject.cpp `prepare_infill`, Fill.cpp
+`infill_body`). Metres, reference / here, and the lesser share of either's
+lines within 0.1 mm of the other's; `islands` is three blocks apart:
+
+| Part and settings | Lines | m | Together |
+|---|---|---|---|
+| `cube`, 3D honeycomb, closed | sparse | 13.67 / 13.65 | 97.2% |
+| `holes`, 3D honeycomb, closed | sparse | 23.97 / 23.82 | 94.8% |
+| the same, left open | sparse | 22.50 / 22.35 | 94.5% |
+| `holes`, zigzag mirrored | sparse | 23.76 / 23.80 | 99.7% |
+| `holes`, crosszag mirrored | sparse | 23.77 / 23.75 | 99.6% |
+| `cube`, locked zigzag mirrored | sparse | 28.81 / 28.81 | 100% |
+| `holes` turned 30 degrees, grid | sparse | 22.16 / 22.16 | 99.9% |
+| | ironing | 14.94 / 14.94 | 100% |
+| the same, octagram spiral | internal bridge | 5.30 / 5.31 | 99.9% |
+| `islands` separated, grid | sparse | 7.94 / 7.94 | 95.9% |
+| `islands` separated, gyroid | sparse | 8.12 / 8.12 | 99.8% |
+| `islands`, octagram spiral about each body | top | 2.43 / 2.43 | 100% |
+| `islands`, octagram spiral about the object | top | 2.41 / 2.41 | 100% |
+
+The grid's lines on `islands` are the reference's; which ends are joined
+differs in places (not looked into). Not as there: a mirrored locked zigzag
+on a part that is not symmetric is filled whole, where the reference cuts
+its bands with areas it did not mirror and leaves parts bare (`holes`:
+36.92 m there, 50.56 here); and the fixed direction of bridges over 3D
+honeycomb and cross hatch turns with the model as the lines under them do.
+`non_crossing` for the octree patterns stays noted.
 
 The older tree styles, 2026-12-22, against the C++ slicer at the pin
 (four-filament U1 project; support and dense layers in m, from the
@@ -5545,7 +5578,7 @@ from a tenth of a micron.
 
 Noted and not done: with `bridge_angle` set and
 `align_infill_direction_to_model` on, the reference turns that
-direction with the model, whose turn on the bed is not known here.
+direction with the model; `bridge_angle` itself is not followed yet.
 
 Travel round the walls (`reduce_crossing_wall`), against the C++
 slicer with the same settings (C++ slicer / this engine). The parts are
