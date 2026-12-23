@@ -692,6 +692,34 @@ pub fn write_timed(
         variables.set(name, Value::Int(first as i64));
     }
     start_names(&mut variables, settings[first].bed_leveling_tool, first);
+    // The filaments printed on the first layer, every copy's own where they
+    // are printed one after another (Print.cpp `process`,
+    // `first_layer_used_filaments`), and what they ask of the bed: the
+    // hottest of them (GCode.cpp `get_bed_temperature_max`), which the start
+    // G-code heats it to (`bed_temperature_initial_layer_single`), not the
+    // first one's.
+    let mut on_bed: Vec<usize> = (groups.iter().enumerate())
+        .filter(|(index, _)| match runs.is_empty() {
+            true => *index == 0,
+            false => own[*index].1 == 0,
+        })
+        .flat_map(|(_, group)| layers[group.clone()].iter().map(|layer| layer.filament))
+        .collect();
+    on_bed.sort_unstable();
+    on_bed.dedup();
+    let hottest_bed = |own: fn(&PrintSettings) -> Option<f64>| {
+        (on_bed.iter())
+            .filter_map(|filament| own(&settings[*filament]))
+            .reduce(f64::max)
+    };
+    let first_layer_bed = hottest_bed(|filament| filament.bed_temperature_initial_layer);
+    let other_layers_bed = hottest_bed(|filament| filament.bed_temperature);
+    if let Some(bed) = first_layer_bed {
+        variables.set(
+            "bed_temperature_initial_layer_single",
+            Value::Int(bed.round() as i64),
+        );
+    }
     // Where the first layer is, for start G-code that probes or purges near
     // it: the plate's first-layer hull as the reference has it, or else
     // the box round the first layer with anything on it.
@@ -845,21 +873,14 @@ pub fn write_timed(
                 used.dedup();
                 used
             },
+            starts_with: first,
             first_layer_seconds: 0.0,
             estimate_at: None,
             defines: 0,
             fed: 0.0,
             weight: None,
-            first_layer_bed: layers
-                .iter()
-                .take_while(|layer| layer.z == layers[0].z)
-                .filter_map(|layer| settings[layer.filament].bed_temperature_initial_layer)
-                .reduce(f64::max),
-            other_layers_bed: layers
-                .iter()
-                .take_while(|layer| layer.z == layers[0].z)
-                .filter_map(|layer| settings[layer.filament].bed_temperature)
-                .reduce(f64::max),
+            first_layer_bed,
+            other_layers_bed,
             widths: {
                 // Above the first layer, the first line of each kind;
                 // and whatever the first layer starts with.
@@ -1932,6 +1953,8 @@ struct FileInfo {
     first_layer_height: f64,
     /// The filaments used, counting from 1.
     filaments: Vec<usize>,
+    /// The filament the print starts with, counting from 0.
+    starts_with: usize,
     /// How long the first layer takes, in seconds.
     first_layer_seconds: f64,
     /// Line widths in mm as the file's opening lines give them, each
@@ -8347,8 +8370,10 @@ impl Writer<'_> {
             for (key, value) in &s.config {
                 writeln!(self.out, "; {key} = {value}")?;
             }
-            // Under the names older hosts look for (GCode.cpp).
-            if let Some(bed) = s.bed_temperature_initial_layer {
+            // Under the names older hosts look for (GCode.cpp `_do_export`,
+            // `compat_first_layer_bed_temp`): the bed as the first layer has
+            // it, and the nozzle of the filament the print starts with.
+            if let Some(bed) = self.file.first_layer_bed {
                 writeln!(self.out, "; first_layer_bed_temperature = {bed:.0}")?;
             }
             if let Some((_, area)) = s.config.iter().find(|(name, _)| name == "printable_area") {
@@ -8357,7 +8382,7 @@ impl Writer<'_> {
             writeln!(
                 self.out,
                 "; first_layer_temperature = {:.0}",
-                s.nozzle_temperature_initial_layer
+                self.all[self.file.starts_with].nozzle_temperature_initial_layer
             )?;
             writeln!(
                 self.out,

@@ -7809,6 +7809,83 @@ fn a_templates_height_is_known_or_not() {
     assert_eq!(height_after("G1 Z5\nT1\nG1 Z2 F600", None), Some(2.0));
 }
 
+/// The bed is heated for the hottest filament of the first layer, whichever
+/// is printed first there (GCode.cpp `get_bed_temperature_max`, and
+/// `bed_temperature_initial_layer_single` for the start G-code): PETG laid
+/// after PLA on a bed at PLA's 65 °C comes off it.
+#[test]
+fn the_bed_is_heated_for_the_hottest_filament_on_it() {
+    let filament = |bed: f64, nozzle: f64| {
+        let mut own = PrintSettings {
+            machine_start_gcode: Some("M190 S[bed_temperature_initial_layer_single]".into()),
+            nozzle_temperature_initial_layer: nozzle,
+            nozzle_temperature: nozzle,
+            bed_temperature_initial_layer: Some(bed),
+            bed_temperature: Some(bed + 5.0),
+            config: vec![("filament_type".into(), "PLA;PETG".into())],
+            ..basic()
+        };
+        let single = Value::Int(bed as i64);
+        (own.variables).set("bed_temperature_initial_layer_single", single);
+        own
+    };
+    let settings = [filament(65.0, 215.0), filament(80.0, 245.0)];
+    let beds = |text: &str| -> Vec<String> {
+        (text.lines())
+            .filter(|line| {
+                line.starts_with("M190")
+                    || line.starts_with("M140 S") && *line != "M140 S0"
+                    || line.starts_with("; first_layer_")
+            })
+            .map(|line| line.split(" ;").next().unwrap().to_owned())
+            .collect()
+    };
+    let footer = |bed: i64, nozzle: i64| {
+        [
+            format!("; first_layer_bed_temperature = {bed}"),
+            format!("; first_layer_temperature = {nozzle}"),
+            "; first_layer_height = 0.200".to_owned(),
+        ]
+    };
+    // PLA first, PETG after it on the same layer. The end of the file says
+    // so too, with the nozzle of the filament the print starts with.
+    let (text, _) = in_filaments(&[&[0, 1], &[0, 1]], &settings);
+    let found = beds(&text);
+    assert_eq!(found[..2], ["M190 S80", "M140 S85"], "{text}");
+    assert_eq!(found[2..5], footer(80, 215), "{text}");
+    // PETG from the second layer up only does not touch the bed.
+    let (text, _) = in_filaments(&[&[0], &[0, 1]], &settings);
+    let found = beds(&text);
+    assert_eq!(found[..2], ["M190 S65", "M140 S70"], "{text}");
+    assert_eq!(found[2..5], footer(65, 215), "{text}");
+    // Object by object, a later copy's first layer does.
+    let mut in_turn = settings.clone();
+    for s in &mut in_turn {
+        s.plate.labels = vec![copy_at("a", 0, 1, 0.0), copy_at("b", 1, 2, 30.0)];
+        s.plate.by_object = (0..2)
+            .map(|copy| ObjectRun {
+                copy,
+                entries: 2 * copy..2 * copy + 2,
+            })
+            .collect();
+    }
+    let walls = [wall(0.0, 0.0, 10.0, 0), wall(30.0, 0.0, 10.0, 0)];
+    let layers: Vec<Layer<'_>> = (0..2)
+        .flat_map(|copy| (1..=2).map(move |n| (copy, n)))
+        .map(|(copy, n)| Layer {
+            z: 0.2 * n as f64,
+            filament: copy,
+            loops: &walls[copy..copy + 1],
+            islands: std::slice::from_ref(&(0..1)),
+            ..one_layer(&[], &[], &[])[0]
+        })
+        .collect();
+    let mut out = Vec::new();
+    write_tools(&mut out, &layers, &in_turn).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(beds(&text)[..2], ["M190 S80", "M140 S85"], "{text}");
+}
+
 /// Without the grouping's answer a printer of two nozzles is refused.
 #[test]
 fn two_nozzles_without_a_grouping_are_refused() {
