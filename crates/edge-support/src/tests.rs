@@ -386,6 +386,10 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     assert!(normal.unsupported.is_empty(), "{:?}", normal.unsupported);
 
     assert_eq!(normal.style, Style::Normal);
+    // Layers to be held up with supports off are said to be left alone.
+    let enforced = read(r#"{"enable_support": "0", "enforce_support_layers": "5"}"#);
+    assert_eq!(enforced.unsupported.len(), 1, "{:?}", enforced.unsupported);
+    assert!(enforced.unsupported[0].starts_with("enforce_support_layers \"5\""));
     let tree = read(r#"{"enable_support": "1", "support_type": "tree(auto)", "raft_layers": "2"}"#);
     assert!(tree.enabled);
     // The support left under short bridges (the reference's

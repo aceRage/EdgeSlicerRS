@@ -306,6 +306,14 @@ impl SupportSettings {
                 )),
             }
         }
+        // The reference holds up the first layers all the same
+        // (PrintObject.hpp `has_support`).
+        if !enabled && settings.integer("enforce_support_layers")?.unwrap_or(0) > 0 {
+            unsupported.push(format!(
+                "enforce_support_layers \"{}\": nothing is held up while enable_support is off",
+                settings.text("enforce_support_layers").unwrap_or_default()
+            ));
+        }
         if enabled {
             let text = |key: &str| settings.text(key);
             // Present and not a value that means the default behaviour.
