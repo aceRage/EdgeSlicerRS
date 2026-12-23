@@ -44,6 +44,28 @@ impl Surface {
     }
 }
 
+/// How the solid layers under a top face and over a bottom one are found
+/// (`ensure_vertical_shell_thickness`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ensure {
+    /// `ensure_all`: the walls are to be as thick measured straight up as
+    /// they are sideways, with solid lines this far apart. Whatever of a
+    /// layer's fill is not over and under the fill of the layers within a
+    /// shell of it is made solid (PrintObject.cpp `discover_vertical_shells`).
+    All(Coord),
+    /// `ensure_moderate`: what lies under or over a face, walls and all, and
+    /// where that is narrower than six solid lines, that much round it.
+    Moderate,
+    /// `ensure_critical_only`: the same, less strips narrower than two fifths
+    /// of an outer wall, and no further than the first layer with no fill
+    /// there.
+    CriticalOnly,
+    /// `none`: as `ensure_critical_only`, but strips narrower than a whole
+    /// outer wall are left out, and what is narrower than two solid lines is
+    /// widened by one.
+    None,
+}
+
 /// What classification needs to know.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shells {
@@ -63,13 +85,14 @@ pub struct Shells {
     /// Exposed strips narrower than twice this are ignored; the reference
     /// uses a tenth of the external wall width.
     pub opening: Coord,
-    /// The spacing of solid lines when the walls are to be kept as thick
-    /// measured straight up as they are sideways
-    /// (`ensure_vertical_shell_thickness` at `ensure_all`): whatever of a
-    /// layer's fill is not over and under the fill of the layers within
-    /// a shell of it is then made solid.
-    pub ensure: Option<Coord>,
-    /// The outer wall's line spacing. With `ensure` set and a shell of
+    /// How closely walls that lean are backed by solid fill.
+    pub ensure: Ensure,
+    /// How wide solid lines inside the part are, and how wide those and an
+    /// outer wall are on the first layer. Not read with [`Ensure::All`].
+    pub solid_width: Coord,
+    pub first_solid_width: Coord,
+    pub first_outer_width: Coord,
+    /// The outer wall's line spacing. With [`Ensure::All`] and a shell of
     /// one layer, the face itself, the fill this far round a face on its
     /// own layer is made solid, so that the face is held at its edges.
     pub outer_spacing: Coord,
@@ -312,8 +335,6 @@ fn small_cracks_to_top(
     mut bottom: Vec<ExPolygon>,
     outer_width: Coord,
 ) -> Result<Vec<ExPolygon>, ClipError> {
-    /// `ClipperSafetyOffset`.
-    const SAFETY: Coord = 10;
     let threshold = (1.5 * outer_width as f64) as Coord;
     for crack in cracks {
         let crack = std::slice::from_ref(crack);
@@ -437,7 +458,7 @@ impl OverSupport<'_> {
 /// `i`'s cross-section as printed, `outlines[i]` its cross-section as
 /// modelled, `infill[i]` the part of the slice left inside the walls, and
 /// `inside[i]` the layer's area inside the walls over every filament
-/// (`inside_walls`), which is read only when `shells.ensure` is set.
+/// (`inside_walls`), which is read only with [`Ensure::All`].
 /// `heights[i]` is how thick layer `i` is, in mm: a shell is as many
 /// layers as its count, and as many more as its thickness takes.
 /// The two cross-sections differ only where a layer was shrunk for the
@@ -468,7 +489,11 @@ pub fn classify_over(
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
     assert_eq!(slices.len(), infill.len(), "one infill area per layer");
     assert_eq!(slices.len(), heights.len(), "one height per layer");
-    if shells.ensure.is_some() {
+    let ensured = match shells.ensure {
+        Ensure::All(spacing) => Some(spacing),
+        _ => None,
+    };
+    if ensured.is_some() {
         assert_eq!(slices.len(), inside.len(), "one area inside per layer");
     }
     assert_eq!(slices.len(), outlines.len(), "one outline per layer");
@@ -481,7 +506,7 @@ pub fn classify_over(
     // are made one (`top_bottom_expansion_coeff` in
     // `discover_vertical_shells`, PrintObject.cpp): a shell is then
     // opened as a whole and not as so many strips each too narrow to keep.
-    let grown_faces: Vec<Faces> = match shells.ensure {
+    let grown_faces: Vec<Faces> = match ensured {
         Some(spacing) => {
             let by = (0.05 * spacing as f64) as Coord;
             faces
@@ -500,18 +525,12 @@ pub fn classify_over(
         }
         None => Vec::new(),
     };
-    let shell_faces = if shells.ensure.is_some() {
-        &grown_faces
-    } else {
-        &faces
-    };
     let reach = Reach::new(
         heights,
         (shells.top_layers, shells.bottom_layers),
         (shells.top_thickness, shells.bottom_thickness),
     );
-
-    (0..count)
+    let mut classified = (0..count)
         .into_par_iter()
         .map(|layer| {
             let area = infill[layer];
@@ -580,20 +599,18 @@ pub fn classify_over(
             // next `bottom_layers - 1` layers down, and in as many more
             // as the thickness asked of a shell takes.
             let (above, below) = (reach.above(layer), reach.below(layer));
-            let mut shell: Vec<ExPolygon> = above
-                .clone()
-                .flat_map(|other| &shell_faces[other].0)
-                .chain(below.clone().flat_map(|other| &shell_faces[other].1))
-                .cloned()
-                .collect();
             // With walls kept thick, a face with no shell layers beyond
             // itself is held at its edges: the fill an outer wall's
             // spacing round it, under the layer over a top or on the
             // layer under a bottom, is shell too
             // (`discover_vertical_shells`, PrintObject.cpp, where no
             // layer's faces are projected onto this one).
-            if shells.ensure.is_some() {
-                let (top, bottom) = &shell_faces[layer];
+            let mut shell: Vec<ExPolygon> = Vec::new();
+            if ensured.is_some() {
+                let of = (above.clone().flat_map(|other| &grown_faces[other].0))
+                    .chain(below.clone().flat_map(|other| &grown_faces[other].1));
+                shell.extend(of.cloned());
+                let (top, bottom) = &grown_faces[layer];
                 let mut held = |face: &[ExPolygon], next: usize| -> Result<(), ClipError> {
                     if !face.is_empty() {
                         shell.extend(edge_clip::intersection(
@@ -613,7 +630,7 @@ pub fn classify_over(
 
             let (solid, sparse) = if shells.sparse_density >= 1.0 {
                 (internal, Vec::new())
-            } else if let Some(spacing) = shells.ensure {
+            } else if let Some(spacing) = ensured {
                 // What the fill of every layer within a shell of this
                 // one covers; the rest of this layer's fill lies under or
                 // over their walls and is part of the shell.
@@ -645,13 +662,9 @@ pub fn classify_over(
                         edge_clip::difference(&internal, &regular)?,
                     )
                 }
-            } else if shell.is_empty() {
-                (Vec::new(), internal)
             } else {
-                (
-                    edge_clip::intersection(&internal, &shell)?,
-                    edge_clip::difference(&internal, &shell)?,
-                )
+                // Told from the faces of its neighbours below.
+                (Vec::new(), internal)
             };
             // At no density at all what is left is empty, and is kept as a
             // surface nothing is laid on, as the reference keeps it: solid
@@ -660,7 +673,184 @@ pub fn classify_over(
             push(SurfaceKind::Sparse, sparse);
             Ok(surfaces)
         })
-        .collect()
+        .collect::<Result<Vec<Vec<Surface>>, ClipError>>()?;
+    if ensured.is_none() && shells.sparse_density < 1.0 {
+        let faces = (0..count)
+            .into_par_iter()
+            .map(|layer| told_apart(layer, &faces, &landed, &spans, outlines, shells))
+            .collect::<Result<Vec<_>, ClipError>>()?;
+        back_faces(&mut classified, &faces, &reach, shells)?;
+    }
+    Ok(classified)
+}
+
+/// A layer's faces, walls and all, each kind by itself: the top ones, and
+/// what rests on another share, what hangs and what lies on support.
+fn told_apart(
+    layer: usize,
+    faces: &[Faces],
+    landed: &[Vec<ExPolygon>],
+    spans: &[Vec<ExPolygon>],
+    outlines: &[&[ExPolygon]],
+    shells: &Shells,
+) -> Result<[Vec<ExPolygon>; 4], ClipError> {
+    let (top, bottom) = &faces[layer];
+    let (mut rests, mut hangs, mut landed) = (Vec::new(), bottom.clone(), landed[layer].clone());
+    if layer > 0 && shells.interface && !bottom.is_empty() {
+        let carried = edge_clip::difference(outlines[layer - 1], &spans[layer])?;
+        rests = edge_clip::intersection(bottom, &carried)?;
+        hangs = edge_clip::difference(bottom, &carried)?;
+    }
+    if shells.held_up {
+        // All of it is a plain bottom.
+        rests.append(&mut hangs);
+        landed.clear();
+    } else if !landed.is_empty() {
+        landed = edge_clip::intersection(&landed, &hangs)?;
+        hangs = edge_clip::difference(&hangs, &landed)?;
+    }
+    Ok([top.clone(), rests, hangs, landed])
+}
+
+/// `ClipperSafetyOffset`.
+const SAFETY: Coord = 10;
+
+/// Makes solid what of the sparse fill lies within a shell under a top face
+/// or over a bottom one (PrintObject.cpp `discover_horizontal_shells`).
+/// `faces` are each layer's by kind, the top ones first.
+///
+/// The reference goes from face to face and changes the layers as it goes.
+/// It only ever turns sparse fill solid, and looks at both as one, so no
+/// face's shell depends on another's and each can be found by itself.
+fn back_faces(
+    layers: &mut [Vec<Surface>],
+    faces: &[[Vec<ExPolygon>; 4]],
+    reach: &Reach,
+    shells: &Shells,
+) -> Result<(), ClipError> {
+    let internal: Vec<Vec<ExPolygon>> = (layers.iter())
+        .map(|layer| {
+            (layer.iter())
+                .filter(|surface| surface.kind == SurfaceKind::Sparse)
+                .map(|surface| surface.area.clone())
+                .collect()
+        })
+        .collect();
+    let found = (faces.par_iter().enumerate())
+        .map(|(layer, kinds)| {
+            let mut made = Vec::new();
+            for (kind, face) in kinds.iter().enumerate() {
+                if !face.is_empty() {
+                    let behind: Vec<usize> = if kind == 0 {
+                        reach.under_top(layer).collect()
+                    } else {
+                        reach.over_bottom(layer).collect()
+                    };
+                    back_face(face, layer, &behind, &internal, shells, &mut made)?;
+                }
+            }
+            Ok(made)
+        })
+        .collect::<Result<Vec<_>, ClipError>>()?;
+    let mut solid: Vec<Vec<ExPolygon>> = vec![Vec::new(); layers.len()];
+    for (layer, areas) in found.into_iter().flatten() {
+        solid[layer].extend(areas);
+    }
+    (layers.par_iter_mut().zip(solid).zip(&internal)).try_for_each(
+        |((surfaces, solid), internal)| {
+            if solid.is_empty() {
+                return Ok(());
+            }
+            // The shells of neighbouring faces on a slope meet along a line,
+            // to the nanometre, and end on the outline: grown by a hair,
+            // they are made one, and no thread of sparse fill is left
+            // between, which would join patches too small for a pattern of
+            // their own (`diff_ex` with `ApplySafetyOffset::Yes` there).
+            let grown = edge_clip::offset(&edge_clip::union_ex(&solid)?, SAFETY, Join::MITER)?;
+            let solid = edge_clip::intersection(internal, &grown)?;
+            let sparse = edge_clip::difference(internal, &grown)?;
+            surfaces.retain(|surface| surface.kind != SurfaceKind::Sparse);
+            for (kind, areas) in [
+                (SurfaceKind::InternalSolid, solid),
+                (SurfaceKind::Sparse, sparse),
+            ] {
+                surfaces.extend(areas.into_iter().map(|area| Surface::new(kind, area)));
+            }
+            Ok(())
+        },
+    )
+}
+
+/// The shell of one kind of `face` on layer `from`, on each of the layers
+/// `behind` it from the nearest on, whose fill is `internal`.
+fn back_face(
+    face: &[ExPolygon],
+    from: usize,
+    behind: &[usize],
+    internal: &[Vec<ExPolygon>],
+    shells: &Shells,
+    made: &mut Vec<(usize, Vec<ExPolygon>)>,
+) -> Result<(), ClipError> {
+    const SHARP: Join = Join::Miter { limit: 5.0 };
+    let narrower = |area: &[ExPolygon], margin: Coord| {
+        if margin <= 0 || area.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wide = edge_clip::offset2(area, -margin, margin + SAFETY, SHARP)?;
+        edge_clip::difference(area, &wide)
+    };
+    // Strips under or over a wall that leans are no part of the shell where
+    // they are narrower than twice this much of an outer wall; with no fill
+    // behind them at all, narrower than two of them.
+    let hollow = shells.sparse_density <= 0.0;
+    let least = match shells.ensure {
+        _ if hollow => 1.0,
+        Ensure::None => 0.5,
+        Ensure::CriticalOnly => 0.2,
+        Ensure::Moderate | Ensure::All(_) => 0.0,
+    };
+    let lines = if shells.ensure == Ensure::None { 1 } else { 3 };
+    let margin = lines
+        * if from == 0 {
+            shells.first_solid_width
+        } else {
+            shells.solid_width
+        };
+    let mut area = face.to_vec();
+    for &layer in behind {
+        let mut solid = edge_clip::intersection(&area, &internal[layer])?;
+        if solid.is_empty() {
+            if least > 0.0 {
+                break;
+            }
+            continue;
+        }
+        if least > 0.0 {
+            let outer = if layer == 0 {
+                shells.first_outer_width
+            } else {
+                shells.outer_width
+            };
+            let narrow = narrower(&solid, (least * outer as f64) as Coord)?;
+            if !narrow.is_empty() {
+                // And no layer further on has any there.
+                solid = edge_clip::difference(&solid, &narrow)?;
+                area.clone_from(&solid);
+            }
+        }
+        // What is too narrow to be laid well is widened.
+        let narrow = narrower(&solid, margin)?;
+        if !narrow.is_empty() {
+            solid.extend(edge_clip::intersection(
+                &edge_clip::offset(&narrow, margin, Join::MITER)?,
+                &internal[layer],
+            )?);
+        }
+        if !solid.is_empty() {
+            made.push((layer, solid));
+        }
+    }
+    Ok(())
 }
 
 /// `EPSILON` (libslic3r.h), which the reference compares heights by.
@@ -701,6 +891,18 @@ impl Reach {
 
     fn count(&self) -> usize {
         self.levels.len() - 1
+    }
+
+    /// The layers that are shell under a top face on `layer`, down from it,
+    /// and those over a bottom one, up from it.
+    fn under_top(&self, layer: usize) -> impl Iterator<Item = usize> {
+        (0..layer)
+            .rev()
+            .take_while(move |under| self.above(*under).contains(&layer))
+    }
+
+    fn over_bottom(&self, layer: usize) -> impl Iterator<Item = usize> {
+        (layer + 1..self.count()).take_while(move |over| self.below(*over).contains(&layer))
     }
 
     /// The layers over `layer` whose top faces it is shell under: the
@@ -1269,7 +1471,10 @@ mod tests {
             bottom_thickness: 0.0,
             sparse_density: 0.2,
             opening: scaled(0.045),
-            ensure: None,
+            ensure: Ensure::None,
+            solid_width: 0,
+            first_solid_width: 0,
+            first_outer_width: 0,
             outer_spacing: scaled(0.42),
             outer_width: scaled(0.45),
             second_bridge: None,
@@ -1297,6 +1502,99 @@ mod tests {
     }
 
     use SurfaceKind::*;
+
+    /// The solid fill in square millimetres, and the pieces of sparse fill,
+    /// of each layer, with shells four layers deep under top faces.
+    fn backed(
+        layers: &[Vec<ExPolygon>],
+        fill: &[Vec<ExPolygon>],
+        ensure: Ensure,
+    ) -> Vec<(f64, usize)> {
+        let shells = Shells {
+            ensure,
+            solid_width: scaled(0.42),
+            first_solid_width: scaled(0.5),
+            first_outer_width: scaled(0.5),
+            outer_width: scaled(0.42),
+            ..shells(4, 1)
+        };
+        let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+        let fill: Vec<&[ExPolygon]> = fill.iter().map(Vec::as_slice).collect();
+        let found = classify(&slices, &slices, &fill, &[], &flat(slices.len()), &shells).unwrap();
+        (found.iter())
+            .map(|layer| {
+                let of = |kind| layer.iter().filter(move |surface| surface.kind == kind);
+                (
+                    of(InternalSolid).map(|s| s.area.area_mm2()).sum(),
+                    of(Sparse).count(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_strip_under_a_leaning_wall_is_backed_as_far_as_asked() {
+        // Layers 0 to 5 are 20 mm wide, those over them less by `step`, and
+        // the walls take 0.8 mm: of the face on layer 5, a strip `step` less
+        // 0.8 mm wide has fill under it.
+        let solid = |step: f64, ensure| {
+            let wide = (0..6).map(|_| 20.0).chain((0..6).map(|_| 20.0 - step));
+            let wide: Vec<f64> = wide.collect();
+            let layers: Vec<_> = wide.iter().map(|x| block(0.0, 0.0, *x, 20.0)).collect();
+            let fill: Vec<_> = (wide.iter())
+                .map(|x| block(0.8, 0.8, x - 0.8, 19.2))
+                .collect();
+            let found = backed(&layers, &fill, ensure);
+            // How wide the solid fill is, under the face and three layers on.
+            assert!((found[4].0 - found[2].0).abs() < 0.01, "{found:?}");
+            assert!(found[1].0 < 0.01, "{found:?}");
+            (found[4].0 / 18.4 * 100.0).round() / 100.0
+        };
+        // Narrower than six lines, it is widened by three.
+        assert_eq!(solid(0.9, Ensure::Moderate), 1.36);
+        assert_eq!(solid(1.1, Ensure::Moderate), 1.56);
+        assert_eq!(solid(4.0, Ensure::Moderate), 3.2);
+        // Two fifths of an outer wall are 0.168 mm.
+        assert_eq!(solid(0.9, Ensure::CriticalOnly), 0.0);
+        assert_eq!(solid(1.1, Ensure::CriticalOnly), 1.56);
+        // Narrower than a whole one it is left out, and than two lines
+        // widened by one.
+        assert_eq!(solid(1.1, Ensure::None), 0.0);
+        assert_eq!(solid(1.5, Ensure::None), 1.12);
+        assert_eq!(solid(2.0, Ensure::None), 1.2);
+    }
+
+    #[test]
+    fn only_a_moderate_shell_goes_on_past_a_layer_without_fill() {
+        let layers = vec![block(0.0, 0.0, 20.0, 20.0); 8];
+        let mut fill = vec![block(1.0, 1.0, 19.0, 19.0); 8];
+        fill[6] = Vec::new();
+        for (ensure, solid) in [
+            (Ensure::Moderate, 324.0),
+            (Ensure::CriticalOnly, 0.0),
+            (Ensure::None, 0.0),
+        ] {
+            let found = backed(&layers, &fill, ensure);
+            assert!((found[5].0 - solid).abs() < 0.01, "{ensure:?} {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_shell_leaves_no_thread_of_sparse_fill_beside_it() {
+        // The face ends 3 nm short of the edge of the fill under it, which
+        // would leave its two halves one piece.
+        let mut layers = vec![block(0.0, 0.0, 20.0, 10.0); 4];
+        let mut top = block(0.0, 0.0, 8.0, 10.0);
+        top.extend(block(12.0, 0.0, 20.0, 10.0));
+        top.extend(block(8.0, 9.0, 12.0, 10.0));
+        layers.extend(vec![edge_clip::union_ex(&top).unwrap(); 5]);
+        let fill = vec![block(0.0, 0.0, 20.0, 9.000_003); 9];
+        for ensure in [Ensure::Moderate, Ensure::CriticalOnly, Ensure::None] {
+            let found = backed(&layers, &fill, ensure);
+            assert_eq!(found[2].1, 2, "{ensure:?} {found:?}");
+            assert!((found[2].0 - 36.0).abs() < 0.01, "{ensure:?} {found:?}");
+        }
+    }
 
     #[test]
     fn internal_slices_leave_out_the_faces_and_keep_the_walls() {
@@ -1552,7 +1850,7 @@ mod tests {
         let plain = shells(5, 3);
         assert_eq!(solid_on(&plain, 4), 0.0);
         let ensuring = Shells {
-            ensure: Some(scaled(0.4)),
+            ensure: Ensure::All(scaled(0.4)),
             ..plain
         };
         // The strip the fill four layers up does not cover, 0.32 mm by
@@ -1582,7 +1880,7 @@ mod tests {
                 .sum()
         };
         let ensuring = |top_layers: usize| Shells {
-            ensure: Some(scaled(0.4)),
+            ensure: Ensure::All(scaled(0.4)),
             ..shells(top_layers, 1)
         };
         // With a top shell of one layer, a strip an outer wall's spacing
@@ -1616,7 +1914,7 @@ mod tests {
         // the shell is the faces' alone.
         let inside = vec![block(0.0, 0.0, 20.0, 20.0); count];
         let ensuring = Shells {
-            ensure: Some(scaled(0.4)),
+            ensure: Ensure::All(scaled(0.4)),
             ..shells(5, 1)
         };
         let found = classify(
@@ -1653,7 +1951,7 @@ mod tests {
         let fills: Vec<&[ExPolygon]> = layers.iter().map(|l| l.1.as_slice()).collect();
         let inside = inside_walls(std::slice::from_ref(&fills), &slices, None).unwrap();
         let ensuring = Shells {
-            ensure: Some(scaled(0.4)),
+            ensure: Ensure::All(scaled(0.4)),
             ..shells(5, 3)
         };
         let found = classify(
@@ -1869,7 +2167,7 @@ mod tests {
         let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
         let solid_layers = |shells: &Shells| -> Vec<usize> {
             let ensuring = Shells {
-                ensure: Some(scaled(0.4)),
+                ensure: Ensure::All(scaled(0.4)),
                 ..*shells
             };
             let found = classify(&slices, &slices, &slices, &layers, &[0.16; 30], &ensuring);

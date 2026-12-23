@@ -474,7 +474,7 @@ pub fn exposed(
             top_thickness: 0.0,
             bottom_thickness: 0.0,
             sparse_density: 0.0,
-            ensure: None,
+            ensure: crate::Ensure::None,
             outer_spacing: 0,
             second_bridge: None,
             ..*shells

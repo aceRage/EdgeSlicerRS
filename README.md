@@ -1139,8 +1139,16 @@ Known gap: typed settings (values are text until a stage needs them).
   wall's spacing round it on the layer over a top or under a bottom
   made solid. Bambu Studio's projects say `enabled` for `ensure_all`
   (older ones `1`), and are read so, as the reference reads them
-  (Format/BambuKeyAliases.cpp). Any other value of that setting is
-  noted and not followed.
+  (Format/BambuKeyAliases.cpp). The other values lay the shell from what
+  faces up or down, walls and all (`discover_horizontal_shells`):
+  `ensure_moderate` (`partial`, `0`) makes the fill under or over it
+  solid, and widens what is narrower than six solid lines by three;
+  `ensure_critical_only` leaves out strips narrower than two fifths of an
+  outer wall, and ends at the first layer with no fill there; `none`
+  (`disabled`) leaves out those narrower than a whole outer wall, and
+  widens what is narrower than two solid lines by one. Each region of a
+  part goes by its own value (figures under Comparing with the
+  reference).
   A shell is as many layers as `top_shell_layers` or
   `bottom_shell_layers` says, and as many more as it takes to measure
   `top_shell_thickness` or `bottom_shell_thickness`: a layer is shell
@@ -6158,6 +6166,39 @@ written in 131 ms before and 137 ms after, of 1.92 s of processor
 time for the whole of it both times; `holes` in 36 ms and 42 ms;
 plate 1 of `mcbrim_test.3mf` in 554 ms and 550 ms. The files are the
 same at 1, 4 and 18 threads.
+
+### Shells under leaning walls
+
+Filament in mm laid as solid fill inside the part, and in all, for the
+values of `ensure_vertical_shell_thickness` other than `ensure_all`: the
+reference, this engine while it noted them and did not follow them, and
+now. The Benchy without supports, on the Centauri Carbon (CC) and the U1:
+
+| | walls | value | solid inside | in all |
+|---|---|---|---|---|
+| CC | 1 | none | 688 / 706 / 691 | 2964 / 2977 / 2966 |
+| CC | 1 | critical only | 902 / 706 / 900 | 3156 / 2977 / 3151 |
+| CC | 1 | moderate | 1398 / 706 / 1395 | 3544 / 2977 / 3537 |
+| CC | 2 | none | 390 / 452 / 387 | 3547 / 3597 / 3552 |
+| CC | 2 | critical only | 560 / 452 / 565 | 3710 / 3597 / 3700 |
+| CC | 2 | moderate | 600 / 452 / 600 | 3723 / 3597 / 3722 |
+| CC | 3 | none | 323 / 396 / 321 | 3851 / 3905 / 3851 |
+| CC | 3 | critical only | 468 / 396 / 464 | 3988 / 3905 / 3991 |
+| CC | 3 | moderate | 487 / 396 / 486 | 3989 / 3905 / 3990 |
+| U1 | 1 | none | 693 / 728 / 701 | 2808 / 2836 / 2817 |
+| U1 | 1 | critical only | 940 / 728 / 943 | 3023 / 2836 / 3032 |
+| U1 | 1 | moderate | 1444 / 728 / 1443 | 3458 / 2836 / 3446 |
+| U1 | 2 | none | 481 / 482 / 486 | 3513 / 3520 / 3529 |
+| U1 | 2 | critical only | 609 / 482 / 608 | 3631 / 3520 / 3635 |
+| U1 | 2 | moderate | 644 / 482 / 643 | 3668 / 3520 / 3660 |
+| U1 | 3 | none | 351 / 426 / 352 | 3800 / 3865 / 3796 |
+| U1 | 3 | critical only | 518 / 426 / 518 | 3952 / 3865 / 3955 |
+| U1 | 3 | moderate | 521 / 426 / 520 | 3948 / 3865 / 3950 |
+
+A shelf on a slope, whole or in three parts with the value on the object
+or on one part only, has its solid and sparse fill to the millimetre.
+What is left on the Benchy is which layer of a slope gets a bridge over
+its sparse fill, as with `ensure_all`.
 
 ### Regions
 

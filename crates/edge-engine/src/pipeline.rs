@@ -2794,9 +2794,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let [top_growth, bottom_growth] =
                     own.infill
                         .growth(first_layer_height, layer_height, raft.is_none())?;
+                let (first_solid_width, first_outer_width) =
+                    (own.infill).first_shell_widths(first_layer_height, raft.is_none())?;
                 Ok::<_, edge_extrusion::FlowError>(edge_infill::Shells {
                     interface: interfaces,
                     held_up,
+                    first_solid_width,
+                    first_outer_width,
                     top_growth,
                     bottom_growth,
                     ..shells
