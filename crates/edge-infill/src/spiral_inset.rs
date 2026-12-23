@@ -451,7 +451,7 @@ mod tests {
             smooth: None,
             with: NarrowFill {
                 nozzle: 0.4,
-                seam_gap: 0.1,
+                seam_gap: edge_config::FloatOrPercent::Value(0.1),
             },
             part: 0,
         };

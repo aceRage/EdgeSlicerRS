@@ -30,8 +30,10 @@ pub enum FillError {
 /// What filling one layer needs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FillParams {
-    /// Internal solid and bottom fill.
+    /// Internal solid fill.
     pub solid: Flow,
+    /// Bottom surfaces: the same, but where another nozzle lays them.
+    pub bottom: Flow,
     /// Fill laid over air, and the distance between its lines in mm.
     pub bridge: Flow,
     pub bridge_spacing: f64,
@@ -730,13 +732,13 @@ pub fn fill_within(
             // `group_fills` asks for `erBottomSurface` alone: missed when
             // the role was split in two, and not copied.)
             SurfaceKind::Bottom | SurfaceKind::OverSupport => (
-                params.solid,
+                params.bottom,
                 if surface.kind == SurfaceKind::OverSupport {
                     Role::BottomOverSupport
                 } else {
                     Role::BottomSurface
                 },
-                params.solid.spacing,
+                params.bottom.spacing,
                 match (params.loops.bottom, params.curves[1]) {
                     (Some((follow, order)), _) => Lay::Loops(follow, order, params.bottom_density),
                     (None, Some(curve)) => spiral(curve, params.bottom_density, false),
@@ -2607,6 +2609,7 @@ mod tests {
         let top = Flow::new(0.4, 0.2, 0.4).unwrap();
         FillParams {
             solid: flow,
+            bottom: flow,
             bridge: flow,
             bridge_spacing: flow.spacing,
             internal_bridge: flow.bridging(1.0, true),
@@ -2661,7 +2664,7 @@ mod tests {
                 solid: None,
                 with: NarrowFill {
                     nozzle: 0.4,
-                    seam_gap: 0.04,
+                    seam_gap: edge_config::FloatOrPercent::Value(0.04),
                 },
             },
         }
@@ -4124,7 +4127,7 @@ mod tests {
         FillParams {
             narrow: Some(NarrowFill {
                 nozzle: 0.4,
-                seam_gap: 0.06,
+                seam_gap: edge_config::FloatOrPercent::Value(0.06),
             }),
             ..params(Pattern::Lines, 0.2)
         }

@@ -5,16 +5,31 @@
 
 use edge_config::{ConfigError, FloatOrPercent, Settings};
 
-use crate::{BRIDGE_EXTRA_SPACING, Flow, FlowError};
+use crate::{BRIDGE_EXTRA_SPACING, Feature, FeatureLines, Flow, FlowError};
 
 /// What `bridge_line_width` comes to in mm, or none when it is left at
 /// zero. A percentage is of the nozzle's diameter (the first nozzle's, as
-/// everywhere here). A width below zero or over the nozzle's diameter is
-/// refused, as the reference refuses it (PrintConfig.cpp `validate`,
-/// Print.cpp `Print::validate`: "Bridge line width must not exceed nozzle
-/// diameter").
-pub fn bridge_line_width(settings: &Settings) -> Result<Option<f64>, ConfigError> {
+/// everywhere here, unless the region's features print from nozzles of two
+/// sizes: then of the one that lays `feature`). A width below zero or over
+/// the nozzle's diameter is refused, as the reference refuses it
+/// (PrintConfig.cpp `validate`, Print.cpp `Print::validate`: "Bridge line
+/// width must not exceed nozzle diameter").
+pub fn bridge_line_width(
+    settings: &Settings,
+    feature: Feature,
+) -> Result<Option<f64>, ConfigError> {
     const KEY: &str = "bridge_line_width";
+    if let Some(lines) = FeatureLines::from_settings(settings)? {
+        let width = lines.bridge(feature);
+        return match width.filter(|width| *width > lines.of(feature).nozzle_diameter) {
+            Some(width) => Err(ConfigError::BadValue {
+                key: KEY.into(),
+                found: width.to_string(),
+                expected: "no more than the nozzle's diameter",
+            }),
+            None => Ok(width),
+        };
+    }
     let Some(set) = settings.float_or_percent(KEY)? else {
         return Ok(None);
     };
@@ -95,7 +110,7 @@ mod tests {
     use super::*;
 
     fn read(json: &str) -> Result<Option<f64>, ConfigError> {
-        bridge_line_width(&Settings::from_json(json).unwrap())
+        bridge_line_width(&Settings::from_json(json).unwrap(), Feature::SolidInfill)
     }
 
     #[test]

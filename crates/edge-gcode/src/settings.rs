@@ -1663,7 +1663,10 @@ impl PrintSettings {
             },
             bridge_flow: number("bridge_flow", defaults.bridge_flow)?,
             thick_bridges: flag("thick_bridges", defaults.thick_bridges)?,
-            bridge_line_width: edge_extrusion::bridge_line_width(settings)?,
+            bridge_line_width: edge_extrusion::bridge_line_width(
+                settings,
+                edge_extrusion::Feature::InnerWall,
+            )?,
             over_air: OverAirWidth::from_settings(settings)?,
             bridge_acceleration: listed_share("bridge_acceleration", defaults.bridge_acceleration)?,
             internal_bridge_speed: listed_share(

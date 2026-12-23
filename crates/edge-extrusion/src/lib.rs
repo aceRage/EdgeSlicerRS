@@ -9,9 +9,13 @@ use edge_geom::{Coord, ExPolygon, Point2, Polygon, UNITS_PER_MM, scaled};
 
 mod bridge_width;
 mod chain;
+mod feature_lines;
 
 pub use bridge_width::{bridge_line_width, check_bridge_line_width};
 pub use chain::chain;
+pub use feature_lines::{
+    Feature, FeatureLines, FeatureTexts, KEYS as FEATURE_LINE_KEYS, set_feature_lines,
+};
 
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum FlowError {

@@ -80,7 +80,7 @@ pub(crate) fn fill(
     if spacing <= 0 || how.density <= 0.0 {
         return Ok(Vec::new());
     }
-    let gap = scaled(how.with.seam_gap) as f64;
+    let gap = how.with.gap(flow);
     // Cut at the holes after, where the loops pass over them.
     let whole;
     let (area, holes) = match how.follow {
@@ -556,7 +556,7 @@ mod tests {
             smooth: None,
             with: NarrowFill {
                 nozzle: 0.4,
-                seam_gap: 0.1,
+                seam_gap: edge_config::FloatOrPercent::Value(0.1),
             },
             part: 3,
         };

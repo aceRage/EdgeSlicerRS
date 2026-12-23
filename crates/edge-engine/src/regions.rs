@@ -912,11 +912,12 @@ impl Regions {
         object: Option<usize>,
     ) -> usize {
         let home = object.filter(|_| self.apart);
-        let nozzle = filament
-            .checked_sub(1)
-            .and_then(|index| self.nozzle.get(index))
-            .filter(|nozzle| !nozzle.is_empty());
-        if overrides.is_empty() && nozzle.is_none() && home.is_none() {
+        let features = Features::of(filament, overrides);
+        let nozzle = match self.nozzle.is_empty() {
+            true => Default::default(),
+            false => crate::nozzle_features::of_region(&self.nozzle, plate, &features, overrides),
+        };
+        if overrides.is_empty() && nozzle.is_empty() && home.is_none() {
             return filament;
         }
         if let Some(at) = (self.own.iter()).position(|region| {
@@ -927,7 +928,10 @@ impl Regions {
         }) {
             return BASE + at;
         }
-        let settings = laid_over(plate, nozzle.into_iter().flatten().chain(overrides));
+        let mut settings = laid_over(plate, nozzle.settings.iter().chain(overrides));
+        if let Some(lines) = &nozzle.lines {
+            edge_extrusion::set_feature_lines(&mut settings, lines);
+        }
         self.own.push(Region {
             filament,
             overrides: overrides.clone(),

@@ -2054,8 +2054,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let size_of = |filament: usize| sizes.get(filament.wrapping_sub(1)).copied();
             let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
             for (slot, laying) in layings.iter().enumerate() {
-                if (regions.features(keys[slot]).used().into_iter())
-                    .any(|filament| size_of(filament) != size_of(used[slot]))
+                // One whose walls the finer nozzle lays prints layer by
+                // layer, its fill too, whichever nozzle that is from
+                // (AdaptiveLayerMerge.cpp goes by the walls').
+                if laying.size > 1
+                    && (regions.features(keys[slot]).used().into_iter())
+                        .any(|filament| size_of(filament) != size_of(used[slot]))
                 {
                     return Err(not_done("one part printed from both nozzles"));
                 }
@@ -5369,23 +5373,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         )
         .into());
     }
-    // What a region lays is as wide as its walls' nozzle asks, where the
-    // reference takes the nozzle of each feature's filament (PrintRegion.cpp
-    // `flow`); refused until that is done.
-    if regions.by_nozzle() {
-        let across = keys.iter().zip(&used).any(|(key, filament)| {
-            let of = regions.own(*key).and_then(|region| region.part_of);
-            of.is_some_and(|whole| size_of(regions.filament(whole)) != size_of(*filament))
-        });
-        if across {
-            return Err(
-                "nozzles of two sizes: walls and fill in filaments of their own are not laid at \
-                 the line width of the nozzle that lays them yet; put all of an object's features \
-                 in filaments of one nozzle to slice this print; no G-code was written"
-                    .into(),
-            );
-        }
-    }
     // The filament a line of brim is laid in, and whether that was chosen.
     let laid_in = |line: &ExtrusionLoop| -> (Option<usize>, bool) {
         // Of nozzles of two sizes, among the objects it was cut for.
@@ -6544,8 +6531,8 @@ impl Sliced {
             .and_then(|nozzles| nozzles.into_iter().flatten().reduce(f64::min));
         let print_of = |settings: &Settings, filament: usize| -> Result<PrintSettings, Failure> {
             // Of nozzles of two sizes, the one the filament is on; a
-            // region's own settings hold that one alone.
-            let nozzle = crate::nozzle_process::filament_sizes(settings)?
+            // region's own settings hold its inner walls' alone.
+            let nozzle = crate::nozzle_process::filament_sizes(&self.settings)?
                 .and_then(|sizes| sizes.get(filament).copied());
             let settled = self.with_settled_map(settings);
             let mut print = PrintSettings::for_filament_from(&settled, filament, nozzle)?;
