@@ -7289,9 +7289,29 @@ fn wall_filaments(
     all
 }
 
+/// What a modifier or a height range prints in filaments of its own.
+fn named_filaments(filament: Option<usize>, settings: &[(String, String)]) -> Vec<usize> {
+    const FEATURES: [&str; 7] = [
+        "wall_filament",
+        "outer_wall_filament",
+        "sparse_infill_filament",
+        "solid_infill_filament",
+        "top_surface_filament",
+        "bottom_surface_filament",
+        "ironing_filament",
+    ];
+    let named = (settings.iter())
+        .filter(|(key, _)| key == "extruder" || FEATURES.contains(&key.as_str()))
+        .filter_map(|(_, value)| value.trim().parse().ok());
+    (filament.into_iter().chain(named))
+        .filter(|filament| *filament > 0)
+        .collect()
+}
+
 /// Whether anything on the plate prints from a nozzle whose process is not
-/// the plate's: `nozzle` is what each filament's prints with instead. An
-/// object's own support filament counts, which is refused then.
+/// the plate's: `nozzle` is what each filament's prints with instead. What
+/// only a modifier or a height range prints in counts, and an object's own
+/// support filament, which is refused then.
 fn prints_otherwise(
     nozzle: &[std::collections::BTreeMap<String, String>],
     plate: &Settings,
@@ -7303,10 +7323,18 @@ fn prints_otherwise(
         .flat_map(|object| &object.facets)
         .map(|facet| usize::from(facet.filament));
     let supports = (own.iter()).flat_map(|own| support_filaments(plate, Some(own)));
+    let within = (own.iter()).flat_map(|own| {
+        let modifiers = (own.volumes.iter())
+            .filter(|volume| volume.kind == edge_3mf::PartKind::Modifier)
+            .flat_map(|volume| named_filaments(volume.filament, &volume.settings));
+        let ranges = (own.ranges.iter()).flat_map(|range| named_filaments(None, &range.settings));
+        modifiers.chain(ranges)
+    });
     (bodies.iter())
         .flat_map(|body| body_filaments(plate, own, body))
         .chain(painted)
         .chain(supports)
+        .chain(within)
         .filter_map(|filament| nozzle.get(filament.checked_sub(1)?))
         .any(|own| !own.is_empty())
 }
@@ -7350,23 +7378,6 @@ fn printing(
             .unwrap_or(0.0)
             .max(0.0)
     };
-    // What a modifier or a height range prints in filaments of its own.
-    let theirs = |filament: Option<usize>, settings: &[(String, String)]| -> Vec<usize> {
-        const FEATURES: [&str; 6] = [
-            "wall_filament",
-            "outer_wall_filament",
-            "sparse_infill_filament",
-            "solid_infill_filament",
-            "top_surface_filament",
-            "bottom_surface_filament",
-        ];
-        let named = (settings.iter())
-            .filter(|(key, _)| key == "extruder" || FEATURES.contains(&key.as_str()))
-            .filter_map(|(_, value)| value.trim().parse().ok());
-        (filament.into_iter().chain(named))
-            .filter(|filament| *filament > 0)
-            .collect()
-    };
     let mut all: Vec<Printing> = Vec::new();
     for body in bodies {
         if let Some(low) = bottom(&body.solid) {
@@ -7383,14 +7394,14 @@ fn printing(
                 && let Some(low) = bottom(&volume.mesh)
             {
                 all.push(Printing {
-                    filaments: theirs(volume.filament, &volume.settings),
+                    filaments: named_filaments(volume.filament, &volume.settings),
                     from: low - base,
                 });
             }
         }
         for range in &object.ranges {
             all.push(Printing {
-                filaments: theirs(None, &range.settings),
+                filaments: named_filaments(None, &range.settings),
                 from: range.min_z - base,
             });
         }
@@ -7742,6 +7753,19 @@ mod tests {
         };
         assert_eq!(support_filaments(&plate, Some(&own)), [0; 0]);
         assert!(!otherwise(&own));
+        // Fill from the larger nozzle within a modifier or a range alone.
+        let mut inside = own.clone();
+        inside.volumes[0].kind = edge_3mf::PartKind::Modifier;
+        inside.volumes[0].settings = pairs(&[("sparse_infill_filament", "3")]);
+        assert!(otherwise(&inside));
+        inside.volumes.clear();
+        assert!(!otherwise(&inside));
+        inside.ranges.push(edge_3mf::LayerRange {
+            min_z: 1.0,
+            max_z: 2.0,
+            settings: pairs(&[("extruder", "3")]),
+        });
+        assert!(otherwise(&inside));
         own.settings.extend(pairs(&[("raft_layers", "3")]));
         assert_eq!(support_filaments(&plate, Some(&own)), [3, 2]);
         assert!(otherwise(&own));
