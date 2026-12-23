@@ -22,6 +22,9 @@ pub struct WallSettings {
     /// (`edge_extrusion::initial_layer_infill_line_width`).
     pub initial_layer_infill_line_width: f64,
     pub nozzle_diameter: f64,
+    /// The smallest nozzle on the printer, whichever lays the walls: what
+    /// `arachne`'s percentages are of (`min_physical_nozzle_diameter`).
+    pub smallest_nozzle: f64,
     pub infill_wall_overlap_percent: f64,
     /// The same on the first layer and the last, where the fill is a
     /// bottom or a top surface (`top_bottom_infill_wall_overlap`).
@@ -165,7 +168,7 @@ impl FuzzySettings {
 }
 
 /// What `wall_generator = arachne` is tuned by. The percentages are of
-/// the nozzle's diameter.
+/// the smallest nozzle's diameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ArachneSettings {
     pub min_bead_width_percent: f64,
@@ -211,6 +214,7 @@ impl Default for WallSettings {
             initial_layer_line_width: unset,
             initial_layer_infill_line_width: 0.0,
             nozzle_diameter: 0.4,
+            smallest_nozzle: 0.4,
             infill_wall_overlap_percent: 15.0,
             top_bottom_infill_wall_overlap_percent: 25.0,
             resolution: 0.01,
@@ -503,6 +507,10 @@ impl WallSettings {
                 .floats("nozzle_diameter")?
                 .and_then(|nozzles| nozzles.first().copied().flatten())
                 .unwrap_or(defaults.nozzle_diameter),
+            smallest_nozzle: settings
+                .floats("nozzle_diameter")?
+                .and_then(|nozzles| nozzles.into_iter().flatten().reduce(f64::min))
+                .unwrap_or(defaults.smallest_nozzle),
             infill_wall_overlap_percent: overlap,
             top_bottom_infill_wall_overlap_percent: outside_overlap,
             resolution: settings.float("resolution")?.unwrap_or(defaults.resolution),
@@ -718,9 +726,9 @@ impl WallSettings {
             thin_walls: self.detect_thin_wall && self.arachne.is_none(),
             spiral: false,
             arachne: self.arachne.map(|arachne| {
-                // Of the nozzle's diameter, and kept in single precision,
+                // Of the smallest nozzle's diameter, and kept in single precision,
                 // as the reference keeps them (`make_paths_params`).
-                let of_nozzle = |percent: f64| (percent * 0.01 * self.nozzle_diameter) as f32;
+                let of_nozzle = |percent: f64| (percent * 0.01 * self.smallest_nozzle) as f32;
                 crate::ArachneParams {
                     min_bead_width: of_nozzle(if first_layer {
                         arachne.initial_layer_min_bead_width_percent

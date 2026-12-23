@@ -270,8 +270,10 @@ impl FillParams {
                 // In scaled whole units, as the reference works it out.
                 let line = scaled(self.sparse_spacing);
                 // (Several lines side by side make a cell as many times as
-                // large; there it is left as it is, and the shifts are
-                // wrong.)
+                // large. There it is left as it is, as its process page lets
+                // nobody ask for them; a project that does has lines laid on
+                // one another, up to 60% of a layer's. Not so here, nor in
+                // OrcaSlicer since #17547.)
                 let period = (line as f64 * count / self.density) as i64 * 4;
                 // Two walls keep a wall's width between them.
                 let wall = line * self.side_by_side as i64;

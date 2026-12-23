@@ -166,6 +166,11 @@ pub struct TowerSettings {
     pub prime_volume: f64,
     pub brim_width: f64,
     pub nozzle_diameter: f64,
+    /// The nozzle each filament prints from, counting from 0, where they
+    /// are of several sizes: its ram and its purge are laid at that one's
+    /// width, and the rest of the tower at `nozzle_diameter`'s
+    /// (WipeTower2.cpp `tool_line_width`). Empty where they are of one size.
+    pub filament_nozzles: Vec<f64>,
     /// How far apart a block's rows are, in line widths, above the first layer.
     pub extra_spacing: f64,
     /// How much more plastic than usual a block's lines carry.
@@ -299,6 +304,7 @@ impl Default for TowerSettings {
             prime_volume: 45.0,
             brim_width: 3.0,
             nozzle_diameter: 0.4,
+            filament_nozzles: Vec::new(),
             extra_spacing: 1.0,
             extra_flow: 1.0,
             bridging: 10.0,
@@ -333,6 +339,17 @@ impl Default for TowerSettings {
             unsupported: Vec::new(),
         }
     }
+}
+
+/// The lines a tool change is laid with, in mm.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Beads {
+    /// The width of the ram's.
+    ram: f64,
+    /// How far apart the ram's rows are, in its line widths.
+    step: f64,
+    /// The width of the purge's, before `wipe_tower_extra_flow`.
+    wipe: f64,
 }
 
 impl TowerSettings {
@@ -502,14 +519,11 @@ impl TowerSettings {
             .flatten()
             .and_then(|values| values.first().copied().flatten())
             .unwrap_or(defaults.flush_multiplier);
-        if enabled && single_nozzle {
-            if bambu_tower {
-                // Said below, with the rest of what that tower leaves out.
-            }
+        if enabled {
             // Where the reference would flush into the print instead
-            // (ToolOrdering.cpp `mark_wiping_extrusions`). Into supports,
-            // so does the engine.
-            if purge_in_tower || bambu_tower {
+            // (ToolOrdering.cpp `mark_wiping_extrusions`), on Bambu's tower
+            // from two nozzles too. Into supports, so does the engine.
+            if bambu_tower || (single_nozzle && purge_in_tower) {
                 let into = if bambu_tower {
                     "the printer's own purge"
                 } else {
@@ -591,6 +605,7 @@ impl TowerSettings {
                 .floats("nozzle_diameter")?
                 .and_then(|nozzles| nozzles.first().copied().flatten())
                 .unwrap_or(defaults.nozzle_diameter),
+            filament_nozzles: Vec::new(),
             extra_spacing: share("wipe_tower_extra_spacing", defaults.extra_spacing)?.max(0.5),
             extra_flow: share("wipe_tower_extra_flow", defaults.extra_flow)?.max(0.1),
             bridging: number("wipe_tower_bridging", defaults.bridging)?.max(1.0),
@@ -823,18 +838,29 @@ impl TowerSettings {
         ram: Option<Ramming>,
         volume: f64,
     ) -> Planned {
-        self.planned_by(
-            span,
-            height,
-            first_layer,
-            ram,
-            volume,
-            (self.ram_width, 1.0),
-        )
+        self.planned_by(span, height, first_layer, ram, volume, self.beads(None, 0))
     }
 
-    /// [`Self::planned`], with a ramming line `ratio` tower lines wide and
-    /// its rows `step` of its widths apart.
+    /// The width of a tower line of filament `tool`'s, counting from 0.
+    fn line_of(&self, tool: usize) -> f64 {
+        let nozzle = self.filament_nozzles.get(tool).copied();
+        WIDTH_TO_NOZZLE * nozzle.unwrap_or(self.nozzle_diameter)
+    }
+
+    /// The lines of a change from filament `old` to `new`: the ram is laid
+    /// by the nozzle going out and the purge by the one coming in.
+    fn beads(&self, old: Option<usize>, new: usize) -> Beads {
+        let out = old.map_or(WIDTH_TO_NOZZLE * self.nozzle_diameter, |old| {
+            self.line_of(old)
+        });
+        Beads {
+            ram: out * self.ram_ratio(old),
+            step: self.ram_step(old),
+            wipe: self.line_of(new),
+        }
+    }
+
+    /// [`Self::planned`], with lines as `beads` says.
     fn planned_by(
         &self,
         span: f64,
@@ -842,10 +868,14 @@ impl TowerSettings {
         first_layer: bool,
         ram: Option<Ramming>,
         volume: f64,
-        (ratio, step): (f64, f64),
+        beads: Beads,
     ) -> Planned {
         let line = WIDTH_TO_NOZZLE * self.nozzle_diameter;
-        let wide = line * ratio;
+        let Beads {
+            ram: wide,
+            step,
+            wipe,
+        } = beads;
         let per_mm = |width: f64| height * (width - height * (1.0 - PI / 4.0));
         let across = (span - line - 2.0 * wide).max(line);
         let (ram_length, ramming, first_wipe, ramming32) = match ram {
@@ -863,16 +893,16 @@ impl TowerSettings {
             }
             None => (0.0, 0.0, 0.0, 0.0),
         };
-        let already = first_wipe * per_mm(line * self.extra_flow);
-        let length = ((volume - already) / per_mm(line) / self.extra_flow).max(0.0);
+        let already = first_wipe * per_mm(wipe * self.extra_flow);
+        let length = ((volume - already) / per_mm(wipe) / self.extra_flow).max(0.0);
         let rows = (length / across).floor() + 1.0;
         Planned {
             ram_length,
             ramming,
             first_wipe,
-            wiping: rows * line * self.row_step(first_layer),
+            wiping: rows * wipe * self.row_step(first_layer),
             ramming32,
-            wiping32: rows as f32 * line as f32 * self.row_step32(first_layer),
+            wiping32: rows as f32 * wipe as f32 * self.row_step32(first_layer),
         }
     }
 
@@ -882,13 +912,12 @@ impl TowerSettings {
     }
 
     /// How far in the rows of a layer's `index`th change start, of `rows`
-    /// mm of them (WipeTower2.cpp `stagger_offset_for`): never on the
-    /// tower's first layer.
-    fn stagger_in(&self, layer: usize, index: usize, rows: f64) -> f64 {
+    /// mm of them `line` wide (WipeTower2.cpp `stagger_offset_for`): never
+    /// on the tower's first layer.
+    fn stagger_in(&self, layer: usize, index: usize, rows: f64, line: f64) -> f64 {
         if !self.stagger || layer == 0 {
             return 0.0;
         }
-        let line = WIDTH_TO_NOZZLE * self.nozzle_diameter;
         let step = line * self.row_step(false);
         let room = (rows - 4.0 * line * self.extra_flow).max(0.0);
         (stagger_slot(layer, index) as f64 * step).min(room)
@@ -941,11 +970,6 @@ impl TowerSettings {
         old.and_then(|old| self.ram_widths.get(old).or(self.ram_widths.last()))
             .copied()
             .unwrap_or(self.ram_width)
-    }
-
-    /// [`Self::ram_ratio`] and [`Self::ram_step`].
-    fn ram_shape(&self, old: Option<usize>) -> (f64, f64) {
-        (self.ram_ratio(old), self.ram_step(old))
     }
 
     /// How far apart the ram's rows are, in its line widths: on one nozzle
@@ -2354,7 +2378,7 @@ pub fn plan_changes(
                         layer == 0,
                         change.ram,
                         change.volume,
-                        settings.ram_shape(change.old),
+                        settings.beads(change.old, change.filament),
                     )
                     .depth()
             })
@@ -2389,7 +2413,7 @@ pub fn plan_changes(
                         layer == 0,
                         change.ram,
                         change.volume,
-                        settings.ram_shape(change.old),
+                        settings.beads(change.old, change.filament),
                     )
                     .depth32()
             })
@@ -2513,11 +2537,7 @@ pub fn plan_changes(
 
         // Tool changes take their blocks from the front
         // (`toolchange_Unload`, `toolchange_Wipe`).
-        let step = line * settings.row_step(first);
-        let row = line * settings.extra_flow;
         let mut taken = 0.0;
-        // A block's rows lay `wipe_tower_extra_flow` times a tower line.
-        let wipe_flow = flow.with_spacing(flow.spacing * settings.extra_flow)?;
         // Where the wall is left open, the nozzle coming in irons the
         // tower flat first (WipeTower2.cpp `toolchange_Wipe`, with
         // `m_use_gap_wall`).
@@ -2664,14 +2684,24 @@ pub fn plan_changes(
         let mut finish_left_to_right = left_to_right;
         for (index, change) in changes[layer].iter().enumerate() {
             let ram = &change.ram;
-            let wide = line * settings.ram_ratio(change.old);
+            let beads = settings.beads(change.old, change.filament);
+            let (wide, wipe_line) = (beads.ram, beads.wipe);
+            let step = wipe_line * settings.row_step(first);
+            let row = wipe_line * settings.extra_flow;
+            // A block's rows lay `wipe_tower_extra_flow` times a tower line.
+            let own_flow = if wipe_line == line {
+                flow
+            } else {
+                Flow::new(wipe_line, height, wipe_line / WIDTH_TO_NOZZLE)?
+            };
+            let wipe_flow = own_flow.with_spacing(own_flow.spacing * settings.extra_flow)?;
             let planned = settings.planned_by(
                 span,
                 height,
                 first,
                 *ram,
                 change.volume,
-                settings.ram_shape(change.old),
+                settings.beads(change.old, change.filament),
             );
             // With bands the change's box, or its ram, is where its band
             // has got to, and a split change's rows are in another.
@@ -2679,7 +2709,7 @@ pub fn plan_changes(
             let mut ramming = planned.ramming;
             let mut full = used + planned.depth();
             let mut rows = planned.wiping;
-            let mut first_row = used + step - row / 2.0;
+            let mut first_row = used + step - (wipe_line + row - line) / 2.0;
             let (mut split, mut slow_first) = (false, false);
             if let Some(banded) = &banded {
                 let change = banded.change(layer, index);
@@ -2689,12 +2719,12 @@ pub fn plan_changes(
                 if !change.split {
                     full += ramming;
                 }
-                first_row = f64::from(banded.first_row(settings, change.at.wipe, first));
+                first_row = f64::from(banded.first_row(settings, change.at.wipe, first, wipe_line));
                 (split, slow_first) = (change.split, change.slow_first_row);
             }
             // How far in this change's rows start.
             let slot = stagger_slot(layer, index);
-            let staggered = settings.stagger_in(layer, index, rows);
+            let staggered = settings.stagger_in(layer, index, rows, wipe_line);
             let mut block = Block::default();
             let (mut x, mut y, mut rightward) = (1.5 * line, first_row, true);
             if let Some(ram) = ram {
@@ -2778,7 +2808,7 @@ pub fn plan_changes(
                     }
                     // The new nozzle's rows carry on in the far half of the
                     // ram's last, and the old one waits a line beyond that.
-                    y += (wide - line) / 2.0;
+                    y += (wide - wipe_line) / 2.0;
                 }
                 block.ram = Some(Rammed {
                     lines,
@@ -2824,7 +2854,7 @@ pub fn plan_changes(
             // the tower is laid at up to all of it.
             let (left, right) = (line / 2.0, span - line / 2.0);
             let whole = ram.is_none() || split;
-            let mut owed = change.volume / per_mm(line) / settings.extra_flow;
+            let mut owed = change.volume / per_mm(wipe_line) / settings.extra_flow;
             if split {
                 // In the new filament's band, from the side the ram ended
                 // nearer, the whole of its first row.
@@ -3303,7 +3333,7 @@ pub fn plan_changes(
             let ram = match (rammed, &settings.swapping) {
                 (None, _) => None,
                 (Some(_), Some(swapping)) => {
-                    let wide = line * settings.ram_ratio(Some(filament));
+                    let wide = settings.beads(Some(filament), filament).ram;
                     let spacing = wide * settings.ram_step(Some(filament));
                     let pitch = spacing * settings.extra_spacing;
                     let flow = Flow::new(wide, height, settings.nozzle_diameter)?;
@@ -3330,8 +3360,7 @@ pub fn plan_changes(
                     })
                 }
                 (Some(ram), None) => {
-                    let ratio = settings.ram_ratio(Some(filament));
-                    let wide = line * ratio;
+                    let wide = settings.beads(Some(filament), filament).ram;
                     let per_mm = |width: f64| height * (width - height * (1.0 - PI / 4.0));
                     let pitch = wide * settings.extra_spacing;
                     let (left, right) = (1.5 * line, span - 1.5 * line);
@@ -4912,6 +4941,17 @@ mod tests {
             .map(|note| note.split(' ').next().unwrap())
             .collect();
         assert_eq!(said, ["flush_into_infill"]);
+        // Nor on Bambu's tower for two nozzles, a filament on each.
+        let two = read(
+            r#"{"enable_prime_tower": "1", "single_extruder_multi_material": "0",
+            "wipe_tower_type": "type1", "flush_into_objects": "1"}"#,
+        );
+        assert!(two.bambu_tower);
+        assert!(
+            (two.unsupported.iter()).any(|note| note.starts_with("flush_into_objects")),
+            "{:?}",
+            two.unsupported
+        );
         // With nothing rammed, pressure advance is left alone as it is there.
         let pressure = read(
             r#"{"enable_prime_tower": "1", "enable_change_pressure_when_wiping": "1",
@@ -4922,6 +4962,52 @@ mod tests {
             "{:?}",
             pressure.unsupported
         );
+    }
+
+    /// A U1 with a 0.4 mm nozzle on its first tool and a 0.8 on its
+    /// second, as the reference lays 45 mm³ after a change (pin
+    /// 2611c93e95): the 0.8's rows are 1 mm wide, 1.2 mm apart and feed
+    /// 2.3079 mm of filament over 29 mm; the 0.4's are half as wide.
+    #[test]
+    fn each_nozzle_purges_at_its_own_width() {
+        let settings = TowerSettings {
+            filament_nozzles: vec![0.4, 0.8],
+            wall_gap: false,
+            brim_chamfer: false,
+            ram_width: 2.0,
+            ..on()
+        };
+        let change = |old: usize, filament: usize| Change {
+            ram: None,
+            volume: 45.0,
+            filament,
+            old: Some(old),
+        };
+        let layers = [vec![], vec![change(0, 1)], vec![change(1, 0)]];
+        let tower = plan_changes(&layers, &[0.2; 3], &settings).unwrap();
+        let filament = PI * (1.75f64 / 2.0).powi(2);
+        for (layer, width, pitch, feed, rows) in
+            [(1, 1.0, 1.2, 2.3079, 10), (2, 0.5, 0.6, 1.1022, 20)]
+        {
+            let lines = &tower.layers[layer].changes[0].lines;
+            assert!(lines.iter().all(|line| line.flow.width == width));
+            let long: Vec<(f64, f64)> = (lines.iter())
+                .flat_map(|line| line.points.windows(2).map(move |pair| (line, pair)))
+                .map(|(line, pair)| {
+                    let across = unscaled(pair[1].x - pair[0].x).abs();
+                    (
+                        unscaled(pair[0].y),
+                        across * line.flow.mm3_per_mm() / filament,
+                    )
+                })
+                .filter(|(_, fed)| *fed > 0.9 * feed)
+                .collect();
+            assert_eq!(long.len(), rows, "{long:?}");
+            assert!((long[1].1 - feed).abs() < 1e-3, "{long:?}");
+            for pair in long.windows(2) {
+                assert!(((pair[1].0 - pair[0].0).abs() - pitch).abs() < 1e-3);
+            }
+        }
     }
 
     #[test]

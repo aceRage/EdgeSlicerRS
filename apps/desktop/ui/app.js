@@ -863,6 +863,7 @@ async function showSidebar() {
       favKind: 'process',
     });
   }
+  showNozzleProcesses();
   // The pages of process settings, and what is set over the preset; a
   // filament's or the printer's when they are open (settings.js).
   $('printer-edit').disabled = !printer;
@@ -2337,7 +2338,7 @@ function editApplied(project) {
   $('empty').textContent = emptyText(project, state.tab === 'preview');
   // More or fewer filaments, or a project that is no longer empty: the
   // sidebar lists them.
-  const listed = (shown) => (shown ? JSON.stringify([shown.empty, shown.filament_count, shown.used, shown.colours, shown.placed, shown.choices.filaments]) : '');
+  const listed = (shown) => (shown ? JSON.stringify([shown.empty, shown.filament_count, shown.used, shown.colours, shown.placed, shown.choices.filaments, shown.choices.nozzle_processes]) : '');
   if (listed(before) !== listed(project)) {
     attempt(showSidebar);
     // The object list's lists of filaments, drawn before the project came.

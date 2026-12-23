@@ -51,7 +51,9 @@ struct Curve {
 }
 
 impl Curve {
-    /// Through points in order, no two at the same place.
+    /// Through points in order. Two at the same place, as where a flow was
+    /// measured twice, leave a step no wider than nothing, which [`Self::at`]
+    /// never looks into.
     fn through(points: Vec<(f64, f64)>) -> Self {
         let steps: Vec<(f64, f64)> = (points.windows(2))
             .map(|pair| {
@@ -138,8 +140,6 @@ impl AdvanceModel {
                 .find(|order| order.is_ne())
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        // Measured twice, the lower value: a curve has one at each flow.
-        measured.dedup_by(|b, a| a[0] == b[0] && a[1] == b[1]);
         let by_acceleration: Vec<(f64, Curve)> = (measured.chunk_by(|a, b| a[0] == b[0]))
             .filter(|own| own.len() > 1)
             .map(|own| {
@@ -388,6 +388,25 @@ mod tests {
         // One acceleration serves for all.
         let one = AdvanceModel::read("0.04, 4, 3000\n\n0.02, 8, 3000\n0.5, 9, 5000").unwrap();
         assert_eq!(one.at(6.0, 20000.0), 0.03);
+    }
+
+    /// AdaptivePAInterpolator.cpp keeps both, and the step between them is
+    /// as wide as nothing: up to the flow the curve ends at the lower value,
+    /// beyond it it starts from the higher. By hand, level at both and with
+    /// slopes of -0.0075 and -0.0025 at the ends: halfway to the first
+    /// 0.035 - 0.00375, and to the last 0.025 + 0.00125.
+    #[test]
+    fn a_flow_measured_twice_is_a_step_in_the_curve() {
+        let text = "0.05,4,3000\n0.03,8,3000\n0.02,8,3000\n0.02,12,3000";
+        let model = AdvanceModel::read(text).unwrap();
+        for (flow, value) in [(6.0, 0.031), (8.0, 0.02), (8.001, 0.03), (10.0, 0.026)] {
+            assert_eq!(model.at(flow, 3000.0), value, "{flow}");
+        }
+        // At an end of the curve (0.035 + 0.00375 halfway), and with nothing else.
+        let model = AdvanceModel::read("0.05,4,3000\n0.04,4,3000\n0.02,8,3000").unwrap();
+        assert_eq!((model.at(4.0, 1.0), model.at(6.0, 1.0)), (0.04, 0.039));
+        let model = AdvanceModel::read("0.05,4,3000\n0.04,4,3000").unwrap();
+        assert_eq!((model.at(4.0, 1.0), model.at(5.0, 1.0)), (0.04, 0.05));
     }
 
     #[test]

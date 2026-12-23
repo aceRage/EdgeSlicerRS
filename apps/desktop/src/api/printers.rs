@@ -700,6 +700,9 @@ impl Session {
         if !choices.settle_as(&project.choices) {
             project.forget();
         }
+        if choices.machine != project.choices.machine {
+            project.dropped.clear();
+        }
         project.choices = choices.clone();
         if other_nozzles && let Some(file) = &project.file {
             let mut model = file.model.clone();
@@ -740,6 +743,8 @@ impl Session {
                 kept.nozzle_diameter_override
                     .clone_from(&old.nozzle_diameter_override);
                 kept.nozzle_volume_type.clone_from(&old.nozzle_volume_type);
+                kept.nozzle_process_presets
+                    .clone_from(&old.nozzle_process_presets);
             }
             match &lists {
                 Some(lists) => lists.keep(&mut kept),

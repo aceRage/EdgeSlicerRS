@@ -84,16 +84,17 @@ pub(crate) fn build(
         apart: settings.tree_branch_distance,
         bridge: settings.max_bridge_length,
         hybrid: style == OlderTree::Hybrid,
+        roofs: settings.interface_top_layers,
         gap: settings.top_z_distance,
     };
-    let placed = contacts::place(&rules, &space, &held[ground..], &layout, (claims, ground))?;
+    let placed = contacts::place(&rules, &space, &held[ground..], &layout)?;
     let mut nodes = nodes::Nodes {
         all: placed.all.clone(),
         by_layer: placed.by_layer.clone(),
     };
     nodes::drop(&mut nodes, &space, &rules)?;
     nodes::smooth(&mut nodes);
-    let mut drawn = draw::draw(job, claims, slices, &rules, &space, &nodes, &placed)?;
+    let mut drawn = draw::draw(job, slices, &rules, &space, &nodes, &placed)?;
     let filled = match settings.base_pattern {
         Pattern::Hollow => Filled::Nothing,
         Pattern::Default if style == OlderTree::Hybrid => Filled::Wide,
@@ -184,27 +185,31 @@ fn toolpaths(
     let over = (whole + 1 + gap_layers(job)).min(count - 1);
     let under = whole.saturating_sub(1 + job.gap_below);
     let angle = settings.angle + 90.0;
+    let (mut roofs, mut lowest) = (drawn.roofs.clone(), drawn.lowest_roofs.clone());
+    if settings.interlock.is_some() {
+        // Woven for the object as a whole: its stripes are in the object's
+        // own filament, whatever a part has the rest of its dense layers in
+        // (a limit the reference states in `generate_toolpaths`).
+        let stripe_line = settings.flow(job.layer_height, false)?.scaled_spacing();
+        let mut both: Vec<ExPolygon> = roofs.iter().chain(&lowest).cloned().collect();
+        let woven = crate::interlock::weave(
+            &mut both,
+            &crate::interlock::over(&drawn.under, 0, settings),
+            &drawn.not_woven,
+            0,
+            settings,
+            stripe_line,
+        )?;
+        if !woven.is_empty() {
+            roofs = crate::tree::intersection(&roofs, &both)?;
+            lowest = crate::tree::intersection(&lowest, &both)?;
+            woven.lay(settings, stripe_line, &flow, &mut out)?;
+        }
+    }
     for (group, own) in claims.settings.iter().enumerate() {
         let dense = flow.spacing + own.interface_spacing;
-        let mut roofs = claims.piece(&drawn.roofs, over, group)?;
-        let mut lowest = claims.piece(&drawn.lowest_roofs, over, group)?;
-        if own.interlock.is_some() {
-            let stripe_line = settings.flow(job.layer_height, false)?.scaled_spacing();
-            let mut both: Vec<ExPolygon> = roofs.iter().chain(&lowest).cloned().collect();
-            let woven = crate::interlock::weave(
-                &mut both,
-                &crate::interlock::over(&drawn.under, 0, own),
-                &drawn.not_woven,
-                0,
-                own,
-                stripe_line,
-            )?;
-            if !woven.is_empty() {
-                roofs = crate::tree::intersection(&roofs, &both)?;
-                lowest = crate::tree::intersection(&lowest, &both)?;
-                woven.lay(own, stripe_line, &flow, &mut out)?;
-            }
-        }
+        let roofs = claims.piece(&roofs, over, group)?;
+        let lowest = claims.piece(&lowest, over, group)?;
         let from_dense = out.len();
         fill(
             &roofs,

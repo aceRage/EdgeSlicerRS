@@ -849,7 +849,7 @@ Working:
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
-  | dense layers of supports: how many, spacing, loop, filament | yes | yes | noted (`support_group`) | ignored |
+  | dense layers of supports: how many, spacing, loop, filament | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
   | gap over supports, threshold angle, style | yes | noted (the object's, as the reference; a gap of 0 is followed) | noted (`support_group`) | ignored |
 
   Not as the reference, each marked in the code: where parts of one
@@ -950,8 +950,10 @@ Working:
   sizes are refused: their line widths are not worked out per nozzle yet.
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
-  changes to it and purges for nothing; and paint colours an outer wall
-  that has a filament of its own, where the reference leaves it.
+  changes to it and purges for nothing (gap fill, which is in the walls'
+  filament, brings one); and paint colours an outer wall the process has
+  given a filament of its own, where the reference leaves it. One a part
+  or its object has given one keeps it under the paint, as there.
   Parity (`edge-parity` on the Snapmaker U1 with its prime tower,
   reference and here, each feature's length in each filament alike): cube
   with walls in 2 and sparse infill in 3: 4774.8 and 4774.3 mm of
@@ -1712,9 +1714,11 @@ Known gap: typed settings (values are text until a stage needs them).
     layers and three at 0.08 for the 0.2 mm of the presets. They follow
     `tree_support_branch_angle`, `_diameter` and `_distance`,
     `tree_support_auto_brim`, `tree_support_brim_width` and
-    `support_base_pattern`, stand on a raft of their own kind, and go by
-    each part's number of dense layers, where the reference goes by the
-    object's for all.
+    `support_base_pattern`, and stand on a raft of their own kind. How
+    many dense layers they have is the object's to say for all its parts,
+    and stripes woven into them (`support_interface_interlock`) are in the
+    object's interface filament, as in the reference; a part's own number
+    is a note.
   - Rafts (`raft_layers`), with supports or without, on the whole plate
     or under one object while another stands on the bed beside it
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
@@ -2472,10 +2476,14 @@ of two sizes (0.4 + 0.6) print each filament with a system process of its
 nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
 `filament_map` puts it on, on a toolchanger (the Snapmaker U1) by its own
-tool; nozzles all set to another size than the preset's do the same. A
-toolchanger's prime tower on them is laid at the finest nozzle's width
-throughout, with a note, where the reference lays each purge at its own
-nozzle's (the plastic is the same). Bambu's prime tower on them lays each
+tool; nozzles all set to another size than the preset's do the same. The
+process is the one named for the nozzle (`nozzle_process_presets`; the
+desktop app's "Process per nozzle"), which has to be at the plate's layer
+height, else one picked for its size: by the plate's process, or by the one
+a person's own process inherits. A
+toolchanger's prime tower on them is laid at the finest nozzle's width,
+each filament's purge and ram in it at its own nozzle's
+(WipeTower2.cpp `tool_line_width`). Bambu's prime tower on them lays each
 filament's purge and ramming at its own nozzle's width over a structure
 of the finest nozzle's (WipeTower.cpp `tool_line_width`, 100 % of the
 reference's tower lines on the fixtures where the tool order agrees).
@@ -2492,10 +2500,46 @@ and a first layer too thin for the larger the reference lays that nozzle's
 first layers as one slab; here they are printed as they are, with a note.
 A filament pinned to a rack nozzle of another size prints the same way,
 with a process of that size (the reference's size tools, "T2:0.6").
-Refused there: an automatic filament map, layers the reference would
-merge into slabs, filaments of one rack on nozzles of two sizes (the
-H2C's firmware refuses that change; the reference only warns), and the
-rest `nozzle_process.rs` and `rack.rs` list. The timelapse picture on two nozzles is taken as the reference
+Where the larger nozzle takes several layers at a time (0.4 + 0.8 mm at
+0.2 mm layers: 0.4 mm slabs beside the finer nozzle's layers), objects
+that print from one nozzle each are laid that way
+(`crates/edge-engine/src/slabs.rs`, a port of AdaptiveLayerMerge.cpp): the
+first layer as it is, then slabs as high as the nozzles' sizes and the
+extruder's limits allow, a slab's walls and fill laid once at its whole
+height, and what ends inside one, or starts there, at a height of its own.
+On fifteen such plates every slab's height and place in the tool order is
+the reference's, and the larger nozzle's plastic within 0.2 % on thirteen
+(0.3 % on a ball; the other is the next sentence). Not as the reference: a
+bridge over air under a slab fills the slab's height, where the reference
+lays it one layer high and leaves the rest of the slab empty; and how far
+a slab's walls hang over is measured from the layer the slab lies on,
+where the reference slows them by the layer below its top, which nobody
+printed. How such a plate cools has not been matched: its print times are
+within 2.5 % of the reference's. The prime tower stands on the finer
+nozzle's layers there, every filament's purge as high as one of them, as
+the reference lays it on such a plate (on the H2D and H2C 23 of 26 plates
+of 0.4 + 0.8, 0.4 + 0.6, 0.2 + 0.8 and 0.2 + 0.6 mm nozzles have the
+reference's tower line for line, and the other three are what the next
+sentences say; on the U1 the plastic is the same and all but the first
+layer's speed, which the reference takes from a tool that does not print
+first); a height one of the nozzles does not lay well is said.
+Where only slabs are left, above the finer nozzle's part, the file has a
+layer and the tower a layer for each slab. The first of them is as high as
+the slab: the reference lays it one layer high over a gap, since it means
+to put the tower on the layer between and writes nothing there. Where a
+part of the finer nozzle begins again further up, the tower keeps a layer
+for each inside the slab, so that this nozzle purges no higher than it
+prints. Refused by name with such slabs, until they are done: an object printed from both nozzles, a prime tower on a
+first layer raised for the larger nozzle (the reference lays that tower in
+slabs too), supports, a raft, a rotation template for the fill, printing object by object, spiral vase, Z contouring,
+ironing, counterbore bridging, layer heights, supports or a raft of an
+object's own, parts or modifiers with settings of their own in an object
+laid in slabs (parts in several filaments of the larger nozzle are laid),
+and a first layer too thin for the larger nozzle. Refused
+there too: an automatic filament map, filaments of one rack on nozzles of
+two sizes (the H2C's firmware refuses that change; the reference only
+warns), and the rest `nozzle_process.rs` and `rack.rs` list.
+The timelapse picture on two nozzles is taken as the reference
 takes it (`crates/edge-gcode/src/timelapse.rs`, below). The time
 estimate reads what the reference's does: `G28` as a move home, Bambu's
 `G29` as 260 s once, `M191` above 40 °C as 720 s (on Klipper too, and
@@ -3377,7 +3421,11 @@ Where they lie apart on rectilinear and the lateral lattice, walls are
 joined along the opposite side of the part from the reference's, two ways
 of the same length; the rest is not traced. Quarter cubic differs on
 purpose: the reference leaves the shifts of its four sets of lines as they
-are for one line, which spoils the cells. Lightning's branches fall
+are for one line, and its process page takes the setting back to 1 for this
+pattern, but a project that holds more is sliced so: with 2 lines 8.5% of
+its sparse fill lies on another line of the same layer, up to 60% of a
+layer's, and 5.6% with 3; none does here, where the shifts grow with the
+lines as OrcaSlicer's now do (#17547). Lightning's branches fall
 elsewhere, as with one line (3.87 / 4.01, and 1.16 / 1.37 on `table`).
 
 `gyroid_optimized` brings the gyroid's waves round sooner with height, up

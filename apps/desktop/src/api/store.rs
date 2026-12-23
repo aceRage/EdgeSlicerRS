@@ -55,6 +55,9 @@ pub struct Remembered {
     /// one's size in mm (0 for the preset's) and flow, joined by commas.
     pub nozzle_diameter_override: Option<String>,
     pub nozzle_volume_type: Option<String>,
+    /// The process chosen for each nozzle, "" for none, as a JSON list: a
+    /// name may hold a comma.
+    pub nozzle_process_presets: Option<String>,
 }
 
 /// Everything kept.
@@ -233,6 +236,7 @@ impl Data {
                     flush_multiplier: text(entry, "flush_multiplier"),
                     nozzle_diameter_override: text(entry, "nozzle_diameter_override"),
                     nozzle_volume_type: text(entry, "nozzle_volume_type"),
+                    nozzle_process_presets: text(entry, "nozzle_process_presets"),
                 },
             );
         }
@@ -383,6 +387,7 @@ impl Data {
                     ("flush_multiplier", &kept.flush_multiplier),
                     ("nozzle_diameter_override", &kept.nozzle_diameter_override),
                     ("nozzle_volume_type", &kept.nozzle_volume_type),
+                    ("nozzle_process_presets", &kept.nozzle_process_presets),
                 ] {
                     if let (Some(value), Some(entry)) = (value, entry.as_object_mut()) {
                         entry.insert(key.into(), json!(value));

@@ -386,6 +386,10 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     assert!(normal.unsupported.is_empty(), "{:?}", normal.unsupported);
 
     assert_eq!(normal.style, Style::Normal);
+    // Layers to be held up with supports off are said to be left alone.
+    let enforced = read(r#"{"enable_support": "0", "enforce_support_layers": "5"}"#);
+    assert_eq!(enforced.unsupported.len(), 1, "{:?}", enforced.unsupported);
+    assert!(enforced.unsupported[0].starts_with("enforce_support_layers \"5\""));
     let tree = read(r#"{"enable_support": "1", "support_type": "tree(auto)", "raft_layers": "2"}"#);
     assert!(tree.enabled);
     // The support left under short bridges (the reference's
@@ -1868,14 +1872,8 @@ fn a_raft_under_an_older_tree_is_as_good_as_solid_under_its_body() {
     assert_eq!(of(3).1, 0.0);
 }
 
-/// Each part's own number of dense layers counts for what is under it.
-#[test]
-fn older_trees_go_by_each_parts_dense_layers() {
-    let object = older("tree_hybrid");
-    let own = SupportSettings {
-        interface_top_layers: 4,
-        ..object.clone()
-    };
+/// The post and cap, the part's right half with settings of its own.
+fn halved(object: &SupportSettings, own: SupportSettings) -> Vec<Vec<ExtrusionPath>> {
     let half = |x0: f64, x1: f64| vec![rect(x0, -30.0, x1, 30.0)];
     let layers = post_and_cap();
     let groups = [(object.clone(), half(-30.0, 0.0)), (own, half(0.0, 30.0))]
@@ -1888,23 +1886,70 @@ fn older_trees_go_by_each_parts_dense_layers() {
         groups,
         ..Annotations::default()
     };
-    let found = annotated(&layers, &object, &annotations);
-    // Clear of where the two meet by a millimetre.
-    let dense = |layer: usize, right: bool| {
-        (found[layer].iter())
-            .filter(|path| path.role == Role::SupportInterface)
-            .flat_map(|path| &path.points)
-            .map(|point| if right { point.x } else { -point.x })
-            .filter(|away| *away > scaled(1.0))
-            .count()
+    annotated(&layers, object, &annotations)
+}
+
+/// The older styles go by the object's number of dense layers, above and
+/// below, whatever a part asks for (TreeSupport.cpp
+/// `generate_contact_points`, `support_roof_layers`).
+#[test]
+fn older_trees_go_by_the_objects_dense_layers() {
+    for style in ["tree_slim", "tree_hybrid"] {
+        let object = older(style);
+        let own = SupportSettings {
+            interface_top_layers: 4,
+            interface_bottom_layers: 5,
+            ..object.clone()
+        };
+        let found = halved(&object, own);
+        assert_eq!(found, halved(&object, object.clone()), "{style}");
+        let dense = |layer: usize| laid(&found[layer], Role::SupportInterface);
+        assert!(dense(48) > 0.0 && dense(47) > 0.0, "{style}");
+        assert_eq!(dense(46), 0.0, "{style}");
+    }
+}
+
+/// Their woven stripes are in the object's own filament, the rest of a
+/// part's dense layers in the part's (TreeSupport.cpp
+/// `generate_toolpaths`, `interlock_roof`).
+#[test]
+fn an_older_trees_woven_stripes_are_in_the_objects_filament() {
+    let object = SupportSettings {
+        interface_top_layers: 4,
+        interface_filament: 2,
+        interlock: Some(crate::Interlock {
+            layers: 2,
+            lines: 2,
+        }),
+        ..older("tree_hybrid")
     };
-    let top = (0..found.len())
-        .rfind(|layer| !found[*layer].is_empty())
-        .unwrap();
-    assert!(dense(top, false) > 0 && dense(top, true) > 0);
-    assert_eq!(dense(top - 3, false), 0);
-    assert!(dense(top - 3, true) > 0);
-    assert_eq!(dense(top - 4, true), 0);
+    let own = SupportSettings {
+        interface_filament: 3,
+        ..object.clone()
+    };
+    let found = halved(&object, own);
+    // Clear of where the two meet by a millimetre.
+    let filaments = |layer: usize, right: bool| {
+        let mut found: Vec<u32> = (found[layer].iter())
+            .filter(|path| path.role == Role::SupportInterface)
+            .filter(|path| {
+                let away = |point: &Point2| if right { point.x } else { -point.x };
+                path.points.iter().any(|point| away(point) > scaled(1.0))
+            })
+            .map(|path| path.part)
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    };
+    for whole in [45, 48] {
+        assert_eq!(filaments(whole, false), [2], "layer {whole}");
+        assert_eq!(filaments(whole, true), [3], "layer {whole}");
+    }
+    for woven in [46, 47] {
+        assert_eq!(filaments(woven, false), [2], "layer {woven}");
+        assert!(filaments(woven, true).contains(&2), "layer {woven}");
+    }
 }
 
 /// The bodies of the older trees shelter the moves between their lines,
