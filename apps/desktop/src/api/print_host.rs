@@ -82,6 +82,18 @@ impl Printer {
     }
 }
 
+/// A plate's filaments (from 0) by the numbers its G-code has for them.
+fn on_tools(sliced: &edge_engine::Sliced, filaments: Vec<usize>) -> Vec<usize> {
+    let mut slots: Vec<usize> = match &sliced.tools {
+        Some(tools) => (filaments.into_iter())
+            .map(|filament| tools.get(filament).copied().unwrap_or(filament))
+            .collect(),
+        None => return filaments,
+    };
+    slots.sort_unstable();
+    slots
+}
+
 impl Session {
     pub(super) fn print_host_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
@@ -388,13 +400,14 @@ impl Session {
             .shown()
             .to_owned();
         let flag = |key: &str| args["options"][key].as_bool().unwrap_or(false);
-        let filaments = self.plate_filaments(args, plate)?;
+        let filaments = on_tools(&done.sliced, self.plate_filaments(args, plate)?);
         // "Upload and Print" to a U1: the toolhead of each filament, as
         // chosen, else as the reference first offers it; checked against
         // what the printer holds before anything is sent (RemoteSend.cpp
         // `prepare_snapmaker`).
         let mapping = if start && snapmaker::is_u1(&connection.printer_model) {
             let file = self.file_filaments(&done.sliced.settings, &filaments);
+            let nozzles = snapmaker::unlike_nozzles(&done.sliced.settings);
             let heads = match host.toolheads() {
                 Some(Ok(heads)) => heads,
                 Some(Err(error)) => return Err(error),
@@ -405,10 +418,13 @@ impl Session {
                     .iter()
                     .map(|t| t.as_i64().map_or(-1, |t| t as i32))
                     .collect(),
-                None => snapmaker::auto_match(&file, &heads),
+                None => {
+                    snapmaker::first_offer(&file, &heads, &nozzles, done.sliced.tools.is_some())
+                }
             };
             if let Some(problem) =
                 snapmaker::mapping_problem(&file, &mapping, &heads, &printer.name, flag("force"))
+                    .or_else(|| snapmaker::nozzle_problem(&file, &mapping, &nozzles))
             {
                 return Err(problem);
             }
@@ -457,9 +473,12 @@ impl Session {
 
     /// What the U1's toolheads hold, set against the plate's filaments:
     /// `{ printer, state, toolheads [{ index, type, sub_type, vendor, color,
-    /// loaded, nozzle }], filaments [{ index, color, type, used }], mapping,
-    /// warnings, problem }`. `mapping` given is checked; else the
-    /// reference's first offer is answered.
+    /// loaded, nozzle }], filaments [{ index, number, color, type, used }], mapping,
+    /// own_tools, warnings, problem }`. `mapping` given is checked; else the
+    /// first offer is answered: by colour, or, with nozzles that are not
+    /// alike or filaments put on tools by hand (`own_tools`), each filament
+    /// on the tool it was sliced for. A filament's `index` is the G-code's,
+    /// its `number` the project's.
     fn printer_toolheads(&self, args: &Value) -> Result<Value, String> {
         let (done, plate) = self.done(args)?;
         let (host, _) = self.host(args)?;
@@ -473,24 +492,27 @@ impl Session {
             Some(Ok(status)) => status.state,
             _ => String::new(),
         };
-        let used = self.plate_filaments(args, plate)?;
+        let used = on_tools(&done.sliced, self.plate_filaments(args, plate)?);
         let file = self.file_filaments(&done.sliced.settings, &used);
+        let nozzles = snapmaker::unlike_nozzles(&done.sliced.settings);
         let mapping: Vec<i32> = match args.get("mapping").and_then(Value::as_array) {
             Some(chosen) => chosen
                 .iter()
                 .map(|t| t.as_i64().map_or(-1, |t| t as i32))
                 .collect(),
-            None => snapmaker::auto_match(&file, &heads),
+            None => snapmaker::first_offer(&file, &heads, &nozzles, done.sliced.tools.is_some()),
         };
         let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
         Ok(json!({
             "printer": printer.name,
             "state": state,
             "toolheads": heads.iter().map(toolhead_json).collect::<Vec<_>>(),
-            "filaments": file.iter().map(|f| json!({ "index": f.index, "color": f.color, "type": f.filament_type, "used": f.used })).collect::<Vec<_>>(),
+            "filaments": file.iter().map(|f| json!({ "index": f.index, "number": super::filament_of(&done.sliced, f.index + 1), "color": f.color, "type": f.filament_type, "used": f.used })).collect::<Vec<_>>(),
             "mapping": mapping,
             "warnings": snapmaker::mapping_warnings(&file, &mapping, &heads),
-            "problem": snapmaker::mapping_problem(&file, &mapping, &heads, &printer.name, force),
+            "own_tools": !nozzles.is_empty() || done.sliced.tools.is_some(),
+            "problem": snapmaker::mapping_problem(&file, &mapping, &heads, &printer.name, force)
+                .or_else(|| snapmaker::nozzle_problem(&file, &mapping, &nozzles)),
         }))
     }
 

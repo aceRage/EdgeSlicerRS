@@ -229,6 +229,10 @@ fn tangent_polygon(cosine: f64, count: usize) -> UnitCorner {
 pub(crate) struct Smoother {
     /// How far a curve reaches along the shorter leg, as a share of it.
     ratio: f64,
+    /// How far it reaches at most.
+    most: f64,
+    /// The least radius it may turn in.
+    tightest: f64,
     /// The G-code resolution, in the units of the points.
     tolerance: f64,
     window: [Vec2; 3],
@@ -241,6 +245,8 @@ impl Smoother {
     pub(crate) fn new(factor: f64, tolerance: f64) -> Self {
         Self {
             ratio: 0.5 * sanitize(factor),
+            most: f64::INFINITY,
+            tightest: 0.0,
             tolerance,
             window: [(0.0, 0.0); 3],
             held: 0,
@@ -308,7 +314,11 @@ impl Smoother {
             emit(corner);
             return;
         }
-        let reach = self.ratio * incoming_length.min(outgoing_length);
+        let reach = (self.ratio * incoming_length.min(outgoing_length)).min(self.most);
+        if self.tightest > 0.0 && reach < self.tightest * self.shapes.peak_by_reach(cosine) {
+            emit(corner);
+            return;
+        }
         let Some(vertices) = self.vertices(reach, cosine) else {
             emit(corner);
             return;
@@ -369,7 +379,22 @@ fn on_straight_run(previous: Vec2, vertex: Vec2, next: Vec2) -> bool {
 /// (`smooth_polylines_corners`); `tolerance` in units. Points that come
 /// to the same whole unit one after the other are kept once.
 pub(crate) fn smooth_lines(lines: &mut [Vec<Point2>], factor: f64, tolerance: f64) {
+    smooth_lines_within(lines, factor, tolerance, None, 0.0);
+}
+
+/// The same with no curve reaching further than `most` units along either
+/// leg, nor turning in less than `tightest` units: such a corner stays
+/// sharp.
+pub(crate) fn smooth_lines_within(
+    lines: &mut [Vec<Point2>],
+    factor: f64,
+    tolerance: f64,
+    most: Option<f64>,
+    tightest: f64,
+) {
     let mut smoother = Smoother::new(factor, tolerance);
+    smoother.most = most.unwrap_or(f64::INFINITY);
+    smoother.tightest = tightest;
     if !smoother.enabled() {
         return;
     }

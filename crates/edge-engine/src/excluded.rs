@@ -5,6 +5,7 @@
 //! `is_valid_bed_exclude_area`, `bed_exclude_area_polygons`,
 //! `bed_exclude_area_boxes`).
 
+use edge_config::Settings;
 use edge_geom::{ExPolygon, Point2, Polygon, unscaled};
 
 use crate::Failure;
@@ -112,6 +113,18 @@ pub(crate) fn areas(points: &[[f64; 2]]) -> Result<Vec<ExPolygon>, Failure> {
             holes: Vec::new(),
         })
         .collect())
+}
+
+/// Whether `outline` lies on ground the printer keeps clear.
+pub(crate) fn meets(settings: &Settings, outline: Polygon) -> Result<bool, Failure> {
+    let excluded = areas(&points(
+        settings.texts("bed_exclude_area").unwrap_or_default(),
+    ))?;
+    let outline = [ExPolygon {
+        contour: outline,
+        holes: Vec::new(),
+    }];
+    Ok(!excluded.is_empty() && !edge_clip::intersection(&excluded, &outline)?.is_empty())
 }
 
 /// The boxes the arranger keeps clear of, min x, min y, max x, max y in mm:

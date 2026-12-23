@@ -801,6 +801,12 @@ Working:
     `support_interface_filament`), the plate's or an object's: those lines
     take their turn with that filament, and those any will do for go on in
     the tool in hand (`support_filaments`).
+  - A temperature for a filament that prints nothing but support
+    (`support_interface_nozzle_temperature`, `interface_temperature`): its
+    own for the whole plate, with a note where it cannot be used.
+  - Dense layers woven into the body in stripes of both filaments
+    (`support_interface_interlock`, `edge_support::Interlock`), for normal
+    supports and trees of every style.
   - A part's own dense layers of support (EdgeSlicer's support groups,
     PrintObject.cpp `support_groups`): how many above and below, their
     spacing, their loop and their filament. The supports are built once for
@@ -850,7 +856,8 @@ Working:
   settings, so regions that differ only in fuzzy skin get walls of their
   own where the reference lays one set and fuzzes each piece by its
   region; painted triangles that stand upright, which the reference
-  hands tree supports as points to grow a tip from, are not followed;
+  hands tree supports as points to grow a tip from, are not followed
+  (a note says so);
   colour painted on an object with settings of its own prints with the
   plate's settings (a note says so). An object is cut for Z contouring
   where the lowest `zaa_min_z` of its contoured regions asks
@@ -1666,6 +1673,21 @@ Known gap: typed settings (values are text until a stage needs them).
     part is dense; on the bed the trunks spread out in steps by
     `raft_first_layer_expansion`. The code is in
     `crates/edge-support/src/tree/`, one module a step.
+  - The older tree styles, `tree_slim`, `tree_strong` and `tree_hybrid`
+    (`crates/edge-support/src/tree/older/`, a port of the reference's
+    TreeSupport.cpp): points under every overhang at its corners, along
+    its outline and on a turned grid, each let down a layer at a time
+    towards its neighbours and away from the part, those that meet
+    merged; the branches straightened; then circles on every layer, dense
+    layers over and under them, walls and, in the wide columns
+    `tree_hybrid` puts under big overhangs, a fill. The gap over them is
+    as many whole layers as `support_top_z_distance` takes: two at 0.12 mm
+    layers and three at 0.08 for the 0.2 mm of the presets. They follow
+    `tree_support_branch_angle`, `_diameter` and `_distance`,
+    `tree_support_auto_brim`, `tree_support_brim_width` and
+    `support_base_pattern`, stand on a raft of their own kind, and go by
+    each part's number of dense layers, where the reference goes by the
+    object's for all.
   - Rafts (`raft_layers`), with supports or without, on the whole plate
     or under one object while another stands on the bed beside it
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
@@ -1807,8 +1829,10 @@ Known gap: typed settings (values are text until a stage needs them).
     anything else in it, over all the layers of a shared pass, and the
     printer's own purge, or the tower's block where the project purges in
     the tower, takes what is left. Neither soluble nor support filaments
-    are flushed so, nor anything into a raft or with no prime tower. Thirteen
-    plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
+    are flushed so, nor anything into a raft or with no prime tower, nor
+    into the body on a layer where it is woven into the dense layers, nor
+    into the supports of an object with `support_filament_matching`.
+    Thirteen plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
     filament and the same changes as the reference, each flush within
     0.03 mm of filament. Tree supports differ by their own few mm. Not
     done, and said in a note: flushing into infill or objects.
@@ -2375,7 +2399,9 @@ its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
 PreCoolingInjector, placed by the file's time); copies printed one after
 another take the plate's own `filament_map` (GCode.cpp `_do_export`,
-`group_by_plate_map`); a flush matrix to each nozzle (2 × n × n) is read
+`group_by_plate_map`), and that map, like one set by hand, is refused
+where it gives a part to a nozzle that cannot reach it (Print.cpp
+`extruder_reach_error`); a flush matrix to each nozzle (2 × n × n) is read
 per nozzle everywhere, and a matrix whose diagonal is not nought, as one
 saved out of place by an earlier EdgeSlicer, is reported on the
 command line, with the advice to have the flushing volumes worked out
@@ -2391,11 +2417,27 @@ hotend cools and heats at the rate of its own nozzle variant
 one's 3.4 and 13.3 °C/s), in the change G-code's waits (`SYNC T`), in the
 pre-heating and on the tower. On the H2C the templates read each rack
 nozzle's own diameter and kind (`nozzle_diameter_at_nozzle_id`), and the
-start G-code those of the nozzle the first filament prints from. Nozzles
+start G-code those of the nozzle the first filament prints from. A size set
+for one nozzle in the project (`nozzle_diameter_override`,
+`crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place,
+and a layer higher than a nozzle that prints it is refused in the
+reference's words. A filament put on another tool of a toolchanger ("Print on nozzle",
+`filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
+sliced for that tool, and the G-code names it; two filaments put on one tool
+of another size than their own are refused, where the reference names each
+filament's own tool. A filament kept on the left or the right nozzle of a
+Bambu printer (`filament_side_pin`, `crates/edge-engine/src/side_pins.rs`)
+stays there and the others are shared out around it, which the reference
+does in its window only, once (its slicing of a file does not read the
+setting). Nozzles
 of two sizes (0.4 + 0.6) print each filament with a system process of its
 nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
-`filament_map` puts it on; Bambu's prime tower on them lays each
+`filament_map` puts it on, on a toolchanger (the Snapmaker U1) by its own
+tool; nozzles all set to another size than the preset's do the same. A
+toolchanger's prime tower on them is laid at the finest nozzle's width
+throughout, with a note, where the reference lays each purge at its own
+nozzle's (the plastic is the same). Bambu's prime tower on them lays each
 filament's purge and ramming at its own nozzle's width over a structure
 of the finest nozzle's (WipeTower.cpp `tool_line_width`, 100 % of the
 reference's tower lines on the fixtures where the tool order agrees).
@@ -2717,9 +2759,7 @@ is read through one reader of the codes (`edge_mesh::selector::code`),
 and paint made with the desktop app's painting tools goes into the model
 (`Model::set_paint`) and is saved as the reference saves it.
 
-Not done in G-code: the older tree styles (`tree_slim`,
-`tree_strong`, `tree_hybrid`: organic-style trees are built, with a note),
-brims inside holes, draft shields, seams put by Precise Seam
+Not done in G-code: brims inside holes, draft shields, seams put by Precise Seam
 parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, preview pictures in the file
 (thumbnails). A setting that asks for one of these is listed as a
 note when the file is written. A template that needs a variable not
@@ -2859,11 +2899,14 @@ Supports are a first working version, not a port: the grid of normal
 supports is always square to the bed, a support's lines are not sheltered
 from retraction, bridges are supported like any overhang, and where a brim
 and a support meet on the first layer neither gives way. Tree supports
-are a port of the reference's organic trees. What still differs: the
+are a port of the reference's organic trees and of its older styles.
+What still differs in the older ones: where two branches run into one can
+be elsewhere, by where an outline starts; they are laid on the part's
+layers alone; and points painted to be held up on a wall get no branch of
+their own. What still differs in the organic ones: the
 support under bridges shorter than `max_bridge_length` is kept (the
 reference leaves it out, which needs the walls and the fill's bridges;
-a note says so); the older tree styles are not ported (organic trees are
-built, with a note); a tip wider than the smallest roof does not turn
+a note says so); a tip wider than the smallest roof does not turn
 the branch's top layers back into roof (EdgeSlicer's
 `recover_pending_branch_roofs`); `smooth_outward` is a closing; the
 areas are merged in groups of neighbours ordered as the reference's
@@ -3288,8 +3331,45 @@ its own density gets none, as in the reference.
 `sparse_infill_strategy` at `non_crossing` lays grid, triangles,
 tri-hexagon, cubic and quarter cubic with lines that turn back where they
 would cross (`fill_surface_trapezoidal`; `turning.rs`), their corners
-rounded by `sparse_infill_smooth_factor`. The octree patterns are not made
-here, and `fill_multiline` is not done, either of which is noted.
+rounded by `sparse_infill_smooth_factor`. Adaptive and support cubic keep
+lines that cross, which is noted.
+
+`fill_multiline` lays 2 to 5 lines beside one another where a sparse
+pattern has one, the walls so made as many times further apart
+(`multiline_fill`, `fill_surface_by_multilines`, `multiline_outlines`;
+`side_by_side.rs`): for every pattern laid here but `zigzag`, `crosszag`
+and the plane-filling curves, which keep one line, with a note. Metres of
+sparse fill on `steps` at 20%, and the share of ours by length within
+0.01 mm of the reference's:
+
+| Pattern | 2 lines | together | 3 lines | together |
+|---|---|---|---|---|
+| grid | 11.76 / 11.76 | 98.3% | 10.94 / 10.95 | 96.7% |
+| grid, `non_crossing` | 10.28 / 10.28 | 98.9% | 9.64 / 9.64 | 98.1% |
+| cubic | 10.85 / 10.87 | 99.4% | 10.98 / 10.98 | 99.8% |
+| gyroid | 10.15 / 10.15 | 99.7% | 10.10 / 10.10 | 99.7% |
+| honeycomb | 13.43 / 13.43 | 100% | 13.47 / 13.47 | 100% |
+| 3D honeycomb | 9.76 / 9.76 | 99.8% | 9.52 / 9.51 | 96.0% |
+| adaptive cubic | 7.64 / 7.64 | 100% | | |
+| adaptive cubic, `crossing` | 7.53 / 7.64 | 94.7% | | |
+| rectilinear | 10.56 / 10.59 | 93.1% | | |
+| lateral lattice | 10.17 / 10.22 | 93.8% | | |
+| crosshatch | 10.38 / 10.40 | 96.5% | | |
+| quarter cubic | 12.49 / 12.01 | 53.3% | | |
+
+Where they lie apart on rectilinear and the lateral lattice, walls are
+joined along the opposite side of the part from the reference's, two ways
+of the same length; the rest is not traced. Quarter cubic differs on
+purpose: the reference leaves the shifts of its four sets of lines as they
+are for one line, which spoils the cells. Lightning's branches fall
+elsewhere, as with one line (3.87 / 4.01, and 1.16 / 1.37 on `table`).
+
+`gyroid_optimized` brings the gyroid's waves round sooner with height, up
+to twice as fast, the sparser the fill (`compute_omega_factor`). The
+reference draws them on a raster of 0.4 mm, this engine as the plain
+gyroid's waves a quarter turn on, both to within 0.04 mm. Metres of sparse fill on `steps` at 10, 20 and 40%:
+5.39 / 5.42, 9.98 / 10.01, 18.25 / 18.38; 97 to 99% of ours lies within
+0.05 mm of the reference's.
 
 In metres, C++ slicer / this engine:
 
@@ -4167,6 +4247,55 @@ much of each file's sparse plastic lies within 0.3 mm of the other's:
 | `octagramspiral` | 14.21 / 14.21 | 98% | |
 | `tpmsd` | 14.41 / 14.42 | 92% | |
 
+`adaptivecubic` and `supportcubic` (FillAdaptive.cpp; `octree.rs` and
+`hooks.rs` in `edge-infill`) fill a part with cubes standing on a corner,
+halved where the part's surface or a bridge over infill passes through
+them (support cubic: only where the surface faces up). Bodies of an
+object that never touch each have their own tree. Lines that end on
+another are joined or hooked beside it. Metres of sparse fill, C++
+slicer / this engine, and how much of ours lies within 0.01 mm of a line
+of the reference's:
+
+| Part, set | Adaptive cubic | Support cubic |
+|---|---|---|
+| `steps`, 15% | 6.04 / 6.06, 99.4% | 6.04 / 6.06, 99.4% |
+| `steps`, 40% | 14.27 / 14.28, 99.4% | 14.27 / 14.28, 99.3% |
+| `steps`, 2.5 times as large | 116.21 / 116.28, 99.8% | 116.85 / 116.92, 99.8% |
+| `table` | 2.47 / 2.47, 99.9% | 2.47 / 2.47, 99.9% |
+| Benchy | 12.60 / 12.55, 97.7% | 12.60 / 12.55, 97.8% |
+
+Two things differ on purpose. Each region has cubes of its own density,
+where the reference gives all of an object's regions the mean of theirs
+(`steps` at 30% with a height range at 60%: 45% all over). And on a raft
+the lines are measured from the part's foot, as its cubes are; the
+reference measures them from the bed, so that its small cubes come out a
+raft's height too low. Set the reference's way, our lines lie 99.7% and
+99.5% on its own. Not explained: where a bridge over infill is about
+square, its direction can be another of the pattern's three, as with
+tri-hexagon (`steps`, 15%: 2.99 / 2.72 m of bridge).
+
+`lightning` (Fill/Lightning; `lightning.rs`) grows branches from the
+top of each object down, only under what has no sparse fill above it and
+is further from a wall or another branch than a line's width over the
+density. From layer to layer loose ends draw back and bends straighten
+(`lightning_overhang_angle`, `lightning_prune_angle`,
+`lightning_straightening_angle`). Its lines do not lie on the C++
+slicer's, and cannot: the order the points are held up in is shuffled by
+a hash of their exact place, so that an outline a millionth of a
+millimetre off gives other trees. Only the amount can be compared, and
+the shuffle alone moves that by a tenth or more on a small part. Metres of
+sparse fill, C++ slicer / this engine: `steps` at 15% 3.90 / 3.26 and at
+40% 7.12 / 7.07, `steps` 2.5 times as large 45.19 / 47.35, `table`
+1.75 / 1.61, Benchy 5.77 / 5.41. With the hash shifted by the right one of
+its 191 values and the reference's two slips copied in a test build, 91%
+of the lines of `table` lay on its own; what keeps the rest off was not
+traced. The slips are not kept: where a tree cut off by a wall should
+grow from that wall, the reference measures from a value not yet set and
+often misses it; and it leaves out some points a new branch already
+holds up. Nor is it kept that all of an object's regions get the first
+one's density and angles, that on a raft each layer gets the branches of
+one further up, or that every layer counts as `layer_height` high.
+
 Where less than everything lies together the pattern's own lines are
 in the same places, checked line by line; what differs is which wall a
 join or an anchor runs along (for `tpmsd`, `3dhoneycomb` and
@@ -4183,14 +4312,32 @@ small as a letter's the runs along the walls that join them are much of
 the plastic, and they are not always taken along the same wall.
 
 Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`,
-`concentric`, `spiralinset`, `adaptivecubic`, `supportcubic` and
-`lightning`. `fill_multiline` above one,
-`gyroid_optimized`, `sparse_infill_rotate_template`,
+`concentric` and `spiralinset`. `sparse_infill_rotate_template`,
 `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and
 not followed, and `line` is noted as laid like `rectilinear`; the
 adaptive forms of the gyroid and corner smoothing are not looked at.
+
+The older tree styles, 2026-12-22, against the C++ slicer at the pin
+(four-filament U1 project; support and dense layers in m, from the
+G-code; branches 2 mm across, `max_bridge_length` and
+`independent_support_layer_height` 0, which both slicers then lay alike):
+
+| Part | Style | Support, ref / here | Dense, ref / here |
+| --- | --- | --- | --- |
+| `mushroom` | slim | 11.08 / 11.39 | 2.12 / 2.12 |
+|  | strong | 20.02 / 19.63 | 2.12 / 2.12 |
+|  | hybrid | 20.76 / 20.76 | 2.02 / 2.02 |
+| `onpart`, over the part | slim | 20.19 / 20.08 | 2.65 / 2.65 |
+|  | strong | 22.19 / 21.79 | 2.74 / 2.74 |
+|  | hybrid | 20.81 / 20.70 | 2.71 / 2.71 |
+| 3DBenchy | slim | 44.13 / 43.83 | 1.26 / 1.20 |
+|  | strong | 70.63 / 70.56 | 1.36 / 1.33 |
+|  | hybrid | 47.07 / 46.11 | 1.26 / 1.20 |
+| Stanford bunny | slim | 74.50 / 74.61 | 3.91 / 3.94 |
+|  | strong | 135.81 / 136.00 | 4.02 / 4.04 |
+|  | hybrid | 75.24 / 75.38 | 3.98 / 4.02 |
 
 Tree supports, 2026-11-11, after the port of the organic trees, against
 the C++ slicer (U1 presets unless said; support and dense layers in m,

@@ -225,7 +225,6 @@ const SILENT: &[Silent] = &[
     silent("process_nozzle_line_widths", Blank),
     silent("line_width_nozzle_diameter", Blank),
     silent("print_extruder_nozzle_diameter", Blank),
-    silent("nozzle_diameter_override", Blank),
     silent("nozzle_layer_height", Blank),
     silent("nozzle_filament_tool", Blank),
     silent("filament_nozzle_variants", Blank),
@@ -235,7 +234,6 @@ const SILENT: &[Silent] = &[
     silent("extruder_rack_nozzle_override", Blank),
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
-    silent("filament_side_pin", Blank),
     // Rack hotends taken one by one as extruders (Bambu Lab H3C): the
     // pre-cooling, tool change and time estimate of GCode.cpp,
     // PreCoolingInjector.cpp and GCodeProcessor.cpp. The reference also
@@ -244,19 +242,6 @@ const SILENT: &[Silent] = &[
     // settings.
     silent("handle_hotend_as_extruder", Is("0")),
     // Support.
-    // Print.cpp `resolve_support_interface_temperatures`: the interface
-    // filament printed at this temperature, only where it prints nothing
-    // but support, so never with one filament printing.
-    silent("support_interface_nozzle_temperature", Is("0")).many(Many::Printing),
-    // SupportParameters.hpp l.237: woven interface layers.
-    gate(
-        "support_interface_interlock",
-        Is("0"),
-        &[
-            "support_interface_interlock_beam_lines",
-            "support_interface_interlock_layers",
-        ],
-    ),
     // Stabilizers.cpp: read here only to keep vase mode and arranging
     // right; no stabilizer is built.
     gate(
@@ -592,8 +577,8 @@ mod tests {
     #[test]
     fn the_older_tree_styles_brim_is_not_said_for_organic_trees() {
         // The reference reads them only in the older styles' generator,
-        // which support_style's own note covers (measured: the same
-        // G-code for tree(auto) with either set otherwise).
+        // as this engine does (measured: the same G-code for tree(auto)
+        // with either set otherwise).
         let set = Settings::from_json(
             r#"{"tree_support_auto_brim": "0", "tree_support_brim_width": "10"}"#,
         )
@@ -697,8 +682,8 @@ mod tests {
     /// said by another setting's note, by the classes of the settings
     /// audit of 2026-11-16 (each judged from the reference's code).
     mod allowed {
-        /// Said by another setting's note, or refused: lightning, lockedzag, brim ears,
-        /// older tree styles, support filaments, interlocking beams, two-nozzle
+        /// Said by another setting's note, or refused: lockedzag, brim ears, older
+        /// tree styles, support filaments, interlocking beams, two-nozzle
         /// Bambu printers, adaptive bed mesh.
         pub const NOTED: &[&str] = &[
             "adaptive_bed_mesh_margin",
@@ -744,9 +729,6 @@ mod tests {
             "interlocking_boundary_avoidance",
             "interlocking_depth",
             "interlocking_orientation",
-            "lightning_overhang_angle",
-            "lightning_prune_angle",
-            "lightning_straightening_angle",
             "locked_skeleton_infill_pattern",
             "locked_skin_infill_pattern",
             "long_retractions_when_ec",
@@ -774,15 +756,6 @@ mod tests {
             // WipeTower2.cpp: with enable_pre_heating and
             // filament_pre_cooling_temperature.
             "tower_precool_max_time",
-            // Read only by the older tree styles' generator
-            // (TreeSupport.cpp l.2500, `draw_circles`), which organic
-            // trees never reach (`TreeSupport::generate` hands them to
-            // TreeSupport3D first): said by support_style's note.
-            "tree_support_auto_brim",
-            "tree_support_branch_angle",
-            "tree_support_branch_diameter",
-            "tree_support_branch_distance",
-            "tree_support_brim_width",
         ];
         /// Changing nothing in the G-code or the slice: the GUI, the network, preset
         /// choice, showcase rendering, file names, cost and time estimates, warnings.
@@ -918,7 +891,7 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 18] = [
+    const PARTLY: [&str; 17] = [
         // Read for Bambu printers of two nozzles alone.
         "enable_pre_heating",
         "stabilizer_supports",
@@ -934,7 +907,6 @@ mod tests {
         // Followed or refused on nozzles of two sizes (`crate::nozzle_process`),
         // said on nozzles of one.
         "line_width_nozzle_diameter",
-        "nozzle_diameter_override",
         "nozzle_process_edits",
         "nozzle_process_presets",
         "nozzle_region_values",

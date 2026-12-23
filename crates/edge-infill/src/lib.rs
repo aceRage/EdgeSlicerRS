@@ -18,13 +18,17 @@ mod curves;
 mod cxx_sort;
 mod fill;
 mod growth;
+mod hooks;
 mod internal_bridges;
 mod ironing;
+mod lightning;
 pub mod lines;
 mod narrow;
+mod octree;
 mod rectilinear;
 mod reinforce;
 mod settings;
+mod side_by_side;
 mod smooth;
 mod support_base;
 mod surfaces;
@@ -38,14 +42,18 @@ pub use fill::{
 };
 pub use growth::{Growth, GrowthDirection};
 pub use internal_bridges::{
-    BridgeDirection, InternalBridgeFilter, OverInfill, bridge_over_infill_by,
-    second_internal_bridges,
+    BridgeDirection, InternalBridgeFilter, OverInfill, WorthBridging, bridge_over_infill_by,
+    second_internal_bridges, worth_bridging,
 };
 pub use ironing::{
     FlowRamp, IronedLayer, IronedSurface, Ironing, IroningPattern, IroningSettings, IroningType,
     exposed, iron, iron_ramped, ironing_areas,
 };
+pub use lightning::{
+    Lightning, LightningHow, LightningLayer, LightningObject, sparse_under_bridges,
+};
 pub use narrow::NarrowFill;
+pub use octree::{OctreeLayer, OctreeObject, OctreeSpacing, Octrees, Triangle};
 pub use reinforce::{Column, Reinforcement, reinforced, split_reinforced};
 pub use settings::{
     ExtraBridgeLayer, InfillSettings, Pattern, extra_solid_layer, steady_direction,

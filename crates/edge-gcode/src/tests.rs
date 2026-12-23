@@ -7989,3 +7989,47 @@ fn tools_kept_hot_all_take_the_second_layers_temperature() {
     assert_eq!(changes(None), ["M104 S210 T0", "M104 S240 T1"]);
     assert_eq!(changes(Some(-150.0)), ["M104 S240 T1"]);
 }
+
+/// A list named without an index is the tool's in use when the template is
+/// run, not the first one's (PlaceholderParser.cpp `current_extruder_id`).
+#[test]
+fn a_layers_own_gcode_reads_the_entry_of_the_tool_in_use() {
+    let mut settings = two_tools(Some(CHANGE));
+    for tool in &mut settings {
+        tool.variables
+            .set_list("nozzle_temperature", vec![Value::Int(210), Value::Int(240)]);
+        tool.before_layer_change_gcode = Some(";BEFORE {nozzle_temperature}".into());
+        tool.layer_change_gcode = Some(";AFTER [nozzle_temperature]".into());
+    }
+    let text = in_filaments(&[&[0, 1], &[1], &[1, 0], &[0]], &settings).0;
+    let said = |start: &str| -> Vec<String> {
+        (text.lines())
+            .filter_map(|line| line.strip_prefix(start))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(said(";BEFORE "), ["210", "240", "240", "210"]);
+    assert_eq!(said(";AFTER "), ["210", "240", "240", "210"]);
+}
+
+/// On a printer of two nozzles a temperature names the nozzle, as the
+/// printer numbers them, and not the filament.
+#[test]
+fn a_second_layers_temperature_is_for_the_nozzle_in_use() {
+    let settings = two_nozzles().map(|filament| PrintSettings {
+        nozzle_temperature_initial_layer: filament.nozzle_temperature + 10.0,
+        ..filament
+    });
+    // Filaments 1 and 3 are on the left nozzle, which is T1; 2 on T0.
+    for (filament, first, second) in [
+        (0, "M104 S230 T1 ; set nozzle temperature", "M104 S220 T1"),
+        (1, "M104 S240 T0 ; set nozzle temperature", "M104 S230 T0"),
+        (2, "M104 S250 T1 ; set nozzle temperature", "M104 S240 T1"),
+    ] {
+        let text = in_filaments(&[&[filament], &[filament]], &settings).0;
+        let named: Vec<&str> = (text.lines())
+            .filter(|line| line.starts_with("M104 S2") && line.contains(" T"))
+            .collect();
+        assert_eq!(named, [first, second], "filament {filament}");
+    }
+}

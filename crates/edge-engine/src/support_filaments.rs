@@ -16,18 +16,55 @@ use crate::flush_into_support::Taken;
 
 /// Takes the filament each line is asked to be laid in off the lines
 /// (`edge_support::generate_with`), those above `count` the first, as the
-/// reference has it (PrintObject.cpp `clamp_exturder_to_default`).
-pub(crate) fn taken(supports: &mut [Vec<ExtrusionPath>], count: usize) -> Vec<Vec<usize>> {
+/// reference has it (PrintObject.cpp `clamp_exturder_to_default`). The
+/// body's stripes in woven layers are asked for in `woven` where no
+/// filament is chosen for them: a layer of nothing but supports has only
+/// the dense layers' in use (ToolOrdering.cpp, `interlock_woven`).
+pub(crate) fn taken(
+    supports: &mut [Vec<ExtrusionPath>],
+    count: usize,
+    woven: usize,
+) -> Vec<Vec<usize>> {
     (supports.iter_mut())
         .map(|lines| {
             (lines.iter_mut())
-                .map(|line| match std::mem::take(&mut line.part) as usize {
+                .map(|line| match std::mem::take(&mut line.part) {
+                    edge_support::WOVEN => woven,
+                    asked => asked as usize,
+                })
+                .map(|asked| match asked {
                     beyond if beyond > count => 1,
                     asked => asked,
                 })
                 .collect()
         })
         .collect()
+}
+
+/// Which lines are the body's stripes in woven layers, before [`taken`]
+/// takes that off them.
+pub(crate) fn woven(supports: &[Vec<ExtrusionPath>]) -> Vec<Vec<bool>> {
+    (supports.iter())
+        .map(|lines| (lines.iter().map(|line| line.part == edge_support::WOVEN)).collect())
+        .collect()
+}
+
+/// The filament a part's supports are woven with where none is chosen for
+/// their body: the first of `model`, those it is printed in, that is not
+/// their dense layers' and does not dissolve; 0 for any without one.
+pub(crate) fn weaves_with(
+    settings: &Settings,
+    model: impl IntoIterator<Item = usize>,
+) -> Result<usize, ConfigError> {
+    let dense = settings.integer("support_interface_filament")?.unwrap_or(0);
+    let soluble = settings.texts("filament_soluble").unwrap_or_default();
+    Ok((model.into_iter())
+        .filter(|filament| {
+            *filament as i64 != dense
+                && (soluble.get(filament.wrapping_sub(1))).is_none_or(|own| own.trim() != "1")
+        })
+        .min()
+        .unwrap_or(0))
 }
 
 /// What each support line may be laid in.
@@ -225,6 +262,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_woven_stripe_is_laid_in_what_the_part_is_printed_in() {
+        let mut lines = vec![vec![
+            line(Role::Support, edge_support::WOVEN),
+            line(Role::Support, 0),
+            line(Role::SupportInterface, 2),
+            line(Role::SupportInterface, 9),
+        ]];
+        assert_eq!(woven(&lines), [[true, false, false, false]]);
+        assert_eq!(taken(&mut lines, 4, 3), [[3, 0, 2, 1]]);
+        assert!(lines[0].iter().all(|line| line.part == 0));
+        // Not in the dense layers' own, nor in one that dissolves.
+        let plate = plate("0", "1", ["0", "1", "0"]);
+        assert_eq!(weaves_with(&plate, [3, 1, 2]).unwrap(), 3);
+        assert_eq!(weaves_with(&plate, [1, 2]).unwrap(), 0);
+    }
+
     fn plate(body: &str, dense: &str, soluble: [&str; 3]) -> Settings {
         let mut plate = Settings::default();
         plate.insert("support_filament", Value::One(body.to_owned()));
@@ -325,6 +379,18 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_printed_in_a_pass_with_another_finds_its_own_turns() {
+        let plate = plate("3", "2", ["0"; 3]);
+        let supports = vec![vec![line(Role::Support, 0), line(Role::SupportInterface, 0)]; 2];
+        let entries = [(0, 2), (1, 2), (0, 3), (1, 3)];
+        let asked = vec![vec![3, 2]; 2];
+        let mut tools = Tools::new(&supports, Vec::new(), asked, &plate, &[]).unwrap();
+        tools.settle(&supports, &|_| vec![2, 3], &|_, _| Taken::default());
+        let turns = tools.turns(&supports, &entries.map(|(layer, own)| (layer, own, false)));
+        assert_eq!(turns, [[2, 0], [3, 1]]);
+    }
+
+    #[test]
     fn any_filament_is_one_that_does_not_dissolve() {
         let entries = [(0, 1), (0, 2)];
         let plain = plate("0", "0", ["0"; 3]);
@@ -339,7 +405,7 @@ mod tests {
             line(Role::Support, 5),
             line(Role::SupportInterface, 2),
         ]];
-        assert_eq!(taken(&mut supports, 3), [vec![1, 2]]);
+        assert_eq!(taken(&mut supports, 3, 0), [vec![1, 2]]);
         assert!(supports[0].iter().all(|line| line.part == 0));
     }
 }

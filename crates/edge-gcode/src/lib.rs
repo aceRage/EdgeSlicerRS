@@ -2231,8 +2231,24 @@ impl Writer<'_> {
         }
     }
 
+    /// The `T` of a temperature for `filament`: its own number where each
+    /// has a tool, and on a Bambu Lab printer of two nozzles that of the
+    /// nozzle it prints from, as the printer numbers them: `T2` is no nozzle
+    /// there, and `T1` may be the other one (GCode.cpp
+    /// `temperature_tool_for_filament`).
+    fn heater(&self, filament: usize) -> usize {
+        let Some(map) = &self.settings.plate.nozzles else {
+            return filament;
+        };
+        let extruder = map.extruder(filament);
+        (self.variables.list("physical_extruder_map"))
+            .and_then(|list| list.get(extruder)?.to_string().trim().parse().ok())
+            .unwrap_or(extruder)
+    }
+
     /// Which nozzle a temperature is for, where it is said.
     fn nozzle_word(&self, tool: usize) -> String {
+        let tool = self.heater(tool);
         match (
             self.all.len() > 1 && !self.settings.single_nozzle,
             self.settings.reprap,
@@ -2255,6 +2271,8 @@ impl Writer<'_> {
         let waiting = (self.file.filaments.iter())
             .map(|filament| filament - 1)
             .filter(|tool| *tool < self.all.len() && !self.settings.single_nozzle)
+            // The other of two nozzles is heated at its own change.
+            .filter(|_| self.settings.plate.nozzles.is_none())
             .filter(|tool| *tool != active)
             .map(|tool| {
                 let own = &self.all[tool];
@@ -3864,7 +3882,8 @@ impl Writer<'_> {
         if let Some(calibration) = &s.calibration {
             // The tool is named as the second layer's temperature names
             // it (GCodeWriter.cpp `set_temperature`).
-            let tool = (self.all.len() > 1 && !s.single_nozzle).then_some(self.state.tool);
+            let tool =
+                (self.all.len() > 1 && !s.single_nozzle).then(|| self.heater(self.state.tool));
             let text = calib::at_layer(calibration, index, self.layer_count, layer.z, tool);
             self.out.extend_from_slice(text.as_bytes());
             let corner =
@@ -3977,7 +3996,8 @@ impl Writer<'_> {
                     writeln!(
                         self.out,
                         "M104 S{:.0} T{}",
-                        s.nozzle_temperature, self.state.tool
+                        s.nozzle_temperature,
+                        self.heater(self.state.tool)
                     )?;
                 } else {
                     writeln!(self.out, "M104 S{:.0}", s.nozzle_temperature)?;

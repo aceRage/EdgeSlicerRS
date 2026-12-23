@@ -2122,7 +2122,7 @@ fn listed_per_nozzle(settings: &Settings, key: &str) -> bool {
             return (settings.texts(key))
                 .is_some_and(|texts| texts.iter().any(|text| !text.trim().is_empty()));
         }
-        "filament_rack_nozzle_diameter" | "filament_rack_nozzle_slot" => {
+        "filament_rack_nozzle_diameter" | "filament_rack_nozzle_slot" | "filament_side_pin" => {
             return (settings.texts(key)).is_some_and(|texts| {
                 texts
                     .iter()

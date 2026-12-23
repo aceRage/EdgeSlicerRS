@@ -123,18 +123,59 @@ function showPrinterBlock() {
   const diameter = $('nozzle-diameter');
   fill(diameter, variants, selected ? selected.variant : null, variants.map((variant) => `${variant}mm`));
   diameter.disabled = !onPreset || variants.length < 2;
-  const sizes = printer ? printer.nozzle_diameter || [] : [];
-  const several = sizes.length > 1;
+  const fitted = state.settled.nozzles;
+  const several = Boolean(fitted);
   $('nozzle-title').textContent = several ? t('Nozzles') : t('Nozzle');
-  const bambu = printer && (printer.vendor === 'BBL' || (printer.model || '').startsWith('Bambu Lab'));
   $('nozzle-tiles').hidden = !several;
-  $('nozzle-tiles').replaceChildren(...(several ? sizes : []).map((size, index) => {
-    const name = sizes.length === 2 && bambu ? ['L', 'R'][index] : `T${index + 1}`;
-    const tile = el('span', { className: 'nozzle-tile', title: `${name}: ${size} mm` },
-      el('small', { textContent: name }), el('b', { textContent: String(size) }));
-    return tile;
-  }));
+  $('nozzle-tiles').replaceChildren(...(several ? fitted.tiles : []).map((tile, index) => nozzleTile(fitted, tile, index)));
   $('nozzles').hidden = !(printer && (variants.length || several));
+}
+
+// What a nozzle's flow is called (ExtruderSettingsDialog.cpp
+// `nozzle_type_name`) and, on its tile, in short (NozzleStripModel.cpp
+// `nozzle_flow_short`).
+const flowName = (flow) => (flow === 'High Flow' ? t('High Flow') : flow === 'Standard' ? t('Standard') : flow);
+const flowShort = (flow) => (flow === 'Standard' ? 'Std' : flow === 'High Flow' ? 'HF' : flow);
+
+// One nozzle of several: its name, size and flow, a dot in the colour of
+// each filament that prints from it, and a menu that sets it in this
+// project (Plater.cpp `refresh_nozzle_strip`, `on_nozzle_tile_clicked`).
+function nozzleTile(fitted, tile, index) {
+  const colours = (state.project && state.project.colours) || [];
+  const about = [`${tile.name}: ${tile.size} mm, ${flowName(tile.flow)}`];
+  if (tile.filaments.length) about.push(fmt(t('Filaments on this nozzle: %s'), tile.filaments.join(', ')));
+  about.push(t('Click to change the nozzle.'));
+  const node = el('button', { type: 'button', className: tile.own ? 'nozzle-tile own' : 'nozzle-tile', title: about.join('\n') },
+    el('small', { textContent: tile.label }),
+    el('b', { textContent: tile.size }),
+    el('i', { textContent: flowShort(tile.flow) }),
+    el('span', { className: 'dots' }, ...tile.filaments.map((filament) => el('span', { style: `background:${dotColour(colours[filament - 1])}` }))));
+  node.setAttribute('aria-haspopup', 'menu');
+  node.setAttribute('aria-label', about.slice(0, -1).join('. '));
+  node.addEventListener('click', () => {
+    const box = node.getBoundingClientRect();
+    const set = (change) => () => attempt(() => setNozzle({ nozzle: index + 1, ...change }));
+    showMenu(box.left, box.bottom + 4, [
+      ...fitted.sizes.map((size) => [`${size} mm`, set({ size }), { checked: size === tile.size }]),
+      null,
+      ...fitted.flows.map((flow) => [flowName(flow), set({ flow }), { checked: flow === tile.flow }]),
+    ]);
+  });
+  return node;
+}
+const dotColour = (colour) => (/^#[0-9a-f]{6}/i.test(colour || '') ? colour.slice(0, 7) : 'var(--text-3)');
+
+async function setNozzle(change) {
+  const id = activeId();
+  const project = await call('nozzle_set', { project: id, ...change });
+  if (project.id !== activeId()) return;
+  state.project = project;
+  await showSidebar();
+  await showStage();
+  await refreshStrip();
+  // The tile was made anew: the keys go on from where they were.
+  const again = $('nozzle-tiles').children[change.nozzle - 1];
+  if (again) again.focus();
 }
 
 // Puts the project shown on a printer and shows what came of it: the

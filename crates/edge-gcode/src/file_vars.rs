@@ -162,6 +162,13 @@ impl Writer<'_> {
         if live {
             self.tell_filaments();
         }
+        // A list named without an index gives the entry of the tool in use,
+        // or of the one the caller says (GCode.cpp `placeholder_parser_process`,
+        // nearly always given `m_writer.extruder()->id()`).
+        let given = self.variables.extruder();
+        if given.is_none() {
+            self.variables.set_extruder(Some(self.state.tool as i64));
+        }
         let text = match keep {
             Keep::Outputs => edge_template::expand_outputs(
                 template,
@@ -170,6 +177,7 @@ impl Writer<'_> {
             ),
             Keep::All => edge_template::expand_mut(template, &mut self.variables),
         };
+        self.variables.set_extruder(given);
         let text = text.map_err(|source| GcodeError::Template { name, source })?;
         if live {
             self.hear_filaments()

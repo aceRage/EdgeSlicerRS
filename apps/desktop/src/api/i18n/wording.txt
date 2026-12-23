@@ -630,6 +630,13 @@ Please input valid values:\n0 <= minimum < maximum <= 100\nlength >= 10 mm	GUI/c
 Marks every 20%% would be less than 10 mm apart: use a length of at least %1% mm.	GUI/calib_dlg.cpp:1965
 A band %1% mm long makes a test %2% mm long, which does not fit on the bed. Use at most %3% mm.	GUI/calib_dlg.cpp:1980
 The two-band ironing flow test does not fit on the bed in Y. Use a printer with a deeper bed.	GUI/calib_dlg.cpp:1987
+# The nozzle tiles of the Printer section (ui/printers.js).
+Click to change the nozzle.	GUI/Plater.cpp:6160
+Print on nozzle	GUI/GUI_Factories.cpp:2779
+(its own)	GUI/GUI_Factories.cpp:2769
+The nozzle (tool) this filament prints on. It slices with that nozzle's diameter, line widths and process.	GUI/GUI_Factories.cpp:2780
+Print on	GUI/GUI_Factories.cpp:2824
+High Flow	GUI/ExtruderSettingsDialog.cpp:162
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -643,6 +650,8 @@ Collapse all groups
 Drag to widen or narrow the sidebar; double-click for its usual width
 EdgeSlicerRS
 Expand all groups
+Filaments on this nozzle: %s
+The side (nozzle) this filament prints on.
 Fit bed
 Fit part
 Fold or unfold the legend

@@ -958,6 +958,7 @@ zaa_speed_scaling = 1
 ?default_print_profile
 ?filament_vendor
 ?host_type
+?nozzle_diameter_override
 ?pellet_flow_coefficient
 ?pellet_modded_printer
 ?printer_variant

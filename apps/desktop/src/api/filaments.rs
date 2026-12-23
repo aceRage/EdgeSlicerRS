@@ -153,7 +153,8 @@ impl Session {
     /// an edit starts from what is sliced. None for any other project.
     ///
     /// **Differs** from the reference's window, which gives such a project
-    /// the default 280 mm³ from each to each when it opens it (PresetBundle.cpp `load_config_file_config`, `project_config`
+    /// the default 280 mm³ from each to each when it
+    /// opens it (PresetBundle.cpp `load_config_file_config`, `project_config`
     /// from the defaults) and works volumes out only when a colour changes,
     /// a filament is added or "Re-calculate" is pressed: it shows, slices
     /// and saves those. The app slices what the command line
@@ -364,6 +365,20 @@ impl Session {
                     .set_filament_colour(bed.as_ref(), filament()?, colour, basis.as_ref())
                     .map_err(|e| e.to_string())?;
                 "Change Filament Color"
+            }
+            // "Print on nozzle", "Print on": 0 for its own, or automatic.
+            "nozzle" => {
+                let basis = self.basis(&choices, stage.file.as_deref())?;
+                let choice =
+                    super::nozzles::choice(&choices, &basis).ok_or("the printer has one nozzle")?;
+                let nozzle = whole(args, "nozzle")? as usize;
+                model
+                    .set_filament_nozzle(bed.as_ref(), filament()?, nozzle, choice)
+                    .map_err(|e| e.to_string())?;
+                match choice {
+                    edge_engine::NozzleChoice::Tools(_) => "Print on nozzle",
+                    edge_engine::NozzleChoice::Sides => "Print on",
+                }
             }
             "flush" => {
                 let matrix: Vec<f64> = args

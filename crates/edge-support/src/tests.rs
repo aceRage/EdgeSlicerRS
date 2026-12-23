@@ -400,8 +400,8 @@ fn settings_are_read_and_what_is_not_done_is_said() {
             "independent_support_layer_height": "1", "support_style": "tree_slim"}"#,
     );
     assert_eq!(tree.unsupported.len(), 1, "{:?}", tree.unsupported);
-    assert!(tree.unsupported[0].contains("organic trees are built"));
-    assert_eq!(tree.tree_branch_distance, 1.0);
+    assert!(tree.unsupported[0].starts_with("independent_support_layer_height"));
+    assert_eq!(tree.style, Style::OlderTree(OlderTree::Slim));
     // Supports only where enforcers and paint ask are followed.
     let manual = read(r#"{"enable_support": "1", "support_type": "normal(manual)"}"#);
     assert!(manual.enabled && !manual.auto && manual.unsupported.is_empty());
@@ -1602,4 +1602,359 @@ fn a_supports_islands_are_what_its_lines_cover() {
     let supports = made(&rafted(3), Some(&raft));
     assert!(supports.islands[..2].iter().all(Vec::is_empty));
     assert!(area(&supports.islands[2]) > 100.0);
+}
+
+/// The contact layer of a raft shelters moves for normal supports and
+/// organic trees; under the older tree styles no layer of it does
+/// (GCode.cpp `needs_retraction` asks a tree's `base_areas`).
+#[test]
+fn an_older_trees_raft_shelters_no_move() {
+    let layers = tall_mushroom();
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    let centre = Point2::from_mm(5.0, 5.0);
+    let none = Annotations::default();
+    for style in ["tree_slim", "tree_strong", "tree_hybrid"] {
+        let settings = SupportSettings {
+            raft_layers: 3,
+            ..older(style)
+        };
+        let raft = plan(&settings);
+        let made = generate_with(&slices, centre, 0.2, 0.2, &settings, &none, Some(&raft)).unwrap();
+        assert_eq!(made.islands.len(), raft.count() + layers.len());
+        assert!(made.lines[..3].iter().all(|layer| !layer.is_empty()));
+        assert!(made.islands[..raft.count()].iter().all(Vec::is_empty));
+        assert!(made.islands.iter().any(|layer| !layer.is_empty()));
+    }
+}
+
+/// The gap over an older tree's supports takes as many whole layers as
+/// `support_top_z_distance` asks, not one of any height (TreeSupport.cpp
+/// `plan_layer_heights`). In the reference a 30 mm cap at 10 mm has its
+/// supports end 0.2, 0.32, 0.24, 0.24 and 0.28 mm under it at these heights.
+#[test]
+fn the_gap_over_an_older_tree_is_as_high_as_asked() {
+    let square = |size: f64| {
+        let points = [(-size, -size), (size, -size), (size, size), (-size, size)]
+            .map(|(x, y)| Point2::from_mm(x, y))
+            .to_vec();
+        ExPolygon {
+            contour: Polygon { points },
+            holes: Vec::new(),
+        }
+    };
+    let (post, cap) = (vec![square(5.0)], vec![square(15.0)]);
+    let none = Annotations::default();
+    let centre = Point2 { x: 0, y: 0 };
+    for (height, gap) in [(0.2, 1), (0.16, 2), (0.12, 2), (0.08, 3), (0.28, 1)] {
+        let under = (10.0 / height) as usize;
+        let slices: Vec<&[ExPolygon]> = std::iter::repeat_n(&post[..], under)
+            .chain(std::iter::repeat_n(&cap[..], 5))
+            .collect();
+        for style in ["tree_slim", "tree_strong", "tree_hybrid"] {
+            let made =
+                generate_with(&slices, centre, height, height, &older(style), &none, None).unwrap();
+            let top = made.lines.iter().rposition(|lines| !lines.is_empty());
+            assert_eq!(top, Some(under - 1 - gap), "{style} at {height}");
+        }
+    }
+}
+
+/// The project the reference's lengths below were measured on: a 10 mm post
+/// 10 mm high under a 30 mm cap, all in the middle of the bed.
+fn older(style: &str) -> SupportSettings {
+    let json = r#"{"enable_support": "1", "support_type": "tree(auto)", "line_width": "0.42",
+        "support_style": "STYLE",
+        "support_line_width": "0.42", "initial_layer_line_width": "0.5",
+        "max_bridge_length": "0", "independent_support_layer_height": "0",
+        "support_top_z_distance": "0.2", "support_bottom_z_distance": "0.2",
+        "support_interface_top_layers": "2", "support_interface_bottom_layers": "2",
+        "support_interface_spacing": "0.5", "support_base_pattern_spacing": "2.5",
+        "support_object_xy_distance": "0.35", "support_threshold_angle": "30",
+        "tree_support_branch_diameter": "2", "tree_support_branch_angle": "45",
+        "tree_support_branch_distance": "5", "tree_support_wall_count": "0",
+        "raft_first_layer_density": "90%", "raft_first_layer_expansion": "2",
+        "raft_contact_distance": "0.1", "nozzle_diameter": ["0.4"]}"#;
+    let settings = Settings::from_json(&json.replace("STYLE", style)).unwrap();
+    let read = SupportSettings::from_settings(&settings).unwrap();
+    assert!(read.unsupported.is_empty(), "{:?}", read.unsupported);
+    read
+}
+
+fn post_and_cap() -> Vec<Vec<ExPolygon>> {
+    let mut layers = vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 50];
+    layers.extend(vec![vec![rect(-15.0, -15.0, 15.0, 15.0)]; 20]);
+    layers
+}
+
+fn laid_by(layers: &[Vec<ExPolygon>], settings: &SupportSettings) -> Vec<Vec<ExtrusionPath>> {
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    generate(&slices, Point2::from_mm(0.0, 0.0), 0.25, 0.2, settings).unwrap()
+}
+
+/// Millimetres of line on some layers, by the reference's own G-code for the
+/// same project. Where branches run together differs a little in the two
+/// that lean, so their bodies are held to a tenth; what is dense, and the
+/// whole of `tree_hybrid`, to a two-hundredth.
+#[test]
+fn the_older_tree_styles_lay_what_the_reference_lays() {
+    let body = |layers: [f64; 6]| [0, 1, 20, 30, 40, 46].into_iter().zip(layers);
+    for (style, lines, dense, within) in [
+        (
+            "tree_slim",
+            [1138.0, 112.0, 186.0, 234.0, 349.0, 386.0],
+            [1117.0, 1003.0],
+            0.12,
+        ),
+        (
+            "tree_strong",
+            [1712.0, 399.0, 381.0, 440.0, 434.0, 397.0],
+            [1117.0, 1000.0],
+            0.08,
+        ),
+        (
+            "tree_hybrid",
+            [2204.0, 403.0, 403.0, 403.0, 403.0, 403.0],
+            [1038.0, 982.0],
+            0.005,
+        ),
+    ] {
+        let found = laid_by(&post_and_cap(), &older(style));
+        for (layer, wanted) in body(lines) {
+            let has = laid(&found[layer], Role::Support);
+            assert!(
+                (has / wanted - 1.0).abs() < within,
+                "{style}, layer {layer}: {has} mm, not {wanted}"
+            );
+            assert_eq!(laid(&found[layer], Role::SupportInterface), 0.0);
+        }
+        for (layer, wanted) in [47, 48].into_iter().zip(dense) {
+            let has = laid(&found[layer], Role::SupportInterface);
+            assert!(
+                (has / wanted - 1.0).abs() < 0.005,
+                "{style}, layer {layer}: {has} mm, not {wanted}"
+            );
+            assert_eq!(laid(&found[layer], Role::Support), 0.0);
+        }
+        // One layer of air under the cap, and none of it in the post.
+        assert!(found[49..].iter().all(Vec::is_empty), "{style}");
+        for (layer, paths) in found[..49].iter().enumerate() {
+            let apart = (points(paths))
+                .map(|(x, y)| (x.abs() - 5.0).max(y.abs() - 5.0))
+                .fold(f64::MAX, f64::min);
+            assert!(apart > 0.35, "{style}, layer {layer}: {apart} mm away");
+        }
+    }
+}
+
+#[test]
+fn the_older_tree_styles_are_the_same_every_time_and_move_with_the_part() {
+    let moved = |by: (f64, f64)| -> Vec<Vec<ExPolygon>> {
+        let there = |x: f64, y: f64| (x + by.0, y + by.1);
+        let square = |half: f64| {
+            let ((x0, y0), (x1, y1)) = (there(-half, -half), there(half, half));
+            vec![rect(x0, y0, x1, y1)]
+        };
+        let mut layers = vec![square(5.0); 50];
+        layers.extend(vec![square(15.0); 20]);
+        layers
+    };
+    for style in ["tree_slim", "tree_strong", "tree_hybrid"] {
+        let settings = older(style);
+        let once = laid_by(&moved((0.0, 0.0)), &settings);
+        assert_eq!(once, laid_by(&moved((0.0, 0.0)), &settings));
+        let layers = moved((100.0, 50.0));
+        let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+        let middle = Point2::from_mm(100.0, 50.0);
+        let there = generate(&slices, middle, 0.25, 0.2, &settings).unwrap();
+        for (here, there) in once.iter().zip(&there) {
+            for (a, b) in points(here).zip(points(there)) {
+                assert!((a.0 + 100.0 - b.0).abs() < 1e-6 && (a.1 + 50.0 - b.1).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+/// The foot of a branch is as wide as its height asks for, unless a width
+/// is given.
+#[test]
+fn an_older_trees_brim_follows_its_settings() {
+    let foot = |auto: bool, width: f64| {
+        let settings = SupportSettings {
+            tree_auto_brim: auto,
+            tree_brim_width: width,
+            ..older("tree_slim")
+        };
+        laid(&laid_by(&post_and_cap(), &settings)[0], Role::Support)
+    };
+    let (own, narrow, wide) = (foot(true, 3.0), foot(false, 1.0), foot(false, 3.0));
+    assert!(narrow < wide, "{narrow} mm, then {wide}");
+    assert_eq!(own, foot(true, 8.0));
+    assert!(own != wide);
+}
+
+/// The reference's raft for `tree_hybrid`, three layers of it: 2992 mm on
+/// the bed, two dense layers of 2593 mm in all, more of it under the
+/// supports' body than beside it, then the bodies again in the part's gap.
+#[test]
+fn a_raft_under_an_older_tree_is_as_good_as_solid_under_its_body() {
+    let settings = SupportSettings {
+        raft_layers: 3,
+        ..older("tree_hybrid")
+    };
+    let found = on_raft(&post_and_cap(), &settings);
+    let of = |layer: usize| {
+        (
+            laid(&found[layer], Role::Support),
+            laid(&found[layer], Role::SupportInterface),
+        )
+    };
+    let near = |found: f64, wanted: f64, within: f64| {
+        assert!(
+            (found / wanted - 1.0).abs() < within,
+            "{found} mm, not {wanted}"
+        );
+    };
+    near(of(0).0, 2992.0, 0.005);
+    for layer in [1, 2] {
+        let (under, beside) = of(layer);
+        near(under + beside, 2593.0, 0.05);
+        assert!(under > 3.0 * beside);
+    }
+    near(of(3).0, 982.0, 0.06);
+    assert_eq!(of(3).1, 0.0);
+}
+
+/// Each part's own number of dense layers counts for what is under it.
+#[test]
+fn older_trees_go_by_each_parts_dense_layers() {
+    let object = older("tree_hybrid");
+    let own = SupportSettings {
+        interface_top_layers: 4,
+        ..object.clone()
+    };
+    let half = |x0: f64, x1: f64| vec![rect(x0, -30.0, x1, 30.0)];
+    let layers = post_and_cap();
+    let groups = [(object.clone(), half(-30.0, 0.0)), (own, half(0.0, 30.0))]
+        .map(|(settings, mask)| PartGroup {
+            settings,
+            mask: vec![mask; layers.len()],
+        })
+        .to_vec();
+    let annotations = Annotations {
+        groups,
+        ..Annotations::default()
+    };
+    let found = annotated(&layers, &object, &annotations);
+    // Clear of where the two meet by a millimetre.
+    let dense = |layer: usize, right: bool| {
+        (found[layer].iter())
+            .filter(|path| path.role == Role::SupportInterface)
+            .flat_map(|path| &path.points)
+            .map(|point| if right { point.x } else { -point.x })
+            .filter(|away| *away > scaled(1.0))
+            .count()
+    };
+    let top = (0..found.len())
+        .rfind(|layer| !found[*layer].is_empty())
+        .unwrap();
+    assert!(dense(top, false) > 0 && dense(top, true) > 0);
+    assert_eq!(dense(top - 3, false), 0);
+    assert!(dense(top - 3, true) > 0);
+    assert_eq!(dense(top - 4, true), 0);
+}
+
+/// The bodies of the older trees shelter the moves between their lines,
+/// each its own; the dense layers and a raft's layers shelter none.
+#[test]
+fn an_older_trees_islands_are_its_bodies() {
+    let layers = post_and_cap();
+    for style in [OlderTree::Slim, OlderTree::Strong, OlderTree::Hybrid] {
+        let name = format!("tree_{}", format!("{style:?}").to_lowercase());
+        for raft_layers in [0, 3] {
+            let settings = SupportSettings {
+                raft_layers,
+                ..older(&name)
+            };
+            let raft = (raft_layers > 0).then(|| plan(&settings));
+            let ground = raft.as_ref().map_or(0, Raft::count);
+            let mut slices: Vec<&[ExPolygon]> = vec![&[]; ground];
+            slices.extend(layers.iter().map(Vec::as_slice));
+            let job = Job {
+                slices: &slices,
+                first_layer_height: 0.25,
+                layer_height: 0.2,
+                settings: &settings,
+                gap_above: 1,
+                gap_below: 1,
+                bed: None,
+                annotations: &Annotations::default(),
+                raft: raft.as_ref(),
+            };
+            let claims = Claims::whole(&settings);
+            let (lines, reaching) = tree::older::build(&job, &claims, style).unwrap();
+            assert_eq!(reaching.islands.len(), slices.len());
+            for (layer, (lines, islands)) in lines.iter().zip(&reaching.islands).enumerate() {
+                let body = lines.iter().filter(|line| line.role == Role::Support);
+                assert_eq!(
+                    body.clone().count() == 0,
+                    islands.is_empty(),
+                    "layer {layer}"
+                );
+                assert!(layer >= ground || islands.is_empty());
+                let near = edge_clip::offset(islands, scaled(0.01), Join::MITER).unwrap();
+                for point in body.flat_map(|line| &line.points) {
+                    assert!(
+                        tree::geometry::contains(&near, *point),
+                        "{point:?} on layer {layer} of {name}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Two layers under the topmost dense one are stripes of the body's
+/// filament and of the dense layers' own by turns, solid, whatever kind of
+/// support it is; the topmost and what is under them stay as they are.
+#[test]
+fn dense_layers_are_woven_in_supports_of_every_kind() {
+    let layers = post_and_cap();
+    for (kind, style) in [
+        ("normal(auto)", "grid"),
+        ("tree(auto)", "tree_organic"),
+        ("tree(auto)", "tree_slim"),
+        ("tree(auto)", "tree_hybrid"),
+    ] {
+        let with = |interlock: &str| {
+            let json = r#"{"enable_support": "1", "support_type": "KIND",
+                "support_style": "STYLE", "line_width": "0.42", "support_line_width": "0.42",
+                "support_top_z_distance": "0.2", "support_interface_top_layers": "4",
+                "support_interface_spacing": "0.5", "support_interface_bottom_layers": "0",
+                "support_interface_filament": "2", "support_interface_interlock": "ON"}"#
+                .replace("KIND", kind)
+                .replace("STYLE", style)
+                .replace("ON", interlock);
+            let settings = Settings::from_json(&json).unwrap();
+            laid_by(&layers, &SupportSettings::from_settings(&settings).unwrap())
+        };
+        let (plain, woven) = (with("0"), with("1"));
+        for same in [45, 48] {
+            assert_eq!(plain[same], woven[same], "{style}, layer {same}");
+        }
+        for layer in [46, 47] {
+            let body = laid(&woven[layer], Role::Support) - laid(&plain[layer], Role::Support);
+            let dense = laid(&woven[layer], Role::SupportInterface);
+            assert!(
+                body > 300.0 && (body / dense - 1.0).abs() < 0.2,
+                "{style}, layer {layer}: {body} mm of the body's, {dense} of the dense"
+            );
+            for path in &woven[layer] {
+                match path.role {
+                    Role::SupportInterface => assert_eq!(path.part, 2),
+                    _ => assert!(path.part == WOVEN || path.part == 0),
+                }
+            }
+            assert!(woven[layer].iter().any(|path| path.part == WOVEN));
+        }
+    }
 }

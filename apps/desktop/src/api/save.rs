@@ -70,6 +70,7 @@ impl Session {
         let set_by_hand = !choices.over.is_empty()
             || choices.filament_over.iter().any(|own| !own.is_empty())
             || !choices.printer_over.is_empty()
+            || choices.nozzles.is_set()
             || choices.bed_type.is_some();
         // A project that names its colours but holds no flushing volumes
         // is sliced with volumes worked out from them; it is saved with
@@ -92,6 +93,11 @@ impl Session {
                     if let Some(value) = settled.get(key) {
                         settings.insert(key, value.clone());
                     }
+                }
+            }
+            for key in super::nozzles::KEYS {
+                if let Some(value) = overrides.settings.get(key) {
+                    settings.insert(key, value.clone());
                 }
             }
             if let Some(bed) = &choices.bed_type {

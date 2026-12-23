@@ -64,6 +64,15 @@ pub enum Pattern {
     /// Lines turned 90° each layer, each direction's moved a step
     /// sideways every second layer (`crosszag`).
     CrossZag,
+    /// Cubic whose cells are halved again and again towards the part's
+    /// surface (`adaptivecubic`).
+    AdaptiveCubic,
+    /// The same, but only towards what hangs over inside the part
+    /// (`supportcubic`).
+    SupportCubic,
+    /// Branches under what has nothing below it, and nothing else
+    /// (`lightning`).
+    Lightning,
 }
 
 /// Which bridges get a second layer of bridge laid over them
@@ -135,6 +144,11 @@ pub struct InfillSettings {
     /// pattern that sets its own density.
     pub reinforcement: Option<crate::Reinforcement>,
     pub can_reinforce: bool,
+    /// How far from the upright lightning's branches lean at most out from
+    /// a wall, how fast their loose ends draw back and how fast they are
+    /// straightened, in degrees (`lightning_overhang_angle`,
+    /// `lightning_prune_angle`, `lightning_straightening_angle`).
+    pub lightning_angles: [f64; 3],
     /// Whether sparse lines turn back where they would cross
     /// ([`crate::FillParams::non_crossing`]).
     pub non_crossing: bool,
@@ -145,6 +159,15 @@ pub struct InfillSettings {
     /// (`sparse_infill_smooth_factor`), and the G-code resolution in mm
     /// (`resolution`) the curves keep to.
     pub smooth_factor: f64,
+    /// How many lines of a sparse pattern lie beside one another
+    /// (`fill_multiline`).
+    pub side_by_side: usize,
+    /// Whether adaptive and support cubic laid so are joined as the other
+    /// patterns are (`sparse_infill_strategy` at `crossing`), not by hooks.
+    pub octree_crossing: bool,
+    /// Whether a gyroid comes round sooner with height the sparser it is
+    /// (`gyroid_optimized`).
+    pub gyroid_optimized: bool,
     pub resolution: f64,
     /// The most a group of layers whose sparse fill is laid once may
     /// come to, in mm, where that is done (`infill_combination`, with
@@ -385,9 +408,13 @@ impl Default for InfillSettings {
             under_top: None,
             reinforcement: None,
             can_reinforce: true,
+            lightning_angles: [45.0; 3],
             non_crossing: false,
             extra_solid_infills: String::new(),
             smooth_factor: 0.0,
+            side_by_side: 1,
+            octree_crossing: false,
+            gyroid_optimized: false,
             resolution: 0.01,
             combination: None,
             steady_direction: false,
@@ -524,6 +551,9 @@ impl InfillSettings {
                 "archimedeanchords" => (Pattern::Archimedean, None),
                 "octagramspiral" => (Pattern::Octagram, None),
                 "crosszag" => (Pattern::CrossZag, None),
+                "adaptivecubic" => (Pattern::AdaptiveCubic, None),
+                "supportcubic" => (Pattern::SupportCubic, None),
+                "lightning" => (Pattern::Lightning, None),
                 other => (Pattern::Grid, Some(other.to_owned())),
             },
         };
@@ -582,16 +612,34 @@ impl InfillSettings {
             ));
         }
         // What the profile asks of a sparse pattern that is not done.
-        if settings
-            .integer("fill_multiline")?
-            .is_some_and(|lines| lines > 1)
-        {
-            unsupported
-                .push("fill_multiline: each line of a sparse pattern is laid once".to_owned());
-        }
-        if pattern == Pattern::Gyroid && settings.flag("gyroid_optimized")? == Some(true) {
-            unsupported
-                .push("gyroid_optimized \"1\": the gyroid is laid as plain waves".to_owned());
+        let side_by_side = match settings.integer("fill_multiline")? {
+            None => 1,
+            // The reference's own bounds (PrintConfig.cpp).
+            Some(lines @ 1..=5) => lines as usize,
+            Some(lines) => {
+                return Err(ConfigError::BadValue {
+                    key: "fill_multiline".into(),
+                    found: lines.to_string(),
+                    expected: "a whole number from 1 to 5",
+                });
+            }
+        };
+        let side_by_side = if side_by_side > 1 && !crate::side_by_side::takes_several(pattern) {
+            unsupported.push(format!(
+                "fill_multiline \"{side_by_side}\": this sparse pattern is laid one line at a time"
+            ));
+            1
+        } else {
+            side_by_side
+        };
+        // An octree pattern has its own way of turning back
+        // (FillAdaptive.cpp `multiline_paths`).
+        let octree = matches!(pattern, Pattern::AdaptiveCubic | Pattern::SupportCubic);
+        if octree && settings.text("sparse_infill_strategy") == Some("non_crossing") {
+            unsupported.push(
+                "sparse_infill_strategy \"non_crossing\": the lines of adaptive and support cubic cross"
+                    .to_owned(),
+            );
         }
         if settings
             .text("sparse_infill_rotate_template")
@@ -712,11 +760,13 @@ impl InfillSettings {
         let top_shell_layers = count("top_shell_layers", defaults.top_shell_layers)?;
         // `crossing` lays these patterns as `default` does: the two differ
         // for the octree ones alone, laid several lines wide (Fill.cpp
-        // `group_fills`), which are not made here. Nor is an octree pattern
-        // whose lines turn back: grid is laid for it, crossing.
+        // `group_fills`).
+        let octree_crossing = octree
+            && side_by_side > 1
+            && settings.text("sparse_infill_strategy") == Some("crossing");
         let non_crossing = match settings.text("sparse_infill_strategy") {
             None | Some("default" | "crossing") => false,
-            Some("non_crossing") => unsupported_pattern.is_none(),
+            Some("non_crossing") => unsupported_pattern.is_none() && !octree,
             Some(other) => {
                 return Err(ConfigError::BadValue {
                     key: "sparse_infill_strategy".into(),
@@ -728,11 +778,11 @@ impl InfillSettings {
         // PrintConfig.hpp `supports_under_top_infill`.
         let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD)
             || unsupported_pattern.as_deref() == Some("tpmsfk");
-        let can_reinforce = !matches!(
-            unsupported_pattern.as_deref(),
-            Some("adaptivecubic" | "supportcubic" | "lightning" | "lockedzag")
-        ) && !(graded
-            && (settings.text("adaptive_infill_mode")).is_some_and(|mode| mode != "disabled"));
+        let can_reinforce = unsupported_pattern.as_deref() != Some("lockedzag")
+            && !octree
+            && pattern != Pattern::Lightning
+            && !(graded
+                && (settings.text("adaptive_infill_mode")).is_some_and(|mode| mode != "disabled"));
         let reinforcement = {
             let layers = settings.integer("under_top_infill_layers")?.unwrap_or(0);
             let percent = match settings.float_or_percent("under_top_infill_density")? {
@@ -904,6 +954,17 @@ impl InfillSettings {
             under_top,
             reinforcement,
             can_reinforce,
+            // PrintConfig.cpp: from 5 to 85 degrees each.
+            lightning_angles: {
+                let angle = |key: &str| -> Result<f64, ConfigError> {
+                    Ok(settings.float(key)?.unwrap_or(45.0).clamp(5.0, 85.0))
+                };
+                [
+                    angle("lightning_overhang_angle")?,
+                    angle("lightning_prune_angle")?,
+                    angle("lightning_straightening_angle")?,
+                ]
+            },
             non_crossing,
             extra_solid_infills: settings
                 .text("extra_solid_infills")
@@ -911,6 +972,11 @@ impl InfillSettings {
                 .to_owned(),
             // A percentage, 0 to 100 in the reference; the fills clamp
             // what is outside (`sanitize_smooth_factor`).
+            side_by_side,
+            octree_crossing,
+            gyroid_optimized: settings
+                .flag("gyroid_optimized")?
+                .unwrap_or(defaults.gyroid_optimized),
             smooth_factor: match settings.float_or_percent("sparse_infill_smooth_factor")? {
                 Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => {
                     0.01 * percent
@@ -1352,6 +1418,61 @@ impl InfillSettings {
         )
     }
 
+    /// How far apart an octree pattern's lines lie at their closest, where
+    /// the sparse fill is one (FillAdaptive.cpp `adaptive_fill_line_spacing`:
+    /// the line's width over a third of the density, for three sets of
+    /// lines share it).
+    ///
+    /// The reference takes the mean of all an object's regions for the one
+    /// tree it has, so that a modifier with twice the density gets half as
+    /// much again and so does the rest; here each region has its own.
+    pub fn octree_spacing(&self) -> Option<crate::OctreeSpacing> {
+        let overhangs_only = match self.pattern {
+            Pattern::AdaptiveCubic => false,
+            Pattern::SupportCubic => true,
+            _ => return None,
+        };
+        let nozzle = self.widths.nozzle_diameter;
+        let set = self.sparse_infill_line_width.resolve(nozzle);
+        let width = if set > 0.0 {
+            set
+        } else {
+            Flow::auto_width(nozzle)
+        };
+        let density = self.sparse_infill_density_percent / 100.0;
+        (density > 0.0).then(|| crate::OctreeSpacing {
+            lines: width * self.side_by_side as f64 / (density / 3.0),
+            overhangs_only,
+        })
+    }
+
+    /// How lightning's branches grow, where the sparse fill is that
+    /// (Generator.cpp, `Generator::Generator`).
+    ///
+    /// The reference takes the width, density and angles of an object's
+    /// first region for all of it; here each region has its own.
+    pub fn lightning_how(&self) -> Option<crate::LightningHow> {
+        if self.pattern != Pattern::Lightning || self.sparse_infill_density_percent <= 0.0 {
+            return None;
+        }
+        let nozzle = self.widths.nozzle_diameter;
+        let width = [self.sparse_infill_line_width, self.widths.line_width]
+            .map(|width| width.resolve(nozzle))
+            .into_iter()
+            .find(|width| *width > 0.0)
+            .unwrap_or_else(|| Flow::auto_width(nozzle));
+        let whole = edge_geom::scaled(width) as f64 * 100.0;
+        let [overhang, prune, straighten] =
+            (self.lightning_angles).map(|angle| angle.to_radians().tan());
+        Some(crate::LightningHow {
+            radius: (whole * self.side_by_side as f64 / self.sparse_infill_density_percent)
+                as Coord,
+            overhang,
+            prune,
+            straighten,
+        })
+    }
+
     /// How far, in units, the sparse fill laid for several layers is
     /// kept off the rest of each layer's (PrintObject.cpp
     /// `combine_infill`): half an inner wall's width and a solid line's
@@ -1423,6 +1544,13 @@ impl InfillSettings {
             solid.bridging_sized(self.bridge_flow, self.thick_internal_bridges, width)?;
         let non_crossing = self.non_crossing && crate::turning::turns_back(self.pattern);
         Ok(FillParams {
+            side_by_side: self.side_by_side,
+            octree_crossing: self.octree_crossing,
+            // For a gyroid alone, so that two regions of another pattern
+            // that differ in it are still filled as one.
+            gyroid_optimized: self.gyroid_optimized && self.pattern == Pattern::Gyroid,
+            octree: None,
+            lightning: None,
             solid,
             bridge,
             bridge_spacing: bridge.spacing / self.bridge_density,
@@ -1456,6 +1584,7 @@ impl InfillSettings {
                             | Pattern::Honeycomb
                             | Pattern::Honeycomb3D
                             | Pattern::CrossHatch
+                            | Pattern::Lightning
                     )))
             .then_some((
                 self.smooth_factor,
@@ -1955,35 +2084,44 @@ mod tests {
             ("archimedeanchords", Pattern::Archimedean),
             ("octagramspiral", Pattern::Octagram),
             ("tpmsd", Pattern::TpmsD),
+            ("lightning", Pattern::Lightning),
         ] {
             let found = read(&format!(r#"{{"sparse_infill_pattern": "{name}"}}"#)).unwrap();
             assert_eq!((found.pattern, found.unsupported_pattern), (pattern, None));
         }
         // One that is not is laid as a grid, and said.
-        let other = read(r#"{"sparse_infill_pattern": "lightning"}"#).unwrap();
+        let other = read(r#"{"sparse_infill_pattern": "lockedzag"}"#).unwrap();
         assert_eq!(
             (other.pattern, other.unsupported_pattern.as_deref()),
-            (Pattern::Grid, Some("lightning"))
+            (Pattern::Grid, Some("lockedzag"))
         );
         // With none set it is the reference's default.
         assert_eq!(read("{}").unwrap().pattern, Pattern::CrossHatch);
-        // What is asked of a pattern and not done is said.
-        let asked = read(
-            r#"{"sparse_infill_pattern": "gyroid", "gyroid_optimized": "1", "fill_multiline": "2",
-                "sparse_infill_rotate_template": "0,90"}"#,
-        )
-        .unwrap();
-        for key in [
-            "fill_multiline",
-            "gyroid_optimized",
-            "sparse_infill_rotate_template",
-        ] {
-            assert!(
-                asked.unsupported.iter().any(|note| note.starts_with(key)),
-                "{key} is not noted"
-            );
+        // How many lines lie side by side, within the reference's bounds.
+        for (asked, lines) in [("{}", 1), (r#"{"fill_multiline": "3"}"#, 3)] {
+            let read = read(asked).unwrap();
+            assert_eq!(read.side_by_side, lines);
+            assert_eq!(read.params(0.2, false).unwrap().side_by_side, lines);
         }
+        assert!(read(r#"{"fill_multiline": "0"}"#).is_err());
+        assert!(read(r#"{"fill_multiline": "6"}"#).is_err());
+        // The stiffer gyroid is asked of a gyroid alone.
+        for (pattern, stiffer) in [("gyroid", true), ("tpmsd", false)] {
+            let asked =
+                format!(r#"{{"sparse_infill_pattern": "{pattern}", "gyroid_optimized": "1"}}"#);
+            let read = read(&asked).unwrap();
+            assert_eq!(read.params(0.2, false).unwrap().gyroid_optimized, stiffer);
+        }
+        // What is asked of a pattern and not done is said.
         for (asked, key) in [
+            (
+                r#"{"sparse_infill_rotate_template": "0,90"}"#,
+                "sparse_infill_rotate_template",
+            ),
+            (
+                r#"{"sparse_infill_pattern": "zigzag", "fill_multiline": "2"}"#,
+                "fill_multiline",
+            ),
             (
                 r#"{"sparse_infill_pattern": "3dhoneycomb", "infill_complete_top": "1"}"#,
                 "infill_complete_top",
@@ -2332,6 +2470,75 @@ mod tests {
             assert!(!read("non_crossing", pattern).unwrap().non_crossing);
         }
         assert!(read("sideways", "grid").is_err());
+    }
+
+    /// FillAdaptive.cpp `adaptive_fill_line_spacing`: a line's width over a
+    /// third of the density.
+    #[test]
+    fn an_octree_pattern_has_a_third_of_the_density_each_way() {
+        let read = |pattern: &str, more: &str| {
+            InfillSettings::from_settings(
+                &Settings::from_json(&format!(
+                    r#"{{"sparse_infill_pattern": "{pattern}", "sparse_infill_density": "30%",
+                    "sparse_infill_line_width": "0.45", "nozzle_diameter": ["0.4"]{more}}}"#
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        for (pattern, overhangs_only) in [("adaptivecubic", false), ("supportcubic", true)] {
+            let own = read(pattern, "");
+            let spacing = own.octree_spacing().unwrap();
+            assert!((spacing.lines - 4.5).abs() < 1e-9, "{spacing:?}");
+            assert_eq!(spacing.overhangs_only, overhangs_only);
+            assert!(own.unsupported.is_empty(), "{:?}", own.unsupported);
+            // The lines cross all the same, and that is said.
+            let turning = read(pattern, r#", "sparse_infill_strategy": "non_crossing""#);
+            assert_eq!(turning.unsupported.len(), 1, "{:?}", turning.unsupported);
+            // A width of 0 is the nozzle's own.
+            let auto = read(pattern, r#", "sparse_infill_line_width": "0""#);
+            let width = Flow::auto_width(0.4);
+            assert!((auto.octree_spacing().unwrap().lines - 10.0 * width).abs() < 1e-9);
+        }
+        assert_eq!(read("cubic", "").octree_spacing(), None);
+    }
+
+    /// Generator.cpp: a tip holds up a line's width over the density, and
+    /// a branch leans by the tangents of the angles set.
+    #[test]
+    fn lightning_grows_by_its_density_and_angles() {
+        let read = |more: &str| {
+            InfillSettings::from_settings(
+                &Settings::from_json(&format!(
+                    r#"{{"sparse_infill_pattern": "lightning", "sparse_infill_density": "15%",
+                    "line_width": "0.6", "nozzle_diameter": ["0.4"]{more}}}"#
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let own = read(r#", "sparse_infill_line_width": "0.45""#);
+        let how = own.lightning_how().unwrap();
+        assert_eq!(how.radius, 3_000_000);
+        for share in [how.overhang, how.prune, how.straighten] {
+            assert!((share - 1.0).abs() < 1e-9);
+        }
+        assert!(own.unsupported.is_empty(), "{:?}", own.unsupported);
+        // No width of its own: the common one.
+        assert_eq!(read("").lightning_how().unwrap().radius, 4_000_000);
+        let set = read(
+            r#", "lightning_overhang_angle": "30", "lightning_prune_angle": "60",
+            "lightning_straightening_angle": "89""#,
+        );
+        let how = set.lightning_how().unwrap();
+        assert!((how.overhang - 3f64.sqrt() / 3.0).abs() < 1e-9);
+        assert!((how.prune - 3f64.sqrt()).abs() < 1e-9);
+        // 85 degrees at most.
+        assert!((how.straighten - 11.430052).abs() < 1e-5);
+        assert_eq!(
+            read(r#", "sparse_infill_density": "0%""#).lightning_how(),
+            None
+        );
     }
 
     /// PrintObject.cpp `detect_surfaces_type`: what surfaces are grown by.
