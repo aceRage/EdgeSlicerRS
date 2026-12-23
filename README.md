@@ -2222,7 +2222,8 @@ Known gap: typed settings (values are text until a stage needs them).
 - File layout: the G-code file is laid out as the reference lays its own
   out, because printers and their hosts read it by that layout: a header
   block, the line widths, the G-code between `EXECUTABLE_BLOCK` markers
-  with progress (`M73`) at each layer, what each filament used, every
+  with progress (`M73`) at each layer, and on Bambu printers the filament
+  changes left (`M73 E`) after each change, what each filament used, every
   setting in a `CONFIG_BLOCK`, and totals with the time. The first line
   names OrcaSlicer and the reference's version, as the reference's does:
   the U1's host accepts files only from slicers on a fixed list. A setting
