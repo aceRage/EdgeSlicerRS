@@ -1720,6 +1720,12 @@ impl Session {
             choices.machine = machine;
         }
         if let Some(process) = named("process") {
+            // Another process is picked for its own layer height: one set by
+            // hand does not go over it as the other settings do
+            // (NozzleProcess.cpp `process_switch_carries_option`).
+            if choices.process.is_some() && choices.process != process {
+                choices.over.remove("layer_height");
+            }
             choices.process = process;
         }
         if let Some(bed_type) = named("bed_type") {
@@ -1834,8 +1840,8 @@ impl Session {
     }
 
     /// The print sequence a project's plates follow unless they set their
-    /// own: set by hand, else the process preset's, else the project's
-    /// own, else the reference's default.
+    /// own: set by hand, else the process preset's, or without one the
+    /// project's own, else the reference's default.
     fn print_sequence(&self, id: u32) -> Result<String, String> {
         let (choices, file) = {
             let state = lock(&self.state);
@@ -1846,12 +1852,14 @@ impl Session {
             return Ok(own.clone());
         }
         let basis = self.basis(&choices, file.as_deref()).ok();
-        let preset = basis
+        let chosen = basis
             .as_ref()
-            .and_then(|basis| basis.chosen.process.as_ref())
-            .and_then(|(_, process)| process.text("print_sequence").map(str::to_owned));
+            .and_then(|basis| basis.chosen.process.as_ref());
+        let preset =
+            chosen.and_then(|(_, process)| process.text("print_sequence").map(str::to_owned));
         let project = file
             .as_ref()
+            .filter(|_| chosen.is_none())
             .and_then(|file| file.settings.as_ref())
             .and_then(|settings| settings.text("print_sequence").map(str::to_owned));
         Ok(preset.or(project).unwrap_or_else(|| "by layer".into()))

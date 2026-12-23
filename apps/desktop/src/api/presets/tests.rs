@@ -687,6 +687,18 @@ fn changes_go_over_the_next_preset_only_where_the_reference_transfers_them() {
         process["note"],
         format!("Kept 2 modified process settings from \"{system}\" (revertable).")
     );
+    // The layer height is the next process's own, and is not counted.
+    let layer = |value: Value| {
+        let set = json!({ "key": "layer_height", "value": value });
+        ask(&session, "process_set", set);
+        let to = json!({ "kind": "process", "to": to });
+        ask(&session, "preset_changes", to)
+    };
+    let with = layer(json!(0.16));
+    assert_eq!(
+        (&with["count"], &with["note"]),
+        (&json!(3), &process["note"])
+    );
     // Without a preset to go to, nothing is transferred.
     let asked = ask(&session, "preset_changes", json!({ "kind": "process" }));
     assert_eq!(asked["transfer"], false);
@@ -694,7 +706,12 @@ fn changes_go_over_the_next_preset_only_where_the_reference_transfers_them() {
     // Transferred: the settings stay over the next preset.
     let moved = ask(&session, "project_set", json!({ "process": to }));
     assert_eq!(moved["choices"]["process"], to);
-    assert_eq!(moved["choices"]["over"]["wall_loops"], "3");
+    assert_eq!(
+        moved["choices"]["over"],
+        json!({ "wall_loops": "3", "sparse_infill_density": "30%" })
+    );
+    let pages = ask(&session, "process", Value::Null);
+    assert_eq!(pages["values"]["layer_height"], "0.08");
 
     // A filament: only to one of the same filament_type.
     let project = ask(&session, "project", Value::Null);

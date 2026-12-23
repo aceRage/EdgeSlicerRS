@@ -426,8 +426,17 @@ Working:
   in the filament the part is made of. Not read: the option set for one
   part or modifier, as with every setting.
 - Every preset the reference ships resolves. `slice` takes layer heights and
-  the closing radius from the command line, a process preset, or the 3MF's
-  own settings, in that order.
+  the closing radius from the command line, a process preset, or where none
+  is named the 3MF's own settings. A preset named over a project takes the
+  place of everything of its kind the project says: what its file leaves
+  out is the reference's default, not the project's value, as a preset is
+  complete in the reference's application (`edge_config::preset_options`,
+  the lists of Preset.cpp by `tools/make_preset_options.py`, to be run
+  again when the pin moves). The project keeps what is its own whatever
+  the presets: the filaments' colours, the flushing volumes, the tower's
+  place, the nozzles' sizes and flows. The reference's command line does
+  otherwise (`update_full_config`): there a setting the preset's file
+  leaves out keeps the project's value.
 - Walls: the classic constant-width generator ported from the reference,
   with widths and counts from the same settings (`wall_loops`,
   `outer_wall_line_width`, `inner_wall_line_width`, `line_width`,

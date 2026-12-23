@@ -329,10 +329,14 @@ impl Session {
                 now == next
             }
         };
-        let keys: BTreeSet<&str> = own.keys().map(|name| address(name).0).collect();
+        // A layer height set by hand is not one of those a process takes over
+        // (`Session::project_set`), so it is not counted.
+        let keys: BTreeSet<&str> = (own.keys().map(|name| address(name).0))
+            .filter(|key| !(book == Book::Process && *key == "layer_height"))
+            .collect();
         let kept = keys.len();
         let from = name.clone().unwrap_or_default();
-        let note = transfer.then(|| match (book, kept) {
+        let note = (transfer && kept > 0).then(|| match (book, kept) {
             (Book::Process, 1) => fill(
                 &tr("Kept 1 modified process setting from \"%1%\" (revertable)."),
                 &[&from],
