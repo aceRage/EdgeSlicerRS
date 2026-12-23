@@ -315,7 +315,7 @@ impl Writer<'_> {
         self.state.tool = to;
         self.state.tool_changes += 1;
         self.state.summary.tool_changes += 1;
-        self.out.extend_from_slice(crate::RESUME_FAN_MARK);
+        self.resume_fans();
         // Two nozzles, the farthest point the other nozzle's: the photo
         // just after the change from the photo nozzle onto it, from the
         // safe spot, before the travel to the tower (GCode.cpp

@@ -7619,6 +7619,87 @@ fn two_nozzles_take_the_photo_at_the_farthest_point() {
     }
 }
 
+/// Three layers on Bambu's tower, each filled in filament 1 and then given
+/// its wall, the layer's farthest point, in filament 0, on the other nozzle.
+fn on_bambus_tower(settings: &mut [PrintSettings; 3]) -> String {
+    let at = |x: f64, y: f64| Point2::from_mm(x, y);
+    for s in settings.iter_mut() {
+        s.bambu_tower = true;
+        s.prime_tower = true;
+        s.retraction_length = 0.4;
+        s.machine_start_gcode = Some("M620 S1A\nT1 H-1\nM621 S1A".into());
+        s.change_filament_gcode = Some(
+            "; change [current_filament_id]>[next_filament_id]\nG1 Z{max_layer_z + 3.0} F1200\n\
+             T[next_filament_id] H[next_hotend]"
+                .into(),
+        );
+    }
+    let gcode = "; CP TOOLCHANGE START\n; WIPE_TOWER_START\n[filament_end_gcode]\n\
+                 [restore_layer_z_before_toolchange]\n[change_filament_gcode]\n\
+                 [deretraction_from_wipe_tower_generator]\n[filament_start_gcode]\nG4 S0\n\
+                 ; CP TOOLCHANGE WIPE\nG1 X9.000 Y2.000 E0.3000 F2000\n; CP TOOLCHANGE END\n";
+    let visits = [TowerVisit {
+        gcode: gcode.into(),
+        origin: [100.0, 50.0],
+        start: at(108.0, 52.0),
+        change_start: at(108.0, 52.0),
+        end: at(109.0, 52.0),
+        tool_change: true,
+        wipe_avoid_x: 163.5,
+        ..TowerVisit::default()
+    }];
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let fill = [line((20.0, 0.0), (30.0, 0.0), Role::SolidInfill)];
+    let bare = one_layer(&[], &[], &[])[0];
+    let plan: Vec<Layer<'_>> = (0..3)
+        .flat_map(|index| {
+            let z = 0.2 * (index + 1) as f64;
+            [
+                Layer {
+                    z,
+                    filament: 1,
+                    paths: &fill,
+                    visits: if index == 0 { &[] } else { &visits },
+                    ..bare
+                },
+                Layer {
+                    z,
+                    filament: 0,
+                    loops: &loops,
+                    islands: &[0..1],
+                    visits: &visits,
+                    ..bare
+                },
+            ]
+        })
+        .collect();
+    let mut out = Vec::new();
+    write_tools(&mut out, &plan, settings).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+/// The line behind a change on Bambu's tower is the acceleration of the
+/// travel to where the purge starts, or that travel where the printer is told
+/// no acceleration: it was lost, taken for the end of the fans' mark.
+#[test]
+fn nothing_is_lost_behind_a_change_on_bambus_tower() {
+    for acceleration in [0.0, 10000.0] {
+        let mut settings = two_nozzles();
+        for s in &mut settings {
+            s.default_acceleration = acceleration;
+            s.travel_acceleration = 9000.0;
+        }
+        let text = on_bambus_tower(&mut settings);
+        assert_eq!(text.matches("; change ").count(), 5, "{text}");
+        for change in text.split("; change ").skip(1) {
+            let to_tower = change.split("; CP TOOLCHANGE WIPE").next().unwrap();
+            assert!(to_tower.contains("G1 X108.000 Y52.000"), "{to_tower}");
+            let told = to_tower.contains("M204 S9000\nG1 X108.000");
+            assert_eq!(told, acceleration > 0.0, "{to_tower}");
+        }
+    }
+}
+
 /// Without the grouping's answer a printer of two nozzles is refused.
 #[test]
 fn two_nozzles_without_a_grouping_are_refused() {
