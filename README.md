@@ -1646,9 +1646,15 @@ Known gap: typed settings (values are text until a stage needs them).
   reference's rule of thumb says each object needs from its height,
   footprint, material and print speed. `brim_ears` puts a pad at each
   sharp corner instead, `painted` one wherever the project has a brim ear
-  put by hand. No brim is laid on the first layer of supports or rafts.
-  A shield is refused when several copies are printed one by one, as the
-  head would have to pass over it.
+  put by hand, whole in a hole too, where the reference cuts it to
+  `brim_width`. No brim is laid on the first layer of supports or rafts,
+  on ground the printer keeps clear or off the bed. An
+  automatic brim is reckoned with the plate's speeds and for an object as
+  a whole; the reference takes speeds set on the object, and each group of
+  parts that touch on the first layer by itself. A shield is laid in the gap over a raft too,
+  where the reference's next line is as thick as gap and layer together.
+  It is refused when several copies are printed one by one, as the head
+  would have to pass over it.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
