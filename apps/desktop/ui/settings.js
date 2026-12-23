@@ -23,6 +23,28 @@
 // The "Advance" switch, one for every page as the reference's is.
 const settingsMode = { advanced: false };
 
+// The words over the "Speed" page (Tab.cpp `refresh_flow_variant_view`,
+// `enter_flow_variant_both`, `on_copy_standard_to_high_flow`); the last
+// ones are this app's own.
+const FLOW_WORDS = {
+  standard: t('Standard flow'),
+  high_flow: t('High flow'),
+  both: t('Both'),
+  nozzle: t('Nozzle'),
+  nozzleTip: t('The nozzle whose speed settings this page shows'),
+  copy: t('Copy Standard to High flow'),
+  overwrite: t('High flow settings already differ from Standard. Overwrite High flow with Standard values?'),
+  differTitle: t('Flow settings differ'),
+  differ: t('Standard and High flow settings differ. Choose which values to keep for both flow modes. This will overwrite the other mode.'),
+  differNozzle: t('Standard and High flow settings of this nozzle differ. Choose which values to keep for both flow modes. This will overwrite the other mode.'),
+  useStandard: t('Use Standard values'),
+  useHigh: t('Use High-flow values'),
+  label: 'Nozzle flow whose speeds are shown',
+  readers: 'Printing with these values now: filament',
+  noReaders: 'No filament prints with these values now.',
+  bothTip: 'A change is made for both flows.',
+};
+
 // One kind of preset's pages, drawn into the elements named `${prefix}-…`.
 function settingsBook(kind, prefix) {
   return {
@@ -569,6 +591,7 @@ function showSettingsPage(book) {
     return tab;
   }));
   layPageTabs($(`${prefix}-tabs`));
+  showFlows(book);
   $(`${prefix}-reset`).hidden = answer.changed === 0;
   const refused = $(`${prefix}-refused`);
   refused.hidden = !answer.refused;
@@ -630,6 +653,122 @@ function openSettingsPage(book, title, { focus = false } = {}) {
   }
 }
 
+// ---- whose speeds: the nozzle flows ----
+
+// The pages with a value for each nozzle flow: "Speed", as the reference's
+// selector is only over that one (Tab.cpp l.3881).
+const FLOW_PAGE = 'Speed';
+
+// What a call is to answer for: what was picked over the page, kept with
+// the project. An item's pages have no "Both".
+function flowArgs(book) {
+  if (!['process', 'item'].includes(book.kind) || !state.project) return {};
+  const { flow = 'standard', nozzle = 1 } = kept(state.project.id).flows || {};
+  return { flow: book.kind === 'item' && flow === 'both' ? 'standard' : flow, nozzle };
+}
+
+// The values a change is for: those the page shows now.
+function shownFlow(book) {
+  const flows = book.answer && book.answer.flows;
+  return flows ? { flow: flows.flow, nozzle: flows.nozzle } : {};
+}
+
+async function pickFlow(book, picked) {
+  // A value typed just before the click is set first, where it was typed.
+  await book.setting;
+  if (!state.project) return;
+  kept(state.project.id).flows = { ...flowArgs(book), ...picked };
+  await showSettings(book);
+}
+
+// "Both" asks which values both flows are to have where they differ
+// (Tab.cpp `enter_flow_variant_both`).
+async function pickBoth(book) {
+  await book.setting;
+  const flows = book.answer && book.answer.flows;
+  if (!flows || flows.flow === 'both') return;
+  if (flows.differ) {
+    const project = activeId();
+    const picked = await confirmBox(FLOW_WORDS.differTitle, flows.nozzles.length ? FLOW_WORDS.differNozzle : FLOW_WORDS.differ, t('OK'), t('Cancel'), [FLOW_WORDS.useStandard, FLOW_WORDS.useHigh]);
+    if (picked === null || project !== activeId()) return;
+    await setSettings(book, { copy: picked === 0 ? 'standard' : 'high_flow' });
+  }
+  await pickFlow(book, { flow: 'both', nozzle: flows.nozzle });
+}
+
+async function copyToHigh(book) {
+  await book.setting;
+  const flows = book.answer && book.answer.flows;
+  if (!flows || !flows.differ) return;
+  const project = activeId();
+  if (!await confirmBox(FLOW_WORDS.copy, FLOW_WORDS.overwrite, t('Yes'), t('No')) || project !== activeId()) return;
+  await setSettings(book, { copy: 'standard' });
+}
+
+const COPY_ICON = 'M5.5,5.5h8v8h-8ZM10.5,5.5v-3h-8v8h3';
+
+// The selector over the page, where the process has a value for each flow
+// or nozzle.
+function showFlows(book) {
+  if (book.prefix !== 'process') return;
+  const box = $('process-flows');
+  const flows = book.answer && book.answer.flows;
+  const searching = $('process-search').value.trim() !== '';
+  box.hidden = !flows || book.page !== FLOW_PAGE || searching;
+  if (box.hidden) { box.replaceChildren(); return; }
+  const colours = (state.project && state.project.colours) || [];
+  // The keys stay on the button they were on when it is drawn anew.
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.pick : null;
+  const button = (pick, word, { on, set, title, dots = [], act }) => {
+    const node = el('button', { type: 'button', title }, word);
+    node.dataset.pick = pick;
+    node.setAttribute('aria-pressed', String(on));
+    node.classList.toggle('set', Boolean(set));
+    if (dots.length) {
+      const row = el('span', { className: 'dots' }, ...dots.map((filament) => el('span', { style: `background:${/^#[0-9a-f]{6}/i.test(colours[filament - 1] || '') ? colours[filament - 1].slice(0, 7) : 'var(--text-3)'}` })));
+      row.setAttribute('aria-hidden', 'true');
+      node.append(row);
+    }
+    node.addEventListener('click', () => { if (!on) attempt(act); });
+    return node;
+  };
+  const group = (label, nodes) => {
+    const node = el('div', { className: 'joined segmented' }, ...nodes);
+    node.setAttribute('role', 'group');
+    node.setAttribute('aria-label', label);
+    return node;
+  };
+  const parts = [];
+  if (flows.nozzles.length) {
+    parts.push(group(FLOW_WORDS.nozzle, flows.nozzles.map((nozzle, index) => button(`n${index + 1}`, nozzle.label, {
+      on: flows.nozzle === index + 1, set: nozzle.changed, title: FLOW_WORDS.nozzleTip, act: () => pickFlow(book, { nozzle: index + 1 }),
+    }))));
+  }
+  if (flows.flows.length > 1) {
+    const item = book.kind === 'item';
+    const nodes = flows.flows.map((each) => button(each.flow, FLOW_WORDS[each.flow], {
+      on: flows.flow === each.flow,
+      set: each.changed,
+      dots: each.filaments,
+      title: item ? '' : (each.filaments.length ? `${FLOW_WORDS.readers} ${each.filaments.join(', ')}` : FLOW_WORDS.noReaders),
+      act: () => pickFlow(book, { flow: each.flow }),
+    }));
+    if (!item) nodes.push(button('both', FLOW_WORDS.both, { on: flows.flow === 'both', title: FLOW_WORDS.bothTip, act: () => pickBoth(book) }));
+    parts.push(group(FLOW_WORDS.label, nodes));
+    if (!item && flows.flow === 'standard' && flows.nozzle === 1 && flows.differ) {
+      const copy = el('button', { type: 'button', className: 'icon tool', title: FLOW_WORDS.copy, ariaLabel: FLOW_WORDS.copy }, svg(COPY_ICON));
+      copy.dataset.pick = 'copy';
+      copy.addEventListener('click', () => attempt(() => copyToHigh(book)));
+      parts.push(copy);
+    }
+  }
+  box.replaceChildren(...parts);
+  if (focused) {
+    const again = box.querySelector(`[data-pick="${focused}"]`) || box.querySelector('[aria-pressed="true"]');
+    if (again) again.focus();
+  }
+}
+
 // ---- what holds for the project shown ----
 
 // Answers are numbered as they are asked for; one that comes back after
@@ -643,8 +782,8 @@ function takeAnswer(book, answer, asked) {
 }
 
 const askFor = (book) => {
-  if (book.kind === 'process') return {};
-  if (book.kind === 'item') return itemArgs(book.item);
+  if (book.kind === 'process') return flowArgs(book);
+  if (book.kind === 'item') return { ...itemArgs(book.item), ...flowArgs(book) };
   return { kind: book.kind, ...(book.kind === 'filament' ? { filament: book.filament } : {}) };
 };
 const askCall = (book) => ({ process: 'process', item: 'item_settings' }[book.kind] || 'settings');
@@ -715,7 +854,14 @@ async function answered(ask) {
 // Sets an option over the preset, gives it back (value null), or gives
 // all of them back (`reset`); then shows what came of it. The slices made
 // before go, as with anything else the project is sliced with.
-async function setSettings(book, args) {
+function setSettings(book, args) {
+  const set = putSettings(book, { ...args, ...shownFlow(book) });
+  // What waits for it (`pickFlow`) is not stopped by a value refused.
+  book.setting = set.catch(() => {});
+  return set;
+}
+
+async function putSettings(book, args) {
   if (book.kind === 'item') { await itemSet(book, args); return; }
   const project = state.project;
   const asked = ++book.asked;
@@ -768,6 +914,7 @@ function showSettingsSearch(book) {
   $(`${prefix}-page`).hidden = searching;
   box.hidden = !searching;
   field.setAttribute('aria-expanded', String(searching));
+  showFlows(book);
   if (!searching) { book.found = []; return; }
   const found = searchSettings(book, text);
   book.found = found;

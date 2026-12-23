@@ -150,7 +150,11 @@ pub(crate) fn declare_flows(settings: &mut Settings) {
         .unwrap_or_default()
         .iter())
     .any(|flow| flow.trim() == "high_flow");
-    if !high || some("process_flow_support") {
+    // The default, "standard" alone, says nothing either
+    // (`flow_support_unauthored`).
+    let said = some("process_flow_support")
+        && settings.texts("process_flow_support") != Some(&["standard".to_owned()][..]);
+    if !high || said {
         return;
     }
     let kind = |slot: usize, flow: &str| {
