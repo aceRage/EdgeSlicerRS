@@ -21,6 +21,59 @@ fn two_blocks(dir: &Path, tall: f32, objects: bool) -> Model {
     blocks(dir, [140.0, 170.0], [tall, tall], objects)
 }
 
+/// Two shelves on a post each, `under` mm high below them and 1.2 mm thick,
+/// an object each: the left in filament 1, from the 0.8 mm nozzle, the right
+/// in filament 2, from the 0.4 mm one.
+fn two_shelves(dir: &Path, under: f32) -> Model {
+    let shelf = |x: f32| {
+        let (y0, y1, top) = (150.0, 170.0, under + 1.2);
+        let mut soup: Vec<[[f32; 3]; 3]> = Vec::new();
+        // Its front, of rectangles, and the same behind; and what goes round.
+        for [x0, x1, z0, z1] in [
+            [x + 8.0, x + 16.0, 0.0, under],
+            [x, x + 8.0, under, top],
+            [x + 8.0, x + 16.0, under, top],
+            [x + 16.0, x + 24.0, under, top],
+        ] {
+            let at = |x: f32, y: f32, z: f32| [x, y, z];
+            soup.push([at(x0, y0, z0), at(x1, y0, z0), at(x1, y0, z1)]);
+            soup.push([at(x0, y0, z0), at(x1, y0, z1), at(x0, y0, z1)]);
+            soup.push([at(x0, y1, z0), at(x1, y1, z1), at(x1, y1, z0)]);
+            soup.push([at(x0, y1, z0), at(x0, y1, z1), at(x1, y1, z1)]);
+        }
+        let round = [
+            [x + 8.0, 0.0],
+            [x + 16.0, 0.0],
+            [x + 16.0, under],
+            [x + 24.0, under],
+            [x + 24.0, top],
+            [x + 16.0, top],
+            [x + 8.0, top],
+            [x, top],
+            [x, under],
+            [x + 8.0, under],
+        ];
+        for (at, [xa, za]) in round.into_iter().enumerate() {
+            let [xb, zb] = round[(at + 1) % round.len()];
+            soup.push([[xa, y0, za], [xa, y1, za], [xb, y1, zb]]);
+            soup.push([[xa, y0, za], [xb, y1, zb], [xb, y0, zb]]);
+        }
+        soup
+    };
+    let path = dir.join("shelves.stl");
+    let mesh = Mesh::from_triangle_soup([130.0, 175.0].into_iter().flat_map(shelf));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_objects(None, object).unwrap();
+    let ids: Vec<u64> = (model.objects().iter()).map(|object| object.id()).collect();
+    assert_eq!(ids.len(), 2);
+    for (at, id) in ids.into_iter().enumerate() {
+        model.set_filament(None, id, at + 1).unwrap();
+    }
+    model
+}
+
 /// The same, each from its place in `left` and as high as `tall` has it.
 fn blocks(dir: &Path, left: [f32; 2], tall: [f32; 2], objects: bool) -> Model {
     let soup = left
@@ -213,8 +266,6 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
             "{set}: {said}"
         );
     };
-    refused(&apart, r#"{"enable_support": "1"}"#, "support");
-    refused(&apart, r#"{"raft_layers": "2"}"#, "raft");
     refused(
         &apart,
         r#"{"initial_layer_print_height": "0.1"}"#,
@@ -226,13 +277,20 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
         "rotation template",
     );
     refused(&two_blocks(dir.path(), 2.2, false), "{}", "both nozzles");
-    // Of one object only: it is laid out by itself, and what it is refused
-    // for has to be seen all the same.
-    let mut own = two_blocks(dir.path(), 2.2, true);
-    let first = own.objects()[0].id();
-    own.set_object_settings(None, first, &[("enable_support".into(), Some("1".into()))])
-        .unwrap();
-    refused(&own, "{}", "support");
+    // Supports are laid, but for what needs lines of one height and width.
+    for (key, with) in [
+        ("support_interface_loop_pattern", ""),
+        (
+            "support_interface_interlock",
+            r#", "support_interface_filament": "2", "support_interface_top_layers": "4""#,
+        ),
+    ] {
+        let set = format!(
+            r#"{{"enable_support": "1", "support_type": "normal(auto)", "{key}": "1"{with}}}"#
+        );
+        let said = sliced(&two_shelves(dir.path(), 3.0), &set).unwrap_err();
+        assert!(said.contains(key) && said.contains("no G-code"), "{said}");
+    }
 }
 
 /// An object's own layer height is what its slabs are made of, measured by
@@ -772,4 +830,165 @@ fn skirts_the_finer_nozzle_cannot_lay_are_refused() {
     let said = sliced(&model, set).unwrap_err();
     assert!(said.contains("a brim or skirt"), "{said}");
     assert!(said.contains("object by object"), "{said}");
+}
+
+/// What supports there are on each layer: the tool, whether they are dense,
+/// how high and wide the lines are, and the filament fed, in mm.
+fn supports_of(text: &str) -> Vec<(f64, u32, bool, f64, f64, f64)> {
+    let mut out: Vec<(f64, u32, bool, f64, f64, f64)> = Vec::new();
+    let (mut in_hand, mut z, mut height, mut width, mut now) = (0, 0.0, 0.0, 0.0, "");
+    for line in text.lines() {
+        let number = |rest: &str| rest.trim().parse::<f64>().unwrap();
+        if let Some(rest) = line.strip_prefix("; Z_HEIGHT: ") {
+            z = number(rest);
+        } else if let Some(rest) = line.strip_prefix("; LAYER_HEIGHT: ") {
+            height = number(rest);
+        } else if let Some(rest) = line.strip_prefix("; LINE_WIDTH: ") {
+            width = number(rest);
+        } else if let Some(rest) = line.strip_prefix("; FEATURE: ") {
+            now = rest.trim();
+        } else if let Some(rest) = line.strip_prefix('T')
+            && let Some(Ok(next)) = rest.split_whitespace().next().map(str::parse::<u32>)
+            && next < 4
+        {
+            in_hand = next;
+        } else if now.starts_with("Support")
+            && (line.starts_with("G1 X") || line.starts_with("G1 Y"))
+            && let Some((_, fed)) = line.split_once(" E")
+        {
+            let fed = number(fed.split_whitespace().next().unwrap());
+            let dense = now == "Support interface";
+            let same = out.iter_mut().find(|one| {
+                one.0 == z
+                    && one.1 == in_hand
+                    && one.2 == dense
+                    && one.3 == height
+                    && one.4 == width
+            });
+            match same {
+                _ if fed <= 0.0 => {}
+                Some(one) => one.5 += fed,
+                None => out.push((z, in_hand, dense, height, width, fed)),
+            }
+        }
+    }
+    out
+}
+
+/// Each object's supports are laid by its own nozzle, the 0.8's in slabs of
+/// two layers with the lines it lays for supports; on the bed too, each at
+/// its first layer's width.
+#[test]
+fn supports_are_laid_in_the_slabs_of_their_objects_nozzle() {
+    let dir = tempfile::tempdir().unwrap();
+    // The contact is on the layer that ends at 3.0 mm, and a slab with it.
+    let model = two_shelves(dir.path(), 3.2);
+    for kind in [
+        r#""support_type": "normal(auto)""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_organic""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_hybrid""#,
+    ] {
+        let set = format!(r#"{{"enable_support": "1", {kind}}}"#);
+        let found = supports_of(&sliced(&model, &set).unwrap());
+        for (z, tool, dense, height, width, _) in &found {
+            let told = format!("{kind}: {z} T{tool} {dense} {height} {width}");
+            let first = (z - 0.2).abs() < 1e-6;
+            let slab = ((z - 0.2) / 0.4 - ((z - 0.2) / 0.4).round()).abs() < 1e-6;
+            // The dense layers of the older trees are laid layer by layer,
+            // by the nozzle that lays every one.
+            let own = match (*tool, first) {
+                (0, true) => (0.2, 0.82),
+                (0, false) => {
+                    assert!(slab, "{told}");
+                    (0.4, 0.82)
+                }
+                (_, true) => (0.2, 0.5),
+                (_, false) => (0.2, 0.42),
+            };
+            assert!((height - own.0).abs() < 1e-6, "{told}");
+            assert!((width - own.1).abs() < 1e-6, "{told}");
+            assert!(*z < 3.0 + 1e-6, "{told}");
+        }
+        let fed = |tool: u32| -> f64 {
+            (found.iter().filter(|one| one.1 == tool))
+                .map(|one| one.5)
+                .sum()
+        };
+        assert!(
+            fed(0) > 10.0 && fed(1) > 10.0,
+            "{kind}: {} {}",
+            fed(0),
+            fed(1)
+        );
+    }
+}
+
+/// Lines of a support that end inside a slab are laid by the nozzle that
+/// lays every layer, and what is chosen for the supports lays them, at its
+/// own width.
+#[test]
+fn a_supports_thin_layers_and_chosen_filaments_go_to_a_nozzle_that_lays_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_shelves(dir.path(), 3.0);
+    let normal = r#""enable_support": "1", "support_type": "normal(auto)""#;
+    // Contacts on the layer that ends at 2.8 mm, in the middle of a slab.
+    let found = supports_of(&sliced(&model, &format!("{{{normal}}}")).unwrap());
+    let top: Vec<_> = found.iter().filter(|one| one.0 > 2.7).collect();
+    assert!(top.iter().all(|one| one.1 == 1 && one.3 < 0.21), "{top:?}");
+    assert!(!top.is_empty());
+    // All of them in filament 2: no slabs, and none of it from the 0.8.
+    let set =
+        format!(r#"{{{normal}, "support_filament": "2", "support_interface_filament": "2"}}"#);
+    let found = supports_of(&sliced(&model, &set).unwrap());
+    assert!(
+        found
+            .iter()
+            .all(|one| one.1 == 1 && one.3 < 0.21 && one.4 < 0.51)
+    );
+    // The dense layers in filament 1, asked for by the 0.4's object alone.
+    let mut own = two_shelves(dir.path(), 3.2);
+    let second = own.objects()[1].id();
+    let chosen = [("support_interface_filament".into(), Some("1".into()))];
+    own.set_object_settings(None, second, &chosen).unwrap();
+    let found = supports_of(&sliced(&own, &format!("{{{normal}}}")).unwrap());
+    let dense: Vec<_> = found.iter().filter(|one| one.2).collect();
+    assert!(
+        !dense.is_empty()
+            && dense
+                .iter()
+                .all(|one| one.1 == 0 && (one.4 - 0.82).abs() < 1e-6),
+        "{dense:?}"
+    );
+    assert!(found.iter().any(|one| one.1 == 1 && !one.2));
+}
+
+/// Each object stands on a raft from its own nozzle, but where a layer of
+/// it is higher than that lays: the 0.4's at most 0.28 mm.
+#[test]
+fn a_raft_is_laid_by_nozzles_that_lay_its_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path(), 2.2, true);
+    let found = supports_of(&sliced(&model, r#"{"raft_layers": "3"}"#).unwrap());
+    let tools = |z: f64| -> Vec<(u32, f64)> {
+        (found.iter())
+            .filter(|one| (one.0 - z).abs() < 1e-6)
+            .map(|one| (one.1, one.4))
+            .collect()
+    };
+    let mut first = tools(0.2);
+    first.sort_by_key(|one| one.0);
+    assert_eq!(first, [(0, 0.82), (1, 0.5)]);
+    assert_eq!(tools(0.5), [(0, 0.82)]);
+    assert_eq!(tools(0.8), [(0, 0.82)]);
+    let found = supports_of(
+        &sliced(
+            &model,
+            r#"{"raft_layers": "3", "support_filament": "2", "support_interface_filament": "2"}"#,
+        )
+        .unwrap(),
+    );
+    assert!(
+        found.iter().all(|one| one.1 == 1 && one.3 < 0.28 + 1e-6),
+        "{found:?}"
+    );
 }

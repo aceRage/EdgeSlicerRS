@@ -1081,19 +1081,6 @@ pub(crate) fn fill(
             return Err(refuse(&format!("{key} ({what}) is not followed yet")));
         }
     }
-    // Support printed in a filament of its own takes that filament's
-    // nozzle's width for its lines (PrintObject.cpp l.4510, Flow.cpp l.265);
-    // not done here.
-    let support = settings.flag("enable_support")? == Some(true)
-        || settings.integer("raft_layers")?.unwrap_or(0) > 0;
-    for key in ["support_filament", "support_interface_filament"] {
-        if support && settings.integer(key)?.unwrap_or(0) > 0 {
-            return Err(refuse(&format!(
-                "support printed in a filament of its own ({key}) is not laid at its nozzle's \
-                 line width yet; leave it at the default (0)"
-            )));
-        }
-    }
     let Some(profiles) = profiles else {
         return Err(refuse(
             "each nozzle prints with a process of its own size, picked from the vendor's \
@@ -1961,6 +1948,18 @@ pub(crate) fn merging(
     walls: &[usize],
     layer_height: f64,
 ) -> Result<Option<Vec<Laying>>, Failure> {
+    let merges = |layings: &Vec<Laying>| layings.iter().any(|laying| laying.size > 1);
+    Ok(layings(settings, plate, walls, layer_height)?.filter(merges))
+}
+
+/// The same whether or not one takes layers together; none where all that
+/// prints is of one nozzle size.
+pub(crate) fn layings(
+    settings: &Settings,
+    plate: &OnPlate,
+    walls: &[usize],
+    layer_height: f64,
+) -> Result<Option<Vec<Laying>>, Failure> {
     use crate::slabs::{Range, band_size, ladder_range};
     let Some(tools) = mixed(settings)? else {
         return Ok(None);
@@ -1975,7 +1974,7 @@ pub(crate) fn merging(
     if !finest.is_finite() {
         return Ok(None);
     }
-    let layings: Vec<Laying> = (walls.iter())
+    let layings = (walls.iter())
         .map(|filament| {
             let nozzle = size_of(*filament);
             let (min, max) = height_range(settings, &tools, *filament);
@@ -1988,10 +1987,7 @@ pub(crate) fn merging(
             }
         })
         .collect();
-    Ok(layings
-        .iter()
-        .any(|laying| laying.size > 1)
-        .then_some(layings))
+    Ok(Some(layings))
 }
 
 /// Refuses what is not laid right yet on a plate whose larger nozzle takes

@@ -1933,6 +1933,7 @@ Known gap: typed settings (values are text until a stage needs them).
     printer's own purge, or the tower's block where the project purges in
     the tower, takes what is left. Neither soluble nor support filaments
     are flushed so, nor anything into a raft or with no prime tower, nor
+    into supports beside slabs, whose nozzle is settled, nor
     into the body on a layer where it is woven into the dense layers, nor
     into the supports of an object with `support_filament_matching`.
     Thirteen plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
@@ -2656,10 +2657,30 @@ reference's on 50 plates, heights and tool changes the same, but for the
 layer whose middle is exactly the edge of a height range, which the
 reference gives to the lower side; it does so on any plate). Over a prime
 tower the reference refuses objects of different layer heights on nozzles of
-two sizes, and so does this. Refused by name with such slabs, until they are
+two sizes, and so does this. Supports and rafts on such a plate
+(`crates/edge-support/src/nozzles.rs`, `support_nozzles.rs` beside
+`slabs.rs`; SupportMergePlan.cpp) are laid by the object's own nozzle, or by
+the filament chosen for them, at that nozzle's width for supports: the
+larger one's in slabs that keep the gap to the part over their whole height,
+dense layers of normal and organic supports too. A line too thin for it (the
+top of a support that ends inside a slab, what a slab leaves beside it) is
+laid by the finest nozzle that prints something on that layer. A raft's
+layers are no higher than a nozzle that lays them can (0.56 mm on a U1 with
+a 0.8 mm nozzle first, where the reference has 0.6), and one higher than the
+finer nozzle lays (0.3 mm on an H2D) is all the larger's. Not as the
+reference, which leaves every line without a filament of its own to the tool
+in hand at the first nozzle's width: the first layer (there all of it from
+the first tool), rafts (0.42 mm lines from the 0.8 mm nozzle), and chosen
+filaments' thin lines. Nor does a support's column rise and fall between
+both tools where only its dense layers have a filament, or the body right
+over the gap to the part move up into it. Refused by name there:
+`support_interface_interlock` and `support_interface_loop_pattern`. With
+each nozzle laying every layer, and no filament chosen, supports are laid as
+on a plate of one size, at the first nozzle's width by the tool in hand.
+Refused by name with such slabs, until they are
 done: an object printed from both nozzles, a prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
-slabs too), supports, a raft, a rotation template for the fill, printing
+slabs too), a rotation template for the fill, printing
 object by object, spiral vase, Z contouring, ironing, counterbore bridging,
 and a first layer too thin for the larger nozzle. Refused
 there too: an automatic filament map, filaments of one rack on nozzles of

@@ -587,7 +587,8 @@ fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f6
 /// another, which this engine unites, are supported as the object their
 /// island starts in. With one object or none, the plate is one, about
 /// `middle` when there is no object. On a raft the layers under the
-/// objects come first (`edge_support::generate_with`).
+/// objects come first (`edge_support::generate_with`). `nozzles` are each
+/// object's, where the plate is printed from two sizes.
 #[allow(clippy::too_many_arguments)]
 fn supports_by_object(
     outlines: &[&[ExPolygon]],
@@ -599,6 +600,7 @@ fn supports_by_object(
     annotations: &edge_support::Annotations,
     groups: Vec<Vec<edge_support::PartGroup>>,
     raft: Option<&edge_support::Raft>,
+    nozzles: &[edge_support::Nozzles],
 ) -> Result<edge_support::Supports, edge_support::SupportError> {
     if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
@@ -614,6 +616,7 @@ fn supports_by_object(
             support,
             annotations,
             raft,
+            nozzles.first(),
         );
     }
     let split = |layers: &[&[ExPolygon]]| -> Vec<Vec<Vec<ExPolygon>>> {
@@ -660,6 +663,7 @@ fn supports_by_object(
             support,
             &own_annotations,
             raft,
+            nozzles.get(at),
         )?;
         for (layer, paths) in supports.lines.iter_mut().zip(made.lines) {
             layer.extend(paths);
@@ -987,12 +991,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect();
         }
     }
+    let on_plate = || {
+        let mut used: Vec<usize> = (printing(&settings, &own, &bodies, &painted).iter())
+            .flat_map(|one| one.filaments.iter().copied())
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        crate::nozzle_process::OnPlate {
+            used,
+            walls: wall_filaments(&settings, &own, &bodies),
+        }
+    };
     // How far each object is lifted by a raft of its own or the plate's; a
     // bare model is one object.
     let lifts: Vec<f64> = (0..objects.len().max(1))
         .map(|at| {
             let own = own.iter().find(|own| own.object == at);
-            crate::layering::lift_of(&settings, own, layer_height, first_layer_height)
+            crate::layering::lift_of(&settings, &on_plate, own, layer_height, first_layer_height)
         })
         .collect::<Result<_, _>>()?;
     // Printing object by object: whether the copies clear one another and
@@ -1257,15 +1272,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .into(),
             );
         }
-        // As `crate::nozzle_process` refuses it on the plate.
-        if crate::regions::own_support_filament(&settings, &own)? {
-            return Err(
-                "nozzles of two sizes: support printed in a filament that an object or a part \
-                 asks for is not laid at its nozzle's line width yet; leave its support filaments \
-                 at the default (0)"
-                    .into(),
-            );
-        }
         regions.set_nozzles(nozzle);
     }
     // A larger nozzle that takes several layers together does so object by
@@ -1283,7 +1289,28 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     };
     let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
+    // Supports in a filament chosen for them are laid at its nozzle's width
+    // there (`crate::support_nozzles`).
+    let support_asked = two_nozzles
+        && (0..own.len().max(1)).any(|at| !support_filaments(&settings, own.get(at)).is_empty());
+    let spans: Vec<crate::support_nozzles::Span> = (bodies.iter())
+        .flat_map(|body| {
+            let heights = || {
+                body.solid
+                    .vertices
+                    .iter()
+                    .map(|vertex| f64::from(vertex[2]))
+            };
+            let from = heights().fold(f64::INFINITY, f64::min);
+            let to = heights().fold(f64::NEG_INFINITY, f64::max);
+            (body_filaments(&settings, &own, body).into_iter())
+                .map(move |filament| crate::support_nozzles::Span { filament, from, to })
+        })
+        .collect();
     if two_nozzles {
+        if support_asked {
+            regions.set_apart();
+        }
         // By each layer height there is: an object's own may be merged where
         // the plate's is not.
         let heights = std::iter::once(layer_height)
@@ -1342,6 +1369,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             layer_height,
             first_layer_height,
             &filaments,
+            crate::support_nozzles::highest_raft_layer(settings, &on_plate, layer_height)?,
         )?;
         let lift = raft.as_ref().map_or(0.0, edge_support::Raft::top);
         // What fill takes turns by counts the raft's layers too (`Layer::id`),
@@ -1886,8 +1914,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     on("enable_prime_tower") && raised_first_layer,
                     "a prime tower on a first layer raised for that nozzle",
                 ),
-                (support.enabled, "support"),
-                (raft.is_some(), "a raft"),
                 (vase, "spiral vase mode"),
                 (zaa.zaa.is_some(), "Z contouring"),
             ] {
@@ -2413,6 +2439,50 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             Vec::new()
         };
+        let nozzles = if two_nozzles && (support.enabled || raft.is_some()) {
+            let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
+            let printed: Vec<crate::support_nozzles::Printed<'_>> = (0..used.len())
+                .map(|slot| crate::support_nozzles::Printed {
+                    home: regions_ref.home(keys[slot]),
+                    filaments: regions_ref.features(keys[slot]).used(),
+                    areas: (0..layers.len()).map(|layer| share(slot, layer)).collect(),
+                })
+                .collect();
+            crate::support_nozzles::Plate {
+                settings,
+                on_plate: &on_plate,
+                spans: &spans,
+                layer_height,
+                asked: support_asked,
+            }
+            .of_objects(plate_settings, &support, places, &printed, &slabs, &all)?
+        } else {
+            Vec::new()
+        };
+        if !nozzles.is_empty() {
+            let all: Vec<&SupportSettings> = std::iter::once(&support)
+                .chain(support_groups.iter().flatten().map(|group| &group.settings))
+                .collect();
+            let looped = support.enabled && support.style == edge_support::Style::Normal;
+            for (is, what) in [
+                (
+                    support.enabled && all.iter().any(|own| own.interlock.is_some()),
+                    "support_interface_interlock",
+                ),
+                (
+                    looped && all.iter().any(|own| own.interface_loops),
+                    "support_interface_loop_pattern",
+                ),
+            ] {
+                if is {
+                    return Err(format!(
+                        "nozzles of two sizes: {what} is not done with supports laid at each \
+                         nozzle's own width and height yet; no G-code was written"
+                    )
+                    .into());
+                }
+            }
+        }
         let edge_support::Supports {
             lines: mut supports,
             islands: support_islands,
@@ -2426,6 +2496,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &annotations,
             support_groups,
             raft.as_ref(),
+            &nozzles,
         )?;
         let support_woven = crate::support_filaments::woven(&supports);
         let support_filament = crate::support_filaments::taken(
@@ -2436,7 +2507,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 (bodies.iter()).flat_map(|body| body_filaments(settings, &own, body)),
             )?,
         );
-        heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
+        // Those laid nozzle by nozzle have their layers' heights already.
+        if nozzles.is_empty() {
+            heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
+        }
         // Supports are laid out for layers of one height: on an object of
         // layers of varying heights the gaps above and below them are
         // counted in layers of its layer height.
@@ -5596,6 +5670,9 @@ impl ObjectStage {
         }
         raised(&mut self.shelter, under);
         raised(&mut self.landings, under);
+        for layers in &mut self.ground {
+            raised(layers, under);
+        }
         self
     }
 }
@@ -7421,6 +7498,7 @@ mod tests {
             &edge_support::Annotations::default(),
             Vec::new(),
             None,
+            &[],
         )
         .unwrap()
         .lines;
