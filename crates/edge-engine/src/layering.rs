@@ -879,9 +879,7 @@ fn group_of_body(layering: &Layering, own: &[crate::OwnObject], body: &edge_3mf:
 /// Slices each group of objects at its own layers (`stage`, given the
 /// group, its bodies, its painted objects, its objects' meshes and their
 /// places on the plate) and
-/// lays the groups' layers together by their tops, layers whose tops are
-/// within `EPSILON` of one another as one, at the middle of them
-/// (GCode.cpp `collect_layers_to_print`).
+/// gives each group's, for [`lay_together`].
 pub(crate) fn slice_groups(
     layering: &Layering,
     bodies: &[edge_3mf::Body],
@@ -895,7 +893,7 @@ pub(crate) fn slice_groups(
         &[edge_mesh::Mesh],
         &[usize],
     ) -> Result<ObjectStage, Failure>,
-) -> Result<ObjectStage, Failure> {
+) -> Result<Vec<ObjectStage>, Failure> {
     // A painted object's group: the object whose bounds are its parts'.
     let bounds_of = |meshes: &mut dyn Iterator<Item = &edge_mesh::Mesh>| {
         meshes
@@ -949,7 +947,7 @@ pub(crate) fn slice_groups(
         }
         stages.push(made);
     }
-    Ok(lay_together(stages))
+    Ok(stages)
 }
 
 /// Unites the islands of several layers' walls, each group's after the
@@ -970,8 +968,10 @@ fn add_walls(into: &mut Perimeters, from: &Perimeters) {
     into.over_air.extend(from.over_air.iter().cloned());
 }
 
-/// Each group's layers laid together by their tops.
-fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
+/// Each group's layers laid together by their tops, layers whose tops are
+/// within `EPSILON` of one another as one, at the middle of them
+/// (GCode.cpp `collect_layers_to_print`).
+pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     if stages.len() == 1 {
         return stages.pop().expect("one stage");
     }
@@ -1318,6 +1318,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         support_group,
         support_filament,
         support_woven,
+        matching: None,
         support: first.support,
         infill: first.infill,
         object_filaments,

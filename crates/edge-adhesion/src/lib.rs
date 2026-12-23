@@ -10,7 +10,7 @@ mod ears;
 mod nearest_wall;
 
 pub use ears::{Corners, Ear, nearest_on};
-pub use nearest_wall::{BrimPiece, WallSamples, share_brim};
+pub use nearest_wall::{BrimPiece, Cutting, WallSamples, cut_line, share_brim};
 
 use edge_clip::{ClipError, Join};
 use edge_config::{ConfigError, FloatOrPercent, Settings};

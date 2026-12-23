@@ -875,7 +875,6 @@ mod tests {
             "skin_infill_line_width",
             // Whether the printer has the "Fast" of prime_volume_mode.
             "support_fast_purge_mode",
-            "support_filament_matching",
             "support_group",
             "support_ironing_direction",
             "support_ironing_flow",

@@ -64,6 +64,7 @@ mod slabs;
 pub mod sliced_file;
 mod spiral;
 mod support_filaments;
+mod support_matching;
 mod support_nozzles;
 pub mod tac;
 mod tac_data;

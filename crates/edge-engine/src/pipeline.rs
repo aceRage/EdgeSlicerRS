@@ -588,7 +588,8 @@ fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f6
 /// island starts in. With one object or none, the plate is one, about
 /// `middle` when there is no object. On a raft the layers under the
 /// objects come first (`edge_support::generate_with`). `nozzles` are each
-/// object's, where the plate is printed from two sizes.
+/// object's, where the plate is printed from two sizes. With them, the
+/// object each line holds up.
 #[allow(clippy::too_many_arguments)]
 fn supports_by_object(
     outlines: &[&[ExPolygon]],
@@ -601,14 +602,14 @@ fn supports_by_object(
     groups: Vec<Vec<edge_support::PartGroup>>,
     raft: Option<&edge_support::Raft>,
     nozzles: &[edge_support::Nozzles],
-) -> Result<edge_support::Supports, edge_support::SupportError> {
+) -> Result<(edge_support::Supports, Vec<Vec<usize>>), edge_support::SupportError> {
     if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
         let annotations = &edge_support::Annotations {
             groups: groups.into_iter().next().unwrap_or_default(),
             ..annotations.clone()
         };
-        return edge_support::generate_with(
+        let made = edge_support::generate_with(
             outlines,
             centre,
             first_layer_height,
@@ -617,7 +618,10 @@ fn supports_by_object(
             annotations,
             raft,
             nozzles.first(),
-        );
+        )?;
+        let lines_of = made.lines.iter().map(|lines| vec![0; lines.len()]);
+        let lines_of = lines_of.collect();
+        return Ok((made, lines_of));
     }
     let split = |layers: &[&[ExPolygon]]| -> Vec<Vec<Vec<ExPolygon>>> {
         let mut by: Vec<Vec<Vec<ExPolygon>>> = vec![vec![Vec::new(); layers.len()]; objects.len()];
@@ -642,6 +646,7 @@ fn supports_by_object(
         lines: vec![Vec::new(); under + outlines.len()],
         islands: vec![Vec::new(); under + outlines.len()],
     };
+    let mut lines_of = vec![Vec::new(); supports.lines.len()];
     let mut groups = groups.into_iter();
     for (at, object) in objects.iter().enumerate() {
         let groups = groups.next().unwrap_or_default();
@@ -665,14 +670,16 @@ fn supports_by_object(
             raft,
             nozzles.get(at),
         )?;
-        for (layer, paths) in supports.lines.iter_mut().zip(made.lines) {
+        let layers = supports.lines.iter_mut().zip(&mut lines_of);
+        for ((layer, of), paths) in layers.zip(made.lines) {
+            of.extend(std::iter::repeat_n(at, paths.len()));
             layer.extend(paths);
         }
         for (layer, islands) in supports.islands.iter_mut().zip(made.islands) {
             unite(layer, islands)?;
         }
     }
-    Ok(supports)
+    Ok((supports, lines_of))
 }
 
 /// Adds one object's support islands to a layer's. Where those of two
@@ -1296,9 +1303,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
     // Supports in a filament chosen for them are laid at its nozzle's width
-    // there (`crate::support_nozzles`).
+    // there (`crate::support_nozzles`), and ones matched to what they touch
+    // must be ones its nozzle lays.
     let support_asked = two_nozzles
-        && (0..own.len().max(1)).any(|at| !support_filaments(&settings, own.get(at)).is_empty());
+        && (0..own.len().max(1)).any(|at| {
+            let own = own.get(at);
+            crate::support_matching::asked(&settings, own)
+                || !support_filaments(&settings, own).is_empty()
+        });
     let spans: Vec<crate::support_nozzles::Span> = (bodies.iter())
         .flat_map(|body| {
             let heights = || {
@@ -2578,10 +2590,21 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
         }
-        let edge_support::Supports {
-            lines: mut supports,
-            islands: support_islands,
-        } = supports_by_object(
+        // Parts that name a filament for their own dense layers.
+        let names_its_own: Vec<bool> = (0..objects.len().max(1))
+            .map(|at| {
+                (support_groups.get(at).into_iter().flatten().skip(1)).any(|group| {
+                    ![0, support.interface_filament].contains(&group.settings.interface_filament)
+                })
+            })
+            .collect();
+        let (
+            edge_support::Supports {
+                lines: mut supports,
+                islands: support_islands,
+            },
+            support_lines_of,
+        ) = supports_by_object(
             &outlines,
             &middles,
             middle,
@@ -2602,6 +2625,29 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 (bodies.iter()).flat_map(|body| body_filaments(settings, &own, body)),
             )?,
         );
+        let given_to = |place: Option<&usize>| -> BTreeSet<usize> {
+            let theirs = |body: &&Body| {
+                let of = body.part.and_then(|(at, _)| own.get(at));
+                place.is_none() || of.is_none_or(|of| Some(&of.object) == place)
+            };
+            (bodies.iter().filter(theirs))
+                .map(|body| body_features(settings, &own, body).given())
+                .collect()
+        };
+        let matching = crate::support_matching::Matching::new(
+            settings,
+            raft.as_ref().map_or(0, edge_support::Raft::count),
+            (names_its_own.into_iter().enumerate())
+                .map(|(at, stands_down)| crate::support_matching::Candidate {
+                    bounds: (middles.get(at).copied()).unwrap_or((middle, middle, middle)),
+                    given: given_to(places.get(at)),
+                    stands_down,
+                    nozzles: (nozzles.get(at)).map_or_else(Vec::new, |own| own.all.clone()),
+                })
+                .collect(),
+            support_lines_of,
+        )?
+        .filter(|_| support.enabled || raft.is_some());
         // Those laid nozzle by nozzle have their layers' heights already.
         if nozzles.is_empty() {
             heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
@@ -3617,6 +3663,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             support_group: Vec::new(),
             support_filament,
             support_woven,
+            matching,
             support_islands,
             supports,
             support,
@@ -3646,6 +3693,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             None => stage,
         })
     };
+    let mut matching_notes;
     let ObjectStage {
         planes: _,
         heights,
@@ -3669,10 +3717,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         support_group,
         support_filament,
         support_woven,
+        matching: _,
         support,
         infill,
         object_filaments,
-        quality_notes,
+        mut quality_notes,
         size_notes,
         ironing_notes,
         paint_notes,
@@ -3691,45 +3740,51 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         below,
         landings,
         ground,
-    } = if layering.plain() {
-        object_stage(
-            &bodies,
-            &painted,
-            &objects,
-            &(0..objects.len()).collect::<Vec<_>>(),
-            None,
-            None,
-            layer_height,
-            &mut regions,
-            &mut own_set,
-        )?
-    } else {
-        crate::layering::slice_groups(
-            &layering,
-            &bodies,
-            &own,
-            &painted,
-            &objects,
-            |group, bodies, painted, objects, places| {
-                let own = group.checked_sub(1).map(|at| &layering.groups[at]);
-                let (layers, height) = match own {
-                    None => (None, layer_height),
-                    Some(own) => (own.layers.as_deref(), own.layer_height),
-                };
-                object_stage(
-                    bodies,
-                    painted,
-                    objects,
-                    places,
-                    own.map(|own| &*own.settings),
-                    layers,
-                    height,
-                    &mut regions,
-                    &mut own_set,
-                )
-            },
-        )?
+    } = {
+        let mut stages = if layering.plain() {
+            vec![object_stage(
+                &bodies,
+                &painted,
+                &objects,
+                &(0..objects.len()).collect::<Vec<_>>(),
+                None,
+                None,
+                layer_height,
+                &mut regions,
+                &mut own_set,
+            )?]
+        } else {
+            crate::layering::slice_groups(
+                &layering,
+                &bodies,
+                &own,
+                &painted,
+                &objects,
+                |group, bodies, painted, objects, places| {
+                    let own = group.checked_sub(1).map(|at| &layering.groups[at]);
+                    let (layers, height) = match own {
+                        None => (None, layer_height),
+                        Some(own) => (own.layers.as_deref(), own.layer_height),
+                    };
+                    object_stage(
+                        bodies,
+                        painted,
+                        objects,
+                        places,
+                        own.map(|own| &*own.settings),
+                        layers,
+                        height,
+                        &mut regions,
+                        &mut own_set,
+                    )
+                },
+            )?
+        };
+        matching_notes =
+            crate::support_matching::apply(&mut stages, &regions, sequence.is_some(), names)?;
+        crate::layering::lay_together(stages)
     };
+    quality_notes.append(&mut matching_notes);
     // The objects' outlines as modelled, layer by layer.
     let outlines: Vec<&[ExPolygon]> = (0..layers.len())
         .map(|index| {
@@ -5726,6 +5781,8 @@ pub(crate) struct ObjectStage {
     pub(crate) support_filament: Vec<Vec<usize>>,
     /// Which support lines are the body's stripes in woven layers.
     pub(crate) support_woven: Vec<Vec<bool>>,
+    /// What `support_filament_matching` goes by, until it is done.
+    pub(crate) matching: Option<crate::support_matching::Matching>,
     pub(crate) support: SupportSettings,
     pub(crate) infill: InfillSettings,
     pub(crate) object_filaments: Vec<usize>,
@@ -7729,6 +7786,7 @@ mod tests {
             &[],
         )
         .unwrap()
+        .0
         .lines;
         // Each shelf's supports are the same, moved with it.
         let (dx, dy) = (
