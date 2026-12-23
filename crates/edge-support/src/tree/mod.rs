@@ -106,7 +106,10 @@ pub(crate) fn build(
     clock.lap("pathing");
     nodes::create_nodes_from_area(&volumes, &config, &mut elements)?;
     clock.lap("nodes");
-    let drawn = branch::draw(job, &volumes, &config, &mut elements)?;
+    let mut drawn = branch::draw(job, &volumes, &config, &mut elements)?;
+    for (polys, layer, above) in std::mem::take(&mut drawn.roofs) {
+        tips.roofs.add(polys, layer, above);
+    }
     clock.lap("draw");
     let mut layers = finish(job, &config, claims, drawn, tips.roofs)?;
     // What of them is in the raft is drawn with it.
@@ -238,8 +241,11 @@ fn finish(
     let pieces: Vec<(Polys, Polys)> = (0..count)
         .into_par_iter()
         .map(|layer| -> Result<(Polys, Polys), SupportError> {
-            // Both come united from the drawing.
-            let mut base = simplify(&at(&drawn.base, layer), simplify_to)?;
+            // Both come united from the drawing. The notches between branches
+            // that run into each other are filled, so that their walls are
+            // one outline.
+            let mut base = crate::smooth::outward(&at(&drawn.base, layer), config.line_width)?;
+            base = simplify(&base, simplify_to)?;
             let mut feet = at(&drawn.bottom_contacts, layer);
             if !contacts[layer].is_empty() && !base.is_empty() {
                 base = diff(&base, &contacts[layer])?;
@@ -371,16 +377,7 @@ pub(crate) fn regularize(
         -smoothing,
         Join::Square,
     )?;
-    smooth_outward(&closed, smoothing)
-}
-
-/// Rounds off concave corners sharper than 135 degrees by up to `distance`
-/// (MutablePolygon.cpp `smooth_outward`). Here a closing by half the
-/// distance stands in for the reference's corner by corner clipping:
-/// both fill the same notches; the reference's cuts them straight.
-pub(crate) fn smooth_outward(polys: &[ExPolygon], distance: i64) -> Result<Polys, SupportError> {
-    let half = distance / 2;
-    offset(&offset(polys, half, Join::MITER)?, -half, Join::MITER)
+    crate::smooth::outward(&closed, smoothing)
 }
 
 /// The lines of every layer (`generate_raft_base` for the first layer and

@@ -19,19 +19,6 @@ pub(crate) struct AreaIncrease {
     pub moves: bool,
 }
 
-impl Default for AreaIncrease {
-    fn default() -> Self {
-        Self {
-            kind: Avoidance::Fast,
-            speed: 0,
-            increase_radius: false,
-            no_error: false,
-            use_min_distance: false,
-            moves: false,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
     /// The layer and place of the tip this branch reaches up to.
@@ -48,7 +35,11 @@ pub(crate) struct State {
     pub increased_to_model_radius: Coord,
     pub elephant_foot_increases: f64,
     pub dont_move_until: usize,
-    pub last_area_increase: AreaIncrease,
+    /// How many layers of the branch, this one first, are still to be dense
+    /// ones (`missing_roof_layers`), and how many are over this one
+    /// (`roof_recovery_dtt`).
+    pub roofs_to_come: usize,
+    pub roofs_above: usize,
     pub to_buildplate: bool,
     pub to_model_gracious: bool,
     pub use_min_xy_dist: bool,
@@ -67,6 +58,8 @@ impl State {
     pub fn propagate_down(&self) -> Self {
         Self {
             distance_to_top: self.distance_to_top + 1,
+            roofs_to_come: self.roofs_to_come.saturating_sub(1),
+            roofs_above: self.roofs_above + usize::from(self.roofs_to_come > 0),
             layer: self.layer - 1,
             result: None,
             skip_ovalisation: false,

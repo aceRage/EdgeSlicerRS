@@ -34,6 +34,7 @@ mod loops;
 mod outline;
 mod raft;
 mod settings;
+mod smooth;
 mod tree;
 
 use edge_clip::{ClipError, Join};

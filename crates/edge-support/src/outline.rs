@@ -58,7 +58,7 @@ impl Outline {
                     -closing,
                     Join::Square,
                 )?;
-                crate::tree::smooth_outward(&closed, corner)
+                crate::smooth::outward(&closed, corner)
             }
         }
     }

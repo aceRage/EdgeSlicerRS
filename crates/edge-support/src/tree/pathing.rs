@@ -75,7 +75,6 @@ fn increase_single_area(
     parent: &Element,
     relevant_offset: &Polys,
     overspeed: Coord,
-    mergelayer: bool,
 ) -> Result<Option<Grown>, SupportError> {
     let mut current = parent.state.propagate_down();
     if settings.increase_radius {
@@ -112,33 +111,28 @@ fn increase_single_area(
     } else {
         parent.area.clone()
     };
-    let mut to_bp = Vec::new();
     let mut to_model = Vec::new();
-    if mergelayer || current.to_buildplate {
-        to_bp = safe_union(
+    let mut to_bp = safe_union(
+        &diff_near(
+            &increased,
+            volumes.avoidance(radius, below, settings.kind, false, min),
+        )?,
+        &[],
+    )?;
+    if !current.to_buildplate && area(&to_bp) > tiny {
+        // A branch marked as not reaching the bed that can after all.
+        current.to_buildplate = true;
+    }
+    if config.rests_on_model {
+        to_model = safe_union(
             &diff_near(
                 &increased,
-                volumes.avoidance(radius, below, settings.kind, false, min),
+                volumes.avoidance(radius, below, settings.kind, true, min),
             )?,
             &[],
         )?;
-        if !current.to_buildplate && area(&to_bp) > tiny {
-            // A branch marked as not reaching the bed that can after all.
-            current.to_buildplate = true;
-        }
-    }
-    if config.rests_on_model {
-        if mergelayer || current.to_model_gracious {
-            to_model = safe_union(
-                &diff_near(
-                    &increased,
-                    volumes.avoidance(radius, below, settings.kind, true, min),
-                )?,
-                &[],
-            )?;
-        }
         if !current.to_model_gracious {
-            if mergelayer && area(&to_model) >= tiny {
+            if area(&to_model) >= tiny {
                 current.to_model_gracious = true;
             } else {
                 // It cannot get to a place to stand: it goes down beside
@@ -243,7 +237,7 @@ fn increase_single_area(
                     &[],
                 )?;
             }
-            if config.rests_on_model && (!current.to_buildplate || mergelayer) {
+            if config.rests_on_model {
                 to_model = safe_union(
                     &diff_near(
                         &increased,
@@ -289,7 +283,6 @@ fn increase_one(
     layer: usize,
     index: usize,
     parent: &Element,
-    mergelayer: bool,
 ) -> Result<Outcome, SupportError> {
     let mut elem = parent.state.propagate_down();
     let wall_restriction = volumes.wall_restriction(
@@ -366,33 +359,6 @@ fn increase_one(
         use_min_distance,
         moves,
     };
-    let last = elem.last_area_increase;
-    let parent_moved_slow = last.speed < config.max_move;
-    let avoidance_speed_mismatch = parent_moved_slow && last.kind != Avoidance::Slow;
-    if last.moves
-        && last.no_error
-        && elem.can_use_safe_radius
-        && !mergelayer
-        && !avoidance_speed_mismatch
-        && (elem.distance_to_top >= config.tip_layers || parent_moved_slow)
-    {
-        // What served the parent will most likely serve.
-        let speed = if parent_moved_slow {
-            slow_speed
-        } else {
-            fast_speed
-        };
-        insert(
-            s(last.kind, speed, true, last.no_error, false, last.moves),
-            true,
-            &mut order,
-        );
-        insert(
-            s(last.kind, speed, false, last.no_error, false, last.moves),
-            true,
-            &mut order,
-        );
-    }
     if !elem.can_use_safe_radius {
         // Not yet past every hole: try going slow without moving, and
         // else fast.
@@ -563,7 +529,6 @@ fn increase_one(
                 parent,
                 &base,
                 ((config.max_move + extra_speed) as f64 * 1.5) as Coord,
-                mergelayer,
             )?;
             if let Some(grown) = &mut grown {
                 grown.state.lost = true;
@@ -584,7 +549,6 @@ fn increase_one(
                 parent,
                 source.as_ref().unwrap_or(&empty),
                 0,
-                mergelayer,
             )?
         };
         if let Some(grown) = result {
@@ -597,7 +561,6 @@ fn increase_one(
     };
     elem = grown.state;
     radius = elem.collision_radius(config);
-    elem.last_area_increase = settings;
     // Do not merge a branch that may not move, or that must get away from
     // the part first.
     let bypass_merge =
@@ -657,6 +620,12 @@ fn merge_states(
         use_min_xy_dist: first.use_min_xy_dist || second.use_min_xy_dist,
         supports_roof: first.supports_roof || second.supports_roof,
         dont_move_until: first.dont_move_until.max(second.dont_move_until),
+        roofs_to_come: first.roofs_to_come.max(second.roofs_to_come),
+        roofs_above: if first.roofs_to_come.max(second.roofs_to_come) > 0 {
+            first.roofs_above.max(second.roofs_above)
+        } else {
+            0
+        },
         can_use_safe_radius: first.can_use_safe_radius || second.can_use_safe_radius,
         skip_ovalisation: false,
         target_height,
@@ -668,22 +637,6 @@ fn merge_states(
         to_buildplate: first.to_buildplate && second.to_buildplate,
         to_model_gracious: first.to_model_gracious && second.to_model_gracious,
         elephant_foot_increases: 0.0,
-        last_area_increase: AreaIncrease {
-            kind: first
-                .last_area_increase
-                .kind
-                .min(second.last_area_increase.kind),
-            speed: first
-                .last_area_increase
-                .speed
-                .min(second.last_area_increase.speed),
-            increase_radius: first.last_area_increase.increase_radius
-                || second.last_area_increase.increase_radius,
-            no_error: first.last_area_increase.no_error || second.last_area_increase.no_error,
-            use_min_distance: first.last_area_increase.use_min_distance
-                && second.last_area_increase.use_min_distance,
-            moves: first.last_area_increase.moves || second.last_area_increase.moves,
-        },
         ..State::default()
     };
     if config.bp_radius_increase_per_layer > 0.0 {
@@ -874,21 +827,24 @@ fn merge_sets(
     config: &TreeConfig,
     layer: usize,
     dst: &mut Vec<Merging>,
-    src: Vec<Merging>,
+    mut src: Vec<Merging>,
 ) -> Result<(), SupportError> {
-    let mut left = Vec::new();
-    for mut item in src {
+    // What is merged is taken from the front, so the ones left over keep the
+    // reference's order.
+    let mut gone = 0;
+    for index in 0..src.len() {
         let mut merged_at = None;
         for (at, target) in dst.iter_mut().enumerate() {
-            if merge_two(volumes, config, layer, target, &mut item)? {
+            if merge_two(volumes, config, layer, target, &mut src[index])? {
                 merged_at = Some(at);
                 break;
             }
         }
         let Some(at) = merged_at else {
-            left.push(item);
             continue;
         };
+        src.swap(index, gone);
+        gone += 1;
         let mut j = at + 1;
         while j < dst.len() {
             let (head, tail) = dst.split_at_mut(j);
@@ -899,34 +855,78 @@ fn merge_sets(
             }
         }
     }
-    dst.extend(left);
+    dst.extend(src.into_iter().skip(gone));
     Ok(())
 }
 
-/// Puts areas near each other next to each other, as the reference's
-/// bounding box tree orders them: split at the median along the wider
-/// extent of their centres, each half again, and so on.
+/// Puts areas near each other next to each other, in the very order the
+/// reference's bounding box tree leaves them in (AABBTreeIndirect.hpp
+/// `build_modify_input`): the wider side of the box round them all is split
+/// at the median, each half again, and so on. What is merged with what goes
+/// by this order, and with it how many branches come down.
 fn order_by_place(items: &mut [Merging]) {
     if items.len() <= 1 {
         return;
     }
-    let (mut x0, mut y0, mut x1, mut y1) = (Coord::MAX, Coord::MAX, Coord::MIN, Coord::MIN);
-    for item in items.iter() {
-        let (x, y) = item.centre();
-        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-    }
-    let by_x = x1 - x0 >= y1 - y0;
-    let key = |item: &Merging| {
-        let (x, y) = item.centre();
-        if by_x { (x, y) } else { (y, x) }
-    };
-    let middle = items.len() / 2;
-    items.select_nth_unstable_by(middle, |a, b| {
-        key(a).cmp(&key(b)).then_with(|| a.parents.cmp(&b.parents))
-    });
-    let (left, right) = items.split_at_mut(middle);
+    let around = items.iter().fold(
+        [Coord::MAX, Coord::MAX, Coord::MIN, Coord::MIN],
+        |[a, b, c, d], item| {
+            let [e, f, g, h] = item.bbox;
+            [a.min(e), b.min(f), c.max(g), d.max(h)]
+        },
+    );
+    let by_y = around[3] - around[1] > around[2] - around[0];
+    let middle = (items.len() - 1) / 2;
+    partition(items, by_y, middle);
+    let (left, right) = items.split_at_mut(middle + 1);
     order_by_place(left);
     order_by_place(right);
+}
+
+/// Puts the `k`th of the items along an axis in its place, the lower ones
+/// before it and the higher ones after, by the reference's own quick select
+/// (`partition_input`), so that the rest come in its order too.
+fn partition(items: &mut [Merging], by_y: bool, k: usize) {
+    let key = |item: &Merging| {
+        let (x, y) = item.centre();
+        if by_y { y } else { x }
+    };
+    let (mut left, mut right) = (0, items.len() - 1);
+    while left < right {
+        let centre = usize::midpoint(left, right);
+        // The median of three to the middle.
+        for (low, high) in [(left, centre), (left, right), (centre, right)] {
+            if key(&items[low]) > key(&items[high]) {
+                items.swap(low, high);
+            }
+        }
+        if right <= left + 2 {
+            return;
+        }
+        let pivot = key(&items[centre]);
+        let (mut i, mut j) = (left, right - 1);
+        items.swap(centre, j);
+        loop {
+            i += 1;
+            while key(&items[i]) < pivot {
+                i += 1;
+            }
+            j -= 1;
+            while key(&items[j]) > pivot && i < j {
+                j -= 1;
+            }
+            if i >= j {
+                break;
+            }
+            items.swap(i, j);
+        }
+        items.swap(i, right - 1);
+        match k.cmp(&i) {
+            std::cmp::Ordering::Less => right = i - 1,
+            std::cmp::Ordering::Equal => return,
+            std::cmp::Ordering::Greater => left = i + 1,
+        }
+    }
 }
 
 /// `merge_influence_areas`: neighbours in groups of four, then each group
@@ -991,30 +991,14 @@ pub(crate) fn create_layer_pathing(
     layers: &mut [Vec<Element>],
 ) -> Result<(), SupportError> {
     let count = layers.len();
-    let mut last_merge_layer = count;
-    let mut new_element = false;
-    // At least one merge every 3 mm of height, 50 layers, 1 mm of slow or
-    // 5 mm of fast movement, whichever comes first.
-    let max_merge_every = (5_000_000 / config.max_move.max(100_000))
-        .min(1_000_000 / config.max_move_slow.max(20_000))
-        .min(3_000_000 / config.layer_height.max(1))
-        .max(1) as usize;
-    let mut merge_every = 1usize;
     for layer in (1..count).rev() {
         if layers[layer].is_empty() {
             continue;
         }
-        let had_new = new_element;
-        let merge_this_layer = had_new || last_merge_layer - layer >= merge_every;
-        if had_new {
-            merge_every = 1;
-        }
         let outcomes = layers[layer]
             .par_iter()
             .enumerate()
-            .map(|(index, parent)| {
-                increase_one(volumes, config, layer, index, parent, merge_this_layer)
-            })
+            .map(|(index, parent)| increase_one(volumes, config, layer, index, parent))
             .collect::<Result<Vec<Outcome>, SupportError>>()?;
         let mut influence: Vec<Merging> = Vec::new();
         let mut done: Vec<Element> = Vec::new();
@@ -1044,16 +1028,12 @@ pub(crate) fn create_layer_pathing(
                 }
             }
         }
-        new_element = !layers[layer - 1].is_empty() || !done.is_empty();
-        if merge_this_layer {
-            let before = influence.len();
-            if before > 1 {
-                influence = merge_all(volumes, config, layer, influence)?;
-            }
-            last_merge_layer = layer;
-            if before <= influence.len() && !had_new {
-                merge_every = (merge_every + 1).min(max_merge_every);
-            }
+        // Areas are merged on every layer. The reference has a rule to merge
+        // only every so many, for speed, but it never comes to it: its
+        // limits are microns over lengths in millionths of a millimetre, 0
+        // layers. Merged late, branches come down side by side for longer.
+        if influence.len() > 1 {
+            influence = merge_all(volumes, config, layer, influence)?;
         }
         let below = &mut layers[layer - 1];
         below.extend(done);
