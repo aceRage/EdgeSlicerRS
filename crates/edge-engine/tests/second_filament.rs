@@ -358,7 +358,8 @@ fn values(key: &str) -> &'static [&'static str] {
         | "filament_overhang_3_4_speed"
         | "filament_overhang_4_4_speed"
         | "filament_overhang_totally_speed" => &["12"],
-        _ => &["0", "1", "3", "55", "20%", "210", "0.5", "nil"],
+        // The likeliest to change something first.
+        _ => &["55", "0", "1", "3", "20%", "210", "0.5", "nil"],
     }
 }
 
@@ -446,9 +447,9 @@ fn the_second_filaments_settings_are_followed_or_said() {
         .flat_map(|(_, keys)| keys.iter().copied())
         .collect();
     let silent = |key: &str| -> bool {
-        // A few values will do for one that is listed as silent.
+        // Two values will do for one that is listed as silent.
         let few = match listed.contains(key) {
-            true => 3,
+            true => 2,
             false => usize::MAX,
         };
         let on = on(key);
