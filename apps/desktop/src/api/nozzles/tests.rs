@@ -1,0 +1,409 @@
+//! The nozzles set in a project: kept with the printer, saved with the
+//! project, and what the G-code is laid with.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use serde_json::{Value, json};
+
+use super::{Session, offers_high_flow};
+
+fn reference(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../reference/EdgeSlicer")
+        .join(path)
+}
+
+fn ask(session: &Arc<Session>, name: &str, args: Value) -> Value {
+    session
+        .call(name, &args)
+        .unwrap_or_else(|error| panic!("{name} {args}: {error}"))
+}
+
+const U1: (&str, &str) = ("Snapmaker", "Snapmaker U1");
+const H2D: (&str, &str) = ("BBL", "Bambu Lab H2D");
+const X1C: (&str, &str) = ("BBL", "Bambu Lab X1 Carbon");
+
+fn session(dir: &Path) -> Arc<Session> {
+    let session = Arc::new(Session::with_settings(None, Some(dir.to_owned())));
+    ask(
+        &session,
+        "set_profiles",
+        json!({ "dir": reference("resources/profiles") }),
+    );
+    let models: Vec<Value> = [U1, H2D, X1C]
+        .iter()
+        .map(|(vendor, model)| json!({ "vendor": vendor, "model": model }))
+        .collect();
+    ask(&session, "printers_save", json!({ "models": models }));
+    session
+}
+
+fn select(session: &Arc<Session>, id: u64, (vendor, model): (&str, &str)) {
+    ask(
+        session,
+        "printer_select",
+        json!({ "project": id, "vendor": vendor, "model": model }),
+    );
+}
+
+fn new_project(session: &Arc<Session>) -> u64 {
+    ask(session, "project_new", json!({}))["id"]
+        .as_u64()
+        .unwrap()
+}
+
+fn shown(session: &Arc<Session>, id: u64) -> Value {
+    ask(session, "settled", json!({ "project": id }))["nozzles"].clone()
+}
+
+/// One thing said of each tile.
+fn tiles(session: &Arc<Session>, id: u64, key: &str) -> Vec<String> {
+    (shown(session, id)["tiles"].as_array().unwrap().iter())
+        .map(|tile| match &tile[key] {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .collect()
+}
+
+fn set(session: &Arc<Session>, id: u64, nozzle: usize, size: &str, flow: &str) {
+    ask(
+        session,
+        "nozzle_set",
+        json!({ "project": id, "nozzle": nozzle, "size": size, "flow": flow }),
+    );
+}
+
+#[test]
+fn a_size_and_flow_for_one_nozzle_are_kept_with_the_printer() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let session = session(dir.path());
+        let id = new_project(&session);
+        select(&session, id, U1);
+        assert_eq!(tiles(&session, id, "label"), ["T1", "T2", "T3", "T4"]);
+        assert_eq!(tiles(&session, id, "size"), ["0.4"; 4]);
+        assert_eq!(tiles(&session, id, "flow"), ["Standard"; 4]);
+        let offered = shown(&session, id);
+        assert_eq!(offered["sizes"], json!(["0.2", "0.4", "0.6", "0.8"]));
+        assert_eq!(offered["flows"], json!(["Standard", "High Flow"]));
+        set(&session, id, 3, "0.6", "High Flow");
+        assert_eq!(tiles(&session, id, "size"), ["0.4", "0.4", "0.6", "0.4"]);
+        assert_eq!(
+            tiles(&session, id, "own"),
+            ["false", "false", "true", "false"]
+        );
+        assert_eq!(tiles(&session, id, "flow")[2], "High Flow");
+        // The preset stays, and another printer has its own nozzles.
+        let printer = &ask(&session, "settled", json!({ "project": id }))["printer"];
+        assert_eq!(printer["name"], "Snapmaker U1 (0.4 nozzle)");
+        select(&session, id, H2D);
+        assert_eq!(tiles(&session, id, "label"), ["L", "R"]);
+        assert_eq!(tiles(&session, id, "size"), ["0.4"; 2]);
+        select(&session, id, X1C);
+        assert_eq!(shown(&session, id), Value::Null);
+        assert!(
+            session
+                .call(
+                    "nozzle_set",
+                    &json!({ "project": id, "nozzle": 1, "size": 0.6 })
+                )
+                .is_err()
+        );
+        select(&session, id, U1);
+        assert_eq!(tiles(&session, id, "size")[2], "0.6");
+    }
+    // Across a restart; back on the preset's own it is let go of.
+    let session = session(dir.path());
+    let id = new_project(&session);
+    select(&session, id, U1);
+    assert_eq!(tiles(&session, id, "size")[2], "0.6");
+    set(&session, id, 3, "0.4", "Standard");
+    assert_eq!(tiles(&session, id, "own"), ["false"; 4]);
+    let kept = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
+    assert!(!kept.contains("nozzle_diameter_override"), "{kept}");
+    assert!(!kept.contains("nozzle_volume_type"), "{kept}");
+}
+
+#[test]
+fn nozzles_of_one_size_take_the_printers_preset_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = new_project(&session);
+    select(&session, id, H2D);
+    set(&session, id, 2, "0.6", "High Flow");
+    let name = || ask(&session, "settled", json!({ "project": id }))["printer"]["name"].clone();
+    assert_eq!(name(), "Bambu Lab H2D 0.4 nozzle");
+    set(&session, id, 1, "0.6", "Standard");
+    assert_eq!(name(), "Bambu Lab H2D 0.6 nozzle");
+    assert_eq!(tiles(&session, id, "size"), ["0.6"; 2]);
+    assert_eq!(tiles(&session, id, "own"), ["false"; 2]);
+    assert_eq!(tiles(&session, id, "flow"), ["Standard", "High Flow"]);
+}
+
+#[test]
+fn what_a_nozzle_cannot_be_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = new_project(&session);
+    select(&session, id, U1);
+    for args in [
+        json!({ "project": id, "nozzle": 5, "size": 0.6 }),
+        json!({ "project": id, "nozzle": 0, "size": 0.6 }),
+        json!({ "project": id, "nozzle": 1, "size": 6 }),
+        json!({ "project": id, "nozzle": 1, "flow": "TPU High Flow" }),
+    ] {
+        assert!(session.call("nozzle_set", &args).is_err(), "{args}");
+    }
+    assert_eq!(tiles(&session, id, "own"), ["false"; 4]);
+}
+
+/// What a printer's presets say of its extruders' nozzles.
+#[test]
+fn high_flow_is_offered_beside_standard_only() {
+    let lists =
+        |lists: &[&str]| -> Vec<String> { lists.iter().map(|list| (*list).into()).collect() };
+    let both = "Direct Drive Standard,Direct Drive High Flow";
+    assert!(offers_high_flow(&lists(&[both, both])));
+    assert!(!offers_high_flow(&lists(&["Direct Drive High Flow"])));
+    assert!(!offers_high_flow(&lists(&[
+        both,
+        "Bowden Standard,Bowden High Flow"
+    ])));
+}
+
+/// The width of each tool's outer walls and the fastest they are laid,
+/// in mm/s, read off the G-code.
+fn outer_walls(gcode: &str, tool: &str) -> (String, f64) {
+    let (mut on, mut outer, mut width, mut speed) = (String::from("T0"), false, String::new(), 0.0);
+    let mut fastest = (String::new(), 0.0_f64);
+    for line in gcode.lines() {
+        if line.starts_with('T') && line[1..].parse::<u32>().is_ok() {
+            line.clone_into(&mut on);
+        } else if let Some(kind) = line.strip_prefix(";TYPE:") {
+            outer = kind == "Outer wall";
+        } else if let Some(wide) = line.strip_prefix(";WIDTH:") {
+            wide.clone_into(&mut width);
+        } else if line.starts_with("G1 ") {
+            let word = |letter: char| {
+                (line.split_whitespace())
+                    .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+            };
+            speed = word('F').map_or(speed, |feed| feed / 60.0);
+            let lays = word('E').is_some_and(|e| e > 0.0) && word('X').is_some();
+            if outer && lays && on == tool && speed > fastest.1 {
+                fastest = (width.clone(), speed);
+            }
+        }
+    }
+    fastest
+}
+
+/// A project of three filaments on a U1, with a part in the third.
+fn part_in_third(session: &Arc<Session>) -> u64 {
+    let id = new_project(session);
+    select(session, id, U1);
+    ask(
+        session,
+        "scene_edit",
+        json!({ "project": id, "op": "add", "path": reference("resources/handy_models/OrcaToleranceTest.stl") }),
+    );
+    let scene = ask(session, "scene", json!({ "project": id }));
+    let object = &scene["objects"][0]["id"];
+    for _ in 0..2 {
+        ask(
+            session,
+            "filament_edit",
+            json!({ "project": id, "op": "add" }),
+        );
+    }
+    ask(
+        session,
+        "scene_edit",
+        json!({ "project": id, "op": "filament", "object": object, "filament": 3 }),
+    );
+    id
+}
+
+/// A part in filament 3 on a U1 whose tool 3 is set to 0.6 mm: sliced,
+/// saved and read again.
+#[test]
+fn the_g_code_is_laid_with_the_nozzle_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = part_in_third(&session);
+    assert_eq!(
+        tiles(&session, id, "filaments"),
+        ["[1]", "[2]", "[3]", "[]"]
+    );
+    // So that the speeds are the process's, not what the filament takes.
+    ask(
+        &session,
+        "settings_set",
+        json!({ "project": id, "kind": "filament", "filament": 3, "key": "filament_max_volumetric_speed", "value": 60 }),
+    );
+    let sliced = |id: u64, name: &str| -> String {
+        ask(&session, "slice", json!({ "project": id }));
+        loop {
+            let status = ask(&session, "status", json!({ "project": id }));
+            if status["state"] != "slicing" {
+                assert_eq!(status["state"], "done", "{status}");
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let path = dir.path().join(name);
+        ask(&session, "export", json!({ "project": id, "path": path }));
+        std::fs::read_to_string(path).unwrap()
+    };
+    let (width, standard) = outer_walls(&sliced(id, "standard.gcode"), "T2");
+    assert!(width.starts_with("0.42"), "{width}");
+    set(&session, id, 3, "0.4", "High Flow");
+    let (_, high) = outer_walls(&sliced(id, "high.gcode"), "T2");
+    assert!(high > standard, "{high} {standard}");
+    set(&session, id, 3, "0.6", "Standard");
+    let (width, _) = outer_walls(&sliced(id, "wide.gcode"), "T2");
+    assert!(width.starts_with("0.62"), "{width}");
+    // The preset's sizes and the project's are both in the file.
+    let path = dir.path().join("saved.3mf");
+    ask(
+        &session,
+        "project_save",
+        json!({ "project": id, "path": path, "accept": true }),
+    );
+    let fresh = self::session(&dir.path().join("other"));
+    let read = ask(&fresh, "project_open", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(tiles(&fresh, read, "size"), ["0.4", "0.4", "0.6", "0.4"]);
+    assert_eq!(
+        tiles(&fresh, read, "own"),
+        ["false", "false", "true", "false"]
+    );
+}
+
+fn put(session: &Arc<Session>, id: u64, filament: usize, nozzle: usize) {
+    ask(
+        session,
+        "filament_edit",
+        json!({ "project": id, "op": "nozzle", "filament": filament, "nozzle": nozzle }),
+    );
+}
+
+/// "Print on nozzle": the third filament on tool 2, which is 0.6 mm, is
+/// sliced for it and named as it in the G-code; the page still knows it as
+/// filament 3; undone and saved like any filament edit.
+#[test]
+fn a_filament_put_on_another_tool_prints_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = part_in_third(&session);
+    set(&session, id, 2, "0.6", "Standard");
+    put(&session, id, 3, 2);
+    assert_eq!(shown(&session, id)["by_hand"], json!([0, 0, 2]));
+    assert_eq!(
+        tiles(&session, id, "filaments"),
+        ["[1]", "[2,3]", "[]", "[]"]
+    );
+    ask(&session, "slice", json!({ "project": id }));
+    let summary = loop {
+        let status = ask(&session, "status", json!({ "project": id }));
+        if status["state"] != "slicing" {
+            assert_eq!(status["state"], "done", "{status}");
+            break ask(&session, "summary", json!({ "project": id }));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(summary["filaments"], json!([2]));
+    assert_eq!(summary["filament_numbers"], json!([3]));
+    let path = dir.path().join("placed.gcode");
+    ask(&session, "export", json!({ "project": id, "path": path }));
+    let gcode = std::fs::read_to_string(path).unwrap();
+    let (width, _) = outer_walls(&gcode, "T1");
+    assert!(width.starts_with("0.62"), "{width}");
+    assert!(!gcode.lines().any(|line| line == "T2"));
+    // Saved and read again, and taken back.
+    let path = dir.path().join("placed.3mf");
+    ask(
+        &session,
+        "project_save",
+        json!({ "project": id, "path": path, "accept": true }),
+    );
+    let fresh = self::session(&dir.path().join("other"));
+    let read = ask(&fresh, "project_open", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(shown(&fresh, read)["by_hand"], json!([0, 0, 2]));
+    // The file's own settings, changed and saved over: taken off again.
+    ask(
+        &fresh,
+        "filament_edit",
+        json!({ "project": read, "op": "nozzle", "filament": 3, "nozzle": 0 }),
+    );
+    let path = dir.path().join("taken_off.3mf");
+    ask(
+        &fresh,
+        "project_save",
+        json!({ "project": read, "path": path, "accept": true }),
+    );
+    let again = ask(&fresh, "project_open", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(shown(&fresh, again)["by_hand"], json!([0, 0, 0]));
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(shown(&session, id)["by_hand"], json!([0, 0, 0]));
+    // Its own tool is no choice to keep.
+    put(&session, id, 3, 3);
+    assert_eq!(shown(&session, id)["by_hand"], json!([0, 0, 0]));
+}
+
+/// "Print on": left, right or automatic, and the flow of the side.
+#[test]
+fn a_filament_is_kept_on_a_side_of_an_h2d() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = new_project(&session);
+    select(&session, id, H2D);
+    ask(
+        &session,
+        "filament_edit",
+        json!({ "project": id, "op": "add" }),
+    );
+    let now = shown(&session, id);
+    assert_eq!(
+        (&now["sides"], &now["automatic"]),
+        (&json!(true), &json!(true))
+    );
+    put(&session, id, 2, 1);
+    let now = shown(&session, id);
+    assert_eq!(now["by_hand"], json!([0, 1]));
+    assert_eq!(now["automatic"], true);
+    assert_eq!(tiles(&session, id, "filaments"), ["[2]", "[]"]);
+    put(&session, id, 1, 2);
+    let now = shown(&session, id);
+    assert_eq!(now["by_hand"], json!([2, 1]));
+    assert_eq!(now["automatic"], false);
+    put(&session, id, 1, 0);
+    assert_eq!(shown(&session, id)["automatic"], true);
+    // The same printer with other nozzles keeps it; one with others, or
+    // coming back from it, does not.
+    set(&session, id, 1, "0.6", "Standard");
+    set(&session, id, 2, "0.6", "Standard");
+    let settled = ask(&session, "settled", json!({ "project": id }));
+    assert_eq!(settled["printer"]["name"], "Bambu Lab H2D 0.6 nozzle");
+    assert_eq!(shown(&session, id)["by_hand"], json!([0, 1]));
+    select(&session, id, U1);
+    assert_eq!(shown(&session, id)["by_hand"], json!([0, 0]));
+    select(&session, id, H2D);
+    assert_eq!(shown(&session, id)["by_hand"], json!([0, 0]));
+    // One nozzle: nothing to choose.
+    select(&session, id, X1C);
+    let refused = session.call(
+        "filament_edit",
+        &json!({ "project": id, "op": "nozzle", "filament": 1, "nozzle": 1 }),
+    );
+    assert!(refused.is_err());
+}

@@ -164,6 +164,8 @@ pub struct Sliced {
     pub(crate) sequence: Option<Vec<usize>>,
     /// The settings sliced with, complete.
     pub settings: Settings,
+    /// [`crate::Job::tools`].
+    pub tools: Option<Vec<usize>>,
     pub layer_height: f64,
     pub first_layer_height: f64,
     /// Each layer's own height and top: the two above, but for the last
@@ -818,6 +820,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         bed_type: _,
         mut remarks,
         calibration,
+        tools: put_on_tools,
     } = job;
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
     let instance_labels = loaded.labels;
@@ -1191,7 +1194,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut regions = crate::regions::Regions::default();
     // Nozzles of two sizes: each filament's regions print with its
     // nozzle's process (`crate::nozzle_process`).
-    if let Some(nozzle) = crate::nozzle_process::filament_overrides(&settings)? {
+    // Only where one of them prints: a nozzle of another size nothing on the
+    // plate prints from changes nothing.
+    let by_nozzle = crate::nozzle_process::filament_overrides(&settings)?.filter(|nozzle| {
+        let painted = (painted.iter())
+            .flat_map(|object| &object.facets)
+            .map(|facet| usize::from(facet.filament));
+        (bodies.iter())
+            .flat_map(|body| body_filaments(&settings, &own, body))
+            .chain(painted)
+            .filter_map(|filament| nozzle.get(filament.checked_sub(1)?))
+            .any(|own| !own.is_empty())
+    });
+    if let Some(nozzle) = by_nozzle {
         if !painted.is_empty() {
             return Err(
                 "nozzles of two sizes: colour painted on a part is not laid with the \
@@ -1759,6 +1774,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // Nozzles of two sizes where the reference would lay the larger
         // one's layers as slabs: refused (`crate::nozzle_process`).
         crate::nozzle_process::check_merging(settings, &used, &used, layer_height)?;
+        // Nor a layer higher than a nozzle that prints it.
+        crate::nozzle_set::check_height(settings, &used, bed_layer_height, true)?;
+        crate::nozzle_set::check_height(settings, &used, layer_height, false)?;
         // The settings of the stages worked out region by region: the
         // plate's for a filament's own region.
         let walls_override = |mut own: crate::regions::StageSettings| {
@@ -3200,9 +3218,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // planned, stays the plate's first nozzle's, as the reference's
     // estimate takes it (measured: h2_mix_four_2, its brim estimated
     // 0.686 mm wide, the 0.4 nozzle's).
-    let tower_view = crate::nozzle_process::tower_view(&settings)?;
+    // The tower's layers are the plate's and every filament purges into it.
+    if settings.flag("enable_prime_tower")? == Some(true) && tools.len() > 1 {
+        crate::nozzle_set::check_height(&settings, &tools, first_layer_height, true)?;
+        crate::nozzle_set::check_height(&settings, &tools, layer_height, false)?;
+    }
+    let tower_view = crate::nozzle_process::tower_view(&settings, &tools)?;
     let tower_source: &Settings = tower_view.as_ref().unwrap_or(&settings);
-    let mut tower_settings = TowerSettings::from_settings(&settings, plate)?;
+    // A toolchanger's stands where one of that size would.
+    let tower_place = if groups_onto_nozzles(&settings) {
+        &settings
+    } else {
+        tower_source
+    };
+    let mut tower_settings = TowerSettings::from_settings(tower_place, plate)?;
     if settings.flag("ooze_prevention")? == Some(true)
         && (print.bambu || (print.single_nozzle && tower_settings.enabled && tools.len() > 1))
     {
@@ -3824,6 +3853,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .map(|pattern| format!("sparse_infill_pattern \"{pattern}\": grid is used in its place"));
     order_notes.extend(size_notes);
     order_notes.extend(tower_moved);
+    if tower_settings.enabled && tools.len() > 1 {
+        order_notes.extend(crate::nozzle_process::tower_note(&settings, &tools)?);
+    }
     order_notes.extend(quality_notes);
     order_notes.extend(ironing_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
@@ -4694,6 +4726,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         bounds: (min, max),
         sequence,
         settings,
+        tools: put_on_tools,
         layer_height,
         first_layer_height,
         heights,

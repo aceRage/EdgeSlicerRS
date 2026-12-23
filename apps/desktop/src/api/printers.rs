@@ -566,7 +566,7 @@ impl Session {
             .ok_or_else(|| format!("{vendor} has no printer preset {machine}"))?;
         let base = self.system_printer(machine);
         let model = self.located(vendor, machine).map(|(model, _)| model);
-        let (current, saved, count, kept) = {
+        let (current, saved, count, kept, file) = {
             let state = lock(&self.state);
             let at = state
                 .index_of(id)
@@ -593,8 +593,13 @@ impl Session {
                         super::prefs::on(&state.store.data.prefs, "remember_printer_config")
                     })
                     .cloned(),
+                project.file.clone(),
             )
         };
+        // Filaments put on nozzles by hand were for the printer it was on.
+        let other_nozzles = (self.basis(&current, file.as_deref()).ok())
+            .and_then(|basis| basis.printer().map(super::nozzles::layout))
+            .is_some_and(|layout| layout != super::nozzles::layout(&printer));
         let offered = self.offered_in(&shelf, machine, &current.inside);
         // What the project is on now: its presets, or for one sliced
         // with its own settings the presets it was saved with, by name.
@@ -670,15 +675,21 @@ impl Session {
             .ok_or_else(|| format!("there is no project {id}"))?;
         // Another printer brings its flushing multiplier; the one the
         // project is on already leaves it (Tab.cpp l.10636).
-        let flushing = if machine_of(&state.projects[at]).as_deref() == Some(machine) {
-            state.projects[at].choices.flushing
+        // So with the nozzles set on it.
+        let (flushing, nozzles) = if machine_of(&state.projects[at]).as_deref() == Some(machine) {
+            let choices = &state.projects[at].choices;
+            (choices.flushing, choices.nozzles.clone())
         } else {
-            super::flushing::Multiplier::of_printer(&state, machine)
+            (
+                super::flushing::Multiplier::of_printer(&state, machine),
+                super::nozzles::Nozzles::of_printer(&state, machine),
+            )
         };
         let project = &mut state.projects[at];
         let choices = Choices {
             from_presets: true,
             flushing,
+            nozzles,
             vendor: Some(vendor.to_owned()),
             machine: Some(machine.to_owned()),
             process,
@@ -690,6 +701,12 @@ impl Session {
             project.forget();
         }
         project.choices = choices.clone();
+        if other_nozzles && let Some(file) = &project.file {
+            let mut model = file.model.clone();
+            if model.clear_filament_nozzles() {
+                project.file = Some(std::sync::Arc::new(super::File::of(model)));
+            }
+        }
         if initial {
             project.baseline = choices.clone();
             // Its first printer: what was kept with it (`load_selections`).
@@ -719,6 +736,11 @@ impl Session {
                     .and_then(|old| old.flush_multiplier.clone()),
                 ..Default::default()
             };
+            if let Some(old) = data.printers.get(&machine) {
+                kept.nozzle_diameter_override
+                    .clone_from(&old.nozzle_diameter_override);
+                kept.nozzle_volume_type.clone_from(&old.nozzle_volume_type);
+            }
             match &lists {
                 Some(lists) => lists.keep(&mut kept),
                 // What was kept of the colours stays where the project

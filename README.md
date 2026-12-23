@@ -2410,11 +2410,27 @@ hotend cools and heats at the rate of its own nozzle variant
 one's 3.4 and 13.3 °C/s), in the change G-code's waits (`SYNC T`), in the
 pre-heating and on the tower. On the H2C the templates read each rack
 nozzle's own diameter and kind (`nozzle_diameter_at_nozzle_id`), and the
-start G-code those of the nozzle the first filament prints from. Nozzles
+start G-code those of the nozzle the first filament prints from. A size set
+for one nozzle in the project (`nozzle_diameter_override`,
+`crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place,
+and a layer higher than a nozzle that prints it is refused in the
+reference's words. A filament put on another tool of a toolchanger ("Print on nozzle",
+`filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
+sliced for that tool, and the G-code names it; two filaments put on one tool
+of another size than their own are refused, where the reference names each
+filament's own tool. A filament kept on the left or the right nozzle of a
+Bambu printer (`filament_side_pin`, `crates/edge-engine/src/side_pins.rs`)
+stays there and the others are shared out around it, which the reference
+does in its window only, once (its slicing of a file does not read the
+setting). Nozzles
 of two sizes (0.4 + 0.6) print each filament with a system process of its
 nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
-`filament_map` puts it on; Bambu's prime tower on them lays each
+`filament_map` puts it on, on a toolchanger (the Snapmaker U1) by its own
+tool; nozzles all set to another size than the preset's do the same. A
+toolchanger's prime tower on them is laid at the finest nozzle's width
+throughout, with a note, where the reference lays each purge at its own
+nozzle's (the plastic is the same). Bambu's prime tower on them lays each
 filament's purge and ramming at its own nozzle's width over a structure
 of the finest nozzle's (WipeTower.cpp `tool_line_width`, 100 % of the
 reference's tower lines on the fixtures where the tool order agrees).

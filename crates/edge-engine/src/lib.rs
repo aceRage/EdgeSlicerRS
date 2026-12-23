@@ -37,6 +37,7 @@ mod load;
 mod model;
 mod neighbours;
 mod nozzle_process;
+mod nozzle_set;
 mod octrees;
 mod order;
 pub mod orient;
@@ -51,11 +52,13 @@ mod regions;
 mod scene;
 mod sequential;
 mod shared_pass;
+mod side_pins;
 pub mod sliced_file;
 mod spiral;
 mod support_filaments;
 pub mod tac;
 mod tac_data;
+mod tool_space;
 mod toolpath;
 mod unfollowed;
 
@@ -86,6 +89,7 @@ pub use layering::{ObjectLayers, ProfileEdit};
 pub use load::{InstanceLabel, Loaded, Opened, OwnObject, OwnVolume, PlateInfo, open};
 pub use model::SettingChange;
 pub use model::emboss;
+pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
 pub use model::{
     ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, CONNECTOR_HOLE_OVERLAP,
     CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape, ConnectorStyle, CutDone,

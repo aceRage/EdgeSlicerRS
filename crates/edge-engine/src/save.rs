@@ -59,6 +59,18 @@ const NAMES: [&str; 9] = [
     "print_compatible_printers",
 ];
 
+/// Which nozzle a filament was put on by hand, saved where one was: a
+/// toolchanger's tool, or the side of a printer with two nozzles
+/// (PartPlate.cpp and PresetBundle.cpp keep them with the project).
+const PLACED: [&str; 2] = ["filament_nozzle_assignment", "filament_side_pin"];
+
+/// Whether `key` is one of [`PLACED`] and says something.
+fn is_placed(key: &str, value: &Value) -> bool {
+    PLACED.contains(&key)
+        && matches!(value, Value::Many(items)
+            if items.iter().any(|item| item.trim().parse::<i64>().is_ok_and(|n| n > 0)))
+}
+
 /// Settings settled here, as a project's file holds them: only the
 /// reference's options and the names above (a preset's own `name`,
 /// `inherits`, `type` and the like are the preset's, not the project's),
@@ -67,7 +79,7 @@ pub fn project_settings(settled: &Settings, changed: &Changed) -> Settings {
     let defaults = edge_config::reference_defaults();
     let mut settings = Settings::default();
     for (key, value) in settled.iter() {
-        if !(edge_config::reference_knows(key) || NAMES.contains(&key)) {
+        if !(edge_config::reference_knows(key) || NAMES.contains(&key) || is_placed(key, value)) {
             continue;
         }
         // A value taken from the table of the reference's defaults is in

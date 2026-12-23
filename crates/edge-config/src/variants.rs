@@ -593,9 +593,10 @@ fn flow_mode(variant: &str) -> Option<&'static str> {
     }
 }
 
-/// The extruder, from 0, whose process values a filament reads
+/// The extruder, from 0, a filament (from 0) prints from and whose process
+/// values it reads
 /// (PrintConfig.cpp `process_extruder_for_filament`).
-fn process_extruder(settings: &Settings, extruders: usize, filament: usize) -> usize {
+pub fn process_extruder(settings: &Settings, extruders: usize, filament: usize) -> usize {
     let at = |key: &str| {
         (settings
             .texts(key)?
