@@ -3696,6 +3696,11 @@ Read from `TabFilament::build` and `add_filament_overrides_page`
 `build_kinematics_page` and `build_unregular_pages` (l.7028–8003),
 `TabPrinter::toggle_options` (l.8382), and `PrintConfigDef`.
 
+Every option the three `toggle` functions name has its rule here
+(`filament_rules.rs`, `printer_rules.rs`), which a test reads from the C++.
+**not yet**: the heads "Auxiliary part cooling fan (left)" and "(right)" of a
+printer with two such fans (the H3C), which keep their plain name.
+
 ### Where the pages come from
 
 `tools/make_settings_pages.py` (it was `make_process_pages.py`) writes all
