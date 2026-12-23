@@ -7984,3 +7984,25 @@ fn tools_kept_hot_all_take_the_second_layers_temperature() {
     assert_eq!(changes(None), ["M104 S210 T0", "M104 S240 T1"]);
     assert_eq!(changes(Some(-150.0)), ["M104 S240 T1"]);
 }
+
+/// A list named without an index is the tool's in use when the template is
+/// run, not the first one's (PlaceholderParser.cpp `current_extruder_id`).
+#[test]
+fn a_layers_own_gcode_reads_the_entry_of_the_tool_in_use() {
+    let mut settings = two_tools(Some(CHANGE));
+    for tool in &mut settings {
+        tool.variables
+            .set_list("nozzle_temperature", vec![Value::Int(210), Value::Int(240)]);
+        tool.before_layer_change_gcode = Some(";BEFORE {nozzle_temperature}".into());
+        tool.layer_change_gcode = Some(";AFTER [nozzle_temperature]".into());
+    }
+    let text = in_filaments(&[&[0, 1], &[1], &[1, 0], &[0]], &settings).0;
+    let said = |start: &str| -> Vec<String> {
+        (text.lines())
+            .filter_map(|line| line.strip_prefix(start))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(said(";BEFORE "), ["210", "240", "240", "210"]);
+    assert_eq!(said(";AFTER "), ["210", "240", "240", "210"]);
+}

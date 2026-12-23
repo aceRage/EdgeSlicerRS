@@ -102,6 +102,11 @@ impl Variables {
         self.extruder = extruder;
     }
 
+    /// The extruder [`Self::set_extruder`] last gave.
+    pub fn extruder(&self) -> Option<i64> {
+        self.extruder
+    }
+
     pub fn set(&mut self, name: impl Into<String>, value: Value) {
         self.values.insert(name.into(), Variable::One(value));
     }
