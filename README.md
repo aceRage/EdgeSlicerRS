@@ -1748,8 +1748,10 @@ Known gap: typed settings (values are text until a stage needs them).
     wall round the rest of the column too, one whatever the number, as
     the reference does.
     `support_expansion` grows it in steps that stop at the part's walls,
-    and with `support_on_build_plate_only` an enforcer over the part
-    holds nothing up.
+    the dense layers staying under the part, and with
+    `support_on_build_plate_only` an enforcer over the part holds nothing
+    up and no column comes down on a slope of the part. What starts in
+    mid-air and stays narrow is held at every step (`tails.rs`).
   - The lines of columns and dense layers are joined along the region's
     edge as the reference's support pattern joins them (FillBase.cpp
     `connect_base_support`, `crates/edge-infill/src/support_base.rs`).
@@ -5033,9 +5035,61 @@ there, which is most of what is left. On the 3DBenchy it does so from
 the third layer under the deck, and the branches run into the hull's
 walls elsewhere: 7.7% less support on the U1, 3.8% less on the X1C and
 4% more on the Centauri Carbon.
+
+Part of that is how touchy the trees are (2026-12-23): with every tip
+moved by no more than 2 nm, six times over, the same 3DBenchy takes 37.4
+to 39.3 m on the U1, 37.3 to 37.6 on the Centauri Carbon and 39.4 to 40.6
+on the X1C, while the `table` and the `cap` move by 0.3%. The reference's
+40.1, 35.9 and 41.3 m lie outside those, so it is not all of it. What is
+known of the rest: the roofs' own lines are the same on the U1's `table`,
+the branches right under it are not (48 of 155 in the same place, 53 of
+344 on `cap`, 80 of 87 on `slopeshelf`); with the lines leaning the other
+way, or walked from their other end, hardly any are; and the order
+branches are taken in to merge is the reference's, by its code. Why the
+branches differ there was not found.
 Of 40 random cases over twelve tree and support settings 33 came out the
 same, four had 3 to 7% more or less support, and three the reference
 refuses: a tip thinner than the support's line, which is laid here.
+
+Normal supports, 2026-12-23, against the reference at 827e151b7e (metres
+of line; "before" is this engine before columns for the build plate alone
+kept clear of the whole part below them, the grid's squares were worked
+out exactly, the small-overhang rule let cantilevers and tails through and
+an expanded support kept its dense layers under the part; `slopeshelf` is
+a shelf over a slope, `tail` a fin, a stud and a block that start in
+mid-air):
+
+| Part | Support, ref / before / now | Dense, ref / before / now |
+| --- | --- | --- |
+| 3DBenchy, U1, build plate only | 29.43 / 29.76 / 29.33 (-0.3%) | 2.07 / 2.22 / 2.09 |
+| 3DBenchy, Centauri Carbon, build plate only | 28.69 / 29.28 / 28.63 (-0.2%) | 2.35 / 2.62 / 2.40 |
+| `slopeshelf`, U1, build plate only | 14.71 / 15.77 / 14.89 (+1.2%) | 0.87 / 1.23 / 0.87 |
+| `slopeshelf`, Centauri Carbon, build plate only | 15.27 / 16.55 / 15.52 (+1.6%) | 1.22 / 1.81 / 1.25 |
+| 3DBenchy, U1 | 61.56 / 61.78 / 62.10 (+0.9%) | 5.87 / 6.42 / 5.91 |
+| 3DBenchy, Centauri Carbon | 63.27 / 63.97 / 64.13 (+1.4%) | 7.30 / 8.08 / 7.45 |
+| `slopeshelf`, U1 | 25.08 / 25.11 / 25.14 (+0.2%) | 3.39 / 3.51 / 3.40 |
+| `slopeshelf`, Centauri Carbon | 26.67 / 26.76 / 26.76 (+0.3%) | 4.53 / 4.64 / 4.55 |
+| `tail`, U1 | 57.18 / 57.19 / 57.19 (+0.0%) | 2.57 / 2.53 / 2.53 |
+| `tail`, U1, snug | 54.93 / 54.98 / 54.94 (+0.0%) | 2.18 / 2.04 / 2.14 |
+| 3DBenchy, U1, snug | 35.12 / 34.74 / 34.88 (-0.7%) | 3.88 / 3.77 / 3.87 |
+| `slopeshelf`, U1, snug | 18.33 / 18.32 / 18.32 (-0.0%) | 3.58 / 3.52 / 3.50 |
+| 3DBenchy, U1, expanded by 0.9 mm | 66.93 / 65.72 / 67.15 (+0.3%) | 6.89 / 9.57 / 7.05 |
+| the same, build plate only | 34.54 / 33.79 / 34.27 (-0.8%) | 2.57 / 4.00 / 2.67 |
+| the same, snug | 48.17 / 48.37 / 48.28 (+0.2%) | 6.71 / 6.63 / 6.40 |
+| `table`, U1, expanded by 0.9 mm | 8.39 / 8.24 / 8.41 (+0.2%) | 5.80 / 6.34 / 5.80 |
+| 3DBenchy, U1, drawn in by 0.4 mm | 19.16 / 20.62 / 19.47 (+1.6%) | 1.92 / 2.02 / 1.90 |
+
+Three are a little further off than before: the open lines of the 3DBenchy
+on both printers, and the dense ones under the snug `slopeshelf` (-2.1%)
+and the expanded snug 3DBenchy (-4.6%).
+How far an overhang reaches out is measured to the edge it starts from;
+the reference measures to that edge's nearest corner, so by its code a
+long step 1 mm wide with a corner halfway along its outer side counts as
+a cantilever. No part here shows a difference.
+
+On plate 1 of `mcbrim_test.3mf` the reference's trees have no dense line
+and here 184 mm. That is the bridge rule named above (`max_bridge_length`):
+with it at 0 in both, dense lines are 184 / 184 mm and the rest 899 / 874.
 
 Normal supports called for by paint are dense at the top wherever the
 overhang goes more than 0.6 of a line past the layer below, as any are.
