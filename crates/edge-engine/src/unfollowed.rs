@@ -701,9 +701,6 @@ mod tests {
         /// Bambu printers, adaptive bed mesh.
         pub const NOTED: &[&str] = &[
             "adaptive_bed_mesh_margin",
-            "adaptive_infill_gradient",
-            "adaptive_infill_interior_density",
-            "adaptive_infill_mode",
             "adaptive_layer_height",
             "bed_mesh_max",
             "bed_mesh_min",

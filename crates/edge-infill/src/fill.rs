@@ -96,6 +96,9 @@ pub struct FillParams {
     /// Whether a gyroid comes round sooner with height the sparser it is
     /// (`gyroid_optimized`).
     pub gyroid_optimized: bool,
+    /// What a gyroid, TPMS-D or TPMS-FK that grows sparser inwards is
+    /// graded by on this layer; None where it is as dense all over.
+    pub graded: Option<crate::GradedLayer>,
     /// What adaptive or support cubic is laid from on this layer; None for
     /// any other pattern.
     pub octree: Option<crate::OctreeLayer>,
@@ -822,7 +825,12 @@ pub fn fill_within(
         let first_path = paths.len();
         let mut frame = frame_of(surface);
         let by_body = match surface.kind {
-            SurfaceKind::Sparse => params.by_body.0,
+            // A graded pattern lies where the object is measured (FillBase.cpp
+            // `fill_surface`).
+            SurfaceKind::Sparse => {
+                params.by_body.0
+                    && (params.graded.as_ref()).is_none_or(|layer| layer.field(&frame).is_none())
+            }
             SurfaceKind::Top | SurfaceKind::Bottom => false,
             _ => params.by_body.1,
         };
@@ -1167,7 +1175,22 @@ pub fn fill_within(
                 };
                 // A piece shorter than this is not worth laying.
                 let least = 0.8 * flow.spacing;
-                for area in &inside {
+                let graded =
+                    (params.graded.as_ref()).and_then(|layer| Some((layer, layer.field(&frame)?)));
+                // In shells, each area is parted and every part laid as an
+                // area of its own density.
+                let mut parts = Vec::with_capacity(inside.len());
+                for area in inside {
+                    let Some((layer, field)) = graded.filter(|(layer, _)| layer.in_shells()) else {
+                        parts.push((area, params.density));
+                        continue;
+                    };
+                    let laid = (params.density, flow.spacing);
+                    parts.extend(crate::graded::shells(field, layer, &area, origin, laid)?);
+                }
+                let graded = graded.filter(|(layer, _)| !layer.in_shells());
+                for (area, density) in &parts {
+                    let density = *density;
                     let area = edge_geom::ExPolygon {
                         contour: edge_geom::Polygon {
                             points: area.contour.points.iter().copied().map(turned).collect(),
@@ -1229,7 +1252,33 @@ pub fn fill_within(
                     );
                     // Adaptive or support cubic whose lines turn back.
                     let bounced = params.octree.is_some() && params.non_crossing;
+                    let graded_lines = graded.map(|(layer, field)| {
+                        let beside = params.side_by_side as Coord;
+                        let past = match params.pattern {
+                            Pattern::Gyroid => line * beside,
+                            _ => line * (beside + 1),
+                        };
+                        let bounds = (
+                            Point2 {
+                                x: bounds.0.x - past,
+                                y: bounds.0.y - past,
+                            },
+                            Point2 {
+                                x: bounds.1.x + past,
+                                y: bounds.1.y + past,
+                            },
+                        );
+                        let laid = crate::graded::Laid {
+                            pattern: params.pattern,
+                            density: params.density,
+                            spacing: flow.spacing,
+                            beside: params.side_by_side,
+                            angle,
+                        };
+                        crate::graded::lines(field, layer, &laid, bounds)
+                    });
                     let mut pattern = match params.pattern {
+                        _ if graded_lines.is_some() => graded_lines.unwrap_or_default(),
                         // Lines as the part's own cubes give them; turned
                         // with the part, not with the fill.
                         Pattern::AdaptiveCubic | Pattern::SupportCubic => {
@@ -1265,14 +1314,14 @@ pub fn fill_within(
                             trees.lines(&frame, line / 2)
                         }
                         Pattern::Gyroid => {
-                            let density = params.density / count;
+                            let density = density / count;
                             let quicker = params.gyroid_optimized.then(|| {
                                 curves::gyroid_quicker(density, flow.spacing * count, flow.height)
                             });
                             curves::gyroid(past, flow.spacing, density, params.z, quicker)
                         }
                         Pattern::TpmsD => {
-                            curves::tpms_d(past, flow.spacing, params.density / count, params.z)
+                            curves::tpms_d(past, flow.spacing, density / count, params.z)
                         }
                         Pattern::TpmsFk => {
                             // Its lines close along the bounds, so those lie
@@ -1291,7 +1340,7 @@ pub fn fill_within(
                             marching::tpms_fk(
                                 bounds,
                                 flow.spacing,
-                                params.density,
+                                density,
                                 params.side_by_side,
                                 params.z,
                             )
@@ -1443,7 +1492,7 @@ pub fn fill_within(
                             &crate::side_by_side::starts(&pattern),
                         );
                     }
-                    if params.pattern == Pattern::TpmsFk {
+                    if params.pattern == Pattern::TpmsFk || graded.is_some() {
                         pieces = marching::join_meeting_ends(pieces);
                     }
                     pieces.retain(|piece| {
@@ -2942,6 +2991,7 @@ mod tests {
             side_by_side: 1,
             octree_crossing: false,
             gyroid_optimized: false,
+            graded: None,
             octree: None,
             lightning: None,
             density,

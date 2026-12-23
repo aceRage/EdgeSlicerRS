@@ -3018,6 +3018,31 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect::<Vec<_>>(),
             &|point| place(Some(point)),
         )?;
+        // The patterns lie by the height over the bed, on a raft too.
+        let lifted: Vec<f64> = tops.iter().map(|top| lift + top).collect();
+        let graded = crate::octrees::grade(
+            &stages.iter().map(|stage| &stage.infill).collect::<Vec<_>>(),
+            &(middles.iter())
+                .map(|&(low, high, origin)| edge_infill::Frame {
+                    origin,
+                    bounds: Some((low, high)),
+                    turned: 0.0,
+                    body: None,
+                })
+                .chain(objects.is_empty().then(|| place(None)))
+                .collect::<Vec<_>>(),
+            &crate::octrees::Layers {
+                surfaces: &anchored_by,
+                worth: &worth,
+                outlines: &outlines,
+                tops: &lifted,
+                floor: min[2].into(),
+            },
+            &(0..layers.len())
+                .map(|index| heights.height_of(index))
+                .collect::<Vec<_>>(),
+            &|point| place(Some(point)),
+        );
         // What laying a layer's fill needs. A sparse pattern is laid
         // through the middle of the object it fills, as in the reference.
         let params_of = |filament: usize,
@@ -3047,6 +3072,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     spacing,
                     layer: index,
                     z: heights.top_of(index),
+                });
+            }
+            if let (Some(fields), Some(how)) = (&graded, stages[filament].infill.graded) {
+                params.graded = Some(edge_infill::GradedLayer {
+                    fields: std::sync::Arc::clone(fields),
+                    how,
+                    middle: params.z - 0.5 * heights.height_of(index),
                 });
             }
             // Branches are of the object's own layers, on a raft too.

@@ -546,7 +546,7 @@ fn cell_tops(
 
 /// TPMS-D's share of full density for a given line spacing
 /// (`FillTpmsD::DensityAdjust`).
-const TPMS_D_DENSITY: f64 = 2.1;
+pub(crate) const TPMS_D_DENSITY: f64 = 2.1;
 /// How far its waves may be drawn from the true curve, in mm.
 const TPMS_D_TOLERANCE: f64 = 0.1;
 
@@ -788,7 +788,7 @@ fn hilbert(number: u64) -> (i64, i64) {
 
 /// The gyroid's share of full density for a given line spacing
 /// (`FillGyroid::DensityAdjust`).
-const GYROID_DENSITY: f64 = 2.44;
+pub(crate) const GYROID_DENSITY: f64 = 2.44;
 /// How far a wave may be drawn from the true curve, in mm
 /// (`FillGyroid::PatternTolerance`).
 const GYROID_TOLERANCE: f64 = 0.2;

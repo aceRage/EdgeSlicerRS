@@ -3328,6 +3328,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_graded_gyroid_is_sparser_inside_each_object() {
+        // Two blocks 24 mm wide and 10 mm high, 30 mm apart.
+        let cube = |x: f32| {
+            let low = 3.6 * x;
+            Mesh::from_triangle_soup(primitives::cuboid(
+                [low, 0.0, 0.0],
+                [low + 24.0, 24.0, 10.0],
+            ))
+        };
+        for mode in [
+            "disabled",
+            "distance_warp",
+            "smooth_blend",
+            "stepped_shells",
+            "lobes",
+        ] {
+            for raft in ["0", "2"] {
+                let process = format!(
+                    r#"{{"sparse_infill_pattern": "gyroid", "sparse_infill_density": "30%",
+                        "adaptive_infill_mode": "{mode}", "raft_layers": "{raft}"}}"#
+                );
+                let sliced = two_of(&cube, &[], &[], Vec::new(), Vec::new(), &process);
+                // Half way up, mm of sparse line to the mm² in the middle
+                // 8 mm of a cube, and over the rest of it.
+                let dense = |middle: f64| -> [f64; 2] {
+                    let mut laid = [0.0; 2];
+                    for path in (sliced.fills_by.iter())
+                        .flat_map(|fills| &fills[20..30])
+                        .flatten()
+                    {
+                        if path.role != edge_extrusion::Role::SparseInfill {
+                            continue;
+                        }
+                        for pair in path.points.windows(2) {
+                            let at = |v: i64| edge_geom::unscaled(v);
+                            let off = (at(pair[0].x) - middle)
+                                .abs()
+                                .max((at(pair[0].y) - 12.0).abs());
+                            if off < 12.0 {
+                                laid[usize::from(off > 4.0)] +=
+                                    at(pair[1].x - pair[0].x).hypot(at(pair[1].y - pair[0].y));
+                            }
+                        }
+                    }
+                    [laid[0] / 64.0, laid[1] / (22.0 * 22.0 - 64.0)]
+                };
+                for middle in [12.0, 66.0] {
+                    let [inside, round] = dense(middle);
+                    assert!(round > 0.0);
+                    let sparser = inside < 0.6 * round;
+                    assert_eq!(
+                        sparser,
+                        mode != "disabled",
+                        "{mode} {raft} {middle}: {inside} {round}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn walls_cut_over_a_top_are_not_laid_with_those_that_go_round_it() {
         // One wall on tops for both cubes, the second one's grown: its
         // inner walls are cut there, and the first one's are not. Were

@@ -177,6 +177,10 @@ pub struct InfillSettings {
     /// Whether a gyroid comes round sooner with height the sparser it is
     /// (`gyroid_optimized`).
     pub gyroid_optimized: bool,
+    /// How a gyroid, TPMS-D or TPMS-FK grows sparser from the part's
+    /// surface inwards (`adaptive_infill_mode`); None for any other
+    /// pattern, and where nothing of it is left open.
+    pub graded: Option<crate::Graded>,
     pub resolution: f64,
     /// The most a group of layers whose sparse fill is laid once may
     /// come to, in mm, where that is done (`infill_combination`, with
@@ -464,6 +468,7 @@ impl Default for InfillSettings {
             side_by_side: 1,
             octree_crossing: false,
             gyroid_optimized: false,
+            graded: None,
             resolution: 0.01,
             combination: None,
             steady_direction: false,
@@ -590,6 +595,47 @@ fn pattern_named(name: &str) -> Option<Pattern> {
         "lockedzag" => Pattern::LockedZag,
         _ => return None,
     })
+}
+
+/// How `adaptive_infill_mode` and its two settings grade a pattern
+/// (Fill.cpp `group_fills`).
+fn graded(settings: &Settings) -> Result<Option<crate::Graded>, ConfigError> {
+    let bad = |key: &str, found: &str, expected: &'static str| ConfigError::BadValue {
+        key: key.into(),
+        found: found.into(),
+        expected,
+    };
+    let mode = match settings.text("adaptive_infill_mode") {
+        None | Some("disabled") => return Ok(None),
+        Some(name) => crate::GradedMode::named(name).ok_or_else(|| {
+            bad(
+                "adaptive_infill_mode",
+                name,
+                "disabled, distance_warp, smooth_blend, stepped_shells, lobes, normal_x, normal_y or normal_z",
+            )
+        })?,
+    };
+    let gradient = match settings.text("adaptive_infill_gradient") {
+        None | Some("linear") => crate::Gradient::Linear,
+        Some("quadratic") => crate::Gradient::Quadratic,
+        Some("exponential") => crate::Gradient::Exponential,
+        Some(name) => {
+            return Err(bad(
+                "adaptive_infill_gradient",
+                name,
+                "linear, quadratic or exponential",
+            ));
+        }
+    };
+    let percent = match settings.float_or_percent("adaptive_infill_interior_density")? {
+        Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => percent,
+        None => 5.0,
+    };
+    Ok(Some(crate::Graded {
+        mode,
+        gradient,
+        interior: f64::from((0.01 * percent.max(1.0)) as f32),
+    }))
 }
 
 impl InfillSettings {
@@ -728,17 +774,13 @@ impl InfillSettings {
             pattern,
             Pattern::ZigZag | Pattern::CrossZag | Pattern::LockedZag
         ) && settings.flag("symmetric_infill_y_axis")? == Some(true);
-        let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD | Pattern::TpmsFk);
         // PrintConfig.hpp `is_adaptive_infill_pattern`: the pattern denser near
         // the part's surface than deep inside it.
-        if graded
-            && let Some(mode) = settings.text("adaptive_infill_mode")
-            && mode != "disabled"
-        {
-            unsupported.push(format!(
-                "adaptive_infill_mode \"{mode}\": the fill is as dense near the part's surface as inside it"
-            ));
-        }
+        let graded = if matches!(pattern, Pattern::Gyroid | Pattern::TpmsD | Pattern::TpmsFk) {
+            graded(settings)?
+        } else {
+            None
+        };
         // Fill.cpp `group_fills`, FillRectilinear.cpp `FillLockedZag`.
         let locked = if pattern == Pattern::LockedZag {
             let nozzle = settings
@@ -919,8 +961,7 @@ impl InfillSettings {
         let can_reinforce = pattern != Pattern::LockedZag
             && !octree
             && pattern != Pattern::Lightning
-            && !(graded
-                && (settings.text("adaptive_infill_mode")).is_some_and(|mode| mode != "disabled"));
+            && graded.is_none();
         let reinforcement = {
             let layers = settings.integer("under_top_infill_layers")?.unwrap_or(0);
             let percent = match settings.float_or_percent("under_top_infill_density")? {
@@ -1190,6 +1231,7 @@ impl InfillSettings {
             gyroid_optimized: settings
                 .flag("gyroid_optimized")?
                 .unwrap_or(defaults.gyroid_optimized),
+            graded,
             smooth_factor: match settings.float_or_percent("sparse_infill_smooth_factor")? {
                 Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => {
                     0.01 * percent
@@ -1829,7 +1871,11 @@ impl InfillSettings {
             octree_crossing: self.octree_crossing,
             // For a gyroid alone, so that two regions of another pattern
             // that differ in it are still filled as one.
-            gyroid_optimized: self.gyroid_optimized && self.pattern == Pattern::Gyroid,
+            // Nor for one that is graded.
+            gyroid_optimized: self.gyroid_optimized
+                && self.pattern == Pattern::Gyroid
+                && self.graded.is_none(),
+            graded: None,
             octree: None,
             lightning: None,
             solid,
@@ -2913,16 +2959,25 @@ mod tests {
         assert_eq!(density(r#", "sparse_infill_pattern": "gyroid""#), Some(0.4));
         let graded = r#", "sparse_infill_pattern": "gyroid", "adaptive_infill_mode": "lobes""#;
         assert_eq!(density(graded), None);
-        // Which is said, for the patterns that have it alone.
-        let noted = |pattern: &str| {
-            read(&format!(
-                r#", "sparse_infill_pattern": "{pattern}", "adaptive_infill_mode": "lobes""#
-            ))
-            .unsupported
-            .iter()
-            .any(|note| note.starts_with("adaptive_infill_mode \"lobes\""))
-        };
-        assert!(noted("gyroid") && noted("tpmsd") && noted("tpmsfk") && !noted("grid"));
+        // Which is for the patterns that can be graded alone.
+        let own = |more: &str| read(more).graded;
+        for pattern in ["gyroid", "tpmsd", "tpmsfk"] {
+            let set = format!(
+                r#", "sparse_infill_pattern": "{pattern}", "adaptive_infill_mode": "normal_y",
+                "adaptive_infill_gradient": "quadratic",
+                "adaptive_infill_interior_density": "0.5%""#
+            );
+            let how = own(&set).unwrap();
+            assert_eq!(how.mode, crate::GradedMode::Normal(1));
+            assert_eq!(how.gradient, crate::Gradient::Quadratic);
+            // No sparser than 1 %.
+            assert!((how.interior - 0.01).abs() < 1e-8);
+            assert!(read(&set).unsupported.is_empty());
+        }
+        assert!((own(graded).unwrap().interior - 0.05).abs() < 1e-8);
+        assert_eq!(own(r#", "adaptive_infill_mode": "lobes""#), None);
+        let off = r#", "sparse_infill_pattern": "gyroid", "adaptive_infill_mode": "disabled""#;
+        assert_eq!(own(off), None);
         let off = InfillSettings::from_settings(&Settings::from_json("{}").unwrap()).unwrap();
         assert_eq!(off.reinforcement, None);
     }

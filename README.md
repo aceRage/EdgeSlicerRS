@@ -3676,8 +3676,9 @@ its own density gets none, as in the reference.
 `sparse_infill_strategy` at `non_crossing` lays grid, triangles,
 tri-hexagon, cubic and quarter cubic with lines that turn back where they
 would cross (`fill_surface_trapezoidal`; `turning.rs`), their corners
-rounded by `sparse_infill_smooth_factor`. Adaptive and support cubic keep
-lines that cross, which is noted.
+rounded by `sparse_infill_smooth_factor`. Adaptive and support cubic lay
+the outlines of their cells so too (`multiline_paths`; `bounce.rs`),
+without rounding, as there.
 
 `fill_multiline` lays 2 to 5 lines beside one another where a sparse
 pattern has one, the walls so made as many times further apart
@@ -4711,7 +4712,8 @@ layer as a cross zag does, and square to it a skeleton inside that reaches
 `infill_lock_depth` into the skin; each has its density, its line width
 and, where `locked_skin_infill_pattern` or `locked_skeleton_infill_pattern`
 says so, another pattern. With `infill_instead_top_bottom_surfaces` the
-solid surfaces are laid as skin. U1, metres of sparse fill, reference /
+solid surfaces are laid as skin (`holes`: 62.32 / 62.33 m, 99.8% within
+0.1 mm). U1, metres of sparse fill, reference /
 here, and how much lies within 0.1 mm of the other's:
 
 | Part | Sparse, m | Together |
@@ -4823,9 +4825,40 @@ ten units, and were told wide before.
 
 Not laid, and printed as a grid with a note: `spiralinset`, which the
 reference offers for solid surfaces alone. `line` is noted as laid like
-`rectilinear`; noted and not followed is
-`adaptive_infill_mode` (gyroid, TPMS-D and TPMS-FK denser near the part's
-surface than deep inside it), which was passed over without a word.
+`rectilinear`.
+
+`adaptive_infill_mode` lays gyroid, TPMS-D and TPMS-FK denser near the
+part's surface than deep inside it, down to
+`adaptive_infill_interior_density` along `adaptive_infill_gradient`
+(AdaptiveInfillField.cpp; `graded.rs`): from a grid of how deep each point
+of the object lies, by that depth (`stepped_shells`, `smooth_blend`) or
+about the middle of each lobe of a body (`distance_warp`, `lobes`,
+`normal_x`, `normal_y`, `normal_z`). U1, 25% at the surface and 5% inside
+where nothing is said, metres of sparse fill, reference / here, and the
+lesser share within 0.1 mm of the other's:
+
+| Part and settings | Sparse, m | Together |
+|---|---|---|
+| `cube`, gyroid, `distance_warp` | 15.96 / 15.96 | 99.8% |
+| the same, `smooth_blend` | 18.53 / 18.57 | 99.2% |
+| the same, `stepped_shells` | 18.86 / 18.86 | 99.9% |
+| the same, `lobes` | 16.12 / 16.12 | 99.7% |
+| the same, `normal_z` | 15.17 / 15.16 | 99.6% |
+| the same, `normal_x` | 10.60 / 10.58 | 99.4% |
+| `holes`, gyroid, `lobes` | 26.71 / 26.69 | 99.7% |
+| `holes`, TPMS-D, `distance_warp`, `quadratic` | 35.52 / 35.50 | 99.1% |
+| `holes`, TPMS-FK, `lobes`, `exponential` | 24.86 / 24.87 | 99.7% |
+| `holes` turned 45 degrees, TPMS-D, `normal_z` | 24.82 / 24.79 | 98.7% |
+| `islands` separated, gyroid, `normal_y`, two lines | 5.10 / 5.10 | 100% |
+| `funnel` on a raft, gyroid, `distance_warp` | 2.91 / 2.91 | 100% |
+| `steps`, TPMS-D 30%, `stepped_shells` to 8% | 12.23 / 12.22 | 95.1% |
+
+On `steps` TPMS-D is off with the mode off as well (15.47 / 15.49 m,
+97.4%; not looked into). Where a wall runs through points of the grid the
+last digits say whether they are inside, and with that where a lobe's
+middle is: an outline is taken to a tenth of a micron for it here, the
+nanometres the cutting leaves having moved the pattern on `holes` (73%
+together).
 
 What the fill is laid about (2026-12-23, U1): `infill_complete_top` closes
 the square tops of 3D honeycomb's cells (`addTops`);
@@ -4861,7 +4894,30 @@ on a part that is not symmetric is filled whole, where the reference cuts
 its bands with areas it did not mirror and leaves parts bare (`holes`:
 36.92 m there, 50.56 here); and the fixed direction of bridges over 3D
 honeycomb and cross hatch turns with the model as the lines under them do.
-`non_crossing` for the octree patterns stays noted.
+The longest stretch of bridge with nothing under it on `holes`, in mm:
+
+| Under it | Turned, degrees | There | Here |
+|---|---|---|---|
+| 3D honeycomb | 20 / 45 / 70 | 8.7 / 40.6 / 8.9 | 4.3 |
+| the same, 20% | 20 / 45 | 6.8 / 40.1 | 3.0 |
+| cross hatch | 20 / 45 / 70 | 3.0 / 2.7 / 3.0 | 3.5 |
+| the same, 20% | 20 / 45 | 5.4 / 39.6 | 2.8 |
+
+An object of several parts that touch is laid about the middle of the box
+of its layers when its bodies are told apart, as there, not about its own
+middle: `abutting` (a sloping post against a block) with grid comes to
+5.80 / 5.80 m and 99.9% within 0.02 mm, where it was 27.5%.
+
+`bridge_angle` lays bridges that way, or turned by it from the way found
+(`relative_bridge_angle`), and turns with the model where the fill does:
+`bridge` at 30 degrees 0.722 / 0.722 m, `shelf` turned 30 degrees and set
+to 70 0.457 / 0.457 m, all of both together.
+
+`non_crossing` for adaptive and support cubic, metres and share within
+0.1 mm: `holes` adaptive, one line 17.87 / 17.85, 99.7%, two lines 16.67 /
+16.63, 99.6%; `steps` support cubic, two lines 5.07 / 5.00, 97.9%. What is
+left there is mirrored: which of two equally long ways round a symmetric
+outline is taken.
 
 The older tree styles, 2026-12-22, against the C++ slicer at the pin
 (four-filament U1 project; support and dense layers in m, from the
@@ -5414,10 +5470,6 @@ where that is in the middle of a straight side rounding leaves it a
 nanometre off, to either side. The hexagonal hole's first point lies a
 nanometre inside here; a corner counts as turning the wrong way only
 from a tenth of a micron.
-
-Noted and not done: with `bridge_angle` set and
-`align_infill_direction_to_model` on, the reference turns that
-direction with the model; `bridge_angle` itself is not followed yet.
 
 Travel round the walls (`reduce_crossing_wall`), against the C++
 slicer with the same settings (C++ slicer / this engine). The parts are
