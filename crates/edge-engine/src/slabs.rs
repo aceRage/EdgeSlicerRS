@@ -731,10 +731,11 @@ pub(crate) fn plan(
                 // The column has to be there on every layer from its new
                 // top or bottom on, and nothing of another's in it.
                 let mut column = edge_clip::intersection(&slab.area, &left)?;
-                for layer in cut.unwrap_or(orphan.bottom)..=orphan.top {
+                let from = cut.unwrap_or(orphan.bottom);
+                for (layer, others) in occupied.iter().enumerate().take(orphan.top + 1).skip(from) {
                     column = edge_clip::intersection(&column, region.slices[layer])?;
                     if layer >= orphan.bottom {
-                        column = edge_clip::difference(&column, &occupied[layer])?;
+                        column = edge_clip::difference(&column, others)?;
                     }
                 }
                 let column = printable(column, region.nozzle)?;
@@ -787,10 +788,10 @@ pub(crate) fn plan(
         {
             continue;
         }
-        for layer in orphan.bottom..=orphan.top {
+        let layers = laid[orphan.region].iter_mut().enumerate();
+        for (layer, own) in layers.take(orphan.top + 1).skip(orphan.bottom) {
             let lost = edge_clip::intersection(&left, region.slices[layer])?;
-            let own = laid[orphan.region][layer].get_or_insert_default();
-            own.lost.extend(lost);
+            own.get_or_insert_default().lost.extend(lost);
         }
     }
     let mut through: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
