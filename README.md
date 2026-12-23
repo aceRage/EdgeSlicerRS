@@ -1809,7 +1809,9 @@ Known gap: typed settings (values are text until a stage needs them).
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
     A solid first layer, open base layers and dense layers under the
     object, each crossing the one below, then `raft_contact_distance` of
-    air. The object's first layer is as thick as the others and prints at
+    air. Where the supports would be organic trees, on or off, the open
+    layers are outlined whatever `tree_support_wall_count` says. The
+    object's first layer is as thick as the others and prints at
     the first layer's speeds; it has no elephant foot and no brim. Normal
     supports stand on the raft, trees go through it. Every layer has its
     own height here: the reference lays the columns beside the raft's gap

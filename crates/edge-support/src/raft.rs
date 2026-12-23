@@ -308,8 +308,16 @@ pub(crate) fn lay(
             }
         };
         let sparse = if index < raft.base { &base } else { &beside };
-        if settings.tree_wall_count > 0 {
-            sheathed(&clear(sparse)?, open, angle, &flow, Laid::Grid, paths)?;
+        // Under an organic tree they are outlined whatever the walls asked
+        // for (TreeSupport3D.cpp, `support_params.with_sheath = true`), the
+        // lines still laid as open supports' are.
+        if settings.tree_wall_count > 0 || settings.style == Style::Tree {
+            let laid = if settings.tree_wall_count > 0 {
+                Laid::Grid
+            } else {
+                Laid::Base
+            };
+            sheathed(&clear(sparse)?, open, angle, &flow, laid, paths)?;
         } else {
             fill(
                 &clear(sparse)?,

@@ -1328,6 +1328,30 @@ fn a_raft_alone_is_laid_as_its_kind_of_supports_would_lay_it() {
     assert_eq!(normal.style, Style::Normal);
 }
 
+/// The open layers of a raft are outlined under organic trees, which the
+/// kind of supports is where nothing else is said, and only lines under
+/// normal ones: `with_sheath`, set in TreeSupport3D.cpp whatever
+/// `tree_support_wall_count` says.
+#[test]
+fn a_trees_raft_has_its_open_layers_outlined() {
+    let cube = vec![vec![rect(-10.0, -10.0, 10.0, 10.0)]; 10];
+    let outlines = |style: Style| {
+        let raft = on_raft(&cube, &SupportSettings { style, ..rafted(4) });
+        assert!(raft[1].iter().all(|path| path.role == Role::Support));
+        // One round the part and its 1.5 mm is 92 mm long, and a line's
+        // width less.
+        (raft[1].iter())
+            .filter(|path| {
+                let (first, last) = (path.points[0], path.points[path.points.len() - 1]);
+                let gap = unscaled(first.x - last.x).hypot(unscaled(first.y - last.y));
+                gap < 0.2 && laid(std::slice::from_ref(path), Role::Support) > 85.0
+            })
+            .count()
+    };
+    assert_eq!(outlines(Style::Tree), 1);
+    assert_eq!(outlines(Style::Normal), 0);
+}
+
 /// `tree_support_wall_count` edges normal supports' bodies too, with one
 /// wall whatever it says (SupportParameters.hpp `with_sheath`), and
 /// nothing changes at 0.
