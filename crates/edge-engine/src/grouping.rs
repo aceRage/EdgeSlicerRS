@@ -382,27 +382,17 @@ fn inside(area: &[[f64; 2]], p: [f64; 2], tolerance: f64) -> bool {
     true
 }
 
-/// Review change R1 (work/cppfix/pin/RULE.md): printed object by object
-/// on an automatic map, the pin rules move filaments off the plate's map
-/// (`crate::rack::settle_automatic`, `crate::rack::pin_bars`), and the
-/// map they give is the slice's; it is refused where a filament lands on a
-/// nozzle that cannot reach a part printed in it, with the reference's
-/// words (Print.cpp l.2924). Only where the pin rules apply (an automatic
-/// map, a rack, a used filament pinned): elsewhere by object nothing is
-/// moved and nothing new is checked. `map` is each filament's extruder
-/// from 1.
-fn reach_on_moved_map(
+/// Refuses a part in a filament whose nozzle cannot reach it, with the
+/// reference's words (Print.cpp `extruder_reach_error`), where the map is
+/// the print's: one set by hand, and the plate's own for objects printed
+/// one after another, with what the pin rules move on it (review change
+/// R1, `crate::rack::pin_bars`). An automatic grouping keeps such filaments
+/// off the nozzle itself. `map` is each filament's extruder from 1.
+fn reach_on_map(
     settings: &Settings,
     map: &[i32],
     bodies: &[(u32, Vec<[f64; 2]>, f64, usize)],
 ) -> Result<(), Failure> {
-    let racks = crate::rack::racks(settings);
-    let pinned = bodies.iter().any(|(filament, ..)| {
-        crate::rack::pin_extruders(settings, &racks, *filament as usize).is_some()
-    });
-    if !crate::rack::automatic(settings) || racks.iter().all(Vec::is_empty) || !pinned {
-        return Ok(());
-    }
     let Some((areas, heights)) = reach_areas(settings)? else {
         return Ok(());
     };
@@ -464,7 +454,7 @@ fn reach_on_moved_map(
 /// after another (GCode.cpp `_do_export`, ToolOrdering.cpp
 /// `group_by_plate_map`: the manual mode, nothing unprintable); `bodies`,
 /// each printed body's filament (from 0), outline points, top and object
-/// (from 0), for the reach of a map the pin rules move there (R1).
+/// (from 0), for the reach of that map and of one set by hand.
 pub(crate) fn group(
     settings: &Settings,
     layers: Vec<Vec<u32>>,
@@ -590,8 +580,8 @@ pub(crate) fn group(
             map
         },
     };
-    if by_plate_map {
-        reach_on_moved_map(settings, &input.manual_map, bodies)?;
+    if by_plate_map || mode == Mode::Manual {
+        reach_on_map(settings, &input.manual_map, bodies)?;
     }
     crate::rack::check_pins(settings, mode == Mode::Manual)?;
     let mut grouping = edge_group::group_filaments(&machine, &input)?;
@@ -944,14 +934,22 @@ mod tests {
             ),
             "{said}"
         );
-        // A map set by hand is not checked here (nothing moves it).
+        // So is a map set by hand, one after another or not, as the
+        // reference checks it; one that keeps the part left is taken.
         let mut manual = rack.clone();
         manual.insert(
             "filament_map_mode",
             edge_config::Value::One("Manual".into()),
         );
         manual.insert("filament_map", many(&["2", "1", "1"]));
-        group(&manual, vec![vec![0, 1, 2]; 3], &[], None, true, &outside).unwrap();
+        for by_object in [true, false] {
+            let layers = vec![vec![0, 1, 2]; 3];
+            let said = group(&manual, layers.clone(), &[], None, by_object, &outside)
+                .unwrap_err()
+                .to_string();
+            assert!(said.contains("object 2 is outside"), "{said}");
+            group(&manual, layers, &[], None, by_object, &inside).unwrap();
+        }
         // Nozzle Manual is a map set by hand (review change R3): grouped as
         // Manual, the pin read through it, not regrouped.
         let mut nozzle_manual = manual.clone();
@@ -1013,6 +1011,20 @@ mod tests {
         let grouping = grouped.grouping.unwrap();
         assert_eq!(grouping.filament_map, [1, 1]);
         assert_eq!(nozzle_map(&settings, &grouping).nozzles, [0, 0]);
+        // A part that map gives to a nozzle that cannot reach it is refused:
+        // the right one starts at x 25. With the tower, or layer by layer,
+        // the grouping keeps the filament off that nozzle.
+        settings.insert(
+            "filament_map",
+            edge_config::Value::Many(vec!["1".into(), "2".into()]),
+        );
+        let part = |x: f64| vec![[x, 100.0], [x + 40.0, 100.0], [x + 40.0, 120.0], [x, 120.0]];
+        let layers = vec![vec![0, 1]; 3];
+        for (filament, x, refused) in [(1, 10.0, true), (1, 30.0, false), (0, 10.0, false)] {
+            let parts = [(filament, part(x), 20.0, 0)];
+            let grouped = group(&settings, layers.clone(), &[], None, true, &parts);
+            assert_eq!(grouped.is_err(), refused, "filament {filament} at {x}");
+        }
     }
 
     /// Nozzles of two sizes with a map set by hand group as the map says

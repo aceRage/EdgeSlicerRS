@@ -2392,7 +2392,9 @@ its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
 PreCoolingInjector, placed by the file's time); copies printed one after
 another take the plate's own `filament_map` (GCode.cpp `_do_export`,
-`group_by_plate_map`); a flush matrix to each nozzle (2 × n × n) is read
+`group_by_plate_map`), and that map, like one set by hand, is refused
+where it gives a part to a nozzle that cannot reach it (Print.cpp
+`extruder_reach_error`); a flush matrix to each nozzle (2 × n × n) is read
 per nozzle everywhere, and a matrix whose diagonal is not nought, as one
 saved out of place by an earlier EdgeSlicer, is reported on the
 command line, with the advice to have the flushing volumes worked out
