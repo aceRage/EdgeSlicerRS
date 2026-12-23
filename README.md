@@ -2746,8 +2746,9 @@ nozzle does not print on, brim or skirt object by object, and
 A filament pinned to a rack nozzle of another size prints the same way,
 with a process of that size (the reference's size tools, "T2:0.6").
 Where the larger nozzle takes several layers at a time (0.4 + 0.8 mm at
-0.2 mm layers: 0.4 mm slabs beside the finer nozzle's layers), objects
-that print from one nozzle each are laid that way
+0.2 mm layers: 0.4 mm slabs beside the finer nozzle's layers), objects,
+and parts, modifiers and height ranges of one object, are laid that way
+each by its own nozzle
 (`crates/edge-engine/src/slabs.rs`, a port of AdaptiveLayerMerge.cpp): the
 first layer as it is, then slabs as high as the nozzles' sizes and the
 extruder's limits allow, a slab's walls and fill laid once at its whole
@@ -2807,10 +2808,20 @@ over the gap to the part move up into it. Refused by name there:
 `support_interface_interlock` and `support_interface_loop_pattern`. With
 each nozzle laying every layer, and no filament chosen, supports are laid as
 on a plate of one size, at the first nozzle's width by the tool in hand.
+On 120 plates of the U1 and the H2D with parts from both nozzles in one
+object (side by side, one on or in the other, modifiers, height ranges) the
+heights and the tool changes are the reference's, and on 102 each tool's
+plastic (0.3 %); the rest differ by the bridges, rafts and tower layers told of
+here, or have lightning fill (2 %). Not as the reference: a part whose
+own features print from both nozzles is laid no higher at a time than each of
+them can, which is layer by layer at 0.2 mm, and that is said. The reference
+goes by the nozzle of the walls inside the outer alone, and with those from the
+0.8 mm nozzle has the 0.4 lay an outer wall 0.4 mm high (with the larger
+nozzle's `max_layer_height` set to the finer's it does as this does, and the
+plastic is the same). Nor does the larger nozzle, where it prints an object's
+first region, say which bridges over sparse fill the finer one leaves out.
 Refused by name with such slabs, until they are
-done: an object printed from both nozzles (but for one whose walls inside
-the outer are all from the finer: it prints layer by layer, its fill or
-outer walls from the larger), a prime tower on a
+done: a prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
 slabs too), a rotation template for the fill, printing
 object by object, spiral vase, Z contouring, ironing, counterbore bridging,

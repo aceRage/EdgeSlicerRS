@@ -2023,7 +2023,18 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut used: Vec<usize> = keys.iter().map(|key| regions.filament(*key)).collect();
         // Nozzles of two sizes where the larger one lays several layers as
         // one (`crate::slabs`), and what is not done with that yet.
-        let layings = crate::nozzle_process::merging(settings, &on_plate, &used, layer_height)?;
+        let printed: Vec<(usize, Vec<usize>)> = (keys.iter().zip(&used))
+            .map(|(key, walls)| (*walls, regions.features(*key).lines().to_vec()))
+            .collect();
+        let merging = crate::nozzle_process::merging_regions(
+            settings,
+            &on_plate,
+            &printed,
+            layer_height,
+            names,
+        )?;
+        size_notes.extend(merging.notes);
+        let layings = merging.layings;
         if let Some(layings) = &layings {
             let not_done = |what: &str| {
                 crate::nozzle_process::not_with_slabs(layings, &used, layer_height, what, names)
@@ -2050,25 +2061,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     return Err(not_done(what));
                 }
             }
-            let sizes = crate::nozzle_process::filament_sizes(settings)?.unwrap_or_default();
-            let size_of = |filament: usize| sizes.get(filament.wrapping_sub(1)).copied();
             let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
             for (slot, laying) in layings.iter().enumerate() {
-                // One whose walls the finer nozzle lays prints layer by
-                // layer, its fill too, whichever nozzle that is from
-                // (AdaptiveLayerMerge.cpp goes by the walls').
-                if laying.size > 1
-                    && (regions.features(keys[slot]).used().into_iter())
-                        .any(|filament| size_of(filament) != size_of(used[slot]))
-                {
-                    return Err(not_done("one part printed from both nozzles"));
-                }
-                if (0..used.len()).any(|other| {
-                    layings[other].nozzle != laying.nozzle
-                        && regions.share_an_object(keys[slot], keys[other])
-                }) {
-                    return Err(not_done("one object printed from both nozzles"));
-                }
                 let on_bed = layers.first().is_some_and(|layer| {
                     (layer.by_filament.iter())
                         .any(|(key, own)| *key == keys[slot] && !own.is_empty())

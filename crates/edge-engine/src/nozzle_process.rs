@@ -2190,6 +2190,81 @@ pub(crate) fn merging(
     Ok(layings(settings, plate, walls, layer_height)?.filter(merges))
 }
 
+/// How the regions of a plate are laid, and what to say of it.
+#[derive(Debug, Default)]
+pub(crate) struct Merging {
+    /// As [`merging`] has it, one for each region.
+    pub layings: Option<Vec<Laying>>,
+    pub notes: Vec<String>,
+}
+
+/// The same for regions, each given as the filament of its inner walls and
+/// all it prints in. Not as the reference, which goes by the inner walls'
+/// nozzle alone and so has a 0.4 mm nozzle lay outer walls 0.4 mm high: a
+/// region takes no more layers together than every nozzle it prints from
+/// can lay, and one that no two layers are left for prints layer by layer,
+/// like a region whose walls are the finer nozzle's.
+pub(crate) fn merging_regions(
+    settings: &Settings,
+    plate: &OnPlate,
+    regions: &[(usize, Vec<usize>)],
+    layer_height: f64,
+    names: Names,
+) -> Result<Merging, Failure> {
+    let walls: Vec<usize> = regions.iter().map(|(walls, _)| *walls).collect();
+    let (Some(mut layings), Some(tools)) = (
+        merging(settings, plate, &walls, layer_height)?,
+        mixed(settings)?,
+    ) else {
+        return Ok(Merging::default());
+    };
+    let mut notes: Vec<String> = Vec::new();
+    for (laying, (walls, all)) in layings.iter_mut().zip(regions) {
+        // The lowest any finer nozzle it prints from lays.
+        let finer = (all.iter())
+            .filter(|filament| tools.size_of(**filament) < tools.size_of(*walls) - EPSILON)
+            .map(|filament| (*filament, height_range(settings, &tools, *filament).1))
+            .reduce(|low, one| if one.1 < low.1 { one } else { low });
+        let Some((finer, highest)) =
+            finer.filter(|(_, highest)| laying.size > 1 && *highest < laying.range.max - EPSILON)
+        else {
+            continue;
+        };
+        let most = ((highest + EPSILON) / layer_height).floor().max(1.0) as usize;
+        let alone = laying.size;
+        laying.size = alone.min(most);
+        laying.range = crate::slabs::Range {
+            // One layer alone may be left over: the larger nozzle lays it
+            // thin, as it does beside finer walls.
+            min: laying.range.min.min(layer_height),
+            max: highest,
+        };
+        if laying.size < alone {
+            let note = format!(
+                "Filament {} ({} mm nozzle) and filament {} ({} mm nozzle) print the same part: it \
+                 is laid {} mm at a time instead of {} mm, as the finer nozzle's lines are at most \
+                 {} mm high. To print it in thicker layers, set all its features to filaments of \
+                 the {} mm nozzle.",
+                names.of(*walls),
+                size_text(laying.nozzle),
+                names.of(finer),
+                size_text(tools.size_of(finer)),
+                size_text(laying.size as f64 * layer_height),
+                size_text(alone as f64 * layer_height),
+                size_text(highest),
+                size_text(laying.nozzle),
+            );
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
+    }
+    Ok(Merging {
+        layings: Some(layings).filter(|all| all.iter().any(|laying| laying.size > 1)),
+        notes,
+    })
+}
+
 /// The same whether or not one takes layers together; none where all that
 /// prints is of one nozzle size.
 pub(crate) fn layings(
