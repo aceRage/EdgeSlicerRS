@@ -3070,7 +3070,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
             };
             let pieces = |object: Option<usize>| match object {
-                Some(object) => objects.get(object).is_some_and(edge_mesh::split::is_splittable),
+                Some(object) => objects
+                    .get(object)
+                    .is_some_and(edge_mesh::split::is_splittable),
                 None => bare.as_ref().is_some_and(edge_mesh::split::is_splittable),
             };
             Some(crate::connected::Bodies::of(

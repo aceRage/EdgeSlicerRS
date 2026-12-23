@@ -82,9 +82,10 @@ pub struct FillParams {
     /// object asks for more than it has there and its pattern can be laid
     /// so ([`crate::Reinforcement`]).
     pub reinforced: Option<f64>,
-    /// Whether the lines of a grid, triangles, tri-hexagon, cubic or
-    /// quarter cubic pattern turn back where they would cross
-    /// (`sparse_infill_strategy` at `non_crossing`). False for any other.
+    /// Whether the lines of a grid, triangles, tri-hexagon, cubic,
+    /// quarter cubic, adaptive or support cubic pattern turn back where
+    /// they would cross (`sparse_infill_strategy` at `non_crossing`).
+    /// False for any other.
     pub non_crossing: bool,
     /// How many lines are laid beside one another where the sparse
     /// pattern has one (`fill_multiline`).
@@ -769,10 +770,22 @@ pub fn fill_within(
         Some((surfaces, narrow)) => (surfaces, narrow),
         None => (surfaces, &[]),
     };
+    // A sparse line's spacing as the reference has it, in `float`
+    // (`rounded_rectangle_extrusion_spacing`, `SurfaceFillParams`).
+    let float_spacing = |flow: &Flow| {
+        if (flow.spacing - params.sparse_spacing).abs() < 1e-12 {
+            f64::from(
+                flow.width as f32 - flow.height as f32 * (1.0 - 0.25 * std::f64::consts::PI) as f32,
+            )
+        } else {
+            f64::from(params.sparse_spacing as f32)
+        }
+    };
     // How sparse lines' ends are joined along the outline they are cut
     // to. Nothing is joined when the profile allows no join at all
     // (`infill_anchor_max` of zero), nor anchored.
-    let sparse_joining = |line: edge_geom::Coord| {
+    let sparse_joining = |flow: &Flow| {
+        let line = flow.scaled_spacing();
         let max_link = scaled(params.sparse_link_max);
         lines::Joining {
             max_link,
@@ -783,9 +796,9 @@ pub fn fill_within(
             },
             // FillBase.cpp `connect_infill`.
             min_link: if params.side_by_side > 1 {
-                line * params.side_by_side as Coord
+                float_spacing(flow) / 0.000_001 * params.side_by_side as f64
             } else {
-                0
+                0.0
             },
             half_width: line / 2,
             // FillBase.cpp `create_boundary_infill_graph`.
@@ -1214,14 +1227,38 @@ pub fn fill_within(
                             y: bounds.1.y + more,
                         },
                     );
+                    // Adaptive or support cubic whose lines turn back.
+                    let bounced = params.octree.is_some() && params.non_crossing;
                     let mut pattern = match params.pattern {
                         // Lines as the part's own cubes give them; turned
                         // with the part, not with the fill.
                         Pattern::AdaptiveCubic | Pattern::SupportCubic => {
                             let octree = params.octree.as_ref().ok_or(FillError::NoOctree)?;
-                            (octree.lines(&frame, back(first)).into_iter())
-                                .map(|(a, b)| vec![a, b])
-                                .collect()
+                            let lines = octree.lines(&frame, back(first));
+                            // Side by side to one another's middle; the
+                            // set they run along changes with the layer.
+                            let one = float_spacing(&flow) / 0.000_001;
+                            let apart = one * params.side_by_side as f64;
+                            let past = (4.0 * apart) as Coord;
+                            let cover = (
+                                Point2 {
+                                    x: bounds.0.x - past,
+                                    y: bounds.0.y - past,
+                                },
+                                Point2 {
+                                    x: bounds.1.x + past,
+                                    y: bounds.1.y + past,
+                                },
+                            );
+                            let paths = if bounced {
+                                let overlap = 0.5 * one;
+                                crate::bounce::paths(&lines, apart, overlap, layer_index % 3, cover)
+                            } else {
+                                None
+                            };
+                            paths.filter(|paths| !paths.is_empty()).unwrap_or_else(|| {
+                                lines.into_iter().map(|(a, b)| vec![a, b]).collect()
+                            })
                         }
                         Pattern::Lightning => {
                             let trees = params.lightning.as_ref().ok_or(FillError::NoLightning)?;
@@ -1371,12 +1408,20 @@ pub fn fill_within(
                         };
                         let copies =
                             |lines| crate::side_by_side::copies(lines, params.side_by_side, apart);
-                        pattern = if params.octree_crossing {
+                        pattern = if bounced {
+                            crate::side_by_side::outlines(
+                                pattern,
+                                params.side_by_side,
+                                float_spacing(&flow) / 0.000_001,
+                            )?
+                        } else if params.octree_crossing {
                             // Wall by wall, as the reference has them there
                             // (FillAdaptive.cpp `crossing_copies`).
-                            (pattern.into_iter())
-                                .flat_map(|wall| copies(vec![wall]))
-                                .collect()
+                            crate::side_by_side::walls(
+                                &pattern,
+                                params.side_by_side,
+                                float_spacing(&flow) / 0.000_001,
+                            )
                         } else {
                             copies(pattern)
                         };
@@ -1392,6 +1437,12 @@ pub fn fill_within(
                         _ => 0.0,
                     };
                     let mut pieces = edge_clip::clip_lines(&pattern, std::slice::from_ref(&area))?;
+                    if bounced && params.side_by_side > 1 {
+                        pieces = crate::side_by_side::rejoined(
+                            pieces,
+                            &crate::side_by_side::starts(&pattern),
+                        );
+                    }
                     if params.pattern == Pattern::TpmsFk {
                         pieces = marching::join_meeting_ends(pieces);
                     }
@@ -1405,8 +1456,8 @@ pub fn fill_within(
                             .sum();
                         length >= scaled(least) as f64
                     });
-                    if params.octree.is_some() && !params.octree_crossing {
-                        let joining = sparse_joining(line);
+                    if params.octree.is_some() && !params.octree_crossing && !bounced {
+                        let joining = sparse_joining(&flow);
                         pieces = crate::hooks::join(
                             pieces,
                             &area,
@@ -1423,13 +1474,18 @@ pub fn fill_within(
                         {
                             lines::Joining::default()
                         }
-                        _ => sparse_joining(line),
+                        _ => sparse_joining(&flow),
                     };
                     // Several lines wide, a wall has twice the ends and
                     // which of them are joined matters more: the
                     // reference's own way.
                     let made = if params.side_by_side > 1 {
-                        lines::connected(pieces, std::slice::from_ref(&area), line as f64, joining)
+                        lines::connected(
+                            pieces,
+                            std::slice::from_ref(&area),
+                            float_spacing(&flow) / 0.000_001,
+                            joining,
+                        )
                     } else {
                         lines::paths_joined(&area, pieces, joining)
                     };
@@ -1499,22 +1555,14 @@ pub fn fill_within(
                 // the whole of it, cut to whole units, how far rows keep
                 // off the area's edge, and over the density per set of
                 // lines (a `float` too), how far apart the rows lie.
-                let ref_spacing = if (flow.spacing - params.sparse_spacing).abs() < 1e-12 {
-                    // `rounded_rectangle_extrusion_spacing`, in `float`.
-                    f64::from(
-                        flow.width as f32
-                            - flow.height as f32 * (1.0 - 0.25 * std::f64::consts::PI) as f32,
-                    )
-                } else {
-                    f64::from(params.sparse_spacing as f32)
-                };
+                let ref_spacing = float_spacing(&flow);
                 let scale = |mm: f64| mm / 0.000_001;
                 let inset = (scale(-0.5 * ref_spacing) as f32) as Coord;
                 let line_width = scale(ref_spacing) as Coord;
                 let inside =
                     edge_clip::offset(std::slice::from_ref(&surface.area), inset, Join::MITER)?;
                 let line = flow.scaled_spacing();
-                let joining = sparse_joining(line);
+                let joining = sparse_joining(&flow);
                 if params.non_crossing {
                     let made = turned_back(
                         &surface.area,
@@ -1846,11 +1894,7 @@ fn turned_back(
     }
     let mut pieces = edge_clip::clip_lines(&rows, &inside)?;
     if params.side_by_side > 1 {
-        let starts: Vec<Point2> = (rows.iter())
-            .filter(|row| row.first() == row.last())
-            .filter_map(|row| row.first().copied())
-            .collect();
-        pieces = crate::side_by_side::rejoined(pieces, &starts);
+        pieces = crate::side_by_side::rejoined(pieces, &crate::side_by_side::starts(&rows));
     }
     pieces.retain(|piece| {
         let length: f64 = (piece.windows(2))
@@ -2250,7 +2294,7 @@ fn spiral_chords(
             let joining = lines::Joining {
                 max_link: scaled(LONGEST_LINK),
                 anchor: scaled(LONGEST_LINK),
-                min_link: 0,
+                min_link: 0.0,
                 half_width: line / 2,
                 beside: (0.8 * line as f64) as i64,
                 beside_clip: (1.7 * line as f64) as i64,

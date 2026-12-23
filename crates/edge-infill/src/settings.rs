@@ -699,15 +699,7 @@ impl InfillSettings {
         } else {
             side_by_side
         };
-        // An octree pattern has its own way of turning back
-        // (FillAdaptive.cpp `multiline_paths`).
         let octree = matches!(pattern, Pattern::AdaptiveCubic | Pattern::SupportCubic);
-        if octree && settings.text("sparse_infill_strategy") == Some("non_crossing") {
-            unsupported.push(
-                "sparse_infill_strategy \"non_crossing\": the lines of adaptive and support cubic cross"
-                    .to_owned(),
-            );
-        }
         // Fill.cpp `group_fills`, "Align infill angle to model".
         let align_to_model = flag("align_infill_direction_to_model", false)?;
         let separated = flag("separated_infills", false)?;
@@ -914,7 +906,7 @@ impl InfillSettings {
             && settings.text("sparse_infill_strategy") == Some("crossing");
         let non_crossing = match settings.text("sparse_infill_strategy") {
             None | Some("default" | "crossing") => false,
-            Some("non_crossing") => unsupported_pattern.is_none() && !octree,
+            Some("non_crossing") => unsupported_pattern.is_none(),
             Some(other) => {
                 return Err(ConfigError::BadValue {
                     key: "sparse_infill_strategy".into(),
@@ -1858,7 +1850,9 @@ impl InfillSettings {
             top_density: self.top_surface_density,
             bottom_density: self.bottom_surface_density,
             under_top: self.under_top,
-            non_crossing,
+            non_crossing: non_crossing
+                || self.non_crossing
+                    && matches!(self.pattern, Pattern::AdaptiveCubic | Pattern::SupportCubic),
             reinforced: self.reinforcement.map(|how| how.density).filter(|density| {
                 self.can_reinforce && self.sparse_infill_density_percent / 100.0 < *density
             }),
@@ -2953,8 +2947,13 @@ mod tests {
                 assert!(!params.non_crossing && params.smooth.is_none(), "{pattern}");
             }
         }
-        for pattern in ["gyroid", "adaptivecubic"] {
-            assert!(!read("non_crossing", pattern).unwrap().non_crossing);
+        assert!(!read("non_crossing", "gyroid").unwrap().non_crossing);
+        // An octree's lines turn back in a way of their own, with nothing
+        // to round.
+        for pattern in ["adaptivecubic", "supportcubic"] {
+            let params = read("non_crossing", pattern).unwrap();
+            assert!(params.non_crossing && params.smooth.is_none(), "{pattern}");
+            assert!(!read("default", pattern).unwrap().non_crossing);
         }
         assert!(read("sideways", "grid").is_err());
     }
@@ -2979,9 +2978,8 @@ mod tests {
             assert!((spacing.lines - 4.5).abs() < 1e-9, "{spacing:?}");
             assert_eq!(spacing.overhangs_only, overhangs_only);
             assert!(own.unsupported.is_empty(), "{:?}", own.unsupported);
-            // The lines cross all the same, and that is said.
             let turning = read(pattern, r#", "sparse_infill_strategy": "non_crossing""#);
-            assert_eq!(turning.unsupported.len(), 1, "{:?}", turning.unsupported);
+            assert!(turning.unsupported.is_empty(), "{:?}", turning.unsupported);
             // A width of 0 is the nozzle's own.
             let auto = read(pattern, r#", "sparse_infill_line_width": "0""#);
             let width = Flow::auto_width(0.4);

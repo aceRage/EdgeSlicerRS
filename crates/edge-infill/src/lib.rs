@@ -10,6 +10,7 @@
 //! turned to cross them, as `PrintObject::bridge_over_infill` does.
 
 mod anchored;
+mod bounce;
 mod bridges;
 mod combine;
 mod concentric;
