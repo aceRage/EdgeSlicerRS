@@ -285,6 +285,7 @@ pub(crate) fn honeycomb_3d(
     z: f64,
     height: f64,
     count: usize,
+    closed: bool,
 ) -> Vec<Vec<Point2>> {
     let (mut low, mut high) = bounds;
     let grow = (5.0 * spacing * UNITS_PER_MM) as Coord;
@@ -307,6 +308,7 @@ pub(crate) fn honeycomb_3d(
         y: align(low.y, cell).min(low.y),
     };
     let (length_x, length_y) = ((high.x - low.x) as f64, (high.y - low.y) as f64);
+    let below = (z - height * count as f64) * UNITS_PER_MM * z_scale + grid / 2.0 + layer / 2.0;
     let z = z * UNITS_PER_MM * z_scale + grid / 2.0 + layer / 2.0;
 
     const TINY: f64 = 1e-4;
@@ -440,11 +442,106 @@ pub(crate) fn honeycomb_3d(
             at += grid * 2.0;
         }
     }
+    // The square tops of the cells, on the first layers of each half cycle
+    // (`makeGrid`, `addTops`).
+    let is_upright = |z: f64| ((z + grid / 2.0) % (grid * 2.0)) / (grid * 2.0) < 0.5;
+    if closed && is_upright(below) != upright {
+        let step = (z - below) / count as f64;
+        let mut up = 0;
+        let mut at = z;
+        while at >= below + TINY && is_upright(at) == upright {
+            at -= step;
+            up += 1;
+        }
+        let half = grid / 2.0 - troct((tri(z) / 2.0).abs()).abs();
+        lines.extend(cell_tops(
+            (length_x, length_y),
+            (grid, half, line),
+            count,
+            up,
+            upright,
+        ));
+    }
     for p in lines.iter_mut().flatten() {
         p.x += low.x;
         p.y += low.y;
     }
     lines
+}
+
+/// Lines close together over every second square of a grid `size` across,
+/// each square `half` from its middle to its side: the tops of the cells of
+/// 3D honeycomb, `up` layers above the first of them (`addTops`).
+fn cell_tops(
+    size: (f64, f64),
+    (grid, half, line): (f64, f64, f64),
+    count: usize,
+    up: usize,
+    upright: bool,
+) -> Vec<Vec<Point2>> {
+    let beside = count as f64;
+    // Along the lines, to the cells' corners; the first layer a line
+    // further, to hold the cover to the walls.
+    let reach = half
+        + match count {
+            1 if up == 0 => line,
+            1 => 0.0,
+            _ => line * beside * (2f64.sqrt() - 1.0) / 2.0,
+        };
+    let aside = half - line * (beside + 1.0) / 2.0;
+    let mut along = (grid / 2.0 - reach, grid / 2.0 + reach);
+    let mut across = (grid / 2.0 - aside, grid / 2.0 + aside);
+    if up.is_multiple_of(2) {
+        std::mem::swap(&mut along, &mut across);
+    }
+    let rows = ((across.1 - across.0) / (line / 2f64.sqrt())).floor();
+    if rows <= 0.0 {
+        return Vec::new();
+    }
+    let step = (across.1 - across.0) / rows;
+    let margin = beside * (step + 1.0) / 2.0;
+    // Whether the lines run along y.
+    let lengthwise = upright != up.is_multiple_of(2);
+    let mut tops = Vec::new();
+    let cells = |length: f64| (0..).take_while(move |&at| beside + f64::from(at) * grid <= length);
+    for column in cells(size.0) {
+        for row in cells(size.1) {
+            let odd = (column + row) % 2 == 1;
+            if odd == upright {
+                continue;
+            }
+            let corner = (
+                beside + f64::from(column) * grid,
+                beside + f64::from(row) * grid,
+            );
+            // From the cell's corner: across the lines, then along them.
+            let (from, length) = if lengthwise {
+                (corner, size)
+            } else {
+                ((corner.1, corner.0), (size.1, size.0))
+            };
+            if from.1 >= length.1 - step * beside * 1.5 {
+                continue;
+            }
+            let last = (length.0 - margin).min(from.0 + across.1) - from.0;
+            let far = (length.1 - margin).min(from.1 + along.1) - from.1;
+            let mut top = Vec::new();
+            let (mut at, mut back) = (across.0, odd);
+            while at < last + 1e-4 {
+                let ends = if back { [far, along.0] } else { [along.0, far] };
+                top.extend(ends.map(|end| {
+                    let (a, b) = (from.0 + at, from.1 + end);
+                    if lengthwise { point(a, b) } else { point(b, a) }
+                }));
+                at += step;
+                back = !back;
+            }
+            if !top.is_empty() {
+                tops.push(top);
+            }
+        }
+    }
+    tops
 }
 
 /// TPMS-D's share of full density for a given line spacing
@@ -1028,10 +1125,55 @@ mod tests {
     }
 
     #[test]
+    fn the_tops_of_3d_honeycombs_cells_are_closed_once_a_half_cycle() {
+        let laid = |layer: u32, closed: bool| {
+            let z = 0.2 * f64::from(layer);
+            honeycomb_3d(bounds(40.0), 0.45, 0.2, z, 0.2, 1, closed)
+        };
+        let mut closed = Vec::new();
+        for layer in 1..80 {
+            let (open, shut) = (laid(layer, false), laid(layer, true));
+            // What is laid without is laid still, the tops after it.
+            assert_eq!(shut[..open.len()], open[..], "layer {layer}");
+            if shut.len() > open.len() {
+                closed.push(layer);
+                // To and fro over a square, each stroke as long as the
+                // last and hardly more than a line from it.
+                let top = (shut[open.len()..].iter())
+                    .max_by_key(|top| top.len())
+                    .unwrap();
+                assert!(
+                    top.len() > 2 && top.len().is_multiple_of(2),
+                    "{layer}: {top:?}"
+                );
+                for pair in top.windows(3) {
+                    let step =
+                        |a: Point2, b: Point2| ((a.x - b.x) as f64).hypot((a.y - b.y) as f64);
+                    let (one, two) = (step(pair[0], pair[1]), step(pair[1], pair[2]));
+                    assert!(one.min(two) <= 0.45e6 * 2f64.sqrt(), "{one} {two}");
+                }
+            }
+        }
+        // One layer a half cycle, all of them as far apart.
+        assert!(closed.len() > 3, "{closed:?}");
+        let gaps: Vec<u32> = closed.windows(2).map(|two| two[1] - two[0]).collect();
+        let (least, most) = (gaps.iter().min().unwrap(), gaps.iter().max().unwrap());
+        assert!(*least > 3 && most - least <= 1, "{closed:?}");
+    }
+
+    #[test]
     fn three_d_honeycomb_runs_along_one_axis_then_the_other() {
         let mut along = [0, 0];
         for layer in 1..=60 {
-            let lines = honeycomb_3d(bounds(40.0), 0.45, 0.2, 0.2 * f64::from(layer), 0.2, 1);
+            let lines = honeycomb_3d(
+                bounds(40.0),
+                0.45,
+                0.2,
+                0.2 * f64::from(layer),
+                0.2,
+                1,
+                false,
+            );
             assert!(lines.len() > 6, "layer {layer}");
             // The zigzags are the long lines; the stubs at their ends
             // are a cell long.
@@ -1045,7 +1187,7 @@ mod tests {
             along[usize::from(dy > dx)] += 1;
         }
         assert!(along[0] > 10 && along[1] > 10, "{along:?}");
-        assert!(honeycomb_3d(bounds(40.0), 0.45, 0.0, 1.0, 0.2, 1).is_empty());
+        assert!(honeycomb_3d(bounds(40.0), 0.45, 0.0, 1.0, 0.2, 1, false).is_empty());
     }
 
     #[test]

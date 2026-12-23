@@ -132,6 +132,11 @@ pub struct FillParams {
     pub z: f64,
     /// How far each set of a lateral lattice leans, in radians.
     pub lattice_leans: (f64, f64),
+    /// Whether the square tops of 3D honeycomb's cells are filled.
+    pub closed_tops: bool,
+    /// Whether the sparse fill is mirrored left to right about the middle
+    /// of the object: a zigzag's alone.
+    pub mirrored: bool,
     /// The bands of a locked zigzag, where the sparse pattern is one.
     pub locked: Option<crate::Locked>,
     /// How far a cross zag's lines move sideways every second layer, mm.
@@ -486,6 +491,39 @@ pub fn fill_from(
     fill_within(surfaces, layer_index, params, frame_of, &[])
 }
 
+/// An area as it is in a mirror that stands at `about`, across x.
+fn mirrored(area: &ExPolygon, about: Coord) -> ExPolygon {
+    let ring = |ring: &edge_geom::Polygon| edge_geom::Polygon {
+        points: (ring.points.iter().rev())
+            .map(|p| Point2 {
+                x: 2 * about - p.x,
+                y: p.y,
+            })
+            .collect(),
+    };
+    ExPolygon {
+        contour: ring(&area.contour),
+        holes: area.holes.iter().map(ring).collect(),
+    }
+}
+
+/// What `lay` lays in an area; or, with a mirror, what it lays in the area
+/// as it is in there, brought back out (`symmetric_infill_y_axis`).
+fn laid_mirrored(
+    area: &ExPolygon,
+    about: Option<Coord>,
+    lay: impl FnOnce(&ExPolygon) -> Result<Vec<ExtrusionPath>, FillError>,
+) -> Result<Vec<ExtrusionPath>, FillError> {
+    let Some(about) = about else {
+        return lay(area);
+    };
+    let mut paths = lay(&mirrored(area, about))?;
+    for p in paths.iter_mut().flat_map(|path| &mut path.points) {
+        p.x = 2 * about - p.x;
+    }
+    Ok(paths)
+}
+
 /// As [`fill_from`], knowing the layer's fill area without its overlap
 /// into the walls (`no_overlap`): what a solid surface's lines leave bare
 /// of it is then filled with lines of whatever width fits, where
@@ -524,15 +562,23 @@ pub fn fill_within(
         let (whole, solid) = crate::locked_zag::all_sparse(surfaces)?;
         let mut paths = Vec::new();
         for (number, surface) in whole.iter().enumerate() {
-            paths.extend(crate::locked_zag::fill(
-                &surface.area,
-                &solid,
-                locked,
-                layer_index,
-                params,
-                frame_of(surface),
-                number as u32 + 1,
-            )?);
+            let frame = frame_of(surface);
+            let about = params.mirrored.then_some(frame.origin.x);
+            let solid: Vec<ExPolygon> = match about {
+                Some(about) => solid.iter().map(|area| mirrored(area, about)).collect(),
+                None => solid.clone(),
+            };
+            paths.extend(laid_mirrored(&surface.area, about, |area| {
+                crate::locked_zag::fill(
+                    area,
+                    &solid,
+                    locked,
+                    layer_index,
+                    params,
+                    frame,
+                    number as u32 + 1,
+                )
+            })?);
         }
         return Ok(paths);
     }
@@ -619,6 +665,21 @@ pub fn fill_within(
         {
             SurfaceKind::Sparse if params.density <= 0.0 => continue,
             SurfaceKind::Top if params.top_density <= 0.0 => continue,
+            SurfaceKind::Sparse if params.mirrored => {
+                let once = FillParams {
+                    mirrored: false,
+                    ..params.clone()
+                };
+                let laid = laid_mirrored(&surface.area, Some(origin.x), |area| {
+                    let area = Surface {
+                        area: area.clone(),
+                        ..surface.clone()
+                    };
+                    fill_from(&[area], layer_index, &once, &|_| frame)
+                })?;
+                paths.extend(laid.into_iter().map(|path| ExtrusionPath { part, ..path }));
+                continue;
+            }
             SurfaceKind::Sparse if params.locked.is_some() => {
                 if let Some(locked) = &params.locked {
                     paths.extend(crate::locked_zag::fill(
@@ -1048,6 +1109,7 @@ pub fn fill_within(
                             params.z,
                             flow.height,
                             params.side_by_side,
+                            params.closed_tops,
                         ),
                         // A third of a turn on from each layer to the
                         // next, and a quarter on from the fill's
@@ -2692,6 +2754,8 @@ mod tests {
             origin: Point2::from_mm(0.0, 0.0),
             z: 0.2,
             lattice_leans: (-FRAC_PI_2 / 2.0, FRAC_PI_2 / 2.0),
+            closed_tops: false,
+            mirrored: false,
             locked: None,
             cross_step: 0.4,
             overhang_lean: 60f64.to_radians(),
@@ -3263,6 +3327,48 @@ mod tests {
         };
         assert_ne!(laid(0.0), laid(1.0));
         assert_eq!(laid(0.0), laid(2.0));
+    }
+
+    #[test]
+    fn a_mirrored_zigzag_is_the_mirrored_parts_own() {
+        // A wedge, and the same wedge seen in a mirror at the object's
+        // middle: each is filled as the other's image.
+        let wedge = |flip: bool| {
+            let at = |x: f64, y: f64| Point2::from_mm(if flip { 40.0 - x } else { x }, y);
+            let mut points = vec![at(2.0, 2.0), at(38.0, 2.0), at(2.0, 30.0)];
+            if flip {
+                points.reverse();
+            }
+            let mut wedge = surface(SurfaceKind::Sparse, 40.0);
+            wedge.area.contour.points = points;
+            wedge
+        };
+        let frame = Frame {
+            origin: Point2::from_mm(20.0, 20.0),
+            bounds: Some((Point2::from_mm(0.0, 0.0), Point2::from_mm(40.0, 40.0))),
+        };
+        for pattern in [Pattern::ZigZag, Pattern::CrossZag] {
+            let laid = |mirrored: bool, flip: bool| {
+                let own = FillParams {
+                    mirrored,
+                    ..params(pattern, 0.2)
+                };
+                fill_from(&[wedge(flip)], 2, &own, &|_| frame).unwrap()
+            };
+            let (seen, plain) = (laid(true, true), laid(false, false));
+            assert!(!seen.is_empty());
+            assert_eq!(seen.len(), plain.len());
+            for (seen, plain) in seen.iter().zip(&plain) {
+                let back: Vec<Point2> = (seen.points.iter())
+                    .map(|p| Point2 {
+                        x: 40_000_000 - p.x,
+                        y: p.y,
+                    })
+                    .collect();
+                assert_eq!(back, plain.points, "{pattern:?}");
+            }
+            assert_ne!(laid(true, false), plain);
+        }
     }
 
     #[test]

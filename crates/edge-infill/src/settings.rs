@@ -201,6 +201,12 @@ pub struct InfillSettings {
     /// How far a cross zag's lines move sideways every second layer, in
     /// mm (`infill_shift_step`).
     pub infill_shift_step: f64,
+    /// Whether 3D honeycomb's cells are closed at the top
+    /// (`infill_complete_top`).
+    pub closed_tops: bool,
+    /// Whether a zigzag is mirrored about the object's middle
+    /// (`symmetric_infill_y_axis`).
+    pub mirrored: bool,
     /// The bands of `lockedzag`, where it is the sparse pattern.
     pub locked: Option<crate::Locked>,
     /// How steeply a lateral honeycomb's walls lean, in degrees from
@@ -453,6 +459,8 @@ impl Default for InfillSettings {
             solid_turns: None,
             lateral_lattice_angles: (-45.0, 45.0),
             infill_shift_step: 0.4,
+            closed_tops: false,
+            mirrored: false,
             locked: None,
             infill_overhang_angle: 60.0,
             minimum_sparse_infill_area: 15.0,
@@ -718,22 +726,12 @@ impl InfillSettings {
         unsupported.extend(unread);
         let (solid_turns, unread) = turns("solid_infill_rotate_template");
         unsupported.extend(unread);
-        if pattern == Pattern::Honeycomb3D && settings.flag("infill_complete_top")? == Some(true) {
-            unsupported.push(
-                "infill_complete_top \"1\": the tops of 3D honeycomb cells are left open"
-                    .to_owned(),
-            );
-        }
-        if matches!(
+        let closed_tops =
+            pattern == Pattern::Honeycomb3D && settings.flag("infill_complete_top")? == Some(true);
+        let mirrored = matches!(
             pattern,
             Pattern::ZigZag | Pattern::CrossZag | Pattern::LockedZag
-        ) && settings.flag("symmetric_infill_y_axis")? == Some(true)
-        {
-            unsupported.push(
-                "symmetric_infill_y_axis \"1\": the zigzag is not mirrored about the object's middle"
-                    .to_owned(),
-            );
-        }
+        ) && settings.flag("symmetric_infill_y_axis")? == Some(true);
         let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD | Pattern::TpmsFk);
         // PrintConfig.hpp `is_adaptive_infill_pattern`: the pattern denser near
         // the part's surface than deep inside it.
@@ -1153,6 +1151,8 @@ impl InfillSettings {
                     .float("lateral_lattice_angle_2")?
                     .unwrap_or(defaults.lateral_lattice_angles.1),
             ),
+            closed_tops,
+            mirrored,
             locked,
             infill_shift_step: settings
                 .float("infill_shift_step")?
@@ -1863,6 +1863,8 @@ impl InfillSettings {
                 self.lateral_lattice_angles.0.to_radians(),
                 self.lateral_lattice_angles.1.to_radians(),
             ),
+            closed_tops: self.closed_tops,
+            mirrored: self.mirrored,
             locked: self.locked,
             cross_step: self.infill_shift_step,
             overhang_lean: self.infill_overhang_angle.to_radians(),
@@ -2559,29 +2561,25 @@ mod tests {
                 r#"{"sparse_infill_pattern": "zigzag", "fill_multiline": "2"}"#,
                 "fill_multiline",
             ),
-            (
-                r#"{"sparse_infill_pattern": "3dhoneycomb", "infill_complete_top": "1"}"#,
-                "infill_complete_top",
-            ),
-            (
-                r#"{"sparse_infill_pattern": "zigzag", "symmetric_infill_y_axis": "1"}"#,
-                "symmetric_infill_y_axis",
-            ),
-            (
-                r#"{"sparse_infill_pattern": "crosszag", "symmetric_infill_y_axis": "1"}"#,
-                "symmetric_infill_y_axis",
-            ),
         ] {
             let notes = read(asked).unwrap().unsupported;
             assert!(notes.iter().any(|note| note.starts_with(key)), "{asked}");
         }
-        // Neither is said of a pattern it does not touch.
-        assert!(
-            read(r#"{"sparse_infill_pattern": "grid", "infill_complete_top": "1", "symmetric_infill_y_axis": "1"}"#)
-                .unwrap()
-                .unsupported
-                .is_empty()
-        );
+        // Each is followed by the patterns it touches, and no others.
+        let followed = |pattern: &str| {
+            let read = read(&format!(
+                r#"{{"sparse_infill_pattern": "{pattern}", "infill_complete_top": "1", "symmetric_infill_y_axis": "1"}}"#
+            ))
+            .unwrap();
+            assert!(read.unsupported.is_empty(), "{:?}", read.unsupported);
+            let params = read.params(0.2, false).unwrap();
+            (params.closed_tops, params.mirrored)
+        };
+        assert_eq!(followed("grid"), (false, false));
+        assert_eq!(followed("3dhoneycomb"), (true, false));
+        for pattern in ["zigzag", "crosszag", "lockedzag"] {
+            assert_eq!(followed(pattern), (false, true), "{pattern}");
+        }
         // What shapes the lateral patterns and the cross zag is read.
         let leaning = read(
             r#"{"sparse_infill_pattern": "lateral-lattice", "lateral_lattice_angle_1": "-30",
