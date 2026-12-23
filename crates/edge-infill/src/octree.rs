@@ -869,22 +869,23 @@ mod tests {
         }
     }
 
-    /// A 3DBenchy's bridge with one wall ends in a sliver whose sides cross
-    /// by a nanometre, which no cutting into ears gets through.
+    /// One end of a 3DBenchy's bridge with one wall: the sliver's first side
+    /// crosses its last by a fifth of a nanometre. Ear cutting
+    /// (`edge_mesh::earcut`) refuses it.
     #[test]
     fn an_outline_that_crosses_itself_by_a_hair_is_covered() {
         let area = ExPolygon {
             contour: ring(&[
-                (1.79514, 0.0),
+                (1.80535, -8.899676),
+                (1.803528, -8.91422),
+                (0.97912, -8.830169),
+                (0.979121, -8.830169),
+                (1.953656, -8.929526),
+                (2.943077, -9.00132),
+                (9.334422, -9.360158),
+                (9.385397, -9.311945),
                 (9.387639, 0.0),
-                (9.387639, 9.320485),
-                (9.336262, 9.3691),
-                (3.048889, 9.007396),
-                (1.997325, 8.932989),
-                (0.979124, 8.830005),
-                (0.979123, 8.830004),
-                (0.984439, 8.830542),
-                (1.79514, 8.912538),
+                (1.80535, 0.0),
             ]),
             holes: Vec::new(),
         };
