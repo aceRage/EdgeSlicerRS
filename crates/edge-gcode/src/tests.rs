@@ -8322,3 +8322,66 @@ fn a_second_layers_temperature_is_for_the_nozzle_in_use() {
         assert_eq!(named, [first, second], "filament {filament}");
     }
 }
+
+/// On a printer of two nozzles a temperature names the nozzle on a
+/// temperature tower too, and between copies printed one after another,
+/// where only the nozzle about to print is heated.
+#[test]
+fn between_copies_and_on_a_tower_a_temperature_is_for_the_nozzle_in_use() {
+    let mut settings = two_nozzles();
+    for s in &mut settings {
+        s.nozzle_temperature_initial_layer += 5.0;
+        s.machine_start_gcode = Some("M104 S220".into());
+    }
+    let heats = |text: &str| -> Vec<String> {
+        (text.lines())
+            .filter(|line| line.starts_with("M104 ") && line.contains(" T"))
+            .map(|line| line.split(" ;").next().unwrap().to_owned())
+            .collect()
+    };
+    // Filament 2 prints from the left nozzle, physical 1.
+    let mut tower = settings.clone();
+    for s in &mut tower {
+        s.nozzle_temperature_initial_layer = s.nozzle_temperature;
+        s.calibration = Some(Calibration {
+            kind: CalibrationKind::TemperatureTower { start: 250.0 },
+            firmware: AdvanceFirmware::Bambu,
+            comments: false,
+            max_jerk: [9.0; 4],
+        });
+    }
+    let (text, _) = in_filaments(&[&[2], &[2]], &tower);
+    assert_eq!(heats(&text), ["M104 S250 T1"; 2], "{text}");
+
+    // Object by object, between the copies the next one's hotend alone is
+    // heated.
+    for s in &mut settings {
+        s.plate.labels = vec![copy_at("a", 0, 1, 0.0), copy_at("b", 1, 2, 30.0)];
+        s.plate.by_object = (0..2)
+            .map(|copy| ObjectRun {
+                copy,
+                entries: 2 * copy..2 * copy + 2,
+            })
+            .collect();
+    }
+    let walls = [wall(0.0, 0.0, 10.0, 0), wall(30.0, 0.0, 10.0, 0)];
+    let layers: Vec<Layer<'_>> = [(0, 0), (0, 1), (1, 2), (1, 2)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (copy, filament))| Layer {
+            z: 0.2 * (index % 2 + 1) as f64,
+            filament,
+            loops: &walls[copy..copy + 1],
+            islands: std::slice::from_ref(&(0..1)),
+            ..one_layer(&[], &[], &[])[0]
+        })
+        .collect();
+    let mut out = Vec::new();
+    write_tools(&mut out, &layers, &settings).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(
+        heats(&text),
+        ["M104 S220 T1", "M104 S245 T1", "M104 S240 T1"],
+        "{text}"
+    );
+}
