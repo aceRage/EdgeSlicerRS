@@ -2549,6 +2549,58 @@ pub(crate) mod tests {
         assert_eq!(both.used, [1, 3]);
     }
 
+    /// A layer whose only inner line is what fills the gap between two
+    /// outer walls has the walls' filament among its own, as there
+    /// (ToolOrdering.cpp `collect_extruders`), and one with outer walls
+    /// alone does not, where the reference changes to it for nothing.
+    #[test]
+    fn gap_fill_alone_brings_the_walls_filament_to_its_layers() {
+        // A block 2 mm tall with a fin on it: two outer walls 0.45 mm wide
+        // and 0.3 mm between them.
+        let finned = |x: f32| {
+            let mut whole =
+                Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 2.0]));
+            let fin = primitives::cuboid([x + 2.0, 4.0, 2.0], [x + 8.0, 5.2, 10.0]);
+            whole.append(
+                &Mesh::from_triangle_soup(fin),
+                &edge_mesh::Transform::IDENTITY,
+            );
+            whole
+        };
+        let process = r#"{"wall_generator": "classic", "wall_loops": "1",
+            "filament_diameter": ["1.75", "1.75"], "gap_infill_speed": "50",
+            "gap_fill_target": "everywhere", "filter_out_gap_fill": "0"}"#;
+        // All of the second in 1, but its walls behind the outer one.
+        let part = [
+            ("wall_filament", "2"),
+            ("outer_wall_filament", "1"),
+            ("sparse_infill_filament", "1"),
+            ("solid_infill_filament", "1"),
+        ];
+        let sliced = two_of(&finned, &[], &part, Vec::new(), Vec::new(), process);
+        let mut gaps = BTreeSet::new();
+        for (slot, layers) in sliced.fills_by.iter().enumerate() {
+            for (layer, lines) in layers.iter().enumerate() {
+                if sliced.slots[slot] == 2 && !lines.is_empty() {
+                    let gap = |line: &edge_extrusion::ExtrusionPath| {
+                        line.role == edge_extrusion::Role::GapFill
+                    };
+                    assert!(lines.iter().all(gap));
+                    gaps.insert(layer);
+                }
+            }
+        }
+        let turns: BTreeSet<usize> = (sliced.entries.iter())
+            .filter(|entry| sliced.slots[entry.filament] == 2)
+            .map(|entry| entry.layer)
+            .collect();
+        assert!(
+            gaps.len() > 10 && gaps.iter().all(|layer| *layer >= 10),
+            "{gaps:?}"
+        );
+        assert_eq!(turns, gaps);
+    }
+
     #[test]
     fn a_part_sets_the_dense_layers_that_hold_it_up() {
         let sliced =
