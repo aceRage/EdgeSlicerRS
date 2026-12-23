@@ -2198,6 +2198,8 @@ struct State {
     width: f64,
     /// The height last said in the file (`Settings::own_heights`).
     height_tag: f64,
+    /// The top last said at a layer change (GCode.cpp `m_last_layer_z`).
+    layer_top: f64,
     summary: Summary,
     /// What is still to be written of the labels of the copies (see
     /// `labels.rs`): the start of the copy begun, with its first travel
@@ -3787,8 +3789,14 @@ impl Writer<'_> {
     ) -> Result<(), GcodeError> {
         let s = self.settings;
         let layer = &parts[0];
-        let (top, height) = layer.reported();
+        let (top, mut height) = layer.reported();
         self.begin_pass(parts)?;
+        // What lies between it and the layer before: more than its own
+        // height over layers that were laid with it as a slab.
+        if self.object_layer.is_none() && s.own_heights {
+            height = top - self.state.layer_top;
+        }
+        self.state.layer_top = top;
         // The layer's number among its object's, printing object by
         // object, for everything that goes by the first layers; the
         // print's own count otherwise.
