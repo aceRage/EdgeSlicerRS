@@ -80,6 +80,7 @@ fn one_layer<'a>(
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -712,6 +713,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             tower: &[],
             tower_z: None,
             tower_first: false,
+            time_tower: None,
             visits: &[],
             around: &[],
             support: &[],
@@ -737,6 +739,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             tower: &[],
             tower_z: None,
             tower_first: false,
+            time_tower: None,
             visits: &[],
             around: &[],
             support: &[],
@@ -812,6 +815,7 @@ fn temperatures_change_after_the_first_layer() {
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -932,6 +936,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -1435,6 +1440,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             tower: &[],
             tower_z: None,
             tower_first: false,
+            time_tower: None,
             visits: &[],
             around: &[],
             support: &[],
@@ -3644,6 +3650,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -5145,6 +5152,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -5237,6 +5245,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -8997,4 +9006,205 @@ fn every_filament_is_primed_before_the_first_layer_at_its_own_temperature() {
     });
     let (text, _) = in_filaments(&[&[0], &[0, 1]], &settings);
     assert!(text.contains("\nSTART T0 false\n") && !text.contains("PRIMING"));
+}
+
+/// The layers of a file: its text from each `;LAYER_CHANGE` on.
+fn layers_of(text: &str) -> Vec<&str> {
+    text.split(";LAYER_CHANGE").skip(1).collect()
+}
+
+/// What `; CONSISTENT_LAYER_TIME` says of a layer for `key`.
+fn said_of(text: &str, key: &str) -> Vec<f64> {
+    text.lines()
+        .filter(|line| line.starts_with("; CONSISTENT_LAYER_TIME t_raw"))
+        .filter_map(|line| {
+            let word = line.split(' ').find_map(|word| word.strip_prefix(key));
+            word?.strip_prefix('=')?.parse().ok()
+        })
+        .collect()
+}
+
+fn one_time(target: Option<f64>, wait: Wait) -> ConsistentLayerTime {
+    ConsistentLayerTime {
+        target,
+        tolerance: 0.4,
+        start_layer: 2,
+        speedup: 0.5,
+        slowdown: 1.0,
+        share: 0.9,
+        increase: 100.0,
+        wait,
+        wait_retract: 0.0,
+        tower_min_speed: 10.0,
+    }
+}
+
+#[test]
+fn layers_too_short_for_the_one_time_wait_for_it_off_the_print() {
+    let plain = PrintSettings {
+        bed: Some([0.0, 0.0, 200.0, 200.0]),
+        retraction_length: 0.8,
+        ..basic()
+    };
+    let even = PrintSettings {
+        even: Some(ConsistentLayerTime {
+            wait_retract: 2.0,
+            ..one_time(Some(30.0), Wait::Away)
+        }),
+        // Its own pause gives way.
+        min_layer_time_pause: 60.0,
+        ..plain.clone()
+    };
+    let (text, summary) = printed_with_summary(4, &even);
+    let (off, _) = printed_with_summary(4, &plain);
+    // Not the first layer, and the last does not wait.
+    assert_eq!(said_of(&text, "target"), [30.0, 30.0, 30.0]);
+    let brought = said_of(&text, "t_out");
+    assert!((brought[0] - 30.0).abs() < 0.02 && (brought[1] - 30.0).abs() < 0.02);
+    assert!(brought[2] < 29.0, "{brought:?}");
+    assert_eq!(summary.paused_layers, 2);
+    let evened = summary.evened.unwrap();
+    assert_eq!((evened.within, evened.long, evened.short), (2, 0, 1));
+    assert_eq!((evened.target, evened.automatic), (30.0, false));
+    assert!(!text.contains("_MIN_LAYER_TIME_PAUSE"));
+    assert!(!text.contains(";MIN_LAYER_TIME_PAUSE"));
+    assert_eq!(text.matches("; CONSISTENT_LAYER_TIME_SUMMARY ").count(), 1);
+    // Parked, then pulled back 2 mm further; the wait; given back before
+    // the way back.
+    let second = layers_of(&text)[1];
+    let lines: Vec<&str> = second.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with(";CONSISTENT_LAYER_TIME_WAIT "))
+        .unwrap();
+    assert!(lines[at - 2].starts_with("G1 X5.000 Y"), "{second}");
+    assert!(lines[at - 1].starts_with("G1 E-2.00000 F"), "{second}");
+    assert!(lines[at + 1].starts_with("G4 P"), "{second}");
+    assert!(lines[at + 2].starts_with("G1 E2.00000 F"), "{second}");
+    assert!(lines[at + 3].starts_with("G1 X"), "{second}");
+    // The outer walls are as without it: the settings' speed throughout.
+    let outer = |text: &str| -> Vec<String> {
+        let mut on = false;
+        text.lines()
+            .filter(|line| {
+                if let Some(kind) = line.strip_prefix(";TYPE:") {
+                    on = kind == "Outer wall";
+                }
+                on && line.starts_with("G1 X") && line.contains(" E")
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(outer(&text), outer(&off));
+    // The first layer is as it was, but for the next one's fan.
+    let moves = |text: &str| -> Vec<String> {
+        (layers_of(text)[0]
+            .lines()
+            .filter(|line| line.starts_with("G1")))
+        .map(str::to_owned)
+        .collect()
+    };
+    assert_eq!(moves(&text), moves(&off));
+}
+
+#[test]
+fn long_layers_go_faster_to_the_one_time_or_stay_as_they_are() {
+    // An outer wall, which keeps its speed, and an inner one beside it.
+    let loops = [wall(0.0, 0.0, 30.0, 0), wall(0.5, 0.5, 29.0, 1)];
+    let islands: [Range<usize>; 1] = [0..2];
+    let layers = [0.2, 0.4, 0.6, 0.8].map(|z| {
+        let [mut layer] = one_layer(&loops, &islands, &[]);
+        layer.z = z;
+        layer
+    });
+    let plain = PrintSettings {
+        outer_wall_speed: 60.0,
+        inner_wall_speed: 40.0,
+        ..basic()
+    };
+    let to = |target: f64, plain: &PrintSettings| PrintSettings {
+        even: Some(one_time(Some(target), Wait::Off)),
+        ..plain.clone()
+    };
+    let raw = said_of(&print(&layers, &to(1000.0, &plain)).0, "t_raw")[1];
+    // 120 mm at 60 mm/s and 116 at 40: 2.9 s of it may be made shorter.
+    assert!(raw > 4.9 && raw < 5.2, "{raw}");
+    let smooth = PrintSettings {
+        rate_smoothing: Some(RateSmoothing {
+            slope: 20.0,
+            piece: 2.0,
+            outer_only: false,
+        }),
+        ..plain.clone()
+    };
+    for settings in [&plain, &smooth] {
+        let (text, summary) = print(&layers, &to(raw - 0.6, settings));
+        let (out, speed) = (said_of(&text, "t_out"), said_of(&text, "speed"));
+        for (out, speed) in out.iter().zip(&speed) {
+            assert!((out - raw + 0.6).abs() <= 0.11, "{out} for {raw} - 0.6");
+            assert!(*speed > 1.1 && *speed < 1.5, "{speed}");
+        }
+        assert_eq!(summary.evened.unwrap().within, 3);
+        assert!(!text.contains("CONSISTENT_LAYER_TIME_WAIT"));
+        // As much shorter in the file as was said.
+        let off = print(&layers, settings).1.seconds;
+        let saved = off - summary.seconds;
+        assert!((saved - 1.8).abs() < 0.3, "{saved}");
+        assert!((saved + summary.evened.unwrap().longer).abs() < 0.05);
+    }
+    // The outer wall's speed is its own still.
+    let (text, _) = print(&layers, &to(raw - 0.6, &plain));
+    assert_eq!(text.matches(" F3600\n").count(), 3, "{text}");
+    // Half the time is out of reach: nothing is made faster for nothing.
+    let (text, summary) = print(&layers, &to(0.5 * raw, &plain));
+    assert!(said_of(&text, "speed").iter().all(|speed| *speed == 1.0));
+    assert_eq!(summary.evened.unwrap().long, 3);
+    let moves = |text: &str| -> Vec<String> {
+        (text.lines().filter(|line| line.starts_with("G1")))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(moves(&text), moves(&print(&layers, &plain).0));
+}
+
+#[test]
+fn the_one_time_is_worked_out_where_none_is_set() {
+    let even = PrintSettings {
+        bed: Some([0.0, 0.0, 200.0, 200.0]),
+        even: Some(one_time(None, Wait::Away)),
+        ..basic()
+    };
+    let (text, summary) = printed_with_summary(5, &even);
+    let evened = summary.evened.unwrap();
+    assert!(evened.automatic && !evened.ramp && !evened.over_budget);
+    // Every layer the same square: the target is within reach of all.
+    assert_eq!(evened.long + evened.short, 0, "{evened:?}\n{text}");
+    assert!(text.contains(" mode=auto"));
+    // Set to what was worked out, the layers are the same.
+    let set = PrintSettings {
+        even: Some(one_time(Some(evened.target), Wait::Away)),
+        ..even.clone()
+    };
+    let without = |text: &str| -> String {
+        (text.split_inclusive('\n'))
+            .filter(|line| !line.starts_with("; CONSISTENT_LAYER_TIME_SUMMARY"))
+            .collect()
+    };
+    assert_eq!(without(&text), without(&printed(5, &set)));
+    // Two filaments: as if it were off.
+    let two = |even: Option<ConsistentLayerTime>| {
+        let tools = two_tools(None).map(|tool| PrintSettings { even, ..tool });
+        in_filaments(&[&[0, 1], &[1, 0]], &tools).0
+    };
+    assert_eq!(two(one_time(None, Wait::Away).into()), two(None));
+}
+
+/// The printer goes on at the speed its template last named, whatever the
+/// writer last wrote: an A1's photo leaves 4000 mm/min, at which the way
+/// back from it would be crept.
+#[test]
+fn after_a_template_with_a_speed_of_its_own_the_next_move_says_its_speed() {
+    assert!(crate::sets_speed("M400\n  G0 Z5.6 F4000 ; up\n"));
+    assert!(crate::sets_speed("g1 x0 f18000"));
+    assert!(!crate::sets_speed("G1 X0 ; F18000\nM106 F255\nG4 P300\n"));
 }

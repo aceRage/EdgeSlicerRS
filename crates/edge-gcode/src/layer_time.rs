@@ -117,7 +117,7 @@ fn within(times: &[f64], bound: &[f64], variation: f64, first: usize, down: bool
 
 /// How long each layer should take. The layers before `first` stay as they
 /// are, and so do the `frozen` ones where layers are slowed.
-fn solve(times: &[f64], asked: &LayerTimes, first: usize, frozen: &[bool]) -> Vec<f64> {
+pub(crate) fn solve(times: &[f64], asked: &LayerTimes, first: usize, frozen: &[bool]) -> Vec<f64> {
     if times.len() < 2 {
         return times.to_vec();
     }

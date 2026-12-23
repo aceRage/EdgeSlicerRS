@@ -684,11 +684,12 @@ const plateKey = (project = state.project) => (project && project.plate !== null
 
 const presetsByMachine = new Map();
 
-async function presetsOf(vendor, machine) {
-  // Each project's lists hold its own presets kept inside it.
+async function presetsOf(vendor, machine, nozzle = null) {
+  // Each project's lists hold its own presets kept inside it; the processes are for `nozzle` where the
+  // project's nozzles are not the printer preset's.
   const project = activeId();
-  const key = `${project}|${vendor}|${machine}`;
-  if (!presetsByMachine.has(key)) presetsByMachine.set(key, await call('presets', { project, vendor, machine }));
+  const key = `${project}|${vendor}|${machine}|${nozzle || ''}`;
+  if (!presetsByMachine.has(key)) presetsByMachine.set(key, await call('presets', { project, vendor, machine, ...(nozzle ? { nozzle } : {}) }));
   return presetsByMachine.get(key);
 }
 
@@ -767,14 +768,20 @@ function noteView() {
 const plateLabels = (types) => [types.choices.map((choice) => choice.value), types.choices.map((choice) => t(choice.label))];
 
 async function showSidebar() {
-  const project = state.project;
-  const choices = project.choices;
-  const fromPresets = choices.source === 'presets';
+  let project = state.project;
   const [settled, printers] = await Promise.all([
     call('settled', { project: project.id }),
     call('printers', { project: project.id }),
   ]);
   if (project.id !== activeId()) return;
+  // Its process may just have been changed for one made for its nozzles.
+  if (project.choices.source === 'presets' && settled.process && settled.process.name !== project.choices.process) {
+    project = await call('project', { project: project.id });
+    if (project.id !== activeId()) return;
+    state.project = project;
+  }
+  const choices = project.choices;
+  const fromPresets = choices.source === 'presets';
   state.settled = settled;
   state.printers = printers;
   // Where the printer is, for the print button and Device (hosts.js).
@@ -810,7 +817,7 @@ async function showSidebar() {
   // Filaments: one for each the project has (filaments.js).
   if (!favourites.loaded) await loadFavourites();
   const count = project.filament_count;
-  const lists = fromPresets && choices.machine ? await presetsOf(choices.vendor, choices.machine) : null;
+  const lists = fromPresets && choices.machine ? await presetsOf(choices.vendor, choices.machine, settled.nozzles && settled.nozzles.plate) : null;
   const offered = lists ? lists.filaments : [];
   Filaments.closePicker();
   Filaments.head(project);

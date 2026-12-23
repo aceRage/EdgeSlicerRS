@@ -536,9 +536,12 @@ pub(crate) fn tpms_d(bounds: Bounds, spacing: f64, density: f64, z: f64) -> Vec<
 
 /// A single line that fills the plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Curve {
+pub enum Curve {
+    /// `hilbertcurve`.
     Hilbert,
+    /// `archimedeanchords`.
     Archimedean,
+    /// `octagramspiral`.
     Octagram,
 }
 

@@ -260,7 +260,7 @@ impl Features {
         }
     }
 
-    fn bottom_surface(&self) -> usize {
+    pub(crate) fn bottom_surface(&self) -> usize {
         if self.bottom > 0 {
             self.bottom
         } else {
@@ -287,6 +287,11 @@ impl Features {
             self.top_surface(),
             self.bottom_surface(),
         ]
+    }
+
+    /// The filament given over them all.
+    pub(crate) fn given(&self) -> usize {
+        self.given
     }
 
     /// The filament a wall of `depth` (0 the outermost) is laid in.
