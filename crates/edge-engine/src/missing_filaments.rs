@@ -19,6 +19,9 @@
 //!   one goes back to what it follows (the same two, "0 = follow");
 //! - what is painted in one is not painted: it prints in the filament of
 //!   what it is painted on (PrintApply.cpp, `dropped_painted_states`);
+//! - a prime tower whose filament is one is laid as without it
+//!   (PrintConfig.cpp `normalize_fdm`; it goes by the number of nozzles
+//!   there, which `edge-tower` does not copy);
 //! - a change to one at a layer is a change to filament 1 (ToolOrdering.cpp
 //!   `assign_custom_gcodes`, CustomGCode.cpp `custom_tool_changes`).
 //!
@@ -30,17 +33,21 @@
 use std::collections::BTreeSet;
 
 use edge_3mf::{CustomKind, PartKind};
-use edge_config::Settings;
+use edge_config::{Settings, Value};
 
 use crate::Loaded;
 use crate::features::{KEYS, number};
 
 /// Settings beside the features' that name a filament a print is laid in.
-const OTHERS: [&str; 3] = [
+const OTHERS: [&str; 4] = [
     "support_filament",
     "support_interface_filament",
     "brim_filament_id",
+    TOWER,
 ];
+
+/// The filament the prime tower's wall and fill are laid in, 0 for none.
+const TOWER: &str = "wipe_tower_filament";
 
 /// What a setting that names a filament the project does not have goes to:
 /// filament 1, or 0, what it follows.
@@ -50,7 +57,8 @@ fn instead(key: &str) -> usize {
         | "top_surface_filament"
         | "bottom_surface_filament"
         | "ironing_filament"
-        | "brim_filament_id" => 0,
+        | "brim_filament_id"
+        | TOWER => 0,
         _ => 1,
     }
 }
@@ -126,6 +134,7 @@ impl Notes {
             (_, 1) => "filament 1 is used",
             ("brim_filament_id", _) => "the brim prints in its object's filament",
             ("outer_wall_filament", _) => "the outer wall prints in the walls' filament",
+            (TOWER, _) => "the prime tower is laid in the filaments that are changed to",
             ("ironing_filament", _) => "ironing is laid in the filament of the surface it irons",
             _ => "the surface prints in the outer wall's filament",
         };
@@ -266,9 +275,24 @@ pub(crate) fn settle(loaded: &mut Loaded, count: usize) -> Vec<String> {
     notes.list
 }
 
+/// Takes the plate's own filaments for supports, the brim and the prime
+/// tower back to those the project has: which nozzle lays them, how high
+/// and how wide, and what is purged into them is asked in many places. The
+/// features' stay as they are, for [`crate::features::Features::within`]:
+/// a filament chosen for sparse infill is a choice, which paint leaves
+/// alone, also where the project does not have it (PrintApply.cpp
+/// `has_explicit_sparse_infill_filament` asks before the number is taken
+/// back).
+pub(crate) fn settle_plate(settings: &mut Settings, count: usize) {
+    for key in OTHERS {
+        if settings.text(key).map_or(0, number) > count.max(1) {
+            settings.insert(key, Value::One(instead(key).to_string()));
+        }
+    }
+}
+
 /// What the plate's own settings name for a feature and the project does
-/// not have, where the feature is asked for, as sentences. The settings
-/// stay: every stage reads them as the module says.
+/// not have, where the feature is asked for, as sentences.
 pub(crate) fn said(settings: &Settings, loaded: &Loaded, count: usize) -> Vec<String> {
     let mut notes = Notes::default();
     let on = |key: &str, off: &[&str]| {
@@ -291,6 +315,7 @@ pub(crate) fn said(settings: &Settings, loaded: &Loaded, count: usize) -> Vec<St
             }
             "brim_filament_id" => on("brim_type", &["no_brim"]),
             "ironing_filament" => on("ironing_type", &["no ironing"]),
+            TOWER => on("enable_prime_tower", &["0"]),
             _ => true,
         };
         if filament > count.max(1) && asked() {

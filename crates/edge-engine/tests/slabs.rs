@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Chosen, LayerRange, Model, NewPart, Overrides, PartKind, Transform, Unwatched};
+use edge_engine::{Chosen, FlushBasis, LayerRange, Model, NewPart, Overrides, PartKind, Transform, Unwatched};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 fn reference(path: &str) -> PathBuf {
@@ -1043,4 +1043,40 @@ fn walls_in_a_modifier_or_a_height_range_measure_the_slabs_too() {
     // One that holds nothing of the object lays nothing.
     let clear = sliced(&modified([100.0, 130.0]), "{}").unwrap();
     assert!(laid(&clear, 1).is_empty());
+}
+
+/// Supports, a raft and a prime tower in a filament the project does not
+/// have are laid by the nozzle of what takes its place, as high and as wide
+/// as that one lays them.
+#[test]
+fn a_missing_filaments_supports_are_laid_by_the_first_ones_nozzle() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_shelves(dir.path(), 3.0);
+    model
+        .add_filament(None, "#00FF00", &FlushBasis::default())
+        .unwrap();
+    assert_eq!(model.filament_count(), 3);
+    let lines = |set: &str| -> Vec<String> {
+        let map = r#""filament_map": ["2", "1", "1"], "#;
+        let text = sliced_in(&model, 3, &set.replacen('{', &format!("{{{map}"), 1)).unwrap();
+        (text.lines().filter(|line| !line.starts_with("; ")))
+            .map(str::to_owned)
+            .collect()
+    };
+    let same = |missing: &str, had: &str| {
+        assert!(lines(missing) == lines(had), "{missing}: the files differ");
+    };
+    for keys in [
+        r#""support_filament": "N""#,
+        r#""support_interface_filament": "N""#,
+    ] {
+        for raft in ["0", "3"] {
+            let set = format!(
+                r#"{{"enable_support": "1", "support_type": "normal(auto)", "raft_layers": "{raft}", {keys}}}"#
+            );
+            same(&set.replace('N', "14"), &set.replace('N', "1"));
+        }
+    }
+    let tower = r#"{"enable_prime_tower": "1", "wipe_tower_filament": "N"}"#;
+    same(&tower.replace('N', "14"), &tower.replace('N', "0"));
 }

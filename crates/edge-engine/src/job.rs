@@ -606,6 +606,10 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     }
     if let Some(has) = has {
         remarks.extend(crate::missing_filaments::said(&settings, &loaded, has));
+        // Not where the settings are wanted to save or to show.
+        if !overrides.as_set {
+            crate::missing_filaments::settle_plate(&mut settings, has);
+        }
     }
     // Vase mode forces its settings over everything, what was set by
     // hand too, as the reference's command line normalizes the config
