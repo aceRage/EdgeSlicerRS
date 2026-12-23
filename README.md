@@ -3288,7 +3288,44 @@ its own density gets none, as in the reference.
 tri-hexagon, cubic and quarter cubic with lines that turn back where they
 would cross (`fill_surface_trapezoidal`; `turning.rs`), their corners
 rounded by `sparse_infill_smooth_factor`. Adaptive and support cubic keep
-lines that cross, and `fill_multiline` is not done, either of which is noted.
+lines that cross, which is noted.
+
+`fill_multiline` lays 2 to 5 lines beside one another where a sparse
+pattern has one, the walls so made as many times further apart
+(`multiline_fill`, `fill_surface_by_multilines`, `multiline_outlines`;
+`side_by_side.rs`): for every pattern laid here but `zigzag`, `crosszag`
+and the plane-filling curves, which keep one line, with a note. Metres of
+sparse fill on `steps` at 20%, and the share of ours by length within
+0.01 mm of the reference's:
+
+| Pattern | 2 lines | together | 3 lines | together |
+|---|---|---|---|---|
+| grid | 11.76 / 11.76 | 98.3% | 10.94 / 10.95 | 96.7% |
+| grid, `non_crossing` | 10.28 / 10.28 | 98.9% | 9.64 / 9.64 | 98.1% |
+| cubic | 10.85 / 10.87 | 99.4% | 10.98 / 10.98 | 99.8% |
+| gyroid | 10.15 / 10.15 | 99.7% | 10.10 / 10.10 | 99.7% |
+| honeycomb | 13.43 / 13.43 | 100% | 13.47 / 13.47 | 100% |
+| 3D honeycomb | 9.76 / 9.76 | 99.8% | 9.52 / 9.51 | 96.0% |
+| adaptive cubic | 7.64 / 7.64 | 100% | | |
+| adaptive cubic, `crossing` | 7.53 / 7.64 | 94.7% | | |
+| rectilinear | 10.56 / 10.59 | 93.1% | | |
+| lateral lattice | 10.17 / 10.22 | 93.8% | | |
+| crosshatch | 10.38 / 10.40 | 96.5% | | |
+| quarter cubic | 12.49 / 12.01 | 53.3% | | |
+
+Where they lie apart on rectilinear and the lateral lattice, walls are
+joined along the opposite side of the part from the reference's, two ways
+of the same length; the rest is not traced. Quarter cubic differs on
+purpose: the reference leaves the shifts of its four sets of lines as they
+are for one line, which spoils the cells. Lightning's branches fall
+elsewhere, as with one line (3.87 / 4.01, and 1.16 / 1.37 on `table`).
+
+`gyroid_optimized` brings the gyroid's waves round sooner with height, up
+to twice as fast, the sparser the fill (`compute_omega_factor`). The
+reference draws them on a raster of 0.4 mm, this engine as the plain
+gyroid's waves a quarter turn on, both to within 0.04 mm. Metres of sparse fill on `steps` at 10, 20 and 40%:
+5.39 / 5.42, 9.98 / 10.01, 18.25 / 18.38; 97 to 99% of ours lies within
+0.05 mm of the reference's.
 
 In metres, C++ slicer / this engine:
 
@@ -4231,8 +4268,7 @@ small as a letter's the runs along the walls that join them are much of
 the plastic, and they are not always taken along the same wall.
 
 Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`,
-`concentric` and `spiralinset`. `fill_multiline` above one,
-`gyroid_optimized`, `sparse_infill_rotate_template`,
+`concentric` and `spiralinset`. `sparse_infill_rotate_template`,
 `infill_complete_top` (the closed tops of 3D honeycomb cells) and
 `symmetric_infill_y_axis` (a zigzag mirrored about the object's
 middle) are noted and
