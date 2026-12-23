@@ -22,15 +22,22 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use edge_config::Settings;
+use edge_config::filaments::FILAMENT_NUMBERS;
 use edge_engine::{FlushBasis, Model, NEXT_COLOURS};
 use serde_json::{Value, json};
 
 use super::flushing::{self, Multiplier};
+use super::i18n::tr;
 use super::printers::machine_of;
 use super::{Choices, File, Project, Session, lock, needed, settings, whole};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 3] = ["filament_edit", "flush_volumes", "flush_calc"];
+pub(super) const JSON: [&str; 4] = [
+    "filament_edit",
+    "filament_uses",
+    "flush_volumes",
+    "flush_calc",
+];
 
 /// The choices a step of the history carries for the filaments: the
 /// preset each has and what is set over it, as they were.
@@ -42,6 +49,10 @@ pub(super) struct FilamentChoices {
     /// on and where the multiplier came from: put back only on that
     /// printer, as another has its own.
     pub(super) flushing: Option<(Option<String>, Multiplier)>,
+    /// For a step that renumbered the filaments, the process settings set
+    /// over the preset that name one, as they were (none: not set). The
+    /// others are not in the history and stay as they are.
+    pub(super) named: BTreeMap<String, Option<String>>,
 }
 
 impl FilamentChoices {
@@ -50,6 +61,7 @@ impl FilamentChoices {
             presets: project.choices.filaments.clone(),
             over: project.choices.filament_over.clone(),
             flushing: None,
+            named: BTreeMap::new(),
         }
     }
 
@@ -63,6 +75,13 @@ impl FilamentChoices {
             } else {
                 was.flushing = Some((machine, multiplier));
             }
+        }
+        for (key, value) in self.named {
+            let held = match value {
+                Some(value) => project.choices.over.insert(key.clone(), value),
+                None => project.choices.over.remove(&key),
+            };
+            was.named.insert(key, held);
         }
         project.choices.filaments = self.presets;
         project.choices.filament_over = self.over;
@@ -96,14 +115,327 @@ fn multiplier_of(settled: &Settings) -> Option<f64> {
     values.first().copied().flatten()
 }
 
+/// What a process setting that names a filament says once that filament is
+/// `0`, gone: the first for the walls and fills, else "Default".
+fn without(key: &str) -> usize {
+    match key {
+        "wall_filament" | "sparse_infill_filament" | "solid_infill_filament" => 1,
+        _ => 0,
+    }
+}
+
+/// A filament's number as a setting gives it, 0 for none.
+fn number(text: &str) -> usize {
+    text.trim().parse().unwrap_or(0)
+}
+
+/// What is set over the process preset, and what the preset itself names,
+/// after the filaments are renumbered by `map` (old number from 1 to new,
+/// 0 for gone): each setting that has to change, and its value then (none:
+/// no longer set). One set to a filament that is gone goes back to the
+/// preset's (Plater.cpp `on_filaments_delete` erases the key).
+///
+/// **Differs** from the reference in what the preset itself names, which
+/// there keeps its number and so prints in another filament than before.
+fn renamed(
+    over: &BTreeMap<String, String>,
+    preset: Option<&Settings>,
+    map: &dyn Fn(usize) -> usize,
+) -> BTreeMap<String, Option<String>> {
+    let mut out = BTreeMap::new();
+    for key in FILAMENT_NUMBERS {
+        let held = over.get(key).map(|value| number(value));
+        let under = (preset.and_then(|preset| preset.text(key)))
+            .map(number)
+            .filter(|own| *own > 0);
+        // The preset's own where that has changed, else nothing: it shows
+        // through.
+        let through = under.and_then(|own| {
+            let new = match map(own) {
+                0 => without(key),
+                new => new,
+            };
+            (new != own).then_some(new)
+        });
+        let new = match held {
+            Some(0) => Some(0),
+            Some(own) => match map(own) {
+                0 => through,
+                new => Some(new),
+            },
+            None => through,
+        };
+        if new != held {
+            out.insert(key.to_owned(), new.map(|new| new.to_string()));
+        }
+    }
+    out
+}
+
+/// What a setting that names a filament is called (PrintConfig.cpp).
+fn feature(key: &str) -> &'static str {
+    match key {
+        "wall_filament" => "Walls",
+        "outer_wall_filament" => "Outer wall",
+        "sparse_infill_filament" => "Infill",
+        "solid_infill_filament" => "Solid infill",
+        "top_surface_filament" => "Top surface",
+        "bottom_surface_filament" => "Bottom surface",
+        "ironing_filament" => "Ironing",
+        "support_filament" => "Support/raft base",
+        "support_interface_filament" => "Support/raft interface",
+        "brim_filament_id" => "Brim",
+        _ => "Wipe tower",
+    }
+}
+
+/// Where a filament is used, one list for each thing that comes of it when
+/// it goes: what it is (`kind`), the names, and the filament they print in
+/// then, by its number now and after (`to`, `new`), where it is one.
+#[derive(Default)]
+struct Uses {
+    list: Vec<Value>,
+}
+
+impl Uses {
+    fn add(&mut self, kind: &str, names: Vec<String>, to: Option<(usize, usize)>) {
+        if names.is_empty() {
+            return;
+        }
+        // Several of one name are one line, with how many.
+        let mut counted: Vec<(String, usize)> = Vec::new();
+        for name in names {
+            match counted.iter_mut().find(|(held, _)| *held == name) {
+                Some((_, count)) => *count += 1,
+                None => counted.push((name, 1)),
+            }
+        }
+        let names: Vec<String> = (counted.into_iter())
+            .map(|(name, count)| match count {
+                1 => name,
+                _ => format!("{name} × {count}"),
+            })
+            .collect();
+        self.list.push(json!({
+            "kind": kind,
+            "names": names,
+            "to": to.map(|(to, _)| to),
+            "new": to.map(|(_, new)| new),
+        }));
+    }
+}
+
+/// Where filament `gone` is used in a model and in the `process` settings
+/// a slice reads, as what is left of it says once it is deleted
+/// (`edge_engine::Model::remove_filament`, [`renamed`]). `after` is what
+/// each process setting says then.
+fn uses(
+    model: &Model,
+    process: &dyn Fn(&str) -> usize,
+    after: &dyn Fn(&str) -> usize,
+    gone: usize,
+) -> Vec<Value> {
+    const EVERYWHERE: [&str; 3] = [
+        "wall_filament",
+        "sparse_infill_filament",
+        "solid_infill_filament",
+    ];
+    let named = |name: &str| match name.trim() {
+        "" => tr("Object"),
+        name => name.to_owned(),
+    };
+    let mm = |z: f64| (z * 1000.0).round() / 1000.0;
+    let set = |pairs: &[(String, String)]| -> Vec<String> {
+        (FILAMENT_NUMBERS.iter())
+            .filter(|key| {
+                (pairs.iter()).any(|(name, value)| {
+                    name == *key && model.filament_named(key, number(value)) == gone
+                })
+            })
+            .map(|key| tr(feature(key)))
+            .collect()
+    };
+    let of = |filament: usize| (filament + usize::from(filament >= gone), filament);
+    // What is set to no filament, or to one there is none of, prints in
+    // those the process names.
+    let own = |filament: Option<usize>| model.filament_it_has(filament);
+    let plain = EVERYWHERE.iter().any(|key| process(key).max(1) == gone);
+    let [walls, sparse, solid] = EVERYWHERE.map(|key| after(key).max(1));
+    let one = (walls == sparse && walls == solid).then_some(of(walls));
+    let (mut objects, mut parts, mut modifiers) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut ranges, mut painted, mut settings) = (Vec::new(), Vec::new(), Vec::new());
+    for object in model.objects() {
+        let name = named(object.name());
+        let shape = object.shape();
+        let printed =
+            (shape.parts().iter()).filter(|part| part.kind == edge_engine::PartKind::Normal);
+        if own(object.filament()) == Some(gone)
+            || (own(object.filament()).is_none()
+                && plain
+                && (printed.clone()).any(|part| own(part.own_filament).is_none()))
+        {
+            objects.push(name.clone());
+        }
+        let sets = set(&object.settings());
+        if !sets.is_empty() {
+            settings.push(format!("{name}: {}", sets.join(", ")));
+        }
+        for part in shape.parts() {
+            let full = match part.name.as_deref().map(str::trim) {
+                None | Some("") => name.clone(),
+                Some(own) if own == name => name.clone(),
+                Some(own) => format!("{name}, {own}"),
+            };
+            if part.own_filament == Some(gone) {
+                match part.kind {
+                    edge_engine::PartKind::Normal => parts.push(full.clone()),
+                    edge_engine::PartKind::Modifier => modifiers.push(full.clone()),
+                    _ => {}
+                }
+            }
+            let sets = set(&part.settings());
+            if !sets.is_empty() {
+                settings.push(format!("{full}: {}", sets.join(", ")));
+            }
+        }
+        if printed.filter_map(|part| part.paint.as_ref()).any(|paint| {
+            paint
+                .iter()
+                .any(|facet| usize::from(facet.filament) == gone)
+        }) {
+            painted.push(name.clone());
+        }
+        for range in object.layer_ranges() {
+            let full = format!("{name}, {}-{} mm", mm(range.min_z), mm(range.max_z));
+            if (range.settings.iter()).any(|(key, value)| {
+                key == "extruder" && model.filament_named(key, number(value)) == gone
+            }) {
+                ranges.push(full.clone());
+            }
+            let sets = set(&range.settings);
+            if !sets.is_empty() {
+                settings.push(format!("{full}: {}", sets.join(", ")));
+            }
+        }
+    }
+    let mut out = Uses::default();
+    out.add("object", objects, one);
+    out.add("part", parts, None);
+    out.add("modifier", modifiers, None);
+    out.add("range", ranges, None);
+    out.add("paint", painted, None);
+    // The process's: those that go to a filament, and those that go back
+    // to "Default". The first filament's walls and fills are the objects'.
+    let mut to: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for key in FILAMENT_NUMBERS {
+        if process(key) == gone && !(gone == 1 && EVERYWHERE.contains(&key)) {
+            to.entry(after(key)).or_default().push(tr(feature(key)));
+        }
+    }
+    for (filament, names) in to {
+        out.add("process", names, (filament > 0).then(|| of(filament)));
+    }
+    out.add("setting", settings, None);
+    let plates: Vec<Option<u32>> = match model.plates() {
+        [] => vec![None],
+        plates => plates.iter().map(|plate| Some(plate.id())).collect(),
+    };
+    let mut changes = Vec::new();
+    for plate in &plates {
+        for item in (model.custom_gcode(*plate).into_iter()).flat_map(|info| &info.items) {
+            if item.kind == edge_engine::CustomKind::ToolChange
+                && usize::try_from(item.extruder)
+                    .is_ok_and(|to| model.filament_named("extruder", to) == gone)
+            {
+                let at = format!("{} mm", mm(item.print_z));
+                changes.push(match plate {
+                    Some(plate) if plates.len() > 1 => {
+                        format!("{} {plate}, {at}", tr("Plate"))
+                    }
+                    _ => at,
+                });
+            }
+        }
+    }
+    out.add("change", changes, None);
+    out.list
+}
+
 impl Session {
     pub(super) fn filaments_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "filament_edit" => self.filament_edit(args),
+            "filament_uses" => self.filament_uses(args),
             "flush_volumes" => self.flush_volumes(args),
             "flush_calc" => self.flush_calc(args),
             other => Err(format!("there is no call named {other}")),
         }
+    }
+
+    /// Where a filament is used (`filament`, from 1; without it the last),
+    /// for what is asked before it is deleted: `{ filament, uses }`, each
+    /// use a kind, the names, and what they print in after the deletion.
+    /// Not used anywhere: no uses, and nothing is asked. The reference
+    /// asks only where a mixed filament is made of it (Plater.cpp
+    /// `Sidebar::delete_filament`).
+    fn filament_uses(&self, args: &Value) -> Result<Value, String> {
+        let stage = self.stage_of(args)?;
+        let choices = {
+            let state = lock(&self.state);
+            state.projects[state.target(args)?].choices.clone()
+        };
+        let Some(file) = stage.file.as_deref() else {
+            return Ok(json!({ "filament": null, "uses": [] }));
+        };
+        let count = file.model.filament_count();
+        let gone = match args.get("filament") {
+            None | Some(Value::Null) => count,
+            Some(_) => whole(args, "filament")? as usize,
+        };
+        if gone == 0 || gone > count {
+            return Err(format!("there is no filament {gone}"));
+        }
+        let settled = self.sliced_with(&choices, Some(file));
+        let process = |key: &str| {
+            // What can be told where a preset is missing: set by hand, or
+            // the project's own.
+            let value = (settled.as_ref().and_then(|settled| settled.text(key)))
+                .or_else(|| choices.over.get(key).map(String::as_str))
+                .or_else(|| file.settings.as_ref()?.text(key));
+            file.model.filament_named(key, value.map_or(0, number))
+        };
+        let less = |old: usize| match old {
+            old if old == gone || old > count => 0,
+            old => old - usize::from(old > gone),
+        };
+        let preset = self.process_preset(&choices, Some(file));
+        let changed = renamed(&choices.over, preset.as_ref(), &less);
+        let after = |key: &str| match changed.get(key) {
+            Some(Some(value)) => number(value),
+            // Not set any more: the preset's own, else what says nothing.
+            Some(None) => (preset.as_ref())
+                .and_then(|preset| preset.text(key))
+                .map(number)
+                .filter(|own| *own > 0)
+                .unwrap_or_else(|| without(key)),
+            None => match process(key) {
+                0 => 0,
+                own => match less(own) {
+                    0 => without(key),
+                    new => new,
+                },
+            },
+        };
+        Ok(json!({ "filament": gone, "uses": uses(&file.model, &process, &after, gone) }))
+    }
+
+    /// The process preset the project is sliced with, where one is chosen.
+    fn process_preset(&self, choices: &Choices, file: Option<&File>) -> Option<Settings> {
+        if !choices.from_presets {
+            return None;
+        }
+        let basis = self.basis(choices, file).ok()?;
+        basis.chosen.process.map(|(_, preset)| preset)
     }
 
     /// The settings a slice would read now; none while they cannot be put
@@ -310,6 +642,13 @@ impl Session {
                 .set_flush_volumes(bed.as_ref(), matrix, *multiplier)
                 .map_err(|e| e.to_string())?;
         }
+        // What names a filament in the process preset, for a deletion.
+        let process = match op {
+            "remove_last" | "delete" | "merge" => {
+                self.process_preset(&choices, stage.file.as_deref())
+            }
+            _ => None,
+        };
         let mut used_colour = false;
         // What the dialog sets the multiplier to is kept with the printer.
         let mut set_multiplier = None;
@@ -347,6 +686,12 @@ impl Session {
                 model
                     .remove_filament(bed.as_ref(), gone, into)
                     .map_err(|e| e.to_string())?;
+                // As the engine renumbers the model.
+                wanted.named = renamed(&choices.over, process.as_ref(), &|old| match old {
+                    old if old > count => 0,
+                    old if old == gone => into.map_or(0, |into| into - usize::from(into > gone)),
+                    old => old - usize::from(old > gone),
+                });
                 if gone <= wanted.presets.len() {
                     wanted.presets.remove(gone - 1);
                 }

@@ -9,6 +9,7 @@ use edge_geom::{ExPolygon, scaled};
 
 use super::super::geometry::{Polys, diff, intersection, offset, union};
 use super::outlines;
+use crate::nozzles::{Kind, Nozzles, raft_line};
 use crate::raft::{Raft, Reaching};
 use crate::{Laid, SupportError, SupportSettings, fill};
 
@@ -20,6 +21,7 @@ pub(crate) fn lay(
     stands: &[ExPolygon],
     reaching: &Reaching,
     settings: &SupportSettings,
+    nozzles: Option<&Nozzles>,
 ) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
     let bodies = reaching.bodies.first().map_or(&[][..], Vec::as_slice);
     let whole: Polys = [stands, &reaching.contacts, bodies].concat();
@@ -34,7 +36,9 @@ pub(crate) fn lay(
     let (along, across) = (settings.angle, settings.angle + 90.0);
     let mut out = Vec::with_capacity(raft.count());
     for (index, height) in raft.heights().enumerate() {
-        let flow = settings.flow(height, false)?;
+        let body = raft_line(nozzles, Kind::Body, height, false, settings)?;
+        let dense_line = raft_line(nozzles, Kind::Dense, height, false, settings)?;
+        let flow = body.flow;
         let mut lines = Vec::new();
         let mut lay = |areas: &[ExPolygon], spacing: f64, angle: f64, role: Role| {
             fill(areas, spacing, angle, role, &flow, Laid::Swept, &mut lines)
@@ -54,10 +58,31 @@ pub(crate) fn lay(
             lay(&whole, open, along, Role::Support)?;
         } else if index < raft.layers.len() {
             let under = intersection(&whole, &under)?;
-            let close = flow.spacing + settings.interface_spacing;
+            let close = dense_line.flow.spacing + settings.interface_spacing;
             let rest = diff(&whole, &under)?;
-            lay(&rest, close, across, Role::SupportInterface)?;
-            lay(&under, flow.spacing / dense, across, Role::Support)?;
+            fill(
+                &rest,
+                close,
+                across,
+                Role::SupportInterface,
+                &dense_line.flow,
+                Laid::Swept,
+                &mut lines,
+            )?;
+            dense_line.ask(&mut lines);
+            let from = lines.len();
+            fill(
+                &under,
+                flow.spacing / dense,
+                across,
+                Role::Support,
+                &flow,
+                Laid::Swept,
+                &mut lines,
+            )?;
+            body.ask(&mut lines[from..]);
+            out.push(lines);
+            continue;
         } else {
             // Beside the part's gap, up to where the bodies begin.
             let close = flow.spacing + settings.interface_spacing;
@@ -75,6 +100,7 @@ pub(crate) fn lay(
                 lines.extend(filled);
             }
         }
+        body.ask(&mut lines);
         out.push(lines);
     }
     Ok(out)

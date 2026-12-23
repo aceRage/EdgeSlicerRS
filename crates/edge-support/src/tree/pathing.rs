@@ -1101,6 +1101,7 @@ mod tests {
             bed: None,
             annotations: &crate::NO_ANNOTATIONS,
             raft: None,
+            nozzles: None,
         };
         let config = TreeConfig::new(&job).unwrap();
         let top = 80;

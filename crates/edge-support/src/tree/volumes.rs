@@ -651,6 +651,7 @@ mod tests {
             bed: None,
             annotations: &crate::NO_ANNOTATIONS,
             raft: None,
+            nozzles: None,
         };
         let config = TreeConfig::new(&job).unwrap();
         let volumes = Volumes::new(&[], &config).unwrap();
@@ -698,6 +699,7 @@ mod tests {
             bed: None,
             annotations: &crate::NO_ANNOTATIONS,
             raft: None,
+            nozzles: None,
         };
         let config = TreeConfig::new(&job).unwrap();
         let mut volumes = Volumes::new(&slices, &config).unwrap();
