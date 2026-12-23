@@ -3071,14 +3071,14 @@ pub(crate) mod tests {
             Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, high]))
         };
         // The direction of each layer's sparse lines, in whole degrees.
-        let directions = |raft: &str, template: &str, low: f64| -> Vec<f64> {
+        let within = |ranges, raft: &str, template: &str, low: f64| -> Vec<f64> {
             let process = format!(
                 r#"{{"sparse_infill_pattern": "alignedrectilinear", "sparse_infill_density": "30%",
                     "raft_layers": "{raft}", "layer_height": "0.2",
                     "initial_layer_print_height": "0.2", "top_shell_layers": "0",
                     "bottom_shell_layers": "0", "sparse_infill_rotate_template": "{template}"}}"#
             );
-            let sliced = two_of(&cube, &[], &[], Vec::new(), Vec::new(), &process);
+            let sliced = two_of(&cube, &[], &[], Vec::new(), ranges, &process);
             let count = sliced.fills_by.iter().map(Vec::len).max().unwrap();
             (0..count)
                 .filter_map(|layer| {
@@ -3100,6 +3100,8 @@ pub(crate) mod tests {
                 })
                 .collect()
         };
+        let directions =
+            |raft: &str, template: &str, low: f64| within(Vec::new(), raft, template, low);
         for raft in ["0", "3"] {
             // 80° over the whole height: 1.6° a layer, and 3.2°.
             let (tall, low) = (
@@ -3111,6 +3113,17 @@ pub(crate) mod tests {
             assert_eq!((low[9], low[24]), (32.0, 80.0), "raft {raft}");
         }
         assert_eq!(directions("0", "0,70", 15.0)[..3], [0.0, 70.0, 0.0]);
+        // So does one that only a range of heights has.
+        let range = edge_3mf::LayerRange {
+            min_z: 1.0,
+            max_z: 5.0,
+            settings: vec![(
+                "sparse_infill_rotate_template".to_owned(),
+                "+80/100%".to_owned(),
+            )],
+        };
+        let low = within(vec![range], "0", "0", 15.0);
+        assert_eq!((low[0], low[9], low[24]), (0.0, 32.0, 80.0));
     }
 
     #[test]

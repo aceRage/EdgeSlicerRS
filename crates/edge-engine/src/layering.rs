@@ -468,12 +468,14 @@ fn agree(a: &[Span], b: &[Span]) -> bool {
         .all(|(x, y)| (x.0 - y.0).abs() <= 0.5 * EPSILON && (x.1 - y.1).abs() <= 0.5 * EPSILON)
 }
 
-/// Whether the fill of an object, or of a part of it, is turned by a
+/// Whether the fill of an object, or of a part or range of it, is turned by a
 /// template that goes by the object's height
 /// ([`edge_infill::TurnTemplate`]).
 fn turned_by_height(plate: &Settings, own: Option<&crate::OwnObject>) -> bool {
     let parts = own.into_iter().flat_map(|own| {
-        (own.settings.iter()).chain(own.volumes.iter().flat_map(|part| &part.settings))
+        (own.settings.iter())
+            .chain(own.volumes.iter().flat_map(|part| &part.settings))
+            .chain(own.ranges.iter().flat_map(|range| &range.settings))
     });
     [
         "sparse_infill_rotate_template",
