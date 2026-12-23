@@ -3143,8 +3143,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let mut params =
                 (stages[filament].infill).params(height, index == 0 && raft.is_none())?;
             // Sparse lines are laid apart as on a layer of the
-            // object's own height (Fill.cpp `group_fills`).
-            if index > 0 && (height - layer_height).abs() > 1e-9 {
+            // object's own height, on the first layer too, whatever its
+            // lines' width (Fill.cpp `group_fills`).
+            if index == 0 || (height - layer_height).abs() > 1e-9 {
                 stages[filament]
                     .infill
                     .space_sparse(&mut params, layer_height)?;
@@ -3214,7 +3215,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if sparse.is_empty() {
                     continue;
                 }
-                let params = params_of(filament, index, heights.height_of(index))?;
+                let params = params_of(filament, index, heights.height_of(index))?.bearing();
                 lines.extend(
                     edge_infill::fill_layer(
                         &sparse,

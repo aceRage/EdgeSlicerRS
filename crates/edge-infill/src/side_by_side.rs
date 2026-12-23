@@ -19,6 +19,7 @@ pub(crate) fn takes_several(pattern: Pattern) -> bool {
         pattern,
         Pattern::ZigZag
             | Pattern::CrossZag
+            | Pattern::LockedZag
             | Pattern::Hilbert
             | Pattern::Archimedean
             | Pattern::Octagram

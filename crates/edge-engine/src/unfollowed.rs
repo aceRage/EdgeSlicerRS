@@ -815,7 +815,7 @@ mod tests {
     /// said by another setting's note, by the classes of the settings
     /// audit of 2026-11-16 (each judged from the reference's code).
     mod allowed {
-        /// Said by another setting's note, or refused: lockedzag, brim ears, older
+        /// Said by another setting's note, or refused: brim ears, older
         /// tree styles, support filaments, interlocking beams, two-nozzle
         /// Bambu printers, adaptive bed mesh.
         pub const NOTED: &[&str] = &[
@@ -852,15 +852,11 @@ mod tests {
             "hotend_cooling_rate",
             "hotend_cooling_rate_on_rack",
             "hotend_heating_rate",
-            "infill_instead_top_bottom_surfaces",
-            "infill_lock_depth",
             "interlocking_beam_layer_count",
             "interlocking_beam_width",
             "interlocking_boundary_avoidance",
             "interlocking_depth",
             "interlocking_orientation",
-            "locked_skeleton_infill_pattern",
-            "locked_skin_infill_pattern",
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
             "master_extruder_id",
@@ -868,11 +864,6 @@ mod tests {
             "override_paint",
             "physical_extruder_map",
             "retraction_distances_when_ec",
-            "skeleton_infill_density",
-            "skeleton_infill_line_width",
-            "skin_infill_density",
-            "skin_infill_depth",
-            "skin_infill_line_width",
             // Whether the printer has the "Fast" of prime_volume_mode.
             "support_fast_purge_mode",
             "support_group",

@@ -24,6 +24,7 @@ mod internal_bridges;
 mod ironing;
 mod lightning;
 pub mod lines;
+mod locked_zag;
 mod marching;
 mod narrow;
 mod octree;
@@ -58,6 +59,7 @@ pub use ironing::{
 pub use lightning::{
     Lightning, LightningHow, LightningLayer, LightningObject, sparse_under_bridges,
 };
+pub use locked_zag::{Band, Locked};
 pub use narrow::NarrowFill;
 pub use octree::{OctreeLayer, OctreeObject, OctreeSpacing, Octrees, Triangle};
 pub use reinforce::{Column, Reinforcement, reinforced, split_reinforced};
