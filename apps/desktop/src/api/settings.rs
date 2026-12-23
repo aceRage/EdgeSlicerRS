@@ -1200,6 +1200,11 @@ fn fingerprint(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filament
     choices.over.hash(&mut hasher);
     choices.filament_over.hash(&mut hasher);
     choices.printer_over.hash(&mut hasher);
+    // What a slice would get: the nozzles' sizes and flows and the flushing
+    // are set apart from the pages.
+    for (key, value) in overrides(choices, basis).settings.iter() {
+        (key, edge_config::serialized(key, value)).hash(&mut hasher);
+    }
     let presets = [&basis.chosen.machine, &basis.chosen.process]
         .into_iter()
         .flatten()

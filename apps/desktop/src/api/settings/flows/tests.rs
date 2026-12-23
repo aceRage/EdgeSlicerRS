@@ -252,6 +252,35 @@ fn a_value_for_one_flow_leaves_the_others_as_they_are() {
 }
 
 #[test]
+fn which_filaments_read_a_flow_follows_the_nozzles() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = on(&session, U1);
+    let readers = || {
+        let answer = ask(&session, "process", json!({ "project": id }));
+        let of = |flow: usize| answer["flows"]["flows"][flow]["filaments"].clone();
+        (of(0), of(1))
+    };
+    let nozzle = |args: Value| {
+        let mut all = json!({ "project": id, "nozzle": 1 });
+        for (key, value) in args.as_object().unwrap() {
+            all[key] = value.clone();
+        }
+        ask(&session, "nozzle_set", all);
+    };
+    // Asked before and after each change: an answer kept from before it
+    // would name the wrong flow.
+    assert_eq!(readers(), (json!([1]), json!([])));
+    nozzle(json!({ "flow": "High Flow" }));
+    assert_eq!(readers(), (json!([]), json!([1])));
+    // On a nozzle of another size the process is that size's, not this.
+    nozzle(json!({ "size": 0.6 }));
+    assert_eq!(readers(), (json!([]), json!([])));
+    nozzle(json!({ "size": 0.4, "flow": "Standard" }));
+    assert_eq!(readers(), (json!([1]), json!([])));
+}
+
+#[test]
 fn copying_makes_the_flows_alike() {
     let dir = tempfile::tempdir().unwrap();
     let session = session(dir.path());
