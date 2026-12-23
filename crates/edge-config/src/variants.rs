@@ -390,37 +390,30 @@ pub fn unpack_flow_variants(settings: &mut Settings, flows: &[Flow]) {
 /// entry of its flow, its first where it has none, and what does not go by
 /// flow at its first. Lists of another length are left as they are.
 ///
-/// Not as the reference: its command line takes entry n for filament n
-/// whatever the entry is of, and its application the same until it puts
-/// the installed preset's values back.
+/// Not as the reference, which has no reading of this layout: its command
+/// line takes entry n for filament n whatever the entry is of
+/// (PrintConfig.cpp `get_config_idx` without `filament_flow_step_size`), and
+/// its application the same (PresetBundle.cpp `load_config_file_config`,
+/// `set_at(other_opt, 0, i)`) until it puts back the installed preset's
+/// value of each setting the project does not list as changed
+/// (`different_settings_to_system`). So what the application prints an
+/// unchanged setting with is what is read here; a changed one it reads at
+/// the wrong entry.
 pub fn unpack_nozzle_variants(settings: &mut Settings, flows: &[Flow]) {
-    let table = table(settings);
-    let of = |key: &str| entries(&table, key).unwrap_or(&[]);
-    let (ids, variants) = (of("filament_self_index"), of("filament_extruder_variant"));
-    let size = ids.len();
-    if size == 0 || size != variants.len() {
-        return;
-    }
-    let ids: Vec<usize> = (ids.iter())
-        .map(|id| id.trim().parse().unwrap_or(0))
-        .collect();
-    let count = ids.iter().copied().max().unwrap_or(0);
-    let first = |filament: usize| ids.iter().position(|id| *id == filament + 1);
-    let Some(firsts) = (0..count).map(first).collect::<Option<Vec<usize>>>() else {
+    let Some(slots) = crate::filaments::nozzle_slots(settings) else {
         return;
     };
-    // One each already; or indexes that say another number of filaments than
-    // there are, as in the reference's own projects (`1` for every entry).
-    if count == size || count != crate::filaments::count(settings) {
-        return;
-    }
-    let own: Vec<usize> = (firsts.iter().enumerate())
-        .map(|(filament, first)| {
+    let count = slots.len();
+    let size: usize = slots.iter().map(Vec::len).sum();
+    let table = table(settings);
+    let variants = entries(&table, VARIANT).unwrap_or(&[]);
+    let firsts: Vec<usize> = slots.iter().map(|own| own[0]).collect();
+    let own: Vec<usize> = (slots.iter().enumerate())
+        .map(|(filament, slots)| {
             let flow = flows.get(filament).copied().unwrap_or_default();
-            (0..size)
-                .filter(|slot| ids[*slot] == filament + 1)
+            (slots.iter().copied())
                 .find(|slot| flow_mode(variants[*slot].trim()) == Some(flow.name()))
-                .unwrap_or(*first)
+                .unwrap_or(slots[0])
         })
         .collect();
     let unpacked: Vec<(String, Value)> = (table.iter())
