@@ -30,9 +30,25 @@ const NEAREST: usize = 3;
 const TIE_SCORE: f64 = 0.30;
 const TIE_DISTANCE_MM: f64 = 0.3;
 const SAMPLE_MM: f64 = 0.8;
-const SHORTEST_RUN_MM: f64 = 2.0;
-const MOST_RUNS: usize = 4;
 const CELL_MM: f64 = 2.0;
+
+/// How a line is cut where the filament it is given changes along it.
+#[derive(Clone, Copy, Debug)]
+pub struct Cutting {
+    /// A shorter run, in mm, goes with the one before it.
+    pub shortest: f64,
+    /// A line is cut into so many runs at most.
+    pub most: usize,
+    /// Whether the last run of a closed line and its first are one where
+    /// they are in one filament.
+    pub round: bool,
+}
+
+const BRIM: Cutting = Cutting {
+    shortest: 2.0,
+    most: 4,
+    round: false,
+};
 
 #[derive(Clone, Copy, Debug)]
 struct Sample {
@@ -102,7 +118,12 @@ impl WallSamples {
         };
         let mut closed = points.to_vec();
         closed.push(*first);
-        for at in resampled(&closed) {
+        self.add_line(&closed, filament, object);
+    }
+
+    /// An open stretch of wall of `object`'s, laid in `filament`.
+    pub fn add_line(&mut self, points: &[Point2], filament: usize, object: usize) {
+        for at in resampled(points) {
             self.cells.entry(cell_of(at)).or_default().push(Sample {
                 at,
                 filament,
@@ -116,10 +137,19 @@ impl WallSamples {
         self.count == 0
     }
 
-    /// The `NEAREST` samples nearest `at`, nearest first, ties by filament
+    /// The filament of the one sample nearest `at` and its distance
+    /// squared, the lower filament of two as near.
+    pub fn nearest_one(&self, at: Point2) -> Option<(usize, f64)> {
+        let nearest = self.nearest(at, 1);
+        nearest
+            .first()
+            .map(|(sample, distance)| (sample.filament, *distance))
+    }
+
+    /// The `most` samples nearest `at`, nearest first, ties by filament
     /// and then object (WallSampleIndex.cpp `knn`): rings of cells round
     /// `at`'s, until no cell further out can hold a nearer one.
-    fn nearest(&self, at: Point2) -> Vec<(Sample, f64)> {
+    fn nearest(&self, at: Point2, most: usize) -> Vec<(Sample, f64)> {
         let mut found: Vec<(Sample, f64)> = Vec::new();
         if self.count == 0 {
             return found;
@@ -141,7 +171,7 @@ impl WallSamples {
                 .then(a.0.object.cmp(&b.0.object))
         };
         take(cx, cy, &mut found);
-        let wanted = NEAREST.min(self.count);
+        let wanted = most.min(self.count);
         let mut radius = 0;
         loop {
             if found.len() >= wanted {
@@ -165,7 +195,7 @@ impl WallSamples {
             }
         }
         found.sort_by(order);
-        found.truncate(NEAREST);
+        found.truncate(most);
         found
     }
 
@@ -176,7 +206,7 @@ impl WallSamples {
     /// distance), the one whose nearest wall is on the larger object, and
     /// then the lower filament. None when there are no walls.
     pub fn vote(&self, at: Point2) -> Option<usize> {
-        let nearest = self.nearest(at);
+        let nearest = self.nearest(at, NEAREST);
         let floor = {
             let hundredth = scaled(0.01) as f64;
             hundredth * hundredth
@@ -243,11 +273,11 @@ fn length_mm(points: &[Point2]) -> f64 {
 
 /// Runs shorter than the shortest kept go into the run before them, the
 /// first into the one after (BrimFilament.cpp `absorb_short_runs`).
-fn absorb_short(runs: &mut Vec<Run>) {
+fn absorb_short(runs: &mut Vec<Run>, shortest: f64) {
     while runs.len() > 1 {
         let Some(short) = runs
             .iter()
-            .position(|run| length_mm(&run.points) < SHORTEST_RUN_MM)
+            .position(|run| length_mm(&run.points) < shortest)
         else {
             return;
         };
@@ -263,8 +293,9 @@ fn absorb_short(runs: &mut Vec<Run>) {
 /// While there are too many runs, the shortest goes into the longer of
 /// the runs either side of it, the one before where they are as long
 /// (BrimFilament.cpp `guard_max_runs`).
-fn at_most(runs: &mut Vec<Run>) {
-    while runs.len() > MOST_RUNS {
+fn at_most(runs: &mut Vec<Run>, most: usize) {
+    join(runs);
+    while runs.len() > most.max(1) {
         let lengths: Vec<f64> = runs.iter().map(|run| length_mm(&run.points)).collect();
         let mut short = 0;
         for (at, length) in lengths.iter().enumerate() {
@@ -282,19 +313,45 @@ fn at_most(runs: &mut Vec<Run>) {
         } else {
             runs[short - 1].points.extend(taken.points);
         }
+        join(runs);
     }
 }
 
-/// A closed brim line cut where the vote changes, the runs sharing their
-/// ends (BrimFilament.cpp `split_polyline_core`, as the brim calls it).
-fn runs_of(polygon: &[Point2], samples: &WallSamples) -> Option<Vec<Run>> {
-    let first = *polygon.first()?;
-    let mut closed = polygon.to_vec();
-    closed.push(first);
-    let chain = resampled(&closed);
+/// Joins runs that follow one another in the same filament, as is left
+/// where the one between them was taken in. The reference counts them apart
+/// (`guard_max_runs`), so that on a long line there and back over a surface
+/// whole stretches go to the filament at its end to come down to the most
+/// there may be.
+fn join(runs: &mut Vec<Run>) {
+    runs.dedup_by(|next, run| {
+        let same = next.filament == run.filament;
+        if same {
+            run.points.append(&mut next.points);
+        }
+        same
+    });
+}
+
+/// A line, `closed` or open, cut where what `filament` says of its points
+/// changes, the runs sharing their ends (BrimFilament.cpp
+/// `split_polyline_core`): sampled every 0.8 mm, each run with the filament
+/// it is laid in. None where `filament` cannot say.
+pub fn cut_line(
+    line: &[Point2],
+    closed: bool,
+    cutting: &Cutting,
+    filament: impl Fn(Point2) -> Option<usize>,
+) -> Option<Vec<(usize, Vec<Point2>)>> {
+    let mut points = line.to_vec();
+    if closed {
+        points.push(*line.first()?);
+    }
+    if points.len() < 2 || length_mm(&points) <= 0.0 {
+        return Some(vec![(filament(*line.first()?)?, line.to_vec())]);
+    }
     let mut runs: Vec<Run> = Vec::new();
-    for at in chain {
-        let filament = samples.vote(at)?;
+    for at in resampled(&points) {
+        let filament = filament(at)?;
         match runs.last_mut() {
             Some(run) if run.filament == filament => run.points.push(at),
             _ => runs.push(Run {
@@ -303,13 +360,37 @@ fn runs_of(polygon: &[Point2], samples: &WallSamples) -> Option<Vec<Run>> {
             }),
         }
     }
-    absorb_short(&mut runs);
-    at_most(&mut runs);
+    let over_the_seam = cutting.round
+        && closed
+        && runs.len() >= 2
+        && runs.first().map(|run| run.filament) == runs.last().map(|run| run.filament);
+    if over_the_seam && let Some(last) = runs.pop() {
+        runs[0].points.splice(0..0, last.points);
+    }
+    absorb_short(&mut runs, cutting.shortest);
+    at_most(&mut runs, cutting.most);
     for at in 1..runs.len() {
         let end = *runs[at - 1].points.last()?;
         runs[at].points.insert(0, end);
     }
-    Some(runs)
+    if over_the_seam {
+        let end = match runs.as_slice() {
+            [one] => *one.points.first()?,
+            more => *more.last()?.points.last()?,
+        };
+        let one = runs.len() == 1;
+        let first = &mut runs[0].points;
+        if !one {
+            first.insert(0, end);
+        } else if first.last() != Some(&end) {
+            first.push(end);
+        }
+    }
+    Some(
+        (runs.into_iter())
+            .map(|run| (run.filament, run.points))
+            .collect(),
+    )
 }
 
 /// One piece of the brim and the filament that lays it.
@@ -332,18 +413,19 @@ pub fn share_brim(
     }
     let mut pieces = Vec::with_capacity(brim.len());
     for line in brim {
-        let Some(runs) = runs_of(&line.polygon.points, samples) else {
+        let vote = |at| samples.vote(at);
+        let Some(runs) = cut_line(&line.polygon.points, true, &BRIM, vote) else {
             continue;
         };
-        if let [run] = runs.as_slice() {
-            pieces.push((run.filament, BrimPiece::Whole(line.clone())));
+        if let [(filament, _)] = runs.as_slice() {
+            pieces.push((*filament, BrimPiece::Whole(line.clone())));
             continue;
         }
-        for run in runs {
+        for (filament, points) in runs {
             pieces.push((
-                run.filament,
+                filament,
                 BrimPiece::Stretch(ExtrusionPath {
-                    points: run.points,
+                    points,
                     role: line.role,
                     flow: line.flow,
                     in_turn: false,
@@ -418,13 +500,13 @@ mod tests {
             })
             .collect();
         assert_eq!(stretches.len(), pieces.len());
-        assert!((2..=MOST_RUNS).contains(&stretches.len()));
+        assert!((2..=BRIM.most).contains(&stretches.len()));
         // Each filament gets about half the loop's 84 mm, the stretches
         // meet end to end, and none is shorter than the shortest kept.
         let mut by = [0.0; 2];
         for (filament, path) in &stretches {
             by[*filament] += length_mm(&path.points);
-            assert!(length_mm(&path.points) >= SHORTEST_RUN_MM);
+            assert!(length_mm(&path.points) >= BRIM.shortest);
             assert_eq!(path.role, Role::Brim);
         }
         assert!(
@@ -441,6 +523,34 @@ mod tests {
     }
 
     #[test]
+    fn a_ring_is_cut_where_its_filaments_meet_and_not_at_its_seam() {
+        // Filament 2 from x = 5 on; the ring starts in the middle of 1.
+        let ring = square(0.0, 0.0, 10.0);
+        let by_side = |at: Point2| Some(if at.x > scaled(5.0) { 2 } else { 1 });
+        let cutting = |round| Cutting {
+            shortest: 1.6,
+            most: 8,
+            round,
+        };
+        let cut = |round| cut_line(&ring, true, &cutting(round), by_side).unwrap();
+        let filaments = |runs: &[(usize, Vec<Point2>)]| -> Vec<usize> {
+            runs.iter().map(|run| run.0).collect()
+        };
+        assert_eq!(filaments(&cut(false)), [1, 2, 1]);
+        let whole = cut(true);
+        assert_eq!(filaments(&whole), [1, 2]);
+        // End to end all the way round.
+        assert_eq!(whole[0].1.first(), whole[1].1.last());
+        assert_eq!(whole[0].1.last(), whole[1].1.first());
+        let length: f64 = whole.iter().map(|run| length_mm(&run.1)).sum();
+        assert!((length - 40.0).abs() < 1e-3);
+        // An open line is not joined at its ends.
+        let open = cut_line(&ring, false, &cutting(true), by_side).unwrap();
+        assert_eq!(filaments(&open), [1, 2, 1]);
+        assert!(cut_line(&ring, true, &cutting(true), |_| None).is_none());
+    }
+
+    #[test]
     fn short_runs_join_the_run_before_and_at_most_four_are_kept() {
         let line = |from: f64, to: f64| vec![Point2::from_mm(from, 0.0), Point2::from_mm(to, 0.0)];
         let mut runs: Vec<Run> = [(0, 0.0, 5.0), (1, 5.0, 6.0), (0, 6.0, 10.0)]
@@ -449,7 +559,7 @@ mod tests {
                 points: line(from, to),
             })
             .into();
-        absorb_short(&mut runs);
+        absorb_short(&mut runs, BRIM.shortest);
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].points.len(), 4);
         let mut many: Vec<Run> = (0..6)
@@ -458,7 +568,38 @@ mod tests {
                 points: line(at as f64 * 3.0, at as f64 * 3.0 + 3.0 + at as f64 * 0.1),
             })
             .collect();
-        at_most(&mut many);
-        assert_eq!(many.len(), MOST_RUNS);
+        at_most(&mut many, BRIM.most);
+        assert!((2..=BRIM.most).contains(&many.len()));
+        assert!((many.windows(2)).all(|two| two[0].filament != two[1].filament));
+    }
+
+    /// A line there and back over filament 1 that turns in filament 2, and
+    /// begins with a stretch along it: the turns go to 1, not the lines
+    /// between them to 2.
+    #[test]
+    fn a_line_there_and_back_goes_with_what_it_crosses() {
+        let mut line = vec![Point2::from_mm(-2.0, 0.0), Point2::from_mm(-2.0, 52.0)];
+        for at in 0..20 {
+            let (x, up) = (f64::from(at), at % 2 == 1);
+            let (from, to) = if up { (0.0, 52.0) } else { (52.0, 0.0) };
+            line.extend([Point2::from_mm(x, from), Point2::from_mm(x, to)]);
+        }
+        let on = |at: Point2| {
+            let crossed = (scaled(1.0)..=scaled(51.0)).contains(&at.y) && at.x > scaled(-1.0);
+            Some(if crossed { 1 } else { 2 })
+        };
+        let cutting = Cutting {
+            shortest: 1.6,
+            most: 8,
+            round: true,
+        };
+        let runs = cut_line(&line, false, &cutting, on).unwrap();
+        let in_two: f64 = (runs.iter().filter(|run| run.0 == 2))
+            .map(|run| length_mm(&run.1))
+            .sum();
+        assert!(
+            runs.len() <= 8 && (53.0..70.0).contains(&in_two),
+            "{in_two}"
+        );
     }
 }

@@ -1190,7 +1190,7 @@ const LAYERING_FOLLOWED: [&str; 2] = ["layer_height", "precise_z_height"];
 /// PrintObject.cpp), and how fast its supports are laid as they are
 /// written (GCode.cpp `extrude_support`). The settings its supports are
 /// made by come with them ([`support_keys`]).
-const OBJECT_WIDE: [&str; 23] = [
+const OBJECT_WIDE: [&str; 24] = [
     "circle_compensation_manual_offset",
     // What a support line is laid with, beside its speeds.
     "default_acceleration",
@@ -1209,6 +1209,8 @@ const OBJECT_WIDE: [&str; 23] = [
     "make_overhang_printable_angle",
     "make_overhang_printable_hole_size",
     "slice_closing_radius",
+    // What its supports are laid in (`crate::support_matching`).
+    "support_filament_matching",
     "small_support_perimeter_speed",
     "small_support_perimeter_threshold",
     "support_interface_speed",
