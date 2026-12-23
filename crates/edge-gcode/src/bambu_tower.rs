@@ -187,7 +187,7 @@ impl Writer<'_> {
         }
         self.state.position = Some(ramming.end);
         self.state.wipe_path = ramming.wipe_path.clone();
-        self.retract_by(self.change_retraction(), false)?;
+        self.retract_for_change(self.change_retraction())?;
         Ok(())
     }
 
@@ -207,7 +207,7 @@ impl Writer<'_> {
         let s = self.settings;
         let length = self.change_retraction();
         if self.state.primed && length > 0.0 {
-            self.retract_by(length, false)?;
+            self.retract_for_change(length)?;
             let more = length - self.state.retracted_length;
             if more > 0.0 {
                 self.pull_back(more)?;

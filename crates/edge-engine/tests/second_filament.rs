@@ -16,6 +16,10 @@ use edge_mesh::{Mesh, primitives::cuboid};
 /// and why that is no fault.
 const LEFT_OUT: &[(&str, &[&str])] = &[
     (
+        "read by the reference only where rack hotends count as extruders (`handle_hotend_as_extruder`), which is said as not followed",
+        &["min_temperature_when_ec"],
+    ),
+    (
         "names, colours and prices, said in the file's comments alone, and how lists are laid out",
         &[
             "default_filament_colour",
@@ -321,8 +325,7 @@ fn on(key: &str) -> &'static str {
         "graphic_effect_plate_temp" | "graphic_effect_plate_temp_initial_layer" => {
             r#"{"curr_bed_type": "Graphic Effect Plate"}"#
         }
-        "min_temperature_when_ec"
-        | "filament_pre_cooling_temperature"
+        "filament_pre_cooling_temperature"
         | "filament_pre_cooling_temperature_nc"
         | "filament_preheat_temperature_delta" => {
             r#"{"enable_pre_heating": "1", "filament_pre_cooling_temperature": ["180", "180"]}"#

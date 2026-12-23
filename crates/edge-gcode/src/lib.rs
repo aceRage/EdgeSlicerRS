@@ -38,6 +38,7 @@ mod layer_time;
 mod overhang;
 mod pause;
 mod pre_heating;
+mod priming;
 mod scarf;
 mod seam;
 mod seam_align;
@@ -50,6 +51,7 @@ mod smoothing;
 mod spiral_vase;
 mod swap;
 mod timelapse;
+mod tower_wait;
 mod two_nozzles;
 mod unsupported;
 mod wipe;
@@ -83,6 +85,7 @@ pub use fan_mover::FanTiming;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
 pub use pre_heating::PreHeating;
+pub use priming::{PrimedFilament, PrimedRam, Priming};
 pub use scarf::{Scarf, ScarfSeam};
 pub use seam::Seam;
 pub use seam_plan::{SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, measure_seams};
@@ -181,6 +184,10 @@ pub struct TowerWipe<'a> {
     /// Where the nozzle wipes on its way back to the part, from where the
     /// strokes leave it; empty for back along the row laid last.
     pub wipe_path: &'a [Point2],
+    /// The left and the right of the tower on the layer, its wall and brim
+    /// included, in mm: a new tool waits beside it
+    /// ([`PrintSettings::wait_at_tower`]).
+    pub sides: Option<[f64; 2]>,
 }
 
 /// One layer's toolpaths.
@@ -569,7 +576,12 @@ pub fn write_timed(
     } else {
         &[]
     };
+    // The tool the printer starts with: the first primed, where they all
+    // are before the first layer.
     let first = layers.first().map_or(0, |layer| layer.filament);
+    let first = (settings.get(first))
+        .and_then(|own| own.priming.as_ref()?.lines.first())
+        .map_or(first, |line| line.filament);
     // A Bambu Lab printer of two nozzles is told by the file which nozzle
     // each filament goes to, and its templates are written for that
     // (GCode.cpp: `filament_map`, the nozzle grouping).
@@ -790,6 +802,10 @@ pub fn write_timed(
     variables.set("total_toolchanges", Value::Int(changes as i64));
     let tower = (layers.iter()).any(|layer| !layer.tower.is_empty() || !layer.visits.is_empty());
     variables.set("has_wipe_tower", Value::Bool(tower));
+    variables.set(
+        "has_single_extruder_multi_material_priming",
+        Value::Bool(settings[first].priming.is_some()),
+    );
     // The lowest glass transition among them, 0 with none.
     let softens = variables.list("temperature_vitrification").unwrap_or(&[]);
     let softening = used
@@ -997,6 +1013,9 @@ pub fn write_timed(
     } else if writer.settings.bambu {
         // GCode.cpp `_do_export`, after the first tool is taken up.
         writeln!(writer.out, "M981 S1 P20000 ;open spaghetti detector")?;
+    }
+    if let Some(layer) = layers.first() {
+        writer.prime_filaments(layer)?;
     }
     // The whole file is put together before any of it is handed on, so
     // that progress can be written into it once the time is known. Each
@@ -1271,7 +1290,7 @@ pub fn write_timed(
                 .unwrap_or_default()
                 .to_owned()
         };
-        for (change, tool, temperature) in &changes {
+        for (index, (change, tool, temperature)) in changes.iter().enumerate() {
             let wanted = &settings[*tool];
             if (wanted.standby_temperature_delta.is_none() && wanted.idle_temperature.is_none())
                 || wanted.preheat_time <= 0.0
@@ -1280,7 +1299,6 @@ pub fn write_timed(
             }
             let last = ends.partition_point(|end| *end <= *change);
             let at_change = if last == 0 { 0.0 } else { elapsed[last - 1] };
-            let target = at_change - wanted.preheat_time;
             let own = format!("T{tool}");
             // RepRapFirmware's words for it (GCodeWriter.cpp
             // `set_temperature`).
@@ -1295,38 +1313,74 @@ pub fn write_timed(
                         .iter()
                         .any(|start| command.eq_ignore_ascii_case(start))
             };
-            // Back over every line that ends after the moment wanted.
+            // Where it was put away before that: at the change after the
+            // one that took it up, or the first where the print starts
+            // with it. Until then it is printing, and a preheat to another
+            // temperature than it prints at (`delta_temperature`) would
+            // have it print at that one, as it does in the reference; so
+            // that is told no sooner than there.
+            let taken = changes[..index].iter().rposition(|(_, to, _)| to == tool);
+            let put_away = match taken {
+                Some(taken) => changes[taken + 1].0,
+                None if *tool == first => changes[0].0,
+                None => 0,
+            };
+            let in_hand = |at: usize| !wanted.xl && wanted.preheat_delta != 0.0 && at < put_away;
+            // Back over every line that ends after the moment wanted, for
+            // each of the steps it is told in, one after another
+            // (`Backtrace`, `preheat_steps`).
             let mut line = last;
             let mut cooled = Vec::new();
-            while line > 0 && elapsed[line - 1] > target && !stops(line_at(line - 1)) {
-                let text = line_at(line - 1);
-                let code = text.split(';').next().unwrap_or_default();
-                let mut words = code.split_whitespace();
-                if words.next() == Some(word)
-                    && words.any(|word| word == named)
-                    && text.contains("cooldown")
-                {
-                    cooled.push(line - 1);
+            let mut told_at = None;
+            for step in 1..=wanted.preheat_steps {
+                let ahead = wanted.preheat_time * step as f64 / wanted.preheat_steps as f64;
+                let target = at_change - ahead;
+                let from = line;
+                while line > 0 && elapsed[line - 1] > target && !stops(line_at(line - 1)) {
+                    let text = line_at(line - 1);
+                    let code = text.split(';').next().unwrap_or_default();
+                    let mut words = code.split_whitespace();
+                    if words.next() == Some(word)
+                        && words.any(|word| word == named)
+                        && text.contains("cooldown")
+                    {
+                        cooled.push(line - 1);
+                    }
+                    line -= 1;
                 }
-                line -= 1;
+                // Back as far as the tool was last taken up, or the start:
+                // not told.
+                if line == 0 || stops(line_at(line - 1)) {
+                    break;
+                }
+                // Never twice at one time.
+                if line == from || told_at == Some(elapsed[line - 1]) {
+                    continue;
+                }
+                told_at = Some(elapsed[line - 1]);
+                let early = in_hand(ends[line - 1]);
+                let at = if early { put_away } else { ends[line - 1] };
+                let lead = at_change - gone(at).unwrap_or(at_change);
+                let told = if wanted.xl {
+                    // The time until the tool is wanted, by which the
+                    // printer decides when to heat; the temperature is the
+                    // one it prints at.
+                    format!("M104.1 T{tool} P{lead:.0} S{temperature:.0}\n")
+                } else {
+                    // The change itself waits for the temperature it
+                    // prints at.
+                    let temperature = (temperature + wanted.preheat_delta).max(0.0);
+                    format!("{word} S{temperature:.0} {named} ; preheat T{tool} time: {lead:.0}s\n")
+                };
+                slipped.push((at, told));
+                if early {
+                    break;
+                }
             }
             cut.extend(cooled.iter().map(|index| {
                 let from = if *index == 0 { 0 } else { ends[index - 1] };
                 (from, ends[*index])
             }));
-            // Back as far as the tool was last taken up, or the start:
-            // not told.
-            if line == 0 || line == last || stops(line_at(line - 1)) {
-                continue;
-            }
-            let at = ends[line - 1];
-            let lead = at_change - gone(at).unwrap_or(at_change);
-            // The change itself waits for the temperature it prints at.
-            let temperature = (temperature + wanted.preheat_delta).max(0.0);
-            slipped.push((
-                at,
-                format!("{word} S{temperature:.0} {named} ; preheat T{tool} time: {lead:.0}s\n"),
-            ));
         }
     }
     // A Bambu Lab printer's header: the time of the print less what comes
@@ -2195,6 +2249,9 @@ struct State {
     /// The retraction is one a template says it left (`e_retracted`),
     /// which may be less than the next travel wants.
     retraction_set: bool,
+    /// The change being made leaves the wait for its tool to the prime
+    /// tower (`tower_wait.rs`).
+    waits_at_tower: bool,
     /// The retraction length a calibration sets from a layer on, in place
     /// of the filament's (GCode.cpp `process_layer`,
     /// `Calib_Retraction_tower`: `writer().config.apply`).
@@ -3397,6 +3454,8 @@ impl Writer<'_> {
                 let line = self.heat(temperature, tool, false, " ; set nozzle temperature");
                 self.out.extend_from_slice(line.as_bytes());
             }
+        } else if self.state.waits_at_tower {
+            // Set ahead of the change, and waited for at the tower.
         } else if s.standby_temperature_delta.unwrap_or(0.0) == 0.0 && s.idle_temperature.is_none()
         {
             // A nozzle to each filament, with idle nozzles not kept
@@ -3585,7 +3644,7 @@ impl Writer<'_> {
                 // included (GCode.cpp `set_extruder`, `retract(true)`,
                 // `retract_for_toolchange`), not the usual one with more
                 // after; on Bambu's tower too (`append_tcr`).
-                self.retract_by(length, false)?;
+                self.retract_for_change(length)?;
             } else {
                 self.retract(false)?;
             }
@@ -3620,6 +3679,9 @@ impl Writer<'_> {
             let line = self.heat(standby, from, false, " ; set nozzle temperature ;cooldown");
             self.out.extend_from_slice(line.as_bytes());
         }
+        if self.state.waits_at_tower {
+            self.heat_on_the_way(to, layer);
+        }
         // A note of the change, taken out again once the file is whole
         // and timed, when the tool is told to warm up ahead of it.
         self.out.extend_from_slice(CHANGE_MARK);
@@ -3647,6 +3709,7 @@ impl Writer<'_> {
             self.out.extend_from_slice(command.as_bytes());
         }
         self.announce(to, layer == 0)?;
+        self.hold_filament();
         Ok(in_place)
     }
 
@@ -4447,6 +4510,8 @@ impl Writer<'_> {
                     }
                     None => layer.enter,
                 };
+                self.state.waits_at_tower =
+                    self.waits_at_tower(layer.filament, layer.wipe.is_some());
                 let in_place = self.change_tool(
                     layer.filament,
                     index,
@@ -4495,12 +4560,19 @@ impl Writer<'_> {
                     for point in layer.enter {
                         self.travel(*point, false, None)?;
                     }
+                    if let Some(wipe) = layer.wipe.filter(|_| self.state.waits_at_tower) {
+                        self.travel(wipe.start, false, None)?;
+                        self.wait_at_tower(wipe.start, wipe.sides, index)?;
+                    }
                 } else if let Some(wipe) = layer.wipe {
                     // Changed over the tower: on to where the block starts
                     // and down to the layer, as the tower's own moves
                     // (WipeTower2.cpp, the block's first move; GCode.cpp
                     // `append_tcr2`, "Force restore layer Z"), with the
                     // filament as the change left it.
+                    if self.state.waits_at_tower {
+                        self.wait_at_tower(wipe.start, wipe.sides, index)?;
+                    }
                     let length = self
                         .state
                         .position
@@ -4520,6 +4592,7 @@ impl Writer<'_> {
                     self.state.pending_lift = None;
                 }
             }
+            self.state.waits_at_tower = false;
             if let Some(wipe) = layer.wipe {
                 self.tower_wipe(wipe, low, layer.ram.is_some())?;
             }
@@ -8116,6 +8189,17 @@ impl Writer<'_> {
     /// [`Self::retract`] by `total` mm rather than the filament's
     /// retraction length.
     fn retract_by(&mut self, total: f64, layer_change: bool) -> io::Result<()> {
+        self.retract_wiping(total, layer_change, false)
+    }
+
+    /// The retraction before a change of filament, `total` mm, whose wipe
+    /// may have a speed and a length of its own
+    /// ([`PrintSettings::change_wipe_speed`]).
+    fn retract_for_change(&mut self, total: f64) -> io::Result<()> {
+        self.retract_wiping(total, false, true)
+    }
+
+    fn retract_wiping(&mut self, total: f64, layer_change: bool, change: bool) -> io::Result<()> {
         let s = self.settings;
         let path = std::mem::take(&mut self.state.wipe_path);
         if self.state.retracted && std::mem::take(&mut self.state.retraction_set) {
@@ -8131,16 +8215,21 @@ impl Writer<'_> {
             return Ok(());
         }
         // The wipe sets off from where the nozzle is and follows the path
-        // for `wipe_distance` (GCode.cpp `Wipe::wipe`).
+        // for `wipe_distance` (GCode.cpp `Wipe::wipe`), or before a change
+        // for as far as that has of its own (`toolchange_wipe_distance`;
+        // a filament with no wipe has none there either).
+        let far = s.change_wipe_distance.filter(|_| change);
+        let far = far.unwrap_or(s.wipe_distance);
         let wipe = match self.state.position {
             Some(at) if s.wipe && s.wipe_distance > 0.0 && path.len() >= 2 => {
                 let mut path = path;
                 path[0] = at;
-                Some(seam::head(&path, s.wipe_distance)).filter(|path| path.len() >= 2)
+                Some(seam::head(&path, far)).filter(|path| path.len() >= 2)
             }
             _ => None,
         };
-        let wipe_speed = (self.state.wipe_speed)
+        let wipe_speed = (s.change_wipe_speed.filter(|_| change))
+            .or(self.state.wipe_speed)
             .unwrap_or(self.state.line_speed)
             .max(10.0);
         let reach: f64 = wipe

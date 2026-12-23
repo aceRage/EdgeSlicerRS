@@ -226,6 +226,12 @@ pub struct PrintSettings {
     pub retract_after_wipe: f64,
     /// Absent to wipe at the speed of the line just printed.
     pub wipe_speed: Option<f64>,
+    /// The speed and the length of the wipe before a change of filament,
+    /// in place of the usual ones (`prime_tower_wipe_speed`,
+    /// `prime_tower_wipe_distance`; none where they are 0; GCode.cpp
+    /// `toolchange_wipe_speed`, `toolchange_wipe_distance`).
+    pub change_wipe_speed: Option<f64>,
+    pub change_wipe_distance: Option<f64>,
     /// A move contoured in height is slowed as it is made thinner
     /// (`zaa_speed_scaling`, `contour.rs`).
     pub contour_speed: bool,
@@ -291,6 +297,9 @@ pub struct PrintSettings {
     /// The last filament unloaded over the prime tower once the print is
     /// done (`edge_tower::FinalPurge`); set by the pipeline.
     pub final_purge: Option<FinalPurge>,
+    /// Every filament primed along the front of the bed before the first
+    /// layer; set by the pipeline.
+    pub priming: Option<crate::Priming>,
 
     pub filament_diameter: f64,
     pub filament_flow_ratio: f64,
@@ -486,6 +495,12 @@ pub struct PrintSettings {
     /// What is added to the temperature it is then heated to
     /// (`delta_temperature`).
     pub preheat_delta: f64,
+    /// In how many steps, at even times over `preheat_time`, it is told
+    /// (`preheat_steps`), at least one.
+    pub preheat_steps: usize,
+    /// A Prusa XL (`printer_notes`; PrintConfig.cpp `is_XL_printer`), told
+    /// to preheat with `M104.1` and how long it has.
+    pub xl: bool,
     /// Whether the tool's temperature is waited for after a change.
     pub tool_change_temperature_wait: bool,
     /// One nozzle takes every filament in turn
@@ -500,6 +515,11 @@ pub struct PrintSettings {
     /// first thing on a layer (GCode.cpp `append_tcr2`,
     /// `should_travel_to_tower`).
     pub change_on_tower: bool,
+    /// A new tool's temperature is waited for beside the prime tower, not
+    /// at the change (`wait_for_temp_on_wipe_tower`; WipeTower2.cpp
+    /// `wait_for_temp_enabled`): never with one nozzle for all, nor on
+    /// Bambu's tower.
+    pub wait_at_tower: bool,
     /// An Elegoo printer, whose `M6211` changes filament and purges
     /// (`printer_model`).
     pub elegoo: bool,
@@ -782,6 +802,8 @@ impl Default for PrintSettings {
             retract_before_wipe: 1.0,
             retract_after_wipe: 0.0,
             wipe_speed: None,
+            change_wipe_speed: None,
+            change_wipe_distance: None,
             contour_speed: true,
             wipe_on_loops: false,
             wipe_before_external_loop: false,
@@ -804,6 +826,7 @@ impl Default for PrintSettings {
             pause_park: crate::pause::Park::Away,
             tower_envelope: None,
             final_purge: None,
+            priming: None,
             filament_diameter: 1.75,
             filament_flow_ratio: 1.0,
             print_flow_ratio: 1.0,
@@ -889,9 +912,12 @@ impl Default for PrintSettings {
             idle_temperature: None,
             preheat_time: 30.0,
             preheat_delta: 0.0,
+            preheat_steps: 1,
+            xl: false,
             tool_change_temperature_wait: true,
             single_nozzle: true,
             change_on_tower: false,
+            wait_at_tower: false,
             elegoo: false,
             prime_tower: false,
             bambu_tower: false,
@@ -1634,6 +1660,12 @@ impl PrintSettings {
             retract_after_wipe: share("retract_after_wipe", defaults.retract_after_wipe)?
                 .clamp(0.0, 1.0),
             contour_speed: flag("zaa_speed_scaling", defaults.contour_speed)?,
+            change_wipe_speed: settings
+                .float("prime_tower_wipe_speed")?
+                .filter(|speed| *speed > 0.0),
+            change_wipe_distance: settings
+                .float("prime_tower_wipe_distance")?
+                .filter(|distance| *distance > 0.0),
             wipe_speed: if flag("role_based_wipe_speed", true)? {
                 None
             } else {
@@ -1702,6 +1734,7 @@ impl PrintSettings {
             pause_park,
             tower_envelope: None,
             final_purge: None,
+            priming: None,
             filament_diameter: number("filament_diameter", defaults.filament_diameter)?,
             filament_flow_ratio: number("filament_flow_ratio", defaults.filament_flow_ratio)?,
             print_flow_ratio: number("print_flow_ratio", defaults.print_flow_ratio)?,
@@ -1925,6 +1958,12 @@ impl PrintSettings {
                 .float("preheat_time")?
                 .unwrap_or(defaults.preheat_time),
             preheat_delta: settings.float("delta_temperature")?.unwrap_or(0.0),
+            preheat_steps: settings
+                .float("preheat_steps")?
+                .map_or(1, |steps| steps.max(1.0) as usize),
+            xl: settings.text("printer_notes").is_some_and(|notes| {
+                notes.contains("PRINTER_VENDOR_PRUSA3D") && notes.contains("PRINTER_MODEL_XL")
+            }),
             tool_change_temperature_wait: settings
                 .flag("tool_change_temprature_wait")?
                 .unwrap_or(defaults.tool_change_temperature_wait),
@@ -1938,6 +1977,9 @@ impl PrintSettings {
             change_on_tower: settings
                 .flag("tool_change_on_wipe_tower")?
                 .unwrap_or(defaults.change_on_tower),
+            wait_at_tower: settings.flag("wait_for_temp_on_wipe_tower")? == Some(true)
+                && settings.flag("enable_prime_tower")? == Some(true)
+                && settings.flag("single_extruder_multi_material")? != Some(true),
             prime_tower: settings.flag("enable_prime_tower")?.unwrap_or(false),
             bambu_tower: settings
                 .text("printer_model")
@@ -3008,6 +3050,10 @@ fn variables(
     }
     // One filament and no tool changes, until the writer has the print's.
     variables.set("has_wipe_tower", Value::Bool(false));
+    variables.set(
+        "has_single_extruder_multi_material_priming",
+        Value::Bool(false),
+    );
     variables.set("total_toolchanges", Value::Int(0));
     let number = |key: &str| settings.float(key).ok().flatten();
     let own = |key: &str| {
@@ -3320,6 +3366,40 @@ mod tests {
             [0, 1, 2, 3].map(|filament| read(auto, filament)),
             [true, true, false, false]
         );
+    }
+
+    /// The settings of a change of tools: a wipe of its own (0: the usual
+    /// one), the steps of a preheat, a Prusa XL by its notes
+    /// (GCodeProcessor.cpp `m_is_XL_printer`), and the wait at the tower,
+    /// which takes a tower and a tool to each filament
+    /// (WipeTower2.cpp `wait_for_temp_enabled`).
+    #[test]
+    fn a_change_of_tools_has_settings_of_its_own() {
+        let read = |json: &str| {
+            let settings = Settings::from_json(json).unwrap();
+            PrintSettings::from_settings(&settings).unwrap()
+        };
+        let none = read(r#"{"prime_tower_wipe_speed": "0", "prime_tower_wipe_distance": "0"}"#);
+        assert_eq!(none.change_wipe_speed, None);
+        assert_eq!(none.change_wipe_distance, None);
+        assert_eq!((none.preheat_steps, none.xl), (1, false));
+        let own = read(
+            r#"{"prime_tower_wipe_speed": "60", "prime_tower_wipe_distance": "4",
+                "preheat_steps": "10",
+                "printer_notes": "PRINTER_VENDOR_PRUSA3D\\nPRINTER_MODEL_XL"}"#,
+        );
+        assert_eq!(own.change_wipe_speed, Some(60.0));
+        assert_eq!(own.change_wipe_distance, Some(4.0));
+        assert_eq!((own.preheat_steps, own.xl), (10, true));
+        let waits = |tower: u8, shared: u8| {
+            read(&format!(
+                r#"{{"wait_for_temp_on_wipe_tower": "1", "enable_prime_tower": "{tower}",
+                    "single_extruder_multi_material": "{shared}"}}"#
+            ))
+            .wait_at_tower
+        };
+        assert!(waits(1, 0));
+        assert!(!waits(0, 0) && !waits(1, 1));
     }
 
     /// GCode.cpp `resolve_bed_leveling_extruder`: tools count from 1, and

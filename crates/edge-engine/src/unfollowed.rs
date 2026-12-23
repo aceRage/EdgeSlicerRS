@@ -188,40 +188,6 @@ const SILENT: &[Silent] = &[
     with("enable_pre_heating", Is("0"), "ooze_prevention", Is("0")).many(Many::Printing),
     // MultiAcePurge.cpp.
     silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
-    // GCodeProcessor.cpp `run_post_process`, `Backtrace`: the preheat of
-    // an idle tool told in this many steps, for the Prusa XL's `M104.1`.
-    with("preheat_steps", Is("1"), "ooze_prevention", Is("0")).many(Many::Printing),
-    // How far an idle nozzle may cool (GCode/PreCoolingInjector.cpp l.955):
-    // 80 on the P3C's filaments, none on others.
-    with(
-        "min_temperature_when_ec",
-        Is("0"),
-        "enable_pre_heating",
-        Is("0"),
-    )
-    .many(Many::Printing),
-    // GCode.cpp `_do_export`: every filament primed along the front of the
-    // bed before the first layer, in place of the first on the tower.
-    with(
-        "single_extruder_multi_material_priming",
-        Is("0"),
-        "enable_prime_tower",
-        Is("0"),
-    )
-    .many(Many::Printing),
-    // WipeTower2.cpp `wait_for_temp_enabled`: the wait for a tool's
-    // temperature moved from the change to beside the tower.
-    with(
-        "wait_for_temp_on_wipe_tower",
-        Is("0"),
-        "enable_prime_tower",
-        Is("0"),
-    )
-    .many(Many::Printing),
-    // GCode.cpp `toolchange_wipe_speed`, `toolchange_wipe_distance`: the
-    // wipe before a change at its own speed and length (0: the usual ones).
-    silent("prime_tower_wipe_speed", Is("0")).many(Many::Printing),
-    silent("prime_tower_wipe_distance", Is("0")).many(Many::Printing),
     // Mixed (virtual) filaments: PrintApply.cpp l.1808-1831.
     gate(
         "mixed_filament_definitions",
@@ -273,8 +239,14 @@ const SILENT: &[Silent] = &[
     // PreCoolingInjector.cpp and GCodeProcessor.cpp. The reference also
     // takes a printer of one extruder and more than one rack nozzle so
     // (PrintConfig.cpp `hotend_as_extruder`); that is said by its rack
-    // settings.
-    silent("handle_hotend_as_extruder", Is("0")),
+    // settings. How far an idle hotend may cool there is
+    // `min_temperature_when_ec` (PreCoolingInjector.cpp l.948; 80 on the
+    // P3C's filaments); on an H2D the reference does not read it.
+    gate(
+        "handle_hotend_as_extruder",
+        Is("0"),
+        &["min_temperature_when_ec"],
+    ),
     // Support.
     // Stabilizers.cpp: read here only to keep vase mode and arranging
     // right; no stabilizer is built.
@@ -686,29 +658,6 @@ mod tests {
         let said = notes(&one, 2);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("prime_volume_mode \"Fast\""));
-        // About the change of tools itself, with what each needs on.
-        let changes = r#""preheat_steps": "10", "single_extruder_multi_material_priming": "1",
-            "wait_for_temp_on_wipe_tower": "1", "prime_tower_wipe_speed": "60",
-            "prime_tower_wipe_distance": "3""#;
-        let keys = |rest: &str, printing: usize| -> Vec<String> {
-            let settings = Settings::from_json(&format!("{{{changes}{rest}}}")).unwrap();
-            (notes(&settings, printing).iter())
-                .map(|note| note.split(' ').next().unwrap().to_owned())
-                .collect()
-        };
-        assert!(keys("", 1).is_empty());
-        let wipes = ["prime_tower_wipe_speed", "prime_tower_wipe_distance"];
-        assert_eq!(keys("", 2), wipes);
-        assert_eq!(
-            keys(r#", "ooze_prevention": "1", "enable_prime_tower": "1""#, 2),
-            [
-                "preheat_steps",
-                "single_extruder_multi_material_priming",
-                "wait_for_temp_on_wipe_tower",
-                wipes[0],
-                wipes[1],
-            ]
-        );
     }
 
     /// A tool to level the bed with that the printer has not, or that its

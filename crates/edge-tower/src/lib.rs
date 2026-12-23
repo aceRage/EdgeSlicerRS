@@ -67,6 +67,7 @@ mod blocks;
 mod clearance;
 mod ladder;
 mod place;
+mod priming;
 mod shared;
 pub mod type1;
 mod unload;
@@ -84,6 +85,7 @@ pub use clearance::{
 };
 pub use ladder::{Ladder, ObjectTops, PlateObject, Stand, members, plan_standing, purge_factor};
 pub use place::{Ground, Moved, PlaceError, estimated_size, placement_box, relocate};
+pub use priming::{Primed, priming};
 pub use shared::{SharedLayer, hulls_clear, shared_clearance, shared_groups, shared_tool_changes};
 pub use unload::{Swapped, Swapping};
 
@@ -1233,6 +1235,20 @@ pub struct TowerLayer {
     pub final_purge: Option<FinalPurge>,
 }
 
+impl TowerLayer {
+    /// The left and the right of the tower on the layer, to the middles of
+    /// the outermost lines of its wall and brim, in mm (WipeTower2.cpp
+    /// `wait_for_temp_park_x`); none where it lays none.
+    pub fn sides(&self) -> Option<[f64; 2]> {
+        let across = || {
+            (self.finish.iter())
+                .flat_map(|line| &line.points)
+                .map(|point| point.x)
+        };
+        Some([unscaled(across().min()?), unscaled(across().max()?)])
+    }
+}
+
 /// The whole tower.
 #[derive(Clone, Debug, Default)]
 pub struct Tower {
@@ -1256,6 +1272,9 @@ pub struct Tower {
     /// works it out (type1 `Plan::mesh_bottom`), on the bed; the
     /// timelapse photo's spot is kept clear of it.
     pub mesh_bottom: Option<[f64; 4]>,
+    /// The filaments primed along the front of the bed before the print
+    /// ([`priming`]); set by the pipeline.
+    pub primed: Vec<Primed>,
 }
 
 /// The last filament unloaded over the tower once the print is done
@@ -2339,6 +2358,7 @@ pub fn plan_changes(
         corners: None,
         envelope: None,
         mesh_bottom: None,
+        primed: Vec::new(),
     };
     let Some(last) = changes.iter().rposition(|changes| !changes.is_empty()) else {
         return Ok(tower);

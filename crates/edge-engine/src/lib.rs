@@ -47,6 +47,7 @@ mod paint;
 mod pipeline;
 mod presets;
 mod preview;
+mod priming;
 mod printable;
 pub mod pushfit;
 mod rack;
