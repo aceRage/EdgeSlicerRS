@@ -2134,6 +2134,27 @@ pub(crate) fn own_support_filament(
     Ok(false)
 }
 
+/// Refuses organic supports whose tips or branches are thinner than the
+/// lines they are laid in, as the reference does before it slices
+/// ([`edge_support::SupportSettings::branch_fault`]).
+pub(crate) fn check_branches(
+    settings: &Settings,
+    support: &edge_support::SupportSettings,
+    height: f64,
+) -> Result<(), crate::Failure> {
+    // Filament 1's nozzle for whichever filament is in use, as there
+    // (Flow.cpp `support_material_flow`).
+    let filaments = [support.filament.max(1), support.interface_filament.max(1)];
+    let nozzles: Vec<f64> = (crate::nozzle_process::nozzles_of(settings, &filaments)?.into_iter())
+        .map(|(_, diameter)| diameter)
+        .filter(|diameter| *diameter > 0.0)
+        .collect();
+    match support.branch_fault(height, &nozzles)? {
+        Some(fault) => Err(fault.into()),
+        None => Ok(()),
+    }
+}
+
 /// The parts of each object, by its place among `places`, whose supports'
 /// dense layers have settings of their own, first the object's others
 /// (PrintObject.cpp `support_groups`, `support_group_masks`); none for an
