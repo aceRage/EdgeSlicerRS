@@ -13,6 +13,7 @@
 //! time at the lines' speeds is all there is.
 
 use crate::cooling::{Cooled, Line, Slowdown, Timing};
+use crate::even::{self, Probe, Reach, Settled, Status, Wanted};
 use crate::fans::Tools;
 use crate::pause;
 use edge_time::{Limits, Moves};
@@ -89,6 +90,8 @@ struct Pace {
     moves: Moves,
     /// For each line of the text, whose it is if it may be slowed.
     free: Vec<Option<usize>>,
+    /// And which of those that may be slowed it is.
+    order: Vec<Option<usize>>,
     /// The waits (`G4`) among the lines, in seconds. The reference
     /// reckons no other at the lines' speeds, a Bambu Lab printer's
     /// `M400 P` say, though its estimate counts them; where the search for
@@ -173,10 +176,13 @@ impl Clock {
         text
     }
 
-    fn pace(&self, start: Start, laid: &Laid<'_>) -> Pace {
+    /// The layer's moves, those of the pause laid out at its end counted
+    /// in where `parks`.
+    fn pace(&self, start: Start, laid: &Laid<'_>, parks: bool) -> Pace {
         let mut text = self.before(start);
         let mut free = vec![None; text.lines().count()];
         let head = free.len();
+        let mut order = vec![None; head];
         text.push_str(&String::from_utf8_lossy(laid.text));
         let mut left_out = vec![false; head];
         let mut waits = vec![false; head];
@@ -184,13 +190,15 @@ impl Clock {
         let mut tool = laid.tools.first;
         for line in laid.text.split_inclusive(|byte| *byte == b'\n') {
             paused |= line.starts_with(pause::START);
-            left_out.push(paused || at < laid.from);
+            left_out.push(paused && !parks || at < laid.from);
             paused &= !line.starts_with(pause::END);
             while laid.free.get(next).is_some_and(|start| *start < at) {
                 next += 1;
             }
             tool = laid.tools.taken_up(line).unwrap_or(tool);
-            free.push((laid.free.get(next) == Some(&at)).then_some(tool));
+            let own = laid.free.get(next) == Some(&at);
+            free.push(own.then_some(tool));
+            order.push(own.then_some(next));
             waits.push(line.starts_with(b"G4 "));
             at += line.len();
         }
@@ -201,7 +209,144 @@ impl Clock {
             moves.repeat(|line| free.get(line).is_some_and(Option::is_some));
         }
         let waits = moves.waits(|line| waits.get(line) == Some(&true));
-        Pace { moves, free, waits }
+        Pace {
+            moves,
+            free,
+            order,
+            waits,
+        }
+    }
+
+    /// Brings a layer to one time by its inner lines, and by a wait at its
+    /// end where one is laid out for it: its time as laid, and what it is
+    /// brought to (CoolingBuffer.cpp `consistent_layer_time`). `reaches`
+    /// says of each line of `laid.free` how far its speed may be moved.
+    pub(crate) fn even(
+        &self,
+        start: Start,
+        laid: &Laid<'_>,
+        reaches: &[Option<Reach>],
+        wanted: &Wanted,
+        waits: bool,
+    ) -> (f64, Settled) {
+        let pace = self.pace(start, laid, false);
+        let mut time_at = |factor: f64| self.at_factor(&pace, reaches, factor);
+        let raw = time_at(1.0);
+        // Below the factor every line is at its slowest at nothing changes.
+        let least = (pace.reaches(reaches))
+            .map(|(speed, reach)| reach.slowest / speed)
+            .fold(None, |least: Option<f64>, own| {
+                Some(least.map_or(own, |least| least.min(own)))
+            });
+        let Some(least) = least.filter(|_| raw > 0.0) else {
+            // No line to retime.
+            let mut settled = Settled::left(raw, wanted);
+            if waits {
+                settled.wait = Some(0.0);
+                self.wait(start, laid, reaches, wanted, &mut settled);
+            }
+            return (raw, settled);
+        };
+        let floored = Wanted {
+            least: least.clamp(0.02, 1.0),
+            ..*wanted
+        };
+        let parks = waits && crate::find(laid.text, pause::START).is_some();
+        if !parks {
+            let mut settled = even::settle(raw, &floored, &mut time_at);
+            settled.wait = waits.then_some(0.0);
+            return (raw, settled);
+        }
+        // A layer that can wait is not slowed any further than asked.
+        let waiting = Wanted {
+            floor: 0.0,
+            ..floored
+        };
+        let mut settled = even::settle(raw, &waiting, &mut time_at);
+        settled.wait = Some(0.0);
+        self.wait(start, laid, reaches, wanted, &mut settled);
+        // Short of the filament's minimum by less than a park is worth, it
+        // is slowed for the rest. The reference does so on the time tower
+        // alone, and elsewhere leaves a layer up to 0.5 s under the minimum
+        // it says it never goes under.
+        if !settled.parks && settled.time < wanted.floor - 1e-6 {
+            settled = even::settle(raw, &floored, &mut time_at);
+            settled.wait = Some(0.0);
+        }
+        (raw, settled)
+    }
+
+    /// What a layer can be brought to, for the automatic target; `off` is
+    /// how long it takes with none of it.
+    pub(crate) fn probe(
+        &self,
+        start: Start,
+        laid: &Laid<'_>,
+        reaches: &[Option<Reach>],
+        wanted: &Wanted,
+        off: f64,
+    ) -> Probe {
+        let pace = self.pace(start, laid, false);
+        let time_at = |factor: f64| self.at_factor(&pace, reaches, factor);
+        let raw = time_at(1.0);
+        Probe {
+            controlled: true,
+            raw,
+            fastest: raw.min(time_at(1.0 + wanted.speedup.max(0.0))),
+            slowest: if crate::find(laid.text, pause::START).is_some() {
+                f64::INFINITY
+            } else {
+                raw.max(time_at(1.0 / (1.0 + wanted.slowdown.max(0.0))))
+            },
+            on: 0.0,
+            off,
+        }
+    }
+
+    /// Has a layer brought to `settled` wait for what it still lacks, where
+    /// that is worth a park. The way there and back takes time of its own.
+    fn wait(
+        &self,
+        start: Start,
+        laid: &Laid<'_>,
+        reaches: &[Option<Reach>],
+        wanted: &Wanted,
+        settled: &mut Settled,
+    ) {
+        const WORTH: f64 = pause::MIN_PAUSE_S as f64;
+        let lacks = wanted.target - settled.time;
+        let short = lacks > wanted.tolerance + 1e-6 || settled.time < wanted.floor - WORTH;
+        if !short || lacks < WORTH - 1e-6 || crate::find(laid.text, pause::START).is_none() {
+            return;
+        }
+        let parked = self.pace(start, laid, true);
+        let moves = self.at_factor(&parked, reaches, settled.factor);
+        let wait = (wanted.target - moves).max(0.0);
+        // A park that takes the layer further past the target than it is
+        // short of it is not made.
+        let off = (moves + wait - wanted.target).abs();
+        if off <= wanted.tolerance || off < lacks {
+            settled.parks = true;
+            settled.wait = Some(wait);
+            settled.time = moves + wait;
+            settled.status = Status::of(settled.time, wanted.target, wanted.tolerance);
+        }
+    }
+
+    /// How long a layer takes with its inner lines at `factor`.
+    fn at_factor(&self, pace: &Pace, reaches: &[Option<Reach>], factor: f64) -> f64 {
+        let speed = |line: usize, speed: f64| match pace.reach(line, reaches) {
+            Some(reach) if factor != 1.0 => (60.0 * reach.at(speed, factor)).round() / 60.0,
+            _ => speed,
+        };
+        if self.limits.is_some() {
+            pace.moves.seconds(speed)
+        } else {
+            (pace.moves.lengths())
+                .map(|(line, length, own)| length / speed(line, own))
+                .sum::<f64>()
+                + pace.waits
+        }
     }
 
     /// The slowdown each filament of a layer needs, and how long the layer
@@ -213,7 +358,7 @@ impl Clock {
         asked: &Asked,
     ) -> (Vec<Slowdown>, f64) {
         let none = || vec![Slowdown::NONE; asked.filaments.len()];
-        let pace = self.pace(start, laid);
+        let pace = self.pace(start, laid, false);
         let timing = pace.timing();
         let at_speeds = timing.seconds();
         if at_speeds > 1.1 * asked.longest {
@@ -313,6 +458,25 @@ impl Clock {
 }
 
 impl Pace {
+    /// How far the speed of a line of the text may be moved, `reaches` given
+    /// for each that may be slowed.
+    fn reach(&self, line: usize, reaches: &[Option<Reach>]) -> Option<Reach> {
+        self.order
+            .get(line)
+            .copied()
+            .flatten()
+            .and_then(|own| *reaches.get(own)?)
+    }
+
+    /// The speed of each move that may be retimed, and how far.
+    fn reaches<'a>(
+        &'a self,
+        reaches: &'a [Option<Reach>],
+    ) -> impl Iterator<Item = (f64, Reach)> + 'a {
+        (self.moves.lengths())
+            .filter_map(|(line, _, speed)| Some((speed, self.reach(line, reaches)?)))
+    }
+
     /// The layer reckoned at its lines' speeds.
     fn timing(&self) -> Timing {
         let mut timing = Timing {

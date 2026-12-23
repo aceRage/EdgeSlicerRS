@@ -3010,6 +3010,20 @@ provided stops the export with the variable's name.
   G-code is not retimed here. With absolute extrusion the reference reads
   the filament wrongly and slows such a print to 37m 35s; here it takes as
   long as with relative.
+- Every layer brought to one time (`consistent_layer_time` and its
+  companions; `crates/edge-gcode/src/even.rs`), in prints of one filament:
+  inner walls, sparse and solid fill and supports go faster or slower, the
+  outer wall never, and what a layer still lacks is waited off the print.
+  A layer that cannot reach the target sped up is left as it is. With no
+  target set the layers are laid once to see what they can reach, and the
+  target is worked out from that; where that takes too long it follows the
+  layers down, 2 % a layer. On a cone on the U1 all 44 layers have the
+  reference's status, their times within 0.05 s of its (0.24 s with no
+  wait), and the targets worked out are the same. Two things differ. A
+  layer short of the filament's minimum by less than a wait is worth is
+  slowed for the rest (the reference leaves one of 7.86 s where 8 are
+  asked); and the time tower (`consistent_layer_time_tower`) is not
+  printed yet: the time is waited instead, with a note.
 - Acceleration limits for Klipper are written with both `ACCEL_TO_DECEL`
   and `MINIMUM_CRUISE_RATIO`, as the reference writes them: current
   Klipper reads only the second.

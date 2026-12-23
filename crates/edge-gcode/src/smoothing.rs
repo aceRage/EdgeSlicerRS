@@ -100,6 +100,17 @@ impl Line {
 /// line, and its speed in mm/s.
 type Piece = (f64, f64);
 
+/// A layer's text as the smoothing will leave it ([`Smoother::ahead`]).
+pub(crate) struct Ahead {
+    pub(crate) text: Vec<u8>,
+    /// Where each line starts that may be slowed, and which of those of the
+    /// layer as laid it is a piece of.
+    pub(crate) free: Vec<usize>,
+    pub(crate) whose: Vec<usize>,
+    /// Where the timing starts.
+    pub(crate) from: usize,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Smoother {
     asked: RateSmoothing,
@@ -157,7 +168,7 @@ impl Smoother {
     /// A layer as it comes out by itself, before the cooling has slowed
     /// it: its text, where in that each line starts that the cooling is
     /// free to slow, and where what starts at `from` in `text` is now.
-    pub(crate) fn ahead(&self, text: &[u8], from: usize) -> (Vec<u8>, Vec<usize>, usize) {
+    pub(crate) fn ahead(&self, text: &[u8], from: usize) -> Ahead {
         let mut own = Self {
             lines: Vec::new(),
             areas: self.areas.clone(),
@@ -169,6 +180,8 @@ impl Smoother {
         let first = text[..from].iter().filter(|byte| **byte == b'\n').count();
         let mut out = Vec::new();
         let mut free = Vec::new();
+        let mut whose = Vec::new();
+        let mut marked = 0;
         let mut now = 0;
         for (number, line) in lines.iter().enumerate() {
             if number == first {
@@ -180,9 +193,16 @@ impl Smoother {
                 free.push(head);
                 let ends = (head..out.len() - 1).filter(|at| out[*at] == b'\n');
                 free.extend(ends.map(|at| at + 1));
+                whose.resize(free.len(), marked);
+                marked += 1;
             }
         }
-        (out, free, now)
+        Ahead {
+            text: out,
+            free,
+            whose,
+            from: now,
+        }
     }
 
     fn read(&mut self, text: &[u8]) {
@@ -605,7 +625,12 @@ mod tests {
         let text = lines(&[(1.0, 20.0, wall), (20.0, 100.0, wall), (1.0, 20.0, wall)]);
         let mut smoother = smoother(100.0, 5.0, false);
         let end = text.find("G1 X22").unwrap();
-        let (ahead, free, last) = smoother.ahead(text.as_bytes(), end);
+        let Ahead {
+            text: ahead,
+            free,
+            whose,
+            from: last,
+        } = smoother.ahead(text.as_bytes(), end);
         let out = smoothed(&mut smoother, &text);
         assert_eq!(
             out,
@@ -625,6 +650,8 @@ mod tests {
         assert_eq!(free.len(), 5);
         assert!(free.iter().all(|at| out[*at..].starts_with("G1 X")));
         assert_eq!((free[0], free[4]), (15, last));
+        // The long line in three.
+        assert_eq!(whose, [0, 1, 1, 1, 2]);
     }
 
     #[test]

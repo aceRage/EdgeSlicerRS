@@ -28,6 +28,7 @@ mod contour;
 mod cooling;
 mod copy_order;
 mod curled;
+mod even;
 mod fan_mover;
 mod fans;
 mod file_vars;
@@ -82,6 +83,7 @@ pub use calib::{
 pub use calib_draw::{HANDLE_SIZE as PA_HANDLE_SIZE, PaLine, PaPattern, Pen, pa_pattern};
 pub use contour::Contours;
 pub use edge_avoid::{Detour, Slices};
+pub use even::{ConsistentLayerTime, Evened, Wait};
 pub use fan_mover::FanTiming;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
@@ -355,6 +357,9 @@ pub struct Summary {
     pub slowed_layers: usize,
     /// Layers paused to make up a minimum layer time (`pause.rs`).
     pub paused_layers: usize,
+    /// How the layers brought to one time came out
+    /// (`consistent_layer_time`).
+    pub evened: Option<Evened>,
     pub tool_changes: usize,
 }
 
@@ -565,6 +570,40 @@ pub fn write_timed(
     regions: &[PrintSettings],
     spiral: &[bool],
 ) -> Result<(Summary, WriteTimings), GcodeError> {
+    let layout = (
+        layers, slices, scene, contours, codes, settings, regions, spiral,
+    );
+    let mut even = even::Run::of(layers, settings);
+    if let Some(run) = even.as_mut().filter(|run| run.asked.target.is_none()) {
+        // The target all the layers are brought to goes by what they can
+        // reach: they are laid once to see.
+        run.probes = Some(Vec::with_capacity(layers.len()));
+        let probed = pass(out, layout, even.take())?.2;
+        even = probed.map(even::Run::planned);
+    }
+    let (summary, timings, _) = pass(out, layout, even)?;
+    Ok((summary, timings))
+}
+
+/// What [`write_timed`] is given.
+type Layout<'a, 'b> = (
+    &'a [Layer<'b>],
+    &'a [Slices<'b>],
+    &'a SeamScene<'b>,
+    &'a Contours<'b>,
+    &'a [AtLayer],
+    &'a [PrintSettings],
+    &'a [PrintSettings],
+    &'a [bool],
+);
+
+/// [`write_timed`] once over; nothing is written where the layers are only
+/// looked into for the time they can be brought to (`even.rs`).
+fn pass(
+    out: &mut impl Write,
+    (layers, slices, scene, contours, codes, settings, regions, spiral): Layout<'_, '_>,
+    even: Option<even::Run>,
+) -> Result<(Summary, WriteTimings, Option<even::Run>), GcodeError> {
     let mut timings = WriteTimings::default();
     let started = Instant::now();
     let profiles = if contours.layers.len() == layers.len() {
@@ -911,6 +950,10 @@ pub fn write_timed(
         tool_changes_before: 0,
         slowdowns: Vec::new(),
         held_walls: Vec::new(),
+        even,
+        factor: None,
+        reaches: Vec::new(),
+        evens_out: false,
         wall_speeds: Vec::new(),
         last_use,
         file: FileInfo {
@@ -1037,7 +1080,13 @@ pub fn write_timed(
                 })
                 .collect(),
         ),
-        timer: writer.settings.layer_times.map(|asked| {
+        // Not over layers brought to one time already (GCode.cpp
+        // `_do_export`).
+        timer: (writer
+            .settings
+            .layer_times
+            .filter(|_| writer.even.is_none()))
+        .map(|asked| {
             layer_time::LayerTimer::new(
                 asked,
                 (settings.iter())
@@ -1212,6 +1261,13 @@ pub fn write_timed(
         writer.state.summary.seconds += smoother.longer;
         output.layer(layer, smoother.rest());
     }
+    if writer
+        .even
+        .as_ref()
+        .is_some_and(|even| even.probes.is_some())
+    {
+        return Ok((Summary::default(), timings, writer.even.take()));
+    }
     output.flush();
     // Where each layer starts, and how much later for the layers retimed.
     let mut later = 0.0;
@@ -1228,7 +1284,12 @@ pub fn write_timed(
     let started = Instant::now();
     let printed = output.whole.len();
     writer.out.clear();
+    let evened = writer.even.as_ref().map(even::Run::evened);
+    if let Some(even) = &writer.even {
+        writer.out.extend_from_slice(even.summary().as_bytes());
+    }
     let mut summary = writer.finish()?;
+    summary.evened = evened;
     output.between(&writer.out);
     let Output { whole, changes, .. } = output;
     summary.seconds_at_speeds = summary.seconds;
@@ -1508,7 +1569,7 @@ pub fn write_timed(
         summary.seconds_at_speeds
     )?;
     timings.estimate = started.elapsed();
-    Ok((summary, timings))
+    Ok((summary, timings, writer.even.take()))
 }
 
 /// A layer laid and written: its place in the print, and in its copy where
@@ -1956,6 +2017,9 @@ struct Motion {
     speed: f64,
     /// In mm/s²; zero leaves the printer's setting alone.
     acceleration: f64,
+    /// Whether it is slower than its path for what lies under it, and kept
+    /// so where layers are brought to one time (`even.rs`).
+    slowed: bool,
 }
 
 struct Writer<'a> {
@@ -2002,6 +2066,14 @@ struct Writer<'a> {
     /// printer rings at while the rest of the layer is slowed: those laid
     /// at the first speed or faster go at the second. Empty if none are.
     held_walls: Vec<Option<(f64, f64)>>,
+    /// Every layer brought to one time, where asked (`even.rs`); the factor
+    /// for the inner lines of the layer being laid, if it is one of those;
+    /// and how far the speed of each line of `free` may then be moved.
+    even: Option<even::Run>,
+    factor: Option<f64>,
+    reaches: Vec<Option<even::Reach>>,
+    /// Whether the pause laid out at the layer's end is the wait for that.
+    evens_out: bool,
     /// With `resonance_avoidance`, the speeds of the layer's outer walls
     /// that may be slowed, each with its filament.
     wall_speeds: Vec<(usize, f64)>,
@@ -4381,8 +4453,16 @@ impl Writer<'_> {
             Some((number, count)) => number + 1 == count,
             None => index + 1 == self.laid_layers,
         };
+        // One brought to the time all the layers are to take waits for that
+        // instead, where it may (`even.rs`).
+        let controlled = self.even.as_ref().filter(|even| even.controls(own));
+        let target = controlled.map(|even| even.target(index));
+        self.evens_out =
+            own > 0 && !last && controlled.is_some_and(|even| even.asked.wait != even::Wait::Off);
         self.pause_target = if own == 0 || last || s.spiral.is_some() {
             0.0
+        } else if self.evens_out {
+            target.unwrap_or(0.0).max(1.0)
         } else {
             (parts.iter())
                 .map(|part| {
@@ -4402,6 +4482,7 @@ impl Writer<'_> {
         self.held_walls.clear();
         self.measured.clear();
         self.measured_used = 0;
+        self.factor = target.map(|_| 1.0);
         self.body(own, parts, cursor)?;
         // The last spiral layer is laid again after itself, flat, and
         // the reference's cooling sees it twice (`spiral_vase.rs`).
@@ -4443,14 +4524,56 @@ impl Writer<'_> {
                 s.fan_cooling_layer_time.max(layer_time)
             })
             .fold(self.pause_target, f64::max);
+        let longest = match self.even {
+            // How long every layer takes is told in the end.
+            Some(_) => f64::INFINITY,
+            None => longest,
+        };
         let asked = clock::Asked { filaments, longest };
         let (mut slowdowns, mut seconds) = self.time_layer(start, tools, doubled, &asked);
+        // What the fans go by, and the wait the layer ends with.
+        let mut fanned = None;
+        let mut waits = None;
+        let mut said = None;
+        let controlled = target.is_some() && self.extruding;
+        if let (true, Some(target)) = (controlled, target) {
+            let wanted = self.wanted(target, &asked);
+            let off = seconds;
+            let mut probe = None;
+            if let Some(even) = &self.even
+                && even.probes.is_some()
+            {
+                probe = Some(self.probe(start, tools, &wanted, off));
+            } else {
+                let (raw, settled) = self.even_out(start, tools, &wanted);
+                seconds = settled.time;
+                fanned = Some(target);
+                waits = settled.parks.then_some(settled.wait).flatten();
+                said = Some(even::comment(raw, target, &settled));
+                if settled.factor != 1.0 {
+                    self.out.truncate(head);
+                    self.take_back(before.clone());
+                    self.factor = Some(settled.factor);
+                    self.body(own, parts, cursor)?;
+                }
+                if settled.factor < 1.0 {
+                    self.state.summary.slowed_layers += 1;
+                }
+                if let Some(even) = &mut self.even {
+                    even.added.count(&settled, off);
+                }
+            }
+            if let Some(probes) = self.even.as_mut().and_then(|even| even.probes.as_mut()) {
+                probes.extend(probe);
+            }
+            slowdowns.clear();
+        }
         // Slowed, an outer wall may come into the speeds the printer rings
         // at, which it was kept out of when laid: it is then held at the
         // top of them and the rest of the layer slowed more, or, where that
         // falls short, at the bottom (CoolingBuffer.cpp
         // `slow_down_layer_as_off`, Orca #17534).
-        if let Some(band) = s.resonance_avoidance {
+        if let Some(band) = s.resonance_avoidance.filter(|_| !controlled) {
             let ringing = self.ringing(&slowdowns, band);
             if ringing.iter().any(|rings| *rings) {
                 let wanted = 0.998 * seconds.min(asked.longest_layer_time());
@@ -4468,6 +4591,16 @@ impl Writer<'_> {
                 }
             }
         }
+        if let Some(even) = self.even.as_mut().filter(|_| !controlled) {
+            even.added.off += seconds;
+            if let Some(probes) = &mut even.probes {
+                probes.push(even::Probe {
+                    on: seconds,
+                    off: seconds,
+                    ..even::Probe::default()
+                });
+            }
+        }
         let slowed = slowdowns.iter().any(|slowdown| *slowdown != Slowdown::NONE);
         if slowed {
             self.out.truncate(head);
@@ -4479,9 +4612,15 @@ impl Writer<'_> {
             self.state.summary.slowed_layers += 1;
         }
         self.clock.remember(&self.out);
-        if self.pause_target > 0.0 && pause::settle(&mut self.out, head, seconds) {
+        let paused = if self.evens_out {
+            pause::settle_by(&mut self.out, head, |_| waits.map(pause::wait))
+        } else {
+            self.pause_target > 0.0 && pause::settle(&mut self.out, head, seconds)
+        };
+        if paused {
             self.state.summary.paused_layers += 1;
         }
+        self.factor = None;
 
         // The fans, now that the layer's time is known: its first
         // filament's ahead of the layer, where the reference sets them.
@@ -4492,8 +4631,12 @@ impl Writer<'_> {
             Vec::new()
         };
         let number = self.number(own);
-        let speeds = |tool: usize| fans::Speeds::of(&all[tool], number, seconds);
-        let text = std::mem::take(&mut self.out);
+        let fanned = fanned.unwrap_or(seconds);
+        let speeds = |tool: usize| fans::Speeds::of(&all[tool], number, fanned);
+        let mut text = std::mem::take(&mut self.out);
+        if let Some(said) = said {
+            text.splice(0..0, said.into_bytes());
+        }
         self.out = fans::settle(&text, &times, tools, &mut self.state.fans, &speeds);
         Ok(())
     }
@@ -4520,7 +4663,7 @@ impl Writer<'_> {
         let smoothed =
             (self.smoother.as_ref()).map(|smoother| smoother.ahead(&self.out, self.timed_from));
         let (text, free, from) = match &smoothed {
-            Some((text, free, from)) => (text.as_slice(), free.as_slice(), *from),
+            Some(ahead) => (ahead.text.as_slice(), ahead.free.as_slice(), ahead.from),
             None => (self.out.as_slice(), self.free.as_slice(), self.timed_from),
         };
         let laid = clock::Laid {
@@ -4531,6 +4674,83 @@ impl Writer<'_> {
             tools,
         };
         self.clock.cool(start, &laid, asked)
+    }
+
+    /// What a layer is to be brought to.
+    fn wanted(&self, target: f64, asked: &clock::Asked) -> even::Wanted {
+        let own = self.even.as_ref().map(|even| even.asked);
+        even::Wanted {
+            target,
+            tolerance: own.map_or(0.0, |own| own.tolerance),
+            speedup: own.map_or(0.0, |own| own.speedup),
+            slowdown: own.map_or(0.0, |own| own.slowdown),
+            floor: asked.longest_layer_time(),
+            least: 1.0,
+        }
+    }
+
+    /// Hands `with` the clock, the layer just laid and how far each of its
+    /// lines may be retimed, all of it as the smoothing will leave it.
+    fn retimed<T>(
+        &self,
+        tools: fans::Tools<'_>,
+        with: impl FnOnce(&clock::Laid<'_>, &[Option<even::Reach>]) -> T,
+    ) -> T {
+        let smoothed =
+            (self.smoother.as_ref()).map(|smoother| smoother.ahead(&self.out, self.timed_from));
+        match &smoothed {
+            Some(ahead) => {
+                let reaches: Vec<_> = (ahead.whose.iter())
+                    .map(|whose| self.reaches.get(*whose).copied().flatten())
+                    .collect();
+                let laid = clock::Laid {
+                    text: &ahead.text,
+                    free: &ahead.free,
+                    from: ahead.from,
+                    twice: false,
+                    tools,
+                };
+                with(&laid, &reaches)
+            }
+            None => {
+                let laid = clock::Laid {
+                    text: &self.out,
+                    free: &self.free,
+                    from: self.timed_from,
+                    twice: false,
+                    tools,
+                };
+                with(&laid, &self.reaches)
+            }
+        }
+    }
+
+    /// The layer just laid brought to one time: how long it takes as laid,
+    /// and what it is brought to.
+    fn even_out(
+        &self,
+        start: clock::Start,
+        tools: fans::Tools<'_>,
+        wanted: &even::Wanted,
+    ) -> (f64, even::Settled) {
+        let waits = (self.even.as_ref()).is_some_and(|even| even.asked.wait != even::Wait::Off);
+        self.retimed(tools, |laid, reaches| {
+            self.clock.even(start, laid, reaches, wanted, waits)
+        })
+    }
+
+    /// What the layer just laid could be brought to; `off` is how long it
+    /// takes with none of that.
+    fn probe(
+        &self,
+        start: clock::Start,
+        tools: fans::Tools<'_>,
+        wanted: &even::Wanted,
+        off: f64,
+    ) -> even::Probe {
+        self.retimed(tools, |laid, reaches| {
+            self.clock.probe(start, laid, reaches, wanted, off)
+        })
     }
 
     /// For each filament, whether being slowed brings one of its outer
@@ -4547,6 +4767,7 @@ impl Writer<'_> {
     /// Everything the layer prints, each filament's part in turn.
     fn body(&mut self, index: usize, parts: &[Layer<'_>], cursor: usize) -> Result<(), GcodeError> {
         self.free.clear();
+        self.reaches.clear();
         self.wall_speeds.clear();
         self.timed_from = 0;
         self.tool_changes_before = self.state.tool_changes;
@@ -4928,9 +5149,20 @@ impl Writer<'_> {
             exclusions: s.bed_exclusions.clone(),
         };
         let from = [unscaled(at.x), unscaled(at.y)];
-        let Some(park) = sites.park_point(s.pause_park, from, current) else {
+        // A layer brought to one time waits over the prime tower where it
+        // may, else where the pause parks.
+        let even = self.even.as_ref().filter(|_| self.evens_out);
+        let over_tower = even
+            .filter(|even| even.asked.wait == even::Wait::PrimeTower && current.is_none())
+            .and_then(|_| sites.over_tower());
+        let park = over_tower.or_else(|| sites.park_point(s.pause_park, from, current));
+        let Some(park) = park else {
             return Ok(());
         };
+        // Pulled back further there, and given back there before the way
+        // back (GCodeWriter.cpp `park_and_return`, `extra_retract`).
+        let further = (even.map(|even| even.asked.wait_retract))
+            .filter(|length| *length > 1e-4 && s.firmware_retraction.is_none());
         let nominal = self.state.z;
         let clearance = s.z_hop.max(1.0);
         let mut park_z = head_z.max(nominal + clearance);
@@ -4971,12 +5203,25 @@ impl Writer<'_> {
             "G1 X{x:.3} Y{y:.3} F{:.0}\n",
             feed(s.travel_speed)
         ));
-        let mut back = format!(
+        let mut back = String::new();
+        if let Some(length) = further {
+            let back_speed = if s.deretraction_speed > 0.0 {
+                s.deretraction_speed
+            } else {
+                s.retraction_speed
+            };
+            there.push_str(&format!(
+                "G1 E-{length:.5} F{:.0}\n",
+                feed(s.retraction_speed)
+            ));
+            back.push_str(&format!("G1 E{length:.5} F{:.0}\n", feed(back_speed)));
+        }
+        back.push_str(&format!(
             "G1 X{:.3} Y{:.3} F{:.0}\n",
             self.gcode_x(at),
             self.gcode_y(at),
             feed(s.travel_speed)
-        );
+        ));
         if lift {
             back.push_str(&format!("G1 Z{head_z:.3} F{:.0}\n", feed(s.z_speed)));
         }
@@ -7089,7 +7334,17 @@ impl Writer<'_> {
             // `F = speed * 60`).
             let speed = if set == own { motion.speed } else { set / 60.0 };
             self.fan_over_air(fan)?;
-            self.extrude(to, role, flow, Motion { speed, ..motion })?;
+            let slowed = set < own - 60.0;
+            self.extrude(
+                to,
+                role,
+                flow,
+                Motion {
+                    speed,
+                    slowed,
+                    ..motion
+                },
+            )?;
         }
         Ok(())
     }
@@ -7344,10 +7599,12 @@ impl Writer<'_> {
             Some(limit) => Motion {
                 speed: speed.min(limit.speed),
                 acceleration: own.min(limit.acceleration),
+                slowed: false,
             },
             None => Motion {
                 speed,
                 acceleration: own,
+                slowed: false,
             },
         }
     }
@@ -8205,13 +8462,29 @@ impl Writer<'_> {
         } else {
             (own, held)
         };
-        let speed = if held { own } else { self.slowed(own) };
         let short = s.small_area.as_ref().filter(|_| self.state.short_lines);
         let share = share
             * short.map_or(1.0, |model| model.share(length))
             * contoured.as_ref().map_or(1.0, |contoured| contoured.flow);
         let volume = length * flow.mm3_per_mm() * ratios * share;
         let feed = volume / self.filament_area;
+        let speed = match self.factor {
+            _ if held => own,
+            // A layer brought to one time is retimed by its inner lines, and
+            // slowed no other way.
+            Some(factor) => {
+                let scaled = contoured.as_ref().is_some_and(|c| c.speed.is_some());
+                let reach = (even::inner(role) && !motion.slowed && !scaled)
+                    .then(|| {
+                        let melts = s.filament_max_volumetric_speed;
+                        even::Reach::of(own, volume / length, melts, s.slow_down_min_speed)
+                    })
+                    .flatten();
+                self.reaches.push(reach);
+                reach.map_or(own, |reach| reach.at(own, factor))
+            }
+            None => self.slowed(own),
+        };
         self.mark_advance(role, flow, motion);
         self.feed(speed);
         if !held {

@@ -5,6 +5,7 @@ use edge_geom::Point2;
 use edge_template::{Value, Variables};
 
 use crate::{
+    even::{ConsistentLayerTime, Wait},
     fan_mover::FanTiming,
     layer_time::{LayerTimeMode, LayerTimes},
     scarf::Scarf,
@@ -400,6 +401,10 @@ pub struct PrintSettings {
     /// How far apart the times of neighbouring layers may be
     /// (`layer_time_speed_smoothing`), where asked; not in spiral vase mode.
     pub layer_times: Option<LayerTimes>,
+    /// Every layer brought to one time instead (`consistent_layer_time`,
+    /// `even.rs`), where asked; not in spiral vase mode nor printing object
+    /// by object.
+    pub even: Option<ConsistentLayerTime>,
     /// Speed of the skirt; zero for the usual speeds.
     pub skirt_speed: f64,
     /// Speeds of a support's sparse body and of its dense top.
@@ -874,6 +879,7 @@ impl Default for PrintSettings {
             fan_timing: None,
             rate_smoothing: None,
             layer_times: None,
+            even: None,
             skirt_speed: 50.0,
             support_speed: 80.0,
             support_interface_speed: 80.0,
@@ -1399,6 +1405,50 @@ impl PrintSettings {
             }
             None => None,
         };
+        // ConsistentLayerTime.cpp `consistent_layer_time_effective_target`:
+        // off in spiral vase mode and object by object.
+        let even = if flag("consistent_layer_time", false)?
+            && !flag("spiral_mode", false)?
+            && settings.text("print_sequence") != Some("by object")
+        {
+            let share = |key: &str, default: f64| -> Result<f64, ConfigError> {
+                Ok(match settings.float_or_percent(key)? {
+                    Some(FloatOrPercent::Percent(value) | FloatOrPercent::Value(value)) => {
+                        value / 100.0
+                    }
+                    None => default,
+                })
+            };
+            let number = |key: &str, default: f64| -> Result<f64, ConfigError> {
+                Ok(settings.float(key)?.unwrap_or(default))
+            };
+            Some(ConsistentLayerTime {
+                target: settings
+                    .float("consistent_layer_time_target")?
+                    .filter(|target| *target > 0.0),
+                tolerance: number("consistent_layer_time_tolerance", 2.0)?,
+                start_layer: number("consistent_layer_time_start_layer", 2.0)?.max(1.0) as usize,
+                speedup: share("consistent_layer_time_max_speedup", 0.5)?,
+                slowdown: share("consistent_layer_time_max_slowdown", 1.0)?,
+                share: share("consistent_layer_time_auto_percentile", 0.9)?.clamp(0.01, 1.0),
+                increase: share("consistent_layer_time_max_time_increase", 1.0)?,
+                wait: match settings.text("consistent_layer_time_wait") {
+                    Some("off") => Wait::Off,
+                    Some("away") => Wait::Away,
+                    None | Some("prime_tower") => Wait::PrimeTower,
+                    Some(other) => {
+                        return Err(ConfigError::BadValue {
+                            key: "consistent_layer_time_wait".into(),
+                            found: other.to_owned(),
+                            expected: "off, prime_tower or away",
+                        });
+                    }
+                },
+                wait_retract: number("consistent_layer_time_wait_retract", 0.0)?.max(0.0),
+            })
+        } else {
+            None
+        };
         // PressureEqualizer.cpp, its constructor.
         // A filament's own overhang speeds in place of the process's, all
         // of them at once (PrintConfig.cpp `filament_overhang_override`).
@@ -1868,6 +1918,7 @@ impl PrintSettings {
             .map(|timing| timing.with_floor(part_fan_floor)),
             rate_smoothing,
             layer_times,
+            even,
             skirt_speed: number("skirt_speed", defaults.skirt_speed)?,
             support_speed: number("support_speed", defaults.support_speed)?,
             support_interface_speed: number(

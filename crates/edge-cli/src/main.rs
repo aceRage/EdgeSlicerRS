@@ -1116,6 +1116,27 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
                 summary.slowed_layers
             );
         }
+        if let Some(even) = &summary.evened {
+            println!(
+                "layer times brought to {:.1} s{}: {} within the tolerance, {} longer, {} shorter; {:.0} s \
+                 added{}",
+                even.target,
+                match (even.automatic, even.ramp) {
+                    (true, true) => " (automatic, following the layers down to save time)",
+                    (true, false) => " (automatic)",
+                    _ => "",
+                },
+                even.within,
+                even.long,
+                even.short,
+                even.longer,
+                if even.over_budget {
+                    ", more than consistent_layer_time_max_time_increase allows"
+                } else {
+                    ""
+                }
+            );
+        }
     }
 
     if let Some(path) = args.svg {
