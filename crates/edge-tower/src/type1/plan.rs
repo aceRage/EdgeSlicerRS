@@ -1207,10 +1207,14 @@ pub(crate) fn valid_last_layer(
 /// print starts with (WipeTower.cpp `plan_toolchange` for each, then
 /// `generate` up to the layers' laying: `plan_tower_new`, `set_rib_offset`).
 pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Result<Plan, PlanError> {
+    // What is not done yet is all about how filament is changed: a tower
+    // that only wipes the nozzle, for the photos of a print in one filament,
+    // needs none of it.
+    let changes = layers.iter().any(|layer| !layer.changes.is_empty());
     // A printer whose rack hotends count as extruders (H3C) has its
     // racks' machinery (idle cooling, heater-off changes, the H3C's
     // ladder and merged slabs) not ported; nor more than two nozzles.
-    if settings.hotend_as_extruder || settings.nozzles > 2 {
+    if changes && (settings.hotend_as_extruder || settings.nozzles > 2) {
         let what = if settings.hotend_as_extruder {
             "a printer whose rack hotends count as extruders (H3C)".to_owned()
         } else {
@@ -1227,14 +1231,14 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
             "the Type 1 tower is not supported on {what} yet; {instead}"
         )));
     }
-    if settings.mixed_extruders {
+    if changes && settings.mixed_extruders {
         return Err(PlanError::Unsupported(
             "a filament switcher on extruders of two kinds: the extra cooling before the tower \
              (Bambu's 10 °C) is not done yet; turn the prime tower off to slice this print"
                 .to_owned(),
         ));
     }
-    if settings.side_scrape {
+    if changes && settings.side_scrape {
         return Err(PlanError::Unsupported(
             "prime_tower_side_scrape: scraping the nozzle on the tower's side is not done yet; \
              turn it off (Prime tower: Side scrape)"

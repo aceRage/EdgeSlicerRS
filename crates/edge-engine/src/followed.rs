@@ -236,9 +236,10 @@ mod tests {
     }
 
     #[test]
-    fn a_smooth_timelapse_in_one_filament_is_said_not_to_be_printed() {
-        // The reference lays a prime tower for the photos of a part in one
-        // filament; none is laid here. A raft is, with supports or not.
+    fn a_photo_tower_that_is_not_printed_is_said() {
+        // For the photos of a part in one filament only Bambu's tower is
+        // laid, on every layer; the reference begins the other and leaves
+        // it at its first layer. A raft is laid, with supports or not.
         let asked_for = asked(
             r#"{"raft_layers": "3", "enable_support": "0",
                 "timelapse_type": "1", "enable_prime_tower": "1"}"#,
@@ -252,6 +253,13 @@ mod tests {
                 "timelapse_type \"1\": no prime tower is printed for the photos of a print in one filament"
             ]
         );
+        // Bambu's stands, and there is nothing to say.
+        let bambus = asked(
+            r#"{"raft_layers": "3", "wipe_tower_type": "type1",
+                "timelapse_type": "1", "enable_prime_tower": "1"}"#,
+        );
+        assert_eq!(bambus.refused, None);
+        assert_eq!(bambus.notes_on("timelapse_type").count(), 0);
         // Without a prime tower the reference lays none for the photos
         // either.
         let other = asked(

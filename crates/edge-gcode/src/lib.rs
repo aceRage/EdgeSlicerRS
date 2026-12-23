@@ -5338,10 +5338,8 @@ impl Writer<'_> {
     /// Whether the printer takes its timelapse picture where each layer
     /// reaches farthest from the camera (`farthest_point_timelapse`,
     /// Bambu Studio 2.8; GCode.cpp `process_layer`): a Bambu Lab printer
-    /// of one nozzle that is not a bed-slinger, in the traditional
-    /// timelapse (`timelapse_type` 0). Two-nozzle printers, the only
-    /// others the reference does it on, are refused here; a smooth
-    /// timelapse's tower is not done.
+    /// that is not a bed-slinger, in the traditional timelapse
+    /// (`timelapse_type` 0).
     fn farthest_timelapse(&self) -> bool {
         let on = |name: &str| {
             self.variables

@@ -2413,4 +2413,28 @@ mod tests {
             assert!(!grid, "layer {layer} has no fill");
         }
     }
+
+    #[test]
+    fn a_tower_for_the_photos_alone_is_its_wall_on_every_layer() {
+        // One filament: nothing is purged, and what is not done yet for
+        // changes, here on four nozzles, does not stand in its way.
+        let s = settings(
+            r#", "timelapse_type": "1", "prime_tower_side_scrape": "1",
+                "nozzle_diameter": ["0.4", "0.4", "0.4", "0.4"]"#,
+        );
+        let mut input = layers(4);
+        assert!(plan(&s, &input, 0).is_err());
+        for layer in &mut input {
+            layer.changes.clear();
+        }
+        let planned = plan(&s, &input, 0).unwrap();
+        let visits = lay(&planned, &s).unwrap();
+        assert_eq!(visits.len(), 4);
+        for (layer, visits) in visits.iter().enumerate() {
+            assert!(!visits.is_empty(), "layer {layer} lays its wall");
+            assert!(visits.iter().all(|visit| !visit.is_tool_change));
+            let grid = (visits.iter()).any(|v| v.gcode.contains("CP EMPTY GRID START"));
+            assert!(!grid, "layer {layer} has no fill");
+        }
+    }
 }

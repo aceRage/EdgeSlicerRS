@@ -2019,9 +2019,9 @@ Known gap: typed settings (values are text until a stage needs them).
     (`prime_tower_rib_wall`, `prime_tower_rib_width`,
     `prime_tower_extra_rib_length`, `prime_tower_fillet_wall`,
     `prime_tower_max_speed`) are read for it, as the reference reads
-    them from a Bambu project. Not done, each said in a note where set:
-    a smooth timelapse's tower on every layer, sparse layers combined
-    into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
+    them from a Bambu project. In a smooth timelapse it stands on every
+    layer, for a print in one filament too (below). Not done, each said
+    in a note where set: sparse layers combined into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
     the tower's own
     acceleration (`prime_tower_acceleration`) and tower interfaces
     (`wipe_tower_interface_*`, `enable_tower_interface_features`). A
@@ -2810,7 +2810,22 @@ support's), with nothing pulled back and the template told
 `timelapse_inline_photo` and `farthest_point_timelapse_enabled`; on a
 layer with nothing to measure from, before anything is laid; and where
 no move gets there, at the layer's end. Nothing of it needs the prime
-tower.
+tower. An arc that passes the point is broken there for the picture. The
+reference looks at where an arc ends only, so that a round part's is taken
+there, on its near side as often as not; before, this engine left the
+part for it, as no move ended close enough.
+
+In a smooth timelapse the photo is taken before the nozzle wipes on the
+prime tower, which stands on every layer for it, in one filament as well
+(Print.cpp `has_wipe_tower`, `_make_wipe_tower`): with nothing to purge it
+is its wall, as small as its height allows, laid after the photo and
+before the part. Against the reference, parts of 9 and 10 mm in one
+filament: on the P2S 116.29 mm of filament on both sides, the X2D and the
+H2C 90.54, the H2D 297.70, the A1 and the X1C 347.82, the H2S 104.49, the
+U1 with this tower 169.70, the same on every layer, at the same place and
+in the same turn. Only Bambu's tower (`wipe_tower_type` Type 1): of the
+other the reference lays the first layer and no more. Here none of that one
+is laid, nor of Bambu's in vase mode, and a note says so.
 
 On a Bambu Lab printer of two nozzles (the H2D, 2026-11-19;
 `crates/edge-gcode/src/timelapse.rs`, GCode.cpp `process_layer`,
@@ -3295,7 +3310,8 @@ first of the two purposely different below:
   internal bridge, as in the reference; it was ordinary solid fill.
 - `raft_layers` with supports off, and `timelapse_type` 1 (smooth) in one
   filament: the reference lays the raft, and a prime tower for the photos.
-  Rafts are printed since; the tower is not, and a note says so.
+  Both are printed since, the tower where it is Bambu's; of the other the
+  reference lays one layer, and a note says that there is none here.
 - A wall over air was as wide as the inner walls, whatever laid it. With
   walls of changing width it now keeps its own, less what `bridge_flow`
   takes off, and a vase's is as wide as an inner wall would be, though it

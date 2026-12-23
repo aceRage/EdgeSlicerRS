@@ -1112,4 +1112,36 @@ mod tests {
         assert!((across - 22.75).abs() < 1e-4, "{across}");
         assert!((within - 21.5).abs() < 1e-4, "{within}");
     }
+
+    #[test]
+    fn a_tower_for_the_photos_alone_is_as_small_as_its_height_allows() {
+        // One filament purges nothing: only Bambu's tower stands for it,
+        // and only in a smooth timelapse (WipeTowerEstimate.cpp).
+        let size = |kind: &str, smooth: &str, spiral: &str, wall: &str, height: f64| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_width": "35",
+                    "wipe_tower_type": "{kind}", "timelapse_type": "{smooth}",
+                    "spiral_mode": "{spiral}", "wipe_tower_wall_type": "{wall}"}}"#
+            ));
+            let ground = Ground {
+                filaments: vec![0],
+                height,
+                ..ground()
+            };
+            estimated_size(&settings, &tower, &ground).unwrap()
+        };
+        assert_eq!(size("type2", "1", "0", "rectangle", 9.0), None);
+        assert_eq!(size("type1", "0", "0", "rectangle", 9.0), None);
+        assert_eq!(size("type1", "1", "1", "rectangle", 9.0), None);
+        // `WipeTower::get_limit_depth_by_height`: 5 mm deep up to 5 mm
+        // tall, 20 mm at 100 mm, in between in proportion.
+        let low = size("type1", "1", "0", "rectangle", 4.0).unwrap();
+        let tall = size("type1", "1", "0", "rectangle", 100.0).unwrap();
+        assert!((low.1 - 5.0).abs() < 0.01, "{low:?}");
+        assert!((tall.1 - 20.0).abs() < 0.01, "{tall:?}");
+        // Behind ribs it is a square of that depth, ribs aside.
+        let ribs = size("type1", "1", "0", "rib", 100.0).unwrap();
+        assert!(ribs.0 >= 20.0 && (ribs.0 - ribs.1).abs() < 0.01, "{ribs:?}");
+        assert!(ribs.0 < 35.0, "{ribs:?}");
+    }
 }
