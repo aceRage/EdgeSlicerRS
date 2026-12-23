@@ -7874,3 +7874,113 @@ fn moves_within_one_island_of_support_are_not_retracted() {
     assert_eq!(retracted(Role::SupportInterface, 9.0, &islands), 1);
     assert_eq!(retracted(Role::Support, 21.0, &islands), 1);
 }
+
+#[test]
+fn a_layers_number_is_the_same_before_its_change_as_after() {
+    // `_ON_LAYER_CHANGE LAYER={layer_num + 1}` starts from 1.
+    let settings = profile(&[
+        ("before", "B{layer_num + 1}"),
+        ("after", "A{layer_num + 1}"),
+    ]);
+    let text = printed(3, &settings);
+    let told: Vec<&str> = (text.lines())
+        .filter(|line| matches!(line.as_bytes(), [b'A' | b'B', b'0'..=b'9']))
+        .collect();
+    assert_eq!(told, ["B1", "A1", "B2", "A2", "B3", "A3"]);
+}
+
+#[test]
+fn a_template_is_told_where_the_nozzle_is_and_heard_on_it() {
+    let settings = profile(&[
+        (
+            "start",
+            "; at {position[0]} {position[1]} {position[2]}, lift {zhop}",
+        ),
+        ("filament_start", "; filament {filament_extruder_id}"),
+        ("end", "G1 Z{position[2] + 3}"),
+    ]);
+    let text = printed(3, &settings);
+    assert!(text.contains("\n; at 0 0 0, lift 0\n"));
+    assert!(text.contains("\n; filament 0\n"));
+    let height = text
+        .lines()
+        .take_while(|line| *line != "; filament end gcode")
+        .filter(|line| line.starts_with("G1 ") && !line.contains("Z3.6"))
+        .filter_map(|line| {
+            line.split(" Z")
+                .nth(1)?
+                .split(' ')
+                .next()?
+                .parse::<f64>()
+                .ok()
+        })
+        .last()
+        .unwrap();
+    assert!(
+        text.contains(&format!("\nG1 Z{}\n", height + 3.0)),
+        "{height}"
+    );
+    // One that resizes it is refused.
+    let wrong = profile(&[("start", "{position = (1, 2)}")]);
+    let mut out = Vec::new();
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    assert!(write(&mut out, &one_layer(&loops, &[0..1], &[]), &wrong).is_err());
+}
+
+#[test]
+fn a_retraction_a_template_says_it_left_is_made_up_for() {
+    // Prusa's `filament_multitool_ramming` profiles: the start G-code
+    // leaves the filament pulled back and says by how much.
+    let start = |text: &str| printed(1, &profile(&[("start", text)]));
+    let told = start("G1 E-2.5 F2400\n{e_retracted[0] = 2.5}");
+    let first = |text: &str| -> String {
+        (text.lines())
+            .skip_while(|line| !line.starts_with(";LAYER_CHANGE"))
+            .find(|line| line.starts_with("G1 E"))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(first(&told).starts_with("G1 E2.5"), "{}", first(&told));
+    assert!(!first(&start("G1 E-2.5 F2400")).starts_with("G1 E2.5"));
+}
+
+#[test]
+fn a_template_is_told_the_plastic_laid_so_far() {
+    let mut settings = profile(&[
+        ("start", "; start {extruded_weight_total}"),
+        ("end", "; end {extruded_volume[0]} {extruded_weight[0]}"),
+    ]);
+    settings.filament_density = Some(1.25);
+    let (text, summary) = printed_with_summary(3, &settings);
+    assert!(text.contains("\n; start 0\n"));
+    let end = text
+        .lines()
+        .find_map(|line| line.strip_prefix("; end "))
+        .unwrap();
+    let told: Vec<f64> = end.split(' ').map(|n| n.parse().unwrap()).collect();
+    let volume = summary.filament_mm * PI * (settings.filament_diameter / 2.0).powi(2);
+    assert!((told[0] - volume).abs() < 0.01, "{told:?} {volume}");
+    assert!(
+        (told[1] - volume * 1.25e-3).abs() < 1e-4,
+        "{told:?} {volume}"
+    );
+}
+
+#[test]
+fn tools_kept_hot_all_take_the_second_layers_temperature() {
+    // With nothing to keep an idle tool from oozing it is not cooled, so it
+    // changes with the one in use (an INDX's `M104 S215 T0` beside T1's).
+    let changes = |delta: Option<f64>| {
+        let settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+            standby_temperature_delta: delta,
+            ..tool
+        });
+        let text = in_filaments(&[&[0, 1], &[1], &[1]], &settings).0;
+        text.lines()
+            .filter(|line| *line == "M104 S210 T0" || *line == "M104 S240 T1")
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(changes(None), ["M104 S210 T0", "M104 S240 T1"]);
+    assert_eq!(changes(Some(-150.0)), ["M104 S240 T1"]);
+}

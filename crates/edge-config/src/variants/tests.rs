@@ -332,3 +332,20 @@ fn an_extruder_reads_its_own_variants_entry() {
     assert_eq!(entry(&["Standard", "Standard"], 2, 1), 1);
     assert_eq!(entry(&["Standard", "Standard"], 1, 1), 0);
 }
+
+#[test]
+fn a_filaments_one_value_is_its_own_where_the_preset_writes_no_list() {
+    let preset = |density: &str| {
+        Settings::from_json(&format!(
+            r#"{{"filament_diameter": "1.75", "filament_density": "{density}"}}"#
+        ))
+        .unwrap()
+    };
+    let (a, b) = (preset("1.24"), preset("1.04"));
+    let (both, _) = for_filaments(&[("a", &a), ("b", &b)], 2, &[]);
+    assert_eq!(both.texts("filament_diameter").unwrap(), ["1.75", "1.75"]);
+    assert_eq!(both.texts("filament_density").unwrap(), ["1.24", "1.04"]);
+    // One filament's settings stay as its preset writes them.
+    let (one, _) = for_filaments(&[("a", &a)], 1, &[]);
+    assert_eq!(one.text("filament_diameter"), Some("1.75"));
+}

@@ -18,7 +18,7 @@
 
 use edge_clip::Join;
 use edge_config::Settings;
-use edge_geom::{ExPolygon, Point2, Polygon, convex_hull, scaled};
+use edge_geom::{ExPolygon, Point2, convex_hull, scaled};
 use edge_mesh::Mesh;
 
 use crate::Failure;
@@ -56,70 +56,6 @@ fn clearance_radius(settings: &Settings) -> Result<f64, Failure> {
         return Ok(max);
     }
     Ok(settings.float("extruder_clearance_radius")?.unwrap_or(0.0))
-}
-
-/// The bed's excluded areas (PrintConfig.cpp `bed_exclude_area_polygons`):
-/// each four points a box where they all make boxes, else one outline.
-fn excluded(settings: &Settings) -> Result<Vec<ExPolygon>, Failure> {
-    let points: Vec<(f64, f64)> = settings
-        .texts("bed_exclude_area")
-        .unwrap_or_default()
-        .iter()
-        .flat_map(|text| text.split(','))
-        .filter_map(|point| {
-            let (x, y) = point.trim().split_once('x')?;
-            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
-        })
-        .collect();
-    if points.len() < 3 {
-        return Ok(Vec::new());
-    }
-    let rectangle = |group: &[(f64, f64)]| {
-        // PrintConfig.cpp `exclude_group_is_rectangle`: four corners,
-        // each edge along an axis.
-        (0..4).all(|i| {
-            let (a, b) = (group[i], group[(i + 1) % 4]);
-            a.0 == b.0 || a.1 == b.1
-        })
-    };
-    let ring = |corners: &[(f64, f64)]| Polygon {
-        points: corners
-            .iter()
-            .map(|(x, y)| Point2::from_mm(*x, *y))
-            .collect(),
-    };
-    if points.len() >= 4
-        && points
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|group| rectangle(group))
-    {
-        let mut out = Vec::new();
-        for group in points.as_chunks::<4>().0 {
-            let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-            for (x, y) in group {
-                lo = (lo.0.min(*x), lo.1.min(*y));
-                hi = (hi.0.max(*x), hi.1.max(*y));
-            }
-            if hi.0 - lo.0 < 1e-6 || hi.1 - lo.1 < 1e-6 {
-                continue;
-            }
-            out.push(ExPolygon {
-                contour: ring(&[lo, (hi.0, lo.1), hi, (lo.0, hi.1)]),
-                holes: Vec::new(),
-            });
-        }
-        return Ok(out);
-    }
-    let mut outline = ring(&points);
-    if outline.signed_area_mm2() < 0.0 {
-        outline.points.reverse();
-    }
-    Ok(edge_clip::union_ex(&[ExPolygon {
-        contour: outline,
-        holes: Vec::new(),
-    }])?)
 }
 
 /// What the check knows of one copy (`print_instance_info`).
@@ -162,7 +98,8 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
     } else {
         0.5 * clearance_radius(settings)? - 0.1
     };
-    let excluded = excluded(settings)?;
+    let points = settings.texts("bed_exclude_area").unwrap_or_default();
+    let excluded = crate::excluded::areas(&crate::excluded::points(points))?;
     let mut said: Vec<String> = Vec::new();
     let mut infos: Vec<Info> = Vec::with_capacity(copies.len());
     for (at, copy) in copies.iter().enumerate() {
@@ -541,6 +478,7 @@ mod tests {
             parts: Vec::new(),
             plate: 0,
             first_layer_sequence: Vec::new(),
+            plate_name: String::new(),
             plate_settings: Default::default(),
             bounds: ([20.0, 90.0, 0.0], [140.0, 110.0, 8.0]),
             placed: true,
