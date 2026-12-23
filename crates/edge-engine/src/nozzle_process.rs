@@ -1081,19 +1081,6 @@ pub(crate) fn fill(
             return Err(refuse(&format!("{key} ({what}) is not followed yet")));
         }
     }
-    // Support printed in a filament of its own takes that filament's
-    // nozzle's width for its lines (PrintObject.cpp l.4510, Flow.cpp l.265);
-    // not done here.
-    let support = settings.flag("enable_support")? == Some(true)
-        || settings.integer("raft_layers")?.unwrap_or(0) > 0;
-    for key in ["support_filament", "support_interface_filament"] {
-        if support && settings.integer(key)?.unwrap_or(0) > 0 {
-            return Err(refuse(&format!(
-                "support printed in a filament of its own ({key}) is not laid at its nozzle's \
-                 line width yet; leave it at the default (0)"
-            )));
-        }
-    }
     let Some(profiles) = profiles else {
         return Err(refuse(
             "each nozzle prints with a process of its own size, picked from the vendor's \
@@ -1940,31 +1927,54 @@ pub(crate) struct Laying {
     pub size: usize,
 }
 
-/// How each of `walls`, the filaments (from 1) that lay walls, lays them
-/// where some nozzle takes several layers together; none where every one
-/// prints every layer. `used` is every filament that prints (PrintObject.cpp
-/// `compute_adaptive_merge_groups`).
+/// The filaments (from 1) of a whole plate, which how a nozzle lays any of
+/// its objects goes by.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OnPlate {
+    /// Every one that prints.
+    pub used: Vec<usize>,
+    /// Those that lay walls: the finest nozzle among them is the one the
+    /// others are measured by (PrintObject.cpp `plate_wall_filament_ids`).
+    pub walls: Vec<usize>,
+}
+
+/// How each of `walls`, the filaments that lay the walls of objects of
+/// `layer_height`, lays them where some nozzle takes several layers
+/// together; none where every one prints every layer. `plate` is what
+/// prints beside them (PrintObject.cpp `compute_adaptive_merge_groups`).
 pub(crate) fn merging(
     settings: &Settings,
+    plate: &OnPlate,
     walls: &[usize],
-    used: &[usize],
+    layer_height: f64,
+) -> Result<Option<Vec<Laying>>, Failure> {
+    let merges = |layings: &Vec<Laying>| layings.iter().any(|laying| laying.size > 1);
+    Ok(layings(settings, plate, walls, layer_height)?.filter(merges))
+}
+
+/// The same whether or not one takes layers together; none where all that
+/// prints is of one nozzle size.
+pub(crate) fn layings(
+    settings: &Settings,
+    plate: &OnPlate,
+    walls: &[usize],
     layer_height: f64,
 ) -> Result<Option<Vec<Laying>>, Failure> {
     use crate::slabs::{Range, band_size, ladder_range};
     let Some(tools) = mixed(settings)? else {
         return Ok(None);
     };
-    if !two_sizes(settings, used)? {
+    if !two_sizes(settings, &plate.used)? {
         return Ok(None);
     }
     let size_of = |filament: usize| tools.size_of(filament);
-    let finest = (walls.iter())
+    let finest = (plate.walls.iter())
         .map(|filament| size_of(*filament))
         .fold(f64::INFINITY, f64::min);
     if !finest.is_finite() {
         return Ok(None);
     }
-    let layings: Vec<Laying> = (walls.iter())
+    let layings = (walls.iter())
         .map(|filament| {
             let nozzle = size_of(*filament);
             let (min, max) = height_range(settings, &tools, *filament);
@@ -1977,10 +1987,7 @@ pub(crate) fn merging(
             }
         })
         .collect();
-    Ok(layings
-        .iter()
-        .any(|laying| laying.size > 1)
-        .then_some(layings))
+    Ok(Some(layings))
 }
 
 /// Refuses what is not laid right yet on a plate whose larger nozzle takes
@@ -2663,10 +2670,15 @@ mod tests {
         // layer, as in the reference: at 0.2 mm the 0.6 nozzle prints every
         // layer, whatever its ceiling.
         settings.insert("max_layer_height", many(&["0.28", "0.42"]));
-        assert_eq!(merging(&settings, &[1, 2], &[1, 2], 0.2).unwrap(), None);
+        let on = |filaments: &[usize]| OnPlate {
+            used: filaments.to_vec(),
+            walls: filaments.to_vec(),
+        };
+        let both = on(&[1, 2]);
+        assert_eq!(merging(&settings, &both, &[1, 2], 0.2).unwrap(), None);
         // 0.08 mm layers are thinner than the 0.6 nozzle's floor (0.12):
         // laid two at a time.
-        let layings = merging(&settings, &[1, 2], &[1, 2], 0.08).unwrap().unwrap();
+        let layings = merging(&settings, &both, &[1, 2], 0.08).unwrap().unwrap();
         assert_eq!((layings[0].size, layings[1].size), (1, 2));
         let said =
             not_with_slabs(&layings, &[1, 2], 0.08, "a prime tower", Names::default()).to_string();
@@ -2679,7 +2691,7 @@ mod tests {
         let said = not_with_slabs(&layings, &[1, 2], 0.08, "a prime tower", swapped).to_string();
         assert!(said.contains("filament 1 prints"), "{said}");
         // All on one nozzle: nothing to merge.
-        assert_eq!(merging(&settings, &[2], &[2], 0.08).unwrap(), None);
+        assert_eq!(merging(&settings, &on(&[2]), &[2], 0.08).unwrap(), None);
     }
 
     #[test]

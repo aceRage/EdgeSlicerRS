@@ -30,7 +30,7 @@ pub(super) struct Drawn {
 }
 
 /// One island of a support's body.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Body {
     pub area: ExPolygon,
     /// As wide as what it holds up, and filled like a normal support.
