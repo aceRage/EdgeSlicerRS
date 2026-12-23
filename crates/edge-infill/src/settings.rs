@@ -787,10 +787,13 @@ impl InfillSettings {
         };
         // Fill.cpp `group_fills`, FillRectilinear.cpp `FillLockedZag`.
         let locked = if pattern == Pattern::LockedZag {
-            let nozzle = settings
-                .floats("nozzle_diameter")?
-                .and_then(|nozzles| nozzles.first().copied().flatten())
-                .unwrap_or(defaults.widths.nozzle_diameter);
+            // Bands are sparse fill, from its nozzle.
+            let nozzle = match FeatureLines::from_settings(settings)? {
+                Some(lines) => lines.of(Feature::SparseInfill).nozzle_diameter,
+                None => (settings.floats("nozzle_diameter")?)
+                    .and_then(|nozzles| nozzles.first().copied().flatten())
+                    .unwrap_or(defaults.widths.nozzle_diameter),
+            };
             let mut band = |[width, density, key]: [&str; 3]| -> Result<crate::Band, ConfigError> {
                 let width = match settings.float_or_percent(width)? {
                     Some(width) => width.resolve(nozzle),
@@ -2127,6 +2130,18 @@ mod tests {
         assert_eq!(line(first.solid), (0.5, 0.4));
         // No higher than the finest of the three can lay.
         assert_eq!(own.combination, Some(0.4));
+        // A locked zigzag's bands by the sparse fill's nozzle too.
+        let mut banded = settings.clone();
+        for (key, value) in [
+            ("sparse_infill_pattern", "lockedzag"),
+            ("skin_infill_line_width", "100%"),
+            ("skeleton_infill_line_width", "0"),
+        ] {
+            banded.insert(key, edge_config::Value::One(value.into()));
+        }
+        let locked = InfillSettings::from_settings(&banded).unwrap().locked;
+        let locked = locked.unwrap();
+        assert_eq!((locked.skin.width, locked.skeleton.width), (0.8, 0.9));
         let mut plain = settings.clone();
         for key in edge_extrusion::FEATURE_LINE_KEYS {
             plain.remove(key);
