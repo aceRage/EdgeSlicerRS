@@ -722,6 +722,7 @@ fn supports_by_object(
     let own_enforcers = split(&as_slices(&annotations.enforcers));
     let own_blockers = split(&as_slices(&annotations.blockers));
     let own_blocking = split(&as_slices(&annotations.blocking_volumes));
+    let own_bridges = split(&as_slices(&annotations.bridges));
     let under = raft.map_or(0, edge_support::Raft::count);
     let mut supports = edge_support::Supports {
         lines: vec![Vec::new(); under + outlines.len()],
@@ -739,6 +740,7 @@ fn supports_by_object(
             enforcers: own_enforcers[at].clone(),
             blockers: own_blockers[at].clone(),
             blocking_volumes: own_blocking[at].clone(),
+            bridges: own_bridges[at].clone(),
             groups,
         };
         let made = edge_support::generate_with(
@@ -2624,10 +2626,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let shelled: Vec<&[ExPolygon]> = without_rims.iter().map(|own| &**own).collect();
         let perimeter_time = started.elapsed();
 
-        step(watch, Stage::Supports)?;
         let started = Instant::now();
         // Support enforcers and blockers, and supports painted on.
-        let annotations = if support.enabled
+        let mut annotations = if support.enabled
             && own.iter().any(|object| {
                 !object.support_paint.is_empty()
                     || (object.volumes.iter()).any(|volume| {
@@ -2716,64 +2717,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
             })
             .collect();
-        let (
-            edge_support::Supports {
-                lines: mut supports,
-                islands: support_islands,
-            },
-            support_lines_of,
-        ) = supports_by_object(
-            &outlines,
-            &middles,
-            middle,
-            bed_layer_height,
-            layer_height,
-            &support,
-            &annotations,
-            support_groups,
-            raft.as_ref(),
-            &nozzles,
-        )?;
-        let support_woven = crate::support_filaments::woven(&supports);
-        let support_filament = crate::support_filaments::taken(
-            &mut supports,
-            crate::regions::filaments_in(settings),
-            crate::support_filaments::weaves_with(
-                settings,
-                (bodies.iter()).flat_map(|body| body_filaments(settings, &own, body)),
-            )?,
-        );
-        let given_to = |place: Option<&usize>| -> BTreeSet<usize> {
-            // An object with nothing of its own set has no part to be found
-            // by, only its place.
-            let theirs = |body: &&Body| {
-                let of = (body.part.and_then(|(at, _)| own.get(at)))
-                    .map(|of| of.object)
-                    .or(body.object);
-                place.is_none() || of.is_none_or(|of| Some(&of) == place)
-            };
-            (bodies.iter().filter(theirs))
-                .map(|body| body_features(settings, &own, body).given())
-                .collect()
-        };
-        let matching = crate::support_matching::Matching::new(
-            settings,
-            raft.as_ref().map_or(0, edge_support::Raft::count),
-            (names_its_own.into_iter().enumerate())
-                .map(|(at, stands_down)| crate::support_matching::Candidate {
-                    bounds: (middles.get(at).copied()).unwrap_or((middle, middle, middle)),
-                    given: given_to(places.get(at)),
-                    stands_down,
-                    nozzles: (nozzles.get(at)).map_or_else(Vec::new, |own| own.all.clone()),
-                })
-                .collect(),
-            support_lines_of,
-        )?
-        .filter(|_| support.enabled || raft.is_some());
-        // Those laid nozzle by nozzle have their layers' heights already.
-        if nozzles.is_empty() {
-            heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
-        }
         // Supports are laid out for layers of one height: on an object of
         // layers of varying heights the gaps above and below them are
         // counted in layers of its layer height.
@@ -2809,7 +2752,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .collect::<Result<_, edge_extrusion::FlowError>>()?;
         let support_time = started.elapsed();
 
-        step(watch, Stage::Fill)?;
+        // What is top, bottom and bridge comes before the supports, which
+        // may leave the bridges out.
         let started = Instant::now();
         let infill = plate_stages.infill.clone();
         let mut classify_time = Duration::ZERO;
@@ -3053,6 +2997,85 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect();
         classify_time += classifying.elapsed();
+        // The supports themselves, once it is known what bridges.
+        step(watch, Stage::Supports)?;
+        let supporting = Instant::now();
+        if let Some(rule) = crate::support_bridges::LeftOut::new(settings, &support)? {
+            let regions: Vec<crate::support_bridges::Region<'_>> = (walls_by.iter())
+                .zip(&anchored_by)
+                .zip(&stages)
+                .map(|((walls, surfaces), own)| crate::support_bridges::Region {
+                    walls,
+                    surfaces,
+                    settings: &own.walls,
+                })
+                .collect();
+            annotations.bridges =
+                crate::support_bridges::left_out(rule, &regions, &outlines, &slabs, |index| {
+                    heights.height_of(index)
+                })?;
+        }
+        let (
+            edge_support::Supports {
+                lines: mut supports,
+                islands: support_islands,
+            },
+            support_lines_of,
+        ) = supports_by_object(
+            &outlines,
+            &middles,
+            middle,
+            bed_layer_height,
+            layer_height,
+            &support,
+            &annotations,
+            support_groups,
+            raft.as_ref(),
+            &nozzles,
+        )?;
+        let support_woven = crate::support_filaments::woven(&supports);
+        let support_filament = crate::support_filaments::taken(
+            &mut supports,
+            crate::regions::filaments_in(settings),
+            crate::support_filaments::weaves_with(
+                settings,
+                (bodies.iter()).flat_map(|body| body_filaments(settings, &own, body)),
+            )?,
+        );
+        let given_to = |place: Option<&usize>| -> BTreeSet<usize> {
+            // An object with nothing of its own set has no part to be found
+            // by, only its place.
+            let theirs = |body: &&Body| {
+                let of = (body.part.and_then(|(at, _)| own.get(at)))
+                    .map(|of| of.object)
+                    .or(body.object);
+                place.is_none() || of.is_none_or(|of| Some(&of) == place)
+            };
+            (bodies.iter().filter(theirs))
+                .map(|body| body_features(settings, &own, body).given())
+                .collect()
+        };
+        let matching = crate::support_matching::Matching::new(
+            settings,
+            raft.as_ref().map_or(0, edge_support::Raft::count),
+            (names_its_own.into_iter().enumerate())
+                .map(|(at, stands_down)| crate::support_matching::Candidate {
+                    bounds: (middles.get(at).copied()).unwrap_or((middle, middle, middle)),
+                    given: given_to(places.get(at)),
+                    stands_down,
+                    nozzles: (nozzles.get(at)).map_or_else(Vec::new, |own| own.all.clone()),
+                })
+                .collect(),
+            support_lines_of,
+        )?
+        .filter(|_| support.enabled || raft.is_some());
+        // Those laid nozzle by nozzle have their layers' heights already.
+        if nozzles.is_empty() {
+            heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
+        }
+        let supporting = supporting.elapsed();
+        let support_time = support_time + supporting;
+        step(watch, Stage::Fill)?;
         let classifying = Instant::now();
         let tops: Vec<f64> = (0..layers.len())
             .map(|index| heights.top_of(index))
@@ -3812,7 +3835,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ),
             None => Vec::new(),
         };
-        let infill_time = started.elapsed();
+        let infill_time = started.elapsed() - supporting;
 
         let ground = slabs.ground(&outlines)?;
         let stage = ObjectStage {

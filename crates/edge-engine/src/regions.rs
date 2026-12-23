@@ -2018,6 +2018,7 @@ pub(crate) fn support_annotations(
     let mut annotations = edge_support::Annotations {
         enforcers: vec![Vec::new(); planes.len()],
         blockers: vec![Vec::new(); planes.len()],
+        bridges: Vec::new(),
         blocking_volumes: vec![Vec::new(); planes.len()],
         groups: Vec::new(),
     };

@@ -1735,7 +1735,12 @@ Known gap: typed settings (values are text until a stage needs them).
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
-  the top and at a foot that stands on the part.
+  the top and at a foot that stands on the part. Bridges get none where
+  the settings say so: any with normal supports (`bridge_no_support`),
+  those shorter than `max_bridge_length` both ways with trees, 10 mm unless
+  set. A bridge is a straight stretch of wall from one place of the layer
+  below to another, and what the fill lays as one
+  (`crates/edge-engine/src/support_bridges.rs`).
   - Normal (`normal(auto)`): a column down to the bed or to the part,
     squared off to the reference's grid, turned with the lines by
     `support_angle`, or with `support_style` `snug` kept to the outline of
@@ -3276,16 +3281,12 @@ so regions agree in shape and area but not vertex for vertex.
 
 Supports are a first working version, not a port: the gap a normal support
 keeps from a square corner is square (the reference cuts the corner off),
-a support's lines are not sheltered from retraction, and bridges are
-supported like any overhang. Tree supports
+and a support's lines are not sheltered from retraction. Tree supports
 are a port of the reference's organic trees and of its older styles.
 What still differs in the older ones: where two branches run into one can
 be elsewhere, by where an outline starts; they are laid on the part's
 layers alone; and points painted to be held up on a wall get no branch of
-their own. What still differs in the organic ones: the
-support under bridges shorter than `max_bridge_length` is kept (the
-reference leaves it out, which needs the walls and the fill's bridges;
-a note says so); the sharp corners between branches are filled as the
+their own. What still differs in the organic ones: the sharp corners between branches are filled as the
 reference fills them, but for a notch with one long side, where it moves
 the wrong end of the cut; and a second overhang on a layer joining a
 cluster is supported, as in the reference since aceRage/EdgeSlicer#984
@@ -5225,9 +5226,34 @@ the reference measures to that edge's nearest corner, so by its code a
 long step 1 mm wide with a corner halfway along its outer side counts as
 a cantilever. No part here shows a difference.
 
-On plate 1 of `mcbrim_test.3mf` the reference's trees have no dense line
-and here 184 mm. That is the bridge rule named above (`max_bridge_length`):
-with it at 0 in both, dense lines are 184 / 184 mm and the rest 899 / 874.
+Bridges left without support, 2026-12-23, the same way ("before" is this
+engine holding them up like any overhang; `gates` is three beams over gaps
+of 6, 9 and 14 mm, the last going on 10 mm past its post, and a plate on
+four posts 8 mm apart; mm of line):
+
+| Part | Support, ref / before / now | Dense, ref / before / now |
+| --- | --- | --- |
+| `mcbrim_test.3mf` plate 1, trees | 1027 / 874 / 1018 | 0 / 184 / 0 |
+| plate 2, trees | 513 / 437 / 510 | 0 / 92 / 0 |
+| plate 3, trees | 513 / 437 / 510 | 0 / 92 / 0 |
+| `gates`, U1, trees, up to 10 mm | 15307 / 14016 / 15001 | 1256 / 1370 / 1251 |
+| the same, Centauri Carbon | 11613 / 14911 / 11624 | 1524 / 1786 / 1524 |
+| `gates`, U1, trees, up to 20 mm | 12016 / 14016 / 11761 | 91 / 1370 / 91 |
+| `gates`, U1, slim trees, up to 10 mm | 11307 / 11090 / 11260 | 1395 / 1691 / 1396 |
+| `gates`, U1, normal | 3768 / 23808 / 3764 | 337 / 2265 / 337 |
+| the same, Centauri Carbon | 4006 / 25538 / 4003 | 504 / 3480 / 503 |
+| `gates`, U1, snug | 2509 / 18010 / 2504 | 92 / 1414 / 92 |
+| 3DBenchy, U1, normal | 53777 / 61780 / 54295 | 4701 / 6420 / 4783 |
+| `table`, U1, normal | 2553 / 4810 / 2561 | 2359 / 5432 / 2266 |
+
+A wall counts from its sharpest corner round, so that no bridge of it is
+cut in two; the reference starts where the loop does. What lies on the
+layer below at both ends is no cantilever however long it is, which both go
+by. From nozzles of two sizes a slab's bridges are left out the same
+whichever of its layers they begin on. The reference looks for them on that
+layer alone, and where a slab begins there it finds none and holds all of
+it up: `gates` from the 0.8 mm nozzle has 139 / 139 mm of dense lines with
+the beams' undersides at 10.0 mm and 805 / 139 at 9.8.
 
 Normal supports called for by paint are dense at the top wherever the
 overhang goes more than 0.6 of a line past the layer below, as any are.
