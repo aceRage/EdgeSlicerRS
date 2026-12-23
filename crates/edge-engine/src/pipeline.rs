@@ -182,6 +182,10 @@ pub struct Sliced {
     /// The filaments' own temperatures, where supports print at another
     /// ([`crate::interface_temperature`]): what the file's settings name.
     pub(crate) own_temperatures: std::collections::BTreeMap<String, String>,
+    /// What the filaments' flows changed in the settings, once the grouping
+    /// had put them on nozzles that differ (`crate::by_flow`): it goes over
+    /// the settings of a region or an object too.
+    flow_settings: Option<Settings>,
     /// Where on the bed a bare model was put, when it was.
     pub centred: Option<(f64, f64)>,
     /// Elephant foot compensation in mm, and the layers it is spread over.
@@ -952,6 +956,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut remarks,
         calibration,
         tools: put_on_tools,
+        high_flow,
     } = job;
     let names = crate::Names::new(put_on_tools.as_deref());
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
@@ -1030,7 +1035,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(|facet| usize::from(facet.filament)),
         )
         .collect();
-    let (own_temperatures, unused) =
+    let (mut own_temperatures, unused) =
         crate::interface_temperature::apply(&mut settings, &supported, &model, names)?;
     remarks.extend(unused);
 
@@ -4712,6 +4717,40 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         )?;
         watch.grouped(&grouped);
     }
+    // Each filament at the flow of the nozzle it landed on, from here on
+    // (`crate::by_flow`): the prime tower and the G-code read it.
+    let landed = (high_flow.as_ref().zip(nozzles.as_ref())).and_then(|(high_flow, map)| {
+        let mut own = settings.clone();
+        crate::by_flow::put_back(&mut own, &own_temperatures);
+        let (changed, notes) = high_flow.landed(&own, map)?;
+        own.overlay(&changed);
+        Some((own, changed, notes))
+    });
+    let mut flow_settings = None;
+    let settings = match landed {
+        Some((mut own, mut changed, notes)) => {
+            remarks.extend(notes);
+            (own_temperatures, _) =
+                crate::interface_temperature::apply(&mut own, &supported, &model, names)?;
+            for key in own_temperatures.keys() {
+                if let Some(value) = own.get(key) {
+                    changed.insert(key.as_str(), value.clone());
+                }
+            }
+            print = PrintSettings::from_settings(&own)?;
+            let (x, y) = (tower_settings.x, tower_settings.y);
+            tower_settings = TowerSettings::from_settings(&own, plate)?;
+            (tower_settings.x, tower_settings.y) = (x, y);
+            flow_settings = Some(changed);
+            own
+        }
+        None => settings,
+    };
+    let tower_view = match flow_settings {
+        Some(_) => crate::nozzle_process::tower_view(&settings, &tools)?,
+        None => tower_view,
+    };
+    let tower_source: &Settings = tower_view.as_ref().unwrap_or(&settings);
     // What the profile asks of the order and is not followed.
     let mut order_notes: Vec<String> = Vec::new();
     let plate_pattern = (plate_stages.infill.unsupported_pattern.as_ref())
@@ -5881,6 +5920,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         plate_facts,
         tower_moved_to,
         own_temperatures,
+        flow_settings,
     })
 }
 
@@ -6562,18 +6602,22 @@ impl Sliced {
 
     /// The settings with the nozzle the grouping put each filament on, where
     /// the process's values go by it (`process_extruder_values`): on an
-    /// automatic map the project's own says nothing of this plate.
+    /// automatic map the project's own says nothing of this plate. With the
+    /// flows of those nozzles, where they differ.
     fn with_settled_map<'a>(&self, settings: &'a Settings) -> Cow<'a, Settings> {
+        let mut settings = Cow::Borrowed(settings);
+        if let Some(flows) = &self.flow_settings {
+            settings.to_mut().overlay(flows);
+        }
         let split = settings.flag("process_extruder_values").ok().flatten() == Some(true);
         match &self.plate_facts.nozzles {
             Some(map) if split => {
-                let mut own = settings.clone();
                 let extruders = map.extruders.iter().map(u32::to_string).collect();
-                own.insert("filament_map", Value::Many(extruders));
-                Cow::Owned(own)
+                (settings.to_mut()).insert("filament_map", Value::Many(extruders));
             }
-            _ => Cow::Borrowed(settings),
+            _ => {}
         }
+        settings
     }
 
     /// How much plastic a second the slowest of each layer's outer walls

@@ -1,6 +1,7 @@
 use edge_config::variants::{self, Flow};
 use edge_config::{Kind, Reads, Settings, Value};
 
+use crate::nozzle_set::NozzleFlows;
 use crate::{Failure, Loaded};
 
 /// The presets to slice with, each by the name it goes by and with
@@ -91,6 +92,9 @@ pub struct Job {
     /// nozzle"), the tool of each of the project's filaments, both from 0:
     /// the job's filament numbers are then the tools' (`crate::tool_space`).
     pub tools: Option<Vec<usize>>,
+    /// Where the grouping decides which filaments print at High Flow, the
+    /// settings for that; `settings` are then Standard flow's.
+    pub(crate) high_flow: Option<crate::by_flow::HighFlow>,
 }
 
 /// Each filament's flow (`filament_volume_type`): as set by hand, else on
@@ -116,25 +120,30 @@ fn flows(
     })
 }
 
-/// The flows of the nozzles an opened project has fitted, for each of
-/// `filaments` filaments ([`crate::nozzle_set::nozzle_flows`]); none where
-/// the filaments' flows are set by hand, and where the printer chosen over
-/// the project's is another model, whose nozzles the project does not know
-/// (PresetBundle.cpp `follow_nozzle_overrides`).
+/// The flows of the nozzles an opened project has fitted, or of those set
+/// over it, for each of `filaments` filaments
+/// ([`crate::nozzle_set::nozzle_flows`]); none where the filaments' flows are
+/// set by hand, and where the printer chosen over the project's is another
+/// model, whose nozzles the project does not know (PresetBundle.cpp
+/// `follow_nozzle_overrides`).
 fn project_flows(
     chosen: &Chosen,
     overrides: &Overrides,
     project: Option<&Settings>,
     plate: &Settings,
     filaments: usize,
-) -> Option<Vec<Flow>> {
-    let project = project?;
+) -> Option<NozzleFlows> {
+    let fitted = overrides.settings.get("nozzle_volume_type").is_some();
+    if project.is_none() && !fitted {
+        return None;
+    }
     if overrides.settings.get("filament_volume_type").is_some() {
         return None;
     }
     let machine = chosen.machine.as_ref().map(|(_, machine)| machine);
     let model = |settings: &Settings| settings.text("printer_model").map(str::to_owned);
-    if machine.is_some_and(|machine| model(machine) != model(project)) {
+    let other = (machine.zip(project)).is_some_and(|(machine, own)| model(machine) != model(own));
+    if other && !fitted {
         return None;
     }
     let texts = |key: &str| {
@@ -143,7 +152,7 @@ fn project_flows(
             Some(plate),
             Some(&overrides.settings),
             machine,
-            Some(project),
+            project.filter(|_| !other),
         ]
         .into_iter())
         .flatten()
@@ -275,29 +284,70 @@ fn inherits_group(settings: &Settings, chosen: &Chosen, described: usize) -> Opt
 
 /// Settles what a model is sliced with: the project's own settings, then
 /// the presets chosen over them, then what the person set.
-pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
-    let mut project_settings = loaded.settings.take();
+pub fn prepare(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
     // The plate's process made for another nozzle size than the project
     // has: one for its size, chosen as the reference's window does.
     let replaced = match overrides.as_set {
         true => None,
-        false => crate::nozzle_process::replaced(project_settings.as_ref(), chosen, overrides)?,
+        false => crate::nozzle_process::replaced(loaded.settings.as_ref(), chosen, overrides)?,
     };
     let (chosen, replaced) = match &replaced {
-        Some((chosen, note)) => (chosen, Some(note.clone())),
+        Some((chosen, note)) => (chosen, Some(note.as_str())),
         None => (chosen, None),
     };
     let described = (loaded.bodies.iter().map(|body| body.filament))
         .chain([chosen.filaments.len()])
-        .chain(project_settings.as_ref().map(edge_config::filaments::count))
-        .max();
+        .chain(loaded.settings.as_ref().map(edge_config::filaments::count))
+        .max()
+        .unwrap_or(1);
     let of_nozzles = project_flows(
         chosen,
         overrides,
-        project_settings.as_ref(),
+        loaded.settings.as_ref(),
         &loaded.plate_settings,
-        described.unwrap_or(1),
+        described,
     );
+    let all = |flow: Flow| Some(vec![flow; described]);
+    match of_nozzles {
+        None => prepare_at(loaded, chosen, overrides, None, replaced),
+        Some(NozzleFlows::Known(flows)) => prepare_at(loaded, chosen, overrides, Some(flows), replaced),
+        // As they are where they are wanted to save or to show.
+        Some(NozzleFlows::SharedOut) if overrides.as_set => {
+            prepare_at(loaded, chosen, overrides, None, replaced)
+        }
+        // Which nozzle a filament prints from is worked out from the sliced
+        // layers: the settings are made for both flows, and those of the
+        // nozzle it lands on are taken then (`crate::by_flow`).
+        Some(NozzleFlows::SharedOut) => {
+            let (project, own) = (loaded.settings.clone(), loaded.own.clone());
+            let job = prepare_at(loaded, chosen, overrides, all(Flow::Standard), replaced)?;
+            let again = Loaded {
+                settings: project,
+                own,
+                ..job.loaded
+            };
+            let high = prepare_at(again, chosen, overrides, all(Flow::HighFlow), replaced)?;
+            let landed = crate::by_flow::HighFlow::new(high.settings, high.remarks, &job.remarks);
+            Ok(Job {
+                loaded: high.loaded,
+                high_flow: Some(landed),
+                ..job
+            })
+        }
+    }
+}
+
+/// [`prepare`], for filaments that print at the flows of their nozzles where
+/// `of_nozzles` says those; `replaced` is what there is to say of a process
+/// put in the plate's place.
+fn prepare_at(
+    mut loaded: Loaded,
+    chosen: &Chosen,
+    overrides: &Overrides,
+    of_nozzles: Option<Vec<Flow>>,
+    replaced: Option<&str>,
+) -> Result<Job, Failure> {
+    let mut project_settings = loaded.settings.take();
     let flows = flows(overrides, project_settings.as_ref(), of_nozzles.as_ref())?;
     // A project saved by the reference's application may hold its
     // filaments' flow variants side by side, and one of Bambu Studio's its
@@ -341,7 +391,7 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         .map(|body| body.filament)
         .max()
         .unwrap_or(1);
-    let mut remarks: Vec<String> = replaced.into_iter().collect();
+    let mut remarks: Vec<String> = replaced.into_iter().map(str::to_owned).collect();
     remarks.extend(missing.unwrap_or_default());
     for kind in &loaded.unread_paint {
         remarks.push(format!(
@@ -501,10 +551,6 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         if of_nozzles.is_some() || crate::nozzle_set::declares_flows(chosen, overrides, &settings) {
             crate::nozzle_set::declare_flows(&mut settings);
         }
-        // Not where the plate's filaments are on nozzles by hand.
-        if loaded.plate_settings.get("filament_map_mode").is_none() {
-            remarks.extend(crate::nozzle_set::flow_note(&settings));
-        }
     }
     // The presets are named in the file, as the reference names them, for
     // whoever reads it back.
@@ -660,6 +706,7 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         remarks,
         calibration: overrides.calibration.clone(),
         tools,
+        high_flow: None,
     })
 }
 
@@ -1120,10 +1167,10 @@ mod tests {
             on_the_h2d(RIGHT, auto, plate),
             (said([(200.0, "220"), (500.0, "250")]), 0)
         );
-        // Shared out while slicing over nozzles that differ: at Standard
-        // flow, with the note, and each filament's own values for it.
+        // Shared out while slicing over nozzles that differ: Standard flow's
+        // until the grouping says which nozzle (`crate::by_flow`).
         let shared = said([(200.0, "220"), (200.0, "240")]);
-        assert_eq!(on_the_h2d(RIGHT, auto, "{}"), (shared.clone(), 1));
+        assert_eq!(on_the_h2d(RIGHT, auto, "{}"), (shared.clone(), 0));
         assert_eq!(on_the_h2d(["Standard"; 2], auto, "{}"), (shared, 0));
     }
 
