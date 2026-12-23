@@ -191,6 +191,15 @@ const SILENT: &[Silent] = &[
     // GCodeProcessor.cpp `run_post_process`, `Backtrace`: the preheat of
     // an idle tool told in this many steps, for the Prusa XL's `M104.1`.
     with("preheat_steps", Is("1"), "ooze_prevention", Is("0")).many(Many::Printing),
+    // How far an idle nozzle may cool (GCode/PreCoolingInjector.cpp l.955):
+    // 80 on the P3C's filaments, none on others.
+    with(
+        "min_temperature_when_ec",
+        Is("0"),
+        "enable_pre_heating",
+        Is("0"),
+    )
+    .many(Many::Printing),
     // GCode.cpp `_do_export`: every filament primed along the front of the
     // bed before the first layer, in place of the first on the tower.
     with(

@@ -282,6 +282,11 @@ pub fn with_own_retraction(settings: &Settings, filament: usize) -> Cow<'_, Sett
     own
 }
 
+/// Every setting of a filament's.
+pub fn per_filament() -> &'static [&'static str] {
+    FILAMENT_OPTIONS
+}
+
 /// Whether a setting is one of a filament's, a list with an entry for each.
 pub fn is_per_filament(key: &str) -> bool {
     FILAMENT_OPTIONS.contains(&key)

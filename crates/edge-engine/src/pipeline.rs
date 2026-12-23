@@ -3869,6 +3869,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     order_notes.extend(quality_notes);
     order_notes.extend(ironing_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
+    // What another filament than the first asks for and is not done; the
+    // first's notes are the plate's own (`Sliced::notes`).
+    for filament in tools.iter().filter(|filament| **filament > 1) {
+        for note in PrintSettings::for_filament(&settings, filament - 1)?.unsupported {
+            if !print.unsupported.contains(&note) && !order_notes.contains(&note) {
+                order_notes.push(note);
+            }
+        }
+    }
     if brim_chosen && sequence.is_some() {
         order_notes.push(
             "brim_filament_id: not followed printing object by object; the brim is laid in the filament the first object starts with"
