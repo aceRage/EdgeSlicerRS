@@ -1206,7 +1206,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         false => None,
     };
-    if may_merge.is_some() {
+    if let Some(layings) = &may_merge {
+        // Objects with layer heights, supports or a raft of their own are
+        // laid out by themselves, where the other nozzle is not seen.
+        if !layering.groups.is_empty() {
+            return Err(crate::nozzle_process::not_with_slabs(
+                layings,
+                &any_filaments,
+                layer_height,
+                "a plate of objects with layer heights, supports or a raft of their own",
+            ));
+        }
         regions.set_apart();
     }
     let mut own_set: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
@@ -1800,6 +1810,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }) {
                     return Err(not_done("one object printed from both nozzles"));
                 }
+                // The shells where two regions meet inside a slab.
+                if laying.size > 1
+                    && (0..used.len()).any(|other| {
+                        other != slot && regions.share_an_object(keys[slot], keys[other])
+                    })
+                {
+                    return Err(not_done(
+                        "an object with parts or modifiers that have settings of their own",
+                    ));
+                }
                 let on_bed = layers.first().is_some_and(|layer| {
                     (layer.by_filament.iter())
                         .any(|(key, own)| *key == keys[slot] && !own.is_empty())
@@ -1814,7 +1834,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         // The settings of the stages worked out region by region: the
         // plate's for a filament's own region.
+        let smallest_nozzle = (settings.floats("nozzle_diameter")?)
+            .and_then(|nozzles| nozzles.into_iter().flatten().reduce(f64::min));
         let walls_override = |mut own: crate::regions::StageSettings| {
+            // A region's own settings hold only the nozzle it prints from.
+            if let Some(smallest) = smallest_nozzle {
+                own.walls.smallest_nozzle = smallest;
+                own.infill.smallest_nozzle = smallest;
+            }
             if let Some(count) = wall_loops {
                 own.walls.wall_loops = count;
             }
@@ -1970,6 +1997,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             .map_err(|e| e.to_string())?;
                         if let Some(fuzzy) = &mut params.fuzzy {
                             fuzzy.slice_z = heights.top_of(index) - heights.height_of(index) / 2.0;
+                        }
+                        // A wall over air is all that fills the slab's
+                        // height there: laid as high as the others, never as
+                        // the round thread of a thick bridge (LayerRegion.cpp
+                        // `make_perimeters`, `overhang_flow`).
+                        if slab.bottom < index
+                            && let Some(over_air) = &mut params.over_air
+                        {
+                            over_air.flow = params
+                                .inner
+                                .bridging(stages[filament].walls.bridge_flow, false);
                         }
                         let lower = match slab.bottom.checked_sub(1) {
                             Some(below) => Some(
@@ -2620,7 +2658,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             Ok(lines)
         };
-        let bridged_by = if layings.is_some() {
+        let bridged_by = if crate::nozzle_process::two_sizes(settings, &used)? {
             // Each object by the lines of the nozzle it prints from, which
             // are twice as wide as the other's.
             let mut out: Vec<Vec<Vec<Surface>>> = vec![Vec::new(); used.len()];
@@ -5601,8 +5639,15 @@ impl Sliced {
             )
             .into());
         }
-        let print_of = |settings: &Settings, filament: usize| {
-            PrintSettings::for_filament(&self.with_settled_map(settings), filament)
+        let print_of = |settings: &Settings, filament: usize| -> Result<PrintSettings, Failure> {
+            // Of nozzles of two sizes, the one the filament is on; a
+            // region's own settings hold that one alone.
+            let nozzle = crate::nozzle_process::filament_sizes(settings)?
+                .and_then(|sizes| sizes.get(filament).copied());
+            let settled = self.with_settled_map(settings);
+            Ok(PrintSettings::for_filament_from(
+                &settled, filament, nozzle,
+            )?)
         };
         let mut prints: Vec<PrintSettings> = (0..highest)
             .map(|filament| print_of(&self.settings, filament))

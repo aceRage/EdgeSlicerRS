@@ -911,6 +911,7 @@ pub fn write_timed(
         },
         below: None,
         lain_on: (0, 0),
+        part_height: f64::INFINITY,
         ground: None,
         curled,
         seams: {
@@ -1866,6 +1867,8 @@ struct Writer<'a> {
     below: Option<overhang::Below>,
     /// Where the outline `below` was made of is kept, and its length.
     lain_on: (usize, usize),
+    /// How high the layer of the part being written is.
+    part_height: f64,
     /// Where there is support material under the layer being written.
     ground: Option<overhang::Ground>,
     /// Where each layer's edges are expected to curl up; empty where no
@@ -6323,7 +6326,12 @@ impl Writer<'_> {
         } else {
             // A wall over air is a bridge.
             let bridge = s
-                .over_air_flow(flow, self.inner_wall, self.spiral_layer)
+                .over_air_flow(
+                    flow,
+                    self.inner_wall,
+                    self.spiral_layer,
+                    flow.height > self.part_height + 1e-4,
+                )
                 .map_err(|e| io::Error::other(e.to_string()))?;
             let laid = Laid {
                 role,

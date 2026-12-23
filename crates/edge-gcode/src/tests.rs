@@ -4730,7 +4730,7 @@ fn a_wall_over_air_keeps_its_own_width_where_widths_change_but_not_in_a_vase() {
     };
     let width = |generator: &str, flow: &Flow, beside: Option<Flow>, vase: bool| {
         let width = (settings(generator)
-            .over_air_flow(flow, beside, vase)
+            .over_air_flow(flow, beside, vase, false)
             .unwrap())
         .width;
         (width * 1e4).round() / 1e4
@@ -4745,12 +4745,17 @@ fn a_wall_over_air_keeps_its_own_width_where_widths_change_but_not_in_a_vase() {
         thick_bridges: true,
         ..settings("arachne")
     };
-    let thread = thick.over_air_flow(&outer, Some(inner), false).unwrap();
+    let thread = thick
+        .over_air_flow(&outer, Some(inner), false, false)
+        .unwrap();
+    // A slab's wall is as high as the slab however bridges are laid.
+    let of_slab = thick.over_air_flow(&outer, Some(inner), false, true);
+    assert_eq!(of_slab.unwrap().height, inner.height);
     assert!((thread.width - 0.4 * 0.8f64.sqrt()).abs() < 1e-9);
     // A line narrower than it is tall is not thinned further.
     let thin = Flow::new(0.18, 0.2, 0.4).unwrap();
     assert_eq!(
-        settings("arachne").over_air_flow(&thin, None, false),
+        settings("arachne").over_air_flow(&thin, None, false, false),
         Ok(thin)
     );
 }
