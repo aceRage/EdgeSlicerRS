@@ -3126,8 +3126,18 @@ provided stops the export with the variable's name.
   wait), and the targets worked out are the same. Two things differ. A
   layer short of the filament's minimum by less than a wait is worth is
   slowed for the rest (the reference leaves one of 7.86 s where 8 are
-  asked); and the time tower (`consistent_layer_time_tower`) is not
-  printed yet: the time is waited instead, with a note.
+  asked); and on the U1's last layer the tower's wall is slowed with its
+  loops (the reference lays it at full speed and ends 7 s short).
+  With a prime tower switched on, what a layer lacks is first spent there
+  (`consistent_layer_time_tower`), on either kind of tower: it stands on
+  every layer, with `consistent_layer_time_tower_loops` loops inside its
+  wall, slowed down to `consistent_layer_time_tower_min_speed`, and the
+  last at what the outer walls take, so that the next layer starts with
+  the nozzle as it was. It ends the layer, after the wait, which is over
+  it (on the U1's own tower going to and fro). On the P2S, A1, X2D, H2D
+  and U1 the tower's filament is within 0.1 % of the reference's, and
+  layer times within the tolerance. Over a raft the port also fills the
+  gap under the object, where the reference's tower has a 0.2 mm hole.
 - Acceleration limits for Klipper are written with both `ACCEL_TO_DECEL`
   and `MINIMUM_CRUISE_RATIO`, as the reference writes them: current
   Klipper reads only the second.

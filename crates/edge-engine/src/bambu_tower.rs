@@ -99,6 +99,8 @@ pub(crate) fn plan(
         footprint: None,
         envelope: None,
         mesh_bottom: None,
+        body: None,
+        timed: tower_settings.time_loops.is_some(),
         primed: Vec::new(),
     };
     let mut visits = vec![Vec::new(); count];
@@ -112,6 +114,8 @@ pub(crate) fn plan(
     // interface options left out.
     t1.combine_sparse = false;
     t1.edge_interface = false;
+    // Its loops for the time they take, where one filament prints.
+    t1.time_loops = tower_settings.time_loops;
     // Where the pipeline put the tower (moved onto the bed when its
     // place no longer fits it).
     t1.x = tower_settings.x as f32;
@@ -315,6 +319,7 @@ pub(crate) fn plan(
                 ],
                 end: bed(visit.end_pos),
                 wipe_path: visit.wipe_path.iter().map(|p| bed(*p)).collect(),
+                flow: f64::from(visit.flow),
                 finish_first: visit.is_finish_first,
                 tool_change: visit.is_tool_change,
                 flush: None,

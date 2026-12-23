@@ -961,8 +961,9 @@ impl Planner<'_> {
         if self.depth > 0.0 {
             self.depth += start_offset;
         }
-        // A smooth timelapse lays the tower whole on every layer.
-        if self.settings.smooth_timelapse {
+        // A smooth timelapse lays the tower whole on every layer, and so do
+        // loops for the time they take.
+        if self.settings.smooth_timelapse || self.settings.time_loops.is_some() {
             if self.depth.abs() < EPSILON {
                 self.depth = idle_depth;
             }
@@ -1392,7 +1393,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
     planner.generate_blocks(true);
     let mut most: f32 = planner.blocks.iter().map(|b| b.depth).sum();
     let least = limit_depth(planner.height);
-    if settings.smooth_timelapse && most < EPSILON {
+    if (settings.smooth_timelapse || settings.time_loops.is_some()) && most < EPSILON {
         most = least;
         // An idle ribbed tower is a square of the least depth.
         if ribs.is_some() {

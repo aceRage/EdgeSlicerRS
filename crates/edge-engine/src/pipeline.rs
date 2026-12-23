@@ -840,6 +840,11 @@ pub(crate) const PRELOAD_WITHOUT_TOWER: &str = "\"Preload all filaments\" requir
 /// prime tower.
 pub(crate) const OOZE_PREVENTION_UNSUPPORTED: &str = "Ooze prevention is not supported on this printer (single-extruder multi-material or Bambu Lab). Turn off Process > Multimaterial > Ooze prevention > Enable.";
 
+/// The reference's refusal of a prime tower that is there for the time its
+/// loops take under objects of different layer heights (Print.cpp
+/// `mixed_layering_tower_exclusion`).
+const TIMED_TOWER_OF_MIXED_LAYERS: &str = "The prime tower cannot yet print objects with different layer heights with the consistent layer time tower. Turn \"Use the prime tower\" off, or give all objects the same layer height.";
+
 /// Slices a model: layers, walls, supports, fill, tool order, prime tower,
 /// skirt and brim. `watch` is told as each stage starts and may stop the
 /// work between stages.
@@ -3750,6 +3755,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_source
     };
     let mut tower_settings = TowerSettings::from_settings(tower_place, plate)?;
+    // One filament's alone is there for the time its loops take.
+    if tools.len() > 1 {
+        tower_settings.several();
+    }
     let tower_on = tower_settings.enabled && (tools.len() > 1 || tower_settings.idle);
     if settings.flag("ooze_prevention")? == Some(true)
         && (print.bambu || (print.single_nozzle && tower_on))
@@ -3760,6 +3769,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // the finest one's.
     let ladder = tower_ladder(&settings, layering.mixed.as_ref())?;
     let mixed_tower = layering.mixed.as_ref().filter(|mixed| mixed.tower);
+    // Print.cpp `mixed_layering_tower_exclusion`.
+    if mixed_tower.is_some() && tower_settings.time_loops.is_some() {
+        return Err(TIMED_TOWER_OF_MIXED_LAYERS.into());
+    }
     let (finest_layer, purge_factor) = match mixed_tower {
         Some(mixed) => (
             mixed.finest,
@@ -4656,6 +4669,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let mut own = TowerSettings::from_settings(view, plate)?;
             (own.x, own.y) = (tower_settings.x, tower_settings.y);
             own.filament_nozzles = crate::nozzle_process::tower_nozzles(&settings)?;
+            if tools.len() > 1 {
+                own.several();
+            }
             own
         }
         None => tower_settings.clone(),
@@ -4682,8 +4698,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // `fill_wipe_tower_partitions`).
     let under = rafts.iter().map(|raft| raft.layers).max().unwrap_or(0);
     let last = rams.iter().rposition(|changes| !changes.is_empty());
-    // Bambu's stands under every photo of a smooth timelapse, to the top.
-    let last = if bambus && settings.text("timelapse_type") == Some("1") {
+    // Bambu's stands under every photo of a smooth timelapse, to the top,
+    // and either is on every layer whose time its loops are to fill.
+    let timed = tower_on && tower_settings.time_loops.is_some();
+    let last = if timed || bambus && settings.text("timelapse_type") == Some("1") {
         (last.is_some() || tower_on).then(|| layers.len() - 1)
     } else {
         last
@@ -6240,6 +6258,37 @@ impl Sliced {
         }
     }
 
+    /// How much plastic a second the slowest of each layer's outer walls
+    /// takes at its set speed, in mm³/s; none for a layer without a wall
+    /// (Print.cpp `consistent_layer_time_conditioning`).
+    fn outer_rates(
+        &self,
+        prints: &[PrintSettings],
+        region_prints: &[PrintSettings],
+        region_of: &[Option<usize>],
+    ) -> Result<Vec<Option<f64>>, Failure> {
+        let mut rates: Vec<Option<f64>> = vec![None; self.layers.len()];
+        for (slot, key) in self.keys.iter().enumerate() {
+            let own = match self.regions.own(*key) {
+                Some(region) => Some(WallSettings::from_settings(&region.settings)?),
+                None => None,
+            };
+            let walls = own.as_ref().unwrap_or(&self.walls);
+            let print = (region_of[slot].and_then(|at| region_prints.get(at)))
+                .or_else(|| prints.get(self.slots[slot] - 1));
+            let speed = print.map_or(0.0, |print| print.outer_wall_speed);
+            for (index, rate) in rates.iter_mut().enumerate() {
+                if speed <= 0.0 || self.walls_by[slot][index].loops.is_empty() {
+                    continue;
+                }
+                let flow = walls.params(self.height_of(index), index == 0)?.outer;
+                let takes = flow.mm3_per_mm() * speed;
+                *rate = Some(rate.map_or(takes, |rate| rate.min(takes)));
+            }
+        }
+        Ok(rates)
+    }
+
     /// The print as G-code, with `produced_at` as the time in its first
     /// line. Nothing is returned for a print that would leave the bed.
     pub fn gcode(&self, produced_at: &str) -> Result<Gcode, Failure> {
@@ -6312,6 +6361,7 @@ impl Sliced {
             print.tower_envelope = self.tower.envelope;
             print.tower_footprint = self.tower.footprint;
             print.tower_mesh_bottom = self.tower.mesh_bottom;
+            print.tower_body = self.tower.body.filter(|_| self.tower.timed);
             print.own_heights = self.states_heights();
             print.own_layers.clone_from(&self.own_layers);
             print.over_raft = over_raft(&|raft| raft.group == 0);
@@ -6425,6 +6475,14 @@ impl Sliced {
                 .map(|entry| self.supports_in(entry).cloned().collect())
                 .collect()
         };
+        // What the outer walls of a layer take a second at the least, for the
+        // tower that is there for the time its loops take.
+        let rates = if self.tower.timed {
+            self.outer_rates(&prints, &region_prints, &region_of)?
+        } else {
+            Vec::new()
+        };
+        let least = rates.iter().copied().flatten().reduce(f64::min);
         // Layer tops, measured from the bottom of the model as the bed.
         // Skirt, brim and supports go to whichever tool starts the layer,
         // but for a brim shared out by filament (`shared_brim`) and
@@ -6472,6 +6530,9 @@ impl Sliced {
                     tower: &turn.lines[turn.laid..],
                     tower_z: self.tower.layers.get(anchor).and_then(|layer| layer.z),
                     tower_first: turn.first_speed.1,
+                    time_tower: (self.tower.timed
+                        && !(turn.visits.is_empty() && turn.lines.is_empty()))
+                    .then(|| (rates.get(index).copied().flatten().or(least)).unwrap_or(0.0)),
                     visits: &turn.visits,
                     around: match shared.get(entry) {
                         Some((around, _)) => around,

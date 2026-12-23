@@ -91,6 +91,7 @@ fn layer<'a>(
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],

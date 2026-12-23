@@ -54,6 +54,10 @@ pub struct ConsistentLayerTime {
     /// `consistent_layer_time_wait_retract`: how much more filament is
     /// pulled back for the wait, in mm.
     pub wait_retract: f64,
+    /// `consistent_layer_time_tower_min_speed`: the slowest the loops on the
+    /// prime tower go for the time they take, in mm/s, and the fastest the
+    /// head goes to and fro over it in a wait.
+    pub tower_min_speed: f64,
 }
 
 /// How far a line's speed may be moved.
@@ -154,6 +158,8 @@ pub(crate) struct Wanted {
     pub floor: f64,
     /// Below this factor every line is at its slowest.
     pub least: f64,
+    /// The slowest the loops on the prime tower may go, in mm/s.
+    pub loops: f64,
 }
 
 /// What a layer is brought to (`ConsistentLayerTimeResult`).
@@ -169,6 +175,12 @@ pub(crate) struct Settled {
     pub wait: Option<f64>,
     /// Whether the head parks for it.
     pub parks: bool,
+    /// What the loops on the prime tower are held to, in mm/s, where they
+    /// are slowed.
+    pub pace: Option<f64>,
+    /// How long the head goes to and fro over the prime tower for the wait,
+    /// where it does not stand.
+    pub shuttles: Option<f64>,
 }
 
 impl Settled {
@@ -181,6 +193,8 @@ impl Settled {
             floored: false,
             wait: None,
             parks: false,
+            pace: None,
+            shuttles: None,
         }
     }
 }
@@ -336,7 +350,53 @@ pub(crate) fn settle(raw: f64, wanted: &Wanted, time_at: &mut dyn FnMut(f64) -> 
         floored,
         wait: None,
         parks: false,
+        pace: None,
+        shuttles: None,
     }
+}
+
+/// The share of their speed that the loops on the prime tower are to go at
+/// for a layer that takes `now` seconds with them at their full speed, down
+/// to `least`, and the time it then takes; `time_at` is its time at a share.
+/// None where it is long enough, or they cannot make it any longer. Never
+/// under the filament's minimum layer time `floor` where the target is above
+/// it (`solve_consistent_layer_time_pace`).
+pub(crate) fn settle_pace(
+    now: f64,
+    least: f64,
+    wanted: &Wanted,
+    floor: f64,
+    time_at: &mut dyn FnMut(f64) -> f64,
+) -> Option<(f64, f64)> {
+    let target = wanted.target;
+    let near = (0.25 * wanted.tolerance.max(0.0)).max(0.05);
+    let band = (
+        (target - near).max(floor.max(0.0).min(target)),
+        target + near,
+    );
+    let least = least.clamp(1e-3, 1.0);
+    if target <= 0.0 || now >= band.0 || least > 1.0 - 1e-9 {
+        return None;
+    }
+    let slowest = Tried {
+        factor: least,
+        time: time_at(least),
+    };
+    if slowest.time <= now + 1e-6 {
+        return None;
+    }
+    let found = if slowest.time <= band.1 {
+        slowest
+    } else {
+        let full = Tried {
+            factor: 1.0,
+            time: now,
+        };
+        let mut tries = TRIES - 1;
+        let aim = 0.5 * (band.0 + band.1);
+        between(slowest, full, aim, band, true, &mut tries, time_at)
+    };
+    Some((found.factor, found.time))
 }
 
 /// The line put before a layer's G-code, which the reference's preview
@@ -350,6 +410,9 @@ pub(crate) fn comment(raw: f64, target: f64, settled: &Settled) -> String {
     );
     if settled.floored {
         text.push_str(" cooling_floor=1");
+    }
+    if let Some(pace) = settled.pace {
+        text.push_str(&format!(" pace={pace:.1}"));
     }
     if let Some(wait) = settled.wait {
         text.push_str(&format!(" wait={wait:.2}"));
@@ -636,6 +699,7 @@ mod tests {
             slowdown: 1.0,
             floor: 0.0,
             least: 0.02,
+            loops: 10.0,
         }
     }
 
@@ -702,6 +766,7 @@ mod tests {
         // The search starts where every line is at its slowest.
         let wanted = Wanted {
             least: 0.12,
+            loops: 10.0,
             tolerance: 2.0,
             ..floor(8.0, 8.0)
         };
@@ -735,6 +800,8 @@ mod tests {
             floored: false,
             wait: Some(0.0),
             parks: false,
+            pace: None,
+            shuttles: None,
         };
         assert_eq!(
             comment(9.0, 8.0, &settled),
@@ -796,6 +863,7 @@ mod tests {
             increase: 100.0,
             wait: Wait::Away,
             wait_retract: 0.0,
+            tower_min_speed: 10.0,
         };
         // The ninth fastest takes 9 s: a second under it.
         let steady = plan(&probes, &asked, 0.0);
@@ -835,5 +903,65 @@ mod tests {
             assert!(high <= ramp.target + 1e-9 && low >= 1.0);
         }
         assert!(ramp.targets[10] < ramp.target);
+    }
+
+    /// A layer with loops on the tower: `fixed` seconds and `loops` more at
+    /// their full speed.
+    fn paced(fixed: f64, loops: f64) -> impl FnMut(f64) -> f64 {
+        move |share: f64| fixed + loops / share
+    }
+
+    /// The reference's own cases (test_consistent_layer_time.cpp, "the time
+    /// tower ..."): a target of 8 s, 1 s either way.
+    #[test]
+    fn the_towers_loops_take_the_time_a_layer_lacks() {
+        let wanted = Wanted {
+            target: 8.0,
+            tolerance: 1.0,
+            speedup: 0.0,
+            slowdown: 0.0,
+            floor: 0.0,
+            least: 1.0,
+            loops: 10.0,
+        };
+        let pace = |fixed: f64, loops: f64, least: f64, floor: f64| {
+            let mut time_at = paced(fixed, loops);
+            let now = time_at(1.0);
+            settle_pace(now, least, &wanted, floor, &mut time_at)
+        };
+        // 5 s, which a quarter of the speed makes 8.
+        let (share, time) = pace(4.0, 1.0, 0.1, 0.0).unwrap();
+        assert!((0.2..0.3).contains(&share), "{share}");
+        assert!((time - 8.0).abs() <= 0.25, "{time}");
+        // No slower than they may go: the wait has the rest.
+        assert_eq!(pace(2.0, 1.0, 0.5, 0.0), Some((0.5, 4.0)));
+        // Long enough as it is, and with no loops to slow.
+        assert_eq!(pace(7.9, 1.0, 0.1, 0.0), None);
+        assert_eq!(pace(5.0, 0.0, 0.1, 0.0), None);
+        // Never under the filament's minimum: 7.8 s is short of 8.
+        for fixed in [4.0, 5.5, 6.8] {
+            let (_, time) = pace(fixed, 1.0, 0.1, 8.0).unwrap();
+            assert!((8.0..=8.25).contains(&time), "{fixed}: {time}");
+        }
+        assert_eq!(pace(6.8, 1.0, 0.1, 6.0), None);
+    }
+
+    #[test]
+    fn the_layers_line_says_how_fast_the_towers_loops_went() {
+        let settled = Settled {
+            factor: 0.5,
+            time: 8.0,
+            status: Status::Ok,
+            floored: false,
+            wait: Some(1.0),
+            parks: true,
+            pace: Some(12.5),
+            shuttles: None,
+        };
+        assert_eq!(
+            comment(2.5, 8.0, &settled),
+            "; CONSISTENT_LAYER_TIME t_raw=2.50 t_out=8.00 target=8.00 speed=0.500 status=ok \
+             pace=12.5 wait=1.00\n"
+        );
     }
 }

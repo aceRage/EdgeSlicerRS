@@ -588,10 +588,13 @@ pub(crate) fn settle(
 }
 
 /// Whether the plate has a prime tower, going by its settings (Print.cpp
-/// `has_wipe_tower`).
+/// `has_wipe_tower`). With one filament alone there is one for the time its
+/// loops take too (`edge_tower::TowerSettings::time_loops`).
 fn has_tower(settings: &Settings) -> Result<bool, Failure> {
+    let timed = || edge_tower::TowerSettings::from_settings(settings, 0).map(|own| own.time_loops);
     Ok(settings.flag("enable_prime_tower")? == Some(true)
         && (settings.text("timelapse_type") == Some("1")
+            || timed()?.is_some()
             || (settings.flag("spiral_mode")? != Some(true)
                 && settings
                     .texts("filament_diameter")

@@ -80,6 +80,7 @@ fn one_layer<'a>(
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -712,6 +713,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             tower: &[],
             tower_z: None,
             tower_first: false,
+            time_tower: None,
             visits: &[],
             around: &[],
             support: &[],
@@ -737,6 +739,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             tower: &[],
             tower_z: None,
             tower_first: false,
+            time_tower: None,
             visits: &[],
             around: &[],
             support: &[],
@@ -812,6 +815,7 @@ fn temperatures_change_after_the_first_layer() {
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -932,6 +936,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -1435,6 +1440,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             tower: &[],
             tower_z: None,
             tower_first: false,
+            time_tower: None,
             visits: &[],
             around: &[],
             support: &[],
@@ -3644,6 +3650,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -5145,6 +5152,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -5237,6 +5245,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],
@@ -9026,6 +9035,7 @@ fn one_time(target: Option<f64>, wait: Wait) -> ConsistentLayerTime {
         increase: 100.0,
         wait,
         wait_retract: 0.0,
+        tower_min_speed: 10.0,
     }
 }
 
@@ -9187,4 +9197,14 @@ fn the_one_time_is_worked_out_where_none_is_set() {
         in_filaments(&[&[0, 1], &[1, 0]], &tools).0
     };
     assert_eq!(two(one_time(None, Wait::Away).into()), two(None));
+}
+
+/// The printer goes on at the speed its template last named, whatever the
+/// writer last wrote: an A1's photo leaves 4000 mm/min, at which the way
+/// back from it would be crept.
+#[test]
+fn after_a_template_with_a_speed_of_its_own_the_next_move_says_its_speed() {
+    assert!(crate::sets_speed("M400\n  G0 Z5.6 F4000 ; up\n"));
+    assert!(crate::sets_speed("g1 x0 f18000"));
+    assert!(!crate::sets_speed("G1 X0 ; F18000\nM106 F255\nG4 P300\n"));
 }

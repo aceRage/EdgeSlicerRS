@@ -16,7 +16,15 @@ use crate::cooling::{Cooled, Line, Slowdown, Timing};
 use crate::even::{self, Probe, Reach, Settled, Status, Wanted};
 use crate::fans::Tools;
 use crate::pause;
+use edge_extrusion::tower_marks::{PACE_END, PACE_START};
 use edge_time::{Limits, Moves};
+
+/// The lines round what a layer has only because its time is evened out: the
+/// prime tower that is there for it, and the way over it. How long the layer
+/// takes without that is what it is made longer from (CoolingBuffer.cpp,
+/// `CLT_ONLY_START_TAG`); they are not left in the file.
+pub(crate) const ONLY_START: &[u8] = b";_CONSISTENT_LAYER_TIME_ONLY_START\n";
+pub(crate) const ONLY_END: &[u8] = b";_CONSISTENT_LAYER_TIME_ONLY_END\n";
 
 /// The commands that set a limit the estimate follows.
 const LIMITS: [&str; 7] = [
@@ -92,6 +100,9 @@ struct Pace {
     free: Vec<Option<usize>>,
     /// And which of those that may be slowed it is.
     order: Vec<Option<usize>>,
+    /// Which lines are of the prime tower's loops that are slowed for the
+    /// layer's time (`consistent_layer_time_tower`).
+    loops: Vec<bool>,
     /// The waits (`G4`) among the lines, in seconds. The reference
     /// reckons no other at the lines' speeds, a Bambu Lab printer's
     /// `M400 P` say, though its estimate counts them; where the search for
@@ -177,8 +188,9 @@ impl Clock {
     }
 
     /// The layer's moves, those of the pause laid out at its end counted
-    /// in where `parks`.
-    fn pace(&self, start: Start, laid: &Laid<'_>, parks: bool) -> Pace {
+    /// in where `parks`, and what is there for the layers' one time alone
+    /// ([`ONLY_START`]) where `whole`.
+    fn pace(&self, start: Start, laid: &Laid<'_>, parks: bool, whole: bool) -> Pace {
         let mut text = self.before(start);
         let mut free = vec![None; text.lines().count()];
         let head = free.len();
@@ -186,11 +198,18 @@ impl Clock {
         text.push_str(&String::from_utf8_lossy(laid.text));
         let mut left_out = vec![false; head];
         let mut waits = vec![false; head];
+        let mut loops = vec![false; head];
         let (mut at, mut next, mut paused) = (0, 0, false);
+        let (mut own_only, mut looped) = (false, false);
         let mut tool = laid.tools.first;
         for line in laid.text.split_inclusive(|byte| *byte == b'\n') {
             paused |= line.starts_with(pause::START);
-            left_out.push(paused && !parks || at < laid.from);
+            own_only |= line == ONLY_START;
+            looped |= line == PACE_START.as_bytes();
+            looped &= line != PACE_END.as_bytes();
+            loops.push(looped && crosses(line));
+            left_out.push(paused && !parks || own_only && !whole || at < laid.from);
+            own_only &= line != ONLY_END;
             paused &= !line.starts_with(pause::END);
             while laid.free.get(next).is_some_and(|start| *start < at) {
                 next += 1;
@@ -213,6 +232,7 @@ impl Clock {
             moves,
             free,
             order,
+            loops,
             waits,
         }
     }
@@ -229,49 +249,64 @@ impl Clock {
         wanted: &Wanted,
         waits: bool,
     ) -> (f64, Settled) {
-        let pace = self.pace(start, laid, false);
-        let mut time_at = |factor: f64| self.at_factor(&pace, reaches, factor);
-        let raw = time_at(1.0);
+        let pace = self.pace(start, laid, false, true);
+        let raw = self.at_factor(&pace, reaches, 1.0, None);
         // Below the factor every line is at its slowest at nothing changes.
         let least = (pace.reaches(reaches))
             .map(|(speed, reach)| reach.slowest / speed)
             .fold(None, |least: Option<f64>, own| {
                 Some(least.map_or(own, |least| least.min(own)))
             });
-        let Some(least) = least.filter(|_| raw > 0.0) else {
-            // No line to retime.
-            let mut settled = Settled::left(raw, wanted);
-            if waits {
-                settled.wait = Some(0.0);
-                self.wait(start, laid, reaches, wanted, &mut settled);
-            }
-            return (raw, settled);
-        };
-        let floored = Wanted {
-            least: least.clamp(0.02, 1.0),
-            ..*wanted
-        };
+        let least = least.filter(|_| raw > 0.0);
         let parks = waits && crate::find(laid.text, pause::START).is_some();
-        if !parks {
-            let mut settled = even::settle(raw, &floored, &mut time_at);
-            settled.wait = waits.then_some(0.0);
-            return (raw, settled);
-        }
-        // A layer that can wait is not slowed any further than asked.
-        let waiting = Wanted {
-            floor: 0.0,
-            ..floored
+        // The loops on the prime tower, at the fastest of them.
+        let full = pace.loops_at().filter(|_| raw > 0.0);
+        // A layer that can wait, or has loops to slow, is not slowed any
+        // further than asked itself.
+        let slowed = |floor: f64, loops: Option<f64>| match least {
+            Some(least) => {
+                let wanted = Wanted {
+                    floor,
+                    least: least.clamp(0.02, 1.0),
+                    ..*wanted
+                };
+                let mut time_at = |factor: f64| self.at_factor(&pace, reaches, factor, loops);
+                let raw = loops.map_or(raw, |_| time_at(1.0));
+                even::settle(raw, &wanted, &mut time_at)
+            }
+            // No line to retime.
+            None => Settled::left(raw, wanted),
         };
-        let mut settled = even::settle(raw, &waiting, &mut time_at);
-        settled.wait = Some(0.0);
-        self.wait(start, laid, reaches, wanted, &mut settled);
+        let holds = parks || full.is_some();
+        let mut settled = slowed(if holds { 0.0 } else { wanted.floor }, None);
+        // What it lacks then goes to the loops, down to their slowest.
+        if let Some(full) = full {
+            let factor = settled.factor;
+            let mut time_at =
+                |share: f64| self.at_factor(&pace, reaches, factor, Some(share * full));
+            let slowest = wanted.loops / full;
+            let found =
+                even::settle_pace(settled.time, slowest, wanted, wanted.floor, &mut time_at);
+            if let Some((share, time)) = found.filter(|(share, _)| *share < 1.0 - 1e-9) {
+                settled.pace = Some(share * full);
+                settled.time = time;
+                settled.status = Status::of(time, wanted.target, wanted.tolerance);
+            }
+        }
+        if waits {
+            settled.wait = Some(0.0);
+            self.wait(start, laid, reaches, wanted, &mut settled);
+        }
         // Short of the filament's minimum by less than a park is worth, it
         // is slowed for the rest. The reference does so on the time tower
         // alone, and elsewhere leaves a layer up to 0.5 s under the minimum
         // it says it never goes under.
-        if !settled.parks && settled.time < wanted.floor - 1e-6 {
-            settled = even::settle(raw, &floored, &mut time_at);
-            settled.wait = Some(0.0);
+        if holds && !settled.parks && settled.time < wanted.floor - 1e-6 && least.is_some() {
+            settled = Settled {
+                pace: settled.pace,
+                wait: settled.wait,
+                ..slowed(wanted.floor, settled.pace)
+            };
         }
         (raw, settled)
     }
@@ -286,8 +321,8 @@ impl Clock {
         wanted: &Wanted,
         off: f64,
     ) -> Probe {
-        let pace = self.pace(start, laid, false);
-        let time_at = |factor: f64| self.at_factor(&pace, reaches, factor);
+        let pace = self.pace(start, laid, false, true);
+        let time_at = |factor: f64| self.at_factor(&pace, reaches, factor, None);
         let raw = time_at(1.0);
         Probe {
             controlled: true,
@@ -296,7 +331,8 @@ impl Clock {
             slowest: if crate::find(laid.text, pause::START).is_some() {
                 f64::INFINITY
             } else {
-                raw.max(time_at(1.0 / (1.0 + wanted.slowdown.max(0.0))))
+                let factor = 1.0 / (1.0 + wanted.slowdown.max(0.0));
+                raw.max(self.at_factor(&pace, reaches, factor, Some(wanted.loops)))
             },
             on: 0.0,
             off,
@@ -319,8 +355,8 @@ impl Clock {
         if !short || lacks < WORTH - 1e-6 || crate::find(laid.text, pause::START).is_none() {
             return;
         }
-        let parked = self.pace(start, laid, true);
-        let moves = self.at_factor(&parked, reaches, settled.factor);
+        let parked = self.pace(start, laid, true, true);
+        let moves = self.at_factor(&parked, reaches, settled.factor, settled.pace);
         let wait = (wanted.target - moves).max(0.0);
         // A park that takes the layer further past the target than it is
         // short of it is not made.
@@ -330,13 +366,38 @@ impl Clock {
             settled.wait = Some(wait);
             settled.time = moves + wait;
             settled.status = Status::of(settled.time, wanted.target, wanted.tolerance);
+            // Over the tower it may go to and fro for it, which is timed
+            // with the layer once and put right by what that comes to.
+            let shuttle = pause::Shuttle::read(laid.text);
+            settled.shuttles = shuttle.and_then(|shuttle| {
+                let text = pause::with_wait(laid.text, &shuttle.wait(wait)?)?;
+                let with = Laid {
+                    text: &text,
+                    ..*laid
+                };
+                let pace = self.pace(start, &with, true, true);
+                let over =
+                    self.at_factor(&pace, reaches, settled.factor, settled.pace) - settled.time;
+                let seconds = (wait - over).max(0.0);
+                shuttle.wait(seconds).map(|_| seconds)
+            });
         }
     }
 
-    /// How long a layer takes with its inner lines at `factor`.
-    fn at_factor(&self, pace: &Pace, reaches: &[Option<Reach>], factor: f64) -> f64 {
-        let speed = |line: usize, speed: f64| match pace.reach(line, reaches) {
-            Some(reach) if factor != 1.0 => (60.0 * reach.at(speed, factor)).round() / 60.0,
+    /// How long a layer takes with its inner lines at `factor`, and the
+    /// loops on the prime tower held to `loops` mm/s.
+    fn at_factor(
+        &self,
+        pace: &Pace,
+        reaches: &[Option<Reach>],
+        factor: f64,
+        loops: Option<f64>,
+    ) -> f64 {
+        let speed = |line: usize, speed: f64| match (pace.reach(line, reaches), loops) {
+            (Some(reach), _) if factor != 1.0 => (60.0 * reach.at(speed, factor)).round() / 60.0,
+            (_, Some(most)) if pace.loops.get(line) == Some(&true) => {
+                speed.min((60.0 * most).round() / 60.0)
+            }
             _ => speed,
         };
         if self.limits.is_some() {
@@ -357,8 +418,17 @@ impl Clock {
         laid: &Laid<'_>,
         asked: &Asked,
     ) -> (Vec<Slowdown>, f64) {
+        self.cool_by(&self.pace(start, laid, false, true), asked)
+    }
+
+    /// How long the layer takes slowed like that with nothing in it that is
+    /// there for the layers' one time alone.
+    pub(crate) fn cooled_without(&self, start: Start, laid: &Laid<'_>, asked: &Asked) -> f64 {
+        self.cool_by(&self.pace(start, laid, false, false), asked).1
+    }
+
+    fn cool_by(&self, pace: &Pace, asked: &Asked) -> (Vec<Slowdown>, f64) {
         let none = || vec![Slowdown::NONE; asked.filaments.len()];
-        let pace = self.pace(start, laid, false);
         let timing = pace.timing();
         let at_speeds = timing.seconds();
         if at_speeds > 1.1 * asked.longest {
@@ -457,7 +527,68 @@ impl Clock {
     }
 }
 
+/// Whether a line goes anywhere across the bed.
+fn crosses(line: &[u8]) -> bool {
+    matches!(line, [b'G', b'1'..=b'3', b' ', ..])
+        && (line.split(|byte| *byte == b' ')).any(|word| matches!(word.first(), Some(b'X' | b'Y')))
+}
+
+/// Has the loops on the prime tower in `text`, from `start` on, go at `most`
+/// mm/s at most, each line that says its speed.
+pub(crate) fn pace_loops(text: &mut Vec<u8>, start: usize, most: f64) {
+    let most = (60.0 * most).round();
+    let mut paced = Vec::with_capacity(text.len() - start);
+    let mut looped = false;
+    for line in text[start..].split_inclusive(|byte| *byte == b'\n') {
+        looped |= line == PACE_START.as_bytes();
+        looped &= line != PACE_END.as_bytes();
+        let said = (looped && crosses(line))
+            .then(|| std::str::from_utf8(line).ok())
+            .flatten()
+            .and_then(|line| {
+                let code = line.split(';').next()?;
+                let at = code.find(" F")? + 2;
+                let end = code[at..]
+                    .find(|c: char| c.is_ascii_whitespace())
+                    .map_or(code.len(), |end| at + end);
+                let own: f64 = code[at..end].parse().ok()?;
+                (own > most).then(|| format!("{}{most:.0}{}", &line[..at], &line[end..]))
+            });
+        match said {
+            Some(said) => paced.extend_from_slice(said.as_bytes()),
+            None => paced.extend_from_slice(line),
+        }
+    }
+    text.truncate(start);
+    text.extend_from_slice(&paced);
+}
+
+/// Takes the lines round what is there for the layers' one time alone out
+/// of `text`, from `start` on.
+pub(crate) fn take_out_marks(text: &mut Vec<u8>, start: usize) {
+    if crate::find(&text[start..], ONLY_START).is_none() {
+        return;
+    }
+    let kept: Vec<u8> = text[start..]
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter(|line| *line != ONLY_START && *line != ONLY_END)
+        .flatten()
+        .copied()
+        .collect();
+    text.truncate(start);
+    text.extend_from_slice(&kept);
+}
+
 impl Pace {
+    /// The fastest of the loops on the prime tower, in mm/s; none where
+    /// there are none.
+    fn loops_at(&self) -> Option<f64> {
+        (self.moves.lengths())
+            .filter(|(line, _, _)| self.loops.get(*line) == Some(&true))
+            .map(|(_, _, speed)| speed)
+            .reduce(f64::max)
+    }
+
     /// How far the speed of a line of the text may be moved, `reaches` given
     /// for each that may be slowed.
     fn reach(&self, line: usize, reaches: &[Option<Reach>]) -> Option<Reach> {
@@ -710,5 +841,76 @@ mod tests {
         let paused = lines.clone() + pause;
         let (_, seconds) = clock.cool(HERE, &laid(&paused, &[]), &asked(2.0));
         assert!((seconds - 3.0).abs() < 0.01, "{seconds}");
+    }
+
+    #[test]
+    fn only_the_towers_loops_are_held_to_their_pace() {
+        let mut text = b"G1 X1 F5400\n;CLT_PACE_START\nG1 X2 Y2 F1800\nG1 X3 E1 F5400 ; wall\n\
+G1 E1 F1800\nG1 X4 E1\nG1 X5 E1 F300\n;CLT_PACE_END\nG1 X6 E1 F5400\n"
+            .to_vec();
+        pace_loops(&mut text, 12, 12.5);
+        assert_eq!(
+            String::from_utf8(text).unwrap(),
+            "G1 X1 F5400\n;CLT_PACE_START\nG1 X2 Y2 F750\nG1 X3 E1 F750 ; wall\n\
+G1 E1 F1800\nG1 X4 E1\nG1 X5 E1 F300\n;CLT_PACE_END\nG1 X6 E1 F5400\n"
+        );
+    }
+
+    /// A layer with 100 mm of loops on the tower at 50 mm/s, 2 s, and as
+    /// much beside them, reckoned at the lines' speeds.
+    #[test]
+    fn a_layers_loops_on_the_tower_are_slowed_before_it_waits() {
+        let text = [
+            b"G1 X100 Y0 E1 F3000\n".as_slice(),
+            ONLY_START,
+            b";CLT_PACE_START\nG1 X200 Y0 E1 F3000\n;CLT_PACE_END\n",
+            ONLY_END,
+        ]
+        .concat();
+        let laid = Laid {
+            text: &text,
+            free: &[],
+            from: 0,
+            twice: false,
+            tools: Tools {
+                first: 0,
+                count: 1,
+                prefix: "T",
+            },
+        };
+        let clock = Clock::new(None);
+        let wanted = |target: f64, floor: f64| Wanted {
+            target,
+            tolerance: 0.4,
+            speedup: 0.5,
+            slowdown: 1.0,
+            floor,
+            least: 1.0,
+            loops: 10.0,
+        };
+        let even =
+            |target: f64| clock.even(Start::default(), &laid, &[], &wanted(target, 0.0), false);
+        // 2 s and 100 mm at 20 mm/s.
+        let (raw, settled) = even(7.0);
+        assert!((raw - 4.0).abs() < 1e-6, "{raw}");
+        assert!((settled.time - 7.0).abs() <= 0.1, "{settled:?}");
+        assert!((settled.pace.unwrap() - 20.0).abs() < 0.5, "{settled:?}");
+        // At 10 mm/s, the slowest, it takes 12 s of the 20.
+        let (_, settled) = even(20.0);
+        assert_eq!(settled.pace, Some(10.0));
+        assert!((settled.time - 12.0).abs() < 1e-6);
+        assert_eq!(settled.status, Status::Short);
+        // Long enough: as it is.
+        assert_eq!(even(4.0).1.pace, None);
+        // Without what is there for its time alone.
+        let asked = Asked {
+            filaments: vec![None],
+            longest: f64::INFINITY,
+        };
+        assert!((clock.cooled_without(Start::default(), &laid, &asked) - 2.0).abs() < 1e-6);
+        assert!((clock.cool(Start::default(), &laid, &asked).1 - 4.0).abs() < 1e-6);
+        let mut kept = text.clone();
+        take_out_marks(&mut kept, 0);
+        assert!(!String::from_utf8(kept).unwrap().contains("ONLY"));
     }
 }
