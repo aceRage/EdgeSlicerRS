@@ -46,6 +46,7 @@ mod rules;
 use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -587,6 +588,10 @@ pub(super) struct Basis {
     pub(super) project: Option<Arc<Settings>>,
     /// How many filaments there are.
     pub(super) filaments: usize,
+    /// Where the vendors' profiles are: nozzles of two sizes print each
+    /// with a process of its own size, picked from them (edge-engine
+    /// `nozzle_process`).
+    profiles: Option<PathBuf>,
 }
 
 impl Basis {
@@ -693,6 +698,7 @@ pub(super) fn overrides(choices: &Choices, basis: &Basis) -> Overrides {
         settings,
         filaments,
         extruders,
+        profiles: basis.profiles.clone(),
         ..Overrides::default()
     }
 }
@@ -763,6 +769,7 @@ impl Session {
             // What the presets are laid over: the file's own settings, or
             // what says what its filaments are once they were changed.
             project: file.and_then(|file| file.model.underlying().cloned()),
+            profiles: self.profiles(),
         })
     }
 
@@ -828,6 +835,7 @@ impl Session {
         };
         let asked = Self::asked(args, book, filaments)?;
         let basis = self.basis(&choices, file.as_deref())?;
+        let choices = self.fit_nozzle_processes(id, choices, &basis);
         Ok(described(id, asked, &choices, &basis, filaments))
     }
 
@@ -994,9 +1002,13 @@ impl Session {
             // stopped at the settings as they were.
             if choices != was {
                 let in_filament = asked.filament + 1;
+                // A process chosen for a nozzle that is not made for the
+                // new layer height is taken off, not a reason to refuse it.
+                let fitting = self.fitting(&choices, &basis);
+                let next = fitting.as_ref().map_or(&choices, |(next, _)| next);
                 let now = edge_engine::followed_in(
                     &basis.chosen,
-                    &overrides(&choices, &basis),
+                    &overrides(next, &basis),
                     basis.project.as_deref(),
                     in_filament,
                 );
@@ -1033,6 +1045,7 @@ impl Session {
             project.choices = current;
             project.kept_gaps.extend(declines);
         }
+        let choices = self.fit_nozzle_processes(id, choices, &basis);
         Ok(described(id, asked, &choices, &basis, filaments))
     }
 }
@@ -1195,6 +1208,7 @@ fn fingerprint(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filament
         filaments,
         choices.from_presets,
         &choices.bed_type,
+        &basis.profiles,
     )
         .hash(&mut hasher);
     choices.over.hash(&mut hasher);

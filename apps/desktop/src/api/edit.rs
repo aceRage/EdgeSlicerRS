@@ -89,6 +89,9 @@ struct Step {
     name: String,
     file: Option<Arc<File>>,
     filaments: Option<FilamentChoices>,
+    /// For a step that chose a nozzle's process, what was chosen on its
+    /// far side.
+    processes: Option<super::nozzles::Processes>,
     /// The page's tool as it was on this side of the step, when the page
     /// said (`tool_state` of the edit, of undo and redo): the reference's
     /// snapshot keeps the open gizmo and its state with the model
@@ -117,6 +120,7 @@ pub(super) fn push_step(
         name: name.to_owned(),
         file: before.clone(),
         filaments,
+        processes: None,
         tool: None,
         other_tool: None,
     });
@@ -126,6 +130,19 @@ pub(super) fn push_step(
     history.redo.clear();
     history.revision += 1;
     settle(project, before.as_deref());
+}
+
+/// Puts a choice of the nozzles' processes on a project's undo history,
+/// `before` being what was chosen until now.
+pub(super) fn push_nozzle_step(
+    project: &mut Project,
+    name: &str,
+    before: super::nozzles::Processes,
+) {
+    push_step(project, name, project.file.clone(), None);
+    if let Some(step) = project.history.undo.last_mut() {
+        step.processes = Some(before);
+    }
 }
 
 /// The edits made to a project's model, to take back, and those taken
@@ -2172,6 +2189,10 @@ impl Session {
             let before = std::mem::replace(&mut project.file, file);
             // The filament list's presets go back with it.
             let filaments = step.filaments.map(|choices| choices.swap_into(project));
+            // And the processes of the nozzles.
+            let processes = (step.processes)
+                .map(|processes| super::nozzles::swap_processes(&mut state, at, processes));
+            let project = &mut state.projects[at];
             let history = &mut project.history;
             let onto = if back {
                 &mut history.redo
@@ -2182,6 +2203,7 @@ impl Session {
                 name: step.name.clone(),
                 file: before.clone(),
                 filaments: filaments.clone(),
+                processes,
                 // The tool on this side: as it was when the step was
                 // last here, else as the page has it now.
                 tool: step.other_tool.or_else(|| args.get("tool_state").cloned()),

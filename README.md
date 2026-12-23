@@ -2430,7 +2430,11 @@ of two sizes (0.4 + 0.6) print each filament with a system process of its
 nozzle's size (EdgeSlicer's per-nozzle processes,
 `crates/edge-engine/src/nozzle_process.rs`), each filament by the nozzle
 `filament_map` puts it on, on a toolchanger (the Snapmaker U1) by its own
-tool; nozzles all set to another size than the preset's do the same. A
+tool; nozzles all set to another size than the preset's do the same. The
+process is the one named for the nozzle (`nozzle_process_presets`; the
+desktop app's "Process per nozzle"), which has to be at the plate's layer
+height, else one picked for its size: by the plate's process, or by the one
+a person's own process inherits. A
 toolchanger's prime tower on them is laid at the finest nozzle's width
 throughout, with a note, where the reference lays each purge at its own
 nozzle's (the plastic is the same). Bambu's prime tower on them lays each

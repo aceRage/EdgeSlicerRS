@@ -879,6 +879,8 @@ async function putSettings(book, args) {
     showSettingsSearch(book);
     if (book !== processPages) showPresetHead();
   }
+  // Before the project is read: it may take a nozzle's process off.
+  await refreshNozzleProcesses();
   state.project = await call('project', { project: project.id });
   // The lists' "* " follows what is now set over each preset.
   Presets.refreshMarks();
