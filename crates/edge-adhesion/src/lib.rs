@@ -525,15 +525,14 @@ pub fn brim(
         // `make_brim_ears`); with the brim that follows the shrunk first
         // layer they go to the nearest place on its outline.
         if own.brim == BrimKind::Painted {
-            let pads: Vec<ExPolygon> = (object.ears.iter())
-                .filter(|ear| ear.radius > 0.0)
-                .map(|ear| {
-                    let at = object
-                        .outline
-                        .map_or(ear.at, |outline| ears::nearest_on(outline, ear.at));
-                    ears::pad(&Ear { at, ..*ear })
-                })
-                .collect();
+            let mut pads = Vec::with_capacity(object.ears.len());
+            for ear in object.ears.iter().filter(|ear| ear.radius > 0.0) {
+                let at = match object.outline {
+                    Some(outline) => ears::on_outline(outline, object.footprint, ear.at)?,
+                    None => ear.at,
+                };
+                pads.push(ears::pad(&Ear { at, ..*ear }));
+            }
             *bands = if own.ears_outer_only {
                 let whole: Vec<ExPolygon> = object.footprint.iter().map(filled).collect();
                 edge_clip::difference(&pads, &whole)?
@@ -790,11 +789,26 @@ pub fn skirt(
     height: f64,
 ) -> Result<Vec<ExtrusionLoop>, AdhesionError> {
     let flow = settings.skirt_flow(height)?;
+    // The gap is kept from the brim's edge, half a line beyond the middle
+    // of its outer loop (Print.cpp l.8560: the brim's area, not its lines).
+    let brim_edge = match brim.first() {
+        Some(line) => {
+            let around = ExPolygon {
+                contour: convex_hull(brim.iter().flat_map(|l| &l.polygon.points).copied()),
+                holes: Vec::new(),
+            };
+            let join = Join::Round {
+                tolerance: scaled(0.0125),
+            };
+            edge_clip::offset(&[around], scaled(line.flow.spacing / 2.0), join)?
+        }
+        None => Vec::new(),
+    };
     let points = outlines
         .iter()
         .flat_map(|layer| layer.iter())
+        .chain(&brim_edge)
         .flat_map(|island| &island.contour.points)
-        .chain(brim.iter().flat_map(|line| &line.polygon.points))
         .chain(
             supports
                 .iter()
@@ -1658,5 +1672,31 @@ mod tests {
         let above = skirt_above(&first, &single, 0.2).unwrap();
         assert_eq!(above.len(), 1);
         assert_eq!(above[0].polygon, first[1].polygon);
+    }
+
+    #[test]
+    fn a_skirt_keeps_its_gap_from_the_edge_of_the_brim() {
+        let part = [square(0.0, 0.0, 10.0)];
+        let settings = AdhesionSettings {
+            skirt_distance: 2.0,
+            ..outer(4.0)
+        };
+        let brim = laid(&part, &[], &settings);
+        let round = skirt(&[&part], &brim, &[], &[], &settings, 0.2).unwrap();
+        let left = |line: &ExtrusionLoop| extent(&line.polygon)[0];
+        let apart = brim.iter().map(left).fold(f64::MAX, f64::min) - left(&round[0]);
+        let halves = (brim[0].flow.spacing + round[0].flow.spacing) / 2.0;
+        assert!((apart - (2.0 + halves)).abs() < 0.06, "{apart}");
+    }
+
+    #[test]
+    fn an_ear_on_the_shrunk_first_layer_stays_with_its_own_island() {
+        // An ear 0.1 mm inside the left one's edge: the right one is nearer
+        // than what is left of its own, and it is not to go there.
+        let modelled = [square(0.0, 0.0, 10.0), square(11.0, 0.0, 10.0)];
+        let shrunk = [square(3.0, 3.0, 4.0), square(11.0, 0.0, 10.0)];
+        let ear = Point2::from_mm(9.9, 5.0);
+        let on = ears::on_outline(&shrunk, &modelled, ear).unwrap();
+        assert_eq!(on, Point2::from_mm(7.0, 5.0));
     }
 }

@@ -90,6 +90,29 @@ impl Corners {
     }
 }
 
+/// Where an ear put by hand at `from` goes on `outline`, a first layer
+/// shrunk from `footprint`: the nearest place on what is left of the island
+/// it was put on (Brim.cpp `closest_point_on_matching_island`). That is the
+/// one whose outline is nearest, the way out of an island being its outline.
+pub(crate) fn on_outline(
+    outline: &[ExPolygon],
+    footprint: &[ExPolygon],
+    from: Point2,
+) -> Result<Point2, edge_clip::ClipError> {
+    let far = |island: &ExPolygon| {
+        let on = nearest_on(std::slice::from_ref(island), from);
+        ((on.x - from.x) as f64).hypot((on.y - from.y) as f64)
+    };
+    let island = (footprint.iter()).min_by(|a, b| far(a).total_cmp(&far(b)));
+    if let Some(island) = island {
+        let left = edge_clip::intersection(outline, std::slice::from_ref(island))?;
+        if !left.is_empty() {
+            return Ok(nearest_on(&left, from));
+        }
+    }
+    Ok(nearest_on(outline, from))
+}
+
 /// The point of the outlines of `regions` nearest `from`; `from` itself
 /// when there are none.
 pub(crate) fn nearest_on(regions: &[ExPolygon], from: Point2) -> Point2 {

@@ -69,7 +69,8 @@ fn with_ears(dir: &Path, model: &Model, ears: &str) -> Model {
         let mut entry = from.by_index(index).unwrap();
         let mut held = Vec::new();
         entry.read_to_end(&mut held).unwrap();
-        to.start_file(entry.name(), options).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        to.start_file(name, options).unwrap();
         to.write_all(&held).unwrap();
     }
     to.start_file("Metadata/brim_ear_points.txt", options)
@@ -98,9 +99,9 @@ fn points(loops: &[&ExtrusionLoop]) -> Vec<(f64, f64)> {
 fn ears_put_by_hand_are_laid_at_their_places_on_the_bed() {
     let dir = tempfile::tempdir().unwrap();
     let block = blocks(dir.path(), &[100.0]);
-    // The object's own middle is the block's: one ear at its left front
+    // An object's own places are the model's: one ear at its left front
     // corner, one at the middle of its top, which is not on the bed.
-    let model = with_ears(dir.path(), &block, "-6 -6 -2 5 0 0 2 5");
+    let model = with_ears(dir.path(), &block, "100 130 0 5 106 136 4 5");
     let set = r#"{"brim_type": "painted", "brim_width": "0"}"#;
     let sliced = slice(&model, set).unwrap();
     let low = (sliced.layers[0].regions.iter())
@@ -136,8 +137,12 @@ fn a_brim_stops_at_the_raft_beside_it() {
     let set =
         r#"{"brim_type": "outer_only", "brim_width": "8", "raft_first_layer_expansion": "3"}"#;
     let sliced = slice(&model, set).unwrap();
-    let ground = &sliced.support_islands[0];
-    assert!(!ground.is_empty());
+    let raft: Vec<_> = (sliced.supports[0].iter())
+        .map(|line| line.points.clone())
+        .collect();
+    assert!(!raft.is_empty());
+    let ground = edge_clip::thicken(raft.iter().map(Vec::as_slice), edge_geom::scaled(0.2));
+    let ground = ground.unwrap();
     let brim: Vec<_> = (of(&sliced, 0, Role::Brim).into_iter())
         .map(|line| {
             let mut closed = line.polygon.points.clone();
@@ -146,14 +151,14 @@ fn a_brim_stops_at_the_raft_beside_it() {
         })
         .collect();
     assert!(!brim.is_empty());
-    let over = edge_clip::clip_lines(&brim, ground).unwrap();
+    let over = edge_clip::clip_lines(&brim, &ground).unwrap();
     assert!(over.is_empty(), "{over:?}");
 }
 
 #[test]
 fn a_shield_goes_up_to_the_top_round_everything() {
     let dir = tempfile::tempdir().unwrap();
-    let model = blocks(dir.path(), &[100.0, 130.0]);
+    let model = blocks(dir.path(), &[40.0, 200.0]);
     let set = |more: &str| {
         format!(
             r#"{{"skirt_loops": "2", "skirt_height": "1", "draft_shield": "enabled",
@@ -174,5 +179,6 @@ fn a_shield_goes_up_to_the_top_round_everything() {
     assert_eq!(of(&single, 5, Role::Skirt).len(), 1);
     // Object by object the head would have to pass over it.
     let refused = slice(&model, &set(r#", "print_sequence": "by object""#));
-    assert!(refused.err().unwrap().starts_with("draft_shield"));
+    let refused = refused.err().unwrap();
+    assert!(refused.starts_with("draft_shield"), "{refused}");
 }

@@ -3135,11 +3135,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .and_then(|object| crate::regions::object_brim(&settings, object))
                     .map(|theirs| AdhesionSettings::from_settings(&theirs))
                     .transpose()?;
-                Ok(crate::features::brim_filament(
-                    &settings,
-                    object,
-                    theirs.as_ref().unwrap_or(&brim),
-                ))
+                let brim = theirs.as_ref().unwrap_or(&brim);
+                // Nor by hand where nobody put any (Print.hpp `has_brim`).
+                if brim.brim == BrimKind::Painted && brim_ears.get(at).is_none_or(Vec::is_empty) {
+                    return Ok(None);
+                }
+                Ok(crate::features::brim_filament(&settings, object, brim))
             })
             .collect::<Result<_, Failure>>()?
     };
@@ -4395,11 +4396,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         })
         .collect();
     let tower_corners = (tower.corners.or(tower.footprint)).map_or(Vec::new(), square);
-    // Nor on the first layer of supports and rafts (Brim.cpp l.640).
-    let taken: Vec<ExPolygon> = (tower_ground.iter())
-        .chain(support_islands.first().into_iter().flatten())
-        .cloned()
-        .collect();
+    // Nor on the first layer of supports and rafts, nor off the bed.
+    let mut taken = tower_ground;
+    if any_brim {
+        taken.extend(crate::brim_ground::under_supports(
+            supports.first().map_or(&[], Vec::as_slice),
+            support_islands.first().map_or(&[], Vec::as_slice),
+        )?);
+        taken.extend(crate::brim_ground::off_the_bed(&settings)?);
+    }
     let brim = edge_adhesion::brim(&footings, &taken, &adhesion, first_layer_height)?;
     // Nozzles of two sizes: brim and skirt are laid at the plate's first
     // layer width, where the reference takes that of the filament that lays
