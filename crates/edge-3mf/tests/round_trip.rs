@@ -586,7 +586,7 @@ fn brim_ears_are_read_where_each_copy_stands() {
             zip::write::SimpleFileOptions::default(),
         )
         .unwrap();
-        write!(file, "{version}object_id=1|1 0 0 4 0 1 0.5 2.5 7\n").unwrap();
+        writeln!(file, "{version}object_id=1|1 0 0 4 0 1 0.5 2.5 7").unwrap();
         Project::read(Cursor::new(file.finish().unwrap().into_inner())).unwrap()
     };
     let project = read("brim_points_format_version=0\n");
