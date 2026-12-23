@@ -588,6 +588,10 @@ pub(crate) fn group(
                     }
                 }
             }
+            // A rack pin and a side pin that ask for different nozzles.
+            if by_plate_map && machine.extruders == 2 && !hand {
+                crate::side_pins::check(settings, &used, &map)?;
+            }
             map
         },
     };
