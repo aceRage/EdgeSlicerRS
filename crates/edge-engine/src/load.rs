@@ -60,6 +60,10 @@ pub struct Loaded {
     /// What is cut out of each of those objects (its negative parts): an
     /// empty mesh for an object with none.
     pub negatives: Vec<Mesh>,
+    /// The brim ears put on each of those objects by hand
+    /// (`edge_3mf::Project::instance_brim_ears`): a place on the bed and
+    /// a radius, in mm. Empty for a bare model.
+    pub brim_ears: Vec<Vec<edge_adhesion::Ear>>,
     /// The printed parts of each of those objects, each by itself, for
     /// where they meet; empty for a bare model, which is one part.
     pub parts: Vec<InstanceParts>,
@@ -541,6 +545,7 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
             identify: 1,
         }],
         negatives: Vec::new(),
+        brim_ears: Vec::new(),
         parts: Vec::new(),
         plate: 0,
         first_layer_sequence: Vec::new(),
@@ -576,6 +581,21 @@ pub(crate) fn placed(
     let mut middles = project.instance_middles(plate);
     let mut negatives = project.instance_negatives(plate);
     let mut parts = project.instance_parts(plate);
+    // One off the bed is none: its object was turned or lifted after it
+    // was put there (Brim.cpp `make_brim_ears`, which has it exactly on
+    // the bed or below; what arithmetic leaves over is let pass here).
+    let (left, front) = origin.unwrap_or((0.0, 0.0));
+    let brim_ears = (project.instance_brim_ears(plate).into_iter())
+        .map(|ears| {
+            (ears.into_iter())
+                .filter(|([_, _, z], _)| *z <= 0.01)
+                .map(|([x, y, _], radius)| edge_adhesion::Ear {
+                    at: edge_geom::Point2::from_mm(x - left, y - front),
+                    radius,
+                })
+                .collect()
+        })
+        .collect();
     let identify = edge_3mf::identify_numbers(project);
     let labels = (project.instance_places(plate).into_iter())
         .map(|at| InstanceLabel {
@@ -654,6 +674,7 @@ pub(crate) fn placed(
         middles,
         labels,
         negatives,
+        brim_ears,
         parts,
         plate: plate.unwrap_or(0),
         first_layer_sequence,

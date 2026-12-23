@@ -1457,7 +1457,7 @@ fn by_place_files(project: &Project, kept: Option<&Kept>) -> Vec<(&'static str, 
     if !points.is_empty() {
         let mut text = kept
             .and_then(|kept| kept.brim_version.clone())
-            .unwrap_or_else(|| "brim_points_format_version=1".into());
+            .unwrap_or_else(|| "brim_points_format_version=0".into());
         text.push('\n');
         for (at, values) in points {
             let _ = writeln!(text, "object_id={at}|{values}");

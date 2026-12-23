@@ -254,6 +254,10 @@ pub struct Sliced {
     /// Skirt and brim, by layer; the skirt's loops come first.
     pub around: Vec<Vec<ExtrusionLoop>>,
     pub skirt_loops: usize,
+    /// The entry that lays each layer's skirt, by layer, where it is not
+    /// the one that starts the layer (nozzles of two sizes); empty where
+    /// it always is.
+    pub(crate) skirt_turn: Vec<Option<usize>>,
     /// The brim shared out among the filaments by the wall it lies
     /// nearest (`brim_filament_source` "nearest_wall"), each piece with
     /// its filament by number from 1; None where each brim goes to the
@@ -453,18 +457,43 @@ fn outside((low, high, _): &(Point2, Point2, Point2), point: Point2) -> i128 {
     i128::from(dx) * i128::from(dx) + i128::from(dy) * i128::from(dy)
 }
 
-/// Which of `objects` a loop of brim goes round: the one it is never as
+/// Which of `objects` a loop of brim is laid for: the one it is never as
 /// far from as from the others. Where it starts may lie nearer a
-/// neighbour.
-fn laid_round(objects: &[(Point2, Point2, Point2)], line: &ExtrusionLoop) -> usize {
-    let farthest = |object: &(Point2, Point2, Point2)| {
-        (line.polygon.points.iter())
-            .map(|point| outside(object, *point))
-            .max()
+/// neighbour. By their bounds, and by their outlines where the loop lies
+/// within the bounds of one: it may go round another that stands in that
+/// one's hole.
+fn laid_round(
+    objects: &[(Point2, Point2, Point2)],
+    footprints: &[&[ExPolygon]],
+    line: &ExtrusionLoop,
+) -> usize {
+    let points = &line.polygon.points;
+    let farthest = |at: usize| {
+        let by_bounds = points.iter().map(|point| outside(&objects[at], *point));
+        by_bounds.max()
     };
-    (0..objects.len())
-        .min_by_key(|&at| farthest(&objects[at]))
-        .unwrap_or(0)
+    if objects.len() < 2 || (0..objects.len()).all(|at| farthest(at) != Some(0)) {
+        return (0..objects.len())
+            .min_by_key(|at| farthest(*at))
+            .unwrap_or(0);
+    }
+    let mut nearest = (i128::MAX, 0);
+    for (at, footprint) in footprints.iter().enumerate() {
+        // No outline is nearer than its bounds.
+        if farthest(at).is_none_or(|far| far >= nearest.0) {
+            continue;
+        }
+        let far = points.iter().map(|point| {
+            let on = edge_adhesion::nearest_on(footprint, *point);
+            let (dx, dy) = (i128::from(on.x - point.x), i128::from(on.y - point.y));
+            dx * dx + dy * dy
+        });
+        let far = far.max().unwrap_or(0);
+        if far < nearest.0 {
+            nearest = (far, at);
+        }
+    }
+    nearest.1
 }
 
 /// Which of `objects` (bounds and middle) an island starting at `point`
@@ -829,6 +858,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
     let instance_labels = loaded.labels;
     let plate_name = loaded.plate_name;
+    let brim_ears = loaded.brim_ears;
     let object_middles = loaded.middles;
     let negatives = loaded.negatives;
     let seam_parts = loaded.parts;
@@ -1932,7 +1962,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             // A region's own settings hold only the nozzle it prints from.
             if let Some(smallest) = smallest_nozzle {
-                own.walls.smallest_nozzle = smallest;
+                own.walls.set_smallest_nozzle(smallest);
                 own.infill.smallest_nozzle = smallest;
             }
             if let Some(count) = wall_loops {
@@ -2225,6 +2255,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     if index >= bottom {
                         params.spiral = true;
                         params.arachne = None;
+                        params.thin_walls = walls.finds_thin_walls();
                         params.over_air = None;
                     }
                 }
@@ -3544,11 +3575,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .and_then(|object| crate::regions::object_brim(&settings, object))
                     .map(|theirs| AdhesionSettings::from_settings(&theirs))
                     .transpose()?;
-                Ok(crate::features::brim_filament(
-                    &settings,
-                    object,
-                    theirs.as_ref().unwrap_or(&brim),
-                ))
+                let brim = theirs.as_ref().unwrap_or(&brim);
+                // Nor by hand where nobody put any (Print.hpp `has_brim`).
+                if brim.brim == BrimKind::Painted && brim_ears.get(at).is_none_or(Vec::is_empty) {
+                    return Ok(None);
+                }
+                Ok(crate::features::brim_filament(&settings, object, brim))
             })
             .collect::<Result<_, Failure>>()?
     };
@@ -4276,6 +4308,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     order_notes.extend(quality_notes);
     order_notes.extend(ironing_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
+    // What another filament than the first asks for and is not done; the
+    // first's notes are the plate's own (`Sliced::notes`).
+    for filament in tools.iter().filter(|filament| **filament > 1) {
+        for note in PrintSettings::for_filament(&settings, filament - 1)?.unsupported {
+            if !print.unsupported.contains(&note) && !order_notes.contains(&note) {
+                order_notes.push(note);
+            }
+        }
+    }
     if brim_chosen && sequence.is_some() {
         order_notes.push(
             "brim_filament_id: not followed printing object by object; the brim is laid in the filament the first object starts with"
@@ -4650,6 +4691,25 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     };
     order_notes.extend(pass_note);
+    // Every filament primed along the front of the bed before the first
+    // layer, in their numbers' order but for the one the print starts with,
+    // which comes last (ToolOrdering.cpp `initialize_layers`,
+    // `prime_multi_material`); not on Bambu's tower, nor on a copy's own.
+    if tower.footprint.is_some()
+        && !bambus
+        && sequence.is_none()
+        && settings.flag("single_extruder_multi_material_priming")? == Some(true)
+        && let Some(starts) = orders.iter().flatten().next()
+    {
+        let starts = tools[*starts] - 1;
+        let used: std::collections::BTreeSet<usize> = (orders.iter().flatten())
+            .map(|tool| tools[*tool] - 1)
+            .filter(|tool| *tool != starts)
+            .collect();
+        let order: Vec<usize> = used.into_iter().chain([starts]).collect();
+        let bed = print.bed_outline.clone();
+        tower.primed = edge_tower::priming(&tower_settings, &order, heights.all()[0], &bed)?;
+    }
     // And by what the tower lays, layer by layer (Print.cpp
     // `validate_compacted_wipe_tower_clearance`).
     if let Some(clearance) = &clearance {
@@ -4730,7 +4790,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 
     // Skirt and brim, per layer, in the order they are printed.
     let adhesion = AdhesionSettings::from_settings(&settings)?;
-    let beside = &outlines[..layers.len().min(adhesion.skirt_height.max(1))];
+    let beside = &outlines[..layers.len().min(adhesion.skirt_layers(layers.len()).max(1))];
     let supports_beside: Vec<&[ExtrusionPath]> = supports
         .iter()
         .take(beside.len())
@@ -4823,13 +4883,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect::<Result<_, _>>()?
     };
+    let materials: Vec<Vec<String>> = (footprints.iter())
+        .map(|(object, ..)| on_the_bed(&bodies, *object, first_layer_height, &settings))
+        .collect();
     let footings: Vec<Footing<'_>> = footprints
         .iter()
-        .map(|(object, footprint, height, shrunk)| Footing {
+        .zip(&materials)
+        .map(|((object, footprint, height, shrunk), materials)| Footing {
             footprint,
+            materials,
             height: *height,
             own: own_brims.get(*object).and_then(Option::as_ref),
             outline: shrunk.as_deref(),
+            ears: brim_ears.get(*object).map_or(&[], Vec::as_slice),
         })
         .collect();
     // The prime tower's ground, brim included: no brim is laid on it,
@@ -4853,36 +4919,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         })
         .collect();
     let tower_corners = (tower.corners.or(tower.footprint)).map_or(Vec::new(), square);
-    let brim = edge_adhesion::brim(&footings, &tower_ground, &adhesion, first_layer_height)?;
-    // Nozzles of two sizes: brim and skirt are laid at the plate's first
-    // layer width, where the reference takes that of the filament that lays
-    // them (Print.cpp l.4233, l.4259); refused until that is done.
-    if regions.by_nozzle() && (!brim.is_empty() || (!layers.is_empty() && adhesion.has_skirt(0))) {
-        return Err(
-            "nozzles of two sizes: a brim or skirt is not laid at the line width of the \
-                    nozzle that lays it yet; turn them off (brim_type no_brim, skirt_loops 0) \
-                    to slice this print; no G-code was written"
-                .into(),
-        );
-    }
-    // What a region lays is as wide as its walls' nozzle asks, where the
-    // reference takes the nozzle of each feature's filament (PrintRegion.cpp
-    // `flow`); refused until that is done.
-    if regions.by_nozzle() {
-        let sizes = crate::nozzle_process::filament_sizes(&settings)?.unwrap_or_default();
-        let size = |filament: usize| sizes.get(filament.saturating_sub(1)).copied();
-        let across = keys.iter().zip(&used).any(|(key, filament)| {
-            let of = regions.own(*key).and_then(|region| region.part_of);
-            of.is_some_and(|whole| size(regions.filament(whole)) != size(*filament))
-        });
-        if across || brim_chosen {
-            return Err(
-                "nozzles of two sizes: walls and fill in filaments of their own are not laid at \
-                 the line width of the nozzle that lays them yet; put all of an object's features \
-                 in filaments of one nozzle to slice this print; no G-code was written"
-                    .into(),
-            );
-        }
+    // Nor on the first layer of supports and rafts, nor off the bed.
+    let mut taken = tower_ground;
+    if any_brim {
+        taken.extend(crate::brim_ground::under_supports(
+            supports.first().map_or(&[], Vec::as_slice),
+            support_islands.first().map_or(&[], Vec::as_slice),
+        )?);
+        taken.extend(crate::brim_ground::off_the_bed(&settings)?);
     }
     // Each object's brim goes with the first filament that prints the
     // object on the first layer (GCode.cpp `process_layer`, on the first
@@ -4916,9 +4960,123 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         first_in
     };
+    // Nozzles of two sizes: each object's brim is cut for the filament that
+    // lays it, the skirt for the one that lays that (`crate::brim_widths`).
+    let by_nozzle = regions.by_nozzle();
+    let two_sizes = by_nozzle && crate::nozzle_process::two_sizes(&settings, &tools)?;
+    let widths = crate::brim_widths::Widths::of(&settings)?;
+    let mut brim_lines: Vec<edge_extrusion::Flow> = Vec::new();
+    let brim = if by_nozzle && !footings.is_empty() {
+        let laid_by: Vec<usize> = (footprints.iter().zip(&first_in))
+            .map(|((object, ..), first)| {
+                (brims_in.get(*object).copied().flatten())
+                    .filter(|_| layer_by_layer)
+                    .or(*first)
+                    .or(starts)
+                    .unwrap_or(1)
+            })
+            .collect();
+        for filament in &laid_by {
+            let own = widths.laid_by(&settings, *filament)?;
+            brim_lines.push(own.brim_flow(first_layer_height)?);
+        }
+        crate::brim_widths::brim(
+            &footings,
+            &laid_by,
+            &taken,
+            &settings,
+            &widths,
+            first_layer_height,
+        )?
+    } else {
+        edge_adhesion::brim(&footings, &taken, &adhesion, first_layer_height)?
+    };
+    let has_skirt = !layers.is_empty() && adhesion.has_skirt(0);
+    if two_sizes && !layer_by_layer && (!brim.is_empty() || has_skirt) {
+        return Err(
+            "nozzles of two sizes: a brim or skirt is not laid at the line width of the \
+                    nozzle that lays it yet where a plate prints object by object; turn them off \
+                    (brim_type no_brim, skirt_loops 0) or print layer by layer to slice this \
+                    print; no G-code was written"
+                .into(),
+        );
+    }
+    let filament_sizes = crate::nozzle_process::filament_sizes(&settings)?;
+    let size_of = |filament: usize| {
+        (filament_sizes.as_ref()).and_then(|sizes| sizes.get(filament.wrapping_sub(1)).copied())
+    };
+    // The filament the skirt is cut for: the one the first layer starts
+    // with, or, where it goes on above, the first there from the finest
+    // nozzle, as only that one prints on every layer beside slabs. It is
+    // laid from that nozzle all the way up.
+    let skirt_on = layers.len().min(match has_skirt {
+        true => adhesion.skirt_layers(layers.len()),
+        false => 0,
+    });
+    let skirt_by = match orders.first() {
+        Some(order) if two_sizes && skirt_on > 1 => {
+            (order.iter().map(|slot| used[*slot])).min_by(|a, b| {
+                size_of(*a)
+                    .partial_cmp(&size_of(*b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        }
+        _ => starts,
+    };
+    let skirt_like = match skirt_by {
+        Some(filament) if by_nozzle => widths.laid_by(&settings, filament)?,
+        _ => adhesion.clone(),
+    };
+    let lays_skirt = |slot: usize| Some(size_of(used[slot])) == skirt_by.map(size_of);
+    if two_sizes
+        && let Some(layer) = (1..skirt_on).find(|layer| {
+            in_slabs.get(*layer) == Some(&true)
+                || !orders[*layer].iter().any(|slot| lays_skirt(*slot))
+        })
+    {
+        let high = match adhesion.shield {
+            true => "draft_shield",
+            false => "skirt_height",
+        };
+        return Err(format!(
+            "nozzles of two sizes: the skirt is {skirt_on} layers high ({high}), and on layer \
+             {} nothing prints from the {} mm nozzle that lays it; that is not done yet; no G-code \
+             was written",
+            layer + 1,
+            skirt_by.and_then(size_of).unwrap_or_default(),
+        )
+        .into());
+    }
+    // What a region lays is as wide as its walls' nozzle asks, where the
+    // reference takes the nozzle of each feature's filament (PrintRegion.cpp
+    // `flow`); refused until that is done.
+    if regions.by_nozzle() {
+        let across = keys.iter().zip(&used).any(|(key, filament)| {
+            let of = regions.own(*key).and_then(|region| region.part_of);
+            of.is_some_and(|whole| size_of(regions.filament(whole)) != size_of(*filament))
+        });
+        if across {
+            return Err(
+                "nozzles of two sizes: walls and fill in filaments of their own are not laid at \
+                 the line width of the nozzle that lays them yet; put all of an object's features \
+                 in filaments of one nozzle to slice this print; no G-code was written"
+                    .into(),
+            );
+        }
+    }
     // The filament a line of brim is laid in, and whether that was chosen.
     let laid_in = |line: &ExtrusionLoop| -> (Option<usize>, bool) {
-        let at = laid_round(&bounds, line);
+        // Of nozzles of two sizes, among the objects it was cut for.
+        let own: Vec<usize> = (0..bounds.len())
+            .filter(|at| brim_lines.get(*at).is_none_or(|flow| *flow == line.flow))
+            .collect();
+        let among: Vec<_> = own.iter().map(|at| bounds[*at]).collect();
+        let grounds: Vec<&[ExPolygon]> =
+            (own.iter().map(|at| footprints[*at].1.as_slice())).collect();
+        let at = own
+            .get(laid_round(&among, &grounds, line))
+            .copied()
+            .unwrap_or(0);
         let object = footprints.get(at).map_or(0, |(object, ..)| *object);
         match brims_in.get(object).copied().flatten() {
             Some(chosen) => (Some(chosen), true),
@@ -4937,6 +5095,22 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let brim_shares = nearest
         .then(|| nearest_wall_brim(&left, &footprints, &walls_by, &used))
         .flatten();
+    if by_nozzle {
+        for (filament, piece) in brim_shares.iter().flatten() {
+            let flow = match piece {
+                edge_adhesion::BrimPiece::Whole(line) => line.flow,
+                edge_adhesion::BrimPiece::Stretch(line) => line.flow,
+            };
+            if (widths.laid_by(&settings, *filament)?).brim_flow(first_layer_height)? != flow {
+                return Err(
+                    "nozzles of two sizes: a brim shared out by the wall it lies nearest \
+                     (brim_filament_source nearest_wall) is not laid at the line width of each \
+                     nozzle yet where an object prints from both; no G-code was written"
+                        .into(),
+                );
+            }
+        }
+    }
     let brim_shares = if layer_by_layer
         && (brim.iter()).any(|line| laid_in(line).0.is_some_and(|own| Some(own) != starts))
         && (brim_shares.is_none() || !chosen.is_empty())
@@ -4975,7 +5149,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             tower: &tower_corners,
             objects: &middles,
         },
-        &adhesion,
+        &skirt_like,
         &settings,
         first_layer_height,
     )?;
@@ -4996,23 +5170,33 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     plate_facts.nozzles = nozzles;
     plate_facts.named = Some((plate + 1, plate_name));
     let mut around: Vec<Vec<ExtrusionLoop>> = vec![Vec::new(); layers.len()];
-    for (index, lines) in around.iter_mut().enumerate() {
-        if adhesion.has_skirt(index) {
-            let height = heights.height_of(index);
-            *lines = edge_adhesion::skirt(
-                beside,
-                &brim,
-                &supports_beside,
-                &tower_corners,
-                &adhesion,
-                height,
-            )?;
-            // Above the first layer only the innermost loop, the last laid,
-            // with `single_loop_draft_shield` (GCode.cpp l.7129).
-            if index > 0 && adhesion.single_loop_above_first && lines.len() > 1 {
-                lines.drain(..lines.len() - 1);
+    if adhesion.has_skirt(0) && !around.is_empty() {
+        let skirt = edge_adhesion::skirt(
+            beside,
+            &brim,
+            &supports_beside,
+            &tower_corners,
+            &skirt_like,
+            heights.height_of(0),
+        )?;
+        for (index, lines) in around.iter_mut().enumerate().skip(1) {
+            if adhesion.has_skirt(index) {
+                // From the top of the skirt so far, which over a raft or
+                // between objects of other layer heights is not how thick
+                // the layer is (GCode.cpp l.8437, `m_skirt_done`).
+                let (thick, rise) = (
+                    heights.height_of(index),
+                    heights.top_of(index) - heights.top_of(index - 1),
+                );
+                let height = if (thick - rise).abs() < 1e-6 {
+                    thick
+                } else {
+                    rise
+                };
+                *lines = edge_adhesion::skirt_above(&skirt, &skirt_like, height)?;
             }
         }
+        around[0] = skirt;
     }
     let skirt_loops = around.first().map_or(0, Vec::len);
     if let Some(first) = around.first_mut() {
@@ -5145,6 +5329,18 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     }
 
+    // The turn the skirt is laid in where it is not each layer's first.
+    let skirt_turn: Vec<Option<usize>> = match two_sizes && skirt_on > 1 {
+        true => (0..skirt_on)
+            .map(|layer| {
+                (entries.iter()).position(|entry| {
+                    entry.layer == layer && !entry.flushes && lays_skirt(entry.filament)
+                })
+            })
+            .collect(),
+        false => Vec::new(),
+    };
+
     // The turn each support line is laid in.
     let support_turn = support_tools.turns(
         &supports,
@@ -5240,6 +5436,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         support_islands,
         around,
         skirt_loops,
+        skirt_turn,
         brim_shares,
         orders,
         changes,
@@ -5486,7 +5683,7 @@ fn plate_facts(
             .collect()
     };
     let mut points = Vec::new();
-    if adhesion.skirt_height > 0 {
+    if adhesion.skirt_height > 0 || adhesion.has_skirt(0) {
         let mut around = contours(input.beside);
         around.extend(
             (input.supports.iter())
@@ -5770,8 +5967,21 @@ impl Sliced {
     /// with no turn on the first layer goes to the tool that starts it.
     /// Empty where the brim is not shared out.
     fn shared_brim(&self) -> Vec<(Vec<ExtrusionLoop>, Vec<ExtrusionPath>)> {
-        let Some(shares) = &self.brim_shares else {
-            return Vec::new();
+        let skirt_at = self.skirt_turn.first().copied().flatten().unwrap_or(0);
+        let whole: Vec<(usize, edge_adhesion::BrimPiece)>;
+        let shares = match &self.brim_shares {
+            Some(shares) => shares,
+            // The skirt in a later turn than the brim's.
+            None if skirt_at > 0 => {
+                let brim = (self.around.first())
+                    .map_or(&[][..], |lines| &lines[self.skirt_loops.min(lines.len())..]);
+                let first = (self.entries.first()).map_or(1, |turn| self.slots[turn.filament]);
+                whole = (brim.iter().cloned())
+                    .map(|line| (first, edge_adhesion::BrimPiece::Whole(line)))
+                    .collect();
+                &whole
+            }
+            None => return Vec::new(),
         };
         let first: Vec<usize> = (self.entries.iter())
             .take_while(|turn| turn.layer == 0)
@@ -5779,7 +5989,7 @@ impl Sliced {
             .collect();
         let mut parts: Vec<(Vec<ExtrusionLoop>, Vec<ExtrusionPath>)> =
             vec![(Vec::new(), Vec::new()); first.len()];
-        let Some((start, _)) = parts.first_mut() else {
+        let Some((start, _)) = parts.get_mut(skirt_at) else {
             return Vec::new();
         };
         let skirt = self.around.first().map_or(&[][..], |around| {
@@ -5972,15 +6182,17 @@ impl Sliced {
             )
             .into());
         }
+        let smallest_nozzle = (self.settings.floats("nozzle_diameter")?)
+            .and_then(|nozzles| nozzles.into_iter().flatten().reduce(f64::min));
         let print_of = |settings: &Settings, filament: usize| -> Result<PrintSettings, Failure> {
             // Of nozzles of two sizes, the one the filament is on; a
             // region's own settings hold that one alone.
             let nozzle = crate::nozzle_process::filament_sizes(settings)?
                 .and_then(|sizes| sizes.get(filament).copied());
             let settled = self.with_settled_map(settings);
-            Ok(PrintSettings::for_filament_from(
-                &settled, filament, nozzle,
-            )?)
+            let mut print = PrintSettings::for_filament_from(&settled, filament, nozzle)?;
+            print.fine_detail = PrintSettings::fine_detail_of(&settled, smallest_nozzle)?;
+            Ok(print)
         };
         let mut prints: Vec<PrintSettings> = (0..highest)
             .map(|filament| print_of(&self.settings, filament))
@@ -6137,6 +6349,10 @@ impl Sliced {
             .map(|(entry, turn)| {
                 let (index, filament) = (turn.layer, &turn.filament);
                 let starts = starts[entry];
+                let lays_around = match self.skirt_turn.get(index).copied().flatten() {
+                    Some(turn) => turn == entry,
+                    None => starts,
+                };
                 let anchor = self.passes.anchor(index);
                 let own = &self.walls_by[*filament][index];
                 edge_gcode::Layer {
@@ -6160,6 +6376,11 @@ impl Sliced {
                         strokes: &wipe.strokes,
                         flow: wipe.flow,
                         wipe_path: &wipe.wipe_path,
+                        sides: self
+                            .tower
+                            .layers
+                            .get(anchor)
+                            .and_then(|layer| layer.sides()),
                     }),
                     tower: &turn.lines[turn.laid..],
                     tower_z: self.tower.layers.get(anchor).and_then(|layer| layer.z),
@@ -6167,7 +6388,7 @@ impl Sliced {
                     visits: &turn.visits,
                     around: match shared.get(entry) {
                         Some((around, _)) => around,
-                        None if starts => &self.around[index],
+                        None if lays_around => &self.around[index],
                         None => &[],
                     },
                     support: match shared.get(entry) {
@@ -6363,6 +6584,19 @@ impl Sliced {
                      from {min_x} x {min_y} to {max_x} x {max_y} mm; no G-code was written"
                 )
                 .into());
+            }
+        }
+        if split.is_none()
+            && let Some(print) = plan.first().and_then(|layer| prints.get(layer.filament))
+            && !self.tower.primed.is_empty()
+        {
+            let stops = matches!(
+                self.settings.text("gcode_flavor").unwrap_or("marlin"),
+                "marlin" | "marlin2"
+            );
+            let primed = crate::priming::placed(&self.tower.primed, print, &plan, stops)?;
+            for print in &mut prints {
+                print.priming = Some(primed.clone());
             }
         }
         // What travel is routed by where it is to go round the inside of
@@ -6808,6 +7042,18 @@ pub(crate) fn groups_onto_nozzles(settings: &Settings) -> bool {
     extruders <= 2 && kinds.len() > 1
 }
 
+/// What each part of an object that stands on the bed is made of
+/// (`filament_type`), in the parts' order: those the first layer, `height`
+/// mm thick, goes through.
+fn on_the_bed(bodies: &[Body], object: usize, height: f64, settings: &Settings) -> Vec<String> {
+    let types = settings.texts("filament_type").unwrap_or_default();
+    (bodies.iter())
+        .filter(|body| body.object.is_none_or(|of| of == object))
+        .filter(|body| (body.solid.bounds()).is_some_and(|(low, _)| f64::from(low[2]) < height))
+        .filter_map(|body| types.get(body.filament.saturating_sub(1)).cloned())
+        .collect()
+}
+
 /// Each of `count` objects' printed parts together as the reference cuts
 /// them ([`Body::cut`]), gathered by [`Body::object`]; none for an object
 /// with a part not given so.
@@ -6829,6 +7075,26 @@ mod tests {
     use edge_geom::Polygon;
 
     use super::*;
+
+    /// An automatic brim goes by what each object is made of where it
+    /// stands on the bed, not by the first filament.
+    #[test]
+    fn an_object_is_made_of_what_its_parts_on_the_bed_are() {
+        let plate = Settings::from_json(r#"{"filament_type": ["PLA", "PETG", "ABS"]}"#).unwrap();
+        let part = |object, filament, low: f32| {
+            let solid = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
+                [0.0, 0.0, low],
+                [10.0, 10.0, low + 5.0],
+            ));
+            let lone = crate::load::lone(std::path::Path::new("part.3mf"), solid).unwrap();
+            let mut body = lone.bodies.into_iter().next().unwrap();
+            (body.object, body.filament) = (Some(object), filament);
+            body
+        };
+        let bodies = [part(0, 1, 0.0), part(1, 2, 0.0), part(1, 3, 5.0)];
+        assert_eq!(on_the_bed(&bodies, 0, 0.2, &plate), ["PLA"]);
+        assert_eq!(on_the_bed(&bodies, 1, 0.2, &plate), ["PETG"]);
+    }
 
     /// Support in a filament of an object's own is printed from that
     /// filament's nozzle, also where no part is.
@@ -7250,5 +7516,41 @@ mod tests {
                 "{json}"
             );
         }
+    }
+
+    /// A block in a frame's hole: the brim round the block is the block's,
+    /// though all of it is within the frame's bounds, and the lines along
+    /// the frame's hole and round it are the frame's.
+    #[test]
+    fn a_line_of_brim_in_a_frames_hole_is_told_by_the_outlines() {
+        let square = |low: f64, high: f64| Polygon {
+            points: [(low, low), (high, low), (high, high), (low, high)]
+                .map(|(x, y)| Point2::from_mm(x, y))
+                .to_vec(),
+        };
+        let mut hole = square(8.0, 52.0);
+        hole.points.reverse();
+        let island = |contour, holes| vec![ExPolygon { contour, holes }];
+        let footprints: Vec<Footprint> = vec![
+            (0, island(square(0.0, 60.0), vec![hole]), 5.0, None),
+            (1, island(square(22.0, 38.0), Vec::new()), 5.0, None),
+        ];
+        let bounds = footprint_bounds(&footprints);
+        let grounds: Vec<&[ExPolygon]> = (footprints.iter().map(|own| own.1.as_slice())).collect();
+        let round = |low: f64, high: f64| {
+            let line = ExtrusionLoop {
+                widths: Vec::new(),
+                clockwise: false,
+                circle_compensation: false,
+                polygon: square(low, high),
+                role: edge_extrusion::Role::Brim,
+                is_hole: false,
+                depth: 0,
+                flow: edge_extrusion::Flow::new(0.5, 0.2, 0.4).unwrap(),
+            };
+            laid_round(&bounds, &grounds, &line)
+        };
+        assert_eq!((round(21.0, 39.0), round(18.0, 42.0)), (1, 1));
+        assert_eq!((round(9.0, 51.0), round(-1.0, 61.0)), (0, 0));
     }
 }

@@ -84,11 +84,18 @@ impl Clearance {
         };
         // The widest a filament's spiral can reach: two of its radius past
         // where it starts (`compacted_wipe_tower_zone`).
-        let (hops, slopes) = (list("z_hop")?, list("travel_slope")?);
+        // Its own lift counts, not the printer's, where it has one.
         let mut spiral_reach = 0.0f64;
-        for (index, hop) in hops.iter().enumerate() {
-            let lift = hop.min(5.0);
-            let slope = slopes.get(index).copied().unwrap_or(0.0);
+        for filament in 0..edge_config::filaments::count(settings).max(list("z_hop")?.len()) {
+            let own = edge_config::filaments::with_own_retraction(settings, filament);
+            let entry = |key: &str| -> Result<f64, ConfigError> {
+                let values = match own.floats(key)? {
+                    Some(values) => values,
+                    None => defaults.floats(key)?.unwrap_or_default(),
+                };
+                Ok((values.get(filament).or(values.last()).copied().flatten()).unwrap_or(0.0))
+            };
+            let (lift, slope) = (entry("z_hop")?.min(5.0), entry("travel_slope")?);
             if lift < EPSILON || slope < EPSILON {
                 continue;
             }
@@ -399,6 +406,14 @@ mod tests {
         assert_eq!(clearance.body_radius, 72.5);
         assert_eq!(clearance.nozzle_height, 2.5);
         assert_eq!(clearance.rod_distance, 40.0);
+        // A filament's own lift in the printer's place.
+        let own = Settings::from_json(
+            r#"{"z_hop": ["0.4", "0.4"], "travel_slope": ["3", "3"],
+                "filament_diameter": ["1.75", "1.75"], "filament_z_hop": ["nil", "0.8"]}"#,
+        )
+        .unwrap();
+        let reach = Clearance::from_settings(&own).unwrap().spiral_reach;
+        assert!((reach - 2.0 * 2.4335).abs() < 2e-3, "{reach}");
     }
 
     #[test]

@@ -68,6 +68,7 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
         middles: Vec::new(),
         labels: Vec::new(),
         negatives: Vec::new(),
+        brim_ears: Vec::new(),
         parts: Vec::new(),
         plate: 0,
         first_layer_sequence: Vec::new(),

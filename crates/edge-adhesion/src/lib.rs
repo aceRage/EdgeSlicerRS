@@ -2,13 +2,14 @@
 //! distance that prime the nozzle, and the brim, loops against the first
 //! layer's outline that hold it down.
 //!
-//! After the reference's `Print::_make_skirt` and Brim.cpp. Not done:
-//! brims inside holes, brim ears, draft shields and a skirt per object. A
-//! setting that asks for one of these is listed in
-//! [`AdhesionSettings::unsupported`].
+//! After the reference's `Print::_make_skirt` and Brim.cpp. Not done: a
+//! skirt per object and a skirt's least length. A setting that asks for
+//! one of these is listed in [`AdhesionSettings::unsupported`].
 
+mod ears;
 mod nearest_wall;
 
+pub use ears::{Corners, Ear, nearest_on};
 pub use nearest_wall::{BrimPiece, WallSamples, share_brim};
 
 use edge_clip::{ClipError, Join};
@@ -24,14 +25,40 @@ pub enum AdhesionError {
     Flow(#[from] FlowError),
 }
 
-/// Which parts get a brim (`brim_type`).
+/// Which parts get a brim, and where (`brim_type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrimKind {
     None,
     /// Around the outside of every part, `brim_width` wide.
     Outer,
+    /// In the parts' holes, `brim_width` wide.
+    Inner,
+    /// Both.
+    OuterAndInner,
     /// Around the parts that need one, as wide as each needs: see [`auto_width`].
     Auto,
+    /// A pad at each sharp corner ([`Corners`]), in holes too without
+    /// `brim_ears_outer_only`.
+    Ears,
+    /// Pads where they were put by hand ([`Footing::ears`]).
+    Painted,
+}
+
+impl BrimKind {
+    /// Whether any of the brim is outside the parts (Brim.cpp
+    /// `has_outer_brim`).
+    fn outside(self) -> bool {
+        !matches!(self, Self::None | Self::Inner)
+    }
+
+    /// Whether any of it is in their holes (Brim.cpp `has_inner_brim`).
+    fn in_holes(self, ears_outer_only: bool) -> bool {
+        match self {
+            Self::Inner | Self::OuterAndInner => true,
+            Self::Ears | Self::Painted => !ears_outer_only,
+            Self::None | Self::Outer | Self::Auto => false,
+        }
+    }
 }
 
 /// One object on the bed, as the brim sees it.
@@ -50,6 +77,12 @@ pub struct Footing<'a> {
     /// it, while how wide an automatic brim is still goes by the
     /// footprint (Brim.cpp `get_print_object_bottom_layer_expolygons`).
     pub outline: Option<&'a [ExPolygon]>,
+    /// The brim ears put on it by hand, laid with [`BrimKind::Painted`].
+    pub ears: &'a [Ear],
+    /// The materials of its parts that stand on the bed, such as "PLA",
+    /// in their order, for how wide an automatic brim is; empty takes
+    /// [`AdhesionSettings::filament_type`].
+    pub materials: &'a [String],
 }
 
 /// The settings skirt and brim depend on. Defaults are the reference's
@@ -61,6 +94,9 @@ pub struct AdhesionSettings {
     pub skirt_distance: f64,
     /// How many layers the skirt is printed on.
     pub skirt_height: usize,
+    /// Whether the skirt goes on to the top of the print, as a wall that
+    /// keeps draughts off it (`draft_shield` "enabled").
+    pub shield: bool,
     /// Where the skirt starts, in degrees anticlockwise from +X as seen
     /// from its middle.
     pub skirt_start_angle: f64,
@@ -69,10 +105,15 @@ pub struct AdhesionSettings {
     /// skirt stands as a draft shield or is only some layers tall).
     pub single_loop_above_first: bool,
     pub brim: BrimKind,
-    /// Width of an `Outer` brim in mm.
+    /// Width of a brim that is not automatic, in mm; the reach of an ear.
     pub brim_width: f64,
-    /// The filament's material, such as "PLA", and the fastest the print
-    /// goes in mm/s: both weigh on how wide an automatic brim is.
+    /// Which corners [`BrimKind::Ears`] puts a pad at.
+    pub corners: Corners,
+    /// Whether ears are kept out of holes (`brim_ears_outer_only`).
+    pub ears_outer_only: bool,
+    /// The first filament's material, such as "PLA", for an object that
+    /// does not say its own, and the fastest the print goes in mm/s: both
+    /// weigh on how wide an automatic brim is.
     pub filament_type: String,
     pub max_speed: f64,
     /// Gap between the part and its brim, in mm, so it breaks off cleanly.
@@ -99,10 +140,16 @@ impl Default for AdhesionSettings {
             skirt_loops: 1,
             skirt_distance: 2.0,
             skirt_height: 1,
+            shield: false,
             skirt_start_angle: -135.0,
             single_loop_above_first: false,
             brim: BrimKind::Auto,
             brim_width: 0.0,
+            corners: Corners {
+                max_angle: 125.0,
+                detection_length: 1.0,
+            },
+            ears_outer_only: false,
             filament_type: String::new(),
             max_speed: 100.0,
             brim_object_gap: 0.0,
@@ -140,12 +187,10 @@ impl AdhesionSettings {
             None | Some("auto_brim") => BrimKind::Auto,
             Some("outer_only") => BrimKind::Outer,
             Some("no_brim") => BrimKind::None,
-            Some("outer_and_inner") => {
-                unsupported.push(
-                    "brim_type \"outer_and_inner\": the brim goes round the outside only".into(),
-                );
-                BrimKind::Outer
-            }
+            Some("inner_only") => BrimKind::Inner,
+            Some("outer_and_inner") => BrimKind::OuterAndInner,
+            Some("brim_ears") => BrimKind::Ears,
+            Some("painted") => BrimKind::Painted,
             Some(other) => {
                 unsupported.push(format!("brim_type \"{other}\": no brim is added"));
                 BrimKind::None
@@ -168,12 +213,6 @@ impl AdhesionSettings {
                 .unwrap_or(default);
             max_speed = max_speed.max(speed);
         }
-        if settings
-            .text("draft_shield")
-            .is_some_and(|v| v != "disabled")
-        {
-            unsupported.push("draft_shield: the skirt keeps to skirt_height".into());
-        }
         if settings.text("skirt_type").is_some_and(|v| v != "combined") {
             unsupported.push("skirt_type: one skirt goes round everything".into());
         }
@@ -186,6 +225,9 @@ impl AdhesionSettings {
                 .float("skirt_distance")?
                 .unwrap_or(defaults.skirt_distance),
             skirt_height: count("skirt_height", defaults.skirt_height)?,
+            // "limited", from older projects, is no shield, as the
+            // reference reads it (PrintConfig.cpp `handle_legacy`).
+            shield: settings.text("draft_shield") == Some("enabled"),
             skirt_start_angle: settings
                 .float("skirt_start_angle")?
                 .unwrap_or(defaults.skirt_start_angle),
@@ -194,6 +236,17 @@ impl AdhesionSettings {
                 .unwrap_or(defaults.single_loop_above_first),
             brim,
             brim_width: settings.float("brim_width")?.unwrap_or(defaults.brim_width),
+            corners: Corners {
+                max_angle: settings
+                    .float("brim_ears_max_angle")?
+                    .unwrap_or(defaults.corners.max_angle),
+                detection_length: settings
+                    .float("brim_ears_detection_length")?
+                    .unwrap_or(defaults.corners.detection_length),
+            },
+            ears_outer_only: settings
+                .flag("brim_ears_outer_only")?
+                .unwrap_or(defaults.ears_outer_only),
             filament_type: settings
                 .texts("filament_type")
                 .and_then(|types| types.first())
@@ -255,7 +308,17 @@ impl AdhesionSettings {
 
     /// Whether the layer with this index has a skirt.
     pub fn has_skirt(&self, layer: usize) -> bool {
-        self.skirt_loops > 0 && layer < self.skirt_height
+        self.skirt_loops > 0 && (self.shield || layer < self.skirt_height)
+    }
+
+    /// How many of a print's `layers` the skirt stands beside
+    /// (Print.cpp `_make_skirt`, `skirt_layers`).
+    pub fn skirt_layers(&self, layers: usize) -> usize {
+        if self.shield && self.skirt_loops > 0 {
+            layers
+        } else {
+            layers.min(self.skirt_height)
+        }
     }
 }
 
@@ -356,14 +419,27 @@ pub fn auto_width(object: &Footing<'_>, settings: &AdhesionSettings) -> f64 {
     let across = width.hypot(depth);
     // How far a first layer of this material reaches before shrinkage
     // matters, and how well it sticks (Model.cpp `getThermalLength`,
-    // Brim.cpp `getadhesionCoeff`).
-    let (reach, grip) = match settings.filament_type.as_str() {
-        "ABS" | "PA-CF" | "PET-CF" => (100.0, 1.0),
-        "PC" => (40.0, 1.0),
-        "TPU" => (1000.0, 0.5),
-        "PETG" | "PCTG" => (200.0, 2.0),
-        _ => (200.0, 1.0),
+    // Brim.cpp `getadhesionCoeff`). Of several materials the one that
+    // reaches least decides, and the last with a grip of its own.
+    let only = std::slice::from_ref(&settings.filament_type);
+    let materials = match object.materials {
+        [] => only,
+        several => several,
     };
+    let (mut reach, mut grip) = (f64::INFINITY, 1.0);
+    for material in materials {
+        reach = reach.min(match material.as_str() {
+            "ABS" | "PA-CF" | "PET-CF" => 100.0,
+            "PC" => 40.0,
+            "TPU" => 1000.0,
+            _ => 200.0,
+        });
+        match material.as_str() {
+            "PETG" | "PCTG" => grip = 2.0,
+            "TPU" => grip = 0.5,
+            _ => {}
+        }
+    }
     let height = object.height;
     let tipping = (height / about_x * depth).max(height / about_y * width) * height / 1920.0;
     let shrinking = across * 8.0 / reach * height.min(30.0) / 30.0;
@@ -405,13 +481,76 @@ fn island_width(
     pairs(width)
 }
 
+/// An island with its holes filled in.
+fn filled(island: &ExPolygon) -> ExPolygon {
+    ExPolygon {
+        contour: island.contour.clone(),
+        holes: Vec::new(),
+    }
+}
+
+/// An island's holes, each as the ground in it.
+fn holes_of(island: &ExPolygon) -> Vec<ExPolygon> {
+    (island.holes.iter())
+        .map(|hole| {
+            let mut contour = hole.clone();
+            if !contour.is_ccw() {
+                contour.points.reverse();
+            }
+            ExPolygon {
+                contour,
+                holes: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+/// The ground some objects keep brims off, whosever they are, and of it
+/// what they stand on with the gap round it. No brim runs over a part, or
+/// closer to one than its gap; and a line's width, `spacing` mm, of the
+/// ground along an outline that is given no brim of its own stays free of
+/// another's: round an object without one, and in the holes of one with a
+/// brim only outside.
+pub fn kept_off(
+    objects: &[Footing<'_>],
+    settings: &AdhesionSettings,
+    spacing: f64,
+) -> Result<(Vec<ExPolygon>, Vec<ExPolygon>), AdhesionError> {
+    let join = Join::Round {
+        tolerance: scaled(0.0125),
+    };
+    let line = scaled(spacing);
+    let mut keep_off = Vec::new();
+    let mut standing = Vec::new();
+    for object in objects {
+        let own = object.own.unwrap_or(settings);
+        let islands = object.outline.unwrap_or(object.footprint);
+        let grown = edge_clip::offset(islands, scaled(own.brim_object_gap), join)?;
+        standing.extend(grown.iter().cloned());
+        keep_off.extend(grown);
+        if !own.brim.in_holes(own.ears_outer_only) {
+            let holes: Vec<ExPolygon> = islands.iter().flat_map(holes_of).collect();
+            let middle = edge_clip::offset(&holes, -line, Join::MITER)?;
+            keep_off.extend(edge_clip::difference(&holes, &middle)?);
+        }
+        if !own.brim.outside() {
+            let whole: Vec<ExPolygon> = islands.iter().map(filled).collect();
+            let round = edge_clip::offset(&whole, line, Join::MITER)?;
+            keep_off.extend(edge_clip::difference(&round, &whole)?);
+        }
+    }
+    Ok((keep_off, standing))
+}
+
 /// The brim around the first layer of some objects, one piece of it
 /// after another, each outermost loop first.
 /// Each island's outline, holes filled in, is given a band of its width
-/// beyond the gap; the bands are united, kept off every island, and filled
+/// beyond the gap, its holes one within them, or pads at its corners
+/// ([`BrimKind`]); these are united, kept off every island, and filled
 /// with loops a line apart working in from both edges (Brim.cpp
-/// `tryExPolygonOffset`). No brim is laid on `taken`, ground something
-/// else stands on, such as the prime tower. The reference keeps the brim
+/// `outer_inner_brim_area`, `tryExPolygonOffset`). No brim is laid on
+/// `taken`, ground something else stands on, such as supports or the prime
+/// tower. The reference keeps the brim
 /// off the tower's wall only and lets it cross the tower's own brim; here
 /// `taken` is given with that brim, so the two never overlap.
 pub fn brim(
@@ -435,15 +574,31 @@ pub fn brim(
     let join = Join::Round {
         tolerance: scaled(0.0125),
     };
-    let filled = |island: &ExPolygon| ExPolygon {
-        contour: island.contour.clone(),
-        holes: Vec::new(),
-    };
     // Each object's band, by object.
     let mut bands: Vec<Vec<ExPolygon>> = vec![Vec::new(); objects.len()];
     for (object, bands) in objects.iter().zip(&mut bands) {
         let own = of(object, settings);
         if own.brim == BrimKind::None {
+            continue;
+        }
+        // Ears put by hand carry their own size (Brim.cpp
+        // `make_brim_ears`); with the brim that follows the shrunk first
+        // layer they go to the nearest place on its outline.
+        if own.brim == BrimKind::Painted {
+            let mut pads = Vec::with_capacity(object.ears.len());
+            for ear in object.ears.iter().filter(|ear| ear.radius > 0.0) {
+                let at = match object.outline {
+                    Some(outline) => ears::on_outline(outline, object.footprint, ear.at)?,
+                    None => ear.at,
+                };
+                pads.push(ears::pad(&Ear { at, ..*ear }));
+            }
+            *bands = if own.ears_outer_only {
+                let whole: Vec<ExPolygon> = object.footprint.iter().map(filled).collect();
+                edge_clip::difference(&pads, &whole)?
+            } else {
+                pads
+            };
             continue;
         }
         let automatic = own.brim == BrimKind::Auto;
@@ -469,37 +624,66 @@ pub fn brim(
             if width <= 0.0 {
                 continue;
             }
-            let inner = edge_clip::offset(&[filled(island)], gap, join)?;
-            let outer = edge_clip::offset(&inner, scaled(width), join)?;
-            bands.extend(edge_clip::difference(&outer, &inner)?);
+            // An ear's middle is a corner of the outline grown by the gap
+            // (Brim.cpp l.576).
+            let reach = width - own.brim_object_gap - flow.spacing;
+            let pads = |outlines: &[ExPolygon], inward: bool| -> Vec<ExPolygon> {
+                if reach <= 0.0 {
+                    return Vec::new();
+                }
+                (outlines.iter())
+                    .flat_map(|outline| own.corners.of(outline, inward))
+                    .map(|at| ears::pad(&Ear { at, radius: reach }))
+                    .collect()
+            };
+            if own.brim.outside() {
+                let inner = edge_clip::offset(&[filled(island)], gap, join)?;
+                let outer = match own.brim {
+                    BrimKind::Ears => pads(&inner, false),
+                    _ => edge_clip::offset(&inner, scaled(width), join)?,
+                };
+                bands.extend(edge_clip::difference(&outer, &inner)?);
+            }
+            if own.brim.in_holes(own.ears_outer_only) && !island.holes.is_empty() {
+                let holes = holes_of(island);
+                let near = edge_clip::offset(&holes, -gap, Join::MITER)?;
+                let band = match own.brim {
+                    BrimKind::Ears => edge_clip::intersection(&pads(&near, true), &near)?,
+                    _ => {
+                        let far = edge_clip::offset(&near, scaled(-width), Join::MITER)?;
+                        edge_clip::difference(&near, &far)?
+                    }
+                };
+                bands.extend(band);
+            }
         }
     }
     if bands.iter().all(Vec::is_empty) {
         return Ok(Vec::new());
     }
-    // No brim runs over a part, or closer to one than its gap.
-    // The objects' islands by the gap they keep, each gap's at once.
-    let mut by_gap: Vec<(f64, Vec<ExPolygon>)> = Vec::new();
-    for object in objects {
-        let gap = of(object, settings).brim_object_gap;
-        let islands = object
-            .outline
-            .unwrap_or(object.footprint)
-            .iter()
-            .map(filled);
-        match by_gap.iter_mut().find(|(own, _)| *own == gap) {
-            Some((_, all)) => all.extend(islands),
-            None => by_gap.push((gap, islands.collect())),
-        }
-    }
-    let mut keep_off = Vec::new();
-    for (gap, islands) in &by_gap {
-        keep_off.extend(edge_clip::offset(islands, scaled(*gap), join)?);
-    }
+    let line = scaled(flow.spacing);
+    let (mut keep_off, standing) = kept_off(objects, settings, flow.spacing)?;
     keep_off.extend(taken.iter().cloned());
+    // Nor in a gap between those too narrow for two lines (Brim.cpp l.684).
+    let keep_off = edge_clip::closing(&edge_clip::union_ex(&keep_off)?, line, Join::MITER)?;
     let all: Vec<ExPolygon> = bands.iter().flatten().cloned().collect();
     let area = edge_clip::difference(&edge_clip::union_ex(&all)?, &keep_off)?;
-    let pieces = shared_out(&area, &bands, &keep_off, settings.combine)?;
+    // A piece cut off from every part holds nothing down: it stays only
+    // within two lines of one, or of another piece (Brim.cpp l.692).
+    let mut held = Vec::with_capacity(area.len());
+    for (at, piece) in area.iter().enumerate() {
+        let near = edge_clip::offset(std::slice::from_ref(piece), 2 * line, join)?;
+        let others = area.iter().enumerate();
+        let others: Vec<ExPolygon> = (others.filter(|(other, _)| *other != at))
+            .map(|(_, other)| other.clone())
+            .collect();
+        if !edge_clip::intersection(&near, &standing)?.is_empty()
+            || !edge_clip::intersection(&near, &others)?.is_empty()
+        {
+            held.push(piece.clone());
+        }
+    }
+    let pieces = shared_out(&held, &bands, &keep_off, settings.combine)?;
 
     let detail = scaled(0.0125);
     let spacing = flow.spacing;
@@ -628,10 +812,12 @@ fn shared_out(
     Ok(pieces)
 }
 
-/// The skirt for one layer, outermost loop first: loops around the convex
+/// The skirt, outermost loop first: loops around the convex
 /// hull of everything in `outlines` and `supports` (the layers the skirt
 /// stands beside), `brim`, and `also`: the corners of anything else on the
-/// bed, such as the prime tower (Print.cpp `_make_skirt`).
+/// bed, such as the prime tower (Print.cpp `_make_skirt`). It is laid out
+/// for a first layer `height` mm thick; [`skirt_above`] has it on the
+/// layers over that.
 pub fn skirt(
     outlines: &[&[ExPolygon]],
     brim: &[ExtrusionLoop],
@@ -641,11 +827,26 @@ pub fn skirt(
     height: f64,
 ) -> Result<Vec<ExtrusionLoop>, AdhesionError> {
     let flow = settings.skirt_flow(height)?;
+    // The gap is kept from the brim's edge, half a line beyond the middle
+    // of its outer loop (Print.cpp l.8560: the brim's area, not its lines).
+    let brim_edge = match brim.first() {
+        Some(line) => {
+            let around = ExPolygon {
+                contour: convex_hull(brim.iter().flat_map(|l| &l.polygon.points).copied()),
+                holes: Vec::new(),
+            };
+            let join = Join::Round {
+                tolerance: scaled(0.0125),
+            };
+            edge_clip::offset(&[around], scaled(line.flow.spacing / 2.0), join)?
+        }
+        None => Vec::new(),
+    };
     let points = outlines
         .iter()
         .flat_map(|layer| layer.iter())
+        .chain(&brim_edge)
         .flat_map(|island| &island.contour.points)
-        .chain(brim.iter().flat_map(|line| &line.polygon.points))
         .chain(
             supports
                 .iter()
@@ -690,6 +891,31 @@ pub fn skirt(
         });
     }
     Ok(loops)
+}
+
+/// The skirt of [`skirt`] on a layer above the first, `height` mm over the
+/// skirt under it: the same loops, so that each lies on the one below, with
+/// as much in them as the layer takes (GCode.cpp `generate_skirt`,
+/// `Flow::with_height`). With `single_loop_draft_shield` only the
+/// innermost, the last laid (GCode.cpp l.8453).
+pub fn skirt_above(
+    first: &[ExtrusionLoop],
+    settings: &AdhesionSettings,
+    height: f64,
+) -> Result<Vec<ExtrusionLoop>, AdhesionError> {
+    let from = if settings.single_loop_above_first {
+        first.len().saturating_sub(1)
+    } else {
+        0
+    };
+    (first[from..].iter())
+        .map(|line| {
+            Ok(ExtrusionLoop {
+                flow: Flow::new(line.flow.width, height, settings.nozzle_diameter)?,
+                ..line.clone()
+            })
+        })
+        .collect()
 }
 
 /// Turns a loop so it starts at the corner nearest the point `degrees`
@@ -829,6 +1055,8 @@ mod tests {
         let on_bed = [Footing {
             own: None,
             outline: None,
+            ears: &[],
+            materials: &[],
             footprint: &part,
             height: 5.0,
         }];
@@ -889,6 +1117,8 @@ mod tests {
             let on_bed = [Footing {
                 own: None,
                 outline,
+                ears: &[],
+                materials: &[],
                 footprint: &part,
                 height: 5.0,
             }];
@@ -919,6 +1149,8 @@ mod tests {
         let on_bed = [&first, &second].map(|part| Footing {
             own: None,
             outline: None,
+            ears: &[],
+            materials: &[],
             footprint: part,
             height: 5.0,
         });
@@ -951,6 +1183,8 @@ mod tests {
         let spread_out = [&first, &far].map(|part| Footing {
             own: None,
             outline: None,
+            ears: &[],
+            materials: &[],
             footprint: part,
             height: 5.0,
         });
@@ -966,6 +1200,8 @@ mod tests {
         let on_bed = [Footing {
             own: None,
             outline: None,
+            ears: &[],
+            materials: &[],
             footprint: &parts,
             height: 5.0,
         }];
@@ -1016,6 +1252,8 @@ mod tests {
                     height,
                     own: None,
                     outline: None,
+                    ears: &[],
+                    materials: &[],
                 },
                 settings,
             )
@@ -1041,6 +1279,27 @@ mod tests {
         assert!((of("PLA") - across * 8.0 / 200.0).abs() < 1e-9);
         assert!((of("ABS") - across * 8.0 / 100.0).abs() < 1e-9);
         assert!((of("PETG") - 2.0 * across * 8.0 / 200.0).abs() < 1e-9);
+        // An object's own materials go before the first filament's; of
+        // two the one that shrinks sooner decides, and PETG's grip.
+        let made_of = |materials: &[&str]| {
+            let materials: Vec<String> = materials.iter().map(|m| (*m).to_owned()).collect();
+            let object = Footing {
+                own: None,
+                outline: None,
+                ears: &[],
+                materials: &materials,
+                footprint: &bar,
+                height: 30.0,
+            };
+            auto_width(&object, &pla)
+        };
+        assert_eq!(made_of(&[]), of("PLA"));
+        assert_eq!(made_of(&["PETG"]), of("PETG"));
+        assert_eq!(made_of(&["ABS", "PLA"]), of("ABS"));
+        assert_eq!(
+            made_of(&["ABS", "PETG"]),
+            (2.0 * of("ABS")).min(18.0 * 2.0).min(18.0)
+        );
         // Never more than 18 mm: 250 mm of ABS would otherwise ask for 20.
         let abs = AdhesionSettings {
             filament_type: "ABS".into(),
@@ -1060,12 +1319,16 @@ mod tests {
             Footing {
                 own: None,
                 outline: None,
+                ears: &[],
+                materials: &[],
                 footprint: &tower,
                 height: 100.0,
             },
             Footing {
                 own: None,
                 outline: None,
+                ears: &[],
+                materials: &[],
                 footprint: &plate,
                 height: 2.0,
             },
@@ -1121,10 +1384,34 @@ mod tests {
 
         let auto =
             read(r#"{"brim_type": "auto_brim", "brim_width": "5", "draft_shield": "enabled"}"#);
-        assert_eq!((auto.brim, auto.unsupported.len()), (BrimKind::Auto, 1));
+        assert_eq!((auto.brim, auto.unsupported.len()), (BrimKind::Auto, 0));
+        // A shield goes on to the top; "limited", from older projects, is
+        // none, and there is none without a loop.
+        assert!(auto.shield && auto.has_skirt(500) && auto.skirt_layers(500) == 500);
+        let limited = read(r#"{"draft_shield": "limited"}"#);
+        assert!(!limited.shield && !limited.has_skirt(1) && limited.skirt_layers(500) == 1);
+        let bare = read(r#"{"draft_shield": "enabled", "skirt_loops": "0"}"#);
+        assert!(!bare.has_skirt(0) && bare.skirt_layers(500) == 1);
         assert_eq!(read(r#"{"brim_type": "no_brim"}"#).brim, BrimKind::None);
-        let ears = read(r#"{"brim_type": "brim_ears", "brim_width": "5"}"#);
-        assert_eq!((ears.brim, ears.unsupported.len()), (BrimKind::None, 1));
+        for (name, kind) in [
+            ("inner_only", BrimKind::Inner),
+            ("outer_and_inner", BrimKind::OuterAndInner),
+            ("brim_ears", BrimKind::Ears),
+            ("painted", BrimKind::Painted),
+        ] {
+            let found = read(&format!(
+                r#"{{"brim_type": "{name}", "brim_width": "5", "brim_ears_max_angle": "100",
+                    "brim_ears_detection_length": "0.5", "brim_ears_outer_only": "1"}}"#
+            ));
+            assert_eq!((found.brim, found.unsupported.len()), (kind, 0));
+            assert!(found.ears_outer_only);
+            assert_eq!(
+                (found.corners.max_angle, found.corners.detection_length),
+                (100.0, 0.5)
+            );
+        }
+        let other = read(r#"{"brim_type": "raft"}"#);
+        assert_eq!((other.brim, other.unsupported.len()), (BrimKind::None, 1));
     }
 
     #[test]
@@ -1135,12 +1422,16 @@ mod tests {
             Footing {
                 own: None,
                 outline: None,
+                ears: &[],
+                materials: &[],
                 footprint: &left,
                 height: 10.0,
             },
             Footing {
                 own: None,
                 outline: None,
+                ears: &[],
+                materials: &[],
                 footprint: &right,
                 height: 10.0,
             },
@@ -1177,6 +1468,8 @@ mod tests {
         let on_bed = [Footing {
             own: None,
             outline: None,
+            ears: &[],
+            materials: &[],
             footprint: &part,
             height: 10.0,
         }];
@@ -1230,5 +1523,251 @@ mod tests {
             furthest > 32.0 + 2.0,
             "skirt reaches {furthest}, beyond the tower"
         );
+    }
+
+    /// A 30 mm square with a 14 mm square hole in its middle.
+    fn frame() -> ExPolygon {
+        let mut frame = square(0.0, 0.0, 30.0);
+        let mut hole = square(8.0, 8.0, 14.0).contour;
+        hole.points.reverse();
+        frame.holes.push(hole);
+        frame
+    }
+
+    fn laid(part: &[ExPolygon], ears: &[Ear], settings: &AdhesionSettings) -> Vec<ExtrusionLoop> {
+        let on_bed = [Footing {
+            own: None,
+            outline: None,
+            ears,
+            materials: &[],
+            footprint: part,
+            height: 5.0,
+        }];
+        brim(&on_bed, &[], settings, 0.2).unwrap()
+    }
+
+    /// Whether a point lies in the frame's hole, `by` or more from its edge.
+    fn in_hole(point: &Point2, by: f64) -> bool {
+        [point.x, point.y]
+            .map(unscaled)
+            .iter()
+            .all(|at| *at > 8.0 + by && *at < 22.0 - by)
+    }
+
+    #[test]
+    fn a_brim_goes_in_the_holes_where_it_is_asked_to() {
+        let part = [frame()];
+        let kind = |brim: BrimKind| AdhesionSettings {
+            brim_object_gap: 0.1,
+            brim,
+            ..outer(3.0)
+        };
+        let inside = |line: &ExtrusionLoop| {
+            let points = &line.polygon.points;
+            let held = points.iter().filter(|point| in_hole(point, 0.0)).count();
+            assert!(held == 0 || held == points.len());
+            held > 0
+        };
+        let count = |brim: BrimKind| {
+            let loops = laid(&part, &[], &kind(brim));
+            let within = loops.iter().filter(|line| inside(line)).count();
+            (loops.len() - within, within)
+        };
+        let lines = 2 * (3.0 / settings().brim_flow(0.2).unwrap().spacing / 2.0).floor() as usize;
+        assert_eq!(count(BrimKind::Outer), (lines, 0));
+        assert_eq!(count(BrimKind::Inner), (0, lines));
+        assert_eq!(count(BrimKind::OuterAndInner), (lines, lines));
+
+        // The outermost line in the hole is the gap and half a line off
+        // its edge, and none reaches further in than the width.
+        let loops = laid(&part, &[], &kind(BrimKind::Inner));
+        let half = loops[0].flow.spacing / 2.0;
+        let near = (loops.iter())
+            .map(|line| extent(&line.polygon)[0])
+            .fold(f64::MAX, f64::min);
+        assert!((near - (8.1 + half)).abs() < 0.02, "{near}");
+        let deep = (loops.iter())
+            .map(|line| extent(&line.polygon)[0])
+            .fold(f64::MIN, f64::max);
+        assert!(deep < 8.1 + 3.0, "{deep}");
+    }
+
+    #[test]
+    fn a_part_standing_in_anothers_hole_has_its_brim_too() {
+        // A 4 mm peg in the frame's hole.
+        let part = [frame(), square(13.0, 13.0, 4.0)];
+        let loops = laid(&part, &[], &outer(2.0));
+        let round_peg = (loops.iter())
+            .filter(|line| (line.polygon.points.iter()).all(|point| in_hole(point, 0.0)));
+        assert!(round_peg.count() >= 4);
+        // A wide one stops a line short of the hole's edge.
+        let loops = laid(&part, &[], &outer(8.0));
+        let spacing = loops[0].flow.spacing;
+        for point in loops.iter().flat_map(|line| &line.polygon.points) {
+            let outside = [point.x, point.y]
+                .map(unscaled)
+                .iter()
+                .any(|at| *at < 0.0 || *at > 30.0);
+            assert!(outside || in_hole(point, 1.4 * spacing), "{point:?}");
+        }
+    }
+
+    #[test]
+    fn ears_sit_at_sharp_corners_alone() {
+        let ears = AdhesionSettings {
+            brim: BrimKind::Ears,
+            ..outer(5.0)
+        };
+        // A square's four corners; its hole's are the part's hollows.
+        let loops = laid(&[frame()], &[], &ears);
+        let spacing = loops[0].flow.spacing;
+        let width = (5.0 / spacing / 2.0).floor() * spacing * 2.0;
+        let mut at = std::collections::BTreeSet::new();
+        for point in loops.iter().flat_map(|line| &line.polygon.points) {
+            let corner = [point.x, point.y].map(|at| if unscaled(at) < 15.0 { 0 } else { 30 });
+            let far = (unscaled(point.x) - f64::from(corner[0]))
+                .hypot(unscaled(point.y) - f64::from(corner[1]));
+            assert!(far < width - spacing, "{far} mm from a corner");
+            at.insert(corner);
+        }
+        assert_eq!(at.len(), 4);
+        // No corner of a square is under 80 degrees, and a round part of
+        // small steps has none.
+        let sharper = AdhesionSettings {
+            corners: Corners {
+                max_angle: 80.0,
+                ..ears.corners
+            },
+            ..ears.clone()
+        };
+        assert!(laid(&[frame()], &[], &sharper).is_empty());
+        let round = ears::pad(&Ear {
+            at: Point2::from_mm(0.0, 0.0),
+            radius: 40.0,
+        });
+        let plain = AdhesionSettings {
+            corners: Corners {
+                detection_length: 0.0,
+                ..ears.corners
+            },
+            ..ears.clone()
+        };
+        assert!(laid(&[round], &[], &plain).is_empty());
+
+        // A corner of the part that points into a hole has one, unless
+        // they are kept outside.
+        let mut notched = square(0.0, 0.0, 60.0);
+        let mut hole = Polygon {
+            points: [
+                (10.0, 10.0),
+                (50.0, 10.0),
+                (50.0, 50.0),
+                (30.0, 20.0),
+                (10.0, 50.0),
+            ]
+            .map(|(x, y)| Point2::from_mm(x, y))
+            .to_vec(),
+        };
+        hole.points.reverse();
+        notched.holes.push(hole);
+        let within = |settings: &AdhesionSettings| {
+            laid(std::slice::from_ref(&notched), &[], settings)
+                .iter()
+                .filter(|line| {
+                    let [min_x, min_y, max_x, max_y] = extent(&line.polygon);
+                    min_x > 10.0 && min_y > 10.0 && max_x < 50.0 && max_y < 50.0
+                })
+                .count()
+        };
+        assert!(within(&ears) > 0);
+        let outside = AdhesionSettings {
+            ears_outer_only: true,
+            ..ears
+        };
+        assert_eq!(within(&outside), 0);
+    }
+
+    #[test]
+    fn ears_put_by_hand_are_laid_where_they_are_put() {
+        let painted = AdhesionSettings {
+            brim: BrimKind::Painted,
+            // Their size is their own, whatever the brim's width.
+            ..outer(0.0)
+        };
+        let ear = |x, y| Ear {
+            at: Point2::from_mm(x, y),
+            radius: 4.0,
+        };
+        let (edge, hole) = (ear(0.0, 15.0), ear(8.0, 15.0));
+        assert!(laid(&[frame()], &[], &painted).is_empty());
+        let loops = laid(&[frame()], &[edge, hole], &painted);
+        let (within, outside): (Vec<_>, Vec<_>) = (loops.iter())
+            .partition(|line| (line.polygon.points.iter()).all(|point| in_hole(point, 0.0)));
+        assert!(!within.is_empty() && !outside.is_empty());
+        for line in &outside {
+            let [min_x, _, max_x, _] = extent(&line.polygon);
+            assert!(min_x > -4.0 && max_x < 0.0);
+        }
+        let outer_only = AdhesionSettings {
+            ears_outer_only: true,
+            ..painted.clone()
+        };
+        assert_eq!(
+            laid(&[frame()], &[edge, hole], &outer_only).len(),
+            outside.len()
+        );
+        // One put beside every part holds nothing down.
+        assert!(laid(&[frame()], &[ear(-20.0, 15.0)], &painted).is_empty());
+    }
+
+    #[test]
+    fn a_skirt_stands_on_itself_as_it_goes_up() {
+        let part = [square(0.0, 0.0, 10.0)];
+        let shield = AdhesionSettings {
+            skirt_loops: 2,
+            shield: true,
+            ..settings()
+        };
+        let first = skirt(&[&part], &[], &[], &[], &shield, 0.28).unwrap();
+        let above = skirt_above(&first, &shield, 0.12).unwrap();
+        assert_eq!(above.len(), 2);
+        for (low, high) in first.iter().zip(&above) {
+            assert_eq!(low.polygon, high.polygon);
+            assert_eq!((high.flow.width, high.flow.height), (low.flow.width, 0.12));
+            assert!(high.flow.mm3_per_mm() < low.flow.mm3_per_mm());
+        }
+        let single = AdhesionSettings {
+            single_loop_above_first: true,
+            ..shield
+        };
+        let above = skirt_above(&first, &single, 0.2).unwrap();
+        assert_eq!(above.len(), 1);
+        assert_eq!(above[0].polygon, first[1].polygon);
+    }
+
+    #[test]
+    fn a_skirt_keeps_its_gap_from_the_edge_of_the_brim() {
+        let part = [square(0.0, 0.0, 10.0)];
+        let settings = AdhesionSettings {
+            skirt_distance: 2.0,
+            ..outer(4.0)
+        };
+        let brim = laid(&part, &[], &settings);
+        let round = skirt(&[&part], &brim, &[], &[], &settings, 0.2).unwrap();
+        let left = |line: &ExtrusionLoop| extent(&line.polygon)[0];
+        let apart = brim.iter().map(left).fold(f64::MAX, f64::min) - left(&round[0]);
+        let halves = (brim[0].flow.spacing + round[0].flow.spacing) / 2.0;
+        assert!((apart - (2.0 + halves)).abs() < 0.06, "{apart}");
+    }
+
+    #[test]
+    fn an_ear_on_the_shrunk_first_layer_stays_with_its_own_island() {
+        // An ear 0.1 mm inside the left one's edge: the right one is nearer
+        // than what is left of its own, and it is not to go there.
+        let modelled = [square(0.0, 0.0, 10.0), square(11.0, 0.0, 10.0)];
+        let shrunk = [square(3.0, 3.0, 4.0), square(11.0, 0.0, 10.0)];
+        let ear = Point2::from_mm(9.9, 5.0);
+        let on = ears::on_outline(&shrunk, &modelled, ear).unwrap();
+        assert_eq!(on, Point2::from_mm(7.0, 5.0));
     }
 }

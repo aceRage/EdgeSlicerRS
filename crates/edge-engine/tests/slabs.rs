@@ -18,9 +18,15 @@ fn reference(path: &str) -> PathBuf {
 /// filament 1 and the right one in filament 2: objects of their own, or
 /// parts of one.
 fn two_blocks(dir: &Path, tall: f32, objects: bool) -> Model {
-    let soup = [140.0_f32, 170.0]
+    blocks(dir, [140.0, 170.0], [tall, tall], objects)
+}
+
+/// The same, each from its place in `left` and as high as `tall` has it.
+fn blocks(dir: &Path, left: [f32; 2], tall: [f32; 2], objects: bool) -> Model {
+    let soup = left
         .into_iter()
-        .flat_map(|x| cuboid([x, 150.0, 0.0], [x + 20.0, 170.0, tall]));
+        .zip(tall)
+        .flat_map(|(x, tall)| cuboid([x, 150.0, 0.0], [x + 20.0, 170.0, tall]));
     let path = dir.join("blocks.stl");
     let mesh = Mesh::from_triangle_soup(soup);
     std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
@@ -582,4 +588,116 @@ fn ironing_goes_by_the_nozzle_the_filament_is_on() {
         .collect();
     assert!(!widths.is_empty());
     assert!(widths.iter().all(|width| *width < 0.45), "{widths:?}");
+}
+
+/// What a tool lays of `feature` on each layer: the layer, the lines'
+/// width and the filament fed, in mm.
+fn lines_of(text: &str, tool: u32, feature: &str) -> Vec<(usize, f64, f64)> {
+    let mut out: Vec<(usize, f64, f64)> = Vec::new();
+    let (mut in_hand, mut layer, mut width, mut now) = (0, 0, 0.0, "");
+    for line in text.lines() {
+        if line.starts_with("; CHANGE_LAYER") {
+            layer += 1;
+        } else if let Some(rest) = line.strip_prefix("; LINE_WIDTH: ") {
+            width = rest.trim().parse().unwrap();
+        } else if let Some(rest) = line.strip_prefix("; FEATURE: ") {
+            now = rest.trim();
+        } else if let Some(rest) = line.strip_prefix('T')
+            && let Some(Ok(next)) = rest.split_whitespace().next().map(str::parse::<u32>)
+            && next < 4
+        {
+            in_hand = next;
+        } else if in_hand == tool
+            && now == feature
+            && layer > 0
+            && line.starts_with("G1 X")
+            && let Some((_, fed)) = line.split_once(" E")
+        {
+            let fed: f64 = fed.split_whitespace().next().unwrap().parse().unwrap();
+            match out.last_mut() {
+                _ if fed <= 0.0 => {}
+                Some(last) if (last.0, last.1) == (layer, width) => last.2 += fed,
+                _ => out.push((layer, width, fed)),
+            }
+        }
+    }
+    out
+}
+
+/// Each object's brim is as wide as the nozzle that lays it asks, also an
+/// automatic one; the reference lays both at the 0.8's 0.82 mm.
+#[test]
+fn each_nozzle_lays_the_brim_of_its_own_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path(), 3.0, true);
+    let set = r#"{"brim_type": "outer_only", "brim_width": "5"}"#;
+    let text = sliced(&model, set).unwrap();
+    for (tool, width) in [(0, 0.82), (1, 0.5)] {
+        let brim = lines_of(&text, tool, "Brim");
+        assert_eq!(brim.len(), 1, "{brim:?}");
+        assert_eq!((brim[0].0, brim[0].1), (1, width));
+        assert!(brim[0].2 > 15.0, "{brim:?}");
+    }
+}
+
+/// A skirt of one layer is laid by the filament the plate starts with, at
+/// its width. One that goes on beside slabs is laid from the finer nozzle
+/// all the way up, as only that prints every layer.
+#[test]
+fn a_skirt_beside_slabs_goes_up_with_the_finer_nozzle() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path(), 3.0, true);
+    let skirt = |tool, layers: u32| {
+        let set = format!(
+            r#"{{"skirt_loops": "2", "skirt_height": "{layers}", "brim_type": "no_brim"}}"#
+        );
+        (lines_of(&sliced(&model, &set).unwrap(), tool, "Skirt").into_iter())
+            .map(|(layer, width, _)| (layer, width))
+            .collect::<Vec<_>>()
+    };
+    let first = [skirt(0, 1), skirt(1, 1)].concat();
+    assert!(matches!(first[..], [(1, 0.82 | 0.5)]), "{first:?}");
+    assert_eq!(skirt(0, 3), []);
+    assert_eq!(skirt(1, 3), [(1, 0.5), (2, 0.5), (3, 0.5)]);
+    // A draft shield is a skirt up to the top, whatever its height.
+    let set = r#"{"skirt_loops": "1", "draft_shield": "enabled", "brim_type": "no_brim"}"#;
+    let shield = sliced(&model, set).unwrap();
+    assert_eq!(lines_of(&shield, 0, "Skirt"), []);
+    let layers = lines_of(&shield, 1, "Skirt");
+    assert_eq!(layers.len(), 15);
+    assert!(layers.iter().all(|(_, width, _)| *width == 0.5));
+}
+
+/// A skirt that goes on above the finer nozzle's part, and lines round the
+/// parts of a plate printed object by object, are refused by name.
+#[test]
+fn skirts_the_finer_nozzle_cannot_lay_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path(), 3.0, true);
+    let set = r#"{"skirt_loops": "1", "skirt_height": "12", "brim_type": "no_brim"}"#;
+    assert!(sliced(&model, set).is_ok());
+    // The finer nozzle's part is ten layers high.
+    let said = sliced(&blocks(dir.path(), [140.0, 170.0], [3.0, 2.0], true), set).unwrap_err();
+    assert!(
+        said.contains("skirt_height") && said.contains("layer 11 "),
+        "{said}"
+    );
+    let shield = r#"{"skirt_loops": "1", "draft_shield": "enabled", "brim_type": "no_brim"}"#;
+    let said = sliced(
+        &blocks(dir.path(), [140.0, 170.0], [3.0, 2.0], true),
+        shield,
+    )
+    .unwrap_err();
+    assert!(
+        said.contains("draft_shield") && said.contains("layer 11 "),
+        "{said}"
+    );
+    // A 0.6 mm nozzle held to 0.28 mm lays no slabs, which are refused
+    // object by object before this is.
+    let set = r#"{"nozzle_diameter": ["0.4", "0.6"], "max_layer_height": ["0.28", "0.28"],
+        "print_sequence": "by object", "brim_type": "outer_only", "brim_width": "3"}"#;
+    let model = blocks(dir.path(), [80.0, 220.0], [3.0, 3.0], true);
+    let said = sliced(&model, set).unwrap_err();
+    assert!(said.contains("a brim or skirt"), "{said}");
+    assert!(said.contains("object by object"), "{said}");
 }

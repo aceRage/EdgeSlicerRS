@@ -13,6 +13,8 @@
 //! anew by saying, for each filament of the new list, which filament of the
 //! old one it is ([`reslot`]).
 
+use std::borrow::Cow;
+
 use crate::{Settings, Value};
 
 /// The options a filament preset holds (Preset.cpp `s_Preset_filament_options`),
@@ -231,6 +233,59 @@ pub const FILAMENT_NUMBERS: [&str; 5] = [
     "support_filament",
     "support_interface_filament",
 ];
+
+/// The printer's retraction settings a filament may set for itself, under
+/// `filament_` and the same name (PrintConfig.cpp
+/// `m_extruder_retract_keys`). The two for the long retraction before a
+/// cut, which count only where the printer lets the filament say
+/// (`enable_long_retraction_when_cut`), are not among them.
+pub const RETRACTION_OVERRIDES: &[&str] = &[
+    "deretraction_speed",
+    "retract_after_wipe",
+    "retract_before_wipe",
+    "retract_length_toolchange",
+    "retract_lift_above",
+    "retract_lift_below",
+    "retract_lift_enforce",
+    "retract_restart_extra",
+    "retract_restart_extra_toolchange",
+    "retract_when_changing_layer",
+    "retraction_length",
+    "retraction_minimum_travel",
+    "retraction_speed",
+    "travel_slope",
+    "wipe",
+    "wipe_distance",
+    "z_hop",
+    "z_hop_types",
+];
+
+/// The settings as one filament (from 0) prints with them: its own
+/// retraction settings in the place of the printer's (PrintApply.cpp
+/// `print_config_diffs`). An entry of `nil`, or none, leaves the printer's
+/// for the tool the filament prints with.
+pub fn with_own_retraction(settings: &Settings, filament: usize) -> Cow<'_, Settings> {
+    let mut own = Cow::Borrowed(settings);
+    for key in RETRACTION_OVERRIDES {
+        let Some(entry) = settings
+            .texts(&format!("filament_{key}"))
+            .and_then(|entries| entries.get(filament).or(entries.last()))
+            .filter(|entry| !matches!(entry.trim(), "nil" | ""))
+        else {
+            continue;
+        };
+        // For every tool, so that this filament's entry is its own.
+        let count = settings.texts(key).map_or(1, <[String]>::len);
+        let entries = vec![entry.clone(); count.max(filament + 1)];
+        own.to_mut().insert(*key, Value::Many(entries));
+    }
+    own
+}
+
+/// Every setting of a filament's.
+pub fn per_filament() -> &'static [&'static str] {
+    FILAMENT_OPTIONS
+}
 
 /// Whether a setting is one of a filament's, a list with an entry for each.
 pub fn is_per_filament(key: &str) -> bool {
