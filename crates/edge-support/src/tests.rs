@@ -1960,10 +1960,7 @@ fn dense_layers_are_woven_in_supports_of_every_kind() {
 }
 
 fn snug() -> SupportSettings {
-    SupportSettings {
-        snug: true,
-        ..on()
-    }
+    SupportSettings { snug: true, ..on() }
 }
 
 #[test]
@@ -2016,7 +2013,9 @@ fn a_snug_support_keeps_to_what_it_holds_up() {
     assert!(close[5].iter().all(|path| path.role == Role::Support));
     // And clear of the stem.
     for layer in &close[..9] {
-        assert!(points(layer).all(|(x, y)| !(-0.1..10.1).contains(&x) || !(-0.1..10.1).contains(&y)));
+        assert!(
+            points(layer).all(|(x, y)| !(-0.1..10.1).contains(&x) || !(-0.1..10.1).contains(&y))
+        );
     }
 }
 
@@ -2069,7 +2068,11 @@ fn plain_dense_lines_lie_askew_over_a_snug_support() {
         let settings = read(style, pattern);
         assert_eq!(settings.snug, style == "snug");
         assert_eq!(settings.dense_angle(), angle, "{style} {pattern}");
-        assert!(settings.unsupported.is_empty(), "{:?}", settings.unsupported);
+        assert!(
+            settings.unsupported.is_empty(),
+            "{:?}",
+            settings.unsupported
+        );
     }
 }
 
