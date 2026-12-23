@@ -2443,10 +2443,14 @@ reference leaves the filament pulled back 0.4 to 0.8 mm less far than it
 found it by each block before a change on one nozzle size (15 to 18 a
 plate on ten plates); here none of 959 blocks on 12 plates does.
 
-Open: on two nozzles, printed one after another in two filaments with no
-tower, skipping a copy from its first block on leaves the other nozzle
-2 mm further on than the next copy takes it for: the change that would
-have pulled it back is skipped too.
+On two nozzles, printed one after another with no tower (2026-12-23): the
+change that first takes up a filament goes outside the blocks as well, and
+all of a copy's do where its filaments are not pulled back alike for a
+change (`retract_length_toolchange`). Not as the reference, which reckons
+with one nozzle: a copy skipped from its first block on leaves the other
+nozzle 2 mm further on than the next copy takes it for, and with lengths of
+2 and 3 mm four of the skips of three blocks leave one 1 to 3 mm off. The
+cost is a change or more that a skipped copy still makes.
 
 **A prime tower with its sparse layers combined**
 (`wipe_tower_sparse_layers_combination`, off in the shipped profiles): on
