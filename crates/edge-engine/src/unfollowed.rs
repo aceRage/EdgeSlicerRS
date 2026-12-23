@@ -244,19 +244,6 @@ const SILENT: &[Silent] = &[
     // settings.
     silent("handle_hotend_as_extruder", Is("0")),
     // Support.
-    // Print.cpp `resolve_support_interface_temperatures`: the interface
-    // filament printed at this temperature, only where it prints nothing
-    // but support, so never with one filament printing.
-    silent("support_interface_nozzle_temperature", Is("0")).many(Many::Printing),
-    // SupportParameters.hpp l.237: woven interface layers.
-    gate(
-        "support_interface_interlock",
-        Is("0"),
-        &[
-            "support_interface_interlock_beam_lines",
-            "support_interface_interlock_layers",
-        ],
-    ),
     // Stabilizers.cpp: read here only to keep vase mode and arranging
     // right; no stabilizer is built.
     gate(
@@ -592,8 +579,8 @@ mod tests {
     #[test]
     fn the_older_tree_styles_brim_is_not_said_for_organic_trees() {
         // The reference reads them only in the older styles' generator,
-        // which support_style's own note covers (measured: the same
-        // G-code for tree(auto) with either set otherwise).
+        // as this engine does (measured: the same G-code for tree(auto)
+        // with either set otherwise).
         let set = Settings::from_json(
             r#"{"tree_support_auto_brim": "0", "tree_support_brim_width": "10"}"#,
         )
@@ -697,8 +684,8 @@ mod tests {
     /// said by another setting's note, by the classes of the settings
     /// audit of 2026-11-16 (each judged from the reference's code).
     mod allowed {
-        /// Said by another setting's note, or refused: lightning, lockedzag, brim ears,
-        /// older tree styles, support filaments, interlocking beams, two-nozzle
+        /// Said by another setting's note, or refused: lockedzag, brim ears, older
+        /// tree styles, support filaments, interlocking beams, two-nozzle
         /// Bambu printers, adaptive bed mesh.
         pub const NOTED: &[&str] = &[
             "adaptive_bed_mesh_margin",
@@ -744,17 +731,11 @@ mod tests {
             "interlocking_boundary_avoidance",
             "interlocking_depth",
             "interlocking_orientation",
-            "lightning_overhang_angle",
-            "lightning_prune_angle",
-            "lightning_straightening_angle",
             "locked_skeleton_infill_pattern",
             "locked_skin_infill_pattern",
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
             "master_extruder_id",
-            // Where it is not done, on printers of two nozzles
-            // (`crate::shared_pass::not_done`).
-            "mixed_layering_shared_pass",
             "nozzle_temperature_range_high",
             "override_paint",
             "physical_extruder_map",
@@ -768,7 +749,6 @@ mod tests {
             "support_fast_purge_mode",
             "support_filament_matching",
             "support_group",
-            "support_interface_not_for_body",
             "support_ironing_direction",
             "support_ironing_flow",
             "support_ironing_inset",
@@ -778,15 +758,6 @@ mod tests {
             // WipeTower2.cpp: with enable_pre_heating and
             // filament_pre_cooling_temperature.
             "tower_precool_max_time",
-            // Read only by the older tree styles' generator
-            // (TreeSupport.cpp l.2500, `draw_circles`), which organic
-            // trees never reach (`TreeSupport::generate` hands them to
-            // TreeSupport3D first): said by support_style's note.
-            "tree_support_auto_brim",
-            "tree_support_branch_angle",
-            "tree_support_branch_diameter",
-            "tree_support_branch_distance",
-            "tree_support_brim_width",
         ];
         /// Changing nothing in the G-code or the slice: the GUI, the network, preset
         /// choice, showcase rendering, file names, cost and time estimates, warnings.
@@ -851,8 +822,8 @@ mod tests {
             "printer_extruder_id",
             "printer_extruder_variant",
             "printer_flow_support",
-            // The flush_multiplier a project starts with on the printer
-            // (PresetBundle.cpp); the project carries the result.
+            // Read by `prepare` alone, which settles `flush_multiplier`
+            // by it (`flush::printer_multiplier`).
             "printer_flush_multiplier",
             "printer_technology",
             "printhost_authorization_type",

@@ -39,7 +39,7 @@ fn align(coord: Coord, spacing: Coord) -> Coord {
 /// A row crossing an edge (`SegmentIntersection`): where along the row,
 /// as `p / q`, and which ring and edge.
 #[derive(Clone, Copy, Debug)]
-struct Crossing {
+pub(crate) struct Crossing {
     contour: usize,
     segment: usize,
     p: i64,
@@ -49,7 +49,7 @@ struct Crossing {
 
 impl Crossing {
     /// `SegmentIntersection::pos`: the fraction rounded half away from zero.
-    fn pos(&self) -> Coord {
+    pub(crate) fn pos(&self) -> Coord {
         let half = self.q >> 1;
         let p = if self.p < 0 {
             self.p - half
@@ -213,7 +213,7 @@ pub(crate) fn fill_lines(
 /// each row's crossings with the rings, in order up the row, with those
 /// that only touch a row at a corner taken out. `None` when a row's
 /// crossings do not pair up low and high.
-fn crossings(
+pub(crate) fn crossings(
     contours: &[Vec<Point2>],
     n_vlines: usize,
     x0: Coord,

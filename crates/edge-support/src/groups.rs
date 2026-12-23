@@ -76,11 +76,11 @@ impl Claims {
             + flow.width
             + match object.style {
                 Style::Normal => object.base_spacing + flow.spacing,
-                Style::Tree => 0.5 * object.tree_branch_diameter,
+                Style::Tree | Style::OlderTree(_) => 0.5 * object.tree_branch_diameter,
             };
         // The roof of a tree lies some layers under the part, where the
         // part itself is not: the part counts on those too.
-        if object.style == Style::Tree {
+        if object.style.is_tree() {
             let most = (settings.iter())
                 .map(|own| own.interface_top_layers)
                 .max()

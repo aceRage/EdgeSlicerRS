@@ -25,6 +25,7 @@ mod config;
 mod element;
 pub(crate) mod geometry;
 mod nodes;
+pub(crate) mod older;
 mod overhangs;
 mod pathing;
 pub(crate) mod paths;
@@ -383,6 +384,7 @@ fn toolpaths(
 ) -> Result<(Vec<Vec<ExtrusionPath>>, Vec<Polys>), SupportError> {
     let settings = job.settings;
     let count = layers.base.len();
+    let stripe_line = settings.flow(job.layer_height, false)?.scaled_spacing();
     (0..count)
         .into_par_iter()
         .map(|layer| -> Result<_, SupportError> {
@@ -445,6 +447,14 @@ fn toolpaths(
                     Laid::Base,
                     &mut paths,
                 )?;
+                let woven = crate::interlock::weave(
+                    &mut interfaces,
+                    &crate::interlock::over(&dense.contacts, layer + 1, own),
+                    &contacts,
+                    crate::interlock::margin(own, stripe_line),
+                    own,
+                    stripe_line,
+                )?;
                 let dense = geometry::union2(&contacts, &interfaces)?;
                 fill(
                     &dense,
@@ -456,6 +466,7 @@ fn toolpaths(
                     &mut paths,
                 )?;
                 own.asks_for(&mut paths[from..]);
+                woven.lay(own, stripe_line, &flow, &mut paths)?;
             }
             // The bodies and every part's dense layers.
             let mut covered = base;

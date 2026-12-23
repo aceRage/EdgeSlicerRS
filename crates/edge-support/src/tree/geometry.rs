@@ -142,6 +142,18 @@ pub(crate) fn offset(
 
 /// `polygons_simplify`: Douglas-Peucker to `tolerance` on every ring, the
 /// rings not united again (as the reference, `strictly_simple` off).
+/// Regions grown or drawn in by `first` and then by `second`.
+pub(crate) fn offset2(
+    regions: &[ExPolygon],
+    first: Coord,
+    second: Coord,
+) -> Result<Polys, SupportError> {
+    if regions.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(edge_clip::offset2(regions, first, second, Join::MITER)?)
+}
+
 pub(crate) fn simplify(regions: &[ExPolygon], tolerance: Coord) -> Result<Polys, SupportError> {
     if regions.is_empty() || tolerance <= 0 {
         return Ok(regions.to_vec());

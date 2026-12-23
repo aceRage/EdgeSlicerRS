@@ -4,7 +4,8 @@
 //!
 //! Two styles: normal supports, here, a first working version of the
 //! reference's rather than a port of it; and tree supports, in `tree/`, a
-//! port of the reference's organic trees.
+//! port of the reference's organic trees and, in `tree/older/`, of its
+//! older styles: `tree_slim`, `tree_strong` and `tree_hybrid`.
 //! They share the gaps above, beside and below a support; overhangs are
 //! found each its own way, as in the reference. Normal supports use:
 //!
@@ -25,10 +26,10 @@
 //! stand on. The grid here is always square to the bed, whatever
 //! `support_angle`.
 //!
-//! Not done: the "snug" and the older tree styles, and bridges left
-//! unsupported.
+//! Not done: the "snug" style, and bridges left unsupported.
 
 mod groups;
+mod interlock;
 mod loops;
 mod raft;
 mod settings;
@@ -42,8 +43,9 @@ use raft::Reaching;
 use rayon::prelude::*;
 
 pub use groups::PartGroup;
+pub use interlock::Interlock;
 pub use raft::Raft;
-pub use settings::{Style, SupportSettings};
+pub use settings::{OlderTree, Pattern, Style, SupportSettings};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupportError {
@@ -441,6 +443,11 @@ impl Annotations {
 /// for, until [`generate_with`] has given the others the object's.
 const ANY: u32 = u32::MAX;
 
+/// The filament of a woven stripe of the body's ([`Interlock`]) where none
+/// is chosen for it: one the part is printed in, other than the dense
+/// layers'.
+pub const WOVEN: u32 = u32::MAX - 1;
+
 /// No annotations, for a [`Job`] made without any.
 #[cfg(test)]
 pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
@@ -560,6 +567,11 @@ pub fn generate_with(
         } else if path.part == ANY {
             path.part = 0;
         }
+        // A stripe of the body's in whichever filament is in use: not in the
+        // dense layers', which may be all its layer has.
+        if path.part == WOVEN && settings.filament != 0 {
+            path.part = settings.filament as u32;
+        }
     }
     let lines = (supports.lines.iter_mut().flatten()).flat_map(|path| &mut path.points);
     let islands = (supports.islands.iter_mut().flatten())
@@ -673,6 +685,7 @@ fn about_origin(
         match settings.style {
             Style::Normal => normal(&job, overhangs(&job)?, &claims)?,
             Style::Tree => tree::build(&job, &claims)?,
+            Style::OlderTree(style) => tree::older::build(&job, &claims, style)?,
         }
     };
     let mut islands = std::mem::take(&mut reaching.islands);
@@ -891,6 +904,7 @@ fn normal(
         },
     };
 
+    let stripe_line = settings.flow(layer_height, false)?.scaled_spacing();
     let (lines, islands): (Vec<_>, Vec<_>) = (0..count)
         .into_par_iter()
         .map(|index| -> Result<_, SupportError> {
@@ -1035,10 +1049,31 @@ fn normal(
                     &mut paths,
                 )?;
             }
-            for (interface, own) in interfaces.iter().zip(&claims.settings) {
+            for ((mut interface, own), dense) in
+                interfaces.into_iter().zip(&claims.settings).zip(&dense)
+            {
+                let woven = if own.interlock.is_some() {
+                    // The topmost of this layer itself is let be.
+                    let keep = edge_clip::offset(
+                        &edge_clip::union_ex(&dense[index])?,
+                        reach,
+                        Join::MITER,
+                    )?;
+                    interlock::weave(
+                        &mut interface,
+                        &interlock::over(dense, index + 1, own),
+                        &keep,
+                        interlock::margin(own, stripe_line),
+                        own,
+                        stripe_line,
+                    )?
+                } else {
+                    interlock::Woven::default()
+                };
+                woven.lay(own, stripe_line, &flow, &mut paths)?;
                 let from = paths.len();
                 fill(
-                    interface,
+                    &interface,
                     flow.spacing + own.interface_spacing,
                     settings.angle + 90.0,
                     Role::SupportInterface,
@@ -1066,7 +1101,17 @@ pub(crate) enum Laid {
     /// As the reference's support pattern (`ipSupportBase`) lays them,
     /// `gap` mm apart from edge to edge: [`edge_infill::support_lines`].
     Base,
+    /// As the reference's straight fill (`ipRectilinear`) lays them where
+    /// it is not solid: on one grid, joined row by row with no limit.
+    Swept,
 }
+
+/// How far within a region its lines run and turn, in line spacings
+/// (FillRectilinear.cpp `fill_surface_by_lines`).
+const LINES_INSET: f64 = 0.05;
+const TURNS_INSET: f64 = 0.5;
+/// libslic3r's `SCALED_EPSILON`.
+const SCALED_EPSILON: i64 = 100;
 
 /// Lines `spacing` mm apart at `angle` degrees across each region, joined
 /// into zigzags. A region too narrow for a line to cross still gets its
@@ -1115,7 +1160,42 @@ pub(crate) fn fill(
         }
         return fill(&refused, spacing, angle, role, flow, Laid::Grid, paths);
     }
-    let anchored = laid == Laid::Base;
+    if laid != Laid::Grid {
+        // Solid lines lie half a line beside the grid open ones lie on,
+        // and a hair more.
+        let first = if flow.spacing / spacing > 0.95 {
+            (scaled(spacing) + SCALED_EPSILON) as f64 / 2.0
+        } else {
+            0.0
+        };
+        let inset = |by: f64| -scaled(by * flow.spacing);
+        for region in regions {
+            let region = std::slice::from_ref(region);
+            let outer = edge_clip::offset(region, inset(LINES_INSET), Join::MITER)?;
+            let inner = edge_clip::offset(region, inset(TURNS_INSET), Join::MITER)?;
+            paths.extend(
+                edge_infill::lines::paths_turned(
+                    &outer,
+                    &inner,
+                    scaled(spacing) as f64,
+                    first,
+                    angle.to_radians(),
+                    i64::MAX / 4,
+                    edge_infill::lines::Order::Sweep,
+                )
+                .into_iter()
+                .map(|points| ExtrusionPath {
+                    points,
+                    role,
+                    flow: *flow,
+                    in_turn: false,
+                    part: 0,
+                }),
+            );
+        }
+        return Ok(());
+    }
+    let anchored = laid != Laid::Grid;
     // Lines stop half a line spacing short of the edge, as the reference's
     // do; areas reach that much past the grid, plus a hair, so a line on
     // the grid's own edge is kept.

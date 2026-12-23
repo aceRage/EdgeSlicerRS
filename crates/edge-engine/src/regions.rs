@@ -1124,12 +1124,13 @@ pub(crate) fn note_set(
 /// laid in (`crate::features::brim_filament`; Brim.cpp reads
 /// `brim_type`, `brim_width`, `brim_object_gap` and `brim_use_efc_outline`
 /// from each object's config).
-const OBJECT_FOLLOWED: [&str; 5] = [
+const OBJECT_FOLLOWED: [&str; 6] = [
     "brim_filament_id",
     "brim_type",
     "brim_width",
     "brim_object_gap",
     "brim_use_efc_outline",
+    "flush_into_support",
 ];
 
 /// What an object may set for itself that decides where it is cut
@@ -1214,11 +1215,13 @@ fn wants_no_gap(volume: &crate::OwnVolume) -> bool {
 /// What an object may set for itself that the G-code writer reads for the
 /// object: where its seams go and whether to where its parts meet
 /// (SeamPlacer.cpp `init`), and whether the walls behind the outer one
-/// start on round from it.
-const OBJECT_WRITTEN: [&str; 3] = [
+/// start on round from it; and what its supports' dense layers are printed
+/// at ([`crate::interface_temperature`]).
+const OBJECT_WRITTEN: [&str; 4] = [
     "seam_position",
     "seam_prefer_part_joints",
     "staggered_inner_seams",
+    "support_interface_nozzle_temperature",
 ];
 
 /// Whether `key`, object-level, is followed set on an object for the
@@ -1240,13 +1243,19 @@ fn on_an_object(key: &str) -> bool {
 fn support_keys() -> &'static BTreeSet<String> {
     static KEYS: OnceLock<BTreeSet<String>> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let supported = |kind: &str| {
+        let supported = |(kind, style): (&str, &str)| {
             let mut settings = edge_config::reference_defaults().clone();
             settings.insert("enable_support", Value::One("1".to_owned()));
             settings.insert("support_type", Value::One(kind.to_owned()));
+            settings.insert("support_style", Value::One(style.to_owned()));
             settings
         };
-        let kinds = ["normal(auto)", "tree(auto)"];
+        // The older tree styles have branch settings of their own.
+        let kinds = [
+            ("normal(auto)", "default"),
+            ("tree(auto)", "default"),
+            ("tree(auto)", "tree_slim"),
+        ];
         let reads = Reads::default();
         for kind in kinds {
             let mut settings = supported(kind);
@@ -1264,7 +1273,7 @@ fn support_keys() -> &'static BTreeSet<String> {
         ];
         let not_done = |key: &str| {
             (asked.iter().filter(|(own, _)| *own == key)).any(|(key, value)| {
-                kinds.iter().any(|kind| {
+                kinds.into_iter().any(|kind| {
                     let mut settings = supported(kind);
                     settings.insert(*key, Value::One((*value).to_owned()));
                     edge_support::SupportSettings::from_settings(&settings).is_ok_and(|read| {
@@ -1992,6 +2001,19 @@ pub(crate) fn support_annotations(
         }
     }
     Ok(annotations)
+}
+
+/// Whether supports are painted onto an upright part of an object, which
+/// the reference grows branches to and [`project_down`]
+/// leaves out.
+pub(crate) fn paints_a_wall(object: &crate::OwnObject) -> bool {
+    object.support_paint.iter().any(|(triangle, kind)| {
+        let [a, b, c] = triangle.map(|corner| corner.map(f64::from));
+        let across =
+            |i: usize, j: usize| (b[i] - a[i]) * (c[j] - a[j]) - (b[j] - a[j]) * (c[i] - a[i]);
+        let upright = across(0, 1) == 0.0 && (across(1, 2) != 0.0 || across(2, 0) != 0.0);
+        *kind == edge_3mf::SeamPaint::Enforcer && upright
+    })
 }
 
 /// Whether an object or a part of one names a filament for the supports it
@@ -2960,6 +2982,85 @@ pub(crate) mod tests {
         assert_eq!(changed(&lines(&none, &on)), (vec![20, 21], vec![]));
     }
 
+    /// Adaptive cubic takes its small cubes from each object's own mesh, at
+    /// each region's own density, and from the object's foot on a raft too.
+    /// The sparse fill of two cubes by layer, laid in `pattern`: both at
+    /// 10%, both at 40%, the second alone at 40%, and the second alone on
+    /// a raft.
+    fn each_objects_own(pattern: &str) -> [[Vec<f64>; 2]; 4] {
+        let cube = |x: f32| {
+            let x = x * 2.0;
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 20.0, 20.0, 10.0]))
+        };
+        let process = |density: &str| {
+            format!(
+                r#"{{"sparse_infill_pattern": "{pattern}",
+                    "sparse_infill_density": "{density}"}}"#
+            )
+        };
+        // Sparse fill by layer, of the first cube and of the second.
+        let lines = |second: &[(&str, &str)], density: &str| -> [Vec<f64>; 2] {
+            let sliced = two_of(
+                &cube,
+                second,
+                &[],
+                Vec::new(),
+                Vec::new(),
+                &process(density),
+            );
+            [0.0, 28.0].map(|low| {
+                let layers = sliced.fills_by.iter().map(Vec::len).max().unwrap();
+                (0..layers)
+                    .map(|layer| -> f64 {
+                        (sliced.fills_by.iter())
+                            .filter_map(|fills| fills.get(layer))
+                            .flatten()
+                            .filter(|path| path.role == edge_extrusion::Role::SparseInfill)
+                            .filter(|path| {
+                                let x = edge_geom::unscaled(path.points[0].x);
+                                (low - 1.0..low + 22.0).contains(&x)
+                            })
+                            .map(edge_extrusion::ExtrusionPath::length_mm)
+                            .sum()
+                    })
+                    .filter(|length| *length > 0.0)
+                    .collect()
+            })
+        };
+        [
+            lines(&[], "10%"),
+            lines(&[], "40%"),
+            lines(&[("sparse_infill_density", "40%")], "10%"),
+            lines(&[("raft_layers", "3")], "10%"),
+        ]
+    }
+
+    #[test]
+    fn the_branches_of_lightning_are_each_objects_own() {
+        let [thin, dense, mixed, raised] = each_objects_own("lightning");
+        assert_eq!(mixed, [thin[0].clone(), dense[1].clone()]);
+        assert_eq!(raised[1], thin[1]);
+        // Most of them right under the top, so that a shift would show.
+        let own = &thin[1];
+        assert!(own[own.len() - 1] > 1.5 * own[own.len() / 2], "{own:?}");
+    }
+
+    #[test]
+    fn the_cubes_of_adaptive_cubic_are_each_objects_own() {
+        let near = |a: &[f64], b: &[f64], share: f64| {
+            assert_eq!(a.len(), b.len());
+            for (layer, (a, b)) in a.iter().zip(b).enumerate() {
+                assert!((a - b).abs() <= share * b, "{layer}: {a} {b}");
+            }
+        };
+        let [thin, dense, mixed, raised] = each_objects_own("adaptivecubic");
+        near(&mixed[0], &thin[0], 1e-6);
+        near(&mixed[1], &dense[1], 1e-6);
+        near(&raised[1], &thin[1], 1e-6);
+        // Densest at half height, so that a shift would show.
+        assert!(thin[1][20] > 1.15 * thin[1][0]);
+    }
+
     #[test]
     fn walls_cut_over_a_top_are_not_laid_with_those_that_go_round_it() {
         // One wall on tops for both cubes, the second one's grown: its
@@ -3229,6 +3330,45 @@ pub(crate) mod tests {
         assert!((area(&laid[1]) - 0.4).abs() < 1e-6, "{}", area(&laid[1]));
         let all: f64 = laid.iter().map(|layer| area(layer)).sum();
         assert!((all - 2.0).abs() < 1e-6, "{all}");
+    }
+
+    #[test]
+    fn paint_that_asks_for_supports_on_a_wall_is_seen() {
+        let object = |triangle: [[f32; 3]; 3], kind| OwnObject {
+            object: 0,
+            name: "box".into(),
+            filament: None,
+            settings: Vec::new(),
+            volumes: Vec::new(),
+            ranges: Vec::new(),
+            support_paint: vec![(triangle, kind)],
+            layer_height_profile: None,
+            bottom: 0.0,
+            solid: Mesh::default(),
+        };
+        let wall = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0]];
+        let leaning = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 1.0, 10.0]];
+        assert!(paints_a_wall(&object(wall, edge_3mf::SeamPaint::Enforcer)));
+        assert!(!paints_a_wall(&object(
+            leaning,
+            edge_3mf::SeamPaint::Enforcer
+        )));
+        assert!(!paints_a_wall(&object(wall, edge_3mf::SeamPaint::Blocker)));
+    }
+
+    #[test]
+    fn an_object_may_set_what_its_supports_of_any_tree_style_are_made_by() {
+        for key in [
+            "tree_support_branch_angle",
+            "tree_support_branch_angle_organic",
+            "tree_support_branch_diameter",
+            "tree_support_branch_distance",
+            "tree_support_auto_brim",
+            "tree_support_brim_width",
+            "support_interface_nozzle_temperature",
+        ] {
+            assert!(on_an_object(key), "{key}");
+        }
     }
 
     #[test]

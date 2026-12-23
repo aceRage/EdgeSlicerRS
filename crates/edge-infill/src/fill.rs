@@ -16,10 +16,16 @@ pub enum FillError {
     /// changing width, and are worked out as those are.
     #[error("the loops of a narrow solid area could not be worked out: {0}")]
     Narrow(#[from] edge_arachne::Error),
+    /// Adaptive and support cubic are laid from the shape of the whole part.
+    #[error("adaptive or support cubic infill was asked for without the part it is for")]
+    NoOctree,
+    /// Lightning grows from the top of the part down.
+    #[error("lightning infill was asked for without the part it is for")]
+    NoLightning,
 }
 
 /// What filling one layer needs.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FillParams {
     /// Internal solid and bottom fill.
     pub solid: Flow,
@@ -77,12 +83,18 @@ pub struct FillParams {
     /// quarter cubic pattern turn back where they would cross
     /// (`sparse_infill_strategy` at `non_crossing`). False for any other.
     pub non_crossing: bool,
+    /// What adaptive or support cubic is laid from on this layer; None for
+    /// any other pattern.
+    pub octree: Option<crate::OctreeLayer>,
+    /// What lightning is laid from on this layer; None for any other
+    /// pattern.
+    pub lightning: Option<crate::LightningLayer>,
     /// How much the corners of a sparse pattern are rounded, from 0 to
     /// 1, and the G-code resolution in mm the rounded corners keep to
     /// (`sparse_infill_smooth_factor`, `resolution`): only for the
     /// patterns the reference rounds (PrintConfig.hpp
     /// `is_smoothable_infill_pattern`: Hilbert curve, octagram spiral,
-    /// honeycomb, 3D honeycomb and cross hatch, and those whose lines
+    /// honeycomb, 3D honeycomb, cross hatch and lightning, and those whose lines
     /// turn back at their crossings). None leaves them sharp.
     pub smooth: Option<(f64, f64)>,
     /// Whether lines laid in the fill's own direction turn a quarter on
@@ -174,7 +186,10 @@ impl FillParams {
             | Pattern::TpmsD
             | Pattern::Hilbert
             | Pattern::Archimedean
-            | Pattern::Octagram => Vec::new(),
+            | Pattern::Octagram
+            | Pattern::AdaptiveCubic
+            | Pattern::SupportCubic
+            | Pattern::Lightning => Vec::new(),
             // One set of lines for a third of the height of a cell, then
             // two that part and come together again over two thirds, the
             // next cell half a pitch along (`FillLateralHoneycomb`).
@@ -515,7 +530,10 @@ pub fn fill_within(
                 | Pattern::Honeycomb
                 | Pattern::Hilbert
                 | Pattern::Archimedean
-                | Pattern::Octagram => (
+                | Pattern::Octagram
+                | Pattern::AdaptiveCubic
+                | Pattern::SupportCubic
+                | Pattern::Lightning => (
                     params.sparse,
                     Role::SparseInfill,
                     params.sparse_spacing / params.density,
@@ -708,7 +726,10 @@ pub fn fill_within(
                 // (`_infill_direction`).
                 let angle = match params.pattern {
                     Pattern::Gyroid | Pattern::TpmsD => angles[0] - std::f64::consts::FRAC_PI_4,
-                    Pattern::Honeycomb => 0.0,
+                    Pattern::Honeycomb
+                    | Pattern::AdaptiveCubic
+                    | Pattern::SupportCubic
+                    | Pattern::Lightning => 0.0,
                     Pattern::Hilbert | Pattern::Archimedean | Pattern::Octagram => {
                         angles[0] + FRAC_PI_2
                     }
@@ -770,9 +791,22 @@ pub fn fill_within(
                                 | Pattern::Honeycomb
                                 | Pattern::Honeycomb3D
                                 | Pattern::CrossHatch
+                                | Pattern::Lightning
                         )
                     });
                     let mut pattern = match params.pattern {
+                        // Lines as the part's own cubes give them; turned
+                        // with the part, not with the fill.
+                        Pattern::AdaptiveCubic | Pattern::SupportCubic => {
+                            let octree = params.octree.as_ref().ok_or(FillError::NoOctree)?;
+                            (octree.lines(&frame, back(first)).into_iter())
+                                .map(|(a, b)| vec![a, b])
+                                .collect()
+                        }
+                        Pattern::Lightning => {
+                            let trees = params.lightning.as_ref().ok_or(FillError::NoLightning)?;
+                            trees.lines(&frame, line / 2)
+                        }
                         Pattern::Gyroid => {
                             curves::gyroid(bounds, flow.spacing, params.density, params.z)
                         }
@@ -849,10 +883,15 @@ pub fn fill_within(
                     if let Some((factor, resolution)) = smoothing
                         && !matches!(params.pattern, Pattern::Hilbert | Pattern::Octagram)
                     {
-                        crate::smooth::smooth_lines(
+                        // A branch is as long as the part, so its corners
+                        // are cut by no more than half the way to the next.
+                        let most = (params.pattern == Pattern::Lightning)
+                            .then(|| 0.5 * line as f64 / params.density);
+                        crate::smooth::smooth_lines_within(
                             &mut pattern,
                             factor,
                             resolution * edge_geom::UNITS_PER_MM,
+                            most,
                         );
                     }
                     // Honeycomb's pieces are all kept; the others drop
@@ -875,6 +914,16 @@ pub fn fill_within(
                             .sum();
                         length >= scaled(least) as f64
                     });
+                    if params.octree.is_some() {
+                        let joining = sparse_joining(line);
+                        pieces = crate::hooks::join(
+                            pieces,
+                            &area,
+                            line as f64,
+                            joining.anchor as f64,
+                            joining.max_link as f64,
+                        );
+                    }
                     // The plane-filling curves are joined only up to half
                     // density (FillPlanePath.cpp).
                     let joining = match params.pattern {
@@ -1335,7 +1384,7 @@ pub fn fill_under_tops(
     let own = FillParams {
         solid_joined: joined,
         solid_ordered: ordered,
-        ..*params
+        ..params.clone()
     };
     append_parts(
         &mut paths,
@@ -1371,7 +1420,10 @@ pub fn fill_layer(
         );
     };
     let mut paths = fill_under_tops(&rest, upper_tops, layer_index, params, frame_of, no_overlap)?;
-    let own = FillParams { density, ..*params };
+    let own = FillParams {
+        density,
+        ..params.clone()
+    };
     append_parts(
         &mut paths,
         fill_within(&dense, layer_index, &own, frame_of, no_overlap)?,
@@ -1419,7 +1471,7 @@ fn overlaps(area: &ExPolygon, other: &ExPolygon) -> Result<bool, ClipError> {
 
 /// Whether a point lies inside a region and none of its holes, by the
 /// crossings of a ray (Polygon.cpp `Polygon::contains`).
-fn expolygon_contains(region: &ExPolygon, point: Point2) -> bool {
+pub(crate) fn expolygon_contains(region: &ExPolygon, point: Point2) -> bool {
     let inside = |ring: &edge_geom::Polygon| {
         let mut result = false;
         let points = &ring.points;
@@ -2016,7 +2068,7 @@ mod tests {
         // nothing reordered or turned round after.
         let calibration = top(&FillParams {
             flow_calib_order: true,
-            ..base
+            ..base.clone()
         });
         assert_eq!(calibration.len(), any.len());
         assert!(!calibration[0].in_turn && calibration[1..].iter().all(|path| path.in_turn));
@@ -2041,6 +2093,8 @@ mod tests {
             top,
             sparse: flow,
             sparse_spacing: flow.spacing,
+            octree: None,
+            lightning: None,
             density,
             pattern,
             sparse_angle: 45f64.to_radians(),
@@ -2451,7 +2505,7 @@ mod tests {
         let over_air = FillParams {
             bridge: thin,
             bridge_spacing: thin.spacing / 0.8,
-            ..base
+            ..base.clone()
         };
         let lines = fill(&[surface(SurfaceKind::Bridge, 20.0)], 0, &over_air).unwrap();
         assert!(
@@ -2593,7 +2647,7 @@ mod tests {
         // and is not laid (laid edge to edge, as bridges were, it was).
         let thin = FillParams {
             bridge_spacing: spacing / 0.8,
-            ..base
+            ..base.clone()
         };
         let lines = fill(&[bridge(SurfaceKind::Bridge)], 0, &thin).unwrap();
         let pitch = (spacing * 1e6 / 0.8).trunc() / 1e6;
@@ -2618,7 +2672,7 @@ mod tests {
         // With the object's middle elsewhere the lines move with it.
         let moved = FillParams {
             origin: Point2::from_mm(3.0, 0.1),
-            ..thin
+            ..thin.clone()
         };
         let elsewhere = rows_of(&fill(&[bridge(SurfaceKind::Bridge)], 0, &moved).unwrap());
         assert!(
@@ -2650,7 +2704,7 @@ mod tests {
         // and joined all the same.
         let loose = FillParams {
             top_ordered: false,
-            ..thin
+            ..thin.clone()
         };
         let lines = fill(&[bridge(SurfaceKind::Bridge)], 0, &loose).unwrap();
         assert_eq!(lines.len(), 1);
@@ -2821,7 +2875,7 @@ mod tests {
         assert!(two[top.len()..].iter().all(|line| line.part == 2));
         let loose = FillParams {
             top_ordered: false,
-            ..base
+            ..base.clone()
         };
         let any = fill(&[surface(SurfaceKind::Top, 10.0)], 0, &loose).unwrap();
         assert_eq!(any.len(), top.len());
@@ -2831,7 +2885,7 @@ mod tests {
         // the edge; only its two loose ends reach as far as separate lines.
         let joined = FillParams {
             top_joined: true,
-            ..base
+            ..base.clone()
         };
         let top = fill(&[surface(SurfaceKind::Top, 10.0)], 0, &joined).unwrap();
         assert_eq!(top.len(), 1);
@@ -3031,7 +3085,7 @@ mod tests {
         assert_eq!(density(&one), [1.0, 0.7, 1.0, 1.0, 1.0, 1.0]);
         let three = FillParams {
             elephant_foot_layers: 3,
-            ..one
+            ..one.clone()
         };
         let found = density(&three);
         for (found, expected) in found.iter().zip([1.0, 0.7, 0.8, 0.9, 1.0, 1.0]) {
@@ -3042,7 +3096,7 @@ mod tests {
         let full = FillParams {
             elephant_foot_density: 0.99995,
             elephant_foot_layers: 3,
-            ..one
+            ..one.clone()
         };
         assert_eq!(density(&full), [1.0; 6]);
         assert_eq!(density(&params(Pattern::Lines, 0.2)), [1.0; 6]);
@@ -3084,7 +3138,7 @@ mod tests {
             };
             let round = FillParams {
                 smooth: Some((0.6, 0.01)),
-                ..sharp
+                ..sharp.clone()
             };
             let (before, after) = (
                 fill(&area, 3, &sharp).unwrap(),
@@ -3144,7 +3198,7 @@ mod tests {
             under_top: None,
             reinforced: None,
             non_crossing: false,
-            ..params
+            ..params.clone()
         };
         let unset =
             fill_under_tops(&solid, &[shifted(10.0, 20.0)], 1, &plain, &frame, &[]).unwrap();
@@ -3158,7 +3212,7 @@ mod tests {
             top_density: 0.6,
             bottom_density: 0.5,
             gap_fill: GapFillTarget::Everywhere,
-            ..full
+            ..full.clone()
         };
         for (kind, share, flow) in [
             (SurfaceKind::Top, 0.6, full.top),
@@ -3192,7 +3246,7 @@ mod tests {
         // A top of none is left to its walls.
         let none = FillParams {
             top_density: 0.0,
-            ..full
+            ..full.clone()
         };
         assert!(
             fill(&[surface(SurfaceKind::Top, 20.0)], 1, &none)
@@ -3208,7 +3262,7 @@ mod tests {
         let thin = FillParams {
             elephant_foot_density: 0.7,
             origin: Point2::from_mm(10.0, 10.0),
-            ..full
+            ..full.clone()
         };
         // Layer 1 runs at 135 degrees: 45 and a quarter turn.
         let angle = 135f64.to_radians();
@@ -3268,7 +3322,7 @@ mod tests {
             let other = [surface(kind, 20.0)];
             let with_origin = FillParams {
                 origin: thin.origin,
-                ..full
+                ..full.clone()
             };
             assert_eq!(
                 fill(&other, 1, &thin).unwrap(),
@@ -3517,7 +3571,7 @@ mod tests {
         };
         let dense = FillParams {
             reinforced: Some(0.4),
-            ..params
+            ..params.clone()
         };
         let frame = |_: &Surface| Frame {
             origin: params.origin,
@@ -3539,7 +3593,10 @@ mod tests {
         // as many as before in the other: the same half as if it were alone.
         let half = |density: f64, x0: f64, x1: f64| -> f64 {
             let area = [Surface::new(SurfaceKind::Sparse, square(x0, x1))];
-            let params = FillParams { density, ..params };
+            let params = FillParams {
+                density,
+                ..params.clone()
+            };
             (fill_within(&area, 2, &params, &frame, &[]).unwrap().iter())
                 .map(ExtrusionPath::length_mm)
                 .sum()
