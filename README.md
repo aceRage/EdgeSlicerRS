@@ -2880,10 +2880,11 @@ the radius merge; the reference closes within one object only.
 Clipping is clipper2-rs, a port of Clipper2. The reference uses Clipper 6,
 so regions agree in shape and area but not vertex for vertex.
 
-Supports are a first working version, not a port: the grid of normal
-supports is always square to the bed, a support's lines are not sheltered
-from retraction, bridges are supported like any overhang, and where a brim
-and a support meet on the first layer neither gives way. Tree supports
+Supports are a first working version, not a port: the gap a normal support
+keeps from a square corner is square (the reference cuts the corner off),
+a support's lines are not sheltered from retraction, bridges are
+supported like any overhang, and where a brim and a support meet on the
+first layer neither gives way. Tree supports
 are a port of the reference's organic trees and of its older styles.
 What still differs in the older ones: where two branches run into one can
 be elsewhere, by where an outline starts; they are laid on the part's
