@@ -79,6 +79,10 @@ pub struct Footing<'a> {
     pub outline: Option<&'a [ExPolygon]>,
     /// The brim ears put on it by hand, laid with [`BrimKind::Painted`].
     pub ears: &'a [Ear],
+    /// The materials of its parts that stand on the bed, such as "PLA",
+    /// in their order, for how wide an automatic brim is; empty takes
+    /// [`AdhesionSettings::filament_type`].
+    pub materials: &'a [String],
 }
 
 /// The settings skirt and brim depend on. Defaults are the reference's
@@ -107,8 +111,9 @@ pub struct AdhesionSettings {
     pub corners: Corners,
     /// Whether ears are kept out of holes (`brim_ears_outer_only`).
     pub ears_outer_only: bool,
-    /// The filament's material, such as "PLA", and the fastest the print
-    /// goes in mm/s: both weigh on how wide an automatic brim is.
+    /// The first filament's material, such as "PLA", for an object that
+    /// does not say its own, and the fastest the print goes in mm/s: both
+    /// weigh on how wide an automatic brim is.
     pub filament_type: String,
     pub max_speed: f64,
     /// Gap between the part and its brim, in mm, so it breaks off cleanly.
@@ -414,14 +419,27 @@ pub fn auto_width(object: &Footing<'_>, settings: &AdhesionSettings) -> f64 {
     let across = width.hypot(depth);
     // How far a first layer of this material reaches before shrinkage
     // matters, and how well it sticks (Model.cpp `getThermalLength`,
-    // Brim.cpp `getadhesionCoeff`).
-    let (reach, grip) = match settings.filament_type.as_str() {
-        "ABS" | "PA-CF" | "PET-CF" => (100.0, 1.0),
-        "PC" => (40.0, 1.0),
-        "TPU" => (1000.0, 0.5),
-        "PETG" | "PCTG" => (200.0, 2.0),
-        _ => (200.0, 1.0),
+    // Brim.cpp `getadhesionCoeff`). Of several materials the one that
+    // reaches least decides, and the last with a grip of its own.
+    let only = std::slice::from_ref(&settings.filament_type);
+    let materials = match object.materials {
+        [] => only,
+        several => several,
     };
+    let (mut reach, mut grip) = (f64::INFINITY, 1.0);
+    for material in materials {
+        reach = reach.min(match material.as_str() {
+            "ABS" | "PA-CF" | "PET-CF" => 100.0,
+            "PC" => 40.0,
+            "TPU" => 1000.0,
+            _ => 200.0,
+        });
+        match material.as_str() {
+            "PETG" | "PCTG" => grip = 2.0,
+            "TPU" => grip = 0.5,
+            _ => {}
+        }
+    }
     let height = object.height;
     let tipping = (height / about_x * depth).max(height / about_y * width) * height / 1920.0;
     let shrinking = across * 8.0 / reach * height.min(30.0) / 30.0;
@@ -1018,6 +1036,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            materials: &[],
             footprint: &part,
             height: 5.0,
         }];
@@ -1079,6 +1098,7 @@ mod tests {
                 own: None,
                 outline,
                 ears: &[],
+                materials: &[],
                 footprint: &part,
                 height: 5.0,
             }];
@@ -1110,6 +1130,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            materials: &[],
             footprint: part,
             height: 5.0,
         });
@@ -1143,6 +1164,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            materials: &[],
             footprint: part,
             height: 5.0,
         });
@@ -1159,6 +1181,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            materials: &[],
             footprint: &parts,
             height: 5.0,
         }];
@@ -1210,6 +1233,7 @@ mod tests {
                     own: None,
                     outline: None,
                     ears: &[],
+                    materials: &[],
                 },
                 settings,
             )
@@ -1235,6 +1259,27 @@ mod tests {
         assert!((of("PLA") - across * 8.0 / 200.0).abs() < 1e-9);
         assert!((of("ABS") - across * 8.0 / 100.0).abs() < 1e-9);
         assert!((of("PETG") - 2.0 * across * 8.0 / 200.0).abs() < 1e-9);
+        // An object's own materials go before the first filament's; of
+        // two the one that shrinks sooner decides, and PETG's grip.
+        let made_of = |materials: &[&str]| {
+            let materials: Vec<String> = materials.iter().map(|m| (*m).to_owned()).collect();
+            let object = Footing {
+                own: None,
+                outline: None,
+                ears: &[],
+                materials: &materials,
+                footprint: &bar,
+                height: 30.0,
+            };
+            auto_width(&object, &pla)
+        };
+        assert_eq!(made_of(&[]), of("PLA"));
+        assert_eq!(made_of(&["PETG"]), of("PETG"));
+        assert_eq!(made_of(&["ABS", "PLA"]), of("ABS"));
+        assert_eq!(
+            made_of(&["ABS", "PETG"]),
+            (2.0 * of("ABS")).min(18.0 * 2.0).min(18.0)
+        );
         // Never more than 18 mm: 250 mm of ABS would otherwise ask for 20.
         let abs = AdhesionSettings {
             filament_type: "ABS".into(),
@@ -1255,6 +1300,7 @@ mod tests {
                 own: None,
                 outline: None,
                 ears: &[],
+                materials: &[],
                 footprint: &tower,
                 height: 100.0,
             },
@@ -1262,6 +1308,7 @@ mod tests {
                 own: None,
                 outline: None,
                 ears: &[],
+                materials: &[],
                 footprint: &plate,
                 height: 2.0,
             },
@@ -1356,6 +1403,7 @@ mod tests {
                 own: None,
                 outline: None,
                 ears: &[],
+                materials: &[],
                 footprint: &left,
                 height: 10.0,
             },
@@ -1363,6 +1411,7 @@ mod tests {
                 own: None,
                 outline: None,
                 ears: &[],
+                materials: &[],
                 footprint: &right,
                 height: 10.0,
             },
@@ -1400,6 +1449,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            materials: &[],
             footprint: &part,
             height: 10.0,
         }];
@@ -1469,6 +1519,7 @@ mod tests {
             own: None,
             outline: None,
             ears,
+            materials: &[],
             footprint: part,
             height: 5.0,
         }];

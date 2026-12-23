@@ -4365,10 +4365,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect::<Result<_, _>>()?
     };
+    let materials: Vec<Vec<String>> = (footprints.iter())
+        .map(|(object, ..)| on_the_bed(&bodies, *object, first_layer_height, &settings))
+        .collect();
     let footings: Vec<Footing<'_>> = footprints
         .iter()
-        .map(|(object, footprint, height, shrunk)| Footing {
+        .zip(&materials)
+        .map(|((object, footprint, height, shrunk), materials)| Footing {
             footprint,
+            materials,
             height: *height,
             own: own_brims.get(*object).and_then(Option::as_ref),
             outline: shrunk.as_deref(),
@@ -6350,6 +6355,18 @@ pub(crate) fn groups_onto_nozzles(settings: &Settings) -> bool {
     extruders <= 2 && kinds.len() > 1
 }
 
+/// What each part of an object that stands on the bed is made of
+/// (`filament_type`), in the parts' order: those the first layer, `height`
+/// mm thick, goes through.
+fn on_the_bed(bodies: &[Body], object: usize, height: f64, settings: &Settings) -> Vec<String> {
+    let types = settings.texts("filament_type").unwrap_or_default();
+    (bodies.iter())
+        .filter(|body| body.object.is_none_or(|of| of == object))
+        .filter(|body| (body.solid.bounds()).is_some_and(|(low, _)| f64::from(low[2]) < height))
+        .filter_map(|body| types.get(body.filament.saturating_sub(1)).cloned())
+        .collect()
+}
+
 /// Each of `count` objects' printed parts together as the reference cuts
 /// them ([`Body::cut`]), gathered by [`Body::object`]; none for an object
 /// with a part not given so.
@@ -6371,6 +6388,26 @@ mod tests {
     use edge_geom::Polygon;
 
     use super::*;
+
+    /// An automatic brim goes by what each object is made of where it
+    /// stands on the bed, not by the first filament.
+    #[test]
+    fn an_object_is_made_of_what_its_parts_on_the_bed_are() {
+        let plate = Settings::from_json(r#"{"filament_type": ["PLA", "PETG", "ABS"]}"#).unwrap();
+        let part = |object, filament, low: f32| {
+            let solid = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
+                [0.0, 0.0, low],
+                [10.0, 10.0, low + 5.0],
+            ));
+            let lone = crate::load::lone(std::path::Path::new("part.3mf"), solid).unwrap();
+            let mut body = lone.bodies.into_iter().next().unwrap();
+            (body.object, body.filament) = (Some(object), filament);
+            body
+        };
+        let bodies = [part(0, 1, 0.0), part(1, 2, 0.0), part(1, 3, 5.0)];
+        assert_eq!(on_the_bed(&bodies, 0, 0.2, &plate), ["PLA"]);
+        assert_eq!(on_the_bed(&bodies, 1, 0.2, &plate), ["PETG"]);
+    }
 
     /// Support in a filament of an object's own is printed from that
     /// filament's nozzle, also where no part is.
