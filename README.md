@@ -2746,9 +2746,13 @@ in hand at the first nozzle's width: the first layer (there all of it from
 the first tool), rafts (0.42 mm lines from the 0.8 mm nozzle), and chosen
 filaments' thin lines. Nor does a support's column rise and fall between
 both tools where only its dense layers have a filament, or the body right
-over the gap to the part move up into it. Refused by name there:
-`support_interface_interlock` and `support_interface_loop_pattern`. With
-each nozzle laying every layer, and no filament chosen, supports are laid as
+over the gap to the part move up into it. Woven layers
+(`support_interface_interlock`) are laid one by one and are in no slab, as
+in the reference; both kinds of stripe are on the grid of the widest
+nozzle's lines, and the finer nozzle lays as many lines as fill its stripes
+(there one to each of the wider's, unless both are 0.42 mm as they come). A
+contact's loop (`support_interface_loop_pattern`) is as high and wide as
+the slab it is laid with. With each nozzle laying every layer, and no filament chosen, supports are laid as
 on a plate of one size, at the first nozzle's width by the tool in hand.
 Refused by name with such slabs, until they are
 done: an object printed from both nozzles, a prime tower on a
@@ -4943,6 +4947,26 @@ whichever of its layers they begin on. The reference looks for them on that
 layer alone, and where a slab begins there it finds none and holds all of
 it up: `gates` from the 0.8 mm nozzle has 139 / 139 mm of dense lines with
 the beams' undersides at 10.0 mm and 805 / 139 at 9.8.
+
+Woven layers and loops on a plate of two nozzle sizes, 2026-12-23: `gates`
+twice, from the 0.8 and the 0.4 mm nozzle of an H2D (mm of filament, ref /
+now; refused before):
+
+| Supports, dense layers in | Dense | Body |
+| --- | --- | --- |
+| normal, woven, 0.8 mm | 284 / 328 | 2087 / 2101 |
+| normal, woven, 0.4 mm | 284 / 279 | 2087 / 2103 |
+| organic, woven, 0.8 mm | 164 / 190 | 267 / 252 |
+| organic, woven, 0.4 mm | 164 / 163 | 267 / 248 |
+| slim trees, woven, 0.4 mm | 210 / 205 | 195 / 193 |
+| normal, loop, either | 147 / 142 | 2030 / 2049 |
+| normal, loop, 0.8 mm | 158 / 149 | 2030 / 2049 |
+| normal, loop, 0.4 mm | 136 / 136 | 2030 / 2049 |
+
+From the 0.8 mm nozzle the reference lays 0.42 mm lines where a layer is in
+no slab, and its loops in slabs too; here they are 0.82 mm, with the same
+gap between them. Where a stripe's edge is narrower than such a line, as on
+the tips of slim trees, it stays empty (41 mm for 59 on one layer).
 
 Normal supports called for by paint are dense at the top wherever the
 overhang goes more than 0.6 of a line past the layer below, as any are.

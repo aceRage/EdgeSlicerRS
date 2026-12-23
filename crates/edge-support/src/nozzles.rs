@@ -26,7 +26,7 @@
 use edge_clip::Join;
 use edge_config::FloatOrPercent;
 use edge_extrusion::{ExtrusionPath, Flow, LineWidths};
-use edge_geom::{ExPolygon, scaled};
+use edge_geom::{Coord, ExPolygon, scaled};
 use rayon::prelude::*;
 
 use crate::{Job, NEIGHBOUR_GAP, SupportError, SupportSettings};
@@ -193,6 +193,11 @@ impl Nozzles {
         })
     }
 
+    /// Whether nozzle `at` may lay the body's stripes where none is chosen.
+    fn weaves(&self, at: usize, own: &SupportSettings) -> bool {
+        !self.all[at].soluble && self.all[at].filament != own.interface_filament
+    }
+
     /// The lines of a raft's layer.
     fn of_raft(
         &self,
@@ -287,6 +292,16 @@ pub(crate) fn raft_line(
     }
 }
 
+impl Stripes {
+    /// How far apart lines of `line` are in a stripe: as many to one of the
+    /// widest nozzle's as fill it. The reference leaves a finer nozzle's as
+    /// far apart as the widest's, which fills half of a stripe.
+    pub(crate) fn step(&self, line: &Line) -> Coord {
+        let own = line.flow.scaled_spacing().max(1) as f64;
+        self.spacing / ((self.spacing as f64 / own).round() as Coord).max(1)
+    }
+}
+
 /// Some areas of a support, laid in one with the `down` layers under them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Piece {
@@ -309,6 +324,18 @@ pub(crate) struct Level {
     /// The nozzles planned for what is dense and for the slab.
     pub dense_by: Option<usize>,
     pub slab_by: Option<usize>,
+    /// Woven ([`crate::interlock`]), so laid by itself and in no slab
+    /// (Support/SupportMergePlan.cpp `frozen`).
+    pub woven: bool,
+}
+
+/// How the stripes of a woven layer are laid.
+pub(crate) struct Stripes {
+    /// From one line of the widest nozzle to the next, for both kinds and on
+    /// every layer.
+    pub spacing: Coord,
+    pub body: Line,
+    pub dense: Line,
 }
 
 impl Level {
@@ -373,6 +400,58 @@ impl Job<'_> {
             nozzles.thin(Some(layer), height, chosen)
         });
         nozzles.line(at, height, first_layer, self.settings)
+    }
+
+    /// How far apart the lines of an object's stripes are: as the widest of
+    /// those that lay them has them, so that both kinds are on one grid
+    /// (SupportParameters.hpp `interlock_line_spacing`).
+    pub(crate) fn stripe_spacing(&self, own: &SupportSettings) -> Result<Coord, SupportError> {
+        let plain = self.settings.flow(self.layer_height, false)?;
+        let Some(nozzles) = self.nozzles else {
+            return Ok(plain.scaled_spacing());
+        };
+        let weavers = (0..nozzles.all.len()).filter(|at| match nozzles.body {
+            Some(body) => *at == body,
+            None => nozzles.weaves(*at, own),
+        });
+        let dense = (nozzles.all.iter())
+            .position(|nozzle| nozzle.filament == own.interface_filament)
+            .or(nozzles.dense);
+        let mut widest = None;
+        for at in weavers.chain(dense) {
+            let line = nozzles.line(at, self.layer_height, false, self.settings)?;
+            widest = widest.max(Some(line.flow.scaled_spacing()));
+        }
+        Ok(widest.unwrap_or_else(|| plain.scaled_spacing()))
+    }
+
+    /// The stripes of layer `index`, a raft's layers counted. The body's are
+    /// never in the dense layers' filament where another is there.
+    pub(crate) fn stripes(
+        &self,
+        index: usize,
+        own: &SupportSettings,
+    ) -> Result<Stripes, SupportError> {
+        let mut body = self.line(Kind::Body, index, 0, None, None)?;
+        if let Some(nozzles) = self.nozzles
+            && nozzles.body.is_none()
+            && body.filament == Some(own.interface_filament as u32)
+        {
+            let here = (index.checked_sub(self.ground()))
+                .and_then(|layer| nozzles.own.get(layer))
+                .into_iter()
+                .flatten()
+                .copied();
+            if let Some(at) = (here.chain(0..nozzles.all.len())).find(|at| nozzles.weaves(*at, own))
+            {
+                body = nozzles.line(at, self.height_of(index), index == 0, self.settings)?;
+            }
+        }
+        Ok(Stripes {
+            spacing: self.stripe_spacing(own)?,
+            body,
+            dense: self.line(Kind::Dense, index, 0, None, Some(own))?,
+        })
     }
 
     /// Folds what a larger nozzle lays in one; `levels` are the supports'
@@ -470,7 +549,7 @@ impl Fold<'_> {
         let mut top = levels.len();
         while top > 1 {
             top -= 1;
-            if !levels[top].has_top() {
+            if !levels[top].has_top() || levels[top].woven {
                 continue;
             }
             if let Some(at) = self.dense(&levels[top], top, top) {
@@ -479,7 +558,11 @@ impl Fold<'_> {
             }
             let mut low = top;
             let mut found = None;
-            while found.is_none() && low > 1 && !levels[low - 1].is_empty() {
+            while found.is_none()
+                && low > 1
+                && !levels[low - 1].is_empty()
+                && !levels[low - 1].woven
+            {
                 if (self.nozzles.reach(Kind::Dense, top, low - 1)).is_none_or(|most| most > low - 1)
                 {
                     break;
@@ -501,9 +584,10 @@ impl Fold<'_> {
             let Some(over) = (top + 1..levels.len()).find(|over| levels[*over].has_top()) else {
                 continue;
             };
-            let reaches = (levels[over].tops().iter())
-                .filter(|piece| !piece.areas.is_empty())
-                .any(|piece| over - piece.down <= top + 1);
+            let reaches = !levels[top..=over].iter().any(|level| level.woven)
+                && (levels[over].tops().iter())
+                    .filter(|piece| !piece.areas.is_empty())
+                    .any(|piece| over - piece.down <= top + 1);
             if reaches && let Some(at) = self.dense(&levels[over], over, top) {
                 self.join(levels, over, top, at)?;
             }
@@ -566,14 +650,14 @@ impl Fold<'_> {
         let mut top = levels.len();
         while top > 1 {
             top -= 1;
-            if levels[top].body.areas.is_empty() {
+            if levels[top].body.areas.is_empty() || levels[top].woven {
                 continue;
             }
             // Down to the last that ends a slab: heights between may be no
             // nozzle's and still lead to one.
             let mut found = None;
             let mut low = top;
-            while low > 1 && !levels[low - 1].body.areas.is_empty() {
+            while low > 1 && !levels[low - 1].body.areas.is_empty() && !levels[low - 1].woven {
                 if (self.nozzles.reach(Kind::Body, top, low - 1)).is_none_or(|most| most > low - 1)
                 {
                     break;
@@ -671,7 +755,7 @@ impl Fold<'_> {
                 } else {
                     &level.dense
                 };
-                if piece.areas.is_empty() {
+                if piece.areas.is_empty() || level.woven {
                     continue;
                 }
                 let low = top - piece.down;
@@ -684,7 +768,7 @@ impl Fold<'_> {
                 let mut lands = None;
                 for under in (most.saturating_sub(1)..top).rev() {
                     let own = &levels[under];
-                    let mut meets = false;
+                    let mut meets = own.woven;
                     for other in own.faces().into_iter().chain([&own.body, &own.slab]) {
                         meets |= !other.areas.is_empty()
                             && !edge_clip::intersection(&other.areas, &piece.areas)?.is_empty();

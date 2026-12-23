@@ -2379,6 +2379,90 @@ fn a_filament_chosen_for_supports_lays_them_as_wide_as_its_nozzle() {
     assert!(made[7].iter().all(|line| line.role == Role::Support));
 }
 
+/// Woven layers are laid by themselves, neither taken into the topmost nor
+/// into each other, each kind of stripe as wide as its nozzle has it and as
+/// full as the other.
+#[test]
+fn woven_layers_are_kept_out_of_slabs() {
+    let layers = post_and_cap();
+    for (kind, style) in [
+        ("normal(auto)", "grid"),
+        ("tree(auto)", "tree_organic"),
+        ("tree(auto)", "tree_slim"),
+    ] {
+        // The dense layers in the large nozzle, then in the fine one.
+        for dense in [0, 1] {
+            let with = |interlock: &str| {
+                let json = r#"{"enable_support": "1", "support_type": "KIND",
+                    "support_style": "STYLE", "line_width": "0.42", "support_line_width": "0.42",
+                    "support_top_z_distance": "0.2", "support_interface_top_layers": "4",
+                    "support_interface_spacing": "0.5", "support_interface_bottom_layers": "0",
+                    "support_interface_filament": "OWN", "support_interface_interlock": "ON"}"#
+                    .replace("KIND", kind)
+                    .replace("STYLE", style)
+                    .replace("OWN", &(dense + 1).to_string())
+                    .replace("ON", interlock);
+                let settings = Settings::from_json(&json).unwrap();
+                let mut nozzles = two_nozzles(1 - dense, layers.len());
+                nozzles.dense = Some(dense);
+                let settings = SupportSettings::from_settings(&settings).unwrap();
+                by_nozzles(&layers, &settings, &nozzles)
+            };
+            let what = format!("{style}, dense in {dense}");
+            let (plain, woven) = (with("0"), with("1"));
+            // A tree of the older styles has its dense layers in no slab.
+            if dense == 0 && style != "tree_slim" {
+                assert!(plain[47].iter().all(|line| line.role == Role::Support));
+                assert!(plain[48].iter().all(|line| line.flow.height > 0.39));
+            }
+            assert!(!woven[48].is_empty(), "{what}");
+            for layer in [46, 47] {
+                let of = |kind: Role| -> Vec<ExtrusionPath> {
+                    let own = woven[layer].iter().filter(|line| line.role == kind);
+                    own.cloned().collect()
+                };
+                let (body, own) = (of(Role::Support), of(Role::SupportInterface));
+                for (lines, nozzle) in [(&body, 1 - dense), (&own, dense)] {
+                    let width = [0.82, 0.42][nozzle];
+                    assert!(!lines.is_empty(), "{what}, layer {layer}");
+                    for line in lines {
+                        assert_eq!(line.part as usize, nozzle + 1, "{what}, layer {layer}");
+                        assert!((line.flow.width - width).abs() < 1e-6, "{what}");
+                        assert!((line.flow.height - 0.2).abs() < 1e-6, "{what}");
+                    }
+                }
+                let share = plastic(&[body]) / plastic(&[own]);
+                assert!((share - 1.0).abs() < 0.25, "{what}, layer {layer}: {share}");
+            }
+        }
+    }
+}
+
+/// The loop round a contact is laid with the slab the contact is laid in.
+#[test]
+fn a_contacts_loop_is_as_high_as_its_slab() {
+    let settings = SupportSettings {
+        interface_loops: true,
+        ..on()
+    };
+    let nozzles = two_nozzles(0, 15);
+    let plain = by_nozzles(&mushroom(), &on(), &nozzles);
+    let looped = by_nozzles(&mushroom(), &settings, &nozzles);
+    assert_ne!(plain[8], looped[8]);
+    for line in &looped[8] {
+        assert_eq!(line.part, 1);
+        assert!(
+            (line.flow.height - 0.4).abs() < 1e-6,
+            "{}",
+            line.flow.height
+        );
+        assert!((line.flow.width - 0.82).abs() < 1e-6, "{}", line.flow.width);
+    }
+    for layer in (0..15).filter(|layer| *layer != 8) {
+        assert_eq!(plain[layer], looped[layer], "layer {layer}");
+    }
+}
+
 #[test]
 fn a_rafts_lines_are_the_parts_own_nozzles() {
     let settings = SupportSettings {
