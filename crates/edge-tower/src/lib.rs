@@ -847,8 +847,13 @@ impl TowerSettings {
 
     /// The width of a tower line of filament `tool`'s, counting from 0.
     fn line_of(&self, tool: usize) -> f64 {
+        WIDTH_TO_NOZZLE * self.nozzle_of(tool)
+    }
+
+    /// The nozzle that lays it.
+    fn nozzle_of(&self, tool: usize) -> f64 {
         let nozzle = self.filament_nozzles.get(tool).copied();
-        WIDTH_TO_NOZZLE * nozzle.unwrap_or(self.nozzle_diameter)
+        nozzle.unwrap_or(self.nozzle_diameter)
     }
 
     /// The lines of a change from filament `old` to `new`: the ram is laid

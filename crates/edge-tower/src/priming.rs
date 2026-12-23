@@ -5,9 +5,7 @@
 use edge_extrusion::{ExtrusionPath, Role};
 use edge_geom::Point2;
 
-use crate::{
-    PI, Rammed, TowerError, TowerSettings, WIDTH_TO_NOZZLE, WT_EPSILON, Wipe, next_feed, unload,
-};
+use crate::{PI, Rammed, TowerError, TowerSettings, WT_EPSILON, Wipe, next_feed, unload};
 use edge_extrusion::Flow;
 
 /// The widest a filament's lines are, in mm.
@@ -75,6 +73,11 @@ fn corner(bed: &[[f64; 2]], count: usize, width: f64, line: f64) -> (f64, f64) {
 /// the tower's first layer is, at that layer's speed and in rows that touch:
 /// the reference means to and does not, since no layer is planned yet when
 /// it asks which it is on (`is_first_layer`).
+///
+/// Of nozzles of several sizes each lays lines and rows of its own width,
+/// as in the tower's blocks (WipeTower2.cpp `tool_line_width`), and half
+/// of its own line in from the bed's edge, where the reference takes half
+/// the smallest's.
 pub fn priming(
     settings: &TowerSettings,
     order: &[usize],
@@ -84,21 +87,22 @@ pub fn priming(
     if order.len() < 2 || bed.len() < 3 {
         return Ok(Vec::new());
     }
-    let line = WIDTH_TO_NOZZLE * settings.nozzle_diameter;
     let across = {
         let all = || bed.iter().map(|corner| corner[0]);
         all().fold(f64::NEG_INFINITY, f64::max) - all().fold(f64::INFINITY, f64::min)
     };
     let width = (0.9 * across / order.len() as f64).min(WIDEST);
-    let flow = settings.flow(height)?;
-    let wipe_flow = flow.with_spacing(flow.spacing * settings.extra_flow)?;
-    let step = line * settings.row_step(true);
-    let row = line * settings.extra_flow;
     let per_mm = |width: f64| height * (width - height * (1.0 - PI / 4.0));
     let at = Point2::from_mm;
-    let (first, front) = corner(bed, order.len(), width, line);
+    let start = |filament: usize| corner(bed, order.len(), width, settings.line_of(filament));
     let mut primed = Vec::with_capacity(order.len());
     for (index, &filament) in order.iter().enumerate() {
+        let line = settings.line_of(filament);
+        let flow = Flow::new(line, height, settings.nozzle_of(filament))?;
+        let wipe_flow = flow.with_spacing(flow.spacing * settings.extra_flow)?;
+        let step = line * settings.row_step(true);
+        let row = line * settings.extra_flow;
+        let (first, front) = start(filament);
         let left = first + index as f64 * width;
         let right = left + width;
         let last = index + 1 == order.len();
@@ -146,7 +150,7 @@ pub fn priming(
                     right: right - line,
                     y: y + line + spacing * settings.extra_spacing / 2.0,
                     line,
-                    flow: Flow::new(wide, height, settings.nozzle_diameter)?,
+                    flow: Flow::new(wide, height, settings.nozzle_of(filament))?,
                     pitch: spacing * settings.extra_spacing,
                     spacing,
                     lead: 0.0,
@@ -164,7 +168,7 @@ pub fn priming(
                     lines,
                     speed: ram.flow / per_mm(wide),
                     moves,
-                    park: at(right, front),
+                    park: at(right, start(order[index + 1]).1),
                 })
             }
             None => None,
@@ -267,6 +271,44 @@ mod tests {
         assert!(primed.iter().all(|one| one.ram.is_none()));
         // One filament has nothing to be primed for.
         assert!(priming(&settings, &[0], 0.25, &U1).unwrap().is_empty());
+    }
+
+    /// A 0.2 mm nozzle beside a 0.4 on a U1: each lays lines of its own
+    /// width, and as much plastic.
+    #[test]
+    fn each_nozzle_primes_at_its_own_width() {
+        let ramming = Ramming {
+            volume: 10.0,
+            flow: 5.0,
+        };
+        let settings = TowerSettings {
+            nozzle_diameter: 0.2,
+            filament_nozzles: vec![0.4, 0.2],
+            ramming: vec![Some(ramming); 2],
+            ram_widths: vec![1.0; 2],
+            prime_volume: VOLUME,
+            ..TowerSettings::default()
+        };
+        for order in [[1, 0], [0, 1]] {
+            let primed = priming(&settings, &order, 0.12, &U1).unwrap();
+            for one in &primed {
+                let wide = [0.5, 0.25][one.filament];
+                assert!((one.wipe.flow.width - wide).abs() < 1e-9);
+                assert_eq!(mm(one.wipe.start).1, 1.01 + wide / 2.0);
+                let mut at = mm(one.wipe.start);
+                let mut long = 0.0;
+                for to in ends(&one.wipe) {
+                    long += f64::hypot(to.0 - at.0, to.1 - at.1);
+                    at = to;
+                }
+                // Whole rows, so up to one more than asked.
+                let laid = long * one.wipe.flow.mm3_per_mm();
+                assert!((19.9..23.0).contains(&laid), "{laid}");
+            }
+            let ram = primed[0].ram.as_ref().unwrap();
+            assert!((ram.lines[0].flow.width - [0.5, 0.25][order[0]]).abs() < 1e-9);
+            assert_eq!(mm(ram.park), mm(primed[1].wipe.start));
+        }
     }
 
     #[test]
