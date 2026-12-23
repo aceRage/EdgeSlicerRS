@@ -19,6 +19,8 @@
 //!   process is made for prints with that, and is offered no other.
 //!
 //! All are kept with the printer, as its flushing multiplier is.
+//! - Single settings of one nozzle's process are the project's alone
+//!   (`nozzle_process_edits`; its pages: `settings::nozzle_page`).
 //!
 //! **Differs** from the reference: on a toolchanger whose nozzles differ in
 //! flow it prints every filament at Standard flow unless they are mapped

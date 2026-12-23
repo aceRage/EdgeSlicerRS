@@ -108,6 +108,11 @@ fn one_nozzles_own_settings_are_printed_from_it_alone() {
     let (none, _) = slice(&model, &format!("{{{plain}}}"), &[]);
     assert_eq!(moves(&second), moves(&first));
     assert_ne!(moves(&second), moves(&none));
+    // The file says them, as the reference's does, and only where there are
+    // any.
+    let said = r#"; nozzle_process_edits = "T2\nouter_wall_line_width = 0.5\nouter_wall_speed = 60,60\nwall_loops = 4""#;
+    assert!(second.lines().any(|line| line == said));
+    assert!(!none.contains("nozzle_process_edits"));
 
     let same = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
