@@ -18,6 +18,7 @@ pub mod arc;
 mod avoid;
 mod bambu_tower;
 mod bambu_vars;
+mod block_fans;
 pub mod calib;
 mod calib_draw;
 mod chain;
@@ -1018,6 +1019,8 @@ pub fn write_timed(
             )
         }),
         longer: vec![0.0; groups.len()],
+        block_fans: (writer.labelling() == Some(Labelling::Bambu) && writer.copies().len() > 1)
+            .then(block_fans::BlockFans::default),
     };
     writer.clock.remember(&writer.out);
     output.outside(&std::mem::take(&mut writer.out), writer.state.tool);
@@ -1438,6 +1441,8 @@ struct Output {
     timer: Option<layer_time::LayerTimer>,
     /// By how much that made each layer longer, in seconds.
     longer: Vec<f64>,
+    /// The fans set again after a copy the printer may skip.
+    block_fans: Option<block_fans::BlockFans>,
 }
 
 impl Output {
@@ -1488,7 +1493,7 @@ impl Output {
 
     /// Adds text to the file, less the notes of where a tool was changed,
     /// which go to `changes`, and the marks round the printer's own G-code;
-    /// in absolute extrusion, counted up.
+    /// in absolute extrusion, counted up. The fans are done with by now.
     fn between(&mut self, out: &[u8]) {
         let counted = self.count.as_mut().map(|count| count.convert(out));
         let out = counted.as_deref().unwrap_or(out);
@@ -1507,7 +1512,12 @@ impl Output {
                         (self.changes).push((self.whole.len(), tool as usize, temperature));
                     }
                 }
-                None => self.whole.extend_from_slice(line),
+                None => {
+                    if let Some(fans) = &mut self.block_fans {
+                        self.whole.extend_from_slice(fans.before(line).as_bytes());
+                    }
+                    self.whole.extend_from_slice(line);
+                }
             }
         }
     }
