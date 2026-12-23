@@ -829,6 +829,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let (mut bodies, objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
     let instance_labels = loaded.labels;
     let plate_name = loaded.plate_name;
+    let brim_ears = loaded.brim_ears;
     let object_middles = loaded.middles;
     let negatives = loaded.negatives;
     let seam_parts = loaded.parts;
@@ -3537,11 +3538,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .and_then(|object| crate::regions::object_brim(&settings, object))
                     .map(|theirs| AdhesionSettings::from_settings(&theirs))
                     .transpose()?;
-                Ok(crate::features::brim_filament(
-                    &settings,
-                    object,
-                    theirs.as_ref().unwrap_or(&brim),
-                ))
+                let brim = theirs.as_ref().unwrap_or(&brim);
+                // Nor by hand where nobody put any (Print.hpp `has_brim`).
+                if brim.brim == BrimKind::Painted && brim_ears.get(at).is_none_or(Vec::is_empty) {
+                    return Ok(None);
+                }
+                Ok(crate::features::brim_filament(&settings, object, brim))
             })
             .collect::<Result<_, Failure>>()?
     };
@@ -4751,7 +4753,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 
     // Skirt and brim, per layer, in the order they are printed.
     let adhesion = AdhesionSettings::from_settings(&settings)?;
-    let beside = &outlines[..layers.len().min(adhesion.skirt_height.max(1))];
+    let beside = &outlines[..layers.len().min(adhesion.skirt_layers(layers.len()).max(1))];
     let supports_beside: Vec<&[ExtrusionPath]> = supports
         .iter()
         .take(beside.len())
@@ -4844,13 +4846,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect::<Result<_, _>>()?
     };
+    let materials: Vec<Vec<String>> = (footprints.iter())
+        .map(|(object, ..)| on_the_bed(&bodies, *object, first_layer_height, &settings))
+        .collect();
     let footings: Vec<Footing<'_>> = footprints
         .iter()
-        .map(|(object, footprint, height, shrunk)| Footing {
+        .zip(&materials)
+        .map(|((object, footprint, height, shrunk), materials)| Footing {
             footprint,
+            materials,
             height: *height,
             own: own_brims.get(*object).and_then(Option::as_ref),
             outline: shrunk.as_deref(),
+            ears: brim_ears.get(*object).map_or(&[], Vec::as_slice),
         })
         .collect();
     // The prime tower's ground, brim included: no brim is laid on it,
@@ -4874,7 +4882,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         })
         .collect();
     let tower_corners = (tower.corners.or(tower.footprint)).map_or(Vec::new(), square);
-    let brim = edge_adhesion::brim(&footings, &tower_ground, &adhesion, first_layer_height)?;
+    // Nor on the first layer of supports and rafts, nor off the bed.
+    let mut taken = tower_ground;
+    if any_brim {
+        taken.extend(crate::brim_ground::under_supports(
+            supports.first().map_or(&[], Vec::as_slice),
+            support_islands.first().map_or(&[], Vec::as_slice),
+        )?);
+        taken.extend(crate::brim_ground::off_the_bed(&settings)?);
+    }
+    let brim = edge_adhesion::brim(&footings, &taken, &adhesion, first_layer_height)?;
     // Nozzles of two sizes: brim and skirt are laid at the plate's first
     // layer width, where the reference takes that of the filament that lays
     // them (Print.cpp l.4233, l.4259); refused until that is done.
@@ -5017,23 +5034,33 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     plate_facts.nozzles = nozzles;
     plate_facts.named = Some((plate + 1, plate_name));
     let mut around: Vec<Vec<ExtrusionLoop>> = vec![Vec::new(); layers.len()];
-    for (index, lines) in around.iter_mut().enumerate() {
-        if adhesion.has_skirt(index) {
-            let height = heights.height_of(index);
-            *lines = edge_adhesion::skirt(
-                beside,
-                &brim,
-                &supports_beside,
-                &tower_corners,
-                &adhesion,
-                height,
-            )?;
-            // Above the first layer only the innermost loop, the last laid,
-            // with `single_loop_draft_shield` (GCode.cpp l.7129).
-            if index > 0 && adhesion.single_loop_above_first && lines.len() > 1 {
-                lines.drain(..lines.len() - 1);
+    if adhesion.has_skirt(0) && !around.is_empty() {
+        let skirt = edge_adhesion::skirt(
+            beside,
+            &brim,
+            &supports_beside,
+            &tower_corners,
+            &adhesion,
+            heights.height_of(0),
+        )?;
+        for (index, lines) in around.iter_mut().enumerate().skip(1) {
+            if adhesion.has_skirt(index) {
+                // From the top of the skirt so far, which over a raft or
+                // between objects of other layer heights is not how thick
+                // the layer is (GCode.cpp l.8437, `m_skirt_done`).
+                let (thick, rise) = (
+                    heights.height_of(index),
+                    heights.top_of(index) - heights.top_of(index - 1),
+                );
+                let height = if (thick - rise).abs() < 1e-6 {
+                    thick
+                } else {
+                    rise
+                };
+                *lines = edge_adhesion::skirt_above(&skirt, &adhesion, height)?;
             }
         }
+        around[0] = skirt;
     }
     let skirt_loops = around.first().map_or(0, Vec::len);
     if let Some(first) = around.first_mut() {
@@ -5507,7 +5534,7 @@ fn plate_facts(
             .collect()
     };
     let mut points = Vec::new();
-    if adhesion.skirt_height > 0 {
+    if adhesion.skirt_height > 0 || adhesion.has_skirt(0) {
         let mut around = contours(input.beside);
         around.extend(
             (input.supports.iter())
@@ -6847,6 +6874,18 @@ pub(crate) fn groups_onto_nozzles(settings: &Settings) -> bool {
     extruders <= 2 && kinds.len() > 1
 }
 
+/// What each part of an object that stands on the bed is made of
+/// (`filament_type`), in the parts' order: those the first layer, `height`
+/// mm thick, goes through.
+fn on_the_bed(bodies: &[Body], object: usize, height: f64, settings: &Settings) -> Vec<String> {
+    let types = settings.texts("filament_type").unwrap_or_default();
+    (bodies.iter())
+        .filter(|body| body.object.is_none_or(|of| of == object))
+        .filter(|body| (body.solid.bounds()).is_some_and(|(low, _)| f64::from(low[2]) < height))
+        .filter_map(|body| types.get(body.filament.saturating_sub(1)).cloned())
+        .collect()
+}
+
 /// Each of `count` objects' printed parts together as the reference cuts
 /// them ([`Body::cut`]), gathered by [`Body::object`]; none for an object
 /// with a part not given so.
@@ -6868,6 +6907,26 @@ mod tests {
     use edge_geom::Polygon;
 
     use super::*;
+
+    /// An automatic brim goes by what each object is made of where it
+    /// stands on the bed, not by the first filament.
+    #[test]
+    fn an_object_is_made_of_what_its_parts_on_the_bed_are() {
+        let plate = Settings::from_json(r#"{"filament_type": ["PLA", "PETG", "ABS"]}"#).unwrap();
+        let part = |object, filament, low: f32| {
+            let solid = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
+                [0.0, 0.0, low],
+                [10.0, 10.0, low + 5.0],
+            ));
+            let lone = crate::load::lone(std::path::Path::new("part.3mf"), solid).unwrap();
+            let mut body = lone.bodies.into_iter().next().unwrap();
+            (body.object, body.filament) = (Some(object), filament);
+            body
+        };
+        let bodies = [part(0, 1, 0.0), part(1, 2, 0.0), part(1, 3, 5.0)];
+        assert_eq!(on_the_bed(&bodies, 0, 0.2, &plate), ["PLA"]);
+        assert_eq!(on_the_bed(&bodies, 1, 0.2, &plate), ["PETG"]);
+    }
 
     /// Support in a filament of an object's own is printed from that
     /// filament's nozzle, also where no part is.

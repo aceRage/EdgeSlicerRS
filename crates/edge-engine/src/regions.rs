@@ -1160,9 +1160,12 @@ pub(crate) fn note_set(
 /// What an object may set for itself that is followed for the object as a
 /// whole rather than region by region: its brim, and the filament it is
 /// laid in (`crate::features::brim_filament`; Brim.cpp reads
-/// `brim_type`, `brim_width`, `brim_object_gap` and `brim_use_efc_outline`
-/// from each object's config).
-const OBJECT_FOLLOWED: [&str; 6] = [
+/// `brim_type`, `brim_width`, `brim_object_gap`, `brim_use_efc_outline` and
+/// the `brim_ears_*` from each object's config).
+const OBJECT_FOLLOWED: [&str; 9] = [
+    "brim_ears_detection_length",
+    "brim_ears_max_angle",
+    "brim_ears_outer_only",
     "brim_filament_id",
     "brim_type",
     "brim_width",
@@ -2258,6 +2261,7 @@ pub(crate) mod tests {
             middles: Vec::new(),
             labels: Vec::new(),
             negatives: vec![Mesh::default(), Mesh::default()],
+            brim_ears: Vec::new(),
             parts: Vec::new(),
             plate: 0,
             first_layer_sequence: Vec::new(),

@@ -2023,7 +2023,6 @@ mod tests {
                 ("max_volumetric_extrusion_rate_slope", "0"),
                 // Set on the object by the reference; not followed on an
                 // object here, so over the process.
-                ("brim_ears_max_angle", "135"),
                 ("wipe_inward", "0"),
             ])
         );
@@ -2038,6 +2037,7 @@ mod tests {
         assert!(own.contains(&("seam_position".into(), "back".into())));
         assert!(own.contains(&("seam_slope_type".into(), "none".into())));
         assert!(own.contains(&("brim_type".into(), "brim_ears".into())));
+        assert!(own.contains(&("brim_ears_max_angle".into(), "135".into())));
         let copy = object.copies()[0].id();
         let (_, reach) = made.model.in_scene(Some(&bed), copy).unwrap();
         let [low, high] = reach.unwrap();
