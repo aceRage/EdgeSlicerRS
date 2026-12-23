@@ -166,7 +166,7 @@ fn a_filament_preset_serves_every_filament_of_the_model() {
     let shelf = library.shelf("Snapmaker").unwrap();
     let machine = "Snapmaker U1 (0.4 nozzle)";
     let filament = shelf.filaments_for(machine)[0].to_owned();
-    let two_filaments = || {
+    let two_filaments = |described: bool| {
         let opened = edge_engine::open(
             &reference("tests/data/support_corpus/twopart_groups.3mf"),
             None,
@@ -178,21 +178,29 @@ fn a_filament_preset_serves_every_filament_of_the_model() {
         if let Some((object, part)) = loaded.bodies[0].part {
             loaded.own[object].volumes[part].filament = Some(3);
         }
+        if !described {
+            loaded.settings = None;
+        }
         loaded
     };
 
-    // With the project's own settings there is nothing to say of filament 3.
-    let job = edge_engine::prepare(two_filaments(), &Chosen::default(), &Overrides::default());
-    let sliced = edge_engine::slice(job.unwrap(), &Unwatched).unwrap();
-    let refused = sliced.gcode("now").err().expect("no G-code").to_string();
-    assert!(
-        refused.contains("prints in filament 3") && refused.contains("only 2 filament"),
-        "{refused}"
-    );
+    // The project has no filament 3: printed in one it has, and said
+    // (tests/missing_filaments.rs).
+    let job = edge_engine::prepare(
+        two_filaments(true),
+        &Chosen::default(),
+        &Overrides::default(),
+    )
+    .unwrap();
+    assert_eq!(job.remarks.len(), 1);
+    assert!(job.remarks[0].contains("filament 3"), "{:?}", job.remarks);
+    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+    sliced.gcode("now").unwrap();
 
-    // A filament preset chosen is every filament's, and that is said.
+    // A model that says nothing of its filaments has all it prints in. A
+    // filament preset chosen is every filament's, and that is said.
     let chosen = shelf.choose(Some(machine), None, &[&filament]).unwrap();
-    let job = edge_engine::prepare(two_filaments(), &chosen, &Overrides::default()).unwrap();
+    let job = edge_engine::prepare(two_filaments(false), &chosen, &Overrides::default()).unwrap();
     assert_eq!(job.remarks.len(), 1);
     assert!(job.remarks[0].contains("3 filaments"), "{:?}", job.remarks);
     assert_eq!(job.settings.texts("nozzle_temperature").unwrap().len(), 3);
@@ -311,8 +319,11 @@ fn each_filament_can_have_a_preset_of_its_own() {
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     sliced.gcode("now").unwrap();
 
-    // A third filament with two presets named takes the second, and that is said.
-    let job = edge_engine::prepare(model(3), &chosen, &Overrides::default()).unwrap();
+    // A third filament with two presets named, of a model that says nothing
+    // of its filaments, takes the second, and that is said.
+    let mut bare = model(3);
+    bare.settings = None;
+    let job = edge_engine::prepare(bare, &chosen, &Overrides::default()).unwrap();
     assert_eq!(
         job.settings.texts("nozzle_temperature").unwrap(),
         [temperature(first), temperature(other), temperature(other)]

@@ -1868,11 +1868,24 @@ Known gap: typed settings (values are text until a stage needs them).
     lays the project's lists out for the new list); one taken away
     renumbers what printed in the filaments after it, parts, objects,
     painted colours, plates' orders and filament changes at layers, as the
-    reference's `on_filaments_delete` does. The flushing volumes are kept
+    reference's `on_filaments_delete` does. The desktop app says where a
+    filament is used before it deletes it, and one Undo brings all of it
+    back; the reference does neither. The flushing volumes are kept
     the size of the list, a new or recoloured filament's worked out from
     the colours (`edge_engine::flush`, FlushVolCalc.cpp). Whether there is
     a prime tower is the process's `enable_prime_tower`, as there: the
     reference turns nothing on when a second filament arrives.
+  - What asks for a filament the project does not have prints as in the
+    reference, with a note that names it and the number (bbs_3mf.cpp as a
+    project is read, PrintObject.cpp `clamp_exturder_to_default`,
+    PrintApply.cpp). An object (set to filament 14 of 9) has none of its
+    own then and prints in filament 1; a part or a modifier prints in its
+    object's; a height range, walls, infill, supports and a filament
+    change at a layer in filament 1. A filament for the outer wall, the
+    top and bottom surfaces, ironing or the brim goes back to "Default",
+    and a painted colour past the list prints as if it were not painted.
+    Purging and the prime tower count what is printed. A model whose
+    settings say nothing of filaments still has as many as it prints in.
   - A printer of one nozzle (`single_extruder_multi_material`: the
     Centauri Carbon, Bambu Lab's A1) is given the flushing volume from
     the filament put away to the new one at each change (`flush_length`,

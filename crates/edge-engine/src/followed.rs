@@ -53,6 +53,7 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
             filament,
             // So that the plate's filaments for features are read.
             given: false,
+            of_object: None,
             part: None,
             object: None,
             cut: None,

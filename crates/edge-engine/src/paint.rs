@@ -419,6 +419,7 @@ mod tests {
             edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(min, max))
         };
         edge_3mf::Painted {
+            name: String::new(),
             negative: None,
             facets: Vec::new(),
             parts: vec![

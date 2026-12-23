@@ -531,6 +531,7 @@ mod tests {
             filament,
         };
         loaded.painted.push(edge_3mf::Painted {
+            name: String::new(),
             negative: None,
             facets: vec![facet(0), facet(3)],
             parts: Vec::new(),

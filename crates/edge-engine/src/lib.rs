@@ -37,6 +37,7 @@ mod layer_codes;
 mod layer_heights;
 mod layering;
 mod load;
+mod missing_filaments;
 mod model;
 mod names;
 mod neighbours;

@@ -634,6 +634,7 @@ impl Project {
                     negative: negative.clone(),
                     filament: part.filament,
                     given: part.own_filament.or(object.filament).is_some(),
+                    of_object: object.filament,
                     part: None,
                     object: Some(place),
                     cut: Some(placement.cut(at)),
@@ -693,6 +694,7 @@ impl Project {
                     }
                 }
                 Painted {
+                    name: object.name.clone().unwrap_or_default(),
                     negative: (!negative.triangles.is_empty()).then_some(negative),
                     facets,
                     parts,
@@ -913,6 +915,8 @@ impl Project {
 /// One instance of an object with paint on it, in world coordinates.
 #[derive(Clone, Debug)]
 pub struct Painted {
+    /// The object's name, for what is said of it.
+    pub name: String,
     /// What its negative parts take away, when it has any.
     pub negative: Option<Mesh>,
     /// Every triangle of its printed parts with the filament it is
@@ -985,6 +989,9 @@ pub struct Body {
     /// neither gives a filament stands in the first, but prints in those
     /// the plate names for its features.
     pub given: bool,
+    /// The filament its object was given, which the part prints in where
+    /// it has none itself; none for one that was given none.
+    pub of_object: Option<usize>,
     /// A tag of whoever made the body from one part by itself, to find
     /// the part again by; none for every body [`Project::bodies`] makes.
     pub part: Option<(usize, usize)>,

@@ -225,13 +225,21 @@ const FILAMENT_OPTIONS: &[&str] = &[
 const GROUPS: [&str; 2] = ["different_settings_to_system", "inherits_group"];
 
 /// Process settings that name a filament (MixedFilamentConfigRemap.hpp
-/// `mixed_filament_feature_keys`): 0 is "default".
-pub const FILAMENT_NUMBERS: [&str; 5] = [
+/// `mixed_filament_feature_keys`): 0 is "default". The prime tower's is
+/// not among the reference's, which leaves the old number there when a
+/// filament is deleted.
+pub const FILAMENT_NUMBERS: [&str; 11] = [
     "wall_filament",
+    "outer_wall_filament",
     "sparse_infill_filament",
     "solid_infill_filament",
+    "top_surface_filament",
+    "bottom_surface_filament",
+    "ironing_filament",
     "support_filament",
     "support_interface_filament",
+    "brim_filament_id",
+    "wipe_tower_filament",
 ];
 
 /// The printer's retraction settings a filament may set for itself, under
@@ -296,6 +304,11 @@ pub fn is_per_filament(key: &str) -> bool {
 /// `filament_settings_id`, else of `filament_colour`, else of the
 /// filaments' diameters; one when they say nothing.
 pub fn count(settings: &Settings) -> usize {
+    described(settings).unwrap_or(1)
+}
+
+/// [`count`], none when the settings say nothing of their filaments.
+pub fn described(settings: &Settings) -> Option<usize> {
     [
         "filament_settings_id",
         "filament_colour",
@@ -309,7 +322,6 @@ pub fn count(settings: &Settings) -> usize {
             Value::One(_) => Some(1),
         },
     )
-    .unwrap_or(1)
 }
 
 /// Settings laid out for another list of filaments: filament n + 1 of the

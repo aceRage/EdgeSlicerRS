@@ -227,6 +227,7 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
                         negative: (!negative.triangles.is_empty()).then(|| negative.clone()),
                         filament: part.filament,
                         given: part.own_filament.or(object.filament).is_some(),
+                        of_object: object.filament,
                         part: Some((at, volumes.len())),
                         object: Some(place - 1),
                         cut: Some(placement.cut(index)),
@@ -330,9 +331,17 @@ fn filaments_on(project: &Project, plate: Option<usize>) -> Vec<usize> {
             .used(),
         None => vec![1],
     };
-    let of_bodies = bodies.iter().flat_map(|body| match body.given {
-        true => vec![body.filament],
-        false => of_project.clone(),
+    // What is given one the project does not have prints as if it were not,
+    // and so does what is painted in one (`crate::missing_filaments`).
+    let has = (project.settings.as_ref())
+        .and_then(crate::missing_filaments::project_has)
+        .unwrap_or(usize::MAX);
+    let of_bodies = bodies.iter().flat_map(|body| {
+        let own = body.given.then_some(body.filament);
+        match crate::missing_filaments::given(own, body.of_object, Some(has)) {
+            Some(filament) => vec![filament],
+            None => of_project.clone(),
+        }
     });
     let mut used: Vec<usize> = of_bodies
         .chain(of_objects)
@@ -340,7 +349,7 @@ fn filaments_on(project: &Project, plate: Option<usize>) -> Vec<usize> {
             (project.painted(plate).iter())
                 .flat_map(|object| &object.facets)
                 .map(|facet| usize::from(facet.filament))
-                .filter(|filament| *filament > 0),
+                .filter(|filament| (1..=has).contains(filament)),
         )
         .collect();
     used.sort_unstable();
@@ -520,6 +529,7 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
         negative: None,
         filament: 1,
         given: false,
+        of_object: None,
         part: None,
         object: None,
         cut: None,
@@ -955,6 +965,7 @@ mod tests {
             negative: Some(cube),
             filament: 1,
             given: true,
+            of_object: None,
             part: None,
             object: None,
             cut: None,

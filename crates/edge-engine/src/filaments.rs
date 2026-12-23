@@ -18,7 +18,7 @@ use std::sync::Arc;
 use edge_3mf::CustomKind;
 use edge_config::{Settings, Value, filaments as lists};
 
-use super::{Bed, Model, Shape, refused};
+use super::{Bed, Model, ModelObject, Shape, refused};
 use crate::{Failure, flush};
 
 /// The most filaments a project may have (libslic3r.h
@@ -76,13 +76,24 @@ fn written(number: f64) -> String {
 
 impl Model {
     /// How many filaments the project has: as many as its settings
-    /// describe, and at least the highest anything is printed in.
+    /// describe. What is given one past them prints in the first (see
+    /// `crate::missing_filaments`). A model with no settings that speak
+    /// of filaments has as many as the highest anything is printed in.
     pub fn filament_count(&self) -> usize {
-        let described = self
-            .underlying()
-            .map_or(1, |settings| lists::count(settings));
-        let used = self.filaments().into_iter().max().unwrap_or(1);
-        described.max(used)
+        self.own_count()
+            .unwrap_or_else(|| self.filaments().into_iter().max().unwrap_or(1))
+    }
+
+    /// The filament an object or a part is set to, when the project has
+    /// it: one it does not have counts as none, "default".
+    pub fn filament_it_has(&self, filament: Option<usize>) -> Option<usize> {
+        filament.filter(|filament| *filament <= self.filament_count())
+    }
+
+    /// The filament a part of one of its objects prints in: its own, its
+    /// object's or the first, whichever the project has.
+    pub fn part_filament(&self, object: &ModelObject, part: &edge_3mf::Part) -> usize {
+        object.prints(part, Some(self.filament_count()))
     }
 
     /// Each filament's colour, `#RRGGBB` (with its alpha when it has one).
@@ -300,6 +311,11 @@ impl Model {
             )));
         }
         self.settle(bed);
+        // What is set to a filament the project does not have does not
+        // wait for one to come: as the reference's list does when it
+        // changes, it is set to none (GUI_ObjectList.cpp
+        // `update_filament_values_for_items`), a part to its object's.
+        self.renumber_objects(&|old| if old > count { 0 } else { old });
         let held = self
             .underlying()
             .map_or(1, |settings| lists::count(settings));
@@ -376,7 +392,8 @@ impl Model {
         let (matrix, vector) = self.flush_volumes();
         let (matrix, vector) = flush::without(&matrix, &vector, gone - 1);
         self.relay(&sources, &map, &colours, &matrix, &vector);
-        self.renumber_filaments(gone, &map);
+        self.renumber_objects(&|old| if old > count { 0 } else { map(old) });
+        self.renumber_plates(gone, &map);
         Ok(())
     }
 
@@ -419,9 +436,9 @@ impl Model {
         Ok(())
     }
 
-    /// Every filament named in the model renumbered by `map` (old number
+    /// Every filament the objects name renumbered by `map` (old number
     /// from 1 to new, 0 for none).
-    fn renumber_filaments(&mut self, gone: usize, map: &dyn Fn(usize) -> usize) {
+    fn renumber_objects(&mut self, map: &dyn Fn(usize) -> usize) {
         for object in &mut self.objects {
             let own = object.filament.map(map).filter(|filament| *filament > 0);
             let default = own.unwrap_or(1);
@@ -486,6 +503,11 @@ impl Model {
                 object.shape = Shape::keeping(parts, object.shape.ids.clone());
             }
         }
+    }
+
+    /// Every filament the plates name renumbered by `map`, `gone` taken
+    /// out.
+    fn renumber_plates(&mut self, gone: usize, map: &dyn Fn(usize) -> usize) {
         for at in 0..self.plates.len() {
             let mut own = self.plates[at].settings();
             let before = own.clone();
