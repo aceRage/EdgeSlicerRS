@@ -1068,8 +1068,11 @@ pub(crate) fn part_overrides(
             .or_else(|| plate_text(plate, key))
     };
     if whole("enable_support").is_some_and(|on| same_value(&on, "1")) {
+        let older = whole("support_type").is_some_and(|kind| kind.starts_with("tree"))
+            && whole("support_style").is_some_and(|style| OLDER_TREES.contains(&style.as_str()));
         for (key, value) in &volume.settings {
-            if PART_SUPPORT_OTHER.contains(&key.as_str())
+            if (PART_SUPPORT_OTHER.contains(&key.as_str())
+                || older && PART_SUPPORT_COUNTS.contains(&key.as_str()))
                 && !(key == "support_top_z_distance" && wants_no_gap(volume))
                 && !whole(key).is_some_and(|own| same_value(&own, value))
             {
@@ -1200,6 +1203,18 @@ const PART_SUPPORT_OTHER: [&str; 8] = [
     "support_threshold_angle",
     "support_top_z_distance",
 ];
+
+/// Of [`PART_SUPPORT_FOLLOWED`], how many dense layers: the object's for
+/// all its parts under the [`OLDER_TREES`], as in the reference, whose
+/// warning says so (PrintObject.cpp
+/// `has_support_group_interface_layer_override`).
+const PART_SUPPORT_COUNTS: [&str; 2] = [
+    "support_interface_bottom_layers",
+    "support_interface_top_layers",
+];
+
+/// The styles of `support_style` the older tree generator builds.
+const OLDER_TREES: [&str; 3] = ["tree_slim", "tree_strong", "tree_hybrid"];
 
 /// Whether a part of `object` asks for its supports to touch it
 /// (PrintObject.cpp `support_groups_want_soluble`): all of the object's do
@@ -1398,7 +1413,8 @@ pub(crate) fn unfollowed(set: &BTreeMap<String, BTreeSet<String>>) -> Vec<String
     set.iter()
         .filter_map(|(key, on)| {
             // What of its supports a part sets goes over its object's.
-            let part_support = PART_SUPPORT_OTHER.contains(&key.as_str());
+            let part_support = PART_SUPPORT_OTHER.contains(&key.as_str())
+                || PART_SUPPORT_COUNTS.contains(&key.as_str());
             let (parts, on): (Vec<&str>, Vec<&str>) = (on.iter().map(String::as_str))
                 .partition(|on| part_support && on.starts_with(PART));
             let parts = (!parts.is_empty()).then(|| {
@@ -2606,6 +2622,24 @@ pub(crate) mod tests {
         assert!(said(&wider, "support_threshold_angle"));
         assert!(!said(&wider, "support_interface_spacing"));
         assert!(!said(&touching, "support_top_z_distance"));
+        // So is how many under the older tree styles, and there alone.
+        assert!(!said(&more, "support_interface_top_layers"));
+        let tree = |style: &str| {
+            let process = HELD.replace(
+                r#""normal(auto)","#,
+                &format!(r#""tree(auto)", "support_style": "{style}","#),
+            );
+            let part = [("support_interface_top_layers", "4")];
+            two_of(&table, &[], &part, Vec::new(), Vec::new(), &process)
+        };
+        for style in ["tree_slim", "tree_hybrid"] {
+            let older = tree(style);
+            assert!(said(&older, "support_interface_top_layers"), "{style}");
+            assert_eq!(dense_within(&older, 13.0, 30.0).1, 2, "{style}");
+        }
+        let organic = tree("organic");
+        assert!(!said(&organic, "support_interface_top_layers"));
+        assert_eq!(dense_within(&organic, 13.0, 30.0).1, 4);
         assert!(settable("support_interface_spacing").followed_on_part);
         assert!(settable("support_threshold_angle").on_part);
         assert!(!settable("support_threshold_angle").followed_on_part);

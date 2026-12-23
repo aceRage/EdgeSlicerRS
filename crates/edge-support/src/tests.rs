@@ -1824,14 +1824,8 @@ fn a_raft_under_an_older_tree_is_as_good_as_solid_under_its_body() {
     assert_eq!(of(3).1, 0.0);
 }
 
-/// Each part's own number of dense layers counts for what is under it.
-#[test]
-fn older_trees_go_by_each_parts_dense_layers() {
-    let object = older("tree_hybrid");
-    let own = SupportSettings {
-        interface_top_layers: 4,
-        ..object.clone()
-    };
+/// The post and cap, the part's right half with settings of its own.
+fn halved(object: &SupportSettings, own: SupportSettings) -> Vec<Vec<ExtrusionPath>> {
     let half = |x0: f64, x1: f64| vec![rect(x0, -30.0, x1, 30.0)];
     let layers = post_and_cap();
     let groups = [(object.clone(), half(-30.0, 0.0)), (own, half(0.0, 30.0))]
@@ -1844,23 +1838,27 @@ fn older_trees_go_by_each_parts_dense_layers() {
         groups,
         ..Annotations::default()
     };
-    let found = annotated(&layers, &object, &annotations);
-    // Clear of where the two meet by a millimetre.
-    let dense = |layer: usize, right: bool| {
-        (found[layer].iter())
-            .filter(|path| path.role == Role::SupportInterface)
-            .flat_map(|path| &path.points)
-            .map(|point| if right { point.x } else { -point.x })
-            .filter(|away| *away > scaled(1.0))
-            .count()
-    };
-    let top = (0..found.len())
-        .rfind(|layer| !found[*layer].is_empty())
-        .unwrap();
-    assert!(dense(top, false) > 0 && dense(top, true) > 0);
-    assert_eq!(dense(top - 3, false), 0);
-    assert!(dense(top - 3, true) > 0);
-    assert_eq!(dense(top - 4, true), 0);
+    annotated(&layers, object, &annotations)
+}
+
+/// The older styles go by the object's number of dense layers, above and
+/// below, whatever a part asks for (TreeSupport.cpp
+/// `generate_contact_points`, `support_roof_layers`).
+#[test]
+fn older_trees_go_by_the_objects_dense_layers() {
+    for style in ["tree_slim", "tree_hybrid"] {
+        let object = older(style);
+        let own = SupportSettings {
+            interface_top_layers: 4,
+            interface_bottom_layers: 5,
+            ..object.clone()
+        };
+        let found = halved(&object, own);
+        assert_eq!(found, halved(&object, object.clone()), "{style}");
+        let dense = |layer: usize| laid(&found[layer], Role::SupportInterface);
+        assert!(dense(48) > 0.0 && dense(47) > 0.0, "{style}");
+        assert_eq!(dense(46), 0.0, "{style}");
+    }
 }
 
 /// The bodies of the older trees shelter the moves between their lines,

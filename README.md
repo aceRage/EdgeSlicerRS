@@ -849,7 +849,7 @@ Working:
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
-  | dense layers of supports: how many, spacing, loop, filament | yes | yes | noted (`support_group`) | ignored |
+  | dense layers of supports: how many, spacing, loop, filament | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
   | gap over supports, threshold angle, style | yes | noted (the object's, as the reference; a gap of 0 is followed) | noted (`support_group`) | ignored |
 
   Not as the reference, each marked in the code: where parts of one
@@ -1695,9 +1695,9 @@ Known gap: typed settings (values are text until a stage needs them).
     layers and three at 0.08 for the 0.2 mm of the presets. They follow
     `tree_support_branch_angle`, `_diameter` and `_distance`,
     `tree_support_auto_brim`, `tree_support_brim_width` and
-    `support_base_pattern`, stand on a raft of their own kind, and go by
-    each part's number of dense layers, where the reference goes by the
-    object's for all.
+    `support_base_pattern`, and stand on a raft of their own kind. How
+    many dense layers they have is the object's to say for all its parts,
+    as in the reference; a part's own number is a note.
   - Rafts (`raft_layers`), with supports or without, on the whole plate
     or under one object while another stands on the bed beside it
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).

@@ -23,7 +23,13 @@ pub struct PartGroup {
 
 /// The settings the supports as a whole are built by: the object's, with
 /// as many dense layers as any of its parts has (`support_shared_config`).
+/// The older tree styles go by the object's number for all its parts, as
+/// the reference does and says (PrintObject.cpp
+/// `has_support_group_interface_layer_override`).
 pub(crate) fn shared(object: &SupportSettings, groups: &[PartGroup]) -> SupportSettings {
+    if matches!(object.style, Style::OlderTree(_)) {
+        return object.clone();
+    }
     let most = |of: fn(&SupportSettings) -> usize| {
         (groups.iter().map(|group| of(&group.settings)))
             .max()
@@ -81,10 +87,7 @@ impl Claims {
         // The roof of a tree lies some layers under the part, where the
         // part itself is not: the part counts on those too.
         if object.style.is_tree() {
-            let most = (settings.iter())
-                .map(|own| own.interface_top_layers)
-                .max()
-                .unwrap_or(0);
+            let most = shared(object, groups).interface_top_layers;
             let down = most + (object.top_z_distance / layer_height).ceil() as usize + 2;
             for mask in &mut masks {
                 *mask = (0..count)
