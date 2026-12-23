@@ -3091,9 +3091,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     if slabs.takes_part(filament) {
                         // As high as the slab's layers together, bridges
                         // too, and turned by the count of slabs (FillBase.cpp
-                        // `_infill_direction`). The reference lays bridges
-                        // that are not thick (`thick_bridges`) as high as one
-                        // layer, half of what the slab leaves open: not here.
+                        // `_infill_direction`). Not as the reference: it
+                        // gives a bridge that is not thick (`thick_bridges`)
+                        // the flow of one layer (LayerRegion.cpp
+                        // `bridging_flow` reads the layer's height, where
+                        // `flow` is given the slab's), with the nozzle at the
+                        // slab's top. A 0.8 mm nozzle's bridge under a slab
+                        // from 6.2 to 6.6 mm, lines 0.82 mm wide: there
+                        // 0.152 mm3 per mm at 0.777 mm apart, 0.196 mm of the
+                        // 0.4 mm open; here 0.288 at 0.734, 0.392 mm, as its
+                        // own walls round that bridge, and as it lays the
+                        // same bridge itself with 0.4 mm layers.
                         let mut paths = Vec::new();
                         for fill in &thick_by[filament][index] {
                             let (sparse, solid): (Vec<_>, Vec<_>) = (fill.surfaces.iter().cloned())
