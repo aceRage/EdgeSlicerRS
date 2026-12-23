@@ -227,6 +227,8 @@ MESHES = {
     "studs": studs(),
     "finetext": finetext(),
     "flare": flare(),
+    # a sloping post and a block that touch: one body of two pieces
+    "abutting": [frustum(120.5, 136, 14, 6, 64, 0, 8), box(126.5, 128, 0, 24, 16, 6)],
 }
 
 SHAPES = {

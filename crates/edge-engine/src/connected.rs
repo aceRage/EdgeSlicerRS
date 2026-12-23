@@ -15,7 +15,7 @@ pub(crate) struct Bodies<'a> {
     /// Each island's box, layer by layer.
     islands: Vec<Vec<Bounds>>,
     /// The box of the body each island is of, layer by layer; None where
-    /// its object is all one body.
+    /// its object is all one piece.
     of: Vec<Vec<Option<Bounds>>>,
 }
 
@@ -65,11 +65,15 @@ fn root(parent: &mut [usize], mut at: usize) -> usize {
 
 impl<'a> Bodies<'a> {
     /// Islands of one object whose areas overlap on layers that follow one
-    /// another are of one body. `outlines` are the layers' islands, and
-    /// `object_of` which object stands at a point.
+    /// another are of one body. `outlines` are the layers' islands,
+    /// `object_of` which object stands at a point, and `pieces` whether an
+    /// object is of more than one part or a part of more than one shell:
+    /// only those are looked at, and laid by the box of their layers even
+    /// where all of it touches, as in the reference.
     pub(crate) fn of(
         outlines: &'a [&'a [ExPolygon]],
         object_of: &dyn Fn(Point2) -> Option<usize>,
+        pieces: &dyn Fn(Option<usize>) -> bool,
     ) -> Result<Self, ClipError> {
         let islands: Vec<Vec<Bounds>> = (outlines.iter())
             .map(|layer| layer.iter().map(bounds).collect())
@@ -111,7 +115,6 @@ impl<'a> Bodies<'a> {
             }
         }
         let mut boxes = std::collections::BTreeMap::<usize, Bounds>::new();
-        let mut bodies = std::collections::BTreeMap::<Option<usize>, Vec<usize>>::new();
         for (at, layer) in islands.iter().enumerate() {
             for (island, &own) in layer.iter().enumerate() {
                 let body = root(&mut parent, first[at] + island);
@@ -119,17 +122,20 @@ impl<'a> Bodies<'a> {
                     .entry(body)
                     .and_modify(|whole| *whole = merged(*whole, own))
                     .or_insert(own);
-                let of = bodies.entry(objects[at][island]).or_default();
-                if !of.contains(&body) {
-                    of.push(body);
-                }
             }
         }
+        let several: std::collections::BTreeMap<Option<usize>, bool> = (objects
+            .iter()
+            .flatten()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter())
+        .map(|&object| (object, pieces(object)))
+        .collect();
         let of = (islands.iter().enumerate())
             .map(|(at, layer)| {
                 (0..layer.len())
                     .map(|island| {
-                        let several = bodies[&objects[at][island]].len() > 1;
+                        let several = several[&objects[at][island]];
                         let body = root(&mut parent, first[at] + island);
                         several.then(|| boxes[&body])
                     })
@@ -145,7 +151,7 @@ impl<'a> Bodies<'a> {
 
     /// The box of the body an area on layer `at` is of: of the island it
     /// lies in, or has most of itself in. None where its object is all one
-    /// body.
+    /// piece.
     pub(crate) fn body(&self, at: usize, area: &ExPolygon) -> Option<Bounds> {
         let own = bounds(area);
         let near: Vec<usize> = (0..self.islands[at].len())
@@ -202,7 +208,8 @@ mod tests {
         ];
         let outlines: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
         let object_of = |p: Point2| Some(usize::from(p.x >= 90_000_000));
-        let bodies = Bodies::of(&outlines, &object_of).unwrap();
+        let pieces = |object: Option<usize>| object == Some(0);
+        let bodies = Bodies::of(&outlines, &object_of, &pieces).unwrap();
         let whole = Some((Point2::from_mm(0.0, 0.0), Point2::from_mm(12.0, 12.0)));
         assert_eq!(bodies.body(0, &block(1.0, 1.0, 2.0)), whole);
         assert_eq!(bodies.body(0, &block(9.0, 1.0, 2.0)), whole);
@@ -218,7 +225,7 @@ mod tests {
             vec![block(0.0, 0.0, 6.0)],
         ];
         let outlines: Vec<&[ExPolygon]> = linked.iter().map(Vec::as_slice).collect();
-        let bodies = Bodies::of(&outlines, &object_of).unwrap();
+        let bodies = Bodies::of(&outlines, &object_of, &pieces).unwrap();
         assert_eq!(
             bodies.body(2, &block(1.0, 1.0, 1.0)),
             Some((Point2::from_mm(0.0, 0.0), Point2::from_mm(6.0, 6.0)))
