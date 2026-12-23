@@ -1543,6 +1543,18 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // What a colour paints of a part some of whose features are in
             // filaments of their own.
             let features = regions.features(base);
+            let own_outer = match bodies.first().and_then(|body| body.part) {
+                Some((object, volume)) => {
+                    let (object, volume) = (&own[object], &own[object].volumes[volume]);
+                    Features::own_outer(
+                        plate_settings,
+                        (object.filament, &object.settings),
+                        (volume.filament, &volume.settings),
+                        crate::regions::filaments_in(plate_settings),
+                    )
+                }
+                None => 0,
+            };
             let mut becomes = std::collections::BTreeMap::new();
             if !features.one() {
                 let colours: std::collections::BTreeSet<usize> = (painted.iter())
@@ -1552,7 +1564,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .collect();
                 for colour in colours {
                     let mut overrides = Default::default();
-                    features.painted(colour).store(&mut overrides);
+                    features.painted(colour, own_outer).store(&mut overrides);
                     becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
                 }
             }

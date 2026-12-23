@@ -849,7 +849,7 @@ Working:
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
-  | dense layers of supports: how many, spacing, loop, filament | yes | yes | noted (`support_group`) | ignored |
+  | dense layers of supports: how many, spacing, loop, filament | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
   | gap over supports, threshold angle, style | yes | noted (the object's, as the reference; a gap of 0 is followed) | noted (`support_group`) | ignored |
 
   Not as the reference, each marked in the code: where parts of one
@@ -950,8 +950,10 @@ Working:
   sizes are refused: their line widths are not worked out per nozzle yet.
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
-  changes to it and purges for nothing; and paint colours an outer wall
-  that has a filament of its own, where the reference leaves it.
+  changes to it and purges for nothing (gap fill, which is in the walls'
+  filament, brings one); and paint colours an outer wall the process has
+  given a filament of its own, where the reference leaves it. One a part
+  or its object has given one keeps it under the paint, as there.
   Parity (`edge-parity` on the Snapmaker U1 with its prime tower,
   reference and here, each feature's length in each filament alike): cube
   with walls in 2 and sparse infill in 3: 4774.8 and 4774.3 mm of
@@ -1701,9 +1703,11 @@ Known gap: typed settings (values are text until a stage needs them).
     layers and three at 0.08 for the 0.2 mm of the presets. They follow
     `tree_support_branch_angle`, `_diameter` and `_distance`,
     `tree_support_auto_brim`, `tree_support_brim_width` and
-    `support_base_pattern`, stand on a raft of their own kind, and go by
-    each part's number of dense layers, where the reference goes by the
-    object's for all.
+    `support_base_pattern`, and stand on a raft of their own kind. How
+    many dense layers they have is the object's to say for all its parts,
+    and stripes woven into them (`support_interface_interlock`) are in the
+    object's interface filament, as in the reference; a part's own number
+    is a note.
   - Rafts (`raft_layers`), with supports or without, on the whole plate
     or under one object while another stands on the bed beside it
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
@@ -3409,7 +3413,11 @@ Where they lie apart on rectilinear and the lateral lattice, walls are
 joined along the opposite side of the part from the reference's, two ways
 of the same length; the rest is not traced. Quarter cubic differs on
 purpose: the reference leaves the shifts of its four sets of lines as they
-are for one line, which spoils the cells. Lightning's branches fall
+are for one line, and its process page takes the setting back to 1 for this
+pattern, but a project that holds more is sliced so: with 2 lines 8.5% of
+its sparse fill lies on another line of the same layer, up to 60% of a
+layer's, and 5.6% with 3; none does here, where the shifts grow with the
+lines as OrcaSlicer's now do (#17547). Lightning's branches fall
 elsewhere, as with one line (3.87 / 4.01, and 1.16 / 1.37 on `table`).
 
 `gyroid_optimized` brings the gyroid's waves round sooner with height, up

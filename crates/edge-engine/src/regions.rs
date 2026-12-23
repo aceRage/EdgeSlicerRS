@@ -1103,8 +1103,11 @@ pub(crate) fn part_overrides(
             .or_else(|| plate_text(plate, key))
     };
     if whole("enable_support").is_some_and(|on| same_value(&on, "1")) {
+        let older = whole("support_type").is_some_and(|kind| kind.starts_with("tree"))
+            && whole("support_style").is_some_and(|style| OLDER_TREES.contains(&style.as_str()));
         for (key, value) in &volume.settings {
-            if PART_SUPPORT_OTHER.contains(&key.as_str())
+            if (PART_SUPPORT_OTHER.contains(&key.as_str())
+                || older && PART_SUPPORT_COUNTS.contains(&key.as_str()))
                 && !(key == "support_top_z_distance" && wants_no_gap(volume))
                 && !whole(key).is_some_and(|own| same_value(&own, value))
             {
@@ -1235,6 +1238,18 @@ const PART_SUPPORT_OTHER: [&str; 8] = [
     "support_threshold_angle",
     "support_top_z_distance",
 ];
+
+/// Of [`PART_SUPPORT_FOLLOWED`], how many dense layers: the object's for
+/// all its parts under the [`OLDER_TREES`], as in the reference, whose
+/// warning says so (PrintObject.cpp
+/// `has_support_group_interface_layer_override`).
+const PART_SUPPORT_COUNTS: [&str; 2] = [
+    "support_interface_bottom_layers",
+    "support_interface_top_layers",
+];
+
+/// The styles of `support_style` the older tree generator builds.
+const OLDER_TREES: [&str; 3] = ["tree_slim", "tree_strong", "tree_hybrid"];
 
 /// Whether a part of `object` asks for its supports to touch it
 /// (PrintObject.cpp `support_groups_want_soluble`): all of the object's do
@@ -1433,7 +1448,8 @@ pub(crate) fn unfollowed(set: &BTreeMap<String, BTreeSet<String>>) -> Vec<String
     set.iter()
         .filter_map(|(key, on)| {
             // What of its supports a part sets goes over its object's.
-            let part_support = PART_SUPPORT_OTHER.contains(&key.as_str());
+            let part_support = PART_SUPPORT_OTHER.contains(&key.as_str())
+                || PART_SUPPORT_COUNTS.contains(&key.as_str());
             let (parts, on): (Vec<&str>, Vec<&str>) = (on.iter().map(String::as_str))
                 .partition(|on| part_support && on.starts_with(PART));
             let parts = (!parts.is_empty()).then(|| {
@@ -2574,6 +2590,58 @@ pub(crate) mod tests {
         assert_eq!(both.used, [1, 3]);
     }
 
+    /// A layer whose only inner line is what fills the gap between two
+    /// outer walls has the walls' filament among its own, as there
+    /// (ToolOrdering.cpp `collect_extruders`), and one with outer walls
+    /// alone does not, where the reference changes to it for nothing.
+    #[test]
+    fn gap_fill_alone_brings_the_walls_filament_to_its_layers() {
+        // A block 2 mm tall with a fin on it: two outer walls 0.45 mm wide
+        // and 0.3 mm between them.
+        let finned = |x: f32| {
+            let mut whole =
+                Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 2.0]));
+            let fin = primitives::cuboid([x + 2.0, 4.0, 2.0], [x + 8.0, 5.2, 10.0]);
+            whole.append(
+                &Mesh::from_triangle_soup(fin),
+                &edge_mesh::Transform::IDENTITY,
+            );
+            whole
+        };
+        let process = r#"{"wall_generator": "classic", "wall_loops": "1",
+            "filament_diameter": ["1.75", "1.75"], "gap_infill_speed": "50",
+            "gap_fill_target": "everywhere", "filter_out_gap_fill": "0"}"#;
+        // All of the second in 1, but its walls behind the outer one.
+        let part = [
+            ("wall_filament", "2"),
+            ("outer_wall_filament", "1"),
+            ("sparse_infill_filament", "1"),
+            ("solid_infill_filament", "1"),
+        ];
+        let sliced = two_of(&finned, &[], &part, Vec::new(), Vec::new(), process);
+        let mut gaps = BTreeSet::new();
+        for (slot, layers) in sliced.fills_by.iter().enumerate() {
+            for (layer, lines) in layers.iter().enumerate() {
+                if sliced.slots[slot] == 2 && !lines.is_empty() {
+                    let gap = |line: &edge_extrusion::ExtrusionPath| {
+                        line.role == edge_extrusion::Role::GapFill
+                    };
+                    assert!(lines.iter().all(gap));
+                    gaps.insert(layer);
+                }
+            }
+        }
+        let turns: BTreeSet<usize> = (sliced.entries.iter())
+            .filter(|entry| sliced.slots[entry.filament] == 2)
+            .map(|entry| entry.layer)
+            .collect();
+        assert!(
+            gaps.len() > 10 && gaps.iter().all(|layer| *layer >= 10),
+            "{gaps:?}"
+        );
+        assert_eq!(turns, gaps);
+    }
+
     #[test]
     fn a_part_sets_the_dense_layers_that_hold_it_up() {
         let sliced =
@@ -2647,6 +2715,24 @@ pub(crate) mod tests {
         assert!(said(&wider, "support_threshold_angle"));
         assert!(!said(&wider, "support_interface_spacing"));
         assert!(!said(&touching, "support_top_z_distance"));
+        // So is how many under the older tree styles, and there alone.
+        assert!(!said(&more, "support_interface_top_layers"));
+        let tree = |style: &str| {
+            let process = HELD.replace(
+                r#""normal(auto)","#,
+                &format!(r#""tree(auto)", "support_style": "{style}","#),
+            );
+            let part = [("support_interface_top_layers", "4")];
+            two_of(&table, &[], &part, Vec::new(), Vec::new(), &process)
+        };
+        for style in ["tree_slim", "tree_hybrid"] {
+            let older = tree(style);
+            assert!(said(&older, "support_interface_top_layers"), "{style}");
+            assert_eq!(dense_within(&older, 13.0, 30.0).1, 2, "{style}");
+        }
+        let organic = tree("organic");
+        assert!(!said(&organic, "support_interface_top_layers"));
+        assert_eq!(dense_within(&organic, 13.0, 30.0).1, 4);
         assert!(settable("support_interface_spacing").followed_on_part);
         assert!(settable("support_threshold_angle").on_part);
         assert!(!settable("support_threshold_angle").followed_on_part);
