@@ -2972,6 +2972,20 @@ fn the_next_tool_is_warmed_ahead_of_its_turn() {
         .lines()
         .position(|line| line.starts_with("; Change Tool0 -> Tool1"))
         .unwrap();
+    // By as many degrees more or less as asked for (`delta_temperature`);
+    // the change is told what it prints at.
+    let less = settings.clone().map(|settings| PrintSettings {
+        preheat_delta: -30.0,
+        ..settings
+    });
+    let mut out = Vec::new();
+    write_tools(&mut out, &plan, &less).unwrap();
+    let cooler = String::from_utf8(out).unwrap();
+    assert!(
+        cooler.contains("\nM104 S220 T1 ; preheat T1 time:"),
+        "{cooler}"
+    );
+    assert!(cooler.contains("\nM109 S250 T1\n"), "{cooler}");
     // Before the change, and after the long wall has started.
     let wall_start = text
         .lines()
@@ -3198,6 +3212,7 @@ fn a_new_nozzle_lays_its_block_on_the_tower_move_by_move() {
             strokes: &strokes,
             flow,
             wipe_path: &[],
+            sides: None,
         }),
         ..one_layer(&part, &[0..1], &[])[0]
     };
@@ -3678,6 +3693,83 @@ fn overhanging() -> PrintSettings {
         full_fan_speed_layer: 0,
         ..basic()
     }
+}
+
+/// The speeds lines are laid at in features named `kind`, in mm/s.
+fn speeds_in(text: &str, kind: &str) -> Vec<f64> {
+    let (mut on, mut speed, mut found) = (false, 0.0, Vec::new());
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix(";TYPE:") {
+            on = name == kind;
+        } else if line.starts_with("G1 ") {
+            speed = word(line, 'F').map_or(speed, |set| set / 60.0);
+            if on && word(line, 'X').is_some() && word(line, 'E').is_some_and(|fed| fed > 0.0) {
+                found.push(speed);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_wall_thinner_than_the_narrowest_line_goes_at_a_speed_of_its_own() {
+    let wide = |y: f64, width: f64| ExtrusionPath {
+        flow: Flow::new(width, 0.2, 0.4).unwrap(),
+        ..line((0.0, y), (20.0, y), Role::ExternalPerimeter)
+    };
+    // The narrowest line of a 0.4 nozzle on this layer is 0.383 mm wide.
+    let lines = [wide(0.0, 0.45), wide(2.0, 0.3), wide(4.0, 0.385)];
+    let speeds = |fine_detail| {
+        let settings = PrintSettings {
+            initial_layer_speed: 100.0,
+            fine_detail,
+            ..basic()
+        };
+        let (text, _) = print(&one_layer(&[], &[], &lines), &settings);
+        speeds_in(&text, "Outer wall")
+    };
+    assert_eq!(speeds(None), [100.0; 3]);
+    assert_eq!(speeds(Some((0.34, 50.0))), [100.0, 50.0, 100.0]);
+    assert_eq!(speeds(Some((0.34, 120.0))), [100.0; 3]);
+    // Out of a resonance band the thin wall goes down, not up past its own.
+    let settings = PrintSettings {
+        initial_layer_speed: 200.0,
+        fine_detail: Some((0.34, 100.0)),
+        resonance_avoidance: Some((70.0, 120.0)),
+        ..basic()
+    };
+    let (text, _) = print(&one_layer(&[], &[], &lines), &settings);
+    assert_eq!(speeds_in(&text, "Outer wall"), [200.0, 70.0, 200.0]);
+    // Fill as thin as that is no wall.
+    let fill = [ExtrusionPath {
+        role: Role::GapFill,
+        ..wide(2.0, 0.3)
+    }];
+    let settings = PrintSettings {
+        initial_layer_infill_speed: 100.0,
+        fine_detail: Some((0.34, 50.0)),
+        ..basic()
+    };
+    let (text, _) = print(&one_layer(&[], &[], &fill), &settings);
+    assert_eq!(speeds_in(&text, "Gap infill"), [100.0]);
+}
+
+#[test]
+fn a_wall_over_air_is_as_thin_as_the_line_it_is_part_of() {
+    // A wall 0.45 mm wide; over air its plastic makes a line of 0.36.
+    let fastest = |narrowest: f64| {
+        let settings = PrintSettings {
+            bridge_speed: 90.0,
+            fine_detail: Some((narrowest, 20.0)),
+            ..overhanging()
+        };
+        let text = wall_over_a_smaller_plate(&settings, true);
+        let speeds = speeds_in(&text, "Overhang wall");
+        assert!(!speeds.is_empty());
+        speeds.into_iter().fold(0.0, f64::max)
+    };
+    assert_eq!(fastest(0.34), 90.0);
+    assert_eq!(fastest(0.45), 20.0);
 }
 
 #[test]
@@ -6922,6 +7014,7 @@ fn one_nozzle_rams_draws_up_and_pushes_down_over_the_tower() {
                     strokes: &strokes,
                     flow: Flow::new(0.5, 0.2, 0.4).unwrap(),
                     wipe_path: &[],
+                    sides: None,
                 }),
                 ..one_layer(&loops, &[0..1], &[])[0]
             },
@@ -8389,4 +8482,519 @@ fn between_copies_and_on_a_tower_a_temperature_is_for_the_nozzle_in_use() {
         ["M104 S220 T1", "M104 S245 T1", "M104 S240 T1"],
         "{text}"
     );
+}
+
+/// `use_firmware_retraction`: the firmware's own commands in the place of
+/// every move of the filament alone, with a retraction length of 0 too,
+/// and the wipe after them moves no filament (GCodeWriter.cpp `_retract`,
+/// `unretract`; GCode.cpp `calculateWipeRetractionLengths`).
+#[test]
+fn the_firmware_retracts_where_it_is_asked_to() {
+    let printed = |flavor: &str, length: &str| {
+        let settings = edge_config::Settings::from_json(&format!(
+            r#"{{"use_firmware_retraction": "1", "gcode_flavor": "{flavor}",
+                "retraction_length": ["{length}"], "retract_length_toolchange": ["{length}"],
+                "retraction_minimum_travel": ["1"], "z_hop": ["0.4"], "wipe": ["1"],
+                "wipe_distance": ["2"], "machine_start_gcode": "G28",
+                "change_filament_gcode": "T[next_extruder]",
+                "nozzle_diameter": ["0.4", "0.4"], "filament_diameter": ["1.75", "1.75"]}}"#
+        ))
+        .unwrap();
+        let settings =
+            [0, 1].map(|filament| PrintSettings::for_filament(&settings, filament).unwrap());
+        in_filaments(&[&[0, 1], &[1, 0]], &settings).0
+    };
+    for (flavor, retract, unretract) in [
+        ("marlin2", "G10 ; retract", "G11 ; unretract"),
+        ("machinekit", "G22 ; retract", "G23 ; unretract"),
+    ] {
+        for length in ["0", "0.8"] {
+            let text = printed(flavor, length);
+            let moved = (text.lines())
+                .filter(|line| line.starts_with("G1 E") || line.contains(" E-"))
+                .count();
+            assert_eq!(moved, 0, "{text}");
+            let commands: Vec<&str> = (text.lines())
+                .filter(|line| *line == retract || *line == unretract)
+                .collect();
+            // Never one twice over: a tool left pulled back is given back
+            // when it is taken up again.
+            assert!(commands.len() >= 6, "{text}");
+            assert_eq!(commands[0], retract, "{text}");
+            assert!(text.contains(";WIPE_START"), "{text}");
+            assert!(text.contains("G1 Z0.600"), "{text}");
+        }
+    }
+}
+
+/// With idle tools kept from oozing by a difference of 0 they are not
+/// cooled, but one that is not needed again is switched off all the same,
+/// and the others are told the temperature of their next layer ahead of
+/// it (GCode.cpp `OozePrevention::standby_temperature`); not while another
+/// filament prints with the same heater (`physical_heater_for`).
+#[test]
+fn a_finished_tool_is_switched_off_with_no_standby_difference() {
+    let heaters = |delta: f64, map: Option<[i64; 2]>| -> Vec<String> {
+        let mut settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+            standby_temperature_delta: Some(delta),
+            ..tool
+        });
+        for tool in &mut settings {
+            if let Some(map) = map {
+                (tool.variables).set_list("physical_extruder_map", map.map(Value::Int).to_vec());
+            }
+        }
+        let text = in_filaments(&[&[0, 1], &[1, 0], &[0, 1], &[1]], &settings).0;
+        (text.lines())
+            .filter(|line| line.contains("cooldown"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let off = "M104 S0 T0 ; set nozzle temperature ;cooldown";
+    assert_eq!(heaters(0.0, None), [off]);
+    assert_eq!(heaters(-50.0, None).last().unwrap(), off);
+    assert_eq!(heaters(-50.0, None).len(), 3);
+    // One heater for both.
+    assert!(heaters(0.0, Some([0, 0])).is_empty());
+}
+
+/// A tool cooled to its filament's idle temperature is heated for its turn
+/// where the difference for the others is 0.
+#[test]
+fn a_tool_with_an_idle_temperature_is_heated_again_after_its_change() {
+    let settings = two_tools(Some("T[next_extruder]")).map(|tool| PrintSettings {
+        standby_temperature_delta: Some(0.0),
+        idle_temperature: Some(150.0),
+        tool_change_temperature_wait: true,
+        ..tool
+    });
+    let text = in_filaments(&[&[0, 1], &[1, 0]], &settings).0;
+    let last = text.rsplit("\nT0\n").next().expect(&text);
+    assert!(
+        last.contains("M109 S210 T0 ; set nozzle temperature"),
+        "{text}"
+    );
+}
+
+/// A filament with a temperature for its first layer alone keeps it: 0 is
+/// not a temperature to print at (GCode.cpp `process_layer`,
+/// `temperature > 0`).
+#[test]
+fn a_temperature_of_nought_never_reaches_the_nozzle() {
+    let one = PrintSettings {
+        machine_start_gcode: Some("G28\nM109 S220".into()),
+        machine_end_gcode: Some("M84".into()),
+        nozzle_temperature_initial_layer: 220.0,
+        nozzle_temperature: 0.0,
+        ..basic()
+    };
+    let (text, _) = in_filaments(&[&[0], &[0], &[0]], &[one]);
+    assert!(!text.contains("M104 S0"), "{text}");
+    let two = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+        nozzle_temperature: 0.0,
+        machine_end_gcode: Some("M84".into()),
+        standby_temperature_delta: None,
+        ..tool
+    });
+    let (text, _) = in_filaments(&[&[0], &[0], &[0]], &two);
+    assert!(!text.contains("M104 S0"), "{text}");
+}
+
+/// RepRapFirmware is told every nozzle's temperature in its own words
+/// (GCodeWriter.cpp `set_temperature`): `G10 S P`, and `M116` to wait.
+#[test]
+fn reprapfirmware_has_its_own_words_for_a_nozzles_temperature() {
+    let settings = two_tools(Some("T[next_extruder]")).map(|tool| PrintSettings {
+        reprap: true,
+        tool_change_temperature_wait: true,
+        machine_end_gcode: Some("M0".into()),
+        ..tool
+    });
+    let text = in_filaments(&[&[0, 1], &[1, 0], &[0, 1]], &settings).0;
+    assert!(!text.contains("M104") && !text.contains("M109"), "{text}");
+    for line in [
+        "\nG10 S70 P0 ; set nozzle temperature ;cooldown\n",
+        "\nG10 S250 P1 ; set nozzle temperature\nM116 ; wait for temperature to be reached\n",
+        "\nG10 S240 P1\n",
+        "\nG10 S0 P0 ; set nozzle temperature ;cooldown\n",
+    ] {
+        assert!(text.contains(line), "{line:?} is not in\n{text}");
+    }
+    // One nozzle is not named.
+    let single = settings.map(|tool| PrintSettings {
+        single_nozzle: true,
+        standby_temperature_delta: None,
+        ..tool
+    });
+    let text = in_filaments(&[&[0, 1], &[1, 0]], &single).0;
+    assert!(!text.contains("M104") && !text.contains("M109"), "{text}");
+    assert!(
+        text.contains("\nG10 S210 ; set nozzle temperature\n"),
+        "{text}"
+    );
+}
+
+/// With a tool for each filament every filament's end G-code is run at the
+/// end, each told which it is, and the printer's own is told the one in
+/// use; with one nozzle for all of them, only the loaded one's (GCode.cpp
+/// `_do_export`).
+#[test]
+fn every_filament_of_a_toolchanger_is_ended() {
+    let ended = |single_nozzle: bool| -> Vec<String> {
+        let mut settings = two_tools(Some("T[next_extruder]")).map(|tool| PrintSettings {
+            filaments: 3,
+            filament_end_gcode: Some("; ends [filament_extruder_id] [current_filament_id]".into()),
+            machine_end_gcode: Some("; the end [current_filament_id]".into()),
+            single_nozzle,
+            standby_temperature_delta: None,
+            ..tool
+        });
+        // The third prints nothing: the lists alone say what it has.
+        let listed = ["", "", "; ends the third, [filament_extruder_id]"];
+        for tool in &mut settings {
+            let listed = listed.map(|code| Value::Text(code.into()));
+            (tool.variables).set_list("filament_end_gcode", listed.to_vec());
+        }
+        let text = in_filaments(&[&[0], &[0]], &settings).0;
+        (text.lines())
+            .filter(|line| line.starts_with("; ends") || line.starts_with("; the end"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        ended(false),
+        [
+            "; ends 0 0",
+            "; ends 1 1",
+            "; ends the third, 2",
+            "; the end 0"
+        ]
+    );
+    assert_eq!(ended(true).len(), 2);
+}
+
+/// `settings` for a print of a slow wall, timed as a printer runs it.
+fn slow_and_timed(settings: PrintSettings) -> PrintSettings {
+    PrintSettings {
+        outer_wall_speed: 2.0,
+        initial_layer_speed: 2.0,
+        limits: Some(edge_time::Limits {
+            flavor: edge_time::Flavor::Klipper,
+            max_extruding: 5000.0,
+            ..edge_time::Limits::default()
+        }),
+        ..settings
+    }
+}
+
+#[test]
+fn a_preheat_is_told_in_as_many_steps_as_asked_for() {
+    let print = |change: &dyn Fn(PrintSettings) -> PrintSettings| {
+        let settings = (two_tools(Some(CHANGE)).map(slow_and_timed)).map(change);
+        // Tool 1 is wanted after 5 layers of 20 s each.
+        in_filaments(&[&[0], &[0], &[0], &[0], &[0, 1]], &settings).0
+    };
+    let told = |text: &str, start: &str| -> Vec<String> {
+        (text.lines())
+            .filter(|line| line.starts_with(start) && !line.contains("nozzle temp"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let one = told(&print(&|tool| tool), "M104 S240 T1 ; preheat");
+    assert_eq!(one.len(), 1, "{one:?}");
+    // The furthest back first, as the file runs, and that where the one
+    // line would be.
+    let three = told(
+        &print(&|tool| PrintSettings {
+            preheat_steps: 3,
+            ..tool
+        }),
+        "M104 S240 T1 ; preheat",
+    );
+    assert_eq!(three.len(), 3, "{three:?}");
+    assert_eq!(three[0], one[0]);
+    // On a Prusa XL its own command, with the time left and the
+    // temperature it prints at, whatever `delta_temperature` says.
+    let text = print(&|tool| PrintSettings {
+        preheat_steps: 3,
+        preheat_delta: -20.0,
+        xl: true,
+        ..tool
+    });
+    let own = told(&text, "M104.1");
+    assert_eq!(own.len(), 3, "{own:?}");
+    let left: Vec<f64> = own.iter().map(|line| word(line, 'P').unwrap()).collect();
+    assert!(left[0] > left[1] && left[1] > left[2], "{own:?}");
+    assert!(
+        own.iter()
+            .all(|line| line.starts_with("M104.1 T1 P") && line.ends_with(" S240")),
+        "{own:?}"
+    );
+    assert!(!text.contains("; preheat T1"));
+}
+
+#[test]
+fn a_tool_in_hand_is_not_preheated_to_another_temperature() {
+    // Tool 0 is wanted again within its preheat time of being put away:
+    // told sooner, it would print its last walls 15 degrees too cold.
+    let settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+        preheat_delta: -15.0,
+        preheat_steps: 4,
+        ..slow_and_timed(tool)
+    });
+    let (text, _) = in_filaments(&[&[0], &[0, 1, 0]], &settings);
+    let lines: Vec<&str> = text.lines().collect();
+    let away = (lines.iter())
+        .position(|line| line.starts_with("; Change Tool0 -> Tool1"))
+        .unwrap();
+    let preheats: Vec<usize> = (0..lines.len())
+        .filter(|&index| lines[index].starts_with("M104 S195 T0 ; preheat T0"))
+        .collect();
+    assert!(!preheats.is_empty(), "{text}");
+    // Nothing is laid between it and the change.
+    let first = preheats[0].min(away);
+    assert!(
+        lines[first..away]
+            .iter()
+            .all(|line| word(line, 'E').is_none_or(|e| e <= 0.0)),
+        "{text}"
+    );
+}
+
+/// A layer by tool 0, then one tool 1 starts on its block on the tower,
+/// from 40 to 60 mm across; how the file runs from the change on.
+fn onto_the_tower(settings: &[PrintSettings; 2], start: f64) -> Vec<String> {
+    let at = |x: f64, y: f64| Point2::from_mm(x, y);
+    let part = [wall(100.0, 100.0, 10.0, 0)];
+    let strokes = [TowerStroke::Lay(at(50.0, 45.0), 29.7)];
+    let layer = one_layer(&part, &[0..1], &[])[0];
+    let plan = [
+        layer,
+        Layer { z: 0.4, ..layer },
+        Layer {
+            z: 0.4,
+            filament: 1,
+            before: None,
+            wipe: Some(TowerWipe {
+                start: at(start, 45.0),
+                load: &[],
+                strokes: &strokes,
+                flow: Flow::new(0.5, 0.2, 0.4).unwrap(),
+                wipe_path: &[],
+                sides: Some([40.0, 60.0]),
+            }),
+            ..layer
+        },
+    ];
+    let mut out = Vec::new();
+    write_tools(&mut out, &plan, settings).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let change = (lines.iter())
+        .position(|line| line.starts_with("; Change Tool0 -> Tool1"))
+        .unwrap();
+    // The targets are told before it.
+    lines.drain(..change - 6);
+    lines
+}
+
+#[test]
+fn a_new_tool_s_temperature_is_waited_for_beside_the_tower() {
+    // A change that leaves the wait to the slicer.
+    const PLAIN: &str = "; Change Tool{previous_extruder} -> Tool{next_extruder}\nT{next_extruder}";
+    let settings = two_tools(Some(PLAIN)).map(|tool| PrintSettings {
+        wait_at_tower: true,
+        bed: Some([0.0, 0.0, 200.0, 200.0]),
+        ..tool
+    });
+    let find = |lines: &[String], start: &str| {
+        (lines.iter().position(|line| line.starts_with(start)))
+            .unwrap_or_else(|| panic!("no {start}: {lines:#?}"))
+    };
+    let parked = |settings: &[PrintSettings; 2], start: f64| {
+        let lines = onto_the_tower(settings, start);
+        let wait = find(&lines, "M109 S240 ; _WAIT_FOR_TEMP_ON_WIPE_TOWER");
+        let moves = |line: &&String| word(line, 'X').is_some();
+        let before = lines[..wait].iter().rev().find(moves).unwrap();
+        // The one wait, with the target told ahead of the change, and
+        // no filament moved in the tool before it.
+        let waits = lines.iter().filter(|line| line.starts_with("M109"));
+        assert_eq!(waits.count(), 1, "{lines:#?}");
+        let change = find(&lines, "; Change Tool0 -> Tool1");
+        assert!(find(&lines, "M104 S240 T1") < change, "{lines:#?}");
+        assert!(
+            (lines[change..wait].iter()).all(|line| word(line, 'E').is_none()),
+            "{lines:#?}"
+        );
+        // Back to where its block starts afterwards.
+        let after = lines[wait..].iter().find(moves).unwrap();
+        assert_eq!(word(after, 'X'), Some(start), "{lines:#?}");
+        (word(before, 'X').unwrap(), word(before, 'Y').unwrap())
+    };
+    // Two millimetres off the nearer side.
+    assert_eq!(parked(&settings, 41.0), (38.0, 45.0));
+    assert_eq!(parked(&settings, 59.0), (62.0, 45.0));
+    // Nearer where the bed ends sooner, and on the other side where it
+    // ends at the tower.
+    let on = |bed: [f64; 4]| {
+        settings.clone().map(|tool| PrintSettings {
+            bed: Some(bed),
+            ..tool
+        })
+    };
+    let (x, _) = parked(&on([39.0, 0.0, 200.0, 200.0]), 41.0);
+    assert!((39.0..39.1).contains(&x), "{x}");
+    assert_eq!(parked(&on([39.8, 0.0, 200.0, 200.0]), 41.0), (62.0, 45.0));
+    // With no room on either side it waits where its block starts.
+    assert_eq!(parked(&on([39.8, 0.0, 60.2, 200.0]), 41.0), (41.0, 45.0));
+    // RepRapFirmware waits its own way.
+    let reprap = settings.clone().map(|tool| PrintSettings {
+        reprap: true,
+        ..tool
+    });
+    let lines = onto_the_tower(&reprap, 41.0);
+    let wait = find(&lines, "G10 S240 ; _WAIT_FOR_TEMP_ON_WIPE_TOWER");
+    assert!(lines[wait + 1].starts_with("M116"), "{lines:#?}");
+    // Not asked for, the change waits, and nothing at the tower.
+    let usual = settings.map(|tool| PrintSettings {
+        wait_at_tower: false,
+        ..tool
+    });
+    let lines = onto_the_tower(&usual, 41.0);
+    assert!(!lines.iter().any(|line| line.contains("_WAIT_FOR_TEMP")));
+    find(&lines, "M104 S240 T1 ; set nozzle temperature");
+}
+
+#[test]
+fn the_wipe_before_a_change_may_have_a_speed_and_length_of_its_own() {
+    let settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+        retraction_length: 0.8,
+        wipe: true,
+        wipe_distance: 1.0,
+        ..tool
+    });
+    // The speed and the length of the last wipe before the change, and of
+    // the first in the file, which is before a usual travel.
+    let wipes = |settings: &[PrintSettings]| -> [(f64, f64); 2] {
+        let loops = [wall(0.0, 0.0, 10.0, 0), wall(50.0, 0.0, 10.0, 0)];
+        let layer = one_layer(&loops, &[0..1, 1..2], &[])[0];
+        let plan = [
+            layer,
+            Layer {
+                filament: 1,
+                before: None,
+                ..layer
+            },
+        ];
+        let mut out = Vec::new();
+        write_tools(&mut out, &plan, settings).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let before = text.split("; Change Tool0 -> Tool1").next().unwrap();
+        let (mut at, mut all) = ((0.0, 0.0), Vec::new());
+        let mut wiping: Option<(f64, f64)> = None;
+        for line in before.lines() {
+            match line {
+                ";WIPE_START" => wiping = Some((0.0, 0.0)),
+                ";WIPE_END" => all.extend(wiping.take()),
+                _ => {}
+            }
+            let to = (
+                word(line, 'X').unwrap_or(at.0),
+                word(line, 'Y').unwrap_or(at.1),
+            );
+            if let Some((feed, far)) = &mut wiping {
+                *feed = word(line, 'F').unwrap_or(*feed);
+                *far += f64::hypot(to.0 - at.0, to.1 - at.1);
+            }
+            if line.starts_with("G1 ") {
+                at = to;
+            }
+        }
+        [all[0], *all.last().unwrap()]
+    };
+    let [usual, change] = wipes(&settings);
+    assert_eq!(usual, change);
+    assert!((usual.1 - 1.0).abs() < 1e-3, "{usual:?}");
+    let own = settings.map(|tool| PrintSettings {
+        change_wipe_speed: Some(77.0),
+        change_wipe_distance: Some(3.0),
+        ..tool
+    });
+    let [first, change] = wipes(&own);
+    assert_eq!(first, usual);
+    assert_eq!(change.0, 77.0 * 60.0);
+    assert!((change.1 - 3.0).abs() < 1e-3, "{change:?}");
+}
+
+/// The filaments of `order` primed in lines 20 mm long from x 10.
+fn primed_in(order: &[usize], stop: Option<bool>) -> Priming {
+    let at = |x: f64, y: f64| Point2::from_mm(x, y);
+    Priming {
+        lines: (order.iter().enumerate())
+            .map(|(index, &filament)| {
+                let left = 10.0 + 20.0 * index as f64;
+                PrimedFilament {
+                    filament,
+                    start: at(left, 1.0),
+                    load: Vec::new(),
+                    strokes: vec![TowerStroke::Lay(at(left + 19.0, 1.0), 20.0)],
+                    flow: Flow::new(0.5, 0.2, 0.4).unwrap(),
+                    ram: None,
+                }
+            })
+            .collect(),
+        stop,
+    }
+}
+
+#[test]
+fn every_filament_is_primed_before_the_first_layer_at_its_own_temperature() {
+    let start = "START T{initial_extruder} {has_single_extruder_multi_material_priming}";
+    let print = |stop: Option<bool>| {
+        let settings = two_tools(Some("T{next_extruder}")).map(|tool| PrintSettings {
+            priming: Some(primed_in(&[1, 0], stop)),
+            machine_start_gcode: Some(start.into()),
+            ..tool
+        });
+        in_filaments(&[&[0], &[0, 1]], &settings).0
+    };
+    let text = print(None);
+    // The printer starts with the first primed, and is told of it.
+    assert!(text.contains("\nSTART T1 true\n"), "{text}");
+    let before: Vec<&str> = (text.lines())
+        .take_while(|line| *line != ";LAYER_CHANGE")
+        .collect();
+    let find = |start: &str| {
+        (before.iter().rposition(|line| line.starts_with(start)))
+            .unwrap_or_else(|| panic!("no {start}: {before:#?}"))
+    };
+    let first = find("G1 X29.000 Y1.000 E");
+    let change = find("T0");
+    let wait = find("M109 S220 ; _WAIT_FOR_TEMP_ON_WIPE_TOWER");
+    let last = find("G1 X49.000 Y1.000 E");
+    assert!(
+        first < change && change < wait && wait < last,
+        "{before:#?}"
+    );
+    // The one put away is kept as cool as at any change, and nothing comes
+    // out of the next before it is hot.
+    assert!(first < find("M104 S100 T1 ; set nozzle temperature ;cooldown"));
+    assert!(
+        (before[change..wait].iter()).all(|line| word(line, 'E').is_none()),
+        "{before:#?}"
+    );
+    assert!(!before.iter().any(|line| line.starts_with("M1 ")));
+    // The print goes on with the last of them, with no change.
+    let layer = text.split(";LAYER_CHANGE").nth(1).unwrap();
+    assert!(!layer.lines().any(|line| line == "T0"), "{layer}");
+    // A printer that can stops for a look, or for the lines to be taken off.
+    assert!(print(Some(false)).contains("\nM300 S800 P500\nM1 S10\n"));
+    assert!(print(Some(true)).contains("\nM1 Remove priming towers and click button.\n"));
+    // Nothing of it otherwise.
+    let settings = two_tools(Some("T{next_extruder}")).map(|tool| PrintSettings {
+        machine_start_gcode: Some(start.into()),
+        ..tool
+    });
+    let (text, _) = in_filaments(&[&[0], &[0, 1]], &settings);
+    assert!(text.contains("\nSTART T0 false\n") && !text.contains("PRIMING"));
 }

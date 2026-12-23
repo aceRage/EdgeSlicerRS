@@ -28,7 +28,7 @@ use edge_geom::{Coord, ExPolygon, scaled, unscaled};
 
 pub use counterbore::{Counterbore, CounterboreMode, Counterbores, split_counterbores};
 pub use cut::WallSequence;
-pub use settings::{ArachneSettings, FuzzySettings, WallSettings};
+pub use settings::{ArachneSettings, FineDetail, FuzzySettings, WallSettings};
 
 /// How much of its spacing an external wall may lose before a narrow island
 /// gets a thinner wall instead (PerimeterGenerator.cpp).
@@ -151,6 +151,13 @@ pub struct OverAir {
 pub struct ArachneParams {
     pub min_bead_width: f32,
     pub min_feature_size: f32,
+    /// What only parts thinner than a wall go by, and where one line is
+    /// made two and one is added between two; each 0 where the two above
+    /// say it.
+    pub thin_bead_width: f32,
+    pub thin_feature_size: f32,
+    pub min_odd_wall_width: f32,
+    pub min_even_wall_width: f32,
     pub min_length_factor: f32,
     pub wall_transition_length: f32,
     pub wall_transition_angle: f32,
@@ -970,6 +977,10 @@ pub fn arachne(
                 layer_height: height,
                 min_bead_width: tuning.min_bead_width,
                 min_feature_size: tuning.min_feature_size,
+                thin_bead_width: tuning.thin_bead_width,
+                thin_feature_size: tuning.thin_feature_size,
+                min_odd_wall_width: tuning.min_odd_wall_width,
+                min_even_wall_width: tuning.min_even_wall_width,
                 min_length_factor: tuning.min_length_factor,
                 wall_transition_length: tuning.wall_transition_length,
                 wall_transition_angle: tuning.wall_transition_angle,
@@ -2176,6 +2187,10 @@ mod tests {
             arachne: Some(ArachneParams {
                 min_bead_width: 0.34,
                 min_feature_size: 0.1,
+                thin_bead_width: 0.0,
+                thin_feature_size: 0.0,
+                min_odd_wall_width: 0.0,
+                min_even_wall_width: 0.0,
                 min_length_factor: 0.5,
                 wall_transition_length: 0.4,
                 wall_transition_angle: 10.0,

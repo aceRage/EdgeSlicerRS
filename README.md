@@ -442,7 +442,17 @@ Working:
   `initial_layer_min_bead_width`, `min_feature_size`,
   `wall_transition_length`, `wall_transition_angle`,
   `wall_transition_filter_deviation`, `wall_distribution_count`,
-  `min_length_factor`, `wall_maximum_resolution`, `wall_maximum_deviation`).
+  `min_length_factor`, `wall_maximum_resolution`, `wall_maximum_deviation`,
+  and `min_odd_wall_line_width` and `min_even_wall_line_width` for where one
+  line is made two and one is added between two).
+- Fine detail (`fine_detail`: `balanced`, `fine_text`, or `custom` with
+  `thin_feature_line_width` and `thin_feature_min_size`): a part thinner than
+  a wall gets a line of its own width, down to a share of the nozzle (the
+  printer's smallest, whichever lays it, as for `min_bead_width`) and never
+  narrower than the layer is tall, where it is otherwise widened to
+  `min_bead_width`; thicker walls stay as they are, and so does the first
+  layer. With classic walls it brings `detect_thin_wall`. Such lines go no
+  faster than `fine_detail_speed`.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind
@@ -787,7 +797,8 @@ Working:
     (TreeModelVolumes.cpp `m_anti_overhang`). `normal(manual)` and
     `tree(manual)` hold up only what is enforced. With `enable_support`
     off nothing is supported, enforcers or not, as in the reference.
-  - An object's own brim (`brim_type`, `brim_width`, `brim_object_gap`).
+  - An object's own brim (`brim_type`, `brim_width`, `brim_object_gap`,
+    and which corners get an ear).
   - What a slice reads for an object as a whole (`regions::object_wide`):
     its supports, on or off and every option of theirs the engine
     follows; its size and elephant foot compensation, closing radius,
@@ -834,7 +845,7 @@ Working:
 
   | Settings | Object | Part | Modifier | Height range |
   | --- | --- | --- | --- | --- |
-  | wall count, wall order, line widths, wall generator (object), Arachne options (object) | yes | yes | yes | yes |
+  | wall count, wall order, line widths, wall generator (object), Arachne options (object), fine detail (its odd and even minimums: object) | yes | yes | yes | yes |
   | top and bottom shell layers and thicknesses, solid infill | yes | yes | yes | yes |
   | sparse infill density and pattern, infill direction, anchors | yes | yes | yes | yes |
   | speeds, accelerations, flow ratios of walls and fill | yes | yes | yes | yes |
@@ -843,7 +854,7 @@ Working:
   | the part's filament (`extruder`) | yes | yes | yes | yes |
   | filaments of walls, outer walls, sparse and solid infill, top and bottom surfaces, ironing | yes | yes | yes | yes |
   | brim filament (`brim_filament_id`) | yes | ignored (as the reference) | ignored | ignored |
-  | brim type, width and gap | yes | ignored (as the reference) | ignored | ignored |
+  | brim type, width, gap and ears | yes | ignored (as the reference) | ignored | ignored |
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
   | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer` | yes | ignored | ignored | ignored |
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
@@ -945,7 +956,9 @@ Working:
   there are. A project from before the surfaces had filaments prints them
   in its solid infill's. `brim_filament_id` lays an object's brim in the
   filament named; without it each object's brim goes with the first
-  filament that prints the object. Printing object by object, a brim
+  filament that prints the object, a line of brim being the object's whose
+  outline it lies along: one may stand in another's hole. Printing object
+  by object, a brim
   filament is noted and not followed. Features in filaments of two nozzle
   sizes are refused: their line widths are not worked out per nozzle yet.
   Not as the reference: a layer with only outer walls, in a filament of
@@ -1645,11 +1658,22 @@ Known gap: typed settings (values are text until a stage needs them).
     first cuts it where it hangs clear and thins each stretch; and a
     loop no wider than `resolution` is left as made, where the
     reference lays the two points left of it as a line out and back.
-- Skirt and brim: skirt loops around everything, and a brim round the
-  outside of each part, either of the width asked for or, with
-  `brim_type` `auto_brim` (the default), as wide as the reference's rule of
-  thumb says each object needs from its height, footprint, material and
-  print speed.
+- Skirt and brim: skirt loops around everything, up to the top of the
+  print as a wall against draughts with `draft_shield`; and a brim round
+  each part, in its holes or both, of the width asked for or, with
+  `brim_type` `auto_brim` (the default), round the outside as wide as the
+  reference's rule of thumb says each object needs from its height,
+  footprint, material and print speed. `brim_ears` puts a pad at each
+  sharp corner instead, `painted` one wherever the project has a brim ear
+  put by hand, whole in a hole too, where the reference cuts it to
+  `brim_width`. No brim is laid on the first layer of supports or rafts,
+  on ground the printer keeps clear or off the bed. An
+  automatic brim is reckoned with the plate's speeds and for an object as
+  a whole; the reference takes speeds set on the object, and each group of
+  parts that touch on the first layer by itself. A shield is laid in the gap over a raft
+  too, where the reference's next line is as thick as gap and layer together.
+  It is refused when several copies are printed one by one, as the head
+  would have to pass over it.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
@@ -1746,21 +1770,64 @@ Known gap: typed settings (values are text until a stage needs them).
   - A tool change follows the reference: pull the filament well back, cool
     the tool being put away (with `ooze_prevention`, to its filament's
     `idle_temperature` where that is set, else by
-    `standby_temperature_delta`), run the printer's own tool-change G-code,
+    `standby_temperature_delta`, which at 0 cools none), run the printer's
+    own tool-change G-code,
     heat and select the new tool, and push its filament back as far as it
     was pulled when last put away (on a printer of one nozzle, as far as
     the change pulled it back: the one retraction is shared, Extruder.cpp
     `m_share_retracted`). The change's retraction is one, the wipe within
-    it (`retract_for_toolchange`). Where the tool is changed over the
+    it (`retract_for_toolchange`), which `prime_tower_wipe_speed` and
+    `prime_tower_wipe_distance` give a speed and a length of its own, with
+    or without a tower. Where the tool is changed over the
     prime tower it is changed where the change's block starts, at the
     layer's height with the filament pushed back first, as the reference
     does (`append_tcr2`). The next tool starts warming `preheat_time`
     ahead by the file's own timing, looking back no further than the last
-    time that tool was taken up or the start of the print, and a cooldown
-    of it on the way is taken out (`; removed M104`), so a tool wanted
+    time that tool was taken up or the start of the print, by
+    `delta_temperature` more or less than it prints at, in
+    `preheat_steps` lines, the last ones nearer the change; on a Prusa XL
+    (by its printer notes) they are its own `M104.1 T P S`, with the
+    seconds left and the temperature it prints at, without the
+    reference's `Q` for the quiet mode, whose time is not worked out here.
+    With a `delta_temperature` a tool still printing is told no sooner
+    than where it is put away, where the reference has it print at that
+    temperature. A cooldown of it on the way is taken out (`; removed M104`), so a tool wanted
     again within `preheat_time` is not cooled at all (GCodeProcessor.cpp
-    `process_line_T`); a tool not needed again is switched off. After the
-    change G-code the fans go back to the layer's speeds.
+    `process_line_T`); a tool not needed again is switched off, once no
+    filament of its heater is (`physical_extruder_map`). After the
+    change G-code the fans go back to the layer's speeds. RepRapFirmware is
+    told every nozzle temperature with `G10 S P`, waiting with `M116`.
+  - `wait_for_temp_on_wipe_tower`: a new tool is told its temperature
+    ahead of the change and waited for beside the prime tower, 2 mm clear
+    of the wall and brim it has on that layer, on the nearer side, nearer
+    where the bed ends sooner and on the other side where it ends at the
+    tower; with room on neither it waits where its block starts
+    (WipeTower2.cpp `wait_for_temp_park_x`). Nothing is pushed out of it
+    before, nor pulled back in it: the reference pulls a tool back that is
+    taken up for the first time, which Klipper refuses in a cold nozzle.
+    The reference's spot lies on a ribbed tower's own wall on
+    some layers.
+  - `single_extruder_multi_material_priming`, with a prime tower that is
+    not Bambu's and not printing object by object: every filament is primed
+    along the front of the bed before the first layer, side by side and at
+    most 60 mm wide, at the width its own nozzle lays, the one the print
+    starts with last and with a whole
+    change's purge (WipeTower2.cpp `prime`); on one nozzle each is pushed
+    down, rammed and put away as over the tower. The printer starts with
+    the first of them (`initial_extruder`), and templates are told by
+    `has_single_extruder_multi_material_priming`. Marlin then waits ten
+    seconds (`M1 S10`), or for the lines to be taken off where the print
+    comes near them. Not as the reference in four places: the lines are
+    laid at the first layer's speed and spacing, as it means to; a nozzle
+    of its own is always waited for before its line, where the reference
+    pushes filament through a cold one with `ooze_prevention` and no
+    `tool_change_temperature_wait`; on a round bed they go by the bed's own
+    middle; and lines off the bed or on a part kept free, or crossed by the
+    first two layers on firmware that cannot stop, are refused, where the
+    reference writes the file with a warning at most.
+  - `use_firmware_retraction`: `G10` and `G11` (`G22` and `G23` for
+    machinekit) in the place of every retraction and what gives it back,
+    all of it before the wipe, whatever the profile's lengths.
   - After a change the head is taken to be at the height the change G-code's
     moves leave it at, never at the layer's. Left on the layer, by a plain
     tool command or a template that comes back down, it is lifted before
@@ -1980,7 +2047,14 @@ Known gap: typed settings (values are text until a stage needs them).
     moves it (`estimate_wipe_tower_polygon`), and said in a note.
 - Printer profiles: the machine's start, end and layer-change G-code and the
   filament's start and end G-code are expanded from their templates, with
-  filament-level retraction overrides applied. For the Snapmaker U1 projects
+  every filament-level retraction override applied
+  (`filaments::RETRACTION_OVERRIDES`; a `nil` leaves the printer's value for
+  that filament's own nozzle, where the reference takes the first nozzle's).
+  On a printer with a nozzle for each filament every filament's end G-code
+  is run at the end. What any filament asks for that is not done is noted,
+  not the first's alone, and a test changes the second filament's value of
+  each setting a filament has (`second_filament.rs`): the G-code or the
+  notes must change, or the setting is on its list with the reason. For the Snapmaker U1 projects
   in the reference, the expanded start G-code is identical to the
   reference's on every line. A bare model exports with a printer's own
   G-code when `--machine`, `--process` and `--filament` name its presets.
@@ -2487,6 +2561,16 @@ tower in slabs, each nozzle's at its own width, which is not done: the
 tower stays at the finest nozzle's width there. With both nozzles on the bed
 and a first layer too thin for the larger the reference lays that nozzle's
 first layers as one slab; here they are printed as they are, with a note.
+On a plate of two sizes each object's brim is as wide as the nozzle that
+lays it asks, off the brims beside it, and the skirt as the one it is laid
+from (`crates/edge-engine/src/brim_widths.rs`); a skirt of several layers
+is laid from the finest nozzle on the first layer, all the way up, and so
+is a draft shield. An object in a hole of one of the other nozzle has its
+brim there too. The reference cuts all brims for the first object's
+nozzle and the skirt for
+filament 1's, whichever lays them. Refused by name: a skirt on a layer that
+nozzle does not print on, brim or skirt object by object, and
+`brim_filament_source` "nearest_wall" round an object that prints from both.
 A filament pinned to a rack nozzle of another size prints the same way,
 with a process of that size (the reference's size tools, "T2:0.6").
 Where the larger nozzle takes several layers at a time (0.4 + 0.8 mm at
@@ -2811,9 +2895,10 @@ is read through one reader of the codes (`edge_mesh::selector::code`),
 and paint made with the desktop app's painting tools goes into the model
 (`Model::set_paint`) and is saved as the reference saves it.
 
-Not done in G-code: brims inside holes, draft shields, seams put by Precise Seam
-parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, preview pictures in the file
-(thumbnails). A setting that asks for one of these is listed as a
+Not done in G-code: seams put by Precise Seam parts (read as helpers,
+not printed, with a note), a fan speed of its own for bridges over
+infill, preview pictures in the file (thumbnails). A setting that asks
+for one of these is listed as a
 note when the file is written. A template that needs a variable not
 provided stops the export with the variable's name.
 
@@ -2949,9 +3034,8 @@ so regions agree in shape and area but not vertex for vertex.
 
 Supports are a first working version, not a port: the gap a normal support
 keeps from a square corner is square (the reference cuts the corner off),
-a support's lines are not sheltered from retraction, bridges are
-supported like any overhang, and where a brim and a support meet on the
-first layer neither gives way. Tree supports
+a support's lines are not sheltered from retraction, and bridges are
+supported like any overhang. Tree supports
 are a port of the reference's organic trees and of its older styles.
 What still differs in the older ones: where two branches run into one can
 be elsewhere, by where an outline starts; they are laid on the part's
@@ -2959,13 +3043,10 @@ layers alone; and points painted to be held up on a wall get no branch of
 their own. What still differs in the organic ones: the
 support under bridges shorter than `max_bridge_length` is kept (the
 reference leaves it out, which needs the walls and the fill's bridges;
-a note says so); a tip wider than the smallest roof does not turn
-the branch's top layers back into roof (EdgeSlicer's
-`recover_pending_branch_roofs`); `smooth_outward` is a closing; the
-areas are merged in groups of neighbours ordered as the reference's
-bounding box tree orders them, not by that tree itself;
-and a second overhang on a layer joining a cluster is
-supported, as in the reference since aceRage/EdgeSlicer#984
+a note says so); the sharp corners between branches are filled as the
+reference fills them, but for a notch with one long side, where it moves
+the wrong end of the cut; and a second overhang on a layer joining a
+cluster is supported, as in the reference since aceRage/EdgeSlicer#984
 (TreeSupport.cpp `detect_overhangs`; before it, never). The smoothing pushes a ball clear of the part by the
 square of the distance, as the reference does (it reads like a slip,
 but moved the distance itself the balls swing back and forth instead of
@@ -3332,6 +3413,53 @@ being split differently, not these walls. Not a port of the whole of
   the same inner-outer-inner order.
 - The check of a diagram that needs exact arithmetic
   (`is_voronoi_diagram_planar_angle`) is not here.
+
+### Fine detail
+
+`fine_detail` and the two minimums of odd and even walls, reference against
+this engine, `finetext` of `tools/make_fixture.py` (fins 0.08 to 0.8 mm
+thick, a wedge, a tube with a wall of 0.25 mm and letters in strokes of 0.3
+and 0.2 mm), walls in mm above and with lines under the usual narrowest
+(0.383 mm wide with a 0.4 nozzle at 0.2 mm layers, 0.191 with 0.2 at 0.1):
+
+| Printer, walls | `fine_detail` | Walls | Of them thin | Narrowest |
+|---|---|---|---|---|
+| U1 0.4, `arachne` | `off` | 3661.7 / 3661.7 | 0 / 31.7 | 0.383 / 0.377 |
+| | `balanced` | 3661.7 / 3661.7 | 1742.0 / 1776.2 | 0.283 / 0.283 |
+| | `fine_text` | 3748.1 / 3748.1 | 1831.2 / 1866.6 | 0.223 / 0.223 |
+| U1 0.4, `classic` | `off` | 2235.3 / 2235.3 | 468.5 / 468.5 | 0.379 / 0.379 |
+| | `balanced`, `fine_text` | 3739.6 / 3726.8 | 1647.4 / 1635.8 | 0.195 / 0.170 |
+| U1 0.2, `arachne` | `fine_text` | 12229.9 / 12229.9 | 818.7 / 870.8 | 0.111 / 0.111 |
+| Centauri Carbon 0.4, `arachne` | `fine_text` | 3749.6 / 3749.6 | 1831.4 / 1866.7 | 0.223 / 0.223 |
+| Centauri Carbon 0.2, `arachne` | `fine_text` | 11890.8 / 11890.8 | 778.2 / 827.6 | 0.111 / 0.111 |
+| X1 Carbon 0.4, `arachne` | `fine_text` | 3648.6 / 3648.6 | 1831.2 / 1865.9 | 0.223 / 0.223 |
+| X1 Carbon 0.2, `arachne` | `fine_text` | 12012.9 / 12013.1 | 1814.2 / 1908.9 | 0.111 / 0.111 |
+
+With fine detail on, thin lines go at 50 mm/s at the most in both. Set on an
+object, on parts or on a height range, over a raft, and beside a second
+filament with a prime tower the lengths agree as closely. A vase lays thin
+parts too, with fine detail or `detect_thin_wall`, whatever `wall_generator`
+says, and an object's own `wall_generator`, `min_bead_width` and the like
+count when nothing else sets it apart from its neighbours. What differs:
+
+- Where a wall goes over from one line to two its pieces are as wide as the
+  line is on average there; the reference takes each piece at its wider end,
+  0.02 mm more. 2% of the thin lines here (5 to 6% with a 0.2 nozzle) are such
+  pieces, which come out under the usual narrowest and so go at
+  `fine_detail_speed` too.
+- Classic: 0.3% less, in the corners of the letters, where the middle of so
+  thin a part branches; `detect_thin_wall` alone has the same difference.
+- A wipe after an open line runs back over its last piece, not over all of
+  it, so where the width changes near its end more of the pull-back is done
+  standing still (with `fine_text` on the U1 99 of 329 retractions have such a
+  rest, 60 of 320 in the reference).
+- A wall over air goes by the line it is part of. The reference measures the
+  thread over air, which is narrower than a wall's line whatever the wall, and
+  holds every overhang wall to `fine_detail_speed` (`ledge`, `bridge_speed`
+  90: 50 mm/s there, 90 here).
+- The notice of the thin features a slice widened or left out
+  (ThinFeatures.cpp) is not here, nor is the note of the percentages in
+  millimetres on the process page.
 
 ### Surfaces grown over what is beside them
 
@@ -4535,9 +4663,46 @@ dense there, a line's spacing out from it, as under any roof. In 24
 random cases of the raft's and the supports' settings on three of these,
 14 came out the same but for what the projects differ in already.
 
-What the trees still have over the reference is low down, where the
-branches here join into trunks a little later (24 against 18 of them
-2.45 mm up the `mushroom`).
+Organic trees once more, 2026-12-22, since branches merge on every layer
+in the reference's order, the notches between joined branches are
+filled, square corners stay square and wide tips get all their dense
+layers (these take the place of the trees' figures above; `wide` is a
+60 mm plate on a stem, `steep` a post whose top steps out twice; metres
+of line):
+
+| Part | Support, ref / before / now | Dense, ref / before / now |
+| --- | --- | --- |
+| 3DBenchy, U1 | 40.15 / 36.52 / 37.05 (-7.7%) | 0.65 / 0.66 / 0.64 |
+| 3DBenchy, Centauri Carbon | 35.89 / 38.46 / 37.32 (+4.0%) | 1.97 / 2.06 / 1.97 |
+| 3DBenchy, X1C | 41.34 / 43.66 / 39.76 (-3.8%) | 0.84 / 0.86 / 0.84 |
+| `bridge`, U1 | 7.55 / 8.23 / 7.59 (+0.5%) | 0.69 / 0.69 / 0.69 |
+| `bridge`, Centauri Carbon | 7.66 / 8.00 / 7.56 (-1.3%) | 1.07 / 1.07 / 1.07 |
+| `bridge`, X1C | 8.62 / 9.01 / 8.57 (-0.6%) | 1.09 / 1.09 / 1.09 |
+| `wide`, U1 | 123.78 / 126.32 / 127.57 (+3.1%) | 8.12 / 8.12 / 8.12 |
+| `wide`, Centauri Carbon | 108.11 / 108.46 / 109.05 (+0.9%) | 13.19 / 13.19 / 13.19 |
+| `wide`, X1C | 132.47 / 135.06 / 135.32 (+2.2%) | 13.29 / 13.29 / 13.29 |
+| `steep`, U1 | 27.48 / 28.69 / 27.43 (-0.2%) | 0.87 / 0.88 / 0.86 |
+| `steep`, Centauri Carbon | 25.48 / 22.00 / 25.63 (+0.6%) | 1.06 / 0.48 / 1.04 |
+| `steep`, X1C | 27.51 / 30.30 / 27.50 (-0.1%) | 1.33 / 1.24 / 1.29 |
+| `ledge`, U1 | 6.68 / 7.46 / 6.75 (+1.0%) | 0.19 / 0.19 / 0.19 |
+| `ledge`, Centauri Carbon | 6.95 / 8.13 / 6.86 (-1.3%) | 0.56 / 0.80 / 0.56 |
+| `ledge`, X1C | 6.82 / 7.63 / 6.61 (-3.0%) | 0.26 / 0.26 / 0.26 |
+| `mushroom`, U1 | 21.80 / 22.63 / 21.43 (-1.7%) | 1.91 / 1.90 / 1.91 |
+| `mushroom`, Centauri Carbon | 19.27 / 20.07 / 19.04 (-1.2%) | 2.90 / 2.90 / 2.90 |
+| `mushroom`, X1C | 23.52 / 24.34 / 23.83 (+1.3%) | 3.00 / 2.99 / 3.00 |
+| `table`, U1 | 7.62 / 8.13 / 7.59 (-0.4%) | 4.15 / 4.14 / 4.12 |
+| `table`, Centauri Carbon | 6.94 / 6.84 / 6.91 (-0.5%) | 4.87 / 4.77 / 4.87 |
+| `table`, X1C | 8.11 / 8.46 / 8.21 (+1.3%) | 5.37 / 5.52 / 5.46 |
+
+The tips are the reference's (41 of 41 on the U1's `bridge`, two of them
+slightly off). Lower down a branch can go into another neighbour than
+there, which is most of what is left. On the 3DBenchy it does so from
+the third layer under the deck, and the branches run into the hull's
+walls elsewhere: 7.7% less support on the U1, 3.8% less on the X1C and
+4% more on the Centauri Carbon.
+Of 40 random cases over twelve tree and support settings 33 came out the
+same, four had 3 to 7% more or less support, and three the reference
+refuses: a tip thinner than the support's line, which is laid here.
 
 Normal supports called for by paint are dense at the top wherever the
 overhang goes more than 0.6 of a line past the layer below, as any are.

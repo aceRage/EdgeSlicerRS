@@ -239,8 +239,14 @@ const SILENT: &[Silent] = &[
     // PreCoolingInjector.cpp and GCodeProcessor.cpp. The reference also
     // takes a printer of one extruder and more than one rack nozzle so
     // (PrintConfig.cpp `hotend_as_extruder`); that is said by its rack
-    // settings.
-    silent("handle_hotend_as_extruder", Is("0")),
+    // settings. How far an idle hotend may cool there is
+    // `min_temperature_when_ec` (PreCoolingInjector.cpp l.948; 80 on the
+    // P3C's filaments); on an H2D the reference does not read it.
+    gate(
+        "handle_hotend_as_extruder",
+        Is("0"),
+        &["min_temperature_when_ec"],
+    ),
     // Support.
     // Stabilizers.cpp: read here only to keep vase mode and arranging
     // right; no stabilizer is built.
@@ -380,18 +386,6 @@ const SILENT: &[Silent] = &[
     // Walls.
     // PrintObject.cpp: walls alone on the layers above a real top surface.
     gate("resin_rim_layers", Is("0"), &["resin_rim_wall_loops"]),
-    // FineDetail.cpp, WallToolPaths.cpp l.69: narrower Arachne lines.
-    gate(
-        "fine_detail",
-        Is("off"),
-        &[
-            "fine_detail_speed",
-            "thin_feature_line_width",
-            "thin_feature_min_size",
-        ],
-    ),
-    silent("min_even_wall_line_width", Is("0%")),
-    silent("min_odd_wall_line_width", Is("0%")),
     // PerimeterGenerator.cpp l.346.
     silent("offset_layers", Is("0")),
 ];
@@ -716,9 +710,6 @@ mod tests {
             "bed_mesh_max",
             "bed_mesh_min",
             "bed_mesh_probe_distance",
-            "brim_ears_detection_length",
-            "brim_ears_max_angle",
-            "brim_ears_outer_only",
             "dithering_local_z_direct_multicolor",
             "dithering_local_z_infill",
             "dithering_local_z_whole_objects",
@@ -791,7 +782,6 @@ mod tests {
             "compatible_prints",
             "compatible_prints_condition",
             "default_filament_colour",
-            "delta_temperature",
             "enable_filament_dynamic_map",
             "extruder_ams_count",
             "extruder_colour",
@@ -834,7 +824,6 @@ mod tests {
             "pellet_modded_printer",
             "post_process",
             "preferred_orientation",
-            "preheat_steps",
             "preset_name",
             "preset_names",
             "print_extruder_id",
@@ -879,10 +868,6 @@ mod tests {
             "prime_tower_side_scrape_wall_gap",
             "prime_tower_tail_slowdown_volume",
             "prime_tower_tail_speed_factor",
-            "prime_tower_wipe_distance",
-            "prime_tower_wipe_speed",
-            "single_extruder_multi_material_priming",
-            "wait_for_temp_on_wipe_tower",
             "wipe_tower_cone_angle",
             "wipe_tower_interface_trigger",
             "z_hop_when_prime",
