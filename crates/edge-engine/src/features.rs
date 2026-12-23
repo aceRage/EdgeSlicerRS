@@ -174,9 +174,10 @@ impl Features {
 
     /// A feature that names a filament the print has not goes to the
     /// first, or to what it follows (`region_config_from_model_volume`).
-    /// Not as the reference, a filament a model is given that the print
-    /// has not stays, for the G-code to be refused over, where the
-    /// reference prints the model in the first without a word.
+    /// A filament a model is given that the project has not was taken back,
+    /// and said, before this ([`crate::missing_filaments`]); one that is
+    /// here still is of settings that do not agree on their filaments, and
+    /// stays, for the G-code to be refused over.
     pub(crate) fn within(mut self, count: usize) -> Self {
         let given = self.given;
         for key in KEYS {
@@ -631,7 +632,8 @@ mod tests {
         ];
         let features = part(&plate("{}"), (Some(2), &named), (None, &[])).within(3);
         assert_eq!(features.fill(), [1, 3, 2, 2]);
-        // The filament a model is given is not put right in silence.
+        // The filament a model is given is put right, and said, before this
+        // (`crate::missing_filaments`).
         let given = part(&plate("{}"), (Some(5), &[]), (None, &[])).within(3);
         assert_eq!(given, Features::all_in(5));
     }

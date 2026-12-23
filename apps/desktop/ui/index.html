@@ -493,6 +493,19 @@
   </form>
 </dialog>
 
+<!-- Deleting a filament that is used: where, and what prints there then. -->
+<dialog id="filament-gone">
+  <form method="dialog">
+    <h2 id="filament-gone-title"></h2>
+    <p id="filament-gone-text"></p>
+    <dl id="filament-gone-uses" class="uses"></dl>
+    <div class="row end">
+      <button type="submit" value="ok" class="primary" id="filament-gone-ok"></button>
+      <button type="submit" value="cancel" id="filament-gone-cancel"></button>
+    </div>
+  </form>
+</dialog>
+
 <!-- Saving a project, and closing one with unsaved changes: up to three answers. -->
 <dialog id="save-ask" aria-labelledby="save-ask-title">
   <form method="dialog">

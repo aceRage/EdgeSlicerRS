@@ -979,6 +979,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     negative: negative.filter(|mesh| !mesh.triangles.is_empty()).cloned(),
                     filament,
                     given: true,
+                    of_object: None,
                     part: None,
                     object: Some(at),
                     negative_cut: cut.as_ref().and_then(|_| {
@@ -7254,6 +7255,7 @@ mod tests {
             negative: None,
             filament,
             given: true,
+            of_object: None,
             part: None,
             object: Some(object),
             negative_cut: None,

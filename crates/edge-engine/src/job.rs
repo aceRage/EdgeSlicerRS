@@ -312,6 +312,14 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         chosen.process.as_ref().map(|(_, settings)| settings),
         project_settings.as_ref(),
     )?;
+    // What is given a filament the project does not have prints in one it
+    // has, before anything counts the filaments. A model that says nothing
+    // of its filaments has as many as it prints in.
+    let named = chosen.filaments.len();
+    let has = (project_settings.as_ref())
+        .and_then(crate::missing_filaments::project_has)
+        .map(|own| own.max(named));
+    let missing = has.map(|has| crate::missing_filaments::settle(&mut loaded, has));
     // The highest-numbered filament anything is printed in.
     let filaments = loaded
         .bodies
@@ -319,7 +327,7 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
         .map(|body| body.filament)
         .max()
         .unwrap_or(1);
-    let mut remarks = Vec::new();
+    let mut remarks = missing.unwrap_or_default();
     for kind in &loaded.unread_paint {
         remarks.push(format!(
             "the project has {kind} painted on it, which is not followed: the settings alone decide"
@@ -331,7 +339,6 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
                 .to_owned(),
         );
     }
-    let named = chosen.filaments.len();
     // As many filaments as the model prints in or presets were named for.
     let described = filaments.max(named);
     let filament = chosen.filaments.last().map(|(last, _)| {
@@ -596,6 +603,9 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
                 set_entry(&mut settings, key, index, count, value);
             }
         }
+    }
+    if let Some(has) = has {
+        remarks.extend(crate::missing_filaments::said(&settings, &loaded, has));
     }
     // Vase mode forces its settings over everything, what was set by
     // hand too, as the reference's command line normalizes the config
@@ -871,6 +881,7 @@ mod tests {
             negative: None,
             filament: 2,
             given: true,
+            of_object: None,
             part: None,
             object: None,
             cut: None,

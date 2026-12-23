@@ -420,6 +420,12 @@ impl ModelObject {
     fn default_filament(&self) -> usize {
         self.filament.unwrap_or(1)
     }
+
+    /// The filament a part of it prints in, in a project that has `count`
+    /// of them (`crate::missing_filaments`).
+    pub(crate) fn prints(&self, part: &Part, count: Option<usize>) -> usize {
+        crate::missing_filaments::given(part.own_filament, self.filament, count).unwrap_or(1)
+    }
 }
 
 /// One copy of an object (the reference's instance): where it stands.
@@ -713,7 +719,7 @@ impl Model {
                 PlateInfo {
                     id: plate.id,
                     name: plate.name.clone(),
-                    filaments: filaments_of(on.iter().map(|(object, _)| &*object.shape)),
+                    filaments: filaments_of(on.iter().map(|(object, _)| *object), self.own_count()),
                     objects: on.iter().map(|(object, _)| object.name.clone()).collect(),
                 }
             })
@@ -734,16 +740,21 @@ impl Model {
                     .any(|plate| plate.order.contains(&copy.id))
         };
         filaments_of(
-            self.objects
-                .iter()
-                .filter(|object| {
-                    object
-                        .copies
-                        .iter()
-                        .any(|copy| copy.printable && on_a_plate(copy))
-                })
-                .map(|object| &*object.shape),
+            self.objects.iter().filter(|object| {
+                object
+                    .copies
+                    .iter()
+                    .any(|copy| copy.printable && on_a_plate(copy))
+            }),
+            self.own_count(),
         )
+    }
+
+    /// How many filaments its settings give it; none where they say
+    /// nothing of any.
+    pub(crate) fn own_count(&self) -> Option<usize> {
+        self.underlying()
+            .and_then(|own| crate::missing_filaments::project_has(own))
     }
 
     /// What the slice of a plate depends on; of the whole model for one
@@ -2412,20 +2423,22 @@ fn free_place(
 }
 
 /// The filaments some shapes print in, counting the colours painted on
-/// them, by number from 1, in order.
-fn filaments_of<'a>(shapes: impl Iterator<Item = &'a Shape>) -> Vec<usize> {
+/// them, by number from 1, in order. What is set to or painted in one past
+/// the `count` the project has prints otherwise
+/// (`crate::missing_filaments`).
+fn filaments_of<'a>(
+    objects: impl Iterator<Item = &'a ModelObject>,
+    count: Option<usize>,
+) -> Vec<usize> {
+    let has = 1..=count.unwrap_or(usize::MAX);
     let mut used: Vec<usize> = Vec::new();
-    for shape in shapes {
-        for part in shape.printed() {
-            used.push(part.filament);
-            if let Some(paint) = &part.paint {
-                used.extend(
-                    paint
-                        .iter()
-                        .map(|facet| usize::from(facet.filament))
-                        .filter(|filament| *filament > 0),
-                );
-            }
+    for object in objects {
+        for part in object.shape.printed() {
+            let paint = (part.paint.iter())
+                .flat_map(|paint| paint.iter())
+                .map(|facet| usize::from(facet.filament));
+            used.extend(paint.filter(|filament| has.contains(filament)));
+            used.push(object.prints(part, count));
         }
     }
     used.sort_unstable();

@@ -393,8 +393,15 @@ impl Session {
         made
     }
 
-    /// Selectors for the printed parts of a shape, loaded with its paint.
-    fn painted_parts(&self, shape: &Shape, kind: PaintKind, max_state: u8) -> Vec<Painted> {
+    /// Selectors for the printed parts of an object, loaded with its paint.
+    fn painted_parts(
+        &self,
+        model: &edge_engine::Model,
+        object: &edge_engine::ModelObject,
+        kind: PaintKind,
+        max_state: u8,
+    ) -> Vec<Painted> {
+        let shape = object.shape();
         shape
             .parts()
             .iter()
@@ -413,7 +420,7 @@ impl Session {
                     id: *id,
                     transform: Affine::from_transform(&part.transform),
                     mirrored: part.transform.is_mirrored(),
-                    filament: part.filament,
+                    filament: model.part_filament(object, part),
                     mesh: part.mesh.clone(),
                     tree,
                     selector,
@@ -451,7 +458,7 @@ impl Session {
             PaintKind::FuzzySkin => 1,
             PaintKind::Color => filaments,
         };
-        let parts = self.painted_parts(object.shape(), kind, max_state);
+        let parts = self.painted_parts(&file.model, object, kind, max_state);
         if parts.is_empty() {
             return Err("the object has no printed part to paint".into());
         }
@@ -553,7 +560,8 @@ impl Session {
             .ok_or("the object painted is gone")?;
         let mut all = op == "refresh" || args.get("all").and_then(Value::as_bool) == Some(true);
         if !Arc::ptr_eq(object.shape(), &painter.shape) {
-            painter.parts = self.painted_parts(object.shape(), painter.kind, painter.max_state);
+            painter.parts =
+                self.painted_parts(&file.model, object, painter.kind, painter.max_state);
             painter.shape = object.shape().clone();
             painter.fill_part = None;
             all = true;

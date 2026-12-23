@@ -414,13 +414,18 @@ impl PartKept {
 /// The settings of an object, a part or a height range that name a
 /// filament, 0 being "default" (MixedFilamentConfigRemap.hpp
 /// `remap_model_config_filament_ids`): `extruder` and the feature filaments.
-const FILAMENT_KEYS: [&str; 6] = [
+const FILAMENT_KEYS: [&str; 11] = [
     "extruder",
     "wall_filament",
+    "outer_wall_filament",
     "sparse_infill_filament",
     "solid_infill_filament",
+    "top_surface_filament",
+    "bottom_surface_filament",
+    "ironing_filament",
     "support_filament",
     "support_interface_filament",
+    "brim_filament_id",
 ];
 
 /// Entries with the filaments they name renumbered by `map` (old number
