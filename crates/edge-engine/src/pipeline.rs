@@ -6808,7 +6808,7 @@ fn wall_filaments(
         all.extend(number("outer_wall_filament"));
     };
     for object in own {
-        let theirs: Vec<(&Body, ([f32; 3], [f32; 3]))> = (bodies.iter())
+        let theirs: Vec<_> = (bodies.iter())
             .filter(|body| body.object == Some(object.object))
             .filter_map(|body| Some((body, body.solid.bounds()?)))
             .collect();
