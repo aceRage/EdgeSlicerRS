@@ -380,18 +380,6 @@ const SILENT: &[Silent] = &[
     // Walls.
     // PrintObject.cpp: walls alone on the layers above a real top surface.
     gate("resin_rim_layers", Is("0"), &["resin_rim_wall_loops"]),
-    // FineDetail.cpp, WallToolPaths.cpp l.69: narrower Arachne lines.
-    gate(
-        "fine_detail",
-        Is("off"),
-        &[
-            "fine_detail_speed",
-            "thin_feature_line_width",
-            "thin_feature_min_size",
-        ],
-    ),
-    silent("min_even_wall_line_width", Is("0%")),
-    silent("min_odd_wall_line_width", Is("0%")),
     // PerimeterGenerator.cpp l.346.
     silent("offset_layers", Is("0")),
 ];
