@@ -8549,3 +8549,42 @@ fn reprapfirmware_has_its_own_words_for_a_nozzles_temperature() {
         "{text}"
     );
 }
+
+/// With a tool for each filament every filament's end G-code is run at the
+/// end, each told which it is, and the printer's own is told the one in
+/// use; with one nozzle for all of them, only the loaded one's (GCode.cpp
+/// `_do_export`).
+#[test]
+fn every_filament_of_a_toolchanger_is_ended() {
+    let ended = |single_nozzle: bool| -> Vec<String> {
+        let mut settings = two_tools(Some("T[next_extruder]")).map(|tool| PrintSettings {
+            filaments: 3,
+            filament_end_gcode: Some("; ends [filament_extruder_id] [current_filament_id]".into()),
+            machine_end_gcode: Some("; the end [current_filament_id]".into()),
+            single_nozzle,
+            standby_temperature_delta: None,
+            ..tool
+        });
+        // The third prints nothing: the lists alone say what it has.
+        let listed = ["", "", "; ends the third, [filament_extruder_id]"];
+        for tool in &mut settings {
+            let listed = listed.map(|code| Value::Text(code.into()));
+            (tool.variables).set_list("filament_end_gcode", listed.to_vec());
+        }
+        let text = in_filaments(&[&[0], &[0]], &settings).0;
+        (text.lines())
+            .filter(|line| line.starts_with("; ends") || line.starts_with("; the end"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        ended(false),
+        [
+            "; ends 0 0",
+            "; ends 1 1",
+            "; ends the third, 2",
+            "; the end 0"
+        ]
+    );
+    assert_eq!(ended(true).len(), 2);
+}

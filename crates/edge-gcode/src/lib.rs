@@ -8422,20 +8422,22 @@ impl Writer<'_> {
         if s.pre_heats() {
             writeln!(self.out, "{}", pre_heating::END_START)?;
         }
-        if s.bambu && s.plate.nozzles.is_some() && !s.single_nozzle {
-            // Two nozzles: every filament's end G-code in turn, each told
-            // which it is, the loaded one's for the end G-code after
-            // (GCode.cpp `_do_export`, a printer that is not
-            // `single_extruder_multi_material`). The reference does the
-            // same for every such printer (the U1 too); only here so far.
+        if !s.single_nozzle && s.filaments > 1 {
+            // A nozzle to each filament: every filament's end G-code in
+            // turn, each told which it is, the loaded one's for the end
+            // G-code after (GCode.cpp `_do_export`, a printer that is not
+            // `single_extruder_multi_material`).
             let active = self.state.tool;
             for filament in 0..s.filaments.max(1) {
-                let own = self
-                    .all
-                    .get(filament)
-                    .unwrap_or(&self.all[self.all.len() - 1]);
-                if let Some(template) = &own.filament_end_gcode {
-                    let template = template.clone();
+                // One past the last that prints is known by the lists alone.
+                let template = match self.all.get(filament) {
+                    Some(own) => own.filament_end_gcode.clone(),
+                    None => (s.variables.list("filament_end_gcode"))
+                        .and_then(|all| all.get(filament).or(all.last()))
+                        .map(ToString::to_string)
+                        .filter(|template| !template.trim().is_empty()),
+                };
+                if let Some(template) = template {
                     for name in ["filament_extruder_id", "current_filament_id"] {
                         self.variables.set(name, Value::Int(filament as i64));
                     }
