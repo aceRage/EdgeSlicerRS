@@ -3199,6 +3199,11 @@ provided stops the export with the variable's name.
   and U1 the tower's filament is within 0.1 % of the reference's, and
   layer times within the tolerance. Over a raft the port also fills the
   gap under the object, where the reference's tower has a 0.2 mm hole.
+  Which prints are of one filament is asked after the supports are
+  matched to what they touch (`support_filament_matching`): an object in
+  filament 1 with another chosen for its supports is one, and is given
+  the tower too. The reference counts the filament chosen, which is laid
+  nowhere, for the tower alone: it evens the layers and lays none.
 - Acceleration limits for Klipper are written with both `ACCEL_TO_DECEL`
   and `MINIMUM_CRUISE_RATIO`, as the reference writes them: current
   Klipper reads only the second.
