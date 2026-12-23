@@ -1697,7 +1697,9 @@ Known gap: typed settings (values are text until a stage needs them).
     `tree_support_auto_brim`, `tree_support_brim_width` and
     `support_base_pattern`, and stand on a raft of their own kind. How
     many dense layers they have is the object's to say for all its parts,
-    as in the reference; a part's own number is a note.
+    and stripes woven into them (`support_interface_interlock`) are in the
+    object's interface filament, as in the reference; a part's own number
+    is a note.
   - Rafts (`raft_layers`), with supports or without, on the whole plate
     or under one object while another stands on the bed beside it
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).

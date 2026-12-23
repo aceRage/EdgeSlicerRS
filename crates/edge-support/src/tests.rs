@@ -1861,6 +1861,49 @@ fn older_trees_go_by_the_objects_dense_layers() {
     }
 }
 
+/// Their woven stripes are in the object's own filament, the rest of a
+/// part's dense layers in the part's (TreeSupport.cpp
+/// `generate_toolpaths`, `interlock_roof`).
+#[test]
+fn an_older_trees_woven_stripes_are_in_the_objects_filament() {
+    let object = SupportSettings {
+        interface_top_layers: 4,
+        interface_filament: 2,
+        interlock: Some(crate::Interlock {
+            layers: 2,
+            lines: 2,
+        }),
+        ..older("tree_hybrid")
+    };
+    let own = SupportSettings {
+        interface_filament: 3,
+        ..object.clone()
+    };
+    let found = halved(&object, own);
+    // Clear of where the two meet by a millimetre.
+    let filaments = |layer: usize, right: bool| {
+        let mut found: Vec<u32> = (found[layer].iter())
+            .filter(|path| path.role == Role::SupportInterface)
+            .filter(|path| {
+                let away = |point: &Point2| if right { point.x } else { -point.x };
+                path.points.iter().any(|point| away(point) > scaled(1.0))
+            })
+            .map(|path| path.part)
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    };
+    for whole in [45, 48] {
+        assert_eq!(filaments(whole, false), [2], "layer {whole}");
+        assert_eq!(filaments(whole, true), [3], "layer {whole}");
+    }
+    for woven in [46, 47] {
+        assert_eq!(filaments(woven, false), [2], "layer {woven}");
+        assert!(filaments(woven, true).contains(&2), "layer {woven}");
+    }
+}
+
 /// The bodies of the older trees shelter the moves between their lines,
 /// each its own; the dense layers and a raft's layers shelter none.
 #[test]
