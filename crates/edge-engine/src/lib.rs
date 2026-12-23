@@ -18,6 +18,7 @@ mod brim_widths;
 mod by_object;
 pub mod calib;
 mod clock;
+mod connected;
 mod contour;
 pub mod curved;
 pub mod drawn;

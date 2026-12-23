@@ -204,6 +204,12 @@ pub struct InfillSettings {
     /// Whether fill turns with the object it is in
     /// (`align_infill_direction_to_model`).
     pub align_to_model: bool,
+    /// Whether fill is laid about each connected body of an object by
+    /// itself (`separated_infills`).
+    pub separated: bool,
+    /// What the curves of tops and bottoms are laid about
+    /// (`center_of_surface_pattern`).
+    pub centre: crate::SurfaceCentre,
     /// Whether 3D honeycomb's cells are closed at the top
     /// (`infill_complete_top`).
     pub closed_tops: bool,
@@ -463,6 +469,8 @@ impl Default for InfillSettings {
             lateral_lattice_angles: (-45.0, 45.0),
             infill_shift_step: 0.4,
             align_to_model: false,
+            separated: false,
+            centre: crate::SurfaceCentre::Surface,
             closed_tops: false,
             mirrored: false,
             locked: None,
@@ -706,6 +714,7 @@ impl InfillSettings {
         }
         // Fill.cpp `group_fills`, "Align infill angle to model".
         let align_to_model = flag("align_infill_direction_to_model", false)?;
+        let separated = flag("separated_infills", false)?;
         // Adaptive and support cubic stand on their corners however the
         // fill is turned, and lightning grows as it must.
         let turns = |key: &str| -> (Option<crate::TurnTemplate>, Option<String>) {
@@ -960,18 +969,18 @@ impl InfillSettings {
             }
             _ => None,
         };
-        // A spiral turns about the middle of each surface; the reference
-        // can lay a top's and a bottom's about the object's or the plate's
+        // A spiral turns about the middle of each surface, or a top's and a
+        // bottom's about the body's or the object's
         // (FillPlanePath.cpp `_fill_surface_single`; a Hilbert curve is laid
         // from that box's corner).
         let centre = settings
             .text("center_of_surface_pattern")
             .unwrap_or("each_surface");
-        if centre != "each_surface" && (top_lines.curve.or(bottom_lines.curve)).is_some() {
-            unsupported.push(format!(
-                "center_of_surface_pattern \"{centre}\": each surface's curve is laid about that surface's own middle"
-            ));
-        }
+        let centre = match centre {
+            "each_model" => crate::SurfaceCentre::Model,
+            "each_assembly" => crate::SurfaceCentre::Assembly,
+            _ => crate::SurfaceCentre::Surface,
+        };
         // One pattern over the whole surface (Fill.cpp `group_fills`,
         // PrintConfig.hpp `is_global_fill_pattern`): straight lines that are
         // not `monotonic` are swept across the holes, and what is laid along
@@ -1151,6 +1160,8 @@ impl InfillSettings {
                     .unwrap_or(defaults.lateral_lattice_angles.1),
             ),
             align_to_model,
+            separated,
+            centre,
             closed_tops,
             mirrored,
             locked,
@@ -1591,6 +1602,28 @@ impl InfillSettings {
         })
     }
 
+    /// Whether some fill goes by the connected bodies of an object.
+    pub fn goes_by_body(&self) -> bool {
+        self.by_body() != (false, false) || self.centre == crate::SurfaceCentre::Model
+    }
+
+    /// Which of the sparse and the inner solid fill is laid about each
+    /// connected body by itself: patterns that lie by the object and not by
+    /// the surface they fill (PrintConfig.hpp `is_separable_infill_pattern`).
+    fn by_body(&self) -> (bool, bool) {
+        let by_surface = matches!(
+            self.pattern,
+            Pattern::Concentric
+                | Pattern::AdaptiveCubic
+                | Pattern::SupportCubic
+                | Pattern::Lightning
+        );
+        (
+            self.separated && !by_surface,
+            self.separated && self.solid_loops.is_none(),
+        )
+    }
+
     /// Which way a bridge is laid over sparse fill that runs at `direction`,
     /// in degrees. (For 3D honeycomb and cross hatch the reference goes by
     /// `infill_direction` where a template turns the fill, which then says
@@ -1864,6 +1897,8 @@ impl InfillSettings {
                 self.lateral_lattice_angles.1.to_radians(),
             ),
             align_to_model: self.align_to_model,
+            by_body: self.by_body(),
+            centre: self.centre,
             closed_tops: self.closed_tops,
             mirrored: self.mirrored,
             locked: self.locked,
@@ -2251,15 +2286,28 @@ mod tests {
             other.under_top.map(|lines| lines.curve),
             Some(Some(Curve::Hilbert))
         );
-        // About another middle than each surface's own: said.
-        for pattern in ["top_surface_pattern", "bottom_surface_pattern"] {
-            let set = format!(
-                r#"{{"{pattern}": "octagramspiral", "center_of_surface_pattern": "each_model"}}"#
-            );
-            let said = read(&set).unwrap().unsupported;
-            assert_eq!(said.len(), 1);
-            assert!(said[0].starts_with("center_of_surface_pattern"));
+        // About another middle than each surface's own, where asked.
+        for (asked, centre) in [
+            ("each_surface", crate::SurfaceCentre::Surface),
+            ("each_model", crate::SurfaceCentre::Model),
+            ("each_assembly", crate::SurfaceCentre::Assembly),
+        ] {
+            let set = read(&format!(
+                r#"{{"top_surface_pattern": "octagramspiral", "center_of_surface_pattern": "{asked}"}}"#
+            ))
+            .unwrap();
+            assert!(set.unsupported.is_empty(), "{:?}", set.unsupported);
+            assert_eq!(set.params(0.2, false).unwrap().centre, centre);
+            assert_eq!(set.goes_by_body(), asked == "each_model");
         }
+        // Patterns that go by the surface have no bodies to go by.
+        let separated = |pattern: &str| {
+            let set =
+                format!(r#"{{"sparse_infill_pattern": "{pattern}", "separated_infills": "1"}}"#);
+            read(&set).unwrap().params(0.2, false).unwrap().by_body
+        };
+        assert_eq!(separated("gyroid"), (true, true));
+        assert_eq!(separated("concentric"), (false, true));
         // The calibration's order gives way to an order set by hand, as
         // in the reference.
         assert!(!outward.flow_calib_order);

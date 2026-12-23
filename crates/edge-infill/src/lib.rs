@@ -44,8 +44,8 @@ pub use concentric::{Follow, LoopOrder, Loops};
 pub use counterbore::bridge_counterbores;
 pub use curves::Curve;
 pub use fill::{
-    FillError, FillParams, Frame, GapFillTarget, SolidLines, append_parts, fill, fill_from,
-    fill_layer, fill_under_tops, fill_within,
+    FillError, FillParams, Frame, GapFillTarget, SolidLines, SurfaceCentre, append_parts, fill,
+    fill_from, fill_layer, fill_under_tops, fill_within,
 };
 pub use growth::{Growth, GrowthDirection};
 pub use internal_bridges::{

@@ -754,6 +754,7 @@ mod tests {
             origin: Point2 { x: 0, y: 0 },
             bounds: None,
             turned: 0.0,
+            body: None,
         };
         let how = |lines: f64| OctreeSpacing {
             lines,

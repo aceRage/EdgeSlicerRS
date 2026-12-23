@@ -1189,6 +1189,7 @@ mod tests {
                 origin: Point2::default(),
                 bounds: None,
                 turned: 0.0,
+                body: None,
             },
             heights: vec![0.2; sparse.len()],
             sparse,
@@ -1360,6 +1361,7 @@ mod tests {
             origin: at(50.0, 50.0),
             bounds: None,
             turned: 0.0,
+            body: None,
         };
         let path = vec![at(3.0, 0.0), at(1.0, 0.0), at(0.0, 0.0)];
         let short = vec![at(0.0, 0.1), at(0.0, 0.0)];

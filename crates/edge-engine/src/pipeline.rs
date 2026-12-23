@@ -311,6 +311,7 @@ fn frame_of(
             origin: middle,
             bounds: Some((low, high)),
             turned: turns.get(at).copied().unwrap_or(0.0),
+            body: None,
         })
 }
 
@@ -2948,6 +2949,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 origin: middle,
                 bounds: None,
                 turned: 0.0,
+                body: None,
             })
         };
         // A bare model is one object, all its bodies together.
@@ -2969,6 +2971,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             origin,
                             bounds,
                             turned,
+                            body: None,
                         },
                         mesh,
                     )
@@ -2991,6 +2994,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     origin,
                     bounds: Some((low, high)),
                     turned: 0.0,
+                    body: None,
                 })
                 .chain(objects.is_empty().then(|| place(None)))
                 .collect::<Vec<_>>(),
@@ -3044,8 +3048,25 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             Ok(params)
         };
-        let frame =
-            |surface: &edge_infill::Surface| place(surface.area.contour.points.first().copied());
+        // Where fill is laid about each body of an object by itself.
+        let connected = if stages.iter().any(|stage| stage.infill.goes_by_body()) {
+            let object_of = |point: Point2| {
+                let frame = frame_of(&middles, &[], Some(point))?;
+                (middles.iter()).position(|&(low, high, middle)| {
+                    middle == frame.origin && frame.bounds == Some((low, high))
+                })
+            };
+            Some(crate::connected::Bodies::of(&outlines, &object_of)?)
+        } else {
+            None
+        };
+        let frame_on = |index: usize| {
+            let (place, connected) = (&place, &connected);
+            move |surface: &edge_infill::Surface| edge_infill::Frame {
+                body: (connected.as_ref()).and_then(|bodies| bodies.body(index, &surface.area)),
+                ..place(surface.area.contour.points.first().copied())
+            }
+        };
         // Solid over sparse fill is laid as a bridge across it, run out to
         // the sparse lines beneath that carry it: those lines are laid for
         // this as they will be laid, from each layer's sparse surfaces as
@@ -3090,7 +3111,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         &reinforced[index],
                         number(index),
                         &params,
-                        &frame,
+                        &frame_on(index),
                         &[],
                     )?
                     .into_iter()
@@ -3229,7 +3250,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     &[],
                                     number(index) / fill.layers,
                                     &params,
-                                    &frame,
+                                    &frame_on(index),
                                     &walls_by[filament][index].infill_no_overlap,
                                 )
                                 .map_err(|e| e.to_string())
@@ -3271,7 +3292,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         &surfaces,
                         number(index) / combined.layers,
                         &params,
-                        &frame,
+                        &frame_on(index),
                         &[],
                     )
                     .map_err(|e| e.to_string())?;
@@ -3347,7 +3368,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         &reinforced[index],
                         number(index),
                         &params,
-                        &frame,
+                        &frame_on(index),
                         // What is inside this filament's walls on the layer,
                         // for the fill's own gap fill.
                         &walls_by[filament][index].infill_no_overlap,
@@ -3369,7 +3390,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     &reinforced[index],
                     number(index),
                     &params,
-                    &frame,
+                    &frame_on(index),
                     &no_overlap,
                 )
                 .map_err(|e| e.to_string())?;

@@ -331,7 +331,6 @@ const SILENT: &[Silent] = &[
     ),
     // Fill.
     // PrintObject.cpp l.554.
-    silent("separated_infills", Is("0")),
     // CurvedTops.cpp: top surfaces bent to follow the model's slope.
     gate(
         "curved_tops_enabled",
