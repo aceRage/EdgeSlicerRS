@@ -3536,24 +3536,22 @@ impl Writer<'_> {
             }
         }
         // Pull the filament well back, wiping first as for any retraction.
-        if self.state.primed && s.retract_length_toolchange > 0.0 {
+        let length = self.change_retraction();
+        if self.state.primed && length > 0.0 {
             if !rammed {
                 // The whole of it is the change's retraction, the wipe
                 // included (GCode.cpp `set_extruder`, `retract(true)`,
                 // `retract_for_toolchange`), not the usual one with more
                 // after; on Bambu's tower too (`append_tcr`).
-                self.retract_by(s.retract_length_toolchange, false)?;
+                self.retract_by(length, false)?;
             } else {
                 self.retract(false)?;
             }
-            let more = s.retract_length_toolchange - self.state.retracted_length;
+            let more = length - self.state.retracted_length;
             if more > 0.0 {
-                self.feed(s.retraction_speed);
-                let feed_word = self.feed_word();
-                writeln!(self.out, "G1 E-{more:.5}{feed_word}")?;
+                self.pull_back(more)?;
                 self.state.retracted = true;
-                self.state.retracted_length = s.retract_length_toolchange;
-                self.spend(more / s.retraction_speed);
+                self.state.retracted_length = length;
             }
             self.state.restart_extra = s.retract_restart_extra_toolchange;
         }
@@ -4670,11 +4668,13 @@ impl Writer<'_> {
             } else {
                 s.retraction_speed
             };
-            there.push_str(&format!(
-                "G1 E-{length:.5} F{:.0}\n",
-                feed(s.retraction_speed)
-            ));
-            unretract = format!("G1 E{length:.5} F{:.0}\n", feed(back_speed));
+            (there, unretract) = match s.firmware_retraction {
+                Some([retract, unretract]) => (format!("{retract}\n"), format!("{unretract}\n")),
+                None => (
+                    format!("G1 E-{length:.5} F{:.0}\n", feed(s.retraction_speed)),
+                    format!("G1 E{length:.5} F{:.0}\n", feed(back_speed)),
+                ),
+            };
         }
         let lift = park_z > head_z + 1e-4;
         if lift {
@@ -6170,14 +6170,11 @@ impl Writer<'_> {
         let length = self.retraction_length();
         let pulled = !self.state.retracted && self.state.primed && length > 0.0;
         if pulled {
-            self.feed(s.retraction_speed);
-            let feed_word = self.feed_word();
-            writeln!(self.out, "G1 E-{length:.5}{feed_word}")?;
+            self.pull_back(length)?;
             self.state.retracted = true;
             self.state.retracted_length = length;
             self.state.restart_extra = s.retract_restart_extra;
             self.state.summary.retractions += 1;
-            self.spend(length / s.retraction_speed);
         }
         self.state.pending_lift = None;
         if self.state.height != Some(z) {
@@ -8020,11 +8017,38 @@ impl Writer<'_> {
     }
 
     /// The filament's retraction length, or what a calibration has set in
-    /// its place.
+    /// its place. A retraction the firmware makes is as long as it likes:
+    /// 1 stands for it here, whatever the profile's length, which may be 0
+    /// (GCodeWriter.cpp `_retract`).
     fn retraction_length(&self) -> f64 {
+        if self.settings.firmware_retraction.is_some() {
+            return 1.0;
+        }
         self.state
             .calibration_retraction
             .unwrap_or(self.settings.retraction_length)
+    }
+
+    /// How far the filament is pulled back before a change of tool.
+    fn change_retraction(&self) -> f64 {
+        match self.settings.firmware_retraction {
+            Some(_) => 1.0,
+            None => self.settings.retract_length_toolchange,
+        }
+    }
+
+    /// Pulls the filament back by `length` mm where the head stands, or
+    /// has the firmware do it, by its own length and in its own time.
+    fn pull_back(&mut self, length: f64) -> io::Result<()> {
+        let s = self.settings;
+        if let Some([retract, _]) = s.firmware_retraction {
+            return writeln!(self.out, "{retract}");
+        }
+        self.feed(s.retraction_speed);
+        let feed_word = self.feed_word();
+        writeln!(self.out, "G1 E-{length:.5}{feed_word}")?;
+        self.spend(length / s.retraction_speed);
+        Ok(())
     }
 
     /// Counts `length` mm more filament fed by the tool in use (or less,
@@ -8048,12 +8072,9 @@ impl Writer<'_> {
             // The rest of it (Extruder.cpp `retract`).
             let more = total - self.state.retracted_length;
             if more > 1e-4 {
-                self.feed(s.retraction_speed);
-                let feed_word = self.feed_word();
-                writeln!(self.out, "G1 E-{more:.5}{feed_word}")?;
+                self.pull_back(more)?;
                 self.state.retracted_length = total;
                 self.state.restart_extra = s.retract_restart_extra;
-                self.spend(more / s.retraction_speed);
             }
         }
         if self.state.retracted || !self.state.primed || total <= 0.0 {
@@ -8079,7 +8100,9 @@ impl Writer<'_> {
             .sum();
         // How much is pulled back before, during and after the wipe
         // (`calculateWipeRetractionLengths`).
-        let (before, during, after) = if reach > 0.0 {
+        // The firmware's is all made before the wipe (GCode.cpp
+        // `calculateWipeRetractionLengths`).
+        let (before, during, after) = if reach > 0.0 && s.firmware_retraction.is_none() {
             let before = total * s.retract_before_wipe;
             let after = (total * s.retract_after_wipe).min(total - before);
             let rest = total - before - after;
@@ -8095,9 +8118,7 @@ impl Writer<'_> {
             (total, 0.0, 0.0)
         };
         if before > 0.0 {
-            self.feed(s.retraction_speed);
-            let feed_word = self.feed_word();
-            writeln!(self.out, "G1 E-{before:.5}{feed_word}")?;
+            self.pull_back(before)?;
         }
         // Over a line contoured in height the wipe keeps to the line's
         // own height (`contour.rs`).
@@ -8134,16 +8155,13 @@ impl Writer<'_> {
             writeln!(self.out, "{}", self.tags().wipe_end)?;
         }
         if after > 0.0 {
-            self.feed(s.retraction_speed);
-            let feed_word = self.feed_word();
-            writeln!(self.out, "G1 E-{after:.5}{feed_word}")?;
+            self.pull_back(after)?;
         }
         self.state.retracted = true;
         self.state.retracted_length = total;
         // Only with a retraction (Extruder.cpp `retract`).
         self.state.restart_extra = s.retract_restart_extra;
         self.state.summary.retractions += 1;
-        self.spend((before + after) / s.retraction_speed);
 
         if self.lifts() {
             self.state.pending_lift = Some(match s.lift {
@@ -8198,6 +8216,15 @@ impl Writer<'_> {
     /// Pushes back what was retracted, at once.
     fn unretract(&mut self) -> io::Result<()> {
         let s = self.settings;
+        if let (true, Some([_, unretract])) = (self.state.retracted, s.firmware_retraction) {
+            // No more than the firmware pulled back: the extra is its own
+            // setting too.
+            writeln!(self.out, "{unretract}")?;
+            self.state.retracted = false;
+            self.state.retraction_set = false;
+            self.state.retracted_length = 0.0;
+            self.state.restart_extra = 0.0;
+        }
         if self.state.retracted {
             let speed = if s.deretraction_speed > 0.0 {
                 s.deretraction_speed

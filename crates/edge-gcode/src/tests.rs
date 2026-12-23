@@ -8399,3 +8399,46 @@ fn between_copies_and_on_a_tower_a_temperature_is_for_the_nozzle_in_use() {
         "{text}"
     );
 }
+
+/// `use_firmware_retraction`: the firmware's own commands in the place of
+/// every move of the filament alone, with a retraction length of 0 too,
+/// and the wipe after them moves no filament (GCodeWriter.cpp `_retract`,
+/// `unretract`; GCode.cpp `calculateWipeRetractionLengths`).
+#[test]
+fn the_firmware_retracts_where_it_is_asked_to() {
+    let printed = |flavor: &str, length: &str| {
+        let settings = edge_config::Settings::from_json(&format!(
+            r#"{{"use_firmware_retraction": "1", "gcode_flavor": "{flavor}",
+                "retraction_length": ["{length}"], "retract_length_toolchange": ["{length}"],
+                "retraction_minimum_travel": ["1"], "z_hop": ["0.4"], "wipe": ["1"],
+                "wipe_distance": ["2"], "machine_start_gcode": "G28",
+                "change_filament_gcode": "T[next_extruder]",
+                "nozzle_diameter": ["0.4", "0.4"], "filament_diameter": ["1.75", "1.75"]}}"#
+        ))
+        .unwrap();
+        let settings =
+            [0, 1].map(|filament| PrintSettings::for_filament(&settings, filament).unwrap());
+        in_filaments(&[&[0, 1], &[1, 0]], &settings).0
+    };
+    for (flavor, retract, unretract) in [
+        ("marlin2", "G10 ; retract", "G11 ; unretract"),
+        ("machinekit", "G22 ; retract", "G23 ; unretract"),
+    ] {
+        for length in ["0", "0.8"] {
+            let text = printed(flavor, length);
+            let moved = (text.lines())
+                .filter(|line| line.starts_with("G1 E") || line.contains(" E-"))
+                .count();
+            assert_eq!(moved, 0, "{text}");
+            let commands: Vec<&str> = (text.lines())
+                .filter(|line| *line == retract || *line == unretract)
+                .collect();
+            // Never one twice over: a tool left pulled back is given back
+            // when it is taken up again.
+            assert!(commands.len() >= 6, "{text}");
+            assert_eq!(commands[0], retract, "{text}");
+            assert!(text.contains(";WIPE_START"), "{text}");
+            assert!(text.contains("G1 Z0.600"), "{text}");
+        }
+    }
+}

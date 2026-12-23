@@ -187,8 +187,7 @@ impl Writer<'_> {
         }
         self.state.position = Some(ramming.end);
         self.state.wipe_path = ramming.wipe_path.clone();
-        let toolchange = self.settings.retract_length_toolchange;
-        self.retract_by(toolchange, false)?;
+        self.retract_by(self.change_retraction(), false)?;
         Ok(())
     }
 
@@ -206,16 +205,14 @@ impl Writer<'_> {
     ) -> Result<(), GcodeError> {
         let from = self.state.tool;
         let s = self.settings;
-        if self.state.primed && s.retract_length_toolchange > 0.0 {
-            self.retract_by(s.retract_length_toolchange, false)?;
-            let more = s.retract_length_toolchange - self.state.retracted_length;
+        let length = self.change_retraction();
+        if self.state.primed && length > 0.0 {
+            self.retract_by(length, false)?;
+            let more = length - self.state.retracted_length;
             if more > 0.0 {
-                self.feed(s.retraction_speed);
-                let feed_word = self.feed_word();
-                writeln!(self.out, "G1 E-{more:.5}{feed_word}")?;
+                self.pull_back(more)?;
                 self.state.retracted = true;
-                self.state.retracted_length = s.retract_length_toolchange;
-                self.spend(more / s.retraction_speed);
+                self.state.retracted_length = length;
             }
             self.state.restart_extra = s.retract_restart_extra_toolchange;
         }

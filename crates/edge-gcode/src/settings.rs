@@ -470,6 +470,9 @@ pub struct PrintSettings {
     pub change_filament_gcode: Option<String>,
     /// How far a filament is pulled back when its tool is put away.
     pub retract_length_toolchange: f64,
+    /// The firmware pulls the filament back and gives it back by itself
+    /// (`use_firmware_retraction`): the two commands for it.
+    pub firmware_retraction: Option<[&'static str; 2]>,
     /// What a tool waiting its turn is cooled by, when the profile keeps
     /// idle nozzles from oozing; and how long before its turn it is heated
     /// again, in seconds.
@@ -872,6 +875,7 @@ impl Default for PrintSettings {
             filament_end_gcode: None,
             change_filament_gcode: None,
             retract_length_toolchange: 10.0,
+            firmware_retraction: None,
             standby_temperature_delta: None,
             idle_temperature: None,
             preheat_time: 30.0,
@@ -1877,6 +1881,14 @@ impl PrintSettings {
                 "retract_length_toolchange",
                 defaults.retract_length_toolchange,
             )?,
+            firmware_retraction: match (
+                settings.flag("use_firmware_retraction")?.unwrap_or(false),
+                settings.text("gcode_flavor"),
+            ) {
+                (false, _) => None,
+                (true, Some("machinekit")) => Some(["G22 ; retract", "G23 ; unretract"]),
+                (true, _) => Some(["G10 ; retract", "G11 ; unretract"]),
+            },
             standby_temperature_delta: match ooze_prevention {
                 true => Some(settings.float("standby_temperature_delta")?.unwrap_or(-5.0))
                     .filter(|delta| *delta != 0.0),
