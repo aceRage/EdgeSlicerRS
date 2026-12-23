@@ -1022,6 +1022,13 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut landings = Vec::new();
     let mut planes = Vec::with_capacity(count);
     let mut shelter = Vec::with_capacity(count);
+    // What lies under each object's slabs, whose regions are of no other
+    // object (`crate::regions::Regions::set_apart`).
+    let slabs = stages.iter().any(|stage| !stage.ground.is_empty());
+    let mut ground: Vec<Vec<Option<Vec<ExPolygon>>>> = Vec::new();
+    if slabs {
+        ground.resize_with(keys.len(), || Vec::with_capacity(count));
+    }
     let mut supports = Vec::with_capacity(count);
     let mut support_islands = Vec::with_capacity(count);
     let mut support_group = Vec::with_capacity(count);
@@ -1115,11 +1122,15 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             let (mut walls, mut surfaces, mut fills, mut share_of) =
                 (Perimeters::default(), Vec::new(), Vec::new(), Vec::new());
             let mut profiles = edge_contour::LayerProfiles::default();
+            let mut under_slabs = None;
             for &(group, index) in members {
                 let stage = &stages[group];
                 let Some(own) = slot_in(stage, *key) else {
                     continue;
                 };
+                if let Some(theirs) = stage.ground.get(own) {
+                    under_slabs = under_slabs.or_else(|| theirs[index].clone());
+                }
                 share_of.extend(share(stage, own, index));
                 let perimeters = &stage.walls_by[own][index];
                 add_walls(&mut walls, perimeters);
@@ -1146,6 +1157,9 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             walls_by[slot].push(walls);
             surfaces_by[slot].push(surfaces);
             fills_by[slot].push(fills);
+            if slabs {
+                ground[slot].push(under_slabs);
+            }
             if contoured {
                 contours[slot].push(profiles);
             }
@@ -1294,7 +1308,7 @@ fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         body_keys,
         below: (!alike).then_some(below),
         landings,
-        ground: Vec::new(),
+        ground,
     }
 }
 

@@ -2646,12 +2646,21 @@ the slab: the reference lays it one layer high over a gap, since it means
 to put the tower on the layer between and writes nothing there. Where a
 part of the finer nozzle begins again further up, the tower keeps a layer
 for each inside the slab, so that this nozzle purges no higher than it
-prints. Refused by name with such slabs, until they are done: an object printed from both nozzles, a prime tower on a
+prints. Objects, parts, modifiers and height ranges may have settings of
+their own there. An object with a layer height of its own is laid in as many
+of its own layers at a time as its nozzle takes, whatever the plate's
+height, and measured by the finest nozzle that lays walls anywhere on the
+plate; parts of one object lie in the slabs of one ladder, each with its own
+walls (the 0.8 and the 0.4 mm nozzle's plastic within 0.2 % of the
+reference's on 50 plates, heights and tool changes the same, but for the
+layer whose middle is exactly the edge of a height range, which the
+reference gives to the lower side; it does so on any plate). Over a prime
+tower the reference refuses objects of different layer heights on nozzles of
+two sizes, and so does this. Refused by name with such slabs, until they are
+done: an object printed from both nozzles, a prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
-slabs too), supports, a raft, a rotation template for the fill, printing object by object, spiral vase, Z contouring,
-ironing, counterbore bridging, layer heights, supports or a raft of an
-object's own, parts or modifiers with settings of their own in an object
-laid in slabs (parts in several filaments of the larger nozzle are laid),
+slabs too), supports, a raft, a rotation template for the fill, printing
+object by object, spiral vase, Z contouring, ironing, counterbore bridging,
 and a first layer too thin for the larger nozzle. Refused
 there too: an automatic filament map, filaments of one rack on nozzles of
 two sizes (the H2C's firmware refuses that change; the reference only

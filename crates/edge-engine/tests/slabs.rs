@@ -232,7 +232,79 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
     let first = own.objects()[0].id();
     own.set_object_settings(None, first, &[("enable_support".into(), Some("1".into()))])
         .unwrap();
-    refused(&own, "{}", "of their own");
+    refused(&own, "{}", "support");
+}
+
+/// An object's own layer height is what its slabs are made of, measured by
+/// the finest nozzle on the plate and not by its own.
+#[test]
+fn an_object_of_its_own_layer_height_is_laid_in_its_own_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let with = |at: usize, height: &str| {
+        let mut model = two_blocks(dir.path(), 2.2, true);
+        let object = model.objects()[at].id();
+        let own = [("layer_height".into(), Some(height.into()))];
+        model.set_object_settings(None, object, &own).unwrap();
+        sliced(&model, "{}").unwrap()
+    };
+    let up = |step: f64, count: u32| -> Vec<(f64, f64)> {
+        std::iter::once((0.2, 0.2))
+            .chain((1..=count).map(|at| (0.2 + f64::from(at) * step, step)))
+            .collect()
+    };
+    // The 0.8's at 0.1 mm: two of its layers at a time.
+    let text = with(0, "0.1");
+    is(&laid(&text, 0), &up(0.2, 10));
+    is(&laid(&text, 1), &up(0.2, 10));
+    // The 0.4's at 0.1 mm: every one of them, and the other as before.
+    let text = with(1, "0.1");
+    is(&laid(&text, 0), &up(0.4, 5));
+    is(&laid(&text, 1), &up(0.1, 20));
+    // At 0.28 mm the 0.8's are as high as it can lay, 0.56 mm.
+    let slabs = laid(&with(0, "0.28"), 0);
+    is(&slabs[..4], &up(0.56, 3));
+}
+
+/// A part of an object with settings of its own lies in the object's slabs
+/// with its own walls; on the first layer, which is in no slab, parts whose
+/// walls are alike have them laid round both, as in the reference.
+#[test]
+fn a_part_with_settings_of_its_own_lies_in_the_objects_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let walls = |set: [(&str, &str); 1]| -> Vec<(f64, f64)> {
+        let mut model = two_blocks(dir.path(), 2.2, true);
+        let object = model.objects()[0].id();
+        let mesh = Mesh::from_triangle_soup(cuboid([140.0, 170.0, 0.0], [160.0, 190.0, 2.2]));
+        let part = model
+            .add_part(
+                None,
+                object,
+                NewPart {
+                    name: "behind".into(),
+                    kind: PartKind::Normal,
+                    mesh,
+                    transform: Transform::translation([0.0; 3]),
+                },
+            )
+            .unwrap();
+        let own = set.map(|(key, value)| (key.into(), Some(value.into())));
+        model.set_part_settings(None, object, part, &own).unwrap();
+        let slabs = laid(&sliced(&model, "{}").unwrap(), 0);
+        let ladder: Vec<(f64, f64)> = std::iter::once((0.2, 0.2))
+            .chain((1..=5).map(|at| (0.2 + f64::from(at) * 0.4, 0.4)))
+            .collect();
+        is(&slabs, &ladder);
+        slabs.iter().map(|slab| (slab.2, slab.3)).collect()
+    };
+    let alike = walls([("sparse_infill_density", "40%")]);
+    let other = walls([("wall_loops", "4")]);
+    // Round 20 x 40 mm once, or round 20 x 20 twice, in lines 0.82 mm wide.
+    let part = other[0].1 / alike[0].1;
+    let expected = 4.0 * 19.18 / (19.18 + 39.18);
+    assert!((part - expected).abs() < 0.01, "{part}, not {expected}");
+    for (one, two) in alike.iter().zip(&other).skip(1) {
+        assert!((one.1 / two.1 - 1.0).abs() < 0.01, "{one:?} {two:?}");
+    }
 }
 
 /// Two parts of one object in two filaments of the larger nozzle, side by
