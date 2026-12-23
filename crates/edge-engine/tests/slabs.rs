@@ -659,6 +659,13 @@ fn a_skirt_beside_slabs_goes_up_with_the_finer_nozzle() {
     assert!(matches!(first[..], [(1, 0.82 | 0.5)]), "{first:?}");
     assert_eq!(skirt(0, 3), []);
     assert_eq!(skirt(1, 3), [(1, 0.5), (2, 0.5), (3, 0.5)]);
+    // A draft shield is a skirt up to the top, whatever its height.
+    let set = r#"{"skirt_loops": "1", "draft_shield": "enabled", "brim_type": "no_brim"}"#;
+    let shield = sliced(&model, set).unwrap();
+    assert_eq!(lines_of(&shield, 0, "Skirt"), []);
+    let layers = lines_of(&shield, 1, "Skirt");
+    assert_eq!(layers.len(), 15);
+    assert!(layers.iter().all(|(_, width, _)| *width == 0.5));
 }
 
 /// A skirt that goes on above the finer nozzle's part, and lines round the
@@ -673,6 +680,16 @@ fn skirts_the_finer_nozzle_cannot_lay_are_refused() {
     let said = sliced(&blocks(dir.path(), [140.0, 170.0], [3.0, 2.0], true), set).unwrap_err();
     assert!(
         said.contains("skirt_height") && said.contains("layer 11 "),
+        "{said}"
+    );
+    let shield = r#"{"skirt_loops": "1", "draft_shield": "enabled", "brim_type": "no_brim"}"#;
+    let said = sliced(
+        &blocks(dir.path(), [140.0, 170.0], [3.0, 2.0], true),
+        shield,
+    )
+    .unwrap_err();
+    assert!(
+        said.contains("draft_shield") && said.contains("layer 11 "),
         "{said}"
     );
     // A 0.6 mm nozzle held to 0.28 mm lays no slabs, which are refused

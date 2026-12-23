@@ -447,7 +447,8 @@ Working:
   line is made two and one is added between two).
 - Fine detail (`fine_detail`: `balanced`, `fine_text`, or `custom` with
   `thin_feature_line_width` and `thin_feature_min_size`): a part thinner than
-  a wall gets a line of its own width, down to a share of the nozzle and never
+  a wall gets a line of its own width, down to a share of the nozzle (the
+  printer's smallest, whichever lays it, as for `min_bead_width`) and never
   narrower than the layer is tall, where it is otherwise widened to
   `min_bead_width`; thicker walls stay as they are, and so does the first
   layer. With classic walls it brings `detect_thin_wall`. Such lines go no
@@ -796,7 +797,8 @@ Working:
     (TreeModelVolumes.cpp `m_anti_overhang`). `normal(manual)` and
     `tree(manual)` hold up only what is enforced. With `enable_support`
     off nothing is supported, enforcers or not, as in the reference.
-  - An object's own brim (`brim_type`, `brim_width`, `brim_object_gap`).
+  - An object's own brim (`brim_type`, `brim_width`, `brim_object_gap`,
+    and which corners get an ear).
   - What a slice reads for an object as a whole (`regions::object_wide`):
     its supports, on or off and every option of theirs the engine
     follows; its size and elephant foot compensation, closing radius,
@@ -852,7 +854,7 @@ Working:
   | the part's filament (`extruder`) | yes | yes | yes | yes |
   | filaments of walls, outer walls, sparse and solid infill, top and bottom surfaces, ironing | yes | yes | yes | yes |
   | brim filament (`brim_filament_id`) | yes | ignored (as the reference) | ignored | ignored |
-  | brim type, width and gap | yes | ignored (as the reference) | ignored | ignored |
+  | brim type, width, gap and ears | yes | ignored (as the reference) | ignored | ignored |
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
   | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer` | yes | ignored | ignored | ignored |
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
@@ -954,7 +956,9 @@ Working:
   there are. A project from before the surfaces had filaments prints them
   in its solid infill's. `brim_filament_id` lays an object's brim in the
   filament named; without it each object's brim goes with the first
-  filament that prints the object. Printing object by object, a brim
+  filament that prints the object, a line of brim being the object's whose
+  outline it lies along: one may stand in another's hole. Printing object
+  by object, a brim
   filament is noted and not followed. Features in filaments of two nozzle
   sizes are refused: their line widths are not worked out per nozzle yet.
   Not as the reference: a layer with only outer walls, in a filament of
@@ -1666,8 +1670,8 @@ Known gap: typed settings (values are text until a stage needs them).
   on ground the printer keeps clear or off the bed. An
   automatic brim is reckoned with the plate's speeds and for an object as
   a whole; the reference takes speeds set on the object, and each group of
-  parts that touch on the first layer by itself. A shield is laid in the gap over a raft too,
-  where the reference's next line is as thick as gap and layer together.
+  parts that touch on the first layer by itself. A shield is laid in the gap over a raft
+  too, where the reference's next line is as thick as gap and layer together.
   It is refused when several copies are printed one by one, as the head
   would have to pass over it.
 - Supports (`enable_support`), in the reference's two styles. Both hold
@@ -1806,7 +1810,8 @@ Known gap: typed settings (values are text until a stage needs them).
   - `single_extruder_multi_material_priming`, with a prime tower that is
     not Bambu's and not printing object by object: every filament is primed
     along the front of the bed before the first layer, side by side and at
-    most 60 mm wide, the one the print starts with last and with a whole
+    most 60 mm wide, at the width its own nozzle lays, the one the print
+    starts with last and with a whole
     change's purge (WipeTower2.cpp `prime`); on one nozzle each is pushed
     down, rammed and put away as over the tower. The printer starts with
     the first of them (`initial_extruder`), and templates are told by
@@ -2559,8 +2564,10 @@ first layers as one slab; here they are printed as they are, with a note.
 On a plate of two sizes each object's brim is as wide as the nozzle that
 lays it asks, off the brims beside it, and the skirt as the one it is laid
 from (`crates/edge-engine/src/brim_widths.rs`); a skirt of several layers
-is laid from the finest nozzle on the first layer, all the way up. The
-reference cuts all brims for the first object's nozzle and the skirt for
+is laid from the finest nozzle on the first layer, all the way up, and so
+is a draft shield. An object in a hole of one of the other nozzle has its
+brim there too. The reference cuts all brims for the first object's
+nozzle and the skirt for
 filament 1's, whichever lays them. Refused by name: a skirt on a layer that
 nozzle does not print on, brim or skirt object by object, and
 `brim_filament_source` "nearest_wall" round an object that prints from both.
@@ -2888,9 +2895,10 @@ is read through one reader of the codes (`edge_mesh::selector::code`),
 and paint made with the desktop app's painting tools goes into the model
 (`Model::set_paint`) and is saved as the reference saves it.
 
-Not done in G-code: seams put by Precise Seam
-parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, preview pictures in the file
-(thumbnails). A setting that asks for one of these is listed as a
+Not done in G-code: seams put by Precise Seam parts (read as helpers,
+not printed, with a note), a fan speed of its own for bridges over
+infill, preview pictures in the file (thumbnails). A setting that asks
+for one of these is listed as a
 note when the file is written. A template that needs a variable not
 provided stops the export with the variable's name.
 

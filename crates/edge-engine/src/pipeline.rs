@@ -5027,8 +5027,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 || !orders[*layer].iter().any(|slot| lays_skirt(*slot))
         })
     {
+        let high = match adhesion.shield {
+            true => "draft_shield",
+            false => "skirt_height",
+        };
         return Err(format!(
-            "nozzles of two sizes: the skirt is {skirt_on} layers high (skirt_height), and on layer \
+            "nozzles of two sizes: the skirt is {skirt_on} layers high ({high}), and on layer \
              {} nothing prints from the {} mm nozzle that lays it; that is not done yet; no G-code \
              was written",
             layer + 1,
