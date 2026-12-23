@@ -1298,9 +1298,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
     // Supports in a filament chosen for them are laid at its nozzle's width
-    // there (`crate::support_nozzles`).
+    // there (`crate::support_nozzles`), and ones matched to what they touch
+    // must be ones its nozzle lays.
     let support_asked = two_nozzles
-        && (0..own.len().max(1)).any(|at| !support_filaments(&settings, own.get(at)).is_empty());
+        && (0..own.len().max(1)).any(|at| {
+            let own = own.get(at);
+            crate::support_matching::asked(&settings, own)
+                || !support_filaments(&settings, own).is_empty()
+        });
     let spans: Vec<crate::support_nozzles::Span> = (bodies.iter())
         .flat_map(|body| {
             let heights = || {

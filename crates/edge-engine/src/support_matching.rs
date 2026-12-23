@@ -103,6 +103,19 @@ pub(crate) struct Candidate {
     pub(crate) nozzles: Vec<edge_support::Nozzle>,
 }
 
+/// Whether an object has supports that are to be matched.
+pub(crate) fn asked(plate: &Settings, own: Option<&crate::OwnObject>) -> bool {
+    let number = |key: &str| -> i64 {
+        (own.and_then(|own| own.settings.iter().find(|(name, _)| name == key)))
+            .map(|(_, value)| value.as_str())
+            .or_else(|| plate.text(key))
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    number("support_filament_matching") != 0
+        && (number("enable_support") != 0 || number("raft_layers") != 0)
+}
+
 /// What a stage's supports are matched by.
 pub(crate) struct Matching {
     /// The filament chosen for the supports' bodies and for their dense
@@ -415,13 +428,13 @@ struct Kept {
 
 impl Kept {
     /// `chameleon_update_prev_kept`.
-    fn next(self, laid: BTreeSet<usize>, any: bool) -> Self {
+    fn next(self, laid: BTreeSet<usize>) -> Self {
         if !laid.is_empty() {
             Self {
                 filaments: laid,
                 held_over: false,
             }
-        } else if any && !self.held_over {
+        } else if !self.held_over {
             Self {
                 held_over: true,
                 ..self
@@ -960,7 +973,7 @@ fn match_object(
                     stretch.filament = stage.support_filament[index][stretch.line];
                 }
             }
-            kept = kept.next(left, true);
+            kept = kept.next(left);
         }
         matched.push(asked.stretches);
     }

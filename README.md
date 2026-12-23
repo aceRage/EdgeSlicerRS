@@ -815,6 +815,28 @@ Working:
     `support_interface_filament`), the plate's or an object's: those lines
     take their turn with that filament, and those any will do for go on in
     the tool in hand (`support_filaments`).
+  - Supports in the filament of what they touch
+    (`support_filament_matching`, the plate's or an object's;
+    `support_matching`, Print.cpp `chameleon_assign_support_interfaces`):
+    each stretch of a line in that of the part's surface over it, painted
+    or its own, or else of the nearest wall that can be seen; at most two
+    filaments on a layer that would not be on it otherwise, and none for
+    less than 12 mm of line. A filament chosen for supports counts only
+    where there is nothing to match, and it is off, with a note, for an
+    object one of whose parts names a filament for its own dense layers.
+    Settled before the order of tools and the prime tower. With nozzles of
+    two sizes a line goes only to a filament whose nozzle lays it as it is,
+    and a note names the others; the reference warns and lays them anyway.
+    Not as the reference, each a flaw there: how near a surface beside a
+    support is goes by its edge and not its nearest corner; the most
+    pieces a line is cut into (8) are for each line and not for all the
+    lines of a layer joined end to end; and pieces that follow one another
+    in one filament count as one, for brims too. A U1 cap in filaments 2 and 3, half each, front and back: 3098
+    and 3104 mm of dense lines, 3783 and 2418 in the reference; its
+    underside painted: 5776 of 6201 mm in the paint, 5149 there. Bodies
+    are within 3 % of the reference's by filament on ten U1 and X1C plates,
+    as many tool changes but on a hybrid tree, 8 for 16, which spares those
+    for a layer's 22 mm of turns.
   - A temperature for a filament that prints nothing but support
     (`support_interface_nozzle_temperature`, `interface_temperature`): its
     own for the whole plate, with a note where it cannot be used.
