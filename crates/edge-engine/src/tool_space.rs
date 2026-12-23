@@ -23,6 +23,11 @@ const FIRST: [&str; 3] = [
     "solid_infill_filament",
 ];
 
+/// The filament the prime tower's wall and fill are laid in, 0 for none.
+/// It is laid only where the print changes to it, so it puts no filament
+/// on the plate.
+const TOWER: &str = "wipe_tower_filament";
+
 /// Settings beside the features' that name one filament, 0 for none.
 const OTHERS: [&str; 3] = [
     "support_filament",
@@ -229,7 +234,7 @@ fn renumbered(tools: &[usize], key: &str, value: &str) -> String {
 }
 
 fn names_filament(key: &str) -> bool {
-    key == "extruder" || KEYS.contains(&key) || OTHERS.contains(&key)
+    key == "extruder" || KEYS.contains(&key) || OTHERS.contains(&key) || key == TOWER
 }
 
 /// The settings as if each filament had been on its own tool from the
@@ -274,7 +279,7 @@ pub(crate) fn renumber(settings: &mut Settings, tools: &[usize]) {
             .collect();
         out.insert("flush_volumes_vector", Value::Many(laid));
     }
-    for key in KEYS.into_iter().chain(OTHERS) {
+    for key in KEYS.into_iter().chain(OTHERS).chain([TOWER]) {
         let named = settings.text(key).filter(|value| number(value) > 0);
         if let Some(value) = named.or(FIRST.contains(&key).then_some("1")) {
             out.insert(key, Value::One(renumbered(tools, key, value)));
@@ -427,6 +432,7 @@ mod tests {
         settings.insert("support_filament", Value::One("2".into()));
         settings.insert("support_interface_filament", Value::One("0".into()));
         settings.insert("toolchange_cyclic_order", Value::One("2,1".into()));
+        settings.insert("wipe_tower_filament", Value::One("1".into()));
         renumber(&mut settings, &[2, 0]);
         let texts = |key: &str| settings.texts(key).unwrap().join(",");
         assert_eq!(texts("filament_colour"), "#222222,#111111,#111111");
@@ -435,6 +441,7 @@ mod tests {
         assert_eq!(settings.text("support_filament"), Some("1"));
         assert_eq!(settings.text("support_interface_filament"), Some("0"));
         assert_eq!(settings.text("toolchange_cyclic_order"), Some("1,3"));
+        assert_eq!(settings.text("wipe_tower_filament"), Some("3"));
         // What nothing names a filament for prints in filament 1.
         assert_eq!(settings.text("wall_filament"), Some("3"));
         assert_eq!(texts("filament_nozzle_assignment"), "");
