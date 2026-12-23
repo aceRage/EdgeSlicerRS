@@ -29,6 +29,7 @@ mod copy_order;
 mod curled;
 mod fan_mover;
 mod fans;
+mod file_vars;
 mod flush;
 mod height;
 mod inside;
@@ -53,6 +54,7 @@ mod two_nozzles;
 mod unsupported;
 mod wipe;
 
+use file_vars::Keep;
 use std::{
     collections::HashMap,
     f64::consts::{PI, TAU},
@@ -692,6 +694,34 @@ pub fn write_timed(
         variables.set(name, Value::Int(first as i64));
     }
     start_names(&mut variables, settings[first].bed_leveling_tool, first);
+    // The filaments printed on the first layer, every copy's own where they
+    // are printed one after another (Print.cpp `process`,
+    // `first_layer_used_filaments`), and what they ask of the bed: the
+    // hottest of them (GCode.cpp `get_bed_temperature_max`), which the start
+    // G-code heats it to (`bed_temperature_initial_layer_single`), not the
+    // first one's.
+    let mut on_bed: Vec<usize> = (groups.iter().enumerate())
+        .filter(|(index, _)| match runs.is_empty() {
+            true => *index == 0,
+            false => own[*index].1 == 0,
+        })
+        .flat_map(|(_, group)| layers[group.clone()].iter().map(|layer| layer.filament))
+        .collect();
+    on_bed.sort_unstable();
+    on_bed.dedup();
+    let hottest_bed = |own: fn(&PrintSettings) -> Option<f64>| {
+        (on_bed.iter())
+            .filter_map(|filament| own(&settings[*filament]))
+            .reduce(f64::max)
+    };
+    let first_layer_bed = hottest_bed(|filament| filament.bed_temperature_initial_layer);
+    let other_layers_bed = hottest_bed(|filament| filament.bed_temperature);
+    if let Some(bed) = first_layer_bed {
+        variables.set(
+            "bed_temperature_initial_layer_single",
+            Value::Int(bed.round() as i64),
+        );
+    }
     // Where the first layer is, for start G-code that probes or purges near
     // it: the plate's first-layer hull as the reference has it, or else
     // the box round the first layer with anything on it.
@@ -704,9 +734,19 @@ pub fn write_timed(
         variables.set_list("first_layer_print_min", pair(min_x, min_y));
         variables.set_list("first_layer_print_max", pair(max_x, max_y));
         variables.set_list("first_layer_print_size", pair(max_x - min_x, max_y - min_y));
+        file_vars::bed_mesh(&mut variables, [min_x, min_y, max_x, max_y]);
     }
     if let Some([x, y]) = plate.first_layer_centre {
         variables.set_list("first_layer_center_no_wipe_tower", pair(x, y));
+    }
+    file_vars::copies(&mut variables, &plate.labels);
+    // (Print.cpp `get_plate_number_formatted`.)
+    if let Some((number, name)) = &plate.named {
+        variables.set("plate_number", Value::text(format!("{number:02}")));
+        variables.set("plate_name", Value::text(name));
+    }
+    if let Some(made) = &settings[first].produced_at {
+        file_vars::time(&mut variables, made);
     }
     variables.set(
         "in_head_wrap_detect_zone",
@@ -741,6 +781,7 @@ pub fn write_timed(
         .min()
         .unwrap_or(0);
     variables.set("min_vitrification_temperature", Value::Int(softening));
+    settings::chamber(&mut variables, &used);
     // Bambu Studio 2.x's worked-out names: flushing, and one nozzle's.
     bambu_vars::flush(&mut variables, settings.len());
     let by_layer = variables
@@ -818,6 +859,7 @@ pub fn write_timed(
             parked: vec![(false, 0.0, 0.0); settings.len()],
             held: two_nozzles::Held::new(),
             used: vec![(0.0, 0.0); settings.len()],
+            apart: vec![(0.0, 0.0); settings.len()],
             flushed: flush::Flushed::new(settings.len()),
             ..State::default()
         },
@@ -845,21 +887,14 @@ pub fn write_timed(
                 used.dedup();
                 used
             },
+            starts_with: first,
             first_layer_seconds: 0.0,
             estimate_at: None,
             defines: 0,
             fed: 0.0,
             weight: None,
-            first_layer_bed: layers
-                .iter()
-                .take_while(|layer| layer.z == layers[0].z)
-                .filter_map(|layer| settings[layer.filament].bed_temperature_initial_layer)
-                .reduce(f64::max),
-            other_layers_bed: layers
-                .iter()
-                .take_while(|layer| layer.z == layers[0].z)
-                .filter_map(|layer| settings[layer.filament].bed_temperature)
-                .reduce(f64::max),
+            first_layer_bed,
+            other_layers_bed,
             widths: {
                 // Above the first layer, the first line of each kind;
                 // and whatever the first layer starts with.
@@ -1577,6 +1612,15 @@ fn template_seconds(text: &str, from: [f64; 2], height: f64, feedrate: f64) -> T
     }
 }
 
+/// The height a template's moves leave the head at that starts at `from`:
+/// None where neither says.
+fn height_after(text: &str, from: Option<f64>) -> Option<f64> {
+    // Not a number stays so until a move names a height.
+    let start = from.unwrap_or(f64::NAN);
+    let height = template_seconds(text, [0.0, 0.0], start, 0.0).height;
+    (!height.is_nan()).then_some(height)
+}
+
 /// The way a Bambu Lab printer's head goes to its filament cutter and back
 /// past the objects (GCode.cpp `get_path_of_change_filament`), for the
 /// change G-code's `travel_point_1_x` to `_3_y`: a gap between the
@@ -1923,6 +1967,8 @@ struct FileInfo {
     first_layer_height: f64,
     /// The filaments used, counting from 1.
     filaments: Vec<usize>,
+    /// The filament the print starts with, counting from 0.
+    starts_with: usize,
     /// How long the first layer takes, in seconds.
     first_layer_seconds: f64,
     /// Line widths in mm as the file's opening lines give them, each
@@ -2021,14 +2067,22 @@ impl<'a> Laid<'a> {
 struct State {
     /// Where the nozzle is, once it has been anywhere.
     position: Option<Point2>,
+    /// Where the writer last had it, in the file's coordinates, for the
+    /// templates written while `position` is unknown
+    /// ([`Writer::place`]).
+    last_place: [f64; 3],
     /// Where a template that moved the head across left it, in the
     /// file's own coordinates, while `position` is unknown for it: what
     /// the next travel's time is reckoned from, as the reference's
     /// cooling follows the template's moves (CoolingBuffer.cpp `parse`).
     left_at: Option<[f64; 2]>,
-    /// The height the last tool change's template left the head at, as far
-    /// as its moves say.
+    /// The height the last tool change left the head at, as far as its
+    /// template's moves say: where it is while `height` is unknown
+    /// ([`Writer::head_height`]). None where nothing has said yet.
     changed_at: Option<f64>,
+    /// The lift the retraction before that change asked for, which no
+    /// travel had made by then: 0 with none.
+    lift_due: f64,
     /// Where a change on Bambu's tower leaves the head for its template:
     /// where the purge starts (`tool_change_start_pos`).
     after_change: Option<Point2>,
@@ -2092,6 +2146,9 @@ struct State {
     tower_temperature: Option<f64>,
     /// What each filament has had extruded so far, in mm and in mm³.
     used: Vec<(f64, f64)>,
+    /// What of that the prime tower and a calibration's own drawing took,
+    /// which templates are not told of (`file_vars`).
+    apart: Vec<(f64, f64)>,
     /// What the printer's own G-code has flushed of each filament, as
     /// the reference's G-code processor counts it.
     flushed: flush::Flushed,
@@ -2102,6 +2159,9 @@ struct State {
     /// after a change of filament `retract_restart_extra_toolchange`),
     /// less where it is below zero.
     restart_extra: f64,
+    /// The retraction is one a template says it left (`e_retracted`),
+    /// which may be less than the next travel wants.
+    retraction_set: bool,
     /// The retraction length a calibration sets from a layer on, in place
     /// of the filament's (GCode.cpp `process_layer`,
     /// `Calib_Retraction_tower`: `writer().config.apply`).
@@ -2201,8 +2261,24 @@ impl Writer<'_> {
         }
     }
 
+    /// The `T` of a temperature for `filament`: its own number where each
+    /// has a tool, and on a Bambu Lab printer of two nozzles that of the
+    /// nozzle it prints from, as the printer numbers them: `T2` is no nozzle
+    /// there, and `T1` may be the other one (GCode.cpp
+    /// `temperature_tool_for_filament`).
+    fn heater(&self, filament: usize) -> usize {
+        let Some(map) = &self.settings.plate.nozzles else {
+            return filament;
+        };
+        let extruder = map.extruder(filament);
+        (self.variables.list("physical_extruder_map"))
+            .and_then(|list| list.get(extruder)?.to_string().trim().parse().ok())
+            .unwrap_or(extruder)
+    }
+
     /// Which nozzle a temperature is for, where it is said.
     fn nozzle_word(&self, tool: usize) -> String {
+        let tool = self.heater(tool);
         match (
             self.all.len() > 1 && !self.settings.single_nozzle,
             self.settings.reprap,
@@ -2225,6 +2301,8 @@ impl Writer<'_> {
         let waiting = (self.file.filaments.iter())
             .map(|filament| filament - 1)
             .filter(|tool| *tool < self.all.len() && !self.settings.single_nozzle)
+            // The other of two nozzles is heated at its own change.
+            .filter(|_| self.settings.plate.nozzles.is_none())
             .filter(|tool| *tool != active)
             .map(|tool| {
                 let own = &self.all[tool];
@@ -2682,6 +2760,8 @@ impl Writer<'_> {
                     self.state.held.loaded(map, tool);
                 }
                 if let Some(template) = &s.filament_start_gcode {
+                    self.variables
+                        .set("filament_extruder_id", Value::Int(tool as i64));
                     self.custom("filament_start_gcode", template)?;
                 }
                 self.advance()?;
@@ -2720,6 +2800,8 @@ impl Writer<'_> {
             }
         }
         if let Some(template) = &s.filament_start_gcode {
+            self.variables
+                .set("filament_extruder_id", Value::Int(self.state.tool as i64));
             self.custom("filament_start_gcode", template)?;
         }
         self.advance()?;
@@ -2739,8 +2821,7 @@ impl Writer<'_> {
     /// Writes a profile's template, filled in, ending on a line break, and
     /// gives back what was written.
     fn custom(&mut self, name: &'static str, template: &str) -> Result<String, GcodeError> {
-        let text = edge_template::expand(template, &self.variables)
-            .map_err(|source| GcodeError::Template { name, source })?;
+        let text = self.filled(name, template, Keep::Outputs)?;
         self.state.flushed.read(&text, self.all);
         if sets_acceleration(&text) {
             self.state.acceleration = 0.0;
@@ -2851,22 +2932,28 @@ impl Writer<'_> {
     /// G-code alone, so a template that names them is refused here as it
     /// is there.
     fn layer_code(&mut self, code: &LayerCode) -> Result<(), GcodeError> {
-        let expand = |name: &'static str, template: &str, variables: &Variables| {
-            let mut variables = variables.clone();
-            for local in ["layer_num", "layer_z", "max_layer_z"] {
-                variables.remove(local);
+        let mut expand = |name: &'static str, template: &str| {
+            let hidden = ["layer_num", "layer_z", "max_layer_z"].map(|name| {
+                let value = self.variables.value(name);
+                self.variables.remove(name);
+                (name, value)
+            });
+            let text = self.filled(name, template, Keep::Outputs);
+            for (name, value) in hidden {
+                if let Some(value) = value {
+                    self.variables.set(name, value);
+                }
             }
-            edge_template::expand(template, &variables)
-                .map_err(|source| GcodeError::Template { name, source })
+            text
         };
         match code {
             LayerCode::Pause(template) => {
-                let text = expand("machine_pause_gcode", template, &self.variables)?;
+                let text = expand("machine_pause_gcode", template)?;
                 writeln!(self.out, "{}", self.tags().pause)?;
                 self.template_text(&format!("{text}\n\n"))?;
             }
             LayerCode::Template(template) => {
-                let text = expand("template_custom_gcode", template, &self.variables)?;
+                let text = expand("template_custom_gcode", template)?;
                 writeln!(self.out, "{}", self.tags().custom)?;
                 self.template_text(&format!("{text}\n"))?;
             }
@@ -2927,7 +3014,7 @@ impl Writer<'_> {
             .after_change
             .or(self.state.position)
             .map_or((0.0, 0.0), |at| (self.gcode_x(at), self.gcode_y(at)));
-        let height = self.state.height.unwrap_or(z + self.z_offset);
+        let height = self.head_height().unwrap_or(z + self.z_offset);
         // Every change so far and this one, the print's first taking up
         // of a tool included (GCode.cpp `m_toolchange_count`).
         self.state.swaps += 1;
@@ -3169,7 +3256,7 @@ impl Writer<'_> {
                     self.variables
                         .set("filament_retract_length_nc", value.clone());
                 }
-                let expanded = edge_template::expand_mut(template, &mut self.variables);
+                let expanded = self.filled("change_filament_gcode", template, Keep::All);
                 if let Some((list, _)) = retract_nc {
                     self.variables.set_list("filament_retract_length_nc", list);
                 }
@@ -3181,13 +3268,8 @@ impl Writer<'_> {
                         .set_list("filament_cooling_before_tower", list);
                 }
                 self.variables.set_extruder(None);
-                let text = expanded.map_err(|source| GcodeError::Template {
-                    name: "change_filament_gcode",
-                    source,
-                })?;
-                let height = (self.state.height).unwrap_or(self.state.z);
-                self.state.changed_at =
-                    Some(template_seconds(&text, [0.0, 0.0], height, 0.0).height);
+                let text = expanded?;
+                self.state.changed_at = height_after(&text, self.head_height());
                 writeln!(self.out, "; custom gcode start")?;
                 self.state.flushed.read(&text, self.all);
                 self.template_text(&text)?;
@@ -3209,10 +3291,14 @@ impl Writer<'_> {
                     command: (!named).then(|| format!("{prefix}{to}\n")),
                 }
             }
-            None => Swapped {
-                templated: false,
-                command: Some(format!("{prefix}{to}\n")),
-            },
+            None => {
+                // A plain tool command leaves the head where it was.
+                self.state.changed_at = self.head_height();
+                Swapped {
+                    templated: false,
+                    command: Some(format!("{prefix}{to}\n")),
+                }
+            }
         };
         self.variables.set("max_layer_z", top);
         self.variables
@@ -3224,10 +3310,21 @@ impl Writer<'_> {
             self.state.held.loaded(map, to);
         }
         // The template moves the head as it likes: nothing is assumed
-        // about where it left it, and every setting is sent again.
+        // about where it left it but the height its moves say
+        // (`changed_at`), and every setting is sent again.
+        let at = self.place();
+        self.state.last_place = [at[0], at[1], self.state.changed_at.unwrap_or(at[2])];
         self.state.position = None;
         self.state.height = None;
+        // A change lifts whether its filament was pulled back for it or
+        // had been already, as at a layer's start (GCode.cpp `retract`,
+        // `needs_lift`).
         self.state.pending_lift = None;
+        self.state.lift_due = if self.state.primed && self.lifts() {
+            self.settings.z_hop
+        } else {
+            0.0
+        };
         self.state.wipe_path.clear();
         self.state.feedrate = 0.0;
         self.state.acceleration = 0.0;
@@ -3664,8 +3761,10 @@ impl Writer<'_> {
         // Up: the lift the retraction asked for, and never below the
         // highest layer printed so far.
         let lifted = match (self.state.pending_lift.take(), self.state.height) {
-            (Some(_), _) | (None, None) => self.state.z + s.z_hop,
+            (Some(_), _) => self.state.z + s.z_hop,
             (None, Some(height)) => height,
+            // After a change, not below where its template left the head.
+            (None, None) => (self.state.changed_at.unwrap_or(0.0)).max(self.state.z + s.z_hop),
         };
         // The reference goes to the highest layer without the Z offset
         // (GCode.cpp `_do_export`, `travel_to_z(m_max_layer_z)`), into the
@@ -3697,14 +3796,7 @@ impl Writer<'_> {
         self.variables
             .set("current_object_idx", Value::Int(run as i64));
         let between = match &s.printing_by_object_gcode {
-            Some(template) => {
-                edge_template::expand(template, &self.variables).map_err(|source| {
-                    GcodeError::Template {
-                        name: "printing_by_object_gcode",
-                        source,
-                    }
-                })?
-            }
+            Some(template) => self.filled("printing_by_object_gcode", template, Keep::Outputs)?,
             None => String::new(),
         };
         // The reference puts the temperature on the writer's record
@@ -3761,9 +3853,9 @@ impl Writer<'_> {
             )?;
         }
         self.state.height_tag = height;
-        // The reference counts layers from 1 before the change and from 0 after it.
-        self.variables
-            .set("layer_num", Value::Int(index as i64 + 1));
+        // Counted from 0, before the change as after it (GCode.cpp
+        // `change_layer`: `m_layer_index + 1` before that goes up from -1).
+        self.variables.set("layer_num", Value::Int(index as i64));
         // The highest layer begun, this one included (GCode.cpp
         // `process_layer`, `m_max_layer_z`), which the layer's templates
         // and the timelapse are given; by the end it is the print's top.
@@ -3833,7 +3925,8 @@ impl Writer<'_> {
         if let Some(calibration) = &s.calibration {
             // The tool is named as the second layer's temperature names
             // it (GCodeWriter.cpp `set_temperature`).
-            let tool = (self.all.len() > 1 && !s.single_nozzle).then_some(self.state.tool);
+            let tool =
+                (self.all.len() > 1 && !s.single_nozzle).then(|| self.heater(self.state.tool));
             let text = calib::at_layer(calibration, index, self.layer_count, layer.z, tool);
             self.out.extend_from_slice(text.as_bytes());
             let corner =
@@ -3918,6 +4011,26 @@ impl Writer<'_> {
             Some(CalibrationKind::StringingGrid(_))
         );
         if own == 1 {
+            // Where every tool stays hot (no ooze prevention, nor one nozzle
+            // for them all), those not in use change with it (GCode.cpp
+            // `process_layer`, "Transition from 1st to 2nd layer").
+            let kept_hot = s.standby_temperature_delta.is_none()
+                && s.idle_temperature.is_none()
+                && !s.single_nozzle
+                && !s.bambu
+                && !grid;
+            for (tool, filament) in self.all.iter().enumerate().filter(|_| kept_hot) {
+                let used = (self.variables.list("is_extruder_used"))
+                    .is_some_and(|used| used.get(tool) == Some(&Value::Bool(true)));
+                let to = filament.nozzle_temperature;
+                if tool != self.state.tool
+                    && used
+                    && to > 0.0
+                    && to != filament.nozzle_temperature_initial_layer
+                {
+                    writeln!(self.out, "M104 S{to:.0} T{tool}")?;
+                }
+            }
             if s.nozzle_temperature != s.nozzle_temperature_initial_layer && !grid {
                 // With several tools the one in use is named; the others
                 // get their temperature when their turn comes. One nozzle
@@ -3926,7 +4039,8 @@ impl Writer<'_> {
                     writeln!(
                         self.out,
                         "M104 S{:.0} T{}",
-                        s.nozzle_temperature, self.state.tool
+                        s.nozzle_temperature,
+                        self.heater(self.state.tool)
                     )?;
                 } else {
                     writeln!(self.out, "M104 S{:.0}", s.nozzle_temperature)?;
@@ -3966,6 +4080,10 @@ impl Writer<'_> {
                 if let Some(used) = self.state.used.get_mut(self.state.tool) {
                     used.0 += fed;
                     used.1 += volume;
+                }
+                if let Some(apart) = self.state.apart.get_mut(self.state.tool) {
+                    apart.0 += fed;
+                    apart.1 += volume;
                 }
             }
         } else if let Some(code) = self.codes.iter().find(|code| code.z == top) {
@@ -4273,7 +4391,6 @@ impl Writer<'_> {
                         .and_then(|line| line.points.first().copied())
                 });
                 let before = self.state.position;
-                self.state.changed_at = None;
                 // The new filament starts at the layer's fan (CoolingBuffer.cpp
                 // closes the role fans at a tool change).
                 self.interface_fan(None)?;
@@ -4664,6 +4781,7 @@ impl Writer<'_> {
         self.after_timelapse(&text, z + self.z_offset, bambu)?;
         // Where the head is after a template that moves it is not known.
         if bambu && timelapse::moves_the_head(&text) {
+            self.state.last_place = self.place();
             self.state.position = None;
         }
         Ok(())
@@ -4821,6 +4939,7 @@ impl Writer<'_> {
         }
         let text = text?;
         if !inline && timelapse::moves_the_head(&text) {
+            self.state.last_place = self.place();
             self.state.position = None;
         }
         self.after_timelapse(&text, z + self.z_offset, true)
@@ -4846,6 +4965,14 @@ impl Writer<'_> {
         self.nozzle_photo(z, None, false)
     }
 
+    /// The height the head is at, as far as it is known: the writer's own,
+    /// or after a change of tool the one that left it at. Never the
+    /// layer's for want of one: a head taken to be down on the layer when it
+    /// is not is brought down there and dragged across the plate.
+    fn head_height(&self) -> Option<f64> {
+        self.state.height.or(self.state.changed_at)
+    }
+
     /// What follows the timelapse G-code: its time, and the nozzle put
     /// back at its height where the template leaves it elsewhere.
     fn after_timelapse(&mut self, text: &str, z: f64, bambu: bool) -> Result<(), GcodeError> {
@@ -4856,12 +4983,12 @@ impl Writer<'_> {
             .state
             .position
             .map_or([0.0, 0.0], |at| [unscaled(at.x), unscaled(at.y)]);
-        let moves = template_seconds(
-            text,
-            from,
-            self.state.height.unwrap_or(z),
-            self.state.feedrate,
-        );
+        // Inside a change the head is where the change's template left it,
+        // over the layer, and it is put back there, not down on the layer
+        // (GCode.cpp `append_tcr`, which reads that height into the writer
+        // ahead of `case_b_timelapse`).
+        let before = self.head_height().unwrap_or(z);
+        let moves = template_seconds(text, from, before, self.state.feedrate);
         self.spend(moves.seconds);
         if !bambu {
             return Ok(());
@@ -4869,7 +4996,6 @@ impl Writer<'_> {
         // The head is wherever the template left it, which the next
         // travel's time is reckoned from.
         self.state.left_at = Some(moves.end);
-        let before = self.state.height.unwrap_or(z);
         let last_z = text.lines().rev().find_map(|line| {
             let code = line.split(';').next()?.trim();
             let mut words = code.split_whitespace();
@@ -7352,6 +7478,26 @@ impl Writer<'_> {
             self.state.height = Some(top);
             return Ok(());
         }
+        // From where a change of tool left the head. One left as low as the
+        // layer, by a plain tool command or a template that comes back down,
+        // is lifted before it goes anywhere, as far as the retraction before
+        // the change asked: the reference keeps that lift for this travel
+        // (GCodeWriter.cpp `travel_to_xyz`, `m_to_lift`). One left higher
+        // goes across as it is, where the reference lifts it once more; and
+        // one left under the layer, with no lift asked for, comes up to it
+        // first, where the reference goes across below.
+        if let (None, None, Some(left)) = (from, self.state.height, self.state.changed_at) {
+            let clear = top.max(z + self.state.lift_due);
+            if left < clear - 1e-9 {
+                self.feed(self.climb_speed());
+                let feed_word = self.feed_word();
+                writeln!(self.out, "G1 Z{clear:.3}{feed_word}")?;
+                self.spend((clear - left) / self.climb_speed());
+                self.go(to, None, self.travel_speed(), 0.0)?;
+                self.state.height = Some(clear);
+                return Ok(());
+            }
+        }
         let (Some(from), Some(height)) = (from, self.state.height) else {
             // The first move starts wherever the start G-code left the
             // nozzle, which is not known: across at that height, then to
@@ -7812,6 +7958,12 @@ impl Writer<'_> {
             used.0 += feed;
             used.1 += volume;
         }
+        if role == Role::PrimeTower
+            && let Some(apart) = self.state.apart.get_mut(self.state.tool)
+        {
+            apart.0 += feed;
+            apart.1 += volume;
+        }
         self.state.summary.seconds += moved / speed;
         self.state.position = Some(to);
         if self
@@ -7890,6 +8042,18 @@ impl Writer<'_> {
     fn retract_by(&mut self, total: f64, layer_change: bool) -> io::Result<()> {
         let s = self.settings;
         let path = std::mem::take(&mut self.state.wipe_path);
+        if self.state.retracted && std::mem::take(&mut self.state.retraction_set) {
+            // The rest of it (Extruder.cpp `retract`).
+            let more = total - self.state.retracted_length;
+            if more > 1e-4 {
+                self.feed(s.retraction_speed);
+                let feed_word = self.feed_word();
+                writeln!(self.out, "G1 E-{more:.5}{feed_word}")?;
+                self.state.retracted_length = total;
+                self.state.restart_extra = s.retract_restart_extra;
+                self.spend(more / s.retraction_speed);
+            }
+        }
         if self.state.retracted || !self.state.primed || total <= 0.0 {
             return Ok(());
         }
@@ -7979,10 +8143,7 @@ impl Writer<'_> {
         self.state.summary.retractions += 1;
         self.spend((before + after) / s.retraction_speed);
 
-        let z = self.state.z;
-        let in_range =
-            z >= s.retract_lift_above && (s.retract_lift_below <= 0.0 || z <= s.retract_lift_below);
-        if s.z_hop > 0.0 && in_range {
+        if self.lifts() {
             self.state.pending_lift = Some(match s.lift {
                 // In spiral vase mode the nozzle goes straight up at once
                 // (GCodeWriter.cpp `lift`, `spiral_vase`).
@@ -7997,12 +8158,26 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Whether a retraction on this layer is followed by a lift.
+    fn lifts(&self) -> bool {
+        let (s, z) = (self.settings, self.state.z);
+        let below = s.retract_lift_below <= 0.0 || z <= s.retract_lift_below;
+        s.z_hop > 0.0 && z >= s.retract_lift_above && below
+    }
+
     /// Brings the nozzle down to the layer and undoes a retraction, ready
     /// to extrude.
     fn prime(&mut self) -> io::Result<()> {
         // A copy's labels, before the line it starts with (GCode.cpp
         // `_extrude`), where no travel took them.
         self.flush_labels()?;
+        self.lower_to_lay()?;
+        self.state.pending_lift = None;
+        self.unretract()
+    }
+
+    /// Straight up or down to the height the next line is laid at.
+    fn lower_to_lay(&mut self) -> io::Result<()> {
         let s = self.settings;
         // The layer's height, or the foot of a scarf seam.
         let z = self.laying_height();
@@ -8015,8 +8190,7 @@ impl Writer<'_> {
             }
             self.state.height = Some(z);
         }
-        self.state.pending_lift = None;
-        self.unretract()
+        Ok(())
     }
 
     /// Pushes back what was retracted, at once.
@@ -8036,6 +8210,7 @@ impl Writer<'_> {
             let length = self.state.retracted_length + extra;
             writeln!(self.out, "G1 E{length:.5}{feed_word}")?;
             self.state.retracted = false;
+            self.state.retraction_set = false;
             self.state.retracted_length = 0.0;
             self.state.summary.filament_mm += extra;
             self.state.summary.filament_mm3 += extra * self.filament_area;
@@ -8095,12 +8270,17 @@ impl Writer<'_> {
             used.0 += fed;
             used.1 += volume;
         }
+        if let Some(apart) = self.state.apart.get_mut(self.state.tool) {
+            apart.0 += fed;
+            apart.1 += volume;
+        }
         self.state.primed = true;
         self.state.retracted = retracted > 0.0;
         self.state.retracted_length = retracted;
         self.state.restart_extra = 0.0;
         // Where the nozzle is is not known to the writer; its next move
         // says it whole.
+        self.state.last_place = self.place();
         self.state.position = None;
         self.state.feedrate = 0.0;
         self.state.z = top;
@@ -8126,7 +8306,7 @@ impl Writer<'_> {
         if s.printable_height > 0.0 {
             clear = clear.min(s.printable_height);
         }
-        let height = self.state.height.unwrap_or(self.state.z);
+        let height = self.head_height().unwrap_or(self.state.z);
         if clear > height + 1e-4 {
             self.feed(s.z_speed);
             let feed_word = self.feed_word();
@@ -8285,8 +8465,10 @@ impl Writer<'_> {
             for (key, value) in &s.config {
                 writeln!(self.out, "; {key} = {value}")?;
             }
-            // Under the names older hosts look for (GCode.cpp).
-            if let Some(bed) = s.bed_temperature_initial_layer {
+            // Under the names older hosts look for (GCode.cpp `_do_export`,
+            // `compat_first_layer_bed_temp`): the bed as the first layer has
+            // it, and the nozzle of the filament the print starts with.
+            if let Some(bed) = self.file.first_layer_bed {
                 writeln!(self.out, "; first_layer_bed_temperature = {bed:.0}")?;
             }
             if let Some((_, area)) = s.config.iter().find(|(name, _)| name == "printable_area") {
@@ -8295,7 +8477,7 @@ impl Writer<'_> {
             writeln!(
                 self.out,
                 "; first_layer_temperature = {:.0}",
-                s.nozzle_temperature_initial_layer
+                self.all[self.file.starts_with].nozzle_temperature_initial_layer
             )?;
             writeln!(
                 self.out,

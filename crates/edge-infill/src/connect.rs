@@ -150,6 +150,7 @@ pub(crate) fn connect_infill(
     spacing: f64,
     anchor: f64,
     anchor_max: f64,
+    least: f64,
 ) -> Vec<Vec<Point2>> {
     lines.retain(|line| line.len() >= 2);
     if lines.is_empty() {
@@ -181,6 +182,7 @@ pub(crate) fn connect_infill(
     }
     // The reference's `std::sort`, ties and all.
     crate::cxx_sort::sort_by(&mut arches, |a, b| a.1 < b.1);
+    arches.retain(|arch| arch.1 >= least);
     let arches = best_order(&graph, arches, spacing, anchor, anchor_max);
 
     for &(cp1, arc_length) in &arches {
@@ -1117,7 +1119,7 @@ mod tests {
             .iter()
             .map(|&x| vec![p(x, 4.0), p(x, 0.0)])
             .collect();
-        let out = connect_infill(lines, &[&ring], 0.4e6, 1.0e6, 10.0e6);
+        let out = connect_infill(lines, &[&ring], 0.4e6, 1.0e6, 10.0e6, 0.0);
         assert_eq!(out.len(), 1);
         assert_eq!(
             mm(&out[0]),
@@ -1163,7 +1165,7 @@ mod tests {
         let best = best_order(&graph, arches.clone(), 0.4e6, 1.0e6, 2.5e6);
         assert!(joins(&arches) < 7, "{}", joins(&arches));
         assert_eq!(joins(&best), 7);
-        let out = connect_infill(lines, &[&ring], 0.4e6, 1.0e6, 2.5e6);
+        let out = connect_infill(lines, &[&ring], 0.4e6, 1.0e6, 2.5e6, 0.0);
         assert_eq!(out.len(), 1);
     }
 
@@ -1200,7 +1202,7 @@ mod tests {
             vec![p(2.0, 4.0), p(2.0, 0.0)],
             vec![p(8.0, 4.0), p(8.0, 0.0)],
         ];
-        let out = connect_infill(lines, &[&ring], 0.4e6, 1.0e6, 5.0e6);
+        let out = connect_infill(lines, &[&ring], 0.4e6, 1.0e6, 5.0e6, 0.0);
         assert_eq!(out.len(), 2);
         for line in &out {
             let length: f64 = line
@@ -1221,7 +1223,7 @@ mod tests {
             vec![p(0.0, 0.2), p(10.0, 0.2)],
             vec![p(3.0, 4.0), p(3.0, 0.0)],
         ];
-        let out = connect_infill(lines, &[&ring], 0.4e6, 0.0, 10.0e6);
+        let out = connect_infill(lines, &[&ring], 0.4e6, 0.0, 10.0e6, 0.0);
         let joined = out
             .iter()
             .find(|line| line.contains(&p(1.0, 0.0)))

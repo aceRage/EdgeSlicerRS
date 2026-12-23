@@ -315,7 +315,7 @@ impl Writer<'_> {
         self.state.tool = to;
         self.state.tool_changes += 1;
         self.state.summary.tool_changes += 1;
-        self.out.extend_from_slice(crate::RESUME_FAN_MARK);
+        self.resume_fans();
         // Two nozzles, the farthest point the other nozzle's: the photo
         // just after the change from the photo nozzle onto it, from the
         // safe spot, before the travel to the tower (GCode.cpp
@@ -361,6 +361,10 @@ impl Writer<'_> {
                 self.state.retracted_length += extra;
             }
             self.prime()?;
+        } else {
+            // Down to the tower, where the change or the photo after it
+            // left the head higher.
+            self.lower_to_lay()?;
         }
         // Each nozzle keeps its own filament's retraction: the reference
         // takes the new filament's up only after the travel and the push
@@ -440,6 +444,10 @@ impl Writer<'_> {
                 if let Some(used) = self.state.used.get_mut(self.state.tool) {
                     used.0 += e;
                     used.1 += volume;
+                }
+                if let Some(apart) = self.state.apart.get_mut(self.state.tool) {
+                    apart.0 += e;
+                    apart.1 += volume;
                 }
                 self.state.primed = true;
             }

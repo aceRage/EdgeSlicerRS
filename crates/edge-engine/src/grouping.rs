@@ -229,7 +229,7 @@ fn machine(settings: &Settings) -> Result<Machine, Failure> {
         )
         .into());
     }
-    let filaments = settings.texts("filament_colour").map_or(0, <[String]>::len) as i32;
+    let filaments = filament_count(settings) as i32;
     // The spools each extruder is fed from come from the printer, and the
     // command line has none to ask: one each (FilamentGroupUtils.cpp
     // `calc_max_group_size`), every filament with a filament switcher.
@@ -478,7 +478,7 @@ pub(crate) fn group(
     crate::rack::check_automatic(settings, &used)?;
     crate::rack::validate(settings, &used)?;
     let machine = machine(settings)?;
-    let filament_count = settings.texts("filament_colour").map_or(0, <[String]>::len);
+    let filament_count = filament_count(settings);
     // A map set by hand, "Nozzle Manual" too, is grouped as "Manual"
     // (`crate::rack::hand_set`, review change R3): on purpose not the
     // pinned reference, whose grouping regroups a Nozzle Manual map for
@@ -498,22 +498,11 @@ pub(crate) fn group(
     let mode = Mode::from_name(mode_name).ok_or_else(|| {
         format!("filament_map_mode \"{mode_name}\": not a grouping mode the reference knows")
     })?;
-    // Volumes nobody gave are the reference's default, a matrix for four
-    // filaments that says 280 mm³ for every change, however many there are.
-    let given = settings.get("flush_volumes_matrix");
-    let flush_values = if given == edge_config::reference_defaults().get("flush_volumes_matrix") {
-        (0..filament_count * filament_count)
-            .map(|at| {
-                if at % (filament_count + 1) == 0 {
-                    0.0
-                } else {
-                    280.0
-                }
-            })
-            .collect()
-    } else {
-        numbers(settings, "flush_volumes_matrix")?
-    };
+    let flush_values = for_as_many(
+        numbers(settings, "flush_volumes_matrix")?,
+        filament_count,
+        machine.extruders,
+    );
     let flush_multiplier = numbers(settings, "flush_multiplier")?
         .first()
         .copied()
@@ -599,6 +588,10 @@ pub(crate) fn group(
                     }
                 }
             }
+            // A rack pin and a side pin that ask for different nozzles.
+            if by_plate_map && machine.extruders == 2 && !hand {
+                crate::side_pins::check(settings, &used, &map)?;
+            }
             map
         },
     };
@@ -651,6 +644,40 @@ pub(crate) fn set_orders(
     Ok(())
 }
 
+/// How many filaments the settings are for: as many as have a colour, as
+/// the reference counts them, or as presets were named for, which on the
+/// command line come without one.
+pub(crate) fn filament_count(settings: &Settings) -> usize {
+    let long = |key: &str| settings.texts(key).map_or(0, <[String]>::len);
+    long("filament_colour").max(long("filament_diameter"))
+}
+
+/// `flush_volumes_matrix` for `filaments`. Where neither a project nor a
+/// preset gives it, it is the reference's default, the same volume between
+/// any two of four filaments, and so it is for any other number of them.
+/// Every other list stays as it is.
+fn for_as_many(values: Vec<f64>, filaments: usize, extruders: usize) -> Vec<f64> {
+    let square = filaments * filaments;
+    let side = values.len().isqrt();
+    let fits = values.len() == square || values.len() == square * extruders;
+    let volume = values.get(1).copied().unwrap_or(0.0);
+    let one_volume = side * side == values.len()
+        && (values.iter().enumerate())
+            .all(|(at, value)| *value == if at % (side + 1) == 0 { 0.0 } else { volume });
+    if fits || !one_volume {
+        return values;
+    }
+    (0..square)
+        .map(|at| {
+            if at % (filaments + 1) == 0 {
+                0.0
+            } else {
+                volume
+            }
+        })
+        .collect()
+}
+
 /// What the G-code writer is told of a grouping: each of the project's
 /// filaments' extruder from 1 (GCode.cpp `_do_export`: the grouping's
 /// `get_extruder_map(false)`, 1 where it names none), nozzle (`get_nozzle_map`)
@@ -658,7 +685,7 @@ pub(crate) fn set_orders(
 /// uses landed on over the project's `filament_volume_map`
 /// (`grouping_header_maps`).
 pub(crate) fn nozzle_map(settings: &Settings, grouping: &edge_group::Grouping) -> NozzleMap {
-    let count = (settings.texts("filament_colour").map_or(0, <[String]>::len))
+    let count = filament_count(settings)
         .max(grouping.filament_map.len())
         .max(1);
     let extruders = (0..count)
@@ -671,7 +698,7 @@ pub(crate) fn nozzle_map(settings: &Settings, grouping: &edge_group::Grouping) -
         .iter()
         .map(|value| value.trim().parse::<i32>().unwrap_or(0))
         .collect();
-    let filaments = settings.texts("filament_colour").map_or(0, <[String]>::len);
+    let filaments = filament_count(settings);
     volumes.resize(filaments.max(1), VolumeType::STANDARD.0);
     let result = &grouping.result;
     for filament in &result.used {
@@ -1084,5 +1111,29 @@ mod tests {
         );
         let grouped = group(&mixed, vec![vec![0, 1]], &[], None, false, &[]).unwrap();
         assert_eq!(grouped.grouping.unwrap().filament_map, [2, 1]);
+    }
+
+    #[test]
+    fn the_default_flushing_volumes_do_for_any_number_of_filaments() {
+        let four: Vec<f64> = (0..16)
+            .map(|at| if at % 5 == 0 { 0.0 } else { 280.0 })
+            .collect();
+        assert_eq!(for_as_many(four.clone(), 1, 2), [0.0]);
+        assert_eq!(for_as_many(four.clone(), 2, 2), [0.0, 280.0, 280.0, 0.0]);
+        assert_eq!(for_as_many(four.clone(), 4, 2), four);
+        // One that says something of its own is not cut to fit.
+        let mut own = four;
+        own[1] = 199.0;
+        assert_eq!(for_as_many(own.clone(), 2, 2), own);
+    }
+
+    #[test]
+    fn filaments_without_colours_are_counted_too() {
+        let count = |json: &str| filament_count(&Settings::from_json(json).unwrap());
+        assert_eq!(count(r#"{"filament_diameter": ["1.75", "1.75"]}"#), 2);
+        assert_eq!(
+            count(r##"{"filament_colour": ["#FFFFFF"], "filament_diameter": ["1.75", "1.75"]}"##),
+            2
+        );
     }
 }

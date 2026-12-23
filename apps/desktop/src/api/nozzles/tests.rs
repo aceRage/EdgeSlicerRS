@@ -360,6 +360,34 @@ fn a_filament_put_on_another_tool_prints_from_it() {
     assert_eq!(shown(&session, id)["by_hand"], json!([0, 0, 0]));
 }
 
+/// The layer slider offers the project's filaments, not the tools' of a
+/// slice: with the third of three on tool 4 there is no filament 4.
+#[test]
+fn the_layer_slider_offers_the_projects_filaments() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = part_in_third(&session);
+    let colours = || ask(&session, "layer_codes", json!({ "project": id }))["colours"].clone();
+    for (filament, colour) in [(1, "#FF0000"), (2, "#00FF00"), (3, "#0000FF")] {
+        ask(
+            &session,
+            "filament_edit",
+            json!({ "project": id, "op": "colour", "filament": filament, "colour": colour }),
+        );
+    }
+    put(&session, id, 3, 4);
+    ask(&session, "slice", json!({ "project": id }));
+    loop {
+        let status = ask(&session, "status", json!({ "project": id }));
+        if status["state"] != "slicing" {
+            assert_eq!(status["state"], "done", "{status}");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(colours(), json!(["#FF0000", "#00FF00", "#0000FF"]));
+}
+
 /// "Print on": left, right or automatic, and the flow of the side.
 #[test]
 fn a_filament_is_kept_on_a_side_of_an_h2d() {

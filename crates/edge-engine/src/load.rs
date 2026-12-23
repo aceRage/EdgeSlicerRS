@@ -65,6 +65,8 @@ pub struct Loaded {
     pub parts: Vec<InstanceParts>,
     /// Which of the project's plates this is, counting from 0.
     pub plate: usize,
+    /// What that plate is called; empty for one with no name.
+    pub plate_name: String,
     /// The order the plate sets for filaments on the first layer, as
     /// filament numbers from 1; empty when it sets none.
     pub first_layer_sequence: Vec<u32>,
@@ -542,6 +544,7 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
         parts: Vec::new(),
         plate: 0,
         first_layer_sequence: Vec::new(),
+        plate_name: String::new(),
         plate_settings: Settings::default(),
         bounds,
         placed: false,
@@ -654,6 +657,7 @@ pub(crate) fn placed(
         parts,
         plate: plate.unwrap_or(0),
         first_layer_sequence,
+        plate_name: plate.map_or(String::new(), |index| project.plates[index].name.clone()),
         plate_settings: plate
             .map(|index| plate_settings(project.plates[index].kept.as_deref()))
             .unwrap_or_default(),

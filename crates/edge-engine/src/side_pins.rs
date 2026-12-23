@@ -42,15 +42,34 @@ pub(crate) fn bar(
             continue;
         };
         if sets[pin - 1].contains(&(filament as i32)) {
-            return Err(format!(
-                "filament_side_pin: filament {} is set to print on the {} nozzle, which cannot \
-                 print it here",
-                filament + 1,
-                ["left", "right"][pin - 1]
-            )
-            .into());
+            return Err(refused(filament, pin));
         }
         sets[2 - pin].insert(filament as i32);
+    }
+    Ok(())
+}
+
+fn refused(filament: u32, side: usize) -> Failure {
+    format!(
+        "filament_side_pin: filament {} is set to print on the {} nozzle, which cannot print it \
+         here",
+        filament + 1,
+        ["left", "right"][side - 1]
+    )
+    .into()
+}
+
+/// Refuses a `map` of filaments to extruders (from 1) that has one of
+/// `used` on another side than it is pinned to.
+pub(crate) fn check(settings: &Settings, used: &[u32], map: &[i32]) -> Result<(), Failure> {
+    for &filament in used {
+        if let Some(side) = pin(settings, filament)
+            && map
+                .get(filament as usize)
+                .is_some_and(|own| *own != side as i32)
+        {
+            return Err(refused(filament, side));
+        }
     }
     Ok(())
 }

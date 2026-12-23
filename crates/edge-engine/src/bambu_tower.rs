@@ -94,6 +94,7 @@ pub(crate) fn plan(
 ) -> Result<Laid, Failure> {
     let count = changes.len();
     let mut tower = Tower {
+        corners: None,
         layers: vec![TowerLayer::default(); count],
         footprint: None,
         envelope: None,
