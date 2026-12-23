@@ -1875,12 +1875,20 @@ Known gap: typed settings (values are text until a stage needs them).
     given the flows outright (`filament_volume_type`, the lists laid out by
     flow): on six projects (P2S, H2S, H2C, and three of an H2D) every
     feature's speed, width, acceleration and fan is the same, and its length
-    to 0.1%. Where a filament prints at High Flow, the lists Bambu Studio
-    packs by filament and kind of nozzle (`filament_self_index`) are read at
-    each filament's own entry; otherwise by the filament's number, as the
-    reference reads them. An H2D whose two nozzles differ in flow and whose
+    to 0.1%. An H2D whose two nozzles differ in flow and whose
     filaments are shared out while slicing still prints all at Standard
     flow, with a note.
+  - The lists Bambu Studio packs by filament and kind of nozzle
+    (`filament_self_index`, `filament_extruder_variant`; some 45 settings,
+    the volumetric speed, temperatures and flow ratio among them) are read
+    at each filament's own entry for its flow, and move with it when a
+    filament is added or taken away. The reference's command line reads
+    entry n for filament n, so filament 2 prints with filament 1's High
+    Flow values (40 mm³/s for 21 on a P2S), and differs on such projects.
+    Its window reads the same entries, then puts the installed preset's
+    value back for every setting the project does not list as changed: what
+    it prints those with is what is read here. A setting the project lists
+    as changed it reads at the wrong entry; that is not followed.
   - A model printed in a filament its settings say nothing of gets no
     G-code and a sentence saying which. Printer scripts are given a bed
     temperature for every filament.

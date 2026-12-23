@@ -324,12 +324,38 @@ pub fn described(settings: &Settings) -> Option<usize> {
     )
 }
 
+/// Where each filament's entries are in the filament lists of a project
+/// Bambu Studio saved, which holds each filament's values for every kind of
+/// nozzle side by side: `filament_self_index` names the filament of each
+/// entry, `filament_extruder_variant` the kind of nozzle. None where a list
+/// is one entry per filament, and where the indexes say another number of
+/// filaments than there are, as in the reference's own projects (`1` for
+/// every entry).
+pub fn nozzle_slots(settings: &Settings) -> Option<Vec<Vec<usize>>> {
+    let of = |key: &str| match settings.iter().find(|(name, _)| *name == key)?.1 {
+        Value::Many(items) => Some(items),
+        Value::One(_) => None,
+    };
+    let ids = of("filament_self_index")?;
+    let filaments = count(settings);
+    if ids.len() == filaments || ids.len() != of("filament_extruder_variant")?.len() {
+        return None;
+    }
+    let mut slots = vec![Vec::new(); filaments];
+    for (slot, id) in ids.iter().enumerate() {
+        let filament = id.trim().parse::<usize>().ok()?.checked_sub(1)?;
+        slots.get_mut(filament)?.push(slot);
+    }
+    slots.iter().all(|own| !own.is_empty()).then_some(slots)
+}
+
 /// Settings laid out for another list of filaments: filament n + 1 of the
 /// new list is filament `sources[n]` + 1 of the old one, and takes its
 /// entry of every filament's list. A list that is not one entry for each
 /// old filament is left as it is. A project the reference's application
 /// saved with each filament's flow variants side by side
-/// (`filament_flow_step_size`) has each filament's whole run of them moved.
+/// (`filament_flow_step_size`) has each filament's whole run of them moved,
+/// and one of Bambu Studio's its values for each kind of nozzle.
 /// The process settings that name a filament are renumbered by `number`
 /// (old number from 1 to new, 0 for none: "default").
 pub fn reslot(settings: &Settings, sources: &[usize], number: impl Fn(usize) -> usize) -> Settings {
@@ -359,6 +385,8 @@ pub fn reslot(settings: &Settings, sources: &[usize], number: impl Fn(usize) -> 
         })
         .unwrap_or_default();
     let packed_len = steps.as_ref().map(|steps| steps.iter().sum::<usize>());
+    let by_nozzle = nozzle_slots(settings);
+    let nozzle_len = (by_nozzle.as_ref()).map(|slots| slots.iter().map(Vec::len).sum::<usize>());
     let mut out = Settings::default();
     for (key, value) in settings.iter() {
         let laid = match value {
@@ -368,6 +396,17 @@ pub fn reslot(settings: &Settings, sources: &[usize], number: impl Fn(usize) -> 
                     .map(|source| items[*source].clone())
                     .collect(),
             ),
+            // Each filament's values for the kinds of nozzle.
+            Value::Many(items) if is_per_filament(key) && Some(items.len()) == nozzle_len => {
+                let slots = by_nozzle.as_ref().expect("by nozzle");
+                let laid = sources.iter().enumerate().flat_map(|(filament, source)| {
+                    slots[*source].iter().map(move |slot| match key {
+                        "filament_self_index" => (filament + 1).to_string(),
+                        _ => items[*slot].clone(),
+                    })
+                });
+                Value::Many(laid.collect())
+            }
             // Each filament's run of flow variants.
             Value::Many(items)
                 if is_per_filament(key)
@@ -476,6 +515,35 @@ mod tests {
         assert_eq!(
             swapped.texts("filament_settings_id").unwrap(),
             ["B", "A", "A"]
+        );
+    }
+
+    /// A project of Bambu Studio's: a filament added or taken away takes its
+    /// values for every kind of nozzle with it, and the list still says
+    /// whose each is.
+    #[test]
+    fn a_bambu_projects_filaments_move_with_their_values_for_each_nozzle() {
+        let packed = settings(
+            r#"{"filament_settings_id": ["A", "B"], "filament_self_index": ["1", "1", "1", "2", "2"],
+                "filament_extruder_variant": ["Direct Drive Standard", "Direct Drive High Flow",
+                    "Direct Drive E3D High Flow", "Direct Drive Standard", "Direct Drive High Flow"],
+                "filament_max_volumetric_speed": ["21", "40", "22", "12", "15"],
+                "filament_type": ["PLA", "PETG"], "flush_volumes_vector": ["1", "2", "3", "4", "5"]}"#,
+        );
+        let of = |settings: &Settings, key: &str| settings.texts(key).unwrap().to_vec();
+        let second = reslot(&packed, &[1], |at| at);
+        assert_eq!(of(&second, "filament_max_volumetric_speed"), ["12", "15"]);
+        assert_eq!(of(&second, "filament_self_index"), ["1", "1"]);
+        assert_eq!(of(&second, "filament_type"), ["PETG"]);
+        assert_eq!(of(&second, "flush_volumes_vector").len(), 5);
+        let three = reslot(&packed, &[0, 1, 1], |at| at);
+        assert_eq!(
+            of(&three, "filament_max_volumetric_speed"),
+            ["21", "40", "22", "12", "15", "12", "15"]
+        );
+        assert_eq!(
+            of(&three, "filament_self_index"),
+            ["1", "1", "1", "2", "2", "3", "3"]
         );
     }
 }

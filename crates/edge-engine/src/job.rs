@@ -291,15 +291,18 @@ pub fn prepare(mut loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Re
     // A project saved by the reference's application may hold its
     // filaments' flow variants side by side, and one of Bambu Studio's its
     // filaments' values for each kind of nozzle; one entry per filament
-    // here. The latter only where a filament prints at High Flow: else its
-    // lists are read by the filament's number, as the reference's command
-    // line reads them.
+    // here. The latter's go by the nozzles fitted, or as set by hand, and
+    // not by a `filament_volume_type` in the file, as in the reference's
+    // window: Standard where neither says High Flow.
     if let Some(project) = &mut project_settings {
         variants::unpack_flow_variants(project, &flows);
         let said = overrides.settings.get("filament_volume_type").is_some();
-        if flows.contains(&Flow::HighFlow) && (of_nozzles.is_some() || said) {
-            variants::unpack_nozzle_variants(project, &flows);
-        }
+        let own: &[Flow] = if of_nozzles.is_some() || said {
+            &flows
+        } else {
+            &[]
+        };
+        variants::unpack_nozzle_variants(project, own);
         crate::paint::migrate_legacy_depth(project);
         // Not over a process preset named for it, which has the surfaces'
         // filaments as its own.
@@ -1023,10 +1026,63 @@ mod tests {
             (said([(200.0, "220"), (500.0, "250")]), 0)
         );
         // Shared out while slicing over nozzles that differ: at Standard
-        // flow, with the note, and the lists read as they are.
-        let shared = said([(200.0, "220"), (200.0, "230")]);
+        // flow, with the note, and each filament's own values for it.
+        let shared = said([(200.0, "220"), (200.0, "240")]);
         assert_eq!(on_the_h2d(RIGHT, auto, "{}"), (shared.clone(), 1));
         assert_eq!(on_the_h2d(["Standard"; 2], auto, "{}"), (shared, 0));
+    }
+
+    /// A project Bambu Studio 2.9.1 saved for an H3C, in four filaments with
+    /// two kinds of nozzle each: 45 lists of eight entries, the second
+    /// filament's volumetric speed 6 where the list's second entry is the
+    /// first filament's High Flow 40.
+    #[test]
+    fn a_bambu_projects_filaments_read_their_own_standard_values() {
+        let file = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../reference/EdgeSlicer/tests/data/bambu_compat_3mf/h3c_cube_bs291.3mf");
+        let of = |stale: Option<&str>| {
+            // The file has settings and no body.
+            let mut project = edge_3mf::Project::open(&file).unwrap().settings.unwrap();
+            if let Some(flow) = stale {
+                project.insert("filament_volume_type", Value::Many(vec![flow.into(); 4]));
+            }
+            let packed = project.clone();
+            let cube = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
+                [0.0; 3], [10.0; 3],
+            ));
+            let mut loaded = crate::load::lone(std::path::Path::new("cube.3mf"), cube).unwrap();
+            loaded.settings = Some(project);
+            let job = prepare(loaded, &Chosen::default(), &Overrides::default()).unwrap();
+            (packed, job.settings)
+        };
+        let (packed, read) = of(None);
+        let speeds = |settings: &Settings| {
+            settings
+                .texts("filament_max_volumetric_speed")
+                .unwrap()
+                .to_vec()
+        };
+        assert_eq!(
+            speeds(&packed),
+            ["25", "40", "6", "6", "25", "40", "25", "40"]
+        );
+        assert_eq!(speeds(&read), ["25", "6", "25", "25"]);
+        let mut lists = 0;
+        for (key, value) in packed.iter() {
+            let Value::Many(items) = value else { continue };
+            if !edge_config::filaments::is_per_filament(key)
+                || items.len() != 8
+                || key == "filament_self_index"
+            {
+                continue;
+            }
+            let own: Vec<String> = items.iter().step_by(2).cloned().collect();
+            assert_eq!(read.texts(key).unwrap(), own, "{key}");
+            lists += 1;
+        }
+        assert_eq!(lists, 45);
+        // What the file says of the flows is not asked: the nozzle is.
+        assert_eq!(speeds(&of(Some("high_flow")).1), ["25", "6", "25", "25"]);
     }
 
     #[test]
