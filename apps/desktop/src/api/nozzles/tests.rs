@@ -609,6 +609,22 @@ fn a_process_that_no_longer_fits_its_nozzle_is_taken_off() {
     assert_eq!(set_here(id), json!([]));
 }
 
+/// So it is where a slice is asked for before the nozzles are looked at.
+#[test]
+fn a_slice_takes_off_a_process_that_no_longer_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = mixed_u1(&session);
+    choose(&session, id, 3, QUALITY).unwrap();
+    set(&session, id, 3, "0.8", "Standard");
+    let (width, _) = outer_walls(&slice(&session, id, &dir.path().join("a.gcode")), "T2");
+    assert!(width.starts_with("0.8"), "{width}");
+    assert_eq!(
+        shown(&session, id)["dropped"],
+        json!([{ "nozzle": "T3", "process": QUALITY }])
+    );
+}
+
 /// On an H2D with two sizes the filaments have to be on their nozzles
 /// before a slice: said beside the processes.
 #[test]

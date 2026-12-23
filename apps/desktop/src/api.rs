@@ -2165,6 +2165,8 @@ impl Session {
         // The presets are found before anything starts, so a name that
         // is not there is said at once.
         let basis = self.basis(&choices, Some(&file))?;
+        // Nobody may have looked at the nozzles since one was changed.
+        let choices = self.fit_nozzle_processes(id, choices, &basis);
         let mut overrides = settings::overrides(&choices, &basis);
         // The ironing flow test named after its filament (`calib.rs`).
         let file = self.name_ironing_tests(
