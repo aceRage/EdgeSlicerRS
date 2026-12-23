@@ -1043,6 +1043,27 @@ impl PrintSettings {
         Self::for_filament_from(settings, index, None)
     }
 
+    /// [`Self::fine_detail`] of these settings. The narrowest line is of the
+    /// printer's `smallest` nozzle, whichever lays it (GCode.cpp `_extrude`,
+    /// `min_physical_nozzle_diameter`), as it is where the walls are made;
+    /// none takes the smallest the settings list.
+    pub fn fine_detail_of(
+        settings: &Settings,
+        smallest: Option<f64>,
+    ) -> Result<Option<(f64, f64)>, ConfigError> {
+        let speed = settings.float("fine_detail_speed")?.unwrap_or(50.0);
+        let usual = match settings.float_or_percent("min_bead_width")? {
+            Some(FloatOrPercent::Percent(share) | FloatOrPercent::Value(share)) => share,
+            None => 85.0,
+        };
+        let nozzles = settings.floats("nozzle_diameter")?.unwrap_or_default();
+        let smallest = smallest
+            .or(nozzles.into_iter().flatten().reduce(f64::min))
+            .unwrap_or(Self::default().nozzle_diameter);
+        let on = !matches!(settings.text("fine_detail"), None | Some("off"));
+        Ok((on && speed > 0.0).then_some((usual * 0.01 * smallest, speed)))
+    }
+
     /// The same for a filament that prints from a nozzle of `nozzle` mm,
     /// where that is known: on a printer of two nozzles a filament's own
     /// entry of `nozzle_diameter` is not its nozzle's, which `filament_map`
@@ -1516,15 +1537,7 @@ impl PrintSettings {
             unsupported_speed: (overhangs.as_ref())
                 .map(|own| own.unsupported)
                 .filter(|speed| *speed >= 0.5),
-            fine_detail: {
-                let speed = number("fine_detail_speed", 50.0)?;
-                let usual = match settings.float_or_percent("min_bead_width")? {
-                    Some(FloatOrPercent::Percent(share) | FloatOrPercent::Value(share)) => share,
-                    None => 85.0,
-                };
-                let on = !matches!(settings.text("fine_detail"), None | Some("off"));
-                (on && speed > 0.0).then_some((usual * 0.01 * nozzle_diameter, speed))
-            },
+            fine_detail: Self::fine_detail_of(settings, None)?,
             resonance_avoidance: if flag("resonance_avoidance", false)? {
                 Some((
                     number("min_resonance_avoidance_speed", 70.0)?,
@@ -3361,8 +3374,6 @@ fn tool_part_fans(settings: &Settings, tool: usize) -> Vec<(String, bool)> {
 mod tests {
     use super::*;
 
-    /// PrintConfig.hpp `reduce_infill_retraction_applies`, and the switch it
-    /// was before.
     #[test]
     fn fine_detail_holds_thin_walls_to_its_speed() {
         let read = |own: &str| {
@@ -3391,6 +3402,24 @@ mod tests {
         );
     }
 
+    /// Of nozzles of two sizes the narrowest line is the smaller's for both,
+    /// and the plate's for a region that names its own nozzle alone.
+    #[test]
+    fn fine_detail_goes_by_the_smallest_nozzle() {
+        let two = r#"{"nozzle_diameter": ["0.4", "0.2"], "fine_detail": "balanced"}"#;
+        let two = Settings::from_json(two).unwrap();
+        for (filament, nozzle) in [(0, 0.4), (1, 0.2)] {
+            let own = PrintSettings::for_filament_from(&two, filament, Some(nozzle)).unwrap();
+            assert!((own.fine_detail.unwrap().0 - 0.17).abs() < 1e-9);
+        }
+        let one = r#"{"nozzle_diameter": ["0.4"], "fine_detail": "balanced"}"#;
+        let one = Settings::from_json(one).unwrap();
+        let own = PrintSettings::fine_detail_of(&one, Some(0.2)).unwrap();
+        assert!((own.unwrap().0 - 0.17).abs() < 1e-9);
+    }
+
+    /// PrintConfig.hpp `reduce_infill_retraction_applies`, and the switch it
+    /// was before.
     #[test]
     fn the_infill_retraction_goes_by_the_filament_on_auto() {
         let read = |json: &str, filament: usize| {

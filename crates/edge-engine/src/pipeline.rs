@@ -1955,7 +1955,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             // A region's own settings hold only the nozzle it prints from.
             if let Some(smallest) = smallest_nozzle {
-                own.walls.smallest_nozzle = smallest;
+                own.walls.set_smallest_nozzle(smallest);
                 own.infill.smallest_nozzle = smallest;
             }
             if let Some(count) = wall_loops {
@@ -6171,15 +6171,17 @@ impl Sliced {
             )
             .into());
         }
+        let smallest_nozzle = (self.settings.floats("nozzle_diameter")?)
+            .and_then(|nozzles| nozzles.into_iter().flatten().reduce(f64::min));
         let print_of = |settings: &Settings, filament: usize| -> Result<PrintSettings, Failure> {
             // Of nozzles of two sizes, the one the filament is on; a
             // region's own settings hold that one alone.
             let nozzle = crate::nozzle_process::filament_sizes(settings)?
                 .and_then(|sizes| sizes.get(filament).copied());
             let settled = self.with_settled_map(settings);
-            Ok(PrintSettings::for_filament_from(
-                &settled, filament, nozzle,
-            )?)
+            let mut print = PrintSettings::for_filament_from(&settled, filament, nozzle)?;
+            print.fine_detail = PrintSettings::fine_detail_of(&settled, smallest_nozzle)?;
+            Ok(print)
         };
         let mut prints: Vec<PrintSettings> = (0..highest)
             .map(|filament| print_of(&self.settings, filament))
