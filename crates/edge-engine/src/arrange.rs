@@ -174,23 +174,18 @@ fn skirt_distance(config: &Config<'_>) -> f64 {
     if shield && loops == 0.0 {
         loops = 1.0;
     }
-    let mut width = if config.is_percent("initial_layer_line_width") {
-        0.0
-    } else {
-        config.number("initial_layer_line_width")
-    };
-    if width <= 0.0 {
-        width = config.number("line_width");
-    }
-    if width <= 0.0 {
-        width = config
-            .numbers("nozzle_diameter")
-            .into_iter()
-            .fold(0.0, f64::max);
-    }
-    if width <= 0.0 {
-        width = 0.4;
-    }
+    let nozzle = (config.numbers("nozzle_diameter").into_iter())
+        .reduce(f64::max)
+        .unwrap_or(0.4);
+    // A width can be a percentage of the nozzle ("120%" is not 120 mm).
+    let width = ["initial_layer_line_width", "line_width"]
+        .into_iter()
+        .map(|key| match config.is_percent(key) {
+            true => config.number(key) / 100.0 * nozzle,
+            false => config.number(key),
+        })
+        .find(|width| *width > 0.0)
+        .unwrap_or(nozzle);
     config.number("skirt_distance") + loops * width
 }
 
@@ -338,33 +333,6 @@ fn rectangle(b: [f64; 4]) -> Polygon {
             Point2::from_mm(b[2], b[3]),
             Point2::from_mm(b[0], b[3]),
         ],
-    }
-}
-
-/// The boxes round the bed's excluded areas (`bed_exclude_area`, as
-/// PartPlate.cpp keeps `m_exclude_bounding_box`), in mm.
-fn excluded_boxes(config: &Config<'_>) -> Vec<[f64; 4]> {
-    let points: Vec<(f64, f64)> = config
-        .texts("bed_exclude_area")
-        .iter()
-        .flat_map(|text| text.split(','))
-        .filter_map(|point| {
-            let (x, y) = point.trim().split_once('x')?;
-            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
-        })
-        .collect();
-    if points.len() < 3 {
-        return Vec::new();
-    }
-    let (mut b, mut any) = ([f64::MAX, f64::MAX, f64::MIN, f64::MIN], false);
-    for (x, y) in points {
-        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
-        any = true;
-    }
-    if any && b[2] > b[0] && b[3] > b[1] {
-        vec![b]
-    } else {
-        Vec::new()
     }
 }
 
@@ -812,7 +780,8 @@ impl Model {
         }
         // The bed's excluded areas on every bed, and once more for the
         // selection to try a large item against.
-        for (k, area) in excluded_boxes(&config).iter().enumerate() {
+        let kept_clear = crate::excluded::points(&config.texts("bed_exclude_area"));
+        for (k, area) in crate::excluded::boxes(&kept_clear)?.iter().enumerate() {
             let beds = if only.is_some() {
                 1
             } else {
@@ -1012,7 +981,7 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::point_of;
+    use super::*;
 
     #[test]
     fn a_point_reads_as_the_reference_reads_one() {
@@ -1025,5 +994,23 @@ mod tests {
         assert_eq!(point_of(""), None);
         assert_eq!(point_of("0.5,0.5,0.5"), None);
         assert_eq!(point_of("ax0.5"), None);
+    }
+
+    #[test]
+    fn a_skirts_width_in_percent_is_of_the_nozzle() {
+        let distance = |width: &str| {
+            let settings = Settings::from_json(&format!(
+                r#"{{"skirt_height": "1", "skirt_loops": "2", "skirt_distance": "3",
+                    "nozzle_diameter": ["0.35"], {width}}}"#
+            ))
+            .unwrap();
+            skirt_distance(&Config {
+                own: Some(&settings),
+            })
+        };
+        // The DeltaMaker 2's: 3 mm and two loops of 0.42 mm, not of 120 mm.
+        assert!((distance(r#""initial_layer_line_width": "120%""#) - 3.84).abs() < 1e-9);
+        let second = r#""initial_layer_line_width": "0", "line_width": "0.5""#;
+        assert!((distance(second) - 4.0).abs() < 1e-9);
     }
 }

@@ -1934,9 +1934,8 @@ Known gap: typed settings (values are text until a stage needs them).
   G-code when `--machine`, `--process` and `--filament` name its presets.
   No shipped printer's template is refused, neither for its grammar nor
   for a variable: with their own default presets, 1,044 of the 1,048
-  shipped machine presets slice a small box in one filament where it
-  stands (`--arrange 0`; the other four name a filament preset their
-  vendor does not have, and on 29 the arranger finds the box no place), and 1,023 a
+  shipped machine presets slice a small box in one filament (the other
+  four name a filament preset their vendor does not have), and 1,023 a
   plate in two (the Kobra X's own filament change: 30 of 31 the
   reference's to the line, the other but for one fan command; a CORE
   One's `M600`: all 31). Templates are told the presets' names, the

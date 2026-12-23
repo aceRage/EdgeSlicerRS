@@ -19,6 +19,7 @@ mod clock;
 mod contour;
 pub mod curved;
 pub mod drawn;
+mod excluded;
 pub mod export;
 mod features;
 pub mod flexi;
