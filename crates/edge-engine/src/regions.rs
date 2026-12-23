@@ -699,7 +699,7 @@ const CONTOURED_BY_REGION: [&str; 4] = [
 /// its walls and fill (`edge_gcode::Layer::region`): how fast, how hard
 /// and with how much plastic each line is laid, and in what order an
 /// island's walls and fill come.
-const WRITTEN_BY_REGION: [&str; 53] = [
+const WRITTEN_BY_REGION: [&str; 56] = [
     // Object-level: how hard a line may be started and turned, on the
     // first layer too, how the nozzle travels, and whether a round
     // hole's wall is closed with a scarf.
@@ -754,6 +754,10 @@ const WRITTEN_BY_REGION: [&str; 53] = [
     "bottom_solid_infill_flow_ratio",
     "bridge_flow",
     "internal_bridge_flow",
+    // What of it lies on supports.
+    "over_support_surfaces",
+    "over_support_flow",
+    "over_support_speed",
     "wall_sequence",
     "is_infill_first",
 ];
@@ -1308,6 +1312,8 @@ fn support_keys() -> &'static BTreeSet<String> {
             settings.insert("enable_support", Value::One("1".to_owned()));
             settings.insert("support_type", Value::One(kind.to_owned()));
             settings.insert("support_style", Value::One(style.to_owned()));
+            // How they are ironed is read only where they are.
+            settings.insert("support_ironing", Value::One("1".to_owned()));
             settings
         };
         // The older tree styles have branch settings of their own.
@@ -2813,6 +2819,91 @@ pub(crate) mod tests {
         assert!(settable("support_threshold_angle").on_part);
         assert!(!settable("support_threshold_angle").followed_on_part);
         assert!(!settable("enable_support").on_part);
+    }
+
+    /// PrintConfig.cpp `part_support_keys`: the pattern and the ironing of
+    /// what holds a part up are its own.
+    #[test]
+    fn a_part_has_its_supports_ironed_and_laid_its_own_way() {
+        let sliced =
+            |part: &[(&str, &str)]| two_of(&table, &[], part, Vec::new(), Vec::new(), HELD);
+        let of = |sliced: &Sliced, role: edge_extrusion::Role, low: f64, high: f64| -> f64 {
+            (sliced.supports.iter().flatten())
+                .filter(|line| {
+                    let x = edge_geom::unscaled(line.points[0].x);
+                    line.role == role && x >= low && x <= high
+                })
+                .map(edge_extrusion::ExtrusionPath::length_mm)
+                .sum()
+        };
+        use edge_extrusion::Role::{SupportInterface, SupportIroning};
+        let plain = sliced(&[]);
+        assert_eq!(of(&plain, SupportIroning, -5.0, 30.0), 0.0);
+        let ironed = sliced(&[
+            ("support_ironing", "1"),
+            ("support_ironing_spacing", "0.2"),
+            ("support_ironing_flow", "20%"),
+        ]);
+        assert_eq!(ironed.gaps(), plain.gaps());
+        assert_eq!(of(&ironed, SupportIroning, -5.0, 13.0), 0.0);
+        assert!(of(&ironed, SupportIroning, 13.0, 30.0) > 100.0);
+        // Solid where it is ironed, and as it was elsewhere.
+        assert_eq!(
+            of(&ironed, SupportInterface, -5.0, 13.0),
+            of(&plain, SupportInterface, -5.0, 13.0)
+        );
+        assert!(
+            of(&ironed, SupportInterface, 13.0, 30.0)
+                > 1.5 * of(&plain, SupportInterface, 13.0, 30.0)
+        );
+        // Half as far apart, twice as long.
+        let close = sliced(&[
+            ("support_ironing", "1"),
+            ("support_ironing_spacing", "0.1"),
+            ("support_ironing_pattern", "concentric"),
+        ]);
+        let ratio =
+            of(&close, SupportIroning, 13.0, 30.0) / of(&ironed, SupportIroning, 13.0, 30.0);
+        assert!((ratio - 2.0).abs() < 0.1, "{ratio}");
+        let grid = sliced(&[("support_interface_pattern", "grid")]);
+        assert_eq!(grid.gaps(), plain.gaps());
+        assert_ne!(
+            of(&grid, SupportInterface, 13.0, 30.0),
+            of(&plain, SupportInterface, 13.0, 30.0)
+        );
+        // What of it lies on them has a speed of its own as well, in fill
+        // and walls: 33 mm/s.
+        let over = sliced(&[("over_support_surfaces", "1"), ("over_support_speed", "33")]);
+        assert_eq!(over.gaps(), plain.gaps());
+        let text = String::from_utf8(over.gcode("").unwrap().text).unwrap();
+        let (mut role, mut speed) = ("", "");
+        let mut speeds = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for line in text.lines() {
+            role = line.strip_prefix(";TYPE:").unwrap_or(role);
+            if line.starts_with("G1 ") {
+                speed = (line.split(' ').find_map(|word| word.strip_prefix('F'))).unwrap_or(speed);
+                if line.contains(" X") && line.contains(" E") {
+                    speeds.entry(role).or_default().insert(speed);
+                }
+            }
+        }
+        assert_eq!(
+            speeds["Bottom surface over support"],
+            BTreeSet::from(["1980"])
+        );
+        for key in (PART_SUPPORT_FOLLOWED.into_iter()).chain([
+            "over_support_surfaces",
+            "over_support_flow",
+            "over_support_speed",
+        ]) {
+            assert!(settable(key).followed_on_part, "{key}");
+        }
+        // Of those the plate's and an object's, a part has the first four.
+        for key in ["inset", "speed", "direction"] {
+            let key = format!("support_ironing_{key}");
+            assert!(settable(&key).followed_on_object, "{key}");
+            assert!(!settable(&key).on_part, "{key}");
+        }
     }
 
     #[test]

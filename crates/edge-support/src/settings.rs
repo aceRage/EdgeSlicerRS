@@ -409,6 +409,20 @@ impl SupportSettings {
             "support_interface_top_layers",
             defaults.interface_top_layers,
         )?;
+        // -1 stands for "as many as at the top".
+        let bottom_layers = match settings.integer("support_interface_bottom_layers")? {
+            Some(-1) => top_layers,
+            Some(layers) => usize::try_from(layers).unwrap_or(0),
+            None => defaults.interface_bottom_layers,
+        };
+        // Dense layers right against the part come off by dissolving, so a
+        // dense foot under them stands on it as closely (Slicing.cpp
+        // `zero_gap_interface_bottom`).
+        let top_z_distance = number("support_top_z_distance", defaults.top_z_distance)?;
+        let bottom_z_distance = match top_z_distance == 0.0 && bottom_layers > 0 {
+            true => 0.0,
+            false => number("support_bottom_z_distance", defaults.bottom_z_distance)?,
+        };
         let interface_pattern = match settings.text("support_interface_pattern") {
             None => InterfacePattern::Auto,
             Some(name) => InterfacePattern::named(name).unwrap_or_else(|| {
@@ -436,28 +450,17 @@ impl SupportSettings {
             )?,
             xy_distance: number("support_object_xy_distance", defaults.xy_distance)?,
             first_layer_gap: number("support_object_first_layer_gap", defaults.first_layer_gap)?,
-            top_z_distance: number("support_top_z_distance", defaults.top_z_distance)?,
-            bottom_z_distance: number("support_bottom_z_distance", defaults.bottom_z_distance)?,
+            top_z_distance,
+            bottom_z_distance,
             base_spacing: number("support_base_pattern_spacing", defaults.base_spacing)?,
             angle: number("support_angle", defaults.angle)?,
-            interface_top_layers: count(
-                "support_interface_top_layers",
-                defaults.interface_top_layers,
-            )?,
+            interface_top_layers: top_layers,
             interface_spacing: number("support_interface_spacing", defaults.interface_spacing)?,
             interface_loops: flag("support_interface_loop_pattern", defaults.interface_loops)?,
             filament: count("support_filament", defaults.filament)?,
             interface_filament: count("support_interface_filament", defaults.interface_filament)?,
             interlock,
-            // -1 stands for "as many as at the top".
-            interface_bottom_layers: match settings.integer("support_interface_bottom_layers")? {
-                Some(-1) => count(
-                    "support_interface_top_layers",
-                    defaults.interface_top_layers,
-                )?,
-                Some(layers) => usize::try_from(layers).unwrap_or(0),
-                None => defaults.interface_bottom_layers,
-            },
+            interface_bottom_layers: bottom_layers,
             bottom_interface_spacing: number(
                 "support_bottom_interface_spacing",
                 defaults.bottom_interface_spacing,

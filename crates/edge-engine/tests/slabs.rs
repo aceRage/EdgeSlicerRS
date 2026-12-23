@@ -311,11 +311,13 @@ fn loops_and_woven_layers_of_supports_go_with_slabs() {
         sliced(&model, &set).unwrap()
     };
     let plain = with("");
-    for key in [
-        "support_interface_loop_pattern",
-        "support_interface_interlock",
+    for (key, value) in [
+        ("support_interface_loop_pattern", "1"),
+        ("support_interface_interlock", "1"),
+        ("support_interface_pattern", "concentric"),
+        ("support_ironing", "1"),
     ] {
-        let made = with(&format!(r#", "{key}": "1""#));
+        let made = with(&format!(r#", "{key}": "{value}""#));
         assert_ne!(made, plain, "{key}");
         for tool in [0, 1] {
             // The part's own lines are what they were.
@@ -327,6 +329,101 @@ fn loops_and_woven_layers_of_supports_go_with_slabs() {
             };
             assert_eq!(walls(&made), walls(&plain), "{key}, T{tool}");
         }
+    }
+}
+
+/// The top of a support in slabs is ironed by the nozzle that laid it, once
+/// and at the slab's height; one part's ironing stays with the supports
+/// under that part, which are then laid layer by layer.
+#[test]
+fn a_supports_top_in_slabs_is_ironed_by_its_own_nozzle() {
+    use std::f64::consts::PI;
+    let dir = tempfile::tempdir().unwrap();
+    let ironed = |model: &Model, kind: &str, more: &str| -> [Vec<(usize, f64, f64)>; 2] {
+        let set = format!(r#"{{"enable_support": "1", {kind}{more}}}"#);
+        let text = sliced(model, &set).unwrap();
+        [0, 1].map(|tool| lines_of(&text, tool, "Ironing"))
+    };
+    for kind in [
+        r#""support_type": "normal(auto)""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_organic""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_hybrid""#,
+    ] {
+        // The contact is on the layer that ends at 3.0 mm, and a slab with it.
+        let model = two_shelves(dir.path(), 3.2);
+        let [large, fine] = ironed(&model, kind, r#", "support_ironing": "1""#);
+        // The dense layers of the older trees are the finer nozzle's.
+        let older = kind.contains("hybrid");
+        let count = usize::from(!older);
+        assert_eq!(
+            (large.len(), fine.len()),
+            (count, 1),
+            "{kind}: {large:?} {fine:?}"
+        );
+        if !older {
+            assert_eq!(large[0].0, fine[0].0, "{kind}");
+            // A line of it has a tenth of a dense line's plastic, which the
+            // 0.8 lays twice as high and 0.82 mm wide, not 0.42.
+            let ratio = large[0].2 / fine[0].2;
+            let line = |height: f64, width: f64| height * (width - height * (1.0 - PI / 4.0));
+            let expected = line(0.4, 0.82) / line(0.2, 0.42);
+            let off = ratio / expected - 1.0;
+            assert!(off.abs() < 0.1, "{kind}: {ratio}, not {expected}");
+        }
+        // Only the left shelf's object has its supports ironed.
+        let mut own = two_shelves(dir.path(), 3.2);
+        let first = own.objects()[0].id();
+        let chosen = [("support_ironing".into(), Some("1".into()))];
+        own.set_object_settings(None, first, &chosen).unwrap();
+        let [left, right] = ironed(&own, kind, "");
+        if older {
+            let part = right[0].2 / fine[0].2;
+            assert!(
+                left.is_empty() && (part - 0.5).abs() < 0.1,
+                "{kind}: {part}"
+            );
+        } else {
+            assert!(
+                right.is_empty() && left == large,
+                "{kind}: {left:?} {right:?}"
+            );
+        }
+        // One of two parts of the 0.8's object, both in its slabs.
+        let mut parts = two_shelves(dir.path(), 3.2);
+        let first = parts.objects()[0].id();
+        let beside = Mesh::from_triangle_soup(cuboid([154.0, 150.0, 3.2], [166.0, 170.0, 4.4]));
+        let beside = NewPart {
+            name: "beside".into(),
+            kind: PartKind::Normal,
+            mesh: beside,
+            transform: Transform::translation([0.0; 3]),
+        };
+        let part = parts.add_part(None, first, beside).unwrap();
+        parts.set_part_settings(None, first, part, &chosen).unwrap();
+        // Its object's supports are then in no slabs, as in the reference,
+        // which is said.
+        let [none, some] = ironed(&parts, kind, "");
+        assert!(
+            none.is_empty() && some.len() == 1,
+            "{kind}: {none:?} {some:?}"
+        );
+        let told = |model: &Model| {
+            let set = format!(r#"{{"enable_support": "1", {kind}}}"#);
+            let notes = noted(model, 2, &set).unwrap().1;
+            notes
+                .iter()
+                .any(|note| note.contains("support settings of a single part"))
+        };
+        assert!(told(&parts) && !told(&own), "{kind}");
+        // The rest of its object is ironed where the object says so, and
+        // the part its own way.
+        let object = [("support_ironing".into(), Some("1".into()))];
+        parts.set_object_settings(None, first, &object).unwrap();
+        let loops = [("support_ironing_pattern".into(), Some("concentric".into()))];
+        parts.set_part_settings(None, first, part, &loops).unwrap();
+        let [_, all] = ironed(&parts, kind, "");
+        let share = some[0].2 / all[0].2;
+        assert!((0.25..0.75).contains(&share), "{kind}: {share}");
     }
 }
 

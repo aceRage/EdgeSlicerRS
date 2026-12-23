@@ -946,6 +946,25 @@ fn how_a_supports_top_is_ironed_is_read() {
     assert!(dry.unsupported[0].starts_with("support_ironing_flow"));
 }
 
+#[test]
+fn no_gap_over_a_support_leaves_none_under_its_dense_foot() {
+    let gaps = |top: &str, bottom_layers: &str| {
+        let json = format!(
+            r#"{{"enable_support": "1", "support_type": "normal(auto)",
+                "support_top_z_distance": "{top}", "support_bottom_z_distance": "0.3",
+                "support_interface_top_layers": "2",
+                "support_interface_bottom_layers": "{bottom_layers}"}}"#
+        );
+        let read = SupportSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap();
+        (read.top_z_distance, read.bottom_z_distance)
+    };
+    assert_eq!(gaps("0.2", "2"), (0.2, 0.3));
+    assert_eq!(gaps("0", "2"), (0.0, 0.0));
+    assert_eq!(gaps("0", "-1"), (0.0, 0.0));
+    // A foot that is not dense keeps its gap.
+    assert_eq!(gaps("0", "0"), (0.0, 0.3));
+}
+
 /// The settings with the tops of supports ironed at a tenth of a layer.
 fn ironed(settings: SupportSettings) -> SupportSettings {
     SupportSettings {

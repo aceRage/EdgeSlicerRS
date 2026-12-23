@@ -2668,6 +2668,22 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             Vec::new()
         };
+        // As in the reference (SupportMergePlan.cpp
+        // `merge_support_layers_multi_diameter`, `support_groups_active`).
+        let unfolded = nozzles.iter().enumerate().any(|(at, own)| {
+            let used = own.own.iter().flatten().chain(&own.body).chain(&own.dense);
+            support_groups
+                .get(at)
+                .is_some_and(|groups| groups.len() > 1)
+                && used.into_iter().any(|at| own.all[*at].bands.is_some())
+        });
+        if unfolded {
+            quality_notes.push(
+                "support settings of a single part: the supports of its object are laid layer by \
+                 layer by the nozzle that lays each one, not several at a time by the larger"
+                    .to_owned(),
+            );
+        }
         // Parts that name a filament for their own dense layers.
         let names_its_own: Vec<bool> = (0..objects.len().max(1))
             .map(|at| {

@@ -119,9 +119,34 @@ fn each_kind_of_item_offers_the_references_options() {
     // Of the supports' options the reference has a part set
     // (`part_support_keys`), the dense layers' are followed; the others,
     // the object's there too, are said not to be.
-    assert!(!has(&on_part["unread"], "support_interface_top_layers"));
-    assert!(!has(&on_part["unread"], "support_interface_filament"));
-    assert!(has(&on_part["unread"], "support_threshold_angle"));
+    // The contact's loop is on no page of the reference's (Tab.cpp has it
+    // commented out), only in its menu of single settings to add.
+    for key in [
+        "support_interface_top_layers",
+        "support_interface_bottom_layers",
+        "support_interface_spacing",
+        "support_bottom_interface_spacing",
+        "support_interface_pattern",
+        "support_interface_filament",
+        "support_ironing",
+        "support_ironing_pattern",
+        "support_ironing_flow",
+        "support_ironing_spacing",
+        "over_support_surfaces",
+        "over_support_flow",
+        "over_support_speed",
+    ] {
+        assert!(has(&on_part["keys"], key), "{key} offered");
+        assert!(!has(&on_part["unread"], key), "{key} followed");
+    }
+    for key in [
+        "support_threshold_angle",
+        "support_top_z_distance",
+        "support_style",
+    ] {
+        assert!(has(&on_part["keys"], key), "{key} offered");
+        assert!(has(&on_part["unread"], key), "{key} the object's");
+    }
 }
 
 #[test]
