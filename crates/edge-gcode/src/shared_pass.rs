@@ -111,8 +111,9 @@ impl Writer<'_> {
         // of the outline beneath, and the corners of that outline
         // grown by half a nozzle reach three times as far as that:
         // by the widest nozzle a wall of this print may be laid
-        // with.
-        let widest = (self.all.iter())
+        // with, a region's own among them: a filament's own entry says
+        // nothing of it on a printer that maps filaments to nozzles.
+        let widest = (self.all.iter().chain(self.regions))
             .map(|filament| filament.nozzle_diameter)
             .fold(self.settings.nozzle_diameter, f64::max);
         Below::new(below, (1.5 * widest).max(0.6))

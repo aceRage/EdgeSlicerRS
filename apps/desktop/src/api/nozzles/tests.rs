@@ -633,4 +633,8 @@ fn an_h2d_with_two_sizes_asks_for_filaments_put_by_hand() {
     }
     assert_eq!(shown(&session, id)["by_hand_only"], false);
     assert_eq!(process(&session, id, 2)["name"], strong);
+    // The settings page's trial slice, all of it from the larger nozzle.
+    put(&session, id, 1, 2);
+    let page = ask(&session, "settings", json!({ "project": id }));
+    assert_eq!(page["refused"], Value::Null);
 }
