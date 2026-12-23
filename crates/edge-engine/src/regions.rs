@@ -3037,6 +3037,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn loops_laid_for_two_layers_hold_as_much_as_the_density_asks() {
+        let cube = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]))
+        };
+        // The plastic in the sparse fill, in mm³.
+        let laid = |combined: &str| -> f64 {
+            let process = format!(
+                r#"{{"sparse_infill_pattern": "concentric", "sparse_infill_density": "30%",
+                    "layer_height": "0.2", "initial_layer_print_height": "0.2",
+                    "top_shell_layers": "0", "bottom_shell_layers": "0",
+                    "infill_combination": "{combined}",
+                    "infill_combination_max_layer_height": "0.4"}}"#
+            );
+            let sliced = two_of(&cube, &[], &[], Vec::new(), Vec::new(), &process);
+            (sliced.fills_by.iter().flatten().flatten())
+                .filter(|path| path.role == edge_extrusion::Role::SparseInfill)
+                .map(|path| path.length_mm() * path.flow.mm3_per_mm())
+                .sum()
+        };
+        let (apart, together) = (laid("0"), laid("1"));
+        assert!(
+            (together / apart - 1.0).abs() < 0.01,
+            "{together} for {apart}"
+        );
+    }
+
+    #[test]
     fn a_template_that_goes_by_height_goes_by_each_objects_own() {
         // 10 mm and 5 mm high.
         let cube = |x: f32| {

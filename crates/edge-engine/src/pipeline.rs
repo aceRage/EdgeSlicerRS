@@ -2690,7 +2690,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map_err(|e| e.to_string())?;
                     for path in &mut paths {
                         if path.role == edge_extrusion::Role::SparseInfill {
-                            path.flow = thick;
+                            // Loops are laid as wide as they lie apart when
+                            // full (Fill.cpp `use_arachne`), whatever their
+                            // height, so that the fill is as dense as set.
+                            path.flow = match stages[filament].infill.pattern {
+                                edge_infill::Pattern::Concentric => thick
+                                    .with_spacing(path.flow.spacing)
+                                    .map_err(|e| e.to_string())?,
+                                _ => thick,
+                            };
                         }
                     }
                     Ok(paths)
