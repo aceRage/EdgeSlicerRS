@@ -1552,6 +1552,11 @@ Known gap: typed settings (values are text until a stage needs them).
     slowed together up to the shortest time asked for, then the others
     up to the next. Each filament's fans are its own from the
     change to it on, set ahead of the command that takes it up.
+    Where the larger of two nozzles lays several layers as one, the layers
+    between have the finer nozzle's lines alone to slow; fans count the
+    plate's layers. Two filaments that ask for the same time are slowed to
+    one speed, where the reference slows the second further (52 and 45
+    mm/s on a U1 for 46.5 here), whatever the nozzles' sizes.
     On Klipper, tools with part fans of their own (`tool_part_fan_name`,
     Sovol M1D) hand the speed over at the change with `SET_FAN_SPEED`, and
     the other tools' fans stop.
