@@ -45,7 +45,7 @@ const EPSILON: f64 = 1e-4;
 const OBJECT_MARGIN: f64 = 10.0;
 const EDGE_MARGIN: f64 = 5.0;
 /// A shortfall below this many seconds is not worth stopping for.
-const MIN_PAUSE_S: f32 = 0.5;
+pub(crate) const MIN_PAUSE_S: f32 = 0.5;
 
 /// The markers the block is laid out between until it is kept or
 /// dropped; none reaches the file.
@@ -181,6 +181,12 @@ impl Sites {
             .or_else(|| self.nearest_free(&beside, from))
     }
 
+    /// Over the middle of the prime tower, where the head can wait for a
+    /// layer on what is printed to be thrown away (`tower_wait_point`).
+    pub fn over_tower(&self) -> Option<[f64; 2]> {
+        self.tower.map(centre).filter(|at| self.on_bed(*at))
+    }
+
     /// Where to park, from `from`. `current` is the footprint of the copy
     /// being printed when printing object by object: the head then stays
     /// beside it, as the copies finished may stand taller than the head
@@ -231,11 +237,32 @@ pub(crate) fn dwell(target: f32, layer_time: f32) -> Option<String> {
     ))
 }
 
+/// The wait of a layer brought to one time (`wait_gcode`), as long as is
+/// said.
+pub(crate) fn wait(seconds: f64) -> String {
+    let ms = (seconds.max(0.0) * 1000.0).round() as i64;
+    let said = format!(";CONSISTENT_LAYER_TIME_WAIT {:.2}s\n", ms as f64 / 1000.0);
+    if ms > 0 {
+        format!("{said}G4 P{ms}\n")
+    } else {
+        said
+    }
+}
+
 /// Keeps or drops the block in `out` (from `start` on) for a layer that
 /// took `layer_time` seconds: kept, its wait put in and the feedrate given
 /// back after it; dropped, with nothing of it left. Returns whether it was
 /// kept.
 pub(crate) fn settle(out: &mut Vec<u8>, start: usize, layer_time: f64) -> bool {
+    settle_by(out, start, |target| dwell(target, layer_time as f32))
+}
+
+/// [`settle`] with the wait `waits` gives for the block's target.
+pub(crate) fn settle_by(
+    out: &mut Vec<u8>,
+    start: usize,
+    waits: impl Fn(f32) -> Option<String>,
+) -> bool {
     let find = |from: usize, what: &[u8], out: &[u8]| {
         out[from..]
             .windows(what.len())
@@ -254,7 +281,7 @@ pub(crate) fn settle(out: &mut Vec<u8>, start: usize, layer_time: f64) -> bool {
     let mut words = header.split_whitespace();
     let target: f32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(0.0);
     let feedrate = words.next().unwrap_or("").to_owned();
-    match dwell(target, layer_time as f32) {
+    match waits(target) {
         Some(wait) => {
             let mut kept = Vec::with_capacity(end_at - head_end + wait.len() + 16);
             kept.extend_from_slice(&out[head_end..dwell_at]);

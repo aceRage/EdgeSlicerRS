@@ -100,26 +100,6 @@ use Off::{Blank, Is, Unless};
 /// numbers in the pinned reference's `src/libslic3r`).
 const SILENT: &[Silent] = &[
     // Speed and motion.
-    // CoolingBuffer.cpp, ConsistentLayerTime.cpp: every layer brought
-    // towards one time.
-    gate(
-        "consistent_layer_time",
-        Is("0"),
-        &[
-            "consistent_layer_time_auto_percentile",
-            "consistent_layer_time_max_slowdown",
-            "consistent_layer_time_max_speedup",
-            "consistent_layer_time_max_time_increase",
-            "consistent_layer_time_start_layer",
-            "consistent_layer_time_target",
-            "consistent_layer_time_tolerance",
-            "consistent_layer_time_tower",
-            "consistent_layer_time_tower_loops",
-            "consistent_layer_time_tower_min_speed",
-            "consistent_layer_time_wait",
-            "consistent_layer_time_wait_retract",
-        ],
-    ),
     // PrintMode.cpp: one of two nozzles, or both at once.
     Silent {
         key: "print_mode",
@@ -488,6 +468,7 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
             Some(note(silent.key, on, silent.off))
         })
         .chain(leveling_note(settings))
+        .chain(even_notes(settings, printing))
         .collect()
 }
 
@@ -519,6 +500,75 @@ fn leveling_note(settings: &Settings) -> Option<String> {
     Some(format!(
         "bed_leveling_tool \"{tool}\": {why}; the bed is leveled with the first tool that prints"
     ))
+}
+
+/// What `consistent_layer_time` does not do on this print (Print.cpp
+/// `validate`), and what of it nothing follows: the time tower, on which
+/// the reference spends the time a layer of one filament lacks.
+fn even_notes(settings: &Settings, printing: usize) -> Vec<String> {
+    let text = |key: &str| match settings.unnoted(key) {
+        Some(Value::One(text)) => text.trim(),
+        Some(Value::Many(entries)) => entries.first().map_or("", |text| text.trim()),
+        None => "",
+    };
+    let on = |key: &str| matches!(text(key), "1" | "true");
+    if !on("consistent_layer_time") {
+        return Vec::new();
+    }
+    let off = if on("spiral_mode") {
+        Some("in spiral vase mode")
+    } else if text("print_sequence") == "by object" {
+        Some("printing by object")
+    } else if printing > 1 {
+        Some("with more filaments than one in the print")
+    } else {
+        None
+    };
+    if let Some(off) = off {
+        return vec![format!("consistent_layer_time: does nothing {off}")];
+    }
+    let mut notes = Vec::new();
+    let number = |key: &str| text(key).parse::<f64>().unwrap_or(0.0);
+    let target = number("consistent_layer_time_target");
+    if printing == 1 && target > 0.0 {
+        let floors = match settings.unnoted("slow_down_layer_time") {
+            Some(Value::Many(entries)) => entries.iter().collect::<Vec<_>>(),
+            Some(Value::One(text)) => vec![text],
+            None => Vec::new(),
+        };
+        // Which filament prints is not known here: said where all agree.
+        let mut floors = floors.iter().filter_map(|floor| floor.parse::<f64>().ok());
+        if let Some(first) = floors.next()
+            && floors.all(|floor| floor == first)
+            && on("slow_down_for_layer_cooling")
+            && first > target + 1e-3
+        {
+            notes.push(format!(
+                "consistent_layer_time_target \"{}\": the filament's minimum layer time is \
+                 longer; layers are brought to {first} s",
+                text("consistent_layer_time_target")
+            ));
+        }
+    }
+    let tower = on("enable_prime_tower");
+    let smooth = matches!(text("timelapse_type"), "1" | "smooth");
+    let every_layer =
+        smooth || !on("wipe_tower_no_sparse_layers") && !on("wipe_tower_sparse_layers_combination");
+    if on("consistent_layer_time_tower") && tower && every_layer {
+        notes.push(
+            "consistent_layer_time_tower \"1\": not followed; the time a layer lacks is waited, \
+             not spent on the prime tower"
+                .to_owned(),
+        );
+    }
+    if text("consistent_layer_time_wait") != "off" && text("consistent_layer_time_wait") != "away" {
+        notes.push(
+            "consistent_layer_time_wait \"prime_tower\": there is no prime tower to wait over; \
+             the head waits away from the print"
+                .to_owned(),
+        );
+    }
+    notes
 }
 
 /// The table's entry that heads `key`'s note, if it has one.
@@ -706,6 +756,40 @@ mod tests {
     }
 
     #[test]
+    fn what_keeps_the_layers_from_one_time_is_said() {
+        let said = |more: &str, printing: usize| {
+            let json = format!(
+                r#"{{"consistent_layer_time": "1", "consistent_layer_time_tower": "1",
+                    "consistent_layer_time_wait": "away", "enable_prime_tower": "0"{more}}}"#
+            );
+            notes(&Settings::from_json(&json).unwrap(), printing)
+        };
+        assert!(said("", 1).is_empty(), "{:?}", said("", 1));
+        assert_eq!(
+            said("", 2),
+            ["consistent_layer_time: does nothing with more filaments than one in the print"]
+        );
+        assert_eq!(
+            said(r#", "print_sequence": "by object""#, 1),
+            ["consistent_layer_time: does nothing printing by object"]
+        );
+        let floor = r#", "consistent_layer_time_target": "6", "slow_down_layer_time": ["8"],
+            "slow_down_for_layer_cooling": ["1"]"#;
+        let floor = said(floor, 1);
+        assert_eq!(floor.len(), 1, "{floor:?}");
+        assert!(floor[0].ends_with("layers are brought to 8 s"), "{floor:?}");
+        // The time tower: only where the reference prints one.
+        let tower = Settings::from_json(
+            r#"{"consistent_layer_time": "1", "consistent_layer_time_tower": "1",
+                "consistent_layer_time_wait": "off", "enable_prime_tower": "1"}"#,
+        )
+        .unwrap();
+        let tower = notes(&tower, 1);
+        assert_eq!(tower.len(), 1, "{tower:?}");
+        assert!(tower[0].starts_with("consistent_layer_time_tower"));
+    }
+
+    #[test]
     fn where_set_on_an_object_the_value_that_does_nothing_is_not_said() {
         assert!(off_where_set("hollow_interior", "0"));
         assert!(!off_where_set("hollow_interior", "1"));
@@ -736,6 +820,9 @@ mod tests {
             "bed_mesh_max",
             "bed_mesh_min",
             "bed_mesh_probe_distance",
+            "consistent_layer_time_tower",
+            "consistent_layer_time_tower_loops",
+            "consistent_layer_time_tower_min_speed",
             "dithering_local_z_direct_multicolor",
             "dithering_local_z_infill",
             "dithering_local_z_whole_objects",
