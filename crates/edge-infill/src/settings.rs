@@ -277,6 +277,9 @@ pub struct InfillSettings {
     /// it is not zero (`internal_bridge_angle`); with
     /// `relative_bridge_angle` it turns the direction found instead.
     pub internal_bridge_angle: f64,
+    /// The direction of a bridge over air, in degrees; zero finds each its
+    /// own (`bridge_angle`).
+    pub bridge_angle: f64,
     pub relative_bridge_angle: bool,
     /// Which bridges get a second layer (`enable_extra_bridge_layer`).
     pub extra_bridge_layer: ExtraBridgeLayer,
@@ -501,6 +504,7 @@ impl Default for InfillSettings {
             internal_bridge_density: 1.0,
             internal_bridge_filter: InternalBridgeFilter::Filter,
             internal_bridge_angle: 0.0,
+            bridge_angle: 0.0,
             relative_bridge_angle: false,
             extra_bridge_layer: ExtraBridgeLayer::None,
             top_ordered: true,
@@ -674,14 +678,6 @@ impl InfillSettings {
         let bottom_surface_density = surface_density("bottom_surface_density", 10.0)?;
         // Asked for and not done: said, never passed over.
         let mut unsupported = Vec::new();
-        if let Some(FloatOrPercent::Value(value) | FloatOrPercent::Percent(value)) =
-            settings.float_or_percent("bridge_angle")?
-            && value != 0.0
-        {
-            unsupported.push(format!(
-                "bridge_angle \"{value}\": each bridge is turned to span its own gap"
-            ));
-        }
         // What the profile asks of a sparse pattern that is not done.
         let side_by_side = match settings.integer("fill_multiline")? {
             None => 1,
@@ -1300,6 +1296,7 @@ impl InfillSettings {
                 }
             },
             internal_bridge_angle: number("internal_bridge_angle", defaults.internal_bridge_angle)?,
+            bridge_angle: number("bridge_angle", defaults.bridge_angle)?,
             relative_bridge_angle: flag("relative_bridge_angle", defaults.relative_bridge_angle)?,
             extra_bridge_layer: match settings.text("enable_extra_bridge_layer") {
                 None => defaults.extra_bridge_layer,
@@ -1564,6 +1561,9 @@ impl InfillSettings {
             into_sparse: scaled(least),
             into_solid: scaled(shell * std::f64::consts::SQRT_2),
             bridge_extra: scaled(self.bridge_expansion_extra),
+            bridge_angle: (self.bridge_angle > 0.0)
+                .then(|| (self.bridge_angle.to_radians(), self.relative_bridge_angle)),
+            align_to_model: self.align_to_model,
             closing: scaled(0.55 * 0.65 * 1.05 * solid.spacing),
             // An empty inside is not filled however small it is
             // (LayerRegion.cpp `process_external_surfaces`).
@@ -2655,21 +2655,18 @@ mod tests {
     }
 
     #[test]
-    fn bridge_settings_not_honoured_are_said() {
+    fn a_direction_set_for_bridges_is_read() {
         let read = |json: &str| InfillSettings::from_settings(&Settings::from_json(json).unwrap());
-        assert!(
-            read(
-                r#"{"bridge_angle": "0", "bridge_line_width": "0", "bridge_expansion_extra": "0"}"#
-            )
-            .unwrap()
-            .unsupported
-            .is_empty()
-        );
-        // Bridges over infill are laid at `internal_bridge_angle` now, so
-        // only `bridge_angle` is said.
+        let of = |json: &str| read(json).unwrap().anchoring(0.2).unwrap();
+        assert_eq!(of(r#"{"bridge_angle": "0"}"#).bridge_angle, None);
         let set = read(r#"{"bridge_angle": "30", "internal_bridge_angle": "45"}"#).unwrap();
-        assert_eq!(set.unsupported.len(), 1);
-        assert!(set.unsupported[0].starts_with("bridge_angle \"30\""));
+        assert!(set.unsupported.is_empty(), "{:?}", set.unsupported);
+        assert_eq!(
+            set.anchoring(0.2).unwrap().bridge_angle,
+            Some((30f64.to_radians(), false))
+        );
+        let added = of(r#"{"bridge_angle": "30", "relative_bridge_angle": "1"}"#);
+        assert_eq!(added.bridge_angle, Some((30f64.to_radians(), true)));
         let over = set.over_infill(0.2).unwrap();
         assert_eq!(over.set_angle, Some((45f64.to_radians(), false)));
         let turned = read(r#"{"internal_bridge_angle": "45", "relative_bridge_angle": "1"}"#)
