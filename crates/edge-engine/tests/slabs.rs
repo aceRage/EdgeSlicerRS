@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Chosen, Model, NewPart, Overrides, PartKind, Transform, Unwatched};
+use edge_engine::{Chosen, LayerRange, Model, NewPart, Overrides, PartKind, Transform, Unwatched};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 fn reference(path: &str) -> PathBuf {
@@ -991,4 +991,56 @@ fn a_raft_is_laid_by_nozzles_that_lay_its_height() {
         found.iter().all(|one| one.1 == 1 && one.3 < 0.28 + 1e-6),
         "{found:?}"
     );
+}
+
+/// Walls the finer nozzle lays only within a modifier or a height range
+/// count for how the larger one lays its own: the object is printed from
+/// both, which is refused, and not laid at the finer one's layer height by
+/// the larger.
+#[test]
+fn walls_in_a_modifier_or_a_height_range_measure_the_slabs_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let both = |model: &Model| {
+        let said = sliced(model, "{}").unwrap_err();
+        assert!(said.contains("printed from both nozzles"), "{said}");
+    };
+    let all_in_the_first = |lefts: [f32; 2]| {
+        let mut model = blocks(dir.path(), lefts, [2.2, 1.2], false);
+        let object = model.objects()[0].id();
+        let parts = model.objects()[0].shape().part_ids().to_vec();
+        model
+            .set_part_filament(None, object, &[parts[1]], Some(1))
+            .unwrap();
+        (model, object, parts[1])
+    };
+    let (mut ranged, object, _) = all_in_the_first([100.0, 130.0]);
+    assert!(sliced(&ranged, "{}").is_ok());
+    let range = |filament: &str| {
+        vec![LayerRange {
+            min_z: 0.8,
+            max_z: 1.6,
+            settings: vec![
+                ("layer_height".to_owned(), "0.2".to_owned()),
+                ("extruder".to_owned(), filament.to_owned()),
+            ],
+        }]
+    };
+    ranged.set_height_ranges(None, object, range("2")).unwrap();
+    both(&ranged);
+    ranged.set_height_ranges(None, object, range("1")).unwrap();
+    assert!(sliced(&ranged, "{}").is_ok());
+
+    let modified = |lefts: [f32; 2]| {
+        let mut model = blocks(dir.path(), lefts, [2.2, 1.2], false);
+        let object = model.objects()[0].id();
+        let part = model.objects()[0].shape().part_ids()[1];
+        model
+            .set_part_kind(None, object, &[part], PartKind::Modifier)
+            .unwrap();
+        model
+    };
+    both(&modified([100.0, 120.0 - 1e-3]));
+    // One that holds nothing of the object lays nothing.
+    let clear = sliced(&modified([100.0, 130.0]), "{}").unwrap();
+    assert!(laid(&clear, 1).is_empty());
 }

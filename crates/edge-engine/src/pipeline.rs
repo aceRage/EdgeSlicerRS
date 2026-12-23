@@ -1000,7 +1000,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         used.dedup();
         crate::nozzle_process::OnPlate {
             used,
-            walls: wall_filaments(&settings, &own, &bodies),
+            walls: wall_filaments(&settings, &own, &bodies, &painted),
         }
     };
     // How far each object is lifted by a raft of its own or the plate's; a
@@ -1286,7 +1286,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         used.dedup();
         crate::nozzle_process::OnPlate {
             used,
-            walls: wall_filaments(&settings, &own, &bodies),
+            walls: wall_filaments(&settings, &own, &bodies, &painted),
         }
     };
     let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
@@ -6753,30 +6753,83 @@ fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Ve
 }
 
 /// The filaments, from 1, that lay walls on a plate: not those of a part
-/// that is set to have none (PrintObject.cpp `object_wall_filament_ids`).
-fn wall_filaments(plate: &Settings, own: &[crate::OwnObject], bodies: &[Body]) -> Vec<usize> {
-    let loops = |settings: &[(String, String)]| -> Option<bool> {
+/// that is set to have none (PrintObject.cpp `object_wall_filament_ids`,
+/// which asks every region: a modifier's, a height range's and a painted
+/// one's too).
+fn wall_filaments(
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> Vec<usize> {
+    let named = |settings: &[(String, String)], key: &str| -> Option<i64> {
         (settings.iter().rev())
-            .find(|(key, _)| key == "wall_loops")
-            .and_then(|(_, value)| value.trim().parse::<i64>().ok())
-            .map(|count| count > 0)
+            .find(|(name, _)| name == key)
+            .and_then(|(_, value)| value.trim().parse().ok())
     };
+    let loops = |settings: &[(String, String)]| named(settings, "wall_loops").map(|own| own > 0);
     let on_plate = plate.integer("wall_loops").ok().flatten() != Some(0);
+    let has_walls = |body: &Body| {
+        (body.part)
+            .and_then(|(object, volume)| {
+                loops(&own[object].volumes[volume].settings)
+                    .or_else(|| loops(&own[object].settings))
+            })
+            .unwrap_or(on_plate)
+    };
     let mut all: Vec<usize> = (bodies.iter())
-        .filter(|body| {
-            (body.part)
-                .and_then(|(object, volume)| {
-                    loops(&own[object].volumes[volume].settings)
-                        .or_else(|| loops(&own[object].settings))
-                })
-                .unwrap_or(on_plate)
-        })
+        .filter(|body| has_walls(body))
         .flat_map(|body| {
             let features = body_features(plate, own, body);
             [features.wall, features.outer_wall()]
         })
-        .filter(|filament| *filament > 0)
         .collect();
+    // What of an object is in a modifier or a height range that names
+    // filaments, where there is any of it.
+    let mut inside = |settings: &[(String, String)], given: Option<usize>, held: bool| {
+        if !loops(settings).unwrap_or(held) {
+            return;
+        }
+        let number = |key: &str| named(settings, key).and_then(|own| usize::try_from(own).ok());
+        let given = given.or_else(|| number("extruder"));
+        let wall = number("wall_filament").filter(|filament| *filament > 0);
+        all.extend(wall.or(given));
+        all.extend(number("outer_wall_filament"));
+    };
+    for object in own {
+        let theirs: Vec<(&Body, ([f32; 3], [f32; 3]))> = (bodies.iter())
+            .filter(|body| body.object == Some(object.object))
+            .filter_map(|body| Some((body, body.solid.bounds()?)))
+            .collect();
+        for volume in &object.volumes {
+            if volume.kind != edge_3mf::PartKind::Modifier {
+                continue;
+            }
+            let Some((low, high)) = volume.mesh.bounds() else {
+                continue;
+            };
+            let within = (theirs.iter())
+                .filter(|(_, (from, to))| (0..3).all(|at| low[at] < to[at] && from[at] < high[at]));
+            let held: Vec<bool> = within.map(|(body, _)| has_walls(body)).collect();
+            if !held.is_empty() {
+                inside(&volume.settings, volume.filament, held.contains(&true));
+            }
+        }
+        for range in &object.ranges {
+            let within = (theirs.iter()).filter(|(_, (from, to))| {
+                f64::from(from[2]) < range.max_z && range.min_z < f64::from(to[2])
+            });
+            let held: Vec<bool> = within.map(|(body, _)| has_walls(body)).collect();
+            if !held.is_empty() {
+                inside(&range.settings, None, held.contains(&true));
+            }
+        }
+    }
+    if bodies.iter().any(has_walls) {
+        let colours = painted.iter().flat_map(|object| &object.facets);
+        all.extend(colours.map(|facet| usize::from(facet.filament)));
+    }
+    all.retain(|filament| *filament > 0);
     all.sort_unstable();
     all.dedup();
     all
