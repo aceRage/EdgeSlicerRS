@@ -178,6 +178,29 @@ fn one_nozzles_own_settings_are_printed_from_it_alone() {
     assert_eq!(second, same);
 }
 
+/// The bridges over the infill of a nozzle's parts are run out by its own
+/// thread and spacing (PrintObject.cpp `bridge_over_infill`): set for one
+/// nozzle is as set for the plate and put back for the other.
+#[test]
+fn bridges_over_infill_go_by_the_nozzles_own_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let plain = r#""sparse_infill_pattern": "gyroid", "top_shell_layers": "2",
+        "bottom_shell_layers": "1", "top_shell_thickness": "0", "bottom_shell_thickness": "0""#;
+    for (key, own, other) in [
+        ("bridge_flow", "1.5", "0.8"),
+        ("internal_solid_infill_line_width", "0.6", "0.42"),
+    ] {
+        let one = format!(r#"{{{plain}, "{key}": "{other}"}}"#);
+        let (none, _) = slice(&model, &one, &[]);
+        let (one, _) = slice(&model, &one, &[&format!("T2\n{key} = {own}")]);
+        let all = format!(r#"{{{plain}, "{key}": "{own}"}}"#);
+        let (all, _) = slice(&model, &all, &[&format!("T1\n{key} = {other}")]);
+        assert!(moves(&one) != moves(&none), "{key}");
+        assert!(moves(&one) == moves(&all), "{key}");
+    }
+}
+
 /// Changes that say what the plate says already change nothing.
 #[test]
 fn changes_to_what_the_plate_has_change_nothing() {

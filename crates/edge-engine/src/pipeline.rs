@@ -3072,7 +3072,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let tops: Vec<f64> = (0..layers.len())
             .map(|index| heights.top_of(index))
             .collect();
-        let over_infill = infill.over_infill(layer_height)?;
+        // Each region by its own settings, and by the nozzle it prints from.
+        let over_infill = (stages.iter())
+            .map(|stage| stage.infill.over_infill(layer_height))
+            .collect::<Result<Vec<_>, _>>()?;
         // How templates turn each region's fill from layer to layer. Objects
         // of different heights are not sliced together where a template goes
         // by height (`crate::layering`).
@@ -3082,12 +3085,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 (bottom, bottom + heights.height_of(index))
             })
             .collect();
-        let bridge_turns: Vec<edge_infill::BridgeTurn> = (stages.iter())
-            .map(|stage| {
-                let own = stage.infill.over_infill(layer_height)?;
-                Ok((own.direction, own.set_angle))
-            })
-            .collect::<Result<_, edge_extrusion::FlowError>>()?;
+        let bridge_turns: Vec<edge_infill::BridgeTurn> = (over_infill.iter())
+            .map(|own| (own.direction, own.set_angle))
+            .collect();
         // In whole nanometres, as the reference has it (`object->height()`):
         // half of 9.4 mm in single precision ends a layer early.
         let stands = (f64::from(group_top - min[2]) * 1e6).round() / 1e6;
@@ -3343,49 +3343,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             Ok(lines)
         };
-        let bridged_by = if two_nozzles {
-            // Each object by the lines of the nozzle it prints from, which
-            // are twice as wide as the other's.
-            let mut out: Vec<Vec<Vec<Surface>>> = vec![Vec::new(); used.len()];
-            let mut left: Vec<usize> = (0..used.len()).collect();
-            while let Some(first) = left.first().copied() {
-                let over = stages[first].infill.over_infill(layer_height)?;
-                let mut own = Vec::new();
-                for slot in std::mem::take(&mut left) {
-                    match stages[slot].infill.over_infill(layer_height)? == over {
-                        true => own.push(slot),
-                        false => left.push(slot),
-                    }
-                }
-                let theirs: Vec<Vec<Vec<Surface>>> =
-                    own.iter().map(|slot| anchored_by[*slot].clone()).collect();
-                let worth = edge_infill::worth_bridging(&theirs, &beneath, &over)?
-                    .with_lightning(own.iter().map(|slot| hows[*slot].is_some()).collect());
-                let made = edge_infill::bridge_over_infill_by(
-                    &theirs,
-                    &beneath,
-                    &tops,
-                    &over,
-                    &|at, index, point| bridge_turn(own[at], index, point),
-                    &worth,
-                    &sparse_lines,
-                )?;
-                for (slot, made) in own.into_iter().zip(made) {
-                    out[slot] = made;
-                }
-            }
-            out
-        } else {
-            edge_infill::bridge_over_infill_by(
-                &anchored_by,
-                &beneath,
-                &tops,
-                &over_infill,
-                &bridge_turn,
-                &worth,
-                &sparse_lines,
-            )?
-        };
+        let bridged_by = edge_infill::bridge_over_infill_by(
+            &anchored_by,
+            &beneath,
+            &tops,
+            &over_infill,
+            &bridge_turn,
+            &worth,
+            &sparse_lines,
+        )?;
         // A second layer of bridge over those, where the profile asks
         // (`enable_extra_bridge_layer`); over a bridge over air it is made
         // when surfaces are told apart.

@@ -91,6 +91,13 @@ pub struct OverInfill {
     pub set_angle: Option<(f64, bool)>,
 }
 
+impl OverInfill {
+    /// How far down a thread sinks.
+    fn sunk(&self) -> f64 {
+        SINKS * self.thread_height
+    }
+}
+
 /// Edges meant to coincide are made to (the reference's `SCALED_EPSILON`).
 const SNAP: Coord = 100;
 /// libslic3r's `EPSILON`.
@@ -128,11 +135,11 @@ pub struct WorthBridging {
 }
 
 /// Finds it among each filament's `surfaces`, `beneath` being what each
-/// layer gives the next to rest on.
+/// layer gives the next to rest on and `over` what each filament goes by.
 pub fn worth_bridging(
     surfaces: &[Vec<Vec<Surface>>],
     beneath: &[Beneath],
-    over: &OverInfill,
+    over: &[OverInfill],
 ) -> Result<WorthBridging, ClipError> {
     (0..beneath.len())
         .into_par_iter()
@@ -335,14 +342,16 @@ fn nearby<'a>(regions: &'a [ExPolygon], area: &[ExPolygon], reach: Coord) -> Vec
 /// To save time each patch grows and cuts only the fill near it, which
 /// gives the same result as the whole layer's.
 ///
-/// `turned` says how the bridges of a region on a layer run: by the
-/// region's own sparse pattern and settings, and by the direction of its
-/// fill on the layer beneath.
+/// `over` is what each filament's own bridges are measured by: those of
+/// regions, or nozzles, with settings of their own differ (`LayerRegion::flow`,
+/// `bridging_flow`). `turned` says how the bridges of a region on a layer
+/// run: by the region's own sparse pattern and settings, and by the
+/// direction of its fill on the layer beneath.
 pub fn bridge_over_infill_by<E>(
     surfaces: &[Vec<Vec<Surface>>],
     beneath: &[Beneath],
     tops: &[f64],
-    over: &OverInfill,
+    over: &[OverInfill],
     turned: &(dyn Fn(usize, usize, Point2) -> BridgeTurn + Sync),
     worth: &WorthBridging,
     sparse_lines: &(dyn Fn(usize) -> Result<Vec<Vec<Point2>>, E> + Sync),
@@ -352,6 +361,7 @@ where
 {
     let count = beneath.len();
     assert_eq!(tops.len(), count, "one height per layer");
+    assert_eq!(over.len(), surfaces.len(), "one of each filament");
     for own in surfaces {
         assert_eq!(own.len(), count, "one layer beneath per layer");
     }
@@ -375,7 +385,7 @@ where
     // could lie on a bridge on the other, and whose patches come within
     // 7 mm of each other, go in order, each knowing what those under it
     // made; the reference's way of keeping its threads apart.
-    let sunk = SINKS * over.thread_height;
+    let sunk = (over.iter()).fold(0.0, |most, own| own.sunk().max(most));
     let covered: Vec<Vec<ExPolygon>> = wanted
         .par_iter()
         .map(|layer| {
@@ -422,13 +432,13 @@ where
                 let layer = wanted[job];
                 // What was bridged on the layers of the cluster beneath
                 // that a thread reaches down to.
-                let mut lower = Vec::new();
-                for (under, bridged) in done.iter().rev() {
-                    if tops[*under] < tops[layer] - sunk - EPSILON {
-                        break;
-                    }
-                    lower.extend(bridged.iter().flat_map(|b| b.area.iter().cloned()));
-                }
+                let lower = |sunk: f64| -> Vec<ExPolygon> {
+                    (done.iter().rev())
+                        .take_while(|(under, _)| tops[*under] >= tops[layer] - sunk - EPSILON)
+                        .flat_map(|(_, bridged)| bridged)
+                        .flat_map(|bridge| bridge.area.iter().cloned())
+                        .collect()
+                };
                 let bridged = bridges_on(
                     layer,
                     &candidates[layer],
@@ -457,7 +467,7 @@ where
             if !had[layer] && !had.get(layer + 1).copied().unwrap_or(false) {
                 return Ok(surfaces.iter().map(|own| own[layer].clone()).collect());
             }
-            cut_in(surfaces, layer, &bridged, over.spacing)
+            cut_in(surfaces, layer, &bridged, over)
         })
         .collect::<Result<_, ClipError>>()?;
     // From layer by filament back to filament by layer.
@@ -503,37 +513,48 @@ fn candidates_on(
     surfaces: &[Vec<Vec<Surface>>],
     beneath: &[Beneath],
     layer: usize,
-    over: &OverInfill,
+    over: &[OverInfill],
 ) -> Result<Vec<Candidate>, ClipError> {
     let solid = |s: &Surface| s.kind == SurfaceKind::InternalSolid;
     if layer == 0 || !surfaces.iter().any(|own| own[layer].iter().any(solid)) {
         return Ok(Vec::new());
     }
     let join = Join::MITER;
-    let spacing = over.spacing;
-    let unit = edge_geom::unscaled(spacing);
     // What the layer beneath gives no solid footing: its area inside the
     // walls, less what is solid there, both first shrunk so that slivers
     // neither count as footing nor are bridged for their own sake.
-    let reach = if over.filter == InternalBridgeFilter::Filter {
-        3
-    } else {
-        1
-    };
     let below = &beneath[layer - 1];
-    let footing = edge_clip::offset(
-        &edge_clip::offset(&below.solid, -spacing, join)?,
-        (1 + reach) * spacing,
-        join,
-    )?;
-    let open = edge_clip::offset(
-        &edge_clip::closing(&below.infill, SNAP, join)?,
-        -reach * spacing,
-        join,
-    )?;
-    let unsupported = edge_clip::difference(&open, &footing)?;
+    let unsupported_by = |over: &OverInfill| -> Result<Vec<ExPolygon>, ClipError> {
+        let spacing = over.spacing;
+        let reach = if over.filter == InternalBridgeFilter::Filter {
+            3
+        } else {
+            1
+        };
+        let footing = edge_clip::offset(
+            &edge_clip::offset(&below.solid, -spacing, join)?,
+            (1 + reach) * spacing,
+            join,
+        )?;
+        let open = edge_clip::offset(
+            &edge_clip::closing(&below.infill, SNAP, join)?,
+            -reach * spacing,
+            join,
+        )?;
+        edge_clip::difference(&open, &footing)
+    };
+    let mut unsupported: (Option<&OverInfill>, Vec<ExPolygon>) = (None, Vec::new());
     let mut found = Vec::new();
-    for (filament, own) in surfaces.iter().enumerate() {
+    for (filament, (own, over)) in surfaces.iter().zip(over).enumerate() {
+        if !own[layer].iter().any(solid) {
+            continue;
+        }
+        let spacing = over.spacing;
+        let unit = edge_geom::unscaled(spacing);
+        if (unsupported.0).is_none_or(|had| (had.spacing, had.filter) != (spacing, over.filter)) {
+            unsupported = (Some(over), unsupported_by(over)?);
+        }
+        let unsupported = &unsupported.1;
         for (at, surface) in own[layer].iter().enumerate() {
             if !solid(surface) {
                 continue;
@@ -542,7 +563,7 @@ fn candidates_on(
             let over_area = if unsupported.is_empty() {
                 Vec::new()
             } else {
-                edge_clip::intersection(whole, &unsupported)?
+                edge_clip::intersection(whole, unsupported)?
             };
             if over.filter == InternalBridgeFilter::NoFilter {
                 // Every patch, however small, with four spacings round
@@ -593,6 +614,98 @@ fn candidates_on(
     Ok(found)
 }
 
+/// What the bridges of one size of thread on a layer are run out over.
+struct Ground {
+    /// The distance between threads, and how far one sinks.
+    spacing: Coord,
+    sunk: f64,
+    /// Sparse fill deep enough for a thread to sink into, a little grown,
+    /// and the middle of it.
+    deep: Vec<ExPolygon>,
+    middle: Vec<ExPolygon>,
+    /// The layer's own sparse and solid fill over that, which a bridge may
+    /// reach into.
+    expansion: Vec<ExPolygon>,
+    /// The sparse lines beneath that a bridge can rest on.
+    anchors: Vec<Vec<Point2>>,
+    /// The edges of all the layer's fill, a little outside it.
+    outline: Vec<Vec<Point2>>,
+}
+
+impl Ground {
+    fn is_for(&self, over: &OverInfill) -> bool {
+        self.spacing == over.thread_spacing && self.sunk == over.sunk()
+    }
+
+    /// `total` is all the layer's fill, `lines` the sparse lines beneath and
+    /// `lower` what was bridged on the layers beneath within reach.
+    fn new(
+        layer: usize,
+        surfaces: &[Vec<Vec<Surface>>],
+        total: &[ExPolygon],
+        tops: &[f64],
+        over: &OverInfill,
+        lines: &[Vec<Point2>],
+        lower: &[ExPolygon],
+    ) -> Result<Self, ClipError> {
+        let join = Join::MITER;
+        let spacing = over.thread_spacing;
+        let at = |share: f64| (share * spacing as f64) as Coord;
+        // Sparse on every layer a thread reaches, nothing else on any of
+        // them, the layer beneath always counted. 0.9 of a thread deep
+        // throughout, as in the reference since aceRage/EdgeSlicer#969
+        // (before it, `gather_areas_w_depth` took the share twice and looked
+        // 0.81 deep).
+        let sunk = over.sunk();
+        let bottom = tops[layer] - sunk - EPSILON;
+        let (mut sparse, mut dense) = (Vec::new(), Vec::new());
+        for under in (0..layer).rev() {
+            if tops[under] < bottom && under + 1 < layer {
+                break;
+            }
+            for own in surfaces {
+                for surface in &own[under] {
+                    if surface.kind == SurfaceKind::Sparse {
+                        sparse.push(surface.area.clone());
+                    } else {
+                        dense.push(surface.area.clone());
+                    }
+                }
+            }
+        }
+        let mut deep = edge_clip::difference(
+            &edge_clip::closing(&sparse, SNAP, join)?,
+            &edge_clip::closing(&dense, SNAP, join)?,
+        )?;
+        if !lower.is_empty() {
+            deep = edge_clip::difference(&deep, lower)?;
+        }
+        let deep = edge_clip::offset(&deep, at(1.5), join)?;
+        let expansion: Vec<ExPolygon> = (surfaces.iter().flat_map(|own| &own[layer]))
+            .filter(|surface| {
+                matches!(
+                    surface.kind,
+                    SurfaceKind::Sparse | SurfaceKind::InternalSolid
+                )
+            })
+            .map(|surface| surface.area.clone())
+            .collect();
+        let expansion =
+            edge_clip::intersection(&edge_clip::closing(&expansion, SNAP, join)?, &deep)?;
+        let anchors =
+            edge_clip::clip_lines(lines, &edge_clip::offset(&expansion, -spacing, join)?)?;
+        Ok(Self {
+            spacing,
+            sunk,
+            middle: edge_clip::offset(&deep, -at(4.5), join)?,
+            deep,
+            expansion,
+            anchors,
+            outline: closed_lines(&edge_clip::offset(total, at(1.3), join)?),
+        })
+    }
+}
+
 /// One layer's candidates run out to their anchors and turned (the
 /// third part of `PrintObject::bridge_over_infill`). `lines` are the
 /// sparse lines of the layer beneath and `lower` what was bridged on the
@@ -606,10 +719,10 @@ fn bridges_on(
     surfaces: &[Vec<Vec<Surface>>],
     beneath: &[Beneath],
     tops: &[f64],
-    over: &OverInfill,
+    over: &[OverInfill],
     turned: &dyn Fn(usize, Point2) -> BridgeTurn,
     lines: &[Vec<Point2>],
-    lower: &[ExPolygon],
+    lower: &dyn Fn(f64) -> Vec<ExPolygon>,
     lightning: &[bool],
 ) -> Result<Vec<Bridged>, ClipError> {
     let join = Join::MITER;
@@ -628,64 +741,23 @@ fn bridges_on(
         };
         order[1..].sort_by(|l, r| distance(l.1.0).total_cmp(&distance(r.1.0)));
     }
-    let spacing = over.thread_spacing;
-    let at = |share: f64| (share * spacing as f64) as Coord;
-    // Sparse fill deep enough for a thread to sink into: sparse on every
-    // layer it reaches, nothing else on any of them, the layer beneath
-    // always counted. 0.9 of a thread deep throughout, as in the
-    // reference since aceRage/EdgeSlicer#969 (before it,
-    // `gather_areas_w_depth` took the share twice and looked 0.81 deep).
-    let sunk = SINKS * over.thread_height;
-    let bottom = tops[layer] - sunk - EPSILON;
-    let (mut sparse, mut dense) = (Vec::new(), Vec::new());
-    for under in (0..layer).rev() {
-        if tops[under] < bottom && under + 1 < layer {
-            break;
-        }
-        for own in surfaces {
-            for surface in &own[under] {
-                if surface.kind == SurfaceKind::Sparse {
-                    sparse.push(surface.area.clone());
-                } else {
-                    dense.push(surface.area.clone());
-                }
-            }
-        }
-    }
-    let mut deep = edge_clip::difference(
-        &edge_clip::closing(&sparse, SNAP, join)?,
-        &edge_clip::closing(&dense, SNAP, join)?,
-    )?;
-    if !lower.is_empty() {
-        deep = edge_clip::difference(&deep, lower)?;
-    }
-    let deep = edge_clip::offset(&deep, at(1.5), join)?;
-    // The layer's own sparse and solid fill, which a bridge may reach
-    // into, its top surfaces, which it may not, and all of it.
-    let (mut expansion, mut top) = (Vec::new(), Vec::new());
-    for own in surfaces {
-        for surface in &own[layer] {
-            match surface.kind {
-                SurfaceKind::Sparse | SurfaceKind::InternalSolid => {
-                    expansion.push(surface.area.clone());
-                }
-                SurfaceKind::Top => top.push(surface.area.clone()),
-                _ => {}
-            }
-        }
-    }
     let total = edge_clip::closing(&beneath[layer].infill, SNAP, join)?;
-    let mut expansion =
-        edge_clip::intersection(&edge_clip::closing(&expansion, SNAP, join)?, &deep)?;
-    // The sparse lines beneath that a bridge can rest on.
-    let anchors = edge_clip::clip_lines(lines, &edge_clip::offset(&expansion, -spacing, join)?)?;
-    let middle = edge_clip::offset(&deep, -at(4.5), join)?;
-    // How near the layer's fill has to come to a patch to be taken with
-    // it: further than its outline is grown and its lines are run past
-    // their anchors, with room to spare.
-    let reach = 4 * spacing + over.thread_width;
-    // The edges of all the layer's fill, a little outside it.
-    let outline = closed_lines(&edge_clip::offset(&total, at(1.3), join)?);
+    // The layer's own top surfaces, which a bridge may not reach into.
+    let top: Vec<ExPolygon> = (surfaces.iter().flat_map(|own| &own[layer]))
+        .filter(|surface| surface.kind == SurfaceKind::Top)
+        .map(|surface| surface.area.clone())
+        .collect();
+    // Once for all the filaments whose threads are of one size.
+    let mut grounds: Vec<Ground> = Vec::new();
+    for (candidate, _) in &order {
+        let over = &over[candidate.filament];
+        if !grounds.iter().any(|ground| ground.is_for(over)) {
+            let lower = lower(over.sunk());
+            grounds.push(Ground::new(
+                layer, surfaces, &total, tops, over, lines, &lower,
+            )?);
+        }
+    }
     let branched: Vec<ExPolygon> = (surfaces.iter().zip(lightning))
         .filter(|(_, branches)| **branches)
         .flat_map(|(own, _)| &own[layer])
@@ -698,6 +770,24 @@ fn bridges_on(
         else {
             continue;
         };
+        let over = &over[candidate.filament];
+        let own = (grounds.iter().position(|ground| ground.is_for(over)))
+            .expect("made for every candidate");
+        let Ground {
+            spacing,
+            deep,
+            middle,
+            expansion,
+            anchors,
+            outline,
+            ..
+        } = &grounds[own];
+        let spacing = *spacing;
+        let at = |share: f64| (share * spacing as f64) as Coord;
+        // How near the layer's fill has to come to a patch to be taken with
+        // it: further than its outline is grown and its lines are run past
+        // their anchors, with room to spare.
+        let reach = 4 * spacing + over.thread_width;
         let (direction, set_angle) = turned(candidate.filament, corner);
         let scan = match direction {
             BridgeDirection::AcrossPattern(_) => (spacing / 4).max(1),
@@ -705,9 +795,9 @@ fn bridges_on(
         };
         let mut pieces = Vec::new();
         for piece in
-            edge_clip::intersection(&edge_clip::offset(&candidate.area, spacing, join)?, &deep)?
+            edge_clip::intersection(&edge_clip::offset(&candidate.area, spacing, join)?, deep)?
         {
-            if !edge_clip::intersection(std::slice::from_ref(&piece), &middle)?.is_empty() {
+            if !edge_clip::intersection(std::slice::from_ref(&piece), middle)?.is_empty() {
                 pieces.push(piece);
             }
         }
@@ -718,7 +808,7 @@ fn bridges_on(
         // only what lies near it, or near what lies near it, can matter
         // (see `nearby`).
         let mut limiting = pieces.clone();
-        limiting.extend(nearby(&expansion, &pieces, reach).into_iter().cloned());
+        limiting.extend(nearby(expansion, &pieces, reach).into_iter().cloned());
         let limiting = edge_clip::union_ex(&limiting)?;
         let mut boundary = outline.clone();
         boundary.extend(closed_lines(&edge_clip::offset(&limiting, at(0.3), join)?));
@@ -744,7 +834,7 @@ fn bridges_on(
             let by = if anchors.is_empty() {
                 &boundary
             } else {
-                &anchors
+                anchors
             };
             bridging_angle(&pieces, &segments_of_lines(by))
         });
@@ -793,11 +883,13 @@ fn bridges_on(
             edge_clip::difference(&area, &covered)?
         };
         if let Some(bounds) = extent(&area) {
-            let (hit, missed): (Vec<ExPolygon>, Vec<ExPolygon>) = expansion
-                .into_iter()
-                .partition(|region| meets(&region.contour, bounds, 0));
-            expansion = missed;
-            expansion.extend(edge_clip::difference(&hit, &area)?);
+            for ground in &mut grounds {
+                let (hit, missed): (Vec<ExPolygon>, Vec<ExPolygon>) =
+                    (std::mem::take(&mut ground.expansion).into_iter())
+                        .partition(|region| meets(&region.contour, bounds, 0));
+                ground.expansion = missed;
+                (ground.expansion).extend(edge_clip::difference(&hit, &area)?);
+            }
         }
         made.push(Bridged {
             filament: candidate.filament,
@@ -835,7 +927,7 @@ fn cut_in(
     surfaces: &[Vec<Vec<Surface>>],
     layer: usize,
     bridged: &[Vec<Bridged>],
-    spacing: Coord,
+    over: &[OverInfill],
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
     let join = Join::MITER;
     let mut here = bridged[layer].clone();
@@ -854,7 +946,7 @@ fn cut_in(
     for bridge in bridged.get(layer + 1).into_iter().flatten() {
         edges.extend(edge_clip::difference(
             &bridge.area,
-            &edge_clip::offset(&bridge.area, -spacing, join)?,
+            &edge_clip::offset(&bridge.area, -over[bridge.filament].spacing, join)?,
         )?);
     }
     // Bridges that run the same way on a filament are one, as the
@@ -889,6 +981,7 @@ fn cut_in(
     let mut out = Vec::with_capacity(surfaces.len());
     for (filament, own) in surfaces.iter().enumerate() {
         let own = &own[layer];
+        let spacing = over[filament].spacing;
         let mut changed: Vec<Surface> = own
             .iter()
             .filter(|s| !matches!(s.kind, SurfaceKind::Sparse | SurfaceKind::InternalSolid))
@@ -1203,12 +1296,12 @@ mod tests {
             let all: Vec<Surface> = stacks.iter().flat_map(|s| s[layer].clone()).collect();
             Ok(lines(&all))
         };
-        let worth = worth_bridging(stacks, &beneath, over).unwrap();
+        let worth = worth_bridging(stacks, &beneath, &vec![*over; stacks.len()]).unwrap();
         match bridge_over_infill_by::<ClipError>(
             stacks,
             &beneath,
             &tops,
-            over,
+            &vec![*over; stacks.len()],
             &|_, _, _| (over.direction, over.set_angle),
             &worth,
             &|layer| Ok(sparse_lines(layer).unwrap()),
@@ -1363,7 +1456,7 @@ mod tests {
             .collect();
         let over = over(Filter);
         let height = |lightning: bool| {
-            let worth = worth_bridging(&stacks, &beneath, &over)
+            let worth = worth_bridging(&stacks, &beneath, &vec![over; stacks.len()])
                 .unwrap()
                 .with_lightning(vec![lightning]);
             let lines = vec![
@@ -1374,7 +1467,7 @@ mod tests {
                 &stacks,
                 &beneath,
                 &[0.2, 0.4],
-                &over,
+                &[over],
                 &|_, _, _| (over.direction, over.set_angle),
                 &worth,
                 &|_| Ok(lines.clone()),
@@ -1414,7 +1507,7 @@ mod tests {
                 )
             })
             .collect();
-        let worth = worth_bridging(&stacks, &beneath, &over(Filter)).unwrap();
+        let worth = worth_bridging(&stacks, &beneath, &vec![over(Filter); stacks.len()]).unwrap();
         let left = |lightning: [bool; 2]| {
             let found =
                 crate::sparse_under_bridges(&stacks, &lightning, &worth, &|_| true).unwrap();
@@ -1713,6 +1806,63 @@ mod tests {
         assert!((angle - (lines.sparse_angle + FRAC_PI_2 + FRAC_PI_2)).abs() < 1e-12);
     }
 
+    /// Beside a region with a thicker thread and wider lines, each has the
+    /// bridges it has by itself.
+    #[test]
+    fn each_regions_bridges_go_by_its_own_thread() {
+        let thick = OverInfill {
+            spacing: scaled(0.6),
+            thread_spacing: scaled(0.7),
+            thread_width: scaled(0.7),
+            thread_height: 0.7,
+            ..over(Filter)
+        };
+        let stack = |x: f64| {
+            let whole = block(x, 0.0, x + 30.0, 30.0);
+            let solid = block(x + 8.0, 6.0, x + 20.0, 24.0);
+            let rest =
+                edge_clip::difference(std::slice::from_ref(&whole), std::slice::from_ref(&solid))
+                    .unwrap();
+            let mut upper = vec![Surface::new(InternalSolid, solid)];
+            upper.extend(rest.into_iter().map(|area| Surface::new(Sparse, area)));
+            let sparse = || vec![Surface::new(Sparse, whole.clone())];
+            (vec![sparse(), sparse(), sparse(), sparse(), upper], whole)
+        };
+        let made = |own: &[(Vec<Vec<Surface>>, ExPolygon)], over: &[OverInfill]| {
+            let stacks: Vec<_> = own.iter().map(|(stack, _)| stack.clone()).collect();
+            let beneath: Vec<Beneath> = (0..5)
+                .map(|layer| {
+                    Beneath::gather(
+                        (own.iter())
+                            .map(|(stack, whole)| (&*stack[layer], std::slice::from_ref(whole))),
+                    )
+                })
+                .collect();
+            let lines = |layer: usize| -> Result<Vec<Vec<Point2>>, ClipError> {
+                let all: Vec<Surface> = stacks.iter().flat_map(|own| own[layer].clone()).collect();
+                Ok(lines_in(&all, 45.0, 2.0))
+            };
+            let tops = [0.2, 0.4, 0.6, 0.8, 1.0];
+            let turned = |_, _, _| (over[0].direction, None);
+            let worth = worth_bridging(&stacks, &beneath, over).unwrap();
+            bridge_over_infill_by(&stacks, &beneath, &tops, over, &turned, &worth, &lines).unwrap()
+        };
+        let sizes = |found: &[Vec<Surface>]| {
+            [3, 4].map(|layer: usize| {
+                [InternalBridge, InternalSolid, Sparse]
+                    .map(|kind| (area(&found[layer], kind) * 1e3).round())
+            })
+        };
+        let (left, right) = (stack(0.0), stack(60.0));
+        let alone = [
+            sizes(&made(std::slice::from_ref(&left), &[over(Filter)])[0]),
+            sizes(&made(std::slice::from_ref(&right), &[thick])[0]),
+        ];
+        assert!(alone[0][1][0] > 1e5 && alone[0] != alone[1], "{alone:?}");
+        let both = made(&[left, right], &[over(Filter), thick]);
+        assert_eq!([sizes(&both[0]), sizes(&both[1])], alone);
+    }
+
     #[test]
     fn a_bridge_over_infill_leaves_one_over_air_whole_and_cuts_a_top() {
         // Two regions side by side; the first one's bridge over infill
@@ -1726,7 +1876,7 @@ mod tests {
         let beside = |kind| {
             let other = Surface::new(kind, block(10.0, 0.0, 20.0, 10.0));
             let surfaces = [vec![vec![own.clone()]], vec![vec![other]]];
-            let cut = cut_in(&surfaces, 0, &[vec![run_out.clone()]], scaled(0.4)).unwrap();
+            let cut = cut_in(&surfaces, 0, &[vec![run_out.clone()]], &[over(Filter); 2]).unwrap();
             (area(&cut[0], InternalBridge), area(&cut[1], kind))
         };
         assert_eq!(beside(SurfaceKind::Bridge), (80.0, 100.0));
