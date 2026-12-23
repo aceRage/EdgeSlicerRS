@@ -2515,9 +2515,10 @@ first); a height one of the nozzles does not lay well is said.
 Where only slabs are left, above the finer nozzle's part, the file has a
 layer and the tower a layer for each slab. The first of them is as high as
 the slab: the reference lays it one layer high over a gap, since it means
-to put the tower on the layer between and writes nothing there. Refused by
-name with such slabs, until
-they are done: an object printed from both nozzles, a prime tower on a
+to put the tower on the layer between and writes nothing there. Where a
+part of the finer nozzle begins again further up, the tower keeps a layer
+for each inside the slab, so that this nozzle purges no higher than it
+prints. Refused by name with such slabs, until they are done: an object printed from both nozzles, a prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
 slabs too), supports, a raft, a rotation template for the fill, printing object by object, spiral vase, Z contouring,
 ironing, counterbore bridging, layer heights, supports or a raft of an
