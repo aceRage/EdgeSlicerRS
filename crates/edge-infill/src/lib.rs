@@ -39,6 +39,7 @@ mod turns;
 pub use combine::{Combined, combination_plan, combine_infill};
 pub use concentric::{Follow, LoopOrder, Loops};
 pub use counterbore::bridge_counterbores;
+pub use curves::Curve;
 pub use fill::{
     FillError, FillParams, Frame, GapFillTarget, SolidLines, append_parts, fill, fill_from,
     fill_layer, fill_under_tops, fill_within,

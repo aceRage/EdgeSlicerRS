@@ -6,7 +6,8 @@ use edge_geom::{Coord, ExPolygon, Point2, scaled};
 
 use crate::rectilinear;
 use crate::{
-    Follow, LoopOrder, NarrowFill, Pattern, Surface, SurfaceKind, concentric, curves, lines, narrow,
+    Curve, Follow, LoopOrder, NarrowFill, Pattern, Surface, SurfaceKind, concentric, curves, lines,
+    narrow,
 };
 
 /// Why a layer could not be filled.
@@ -139,12 +140,12 @@ pub struct FillParams {
     pub top_joined: bool,
     pub bottom_joined: bool,
     pub solid_joined: bool,
-    /// A top surface laid with Archimedean chords, and whether in the
-    /// flow rate calibration's order ([`crate::InfillSettings`]) or in one
-    /// that follows the spiral.
-    pub top_archimedean: bool,
+    /// The curve a top surface, a bottom surface and solid fill inside the
+    /// part are laid along instead of lines, and in which order its pieces;
+    /// and whether a top's Archimedean chords keep the flow rate
+    /// calibration's order ([`crate::InfillSettings`]).
+    pub curves: [Option<(Curve, LoopOrder)>; 3],
     pub flow_calib_order: bool,
-    pub top_spiral_order: LoopOrder,
     /// Whether each of those is swept from one side to the other so that
     /// no line is laid between two already down (the reference's
     /// `monotonic` and `monotonicline`; `rectilinear` is not).
@@ -190,6 +191,8 @@ pub struct SolidLines {
     pub steady: bool,
     /// Loops instead of lines.
     pub loops: Option<Follow>,
+    /// Pieces of a curve that fills the plane instead of lines.
+    pub curve: Option<Curve>,
 }
 
 /// Where the fill's own gap fill goes (`gap_fill_target`): solid fill
@@ -387,11 +390,13 @@ enum Lay {
     /// cut to it half a spacing in, and joined and anchored along that
     /// outline like the crossing lines.
     Curved,
-    /// A top surface of Archimedean chords (FillPlanePath.cpp, with
+    /// A solid surface of Archimedean chords, an octagram spiral or a
+    /// Hilbert curve, at a share of full density (FillPlanePath.cpp, with
     /// `center_of_surface_pattern` at `each_surface`): the spiral turns
-    /// about the middle of the area's own bounds, cut to the area half a
-    /// spacing in; the pieces are not joined.
-    Spiral,
+    /// about the middle of the area's own bounds, the Hilbert curve starts
+    /// in their least corner, cut to the area half a spacing in; the pieces
+    /// are joined along that outline up to half density.
+    Spiral(Curve, SpiralOrder, f64),
     /// Loops along the edge of the area, at a share of full density
     /// ([`concentric`]).
     Loops(Follow, LoopOrder, f64),
@@ -521,11 +526,17 @@ pub fn fill_within(
         (false, true) => lines::Order::Monotonic,
         (false, false) => lines::Order::Sweep,
     };
-    let spiral = match params.top_spiral_order {
-        LoopOrder::Outward => SpiralOrder::Outward,
-        LoopOrder::Inward => SpiralOrder::Inward,
-        LoopOrder::Default if params.flow_calib_order => SpiralOrder::Calibration,
-        LoopOrder::Default => SpiralOrder::Nearest,
+    let spiral = |(curve, order): (Curve, LoopOrder), density: f64, top: bool| {
+        let order = match order {
+            _ if density <= 0.5 => SpiralOrder::Nearest,
+            LoopOrder::Outward => SpiralOrder::Outward,
+            LoopOrder::Inward => SpiralOrder::Inward,
+            LoopOrder::Default if top && params.flow_calib_order && curve == Curve::Archimedean => {
+                SpiralOrder::Calibration
+            }
+            LoopOrder::Default => SpiralOrder::Nearest,
+        };
+        Lay::Spiral(curve, order, density)
     };
     let mut paths = Vec::new();
     // The solid fill told apart: its wide parts stand where the first
@@ -650,15 +661,14 @@ pub fn fill_within(
                 Lay::Loops(follow, order, params.top_density),
                 &[],
             ),
-            // Archimedean chords keep their direction from layer to
-            // layer (FillPlanePath.hpp `_layer_angle` is 0) and are a
-            // quarter turn on from the fill's (`_infill_direction`).
-            SurfaceKind::Top if params.top_archimedean => (
+            // A curve keeps its direction from layer to layer
+            // (FillPlanePath.hpp `_layer_angle` is 0).
+            SurfaceKind::Top if let Some(curve) = params.curves[0] => (
                 params.top,
                 Role::TopSolidInfill,
                 params.top.spacing,
-                Lay::Spiral,
-                &[params.top_angle.unwrap_or(params.solid_angle) + FRAC_PI_2],
+                spiral(curve, params.top_density, true),
+                &[params.top_angle.unwrap_or(params.solid_angle)],
             ),
             SurfaceKind::Top => (
                 params.top,
@@ -725,16 +735,19 @@ pub fn fill_within(
                     Role::BottomSurface
                 },
                 params.solid.spacing,
-                match params.loops.bottom {
-                    Some((follow, order)) => Lay::Loops(follow, order, params.bottom_density),
-                    None => Lay::Turned {
+                match (params.loops.bottom, params.curves[1]) {
+                    (Some((follow, order)), _) => Lay::Loops(follow, order, params.bottom_density),
+                    (None, Some(curve)) => spiral(curve, params.bottom_density, false),
+                    (None, None) => Lay::Turned {
                         joined: params.bottom_joined,
                         order: swept(params.bottom_ordered, params.across[1]),
                         placed: Placed::Fitted,
                         density: params.bottom_density,
                     },
                 },
-                &[params.bottom_angle.unwrap_or(own_angle(params.steady[1]))],
+                &[params
+                    .bottom_angle
+                    .unwrap_or(own_angle(params.steady[1] || params.curves[1].is_some()))],
             ),
             // Solid fill inside the part is fitted to its area as top
             // and bottom surfaces are: FillRectilinear.cpp
@@ -760,6 +773,8 @@ pub fn fill_within(
                         LoopOrder::Default,
                         params.solid_density(layer_index),
                     )
+                } else if let Some(curve) = params.curves[2] {
+                    spiral(curve, params.solid_density(layer_index), false)
                 } else {
                     Lay::Turned {
                         joined: params.solid_joined,
@@ -768,7 +783,7 @@ pub fn fill_within(
                         density: params.solid_density(layer_index),
                     }
                 },
-                &[own_angle(params.steady[2])],
+                &[own_angle(params.steady[2] || params.curves[2].is_some())],
             ),
         };
 
@@ -1007,9 +1022,9 @@ pub fn fill_within(
                                 None => bounds,
                             };
                             let curve = match params.pattern {
-                                Pattern::Hilbert => curves::Curve::Hilbert,
-                                Pattern::Archimedean => curves::Curve::Archimedean,
-                                _ => curves::Curve::Octagram,
+                                Pattern::Hilbert => Curve::Hilbert,
+                                Pattern::Archimedean => Curve::Archimedean,
+                                _ => Curve::Octagram,
                             };
                             curves::plane_path(curve, over, flow.spacing, params.density, smoothing)
                         }
@@ -1139,17 +1154,16 @@ pub fn fill_within(
                 };
                 paths.extend(concentric::fill(&surface.area, &flow, &how, origin)?);
             }
-            Lay::Spiral => {
+            Lay::Spiral(curve, order, density) => {
                 let line = flow.scaled_spacing();
                 let inside =
                     edge_clip::offset(std::slice::from_ref(&surface.area), -line / 2, Join::MITER)?;
-                // `_infill_direction` works the angle in single precision.
-                let along = params.top_angle.unwrap_or(params.solid_angle);
-                let angle = f64::from(along as f32 + std::f32::consts::FRAC_PI_2);
+                // A quarter turn on from the fill's direction, worked out
+                // in single precision (`_infill_direction`).
+                let angle = f64::from(angles[0] as f32 + std::f32::consts::FRAC_PI_2);
                 // Short of full density the spiral's turns lie that much
                 // further apart (FillPlanePath.cpp, `spacing / density`).
-                for chords in
-                    spiral_chords(&inside, angle, (flow.spacing, params.top_density), spiral)?
+                for chords in spiral_chords(&inside, angle, (flow.spacing, density), curve, order)?
                 {
                     for (index, points) in chords.into_iter().enumerate() {
                         paths.push(ExtrusionPath {
@@ -1161,7 +1175,7 @@ pub fn fill_within(
                             // follows the one before, from its first
                             // point (FillBase.cpp: `no_sort`, and
                             // `set_reverse`, which forbids turning).
-                            in_turn: spiral != SpiralOrder::Nearest && index > 0,
+                            in_turn: order != SpiralOrder::Nearest && index > 0,
                             part,
                         });
                     }
@@ -1441,7 +1455,7 @@ pub fn fill_within(
             let in_turn = match lay {
                 Lay::Turned { order, .. } => order != lines::Order::Sweep,
                 Lay::Loops(..) => true,
-                Lay::Spiral => spiral != SpiralOrder::Nearest,
+                Lay::Spiral(_, order, _) => order != SpiralOrder::Nearest,
                 _ => false,
             };
             if in_turn && paths.len() > first_path {
@@ -1590,6 +1604,11 @@ pub fn fill_under_tops(
             solid: lines.loops,
             ..params.loops
         },
+        curves: [
+            params.curves[0],
+            params.curves[1],
+            lines.curve.map(|curve| (curve, LoopOrder::Default)),
+        ],
         ..params.clone()
     };
     append_parts(
@@ -1699,6 +1718,52 @@ pub(crate) fn expolygon_contains(region: &ExPolygon, point: Point2) -> bool {
 /// A layer's surfaces to fill with lines, and its areas to fill with loops.
 type Told = (Vec<Surface>, Vec<ExPolygon>);
 
+/// Whether the reference fills surfaces of a kind before the solid fill
+/// inside the part, where that is laid with loops or along a curve: bridges
+/// first, then by the pattern's place in its list (Fill.cpp
+/// `SurfaceFillParams::operator<`, PrintConfig.hpp `InfillPattern`), where
+/// every other pattern stands before these. Solid fill of straight lines
+/// stands before nearly every sparse one and is taken to come first.
+fn filled_before_solid(kind: SurfaceKind, params: &FillParams) -> bool {
+    let place = |loops: Option<Follow>, curve: Option<Curve>| match (loops, curve) {
+        (Some(Follow::Edges), _) => 1,
+        (Some(Follow::Contour), _) => 2,
+        (None, Some(Curve::Hilbert)) => 3,
+        (None, Some(Curve::Archimedean)) => 4,
+        (None, Some(Curve::Octagram)) => 5,
+        (None, None) => 0,
+    };
+    let solid = place(params.loops.solid, params.curves[2].map(|curve| curve.0));
+    if solid == 0 {
+        return false;
+    }
+    let outer = |loops: Option<(Follow, LoopOrder)>, at: usize| {
+        place(
+            loops.map(|loops| loops.0),
+            params.curves[at].map(|curve| curve.0),
+        )
+    };
+    match kind {
+        SurfaceKind::InternalSolid => false,
+        SurfaceKind::Bridge | SurfaceKind::InternalBridge => true,
+        SurfaceKind::Top => params.top_density > 0.0 && outer(params.loops.top, 0) < solid,
+        SurfaceKind::Bottom | SurfaceKind::OverSupport => outer(params.loops.bottom, 1) < solid,
+        SurfaceKind::Sparse if params.density <= 0.0 => false,
+        SurfaceKind::Sparse => {
+            let sparse = match params.pattern {
+                Pattern::Concentric => 1,
+                Pattern::Hilbert => 3,
+                Pattern::Archimedean => 4,
+                Pattern::Octagram => 5,
+                _ => 0,
+            };
+            // Of the same pattern, the closer lines first, then the
+            // sparser.
+            (sparse, params.sparse_spacing) <= (solid, params.solid.spacing)
+        }
+    }
+}
+
 /// A layer's surfaces with the solid fill inside the part told apart
 /// into wide and narrow: the surfaces to fill with lines, the wide parts
 /// among them, and the narrow areas. None when nothing is narrow.
@@ -1712,15 +1777,29 @@ fn told_apart(
         .filter(|surface| surface.kind == SurfaceKind::InternalSolid)
         .map(|surface| surface.area.clone())
         .collect();
-    // Areas that touch are one, made so with the reference's safety
-    // offset; one by itself is taken as it is (`group_fills`).
-    let solid = if solid.len() > 1 {
+    // What the reference fills before it is taken out of it, with its
+    // safety offset; with nothing before it, areas that touch are made one
+    // by that offset, and one by itself is taken as it is (`group_fills`).
+    // Ten units matter: the shell round a hole is often two spacings wide
+    // to the unit, which is what tells narrow from wide.
+    let before: Vec<ExPolygon> = if solid.is_empty() {
+        Vec::new()
+    } else {
+        (surfaces.iter())
+            .filter(|surface| filled_before_solid(surface.kind, params))
+            .map(|surface| surface.area.clone())
+            .collect()
+    };
+    let solid = if !before.is_empty() {
+        let before = edge_clip::offset(&before, SAFETY_OFFSET, Join::MITER)?;
+        edge_clip::difference(&solid, &before)?
+    } else if solid.len() > 1 {
         edge_clip::offset(&solid, SAFETY_OFFSET, Join::MITER)?
     } else {
         solid
     };
     let spacing = params.solid.scaled_spacing();
-    let split = if params.loops.solid.is_some() {
+    let split = if params.loops.solid.is_some() || params.curves[2].is_some() {
         narrow::split_for_loops(&solid, spacing)?
     } else {
         narrow::split(&solid, spacing, direction)?
@@ -1773,12 +1852,15 @@ fn rotated(point: Point2, angle: f64) -> Point2 {
     }
 }
 
-/// The pieces of an Archimedean spiral that fill each of `areas`, which
-/// are already half a spacing in from the surface's edge
-/// (FillPlanePath.cpp `_fill_surface_single`, for a solid surface with
+/// The pieces of a `curve` that fill each of `areas`, which are already
+/// half a spacing in from the surface's edge (FillPlanePath.cpp
+/// `_fill_surface_single`, for a solid surface with
 /// `center_of_surface_pattern` at `each_surface`): the area is turned by
-/// `-angle`, the spiral laid about the middle of its bounds (grown by
-/// `SCALED_EPSILON`) and cut to it, and the pieces turned back.
+/// `-angle`, a spiral laid about the middle of its bounds (grown by
+/// `SCALED_EPSILON`), a Hilbert curve from their least corner, and cut to
+/// it, and the pieces turned back. Up to half density they are joined along
+/// the area's outline, however far that is (`connect_infill`, with
+/// `anchor_length_max` 1000 mm for solid fill), and no order holds.
 ///
 /// With [`SpiralOrder::Calibration`] (`calib_flowrate_topinfill_special_order`) the
 /// longest piece, the spiral in the middle, comes last and runs from the
@@ -1791,10 +1873,13 @@ fn spiral_chords(
     areas: &[ExPolygon],
     angle: f64,
     (spacing, density): (f64, f64),
+    curve: Curve,
     order: SpiralOrder,
 ) -> Result<Vec<Vec<Vec<Point2>>>, FillError> {
     /// libslic3r's `SCALED_EPSILON`.
     const SCALED_EPSILON: i64 = 100;
+    /// How far solid fill may be joined, in mm.
+    const LONGEST_LINK: f64 = 1000.0;
     let length = |piece: &[Point2]| -> f64 {
         piece
             .windows(2)
@@ -1839,8 +1924,7 @@ fn spiral_chords(
                 y: high.y + SCALED_EPSILON,
             },
         );
-        let pattern =
-            curves::plane_path(curves::Curve::Archimedean, bounds, spacing, density, None);
+        let pattern = curves::plane_path(curve, bounds, spacing, density, None);
         if pattern.first().is_none_or(|line| line.len() < 2) {
             continue;
         }
@@ -1849,7 +1933,19 @@ fn spiral_chords(
         if pieces.is_empty() {
             continue;
         }
-        if matches!(order, SpiralOrder::Outward | SpiralOrder::Inward) {
+        if density <= 0.5 {
+            let line = scaled(spacing);
+            let joining = lines::Joining {
+                max_link: scaled(LONGEST_LINK),
+                anchor: scaled(LONGEST_LINK),
+                min_link: 0,
+                half_width: line / 2,
+                beside: (0.8 * line as f64) as i64,
+                beside_clip: (1.7 * line as f64) as i64,
+                order: lines::Order::Nearest,
+            };
+            pieces = lines::paths_joined(&area, pieces, joining);
+        } else if matches!(order, SpiralOrder::Outward | SpiralOrder::Inward) {
             along_source(&pattern[0], &mut pieces);
             if order == SpiralOrder::Inward {
                 pieces.reverse();
@@ -2426,7 +2522,7 @@ mod tests {
     #[test]
     fn a_top_of_archimedean_chords_is_a_spiral_about_its_own_middle() {
         let base = FillParams {
-            top_archimedean: true,
+            curves: [Some((Curve::Archimedean, LoopOrder::Default)), None, None],
             ..params(Pattern::Grid, 0.2)
         };
         let length = |path: &ExtrusionPath| -> f64 {
@@ -2513,8 +2609,7 @@ mod tests {
             cross_step: 0.4,
             overhang_lean: 60f64.to_radians(),
             top_joined: false,
-            top_archimedean: false,
-            top_spiral_order: LoopOrder::Default,
+            curves: [None; 3],
             across: [false; 2],
             steady: [false; 3],
             flow_calib_order: false,
@@ -2638,18 +2733,118 @@ mod tests {
     }
 
     #[test]
+    fn solid_surfaces_are_laid_along_the_curves_asked_for() {
+        let length = |paths: &[ExtrusionPath]| -> f64 {
+            (paths.iter())
+                .flat_map(|path| path.points.windows(2))
+                .map(|pair| ((pair[1].x - pair[0].x) as f64).hypot((pair[1].y - pair[0].y) as f64))
+                .sum::<f64>()
+                / 1e6
+        };
+        for (at, kind) in [
+            SurfaceKind::Top,
+            SurfaceKind::Bottom,
+            SurfaceKind::InternalSolid,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for curve in [Curve::Archimedean, Curve::Octagram, Curve::Hilbert] {
+                let mut own = params(Pattern::Grid, 0.2);
+                own.gap_fill = GapFillTarget::Nowhere;
+                let square = [surface(kind, 20.0)];
+                let lines = fill(&square, 2, &own).unwrap();
+                own.curves[at] = Some((curve, LoopOrder::Default));
+                let even = fill(&square, 2, &own).unwrap();
+                assert_ne!(lines, even, "{kind:?} {curve:?}");
+                // It does not turn from layer to layer, and lays as much as
+                // the area holds but for its edges.
+                assert_eq!(even, fill(&square, 3, &own).unwrap(), "{kind:?} {curve:?}");
+                let spacing = if at == 0 { own.top } else { own.solid }.spacing;
+                let share = length(&even) * spacing / 400.0;
+                // The octagram's arms cross each other's turns.
+                let (least, most) = match curve {
+                    Curve::Octagram => (0.9, 1.6),
+                    _ => (0.9, 1.05),
+                };
+                assert!((least..most).contains(&share), "{kind:?} {curve:?} {share}");
+            }
+        }
+    }
+
+    #[test]
+    fn solid_fill_two_lines_wide_is_narrow_where_sparse_fill_goes_first() {
+        let mut own = params(Pattern::Grid, 0.2);
+        let across = 2 * own.solid.scaled_spacing();
+        let strip = |x: Coord| {
+            let corner = |x, y| Point2 { x, y };
+            Surface::new(
+                SurfaceKind::InternalSolid,
+                ExPolygon {
+                    contour: Polygon {
+                        points: vec![
+                            corner(x, 0),
+                            corner(x + across, 0),
+                            corner(x + across, 20_000_000),
+                            corner(x, 20_000_000),
+                        ],
+                    },
+                    holes: vec![],
+                },
+            )
+        };
+        let mut layer = vec![strip(50_000_000), strip(60_000_000)];
+        let told = |layer: &[Surface], params: &FillParams| {
+            let split = told_apart(layer, params, 0.0).unwrap();
+            split.map_or(0, |(_, narrow)| narrow.len())
+        };
+        own.curves[2] = Some((Curve::Hilbert, LoopOrder::Default));
+        // By themselves the two are made one with the safety offset, ten
+        // units out all round, and so are wide.
+        assert_eq!(told(&layer, &own), 0);
+        layer.push(surface(SurfaceKind::Sparse, 20.0));
+        assert_eq!(told(&layer, &own), 2);
+        own.curves[2] = None;
+        own.loops.solid = Some(Follow::Contour);
+        assert_eq!(told(&layer, &own), 2);
+        // Sparse fill of a pattern after the solid fill's own.
+        own.pattern = Pattern::Octagram;
+        assert_eq!(told(&layer, &own), 0);
+    }
+
+    #[test]
+    fn a_thin_curves_pieces_are_joined_along_the_edge() {
+        let laid = |density: f64| {
+            let mut own = params(Pattern::Grid, 0.2);
+            own.curves[0] = Some((Curve::Archimedean, LoopOrder::Outward));
+            own.top_density = density;
+            fill(&[surface(SurfaceKind::Top, 20.0)], 0, &own).unwrap()
+        };
+        // Over half density each piece by itself, in the spiral's order;
+        // up to it far fewer.
+        let (apart, joined) = (laid(0.6), laid(0.5));
+        assert!(
+            apart.len() > 20 && joined.len() < 12,
+            "{} {}",
+            apart.len(),
+            joined.len()
+        );
+        assert!(apart[1..].iter().all(|path| path.in_turn));
+        assert!(!joined.iter().any(|path| path.in_turn));
+    }
+
+    #[test]
     fn a_spirals_pieces_are_laid_along_it_from_either_end() {
         let mut asked = params(Pattern::Grid, 0.2);
-        asked.top_archimedean = true;
         let top = [top_with_a_hole()];
         let laid = |asked: &FillParams| -> Vec<Vec<Point2>> {
             let paths = fill(&top, 0, asked).unwrap();
             assert!(paths[1..].iter().all(|path| path.in_turn));
             paths.into_iter().map(|path| path.points).collect()
         };
-        asked.top_spiral_order = LoopOrder::Outward;
+        asked.curves[0] = Some((Curve::Archimedean, LoopOrder::Outward));
         let outward = laid(&asked);
-        asked.top_spiral_order = LoopOrder::Inward;
+        asked.curves[0] = Some((Curve::Archimedean, LoopOrder::Inward));
         let mut inward = laid(&asked);
         inward.reverse();
         inward.iter_mut().for_each(|piece| piece.reverse());

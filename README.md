@@ -1040,15 +1040,19 @@ Known gap: typed settings (values are text until a stage needs them).
   lines are joined (`monotonic`, `rectilinear`) or left separate
   (`monotonicline`), keep one direction on every layer
   (`alignedrectilinear`), or are loops along the edge (`concentric`,
-  `contourconcentric`, below); any other pattern is laid as joined lines,
-  with a note, but `archimedeanchords` on a top surface, which is laid as the
-  reference lays it (FillPlanePath.cpp: the spiral about the middle of the
-  surface's own bounds, a quarter turn on from `solid_infill_direction`,
-  cut to the surface, in the order of `top_surface_fill_order`;
-  `center_of_surface_pattern` other than `each_surface` is noted), and in
+  `contourconcentric`, below), or pieces of one curve
+  (`archimedeanchords`, `octagramspiral`, `hilbertcurve`; FillPlanePath.cpp),
+  as `undertop_surface_pattern` does: a spiral about the middle of the
+  surface's own bounds, a Hilbert curve from their corner, a quarter turn on
+  from `solid_infill_direction` on every layer, cut to the surface, its
+  pieces in the order of `top_surface_fill_order` or
+  `bottom_surface_fill_order` (a Hilbert curve has none) and joined along the
+  edge up to half density (`center_of_surface_pattern` other than
+  `each_surface` is noted), and a top's chords in
   the flow rate calibration's order where an object sets
   `calib_flowrate_topinfill_special_order` (the chords, then the spiral in
-  the middle from the inside out). Both monotonic patterns are swept from one side of the area to
+  the middle from the inside out). `spiralinset` is laid as joined lines,
+  with a note. Both monotonic patterns are swept from one side of the area to
   the other, so that no line goes down between two already laid, which
   shows on a surface: the area falls into regions that can each be
   zigzagged in one go, and a region waits for everything beside its
@@ -4813,11 +4817,24 @@ Where the straight lines are out of order they are the last layer's, whose
 islands are taken in another order, or a line alone on its surface laid from
 its other end. In the default order the pieces of
 `contourconcentric` are chained by the shortest hops as there, but from
-another first piece. As solid fill inside, on the layer where rings two
-lines wide stand round the holes, the reference tells all of them narrow and
-this engine some wide, whose loops then go round once and leave the rest to
-gap fill (888.6 / 839.1 mm of solid fill, 8.4 / 47.3 of gap fill); with
-`concentric` it is 888.6 / 883.7.
+another first piece.
+
+The curves on `holes`, U1, 0.4 mm, top, bottom and solid fill inside all of
+one pattern, reference / here:
+
+| Pattern | Top | Same | Bottom | Same | Whole print, m |
+|---|---|---|---|---|---|
+| `archimedeanchords` | 420 / 419 | 412 | 259 / 260 | 256 | 99.16 / 99.20 |
+| `octagramspiral` | 533 / 533 | 533 | 255 / 255 | 255 | 99.01 / 99.05 |
+| `hilbertcurve` | 539 / 539 | 539 | 290 / 290 | 290 | 99.10 / 99.13 |
+
+`steps` with a Hilbert curve on tops at half density, where the pieces are
+joined, 37.99 / 38.00 m; on `holes` thinned so, an octagram spiral's joined
+top is 52 / 49 lines, 34 of them the same (which ends are joined differs;
+not looked into). Solid fill inside laid with loops or a curve is told
+narrow or wide after what the reference fills before it is taken out of it
+(Fill.cpp `group_fills`): the rings round the holes are two lines wide to
+ten units, and were told wide before.
 
 Not laid, and printed as a grid with a note: `lockedzag`, `tpmsfk`
 and `spiralinset`. `infill_complete_top` (the closed tops of 3D honeycomb cells) and
