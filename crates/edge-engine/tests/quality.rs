@@ -1,6 +1,6 @@
-//! Two of the Quality tab's options through the whole pipeline: a
-//! precise height (`precise_z_height`) and overhangs made printable
-//! (`make_overhang_printable`). That each changes what it should and
+//! Some of the Quality tab's options through the whole pipeline: a
+//! precise height (`precise_z_height`), overhangs made printable
+//! (`make_overhang_printable`) and thin parts in a vase. That each changes what it should and
 //! nothing else, that the G-code follows, and that the result is the
 //! same however many threads make it.
 
@@ -297,4 +297,27 @@ fn both_options_come_out_the_same_on_one_thread_and_on_many() {
     // The mushroom is 14 mm tall and its layers end there already: the
     // precise height has nothing to do, and the slope is in the file.
     assert!(one.contains("; max_z_height: 14.00"));
+}
+
+#[test]
+fn a_vase_lays_parts_too_thin_for_a_loop_whatever_kind_its_walls_are_of() {
+    // A vase's walls are classic ones above its bottom, also where walls of
+    // changing width are asked for.
+    let fin = [([0.0, 0.0, 0.0], [0.3, 20.0, 4.0])];
+    let laid = |generator: &str, more: (&str, &str)| {
+        let changes = [
+            ("spiral_mode", "1"),
+            ("wall_generator", generator),
+            ("detect_thin_wall", "0"),
+            more,
+        ];
+        let sliced = sliced(&fin, &changes);
+        let walls = &sliced.walls_by[0][10];
+        (walls.loops.len(), walls.gap_fill.len())
+    };
+    for generator in ["classic", "arachne"] {
+        assert_eq!(laid(generator, ("fine_detail", "off")), (0, 0));
+        assert_eq!(laid(generator, ("detect_thin_wall", "1")), (0, 1));
+        assert_eq!(laid(generator, ("fine_detail", "balanced")), (0, 1));
+    }
 }

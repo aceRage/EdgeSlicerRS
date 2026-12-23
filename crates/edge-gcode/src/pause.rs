@@ -93,7 +93,7 @@ fn ring(b: [f64; 4]) -> Vec<[f64; 2]> {
 }
 
 /// Whether `p` is inside the polygon through `points` (crossing count).
-fn inside(points: &[[f64; 2]], p: [f64; 2]) -> bool {
+pub(crate) fn inside(points: &[[f64; 2]], p: [f64; 2]) -> bool {
     let mut odd = false;
     let mut j = points.len() - 1;
     for i in 0..points.len() {

@@ -13,6 +13,8 @@
 
 mod arrange_to_slice;
 mod bambu_tower;
+mod brim_ground;
+mod brim_widths;
 mod by_object;
 pub mod calib;
 mod clock;
@@ -47,6 +49,7 @@ mod paint;
 mod pipeline;
 mod presets;
 mod preview;
+mod priming;
 mod printable;
 pub mod pushfit;
 mod rack;
