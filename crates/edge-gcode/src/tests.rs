@@ -8515,3 +8515,37 @@ fn a_temperature_of_nought_never_reaches_the_nozzle() {
     let (text, _) = in_filaments(&[&[0], &[0], &[0]], &two);
     assert!(!text.contains("M104 S0"), "{text}");
 }
+
+/// RepRapFirmware is told every nozzle's temperature in its own words
+/// (GCodeWriter.cpp `set_temperature`): `G10 S P`, and `M116` to wait.
+#[test]
+fn reprapfirmware_has_its_own_words_for_a_nozzles_temperature() {
+    let settings = two_tools(Some("T[next_extruder]")).map(|tool| PrintSettings {
+        reprap: true,
+        tool_change_temperature_wait: true,
+        machine_end_gcode: Some("M0".into()),
+        ..tool
+    });
+    let text = in_filaments(&[&[0, 1], &[1, 0], &[0, 1]], &settings).0;
+    assert!(!text.contains("M104") && !text.contains("M109"), "{text}");
+    for line in [
+        "\nG10 S70 P0 ; set nozzle temperature ;cooldown\n",
+        "\nG10 S250 P1 ; set nozzle temperature\nM116 ; wait for temperature to be reached\n",
+        "\nG10 S240 P1\n",
+        "\nG10 S0 P0 ; set nozzle temperature ;cooldown\n",
+    ] {
+        assert!(text.contains(line), "{line:?} is not in\n{text}");
+    }
+    // One nozzle is not named.
+    let single = settings.map(|tool| PrintSettings {
+        single_nozzle: true,
+        standby_temperature_delta: None,
+        ..tool
+    });
+    let text = in_filaments(&[&[0, 1], &[1, 0]], &single).0;
+    assert!(!text.contains("M104") && !text.contains("M109"), "{text}");
+    assert!(
+        text.contains("\nG10 S210 ; set nozzle temperature\n"),
+        "{text}"
+    );
+}

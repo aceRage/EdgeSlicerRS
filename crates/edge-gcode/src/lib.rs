@@ -1279,6 +1279,12 @@ pub fn write_timed(
             let at_change = if last == 0 { 0.0 } else { elapsed[last - 1] };
             let target = at_change - wanted.preheat_time;
             let own = format!("T{tool}");
+            // RepRapFirmware's words for it (GCodeWriter.cpp
+            // `set_temperature`).
+            let (word, named) = match wanted.reprap {
+                true => ("G10", format!("P{tool}")),
+                false => ("M104", own.clone()),
+            };
             let stops = |line: &str| {
                 let command = command(line);
                 command == own
@@ -1293,8 +1299,8 @@ pub fn write_timed(
                 let text = line_at(line - 1);
                 let code = text.split(';').next().unwrap_or_default();
                 let mut words = code.split_whitespace();
-                if words.next() == Some("M104")
-                    && words.any(|word| word == own)
+                if words.next() == Some(word)
+                    && words.any(|word| word == named)
                     && text.contains("cooldown")
                 {
                     cooled.push(line - 1);
@@ -1316,7 +1322,7 @@ pub fn write_timed(
             let temperature = (temperature + wanted.preheat_delta).max(0.0);
             slipped.push((
                 at,
-                format!("M104 S{temperature:.0} T{tool} ; preheat T{tool} time: {lead:.0}s\n"),
+                format!("{word} S{temperature:.0} {named} ; preheat T{tool} time: {lead:.0}s\n"),
             ));
         }
     }
@@ -2309,13 +2315,30 @@ impl Writer<'_> {
         }
     }
 
+    /// Sets a filament's nozzle, and has the printer wait for it, in the
+    /// firmware's words (GCodeWriter.cpp `set_temperature`): RepRapFirmware
+    /// has `G10 S P` for `M104 S T`, and waits with `M116`. `after` ends
+    /// the line.
+    fn heat(&self, temperature: f64, filament: usize, wait: bool, after: &str) -> String {
+        let named = self.nozzle_word(filament);
+        let word = match (self.settings.reprap, wait) {
+            (true, _) => "G10",
+            (false, true) => "M109",
+            (false, false) => "M104",
+        };
+        let mut line = format!("{word} S{temperature:.0}{named}{after}\n");
+        if self.settings.reprap && wait {
+            line.push_str("M116 ; wait for temperature to be reached\n");
+        }
+        line
+    }
+
     /// Sets the nozzle of every filament the print uses for the first
     /// layer, without waiting, the one about to print last; a waiting one
     /// at its standby temperature where idle nozzles are kept cooler; with
     /// one nozzle, only the one about to print (GCode.cpp
     /// `_print_first_layer_extruder_temperatures`).
     fn first_layer_nozzles(&self) -> String {
-        let word = if self.settings.reprap { "G10" } else { "M104" };
         let active = self.state.tool;
         let mut heat = String::new();
         let waiting = (self.file.filaments.iter())
@@ -2335,10 +2358,7 @@ impl Writer<'_> {
         let first = (active, self.all[active].nozzle_temperature_initial_layer);
         for (tool, temperature) in waiting.chain([first]) {
             if temperature > 0.0 {
-                heat.push_str(&format!(
-                    "{word} S{temperature:.0}{} ; set nozzle temperature\n",
-                    self.nozzle_word(tool)
-                ));
+                heat.push_str(&self.heat(temperature, tool, false, " ; set nozzle temperature"));
             }
         }
         heat
@@ -2351,17 +2371,11 @@ impl Writer<'_> {
         if temperature <= 0.0 {
             return String::new();
         }
-        let named = self.nozzle_word(tool);
-        if self.settings.reprap {
-            format!(
-                "G10 S{temperature:.0}{named} ; set nozzle temperature\n\
-                 M116 ; wait for temperature to be reached\n"
-            )
-        } else {
-            format!(
-                "M109 S{temperature:.0}{named} ; set nozzle temperature and wait for it to be reached\n"
-            )
-        }
+        let after = match self.settings.reprap {
+            true => " ; set nozzle temperature",
+            false => " ; set nozzle temperature and wait for it to be reached",
+        };
+        self.heat(temperature, tool, true, after)
     }
 
     /// What each filament the print uses asks of the exhaust fan
@@ -2816,7 +2830,8 @@ impl Writer<'_> {
             writeln!(self.out, "{prefix}0")?;
             if s.single_nozzle {
                 let temperature = self.temperature(self.state.tool, true);
-                writeln!(self.out, "M104 S{temperature:.0} ; set nozzle temperature")?;
+                let line = self.heat(temperature, 0, false, " ; set nozzle temperature");
+                self.out.extend_from_slice(line.as_bytes());
             }
         }
         if let Some(template) = &s.filament_start_gcode {
@@ -3370,7 +3385,8 @@ impl Writer<'_> {
             // without waiting; with no tower it is set here, again without
             // waiting and naming no tool (GCode.cpp `set_extruder`).
             if !s.prime_tower {
-                writeln!(self.out, "M104 S{temperature:.0} ; set nozzle temperature")?;
+                let line = self.heat(temperature, tool, false, " ; set nozzle temperature");
+                self.out.extend_from_slice(line.as_bytes());
             }
         } else if s.standby_temperature_delta.unwrap_or(0.0) == 0.0 && s.idle_temperature.is_none()
         {
@@ -3379,16 +3395,14 @@ impl Writer<'_> {
             // after the change (GCode.cpp `set_extruder`, which sets it in
             // `OozePrevention::post_toolchange` alone). The H2D's own
             // change G-code heats it.
-        } else if s.tool_change_temperature_wait {
-            writeln!(
-                self.out,
-                "M109 S{temperature:.0} T{tool} ; set nozzle temperature and wait for it to be reached"
-            )?;
         } else {
-            writeln!(
-                self.out,
-                "M104 S{temperature:.0} T{tool} ; set nozzle temperature"
-            )?;
+            let wait = s.tool_change_temperature_wait;
+            let after = match wait && !s.reprap {
+                true => " ; set nozzle temperature and wait for it to be reached",
+                false => " ; set nozzle temperature",
+            };
+            let line = self.heat(temperature, tool, wait, after);
+            self.out.extend_from_slice(line.as_bytes());
         }
         self.advance()?;
         Ok(())
@@ -3594,10 +3608,8 @@ impl Writer<'_> {
             (Some(_), None) => None,
         };
         if let Some(standby) = standby {
-            writeln!(
-                self.out,
-                "M104 S{standby:.0} T{from} ; set nozzle temperature ;cooldown"
-            )?;
+            let line = self.heat(standby, from, false, " ; set nozzle temperature ;cooldown");
+            self.out.extend_from_slice(line.as_bytes());
         }
         // A note of the change, taken out again once the file is whole
         // and timed, when the tool is told to warm up ahead of it.
@@ -4048,7 +4060,8 @@ impl Writer<'_> {
                     && to > 0.0
                     && to != filament.nozzle_temperature_initial_layer
                 {
-                    writeln!(self.out, "M104 S{to:.0} T{tool}")?;
+                    let line = self.heat(to, tool, false, "");
+                    self.out.extend_from_slice(line.as_bytes());
                 }
             }
             // One of 0 says nothing: the first layer's stays.
@@ -4059,16 +4072,8 @@ impl Writer<'_> {
                 // With several tools the one in use is named; the others
                 // get their temperature when their turn comes. One nozzle
                 // is never named (GCodeWriter.cpp `set_temperature`).
-                if self.all.len() > 1 && !s.single_nozzle {
-                    writeln!(
-                        self.out,
-                        "M104 S{:.0} T{}",
-                        s.nozzle_temperature,
-                        self.heater(self.state.tool)
-                    )?;
-                } else {
-                    writeln!(self.out, "M104 S{:.0}", s.nozzle_temperature)?;
-                }
+                let line = self.heat(s.nozzle_temperature, self.state.tool, false, "");
+                self.out.extend_from_slice(line.as_bytes());
             }
             // The bed for the rest of the print: the hottest any filament
             // of the first layer asks for on this plate, written unless it
