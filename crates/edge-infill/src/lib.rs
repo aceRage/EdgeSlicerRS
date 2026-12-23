@@ -32,6 +32,7 @@ mod reinforce;
 mod settings;
 mod side_by_side;
 mod smooth;
+mod spiral_inset;
 mod support_base;
 mod surfaces;
 mod turning;

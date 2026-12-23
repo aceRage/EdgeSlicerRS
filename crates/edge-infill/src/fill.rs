@@ -1758,9 +1758,10 @@ fn filled_before_solid(kind: SurfaceKind, params: &FillParams) -> bool {
     let place = |loops: Option<Follow>, curve: Option<Curve>| match (loops, curve) {
         (Some(Follow::Edges), _) => 1,
         (Some(Follow::Contour), _) => 2,
-        (None, Some(Curve::Hilbert)) => 3,
-        (None, Some(Curve::Archimedean)) => 4,
-        (None, Some(Curve::Octagram)) => 5,
+        (Some(Follow::Spiral), _) => 3,
+        (None, Some(Curve::Hilbert)) => 4,
+        (None, Some(Curve::Archimedean)) => 5,
+        (None, Some(Curve::Octagram)) => 6,
         (None, None) => 0,
     };
     let solid = place(params.loops.solid, params.curves[2].map(|curve| curve.0));
@@ -1782,9 +1783,9 @@ fn filled_before_solid(kind: SurfaceKind, params: &FillParams) -> bool {
         SurfaceKind::Sparse => {
             let sparse = match params.pattern {
                 Pattern::Concentric => 1,
-                Pattern::Hilbert => 3,
-                Pattern::Archimedean => 4,
-                Pattern::Octagram => 5,
+                Pattern::Hilbert => 4,
+                Pattern::Archimedean => 5,
+                Pattern::Octagram => 6,
                 _ => 0,
             };
             // Of the same pattern, the closer lines first, then the

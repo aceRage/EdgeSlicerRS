@@ -769,6 +769,10 @@ impl InfillSettings {
                     loops: Some(Follow::Contour),
                     ..plain
                 },
+                Some("spiralinset") => crate::SolidLines {
+                    loops: Some(Follow::Spiral),
+                    ..plain
+                },
                 Some("archimedeanchords") => crate::SolidLines {
                     curve: Some(Curve::Archimedean),
                     ..plain
@@ -893,25 +897,6 @@ impl InfillSettings {
                 "center_of_surface_pattern \"{centre}\": each surface's curve is laid about that surface's own middle"
             ));
         }
-        // The order a bottom surface is laid in, from the middle out or
-        // from the edge in, is followed by the reference only for the
-        // patterns laid about the middle of the surface (Fill.cpp
-        // `group_fills`: concentric, spiral inset, Archimedean chords
-        // and the octagram spiral); with any other it changes nothing.
-        // The second is not laid on a bottom here (said above), so with it
-        // the order is said too.
-        if let Some(order) = settings
-            .text("bottom_surface_fill_order")
-            .filter(|order| *order != "default")
-            && settings
-                .texts("bottom_surface_pattern")
-                .and_then(|pattern| pattern.first())
-                .is_some_and(|pattern| pattern == "spiralinset")
-        {
-            unsupported.push(format!(
-                "bottom_surface_fill_order \"{order}\": the bottom surface's lines are laid in the order travel is least"
-            ));
-        }
         // One pattern over the whole surface (Fill.cpp `group_fills`,
         // PrintConfig.hpp `is_global_fill_pattern`): straight lines that are
         // not `monotonic` are swept across the holes, and what is laid along
@@ -954,7 +939,7 @@ impl InfillSettings {
                 return Ok(None);
             };
             let whole = match follow {
-                Follow::Edges => LoopOrder::Default,
+                Follow::Edges | Follow::Spiral => LoopOrder::Default,
                 Follow::Contour => whole(global, LoopOrder::Inward)?,
             };
             Ok(Some((follow, order_of(order, whole)?)))
@@ -2074,9 +2059,9 @@ mod tests {
         );
         assert!(set.unsupported.is_empty());
         // A pattern not laid here is said, and laid as joined lines.
-        let other = read(r#"{"top_surface_pattern": "spiralinset"}"#).unwrap();
+        let other = read(r#"{"top_surface_pattern": "gyroid"}"#).unwrap();
         assert!(other.top_joined && !other.top_ordered);
-        assert!(other.unsupported[0].starts_with("top_surface_pattern \"spiralinset\""));
+        assert!(other.unsupported[0].starts_with("top_surface_pattern \"gyroid\""));
         // Loops, on all four kinds of solid surface and as sparse fill,
         // the top's and the bottom's in the order set. One pattern over
         // the whole surface changes nothing for them.
@@ -2218,16 +2203,18 @@ mod tests {
         assert_eq!(unset.params(0.2, false).unwrap().top_angle, None);
         assert!(set.unsupported.is_empty() && unset.unsupported.is_empty());
         // The bottom's order changes nothing with lines, as in the
-        // reference; with a pattern laid about the middle, which is not
-        // laid here, it is said with the pattern.
+        // reference; with a spiral it is followed.
         let lines = read(r#"{"bottom_surface_fill_order": "inward"}"#).unwrap();
         assert!(lines.unsupported.is_empty());
-        let centred = read(
+        let wound = read(
             r#"{"bottom_surface_pattern": "spiralinset", "bottom_surface_fill_order": "inward"}"#,
         )
         .unwrap();
-        assert_eq!(centred.unsupported.len(), 2);
-        assert!(centred.unsupported[1].starts_with("bottom_surface_fill_order \"inward\""));
+        assert!(wound.unsupported.is_empty());
+        assert_eq!(
+            wound.bottom_loops,
+            Some((Follow::Spiral, LoopOrder::Inward))
+        );
     }
 
     #[test]
@@ -2275,9 +2262,8 @@ mod tests {
         );
         assert_eq!(set(r#"{"top_surface_density": "80%"}"#), None);
         // A pattern not laid here is said, and laid as joined lines.
-        let other =
-            read(r#"{"undertop_surface_pattern": "spiralinset", "top_surface_density": "80%"}"#)
-                .unwrap();
+        let other = read(r#"{"undertop_surface_pattern": "gyroid", "top_surface_density": "80%"}"#)
+            .unwrap();
         assert_eq!(
             other.under_top,
             Some(crate::SolidLines {
@@ -2285,7 +2271,7 @@ mod tests {
                 ..crate::SolidLines::default()
             })
         );
-        assert!(other.unsupported[0].starts_with("undertop_surface_pattern \"spiralinset\""));
+        assert!(other.unsupported[0].starts_with("undertop_surface_pattern \"gyroid\""));
     }
 
     #[test]
