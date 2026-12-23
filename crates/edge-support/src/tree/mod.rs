@@ -260,7 +260,6 @@ fn finish(
     let settings = job.settings;
     let flow = settings.flow(job.layer_height, false)?;
     let spacing = flow.scaled_spacing();
-    let smoothing = (spacing as f64 * 1.5) as i64;
     // A foot is printed as the first of its dense layers and projected
     // onto the rest. The reference comes to the same by another way: its
     // organic feet are seeds that are not printed (SupportCommon.cpp
@@ -275,17 +274,6 @@ fn finish(
                 .map(|(layer, polys)| claims.piece(polys, layer.saturating_sub(lower), group))
                 .collect()
         };
-    let regularize = |polys: Polys, radius: i64| -> Result<Polys, SupportError> {
-        if polys.is_empty() {
-            return Ok(polys);
-        }
-        let closed = offset(
-            &offset(&polys, smoothing + radius, Join::Square)?,
-            -smoothing,
-            Join::Square,
-        )?;
-        smooth_outward(&closed, smoothing)
-    };
     let mut dense_by = Vec::with_capacity(claims.settings.len());
     for (group, own) in claims.settings.iter().enumerate() {
         let contacts = split(&contacts, group, 0)?;
@@ -321,8 +309,8 @@ fn finish(
                         }
                     }
                     let from_feet_only = top.is_empty();
-                    let mut dense = regularize(bottom, island_bottom)?;
-                    dense.extend(regularize(top, island_top)?);
+                    let mut dense = regularize(&bottom, spacing, island_bottom)?;
+                    dense.extend(regularize(&top, spacing, island_top)?);
                     let mut dense = intersection(&dense, &base[layer])?;
                     if !roof_interfaces[layer].is_empty() {
                         dense = geometry::union2(&roof_interfaces[layer], &dense)?;
@@ -366,11 +354,31 @@ fn finish(
     })
 }
 
+/// Areas that dense layers are made for, closed up by one and a half times
+/// a line's `spacing`, `radius` wider and rounded (SupportCommon.cpp
+/// `generate_interface_layers`, `regularize`).
+pub(crate) fn regularize(
+    polys: &[ExPolygon],
+    spacing: i64,
+    radius: i64,
+) -> Result<Polys, SupportError> {
+    if polys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let smoothing = (spacing as f64 * 1.5) as i64;
+    let closed = offset(
+        &offset(polys, smoothing + radius, Join::Square)?,
+        -smoothing,
+        Join::Square,
+    )?;
+    smooth_outward(&closed, smoothing)
+}
+
 /// Rounds off concave corners sharper than 135 degrees by up to `distance`
 /// (MutablePolygon.cpp `smooth_outward`). Here a closing by half the
 /// distance stands in for the reference's corner by corner clipping:
 /// both fill the same notches; the reference's cuts them straight.
-fn smooth_outward(polys: &[ExPolygon], distance: i64) -> Result<Polys, SupportError> {
+pub(crate) fn smooth_outward(polys: &[ExPolygon], distance: i64) -> Result<Polys, SupportError> {
     let half = distance / 2;
     offset(&offset(polys, half, Join::MITER)?, -half, Join::MITER)
 }

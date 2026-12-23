@@ -435,3 +435,222 @@ fn a_filament_is_kept_on_a_side_of_an_h2d() {
     );
     assert!(refused.is_err());
 }
+
+/// The U1 with 0.6 mm nozzles, its second a 0.4 one, at 0.2 mm: the one
+/// place its presets leave a choice.
+fn mixed_u1(session: &Arc<Session>) -> u64 {
+    let id = part_in_third(session);
+    ask(
+        session,
+        "printer_select",
+        json!({ "project": id, "variant": "0.6" }),
+    );
+    set(session, id, 3, "0.4", "Standard");
+    height(session, id, Some("0.2"));
+    id
+}
+
+fn height(session: &Arc<Session>, id: u64, height: Option<&str>) {
+    ask(
+        session,
+        "process_set",
+        json!({ "project": id, "key": "layer_height", "value": height }),
+    );
+}
+
+fn process(session: &Arc<Session>, id: u64, nozzle: usize) -> Value {
+    shown(session, id)["tiles"][nozzle - 1]["process"].clone()
+}
+
+fn choose(session: &Arc<Session>, id: u64, nozzle: usize, name: &str) -> Result<Value, String> {
+    session.call(
+        "nozzle_set",
+        &json!({ "project": id, "nozzle": nozzle, "process": name }),
+    )
+}
+
+const STANDARD: &str = "0.20mm Standard @Snapmaker U1 (0.4 nozzle)";
+const QUALITY: &str = "0.20mm High Quality @Snapmaker U1 (0.4 nozzle)";
+
+fn slice(session: &Arc<Session>, id: u64, path: &Path) -> String {
+    ask(session, "slice", json!({ "project": id }));
+    loop {
+        let status = ask(session, "status", json!({ "project": id }));
+        if status["state"] != "slicing" {
+            assert_eq!(status["state"], "done", "{status}");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    ask(session, "export", json!({ "project": id, "path": path }));
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// A process chosen for a nozzle: offered, laid, undone, saved and read.
+#[test]
+fn a_process_chosen_for_a_nozzle_prints_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = mixed_u1(&session);
+    let first = process(&session, id, 1);
+    assert_eq!(first["plate"], true);
+    assert_eq!(first["choices"], json!([]));
+    let picked = json!({
+        "name": STANDARD, "plate": false, "picked": STANDARD, "chosen": false,
+        "choices": [QUALITY, STANDARD],
+    });
+    assert_eq!(process(&session, id, 3), picked);
+    // The settings page finds out what a slice does with these nozzles, so
+    // it has the profiles too.
+    let page = ask(&session, "settings", json!({ "project": id }));
+    assert_eq!(page["refused"], Value::Null);
+    // Only what a slice follows is taken.
+    for (nozzle, name) in [
+        (1, "0.18mm Standard @Snapmaker U1 (0.6 nozzle)"),
+        (3, "0.16mm Standard @Snapmaker U1 (0.4 nozzle)"),
+        (3, "no such process"),
+    ] {
+        assert!(choose(&session, id, nozzle, name).is_err(), "{name}");
+    }
+    let (width, standard) = outer_walls(&slice(&session, id, &dir.path().join("a.gcode")), "T2");
+    assert!(width.starts_with("0.42"), "{width}");
+    let project = choose(&session, id, 3, QUALITY).unwrap();
+    assert_eq!(project["edit"]["undo"], "Process per nozzle");
+    let chosen = process(&session, id, 3);
+    assert_eq!(
+        (&chosen["name"], &chosen["chosen"]),
+        (&json!(QUALITY), &json!(true))
+    );
+    let (_, quality) = outer_walls(&slice(&session, id, &dir.path().join("b.gcode")), "T2");
+    // The process's outer walls are laid at 60 mm/s.
+    assert!(quality < 61.0 && standard > 61.0, "{quality} {standard}");
+    // Taken back, made again, reset.
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(process(&session, id, 3), picked);
+    ask(&session, "redo", json!({ "project": id }));
+    assert_eq!(process(&session, id, 3)["name"], QUALITY);
+    ask(&session, "nozzle_processes_reset", json!({ "project": id }));
+    assert_eq!(process(&session, id, 3), picked);
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(process(&session, id, 3)["name"], QUALITY);
+    // In the file, and kept with the printer.
+    let path = dir.path().join("saved.3mf");
+    ask(
+        &session,
+        "project_save",
+        json!({ "project": id, "path": path, "accept": true }),
+    );
+    // A new project on it starts at the height of the plate's process,
+    // which this one is not made for.
+    let new = new_project(&session);
+    assert_eq!(
+        shown(&session, new)["dropped"],
+        json!([{ "nozzle": "T3", "process": QUALITY }])
+    );
+    assert_eq!(process(&session, id, 3)["name"], QUALITY);
+    let fresh = self::session(&dir.path().join("other"));
+    let read = ask(&fresh, "project_open", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(process(&fresh, read, 3)["name"], QUALITY);
+    let (_, again) = outer_walls(&slice(&fresh, read, &dir.path().join("c.gcode")), "T2");
+    assert!((again - quality).abs() < 1e-6, "{again} {quality}");
+    // Let go of there, it is gone from that file too.
+    choose(&fresh, read, 3, "").unwrap();
+    assert_eq!(process(&fresh, read, 3), picked);
+    ask(
+        &fresh,
+        "project_save",
+        json!({ "project": read, "path": path, "accept": true }),
+    );
+    let read = ask(&fresh, "project_open", json!({ "path": path }))["id"].clone();
+    assert_eq!(process(&fresh, read.as_u64().unwrap(), 3), picked);
+}
+
+/// A choice that no longer fits is taken off, and said until the nozzles
+/// are set again.
+#[test]
+fn a_process_that_no_longer_fits_its_nozzle_is_taken_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = mixed_u1(&session);
+    let gone = json!([{ "nozzle": "T3", "process": QUALITY }]);
+    let set_here = |id: u64| {
+        ask(&session, "project", json!({ "project": id }))["choices"]["nozzle_processes"].clone()
+    };
+    // The plate's layer height.
+    choose(&session, id, 3, QUALITY).unwrap();
+    assert_eq!(shown(&session, id)["dropped"], json!([]));
+    height(&session, id, Some("0.18"));
+    assert_eq!(shown(&session, id)["dropped"], gone);
+    assert_eq!(shown(&session, id)["dropped"], gone);
+    assert_eq!(set_here(id), json!([]));
+    height(&session, id, Some("0.2"));
+    assert_eq!(process(&session, id, 3)["chosen"], false);
+    // The nozzle's size: another, then the plate's own.
+    for size in ["0.8", "0.6"] {
+        set(&session, id, 3, "0.4", "Standard");
+        choose(&session, id, 3, QUALITY).unwrap();
+        assert_eq!(shown(&session, id)["dropped"], json!([]));
+        set(&session, id, 3, size, "Standard");
+        assert_eq!(shown(&session, id)["dropped"], gone, "{size}");
+        assert_eq!(set_here(id), json!([]));
+    }
+    assert_eq!(process(&session, id, 3), Value::Null);
+    // Another printer has its own, and the U1's comes back with it.
+    set(&session, id, 3, "0.4", "Standard");
+    choose(&session, id, 3, QUALITY).unwrap();
+    select(&session, id, H2D);
+    assert_eq!(shown(&session, id)["dropped"], json!([]));
+    assert_eq!(process(&session, id, 1), Value::Null);
+    assert_eq!(set_here(id), json!([]));
+    // A step made on the U1 does nothing here.
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(set_here(id), json!([]));
+}
+
+/// So it is where a slice is asked for before the nozzles are looked at.
+#[test]
+fn a_slice_takes_off_a_process_that_no_longer_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = mixed_u1(&session);
+    choose(&session, id, 3, QUALITY).unwrap();
+    set(&session, id, 3, "0.8", "Standard");
+    let (width, _) = outer_walls(&slice(&session, id, &dir.path().join("a.gcode")), "T2");
+    assert!(width.starts_with("0.8"), "{width}");
+    assert_eq!(
+        shown(&session, id)["dropped"],
+        json!([{ "nozzle": "T3", "process": QUALITY }])
+    );
+}
+
+/// On an H2D with two sizes the filaments have to be on their nozzles
+/// before a slice: said beside the processes.
+#[test]
+fn an_h2d_with_two_sizes_asks_for_filaments_put_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = part_in_third(&session);
+    select(&session, id, H2D);
+    assert_eq!(shown(&session, id)["by_hand_only"], false);
+    set(&session, id, 2, "0.6", "Standard");
+    assert_eq!(shown(&session, id)["by_hand_only"], true);
+    let right = process(&session, id, 2);
+    assert_eq!(right["name"], "0.30mm Standard @BBL H2D 0.6 nozzle");
+    assert_eq!(right["choices"], json!([]));
+    height(&session, id, Some("0.24"));
+    let strong = "0.24mm Balanced Strength @BBL H2D 0.6 nozzle";
+    assert_eq!(process(&session, id, 2)["choices"], json!([strong]));
+    choose(&session, id, 2, strong).unwrap();
+    assert_eq!(process(&session, id, 2)["name"], strong);
+    for filament in 1..=3 {
+        put(&session, id, filament, if filament == 3 { 2 } else { 1 });
+    }
+    assert_eq!(shown(&session, id)["by_hand_only"], false);
+    assert_eq!(process(&session, id, 2)["name"], strong);
+    // The settings page's trial slice, all of it from the larger nozzle.
+    put(&session, id, 1, 2);
+    let page = ask(&session, "settings", json!({ "project": id }));
+    assert_eq!(page["refused"], Value::Null);
+}

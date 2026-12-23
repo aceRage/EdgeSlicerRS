@@ -90,6 +90,8 @@ pub struct Session {
     devices: device::Devices,
     /// The language the page is shown in and the calls compose in.
     language: Mutex<Arc<i18n::Catalog>>,
+    /// The processes last looked up for a printer's nozzles.
+    offers: Mutex<nozzles::Offers>,
 }
 
 /// Sending to printers: each printer's connection, kept between runs, and
@@ -174,6 +176,9 @@ struct Project {
     /// kept for when setting it to 0 was offered: not asked again while
     /// the project is open.
     kept_gaps: BTreeSet<settings::Pair>,
+    /// The processes last taken off nozzles they no longer fit: told until
+    /// the nozzles are next set.
+    dropped: Vec<nozzles::Dropped>,
 }
 
 /// A project's model as it stands at one moment: as it was opened, or as
@@ -286,6 +291,8 @@ impl Choices {
             "process": self.process,
             "filaments": self.filaments,
             "bed_type": self.bed_type,
+            // Those chosen here for each nozzle; the file's own are in `settled`.
+            "nozzle_processes": self.nozzles.processes(),
             "layer_height": number("layer_height"),
             "first_layer_height": number("initial_layer_print_height"),
             "wall_loops": number("wall_loops"),
@@ -603,6 +610,7 @@ impl Project {
             remembered: None,
             calibration: None,
             kept_gaps: BTreeSet::new(),
+            dropped: Vec::new(),
         }
     }
 
@@ -687,6 +695,7 @@ impl Project {
             self.choices.bed_type = None;
             self.choices.nozzles = nozzles::Nozzles::default();
         }
+        self.dropped.clear();
         self.baseline = self.choices.clone();
         self.opened = Some(file.clone());
         self.file = Some(file);
@@ -1148,6 +1157,7 @@ impl Session {
             bambu,
             devices: device::Devices::default(),
             language: Mutex::new(language),
+            offers: Mutex::default(),
         }
     }
 
@@ -1377,6 +1387,7 @@ impl Session {
             "settings_set" => self.settings_set(args, settings::Book::of(args)?),
             "settled" => self.settled(args),
             "nozzle_set" => self.nozzle_set(args),
+            "nozzle_processes_reset" => self.nozzle_processes_reset(args),
             "plate_view" => self.plate_view(args),
             "slice" => self.slice(args),
             "arrange_options" => self.arrange_options(args),
@@ -1809,6 +1820,9 @@ impl Session {
         if !choices.settle_as(&project.choices) {
             project.forget();
         }
+        if choices.machine != project.choices.machine {
+            project.dropped.clear();
+        }
         project.choices = choices;
         // The choices a project starts with are not a change to it.
         if args.get("initial").and_then(Value::as_bool) == Some(true) {
@@ -1909,14 +1923,19 @@ impl Session {
             .map(|(_, settings)| ("preset", Arc::new(settings))))
     }
 
+    /// Where the vendors' profiles are; none where there are none.
+    fn profiles(&self) -> Option<PathBuf> {
+        (lock(&self.state).library.as_ref()).map(|library| library.dir().to_path_buf())
+    }
+
     /// What a project would be sliced with, as far as can be said before
     /// slicing: the printer (for the sidebar and the Device tab), and the
     /// values of the process settings that can be set over the presets.
     fn settled(&self, args: &Value) -> Result<Value, String> {
-        let (choices, file) = {
+        let (id, choices, file) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
-            (project.choices.clone(), project.file.clone())
+            (project.id, project.choices.clone(), project.file.clone())
         };
         let printer = self.printer_of(&choices, file.as_deref())?;
         let process: Option<Arc<Settings>> = if !choices.from_presets {
@@ -1966,8 +1985,15 @@ impl Session {
             })
         });
         // Null while a preset chosen is not found: said when slicing.
-        let nozzles = (self.basis(&choices, file.as_deref()))
-            .map_or(Value::Null, |basis| self.nozzles_json(&choices, &basis));
+        let mut nozzles = (self.basis(&choices, file.as_deref())).map_or(Value::Null, |basis| {
+            let choices = self.fit_nozzle_processes(id, choices.clone(), &basis);
+            self.nozzles_json(&choices, &basis)
+        });
+        if !nozzles.is_null() {
+            let state = lock(&self.state);
+            nozzles["dropped"] = (state.index_of(id))
+                .map_or(json!([]), |at| nozzles::dropped_json(&state.projects[at]));
+        }
         Ok(json!({ "printer": printer, "process": process, "nozzles": nozzles }))
     }
 
@@ -2139,13 +2165,9 @@ impl Session {
         // The presets are found before anything starts, so a name that
         // is not there is said at once.
         let basis = self.basis(&choices, Some(&file))?;
+        // Nobody may have looked at the nozzles since one was changed.
+        let choices = self.fit_nozzle_processes(id, choices, &basis);
         let mut overrides = settings::overrides(&choices, &basis);
-        // Nozzles of two sizes print each with a process of its own size,
-        // picked from these profiles (edge-engine `nozzle_process`).
-        overrides.profiles = lock(&self.state)
-            .library
-            .as_ref()
-            .map(|library| library.dir().to_path_buf());
         // The ironing flow test named after its filament (`calib.rs`).
         let file = self.name_ironing_tests(
             id,

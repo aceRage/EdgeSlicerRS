@@ -11,7 +11,7 @@ use super::contacts::lie;
 use super::nodes::{Node, Nodes, Rules};
 use super::space::Space;
 use crate::raft::spread_out;
-use crate::{Claims, Job, NEIGHBOUR_GAP, SupportError};
+use crate::{Job, NEIGHBOUR_GAP, SupportError};
 
 /// The supports of one layer.
 #[derive(Clone, Default)]
@@ -47,7 +47,6 @@ const EPSILON: f64 = 1e-4;
 /// Draws every layer. `slices` are the part's own.
 pub(super) fn draw(
     job: &Job<'_>,
-    claims: &Claims,
     slices: &[&[ExPolygon]],
     rules: &Rules,
     space: &Space,
@@ -86,7 +85,6 @@ pub(super) fn draw(
             }
             Layer {
                 job,
-                claims,
                 slices,
                 rules,
                 space,
@@ -105,7 +103,6 @@ enum Outline {
 
 struct Layer<'a> {
     job: &'a Job<'a>,
-    claims: &'a Claims,
     slices: &'a [&'a [ExPolygon]],
     rules: &'a Rules,
     space: &'a Space,
@@ -136,10 +133,8 @@ impl Layer<'_> {
         let (mut base, mut roofs, mut lowest, mut gaps) =
             (Polys::new(), Polys::new(), Polys::new(), Polys::new());
         let (mut wide, mut leaning) = (Polys::new(), Polys::new());
-        let woven = (self.claims.settings.iter())
-            .filter_map(|own| own.interlock)
+        let woven = (settings.interlock)
             .map(|interlock| interlock.layers)
-            .max()
             .filter(|_| !on_bed);
         let mut under_top = vec![Polys::new(); woven.unwrap_or(0)];
         let mut not_woven = Polys::new();
@@ -379,12 +374,8 @@ impl Layer<'_> {
         let (mut base, mut floors) = (base, Polys::new());
         let heights = &self.rules.heights;
         let gap = self.job.settings.bottom_z_distance;
-        // As deep as the part that asks for the most.
-        let most = (self.claims.settings.iter())
-            .map(|own| own.interface_bottom_layers)
-            .max()
-            .unwrap_or(0);
-        let dense = most as f64 * self.rules.layer_height;
+        let layers = self.job.settings.interface_bottom_layers;
+        let dense = layers as f64 * self.rules.layer_height;
         // From the lowest that reaches this layer.
         let mut under = self.layer;
         let mut depth = 0.0;
@@ -400,25 +391,11 @@ impl Layer<'_> {
                 base = diff(&base, stands)?;
             } else if from < gap + dense - EPSILON {
                 let floor = intersection(&base, stands)?;
-                let floor = self.dense_over(&floor, layer, from - gap)?;
                 base = diff(&base, &floor)?;
                 floors.extend(floor);
             }
         }
         Ok((base, floors))
-    }
-
-    /// What of `floor`, `height` over the gap above layer `under`, is dense
-    /// by the settings of the part it stands on.
-    fn dense_over(&self, floor: &Polys, under: usize, height: f64) -> Result<Polys, SupportError> {
-        let mut dense = Polys::new();
-        for (group, own) in self.claims.settings.iter().enumerate() {
-            let depth = own.interface_bottom_layers as f64 * self.rules.layer_height;
-            if height < depth - EPSILON {
-                dense.extend(self.claims.piece(floor, under + self.job.ground(), group)?);
-            }
-        }
-        Ok(dense)
     }
 
     /// Spreads the wide areas out on the bed, as normal supports are.

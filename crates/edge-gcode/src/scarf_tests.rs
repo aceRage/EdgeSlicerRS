@@ -708,6 +708,35 @@ fn the_slope_is_as_long_as_high_and_as_fine_as_asked() {
     assert!(up.len() >= 100);
 }
 
+/// A wall laid 0.4 mm high at once on layers of 0.2 mm (nozzles of two
+/// sizes) climbs its whole height, not a layer's.
+#[test]
+fn a_slabs_wall_climbs_its_own_height() {
+    let mut slab = wall(circle(50.0, 50.0, 10.0, 128), 0, false);
+    slab.flow = Flow::new(0.82, 0.4, 0.8).unwrap();
+    let scarf = Scarf {
+        start_height: FloatOrPercent::Value(0.05),
+        ..settings().scarf
+    };
+    let of = PrintSettings {
+        scarf,
+        ..settings()
+    };
+    let (up, _) = joint(&second_layer(&printed(&[slab], &[], &of)).0);
+    // The second layer's top is at 0.4 mm, so the slab starts on the bed.
+    assert!((0.05..0.1).contains(&up[0].at), "{up:?}");
+    assert!((up.last().unwrap().at - 0.4).abs() < 1e-6);
+    let (up, _) = joint(
+        &second_layer(&printed(
+            &[wall(circle(50.0, 50.0, 10.0, 128), 0, false)],
+            &[],
+            &of,
+        ))
+        .0,
+    );
+    assert!((0.25..0.3).contains(&up[0].at), "{up:?}");
+}
+
 #[test]
 fn the_joint_has_its_own_speed_and_flow() {
     let loops = [wall(circle(50.0, 50.0, 10.0, 128), 0, false)];

@@ -52,6 +52,13 @@ pub enum Pattern {
 pub struct SupportSettings {
     pub enabled: bool,
     pub style: Style,
+    /// Normal supports keep to the outline of what they hold up instead of
+    /// being squared off to a grid (`support_style` "snug").
+    pub snug: bool,
+    /// Dense layers are asked for as straight lines
+    /// (`support_interface_pattern` "rectilinear"), which a snug support
+    /// lays askew.
+    pub plain_interface: bool,
     /// A surface rising at less than this angle from level is held up;
     /// zero to go by `threshold_overlap` instead.
     pub threshold_angle: f64,
@@ -158,6 +165,8 @@ impl Default for SupportSettings {
         Self {
             enabled: false,
             style: Style::Normal,
+            snug: false,
+            plain_interface: false,
             threshold_angle: 30.0,
             threshold_overlap: FloatOrPercent::Percent(50.0),
             on_build_plate_only: false,
@@ -283,7 +292,7 @@ impl SupportSettings {
             // A style this engine has one answer for is noted when the
             // profile names another.
             match (style, settings.text("support_style")) {
-                (_, None | Some("default")) | (Style::Normal, Some("grid")) => {}
+                (_, None | Some("default")) | (Style::Normal, Some("grid" | "snug")) => {}
                 (Style::Tree, Some("organic")) | (Style::OlderTree(_), _) => {}
                 (Style::Normal, Some(other)) => unsupported.push(format!(
                     "support_style \"{other}\": normal supports are squared off to a grid"
@@ -296,6 +305,14 @@ impl SupportSettings {
                      are built"
                 )),
             }
+        }
+        // The reference holds up the first layers all the same
+        // (PrintObject.hpp `has_support`).
+        if !enabled && settings.integer("enforce_support_layers")?.unwrap_or(0) > 0 {
+            unsupported.push(format!(
+                "enforce_support_layers \"{}\": nothing is held up while enable_support is off",
+                settings.text("enforce_support_layers").unwrap_or_default()
+            ));
         }
         if enabled {
             let text = |key: &str| settings.text(key);
@@ -378,6 +395,8 @@ impl SupportSettings {
         Ok(Self {
             enabled,
             style,
+            snug: style == Style::Normal && settings.text("support_style") == Some("snug"),
+            plain_interface: settings.text("support_interface_pattern") == Some("rectilinear"),
             threshold_angle: number("support_threshold_angle", defaults.threshold_angle)?,
             threshold_overlap: width("support_threshold_overlap", defaults.threshold_overlap)?,
             on_build_plate_only: flag("support_on_build_plate_only", false)?,
@@ -560,6 +579,15 @@ impl SupportSettings {
             height,
             first_layer,
         )
+    }
+
+    /// The way the lines of dense layers run, in degrees: across the
+    /// body's, and half way between for a snug support's where straight
+    /// lines are asked for by name (SupportParameters.hpp
+    /// `support_interface_angle`).
+    pub(crate) fn dense_angle(&self) -> f64 {
+        let askew = self.snug && self.style == Style::Normal && self.plain_interface;
+        self.angle + if askew { 45.0 } else { 90.0 }
     }
 
     /// The area, in mm², over which a branch gets a second wall.

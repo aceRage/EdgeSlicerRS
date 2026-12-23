@@ -649,6 +649,12 @@ Use High-flow values	GUI/Tab.cpp:1134
 The nozzle (tool) this filament prints on. It slices with that nozzle's diameter, line widths and process.	GUI/GUI_Factories.cpp:2780
 Print on	GUI/GUI_Factories.cpp:2824
 High Flow	GUI/ExtruderSettingsDialog.cpp:162
+# The process each nozzle prints with (ui/printers.js, src/api/nozzles.rs).
+Process per nozzle	GUI/Tab.cpp:4479
+The plate's process	GUI/Tab.cpp:4624
+Picked for its size	GUI/Tab.cpp:4628
+No process fits this nozzle size	GUI/Tab.cpp:4625
+Reset choices	GUI/Tab.cpp:4647
 
 [own]
 # This app's own words on the static page, with no counterpart in the

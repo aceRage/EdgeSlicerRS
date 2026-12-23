@@ -12,26 +12,48 @@
 //!   Where filaments are shared out over the nozzles while slicing and
 //!   the nozzles differ, all print at Standard flow, which the engine says.
 //!
-//! Both are kept with the printer, as its flushing multiplier is.
+//! - A process is the nozzle's (`nozzle_process_presets`, a preset's name)
+//!   where nozzles of more than one size are fitted: one made for its size
+//!   at the plate's layer height, else the slice picks it
+//!   ([`edge_engine::NozzleProcesses`]). A nozzle of the size the plate's
+//!   process is made for prints with that, and is offered no other.
+//!
+//! All are kept with the printer, as its flushing multiplier is.
 //!
 //! **Differs** from the reference: on a toolchanger whose nozzles differ in
 //! flow it prints every filament at Standard flow unless they are mapped
 //! by hand in a dialog of their own (PrintConfig.hpp
 //! `slice_sync_target_filament_volume_type`).
+//!
+//! **Differs** too: a process that no longer fits its nozzle is taken off
+//! and said, where the reference puts another in its place
+//! (PresetBundle.cpp `prune_nozzle_processes`); the one picked for the
+//! size prints then. And choosing one can be undone.
+
+use std::path::PathBuf;
 
 use edge_config::{Settings, Value as Setting};
-use edge_engine::{NozzleChoice, set_nozzles};
+use edge_engine::{NozzleChoice, NozzleOffer, NozzleProcesses, set_nozzles};
 use serde_json::{Value, json};
 
 use super::settings::Basis;
-use super::{Choices, Session, State, i18n, lock, needed, printers};
+use super::{Choices, Project, Session, State, i18n, lock, needed, printers, settings};
 
 /// What is set of them, by the reference's names.
-pub(super) const KEYS: [&str; 3] = [
+pub(super) const KEYS: [&str; 4] = [
     "nozzle_diameter_override",
     "nozzle_volume_type",
     "filament_volume_type",
+    PROCESSES,
 ];
+
+/// The process each nozzle prints with, by its preset's name; "" for the
+/// one picked for its size, or the plate's.
+const PROCESSES: &str = "nozzle_process_presets";
+
+/// What a step of the history calls it (Tab.cpp `create_tool_selector`;
+/// the reference has no such step).
+const STEP: &str = "Process per nozzle";
 
 const STANDARD: &str = "Standard";
 const HIGH_FLOW: &str = "High Flow";
@@ -45,7 +67,24 @@ pub(super) struct Nozzles {
     /// Each nozzle's flow by the reference's name for it, "" for the
     /// printer preset's.
     flows: Option<Vec<String>>,
+    /// Each nozzle's process ([`PROCESSES`]); empty for none chosen.
+    processes: Option<Vec<String>>,
 }
+
+/// The processes a step of the history carries: the printer they were
+/// chosen on, and what was chosen there.
+pub(super) type Processes = (Option<String>, Option<Vec<String>>);
+
+/// A process taken off its nozzle as it no longer fits it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Dropped {
+    nozzle: String,
+    process: String,
+}
+
+/// The processes last looked up, with the profiles and the settings they
+/// were looked up for: reading a vendor's takes hundreds of files.
+pub(super) type Offers = Option<(PathBuf, NozzleProcesses, Vec<NozzleOffer>)>;
 
 /// Two sizes that are one (ToolSlots.cpp `same_nozzle_diameter`).
 fn same(a: f64, b: f64) -> bool {
@@ -87,15 +126,24 @@ impl Nozzles {
             .map(|size| size.unwrap_or(0.0))
             .collect();
         let flows = list(kept.and_then(|kept| kept.nozzle_volume_type.as_ref()));
+        let processes = (kept.and_then(|kept| kept.nozzle_process_presets.as_ref()))
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default();
         Self {
             sizes: Some(sizes),
             flows: Some(flows),
+            processes: Some(processes),
         }
+    }
+
+    /// The processes chosen here.
+    pub(super) fn processes(&self) -> &[String] {
+        self.processes.as_deref().unwrap_or_default()
     }
 
     /// Whether anything of it is set here.
     pub(super) fn is_set(&self) -> bool {
-        self.sizes.is_some() || self.flows.is_some()
+        self.sizes.is_some() || self.flows.is_some() || self.processes.is_some()
     }
 
     /// The settings it comes to, put over the presets and the project. A
@@ -136,6 +184,16 @@ impl Nozzles {
                 settings.insert("filament_volume_type", many(&filaments));
             }
         }
+        if self.processes.is_some() {
+            let processes = set.map(|set| set.processes).unwrap_or_default();
+            // None chosen is stored as an empty list (PresetBundle.cpp
+            // `nozzle_process_stored`).
+            if processes.iter().any(|name| !name.is_empty()) {
+                settings.insert(PROCESSES, many(&processes));
+            } else if holds(PROCESSES) {
+                settings.insert(PROCESSES, many::<String>(&[]));
+            }
+        }
     }
 }
 
@@ -151,6 +209,8 @@ struct Set {
     /// The project's own, 0 where the preset's is in force.
     own: Vec<f64>,
     flows: Vec<String>,
+    /// The process chosen for each, "" for none.
+    processes: Vec<String>,
     /// Left and right (Bambu's two-nozzle printers) rather than numbered.
     sides: bool,
     /// Whether High Flow can be chosen.
@@ -187,6 +247,8 @@ impl Set {
                 *flow = usual.map_or(STANDARD, String::as_str).to_owned();
             }
         }
+        let mut processes = (set.processes.clone()).unwrap_or_else(|| texts(project, PROCESSES));
+        processes.resize(preset.len(), String::new());
         let lists = texts(Some(printer), "extruder_variant_list");
         let kinds: std::collections::BTreeSet<&str> = (lists.iter())
             .flat_map(|list| list.split(','))
@@ -197,6 +259,7 @@ impl Set {
         Some(Self {
             own,
             flows,
+            processes,
             // PrintConfig.cpp `support_different_extruders`.
             sides: preset.len() == 2 && kinds.len() > 1,
             high: if declared.iter().all(String::is_empty) {
@@ -352,6 +415,13 @@ impl Session {
     /// `sides`, whether they are left and right; and `by_hand`, the nozzle
     /// (from 1) each filament was put on by hand, else 0.
     /// Null for a printer with one nozzle.
+    ///
+    /// Where nozzles of more than one size are fitted, each tile has a
+    /// `process`: the `name` it prints with (null: the printer has none
+    /// for its size, which a slice refuses), whether that is the `plate`'s,
+    /// the one `picked` for its size, whether it was `chosen`, and the
+    /// `choices` there are. `by_hand_only` says that a slice is refused
+    /// until each filament is put on a nozzle by hand.
     pub(super) fn nozzles_json(&self, choices: &Choices, basis: &Basis) -> Value {
         let Some(set) = Set::of(choices, basis) else {
             return Value::Null;
@@ -375,6 +445,36 @@ impl Session {
                 flows.push(flow.clone());
             }
         }
+        // Null where it cannot be said (no profiles): said when slicing.
+        let found = self.nozzle_offers(choices, basis).ok().flatten();
+        let plate = match choices.from_presets {
+            true => choices.process.clone(),
+            false => (basis.project.as_deref())
+                .and_then(|project| project.text("print_settings_id"))
+                .map(str::to_owned),
+        };
+        let process = |nozzle: usize| -> Value {
+            let Some(offer) = (found.as_ref()).and_then(|(_, offers)| offers.get(nozzle)) else {
+                return Value::Null;
+            };
+            let named = &set.processes[nozzle];
+            let chosen = offer.choices.contains(named);
+            json!({
+                "name": match (chosen, offer.plates) {
+                    (true, _) => Some(named),
+                    (false, true) => plate.as_ref(),
+                    (false, false) => offer.picked.as_ref(),
+                },
+                "plate": offer.plates && !chosen,
+                "picked": offer.picked,
+                "chosen": chosen,
+                "choices": match offer.plates {
+                    // One a file brought stays until it is let go of.
+                    true => vec![named].into_iter().filter(|_| chosen).collect::<Vec<_>>(),
+                    false => offer.choices.iter().collect(),
+                },
+            })
+        };
         let tiles: Vec<Value> = (0..count)
             .map(|nozzle| {
                 let (label, name) = set.names(nozzle);
@@ -395,6 +495,7 @@ impl Session {
                     "own": set.own[nozzle] > 0.0,
                     "flow": set.flows[nozzle],
                     "filaments": filaments,
+                    "process": process(nozzle),
                 })
             })
             .collect();
@@ -405,11 +506,141 @@ impl Session {
             "automatic": on.is_none(),
             "sides": set.sides,
             "by_hand": by_hand,
+            "by_hand_only": found.as_ref().is_some_and(|(asked, _)| asked.by_hand_only),
         })
     }
 
+    /// What each nozzle can print with, where nozzles of more than one
+    /// size are fitted (or all of another than the printer preset's).
+    fn nozzle_offers(
+        &self,
+        choices: &Choices,
+        basis: &Basis,
+    ) -> Result<Option<(NozzleProcesses, Vec<NozzleOffer>)>, String> {
+        let Some(set) = Set::of(choices, basis) else {
+            return Ok(None);
+        };
+        let alike = (set.preset.iter()).all(|size| same(*size, set.preset[0]));
+        if alike && set.own.iter().all(|size| *size <= 0.0) {
+            return Ok(None);
+        }
+        let Some(profiles) = self.profiles() else {
+            return Err("there are no profiles to look in".into());
+        };
+        let overrides = settings::overrides(choices, basis);
+        let settled = edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref())
+            .map_err(|error| error.to_string())?;
+        let Some(asked) = NozzleProcesses::of(&settled).map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
+        if let Some((dir, last, offers)) = &*lock(&self.offers)
+            && *dir == profiles
+            && *last == asked
+        {
+            return Ok(Some((asked, offers.clone())));
+        }
+        let offers = asked.offers(&profiles).map_err(|error| error.to_string())?;
+        *lock(&self.offers) = Some((profiles, asked.clone(), offers.clone()));
+        Ok(Some((asked, offers)))
+    }
+
+    /// The choices without the processes of nozzles they no longer fit
+    /// (another size, layer height or printer since), and those; `None`
+    /// when all fit. What a file says of nozzles that all are of the
+    /// plate's size stays as it is: a slice says it is not followed.
+    pub(super) fn fitting(
+        &self,
+        choices: &Choices,
+        basis: &Basis,
+    ) -> Option<(Choices, Vec<Dropped>)> {
+        let set = Set::of(choices, basis)?;
+        if set.processes.iter().all(String::is_empty) {
+            return None;
+        }
+        let offers = match self.nozzle_offers(choices, basis) {
+            Err(_) => return None,
+            Ok(None) if choices.nozzles.processes.is_none() && choices.nozzles.sizes.is_none() => {
+                return None;
+            }
+            Ok(found) => found.map(|(_, offers)| offers).unwrap_or_default(),
+        };
+        let mut kept = set.processes.clone();
+        let mut dropped = Vec::new();
+        for (nozzle, name) in kept.iter_mut().enumerate() {
+            let fits = (offers.get(nozzle)).is_some_and(|offer| offer.choices.contains(name));
+            if !name.is_empty() && !fits {
+                dropped.push(Dropped {
+                    nozzle: set.names(nozzle).1,
+                    process: std::mem::take(name),
+                });
+            }
+        }
+        if dropped.is_empty() {
+            return None;
+        }
+        let mut next = choices.clone();
+        next.nozzles.processes = Some(stored(kept));
+        Some((next, dropped))
+    }
+
+    /// Takes the processes off nozzles they no longer fit ([`fitting`]),
+    /// noting each in the project, and answers the choices then.
+    ///
+    /// [`fitting`]: Self::fitting
+    pub(super) fn fit_nozzle_processes(&self, id: u32, choices: Choices, basis: &Basis) -> Choices {
+        let Some((next, dropped)) = self.fitting(&choices, basis) else {
+            return choices;
+        };
+        let mut state = lock(&self.state);
+        let Some(at) = state.index_of(id) else {
+            return next;
+        };
+        let project = &mut state.projects[at];
+        // Changed since it was looked at: looked at again when next asked.
+        if project.choices != choices {
+            return choices;
+        }
+        project.choices = next.clone();
+        project.dropped = dropped;
+        project.forget();
+        keep_processes(&mut state, at);
+        next
+    }
+
+    /// Lets go of every process chosen for a nozzle ("Reset choices",
+    /// Tab.cpp `use_one_process`). Answers the project.
+    pub(super) fn nozzle_processes_reset(&self, args: &Value) -> Result<Value, String> {
+        let id = {
+            let state = lock(&self.state);
+            state.projects[state.target(args)?].id
+        };
+        self.processes_put(id, Vec::new())
+    }
+
+    /// Puts the processes chosen in a project, as a step that can be taken
+    /// back, and keeps them with its printer.
+    fn processes_put(&self, id: u32, processes: Vec<String>) -> Result<Value, String> {
+        let mut state = lock(&self.state);
+        let at = state
+            .index_of(id)
+            .ok_or_else(|| format!("there is no project {id}"))?;
+        let project = &mut state.projects[at];
+        let before = project.choices.nozzles.processes.clone();
+        let processes = Some(stored(processes));
+        if before != processes {
+            let machine = printers::machine_of(project);
+            super::edit::push_nozzle_step(project, STEP, (machine, before));
+            project.choices.nozzles.processes = processes;
+            project.dropped.clear();
+            project.forget();
+            keep_processes(&mut state, at);
+        }
+        Ok(state.projects[at].detail())
+    }
+
     /// Sets one nozzle (`nozzle`, from 1) of a project: its `size` in mm,
-    /// its `flow`, or both. Answers the project.
+    /// its `flow`, or both; or its `process`, by the preset's name, "" for
+    /// the one picked for its size. Answers the project.
     pub(super) fn nozzle_set(&self, args: &Value) -> Result<Value, String> {
         let (id, choices, file) = {
             let state = lock(&self.state);
@@ -424,6 +655,23 @@ impl Session {
             .filter(|number| (1..=count).contains(number))
             .ok_or_else(|| format!("nozzle is not a number from 1 to {count}"))?
             - 1;
+        if let Some(process) = args.get("process") {
+            let process = process.as_str().ok_or("process is not a name")?;
+            let offered = match self.nozzle_offers(&choices, &basis)? {
+                Some((_, mut offers)) => offers.swap_remove(nozzle),
+                None => return Err("every nozzle prints with the plate's process".into()),
+            };
+            if !process.is_empty() && (offered.plates || !offered.choices.contains(&process.into()))
+            {
+                return Err(format!(
+                    "\"{process}\" is not one of the processes for nozzle {}",
+                    nozzle + 1
+                ));
+            }
+            let mut processes = set.processes;
+            process.clone_into(&mut processes[nozzle]);
+            return self.processes_put(id, processes);
+        }
         let mut next = choices.nozzles.clone();
         if let Some(size) = args.get("size") {
             let size = (size.as_f64())
@@ -494,6 +742,7 @@ impl Session {
         let project = &mut state.projects[at];
         if project.choices.nozzles != nozzles {
             project.choices.nozzles = nozzles.clone();
+            project.dropped.clear();
             project.forget();
         }
         let detail = project.detail();
@@ -514,6 +763,50 @@ impl Session {
         }
         Ok(detail)
     }
+}
+
+/// The processes as they are held: none at all where none is chosen.
+fn stored(processes: Vec<String>) -> Vec<String> {
+    match processes.iter().all(String::is_empty) {
+        true => Vec::new(),
+        false => processes,
+    }
+}
+
+/// Keeps the processes of a project's nozzles with its printer.
+fn keep_processes(state: &mut State, at: usize) {
+    let project = &state.projects[at];
+    let processes = project.choices.nozzles.processes.clone();
+    if let Some(machine) = printers::machine_of(project) {
+        printers::keep(state, |data| {
+            let kept = data.printers.entry(machine).or_default();
+            kept.nozzle_process_presets = processes
+                .filter(|processes| !processes.is_empty())
+                .and_then(|processes| serde_json::to_string(&processes).ok());
+        });
+    }
+}
+
+/// Puts back the processes a step of the history carries, on the printer
+/// they were chosen on, and answers what was there; on another they stay
+/// in the step.
+pub(super) fn swap_processes(state: &mut State, at: usize, step: Processes) -> Processes {
+    let project: &mut Project = &mut state.projects[at];
+    if printers::machine_of(project) != step.0 {
+        return step;
+    }
+    let was = std::mem::replace(&mut project.choices.nozzles.processes, step.1);
+    project.dropped.clear();
+    project.forget();
+    keep_processes(state, at);
+    (step.0, was)
+}
+
+/// What the page is told of the processes taken off.
+pub(super) fn dropped_json(project: &Project) -> Value {
+    (project.dropped.iter())
+        .map(|dropped| json!({ "nozzle": dropped.nozzle, "process": dropped.process }))
+        .collect()
 }
 
 #[cfg(test)]

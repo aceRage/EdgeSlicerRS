@@ -88,6 +88,21 @@ textarea.code { font: var(--size-small)/1.5 var(--font-mono); white-space: pre; 
 .process-flows .segmented > button.set { padding-right: 13px; }
 .process-flows .dots { display: inline-flex; align-items: center; gap: 2px; }
 .process-flows .dots span { flex: none; width: 6px; height: 6px; border-radius: 50%; box-shadow: 0 0 0 1px var(--line-2); }
+/* The process each nozzle prints with (printers.js `showNozzleProcesses`):
+   a row a nozzle, its tile's label and size before the list. */
+.nozzle-processes { display: grid; gap: 2px; padding: 5px 7px 6px; border: 1px solid var(--line-2); border-radius: var(--radius-s); background: var(--surface-well); }
+.np-head { display: flex; align-items: center; justify-content: space-between; min-height: var(--control-s); color: var(--text-2); font-size: var(--size-small); }
+.np-head button { height: var(--control-s); padding: 0 var(--space-1); font-size: var(--size-small); }
+.np-row { display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: center; column-gap: var(--space-2); min-height: var(--control-m); }
+.np-nozzle { display: flex; align-items: baseline; justify-content: space-between; }
+.np-nozzle small { color: var(--text-3); font-size: var(--size-caps); font-weight: 600; letter-spacing: 0.04em; }
+.np-nozzle b { color: var(--text-1); font: 600 var(--size-label) var(--font-mono); font-variant-numeric: tabular-nums; }
+.np-field, .np-plain { display: grid; min-width: 0; color: var(--text-2); font-size: var(--size-label); }
+.np-plain.error { color: var(--danger); }
+.np-name { overflow: hidden; color: var(--text-1); text-overflow: ellipsis; white-space: nowrap; }
+.np-picked { color: var(--text-3); font-size: var(--size-caps); }
+.np-note { margin: var(--space-1) 0 0; color: var(--text-2); font-size: var(--size-small); overflow-wrap: anywhere; }
+.np-note.warn { color: var(--warn); }
 .process-item { flex: 1; min-width: 0; overflow: hidden; color: var(--text-1); font-size: var(--size-label); white-space: nowrap; text-overflow: ellipsis; }
 .process-item[hidden] { display: none; }
 .item-hint { margin: var(--space-2) 0; }

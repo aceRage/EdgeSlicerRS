@@ -64,11 +64,20 @@ const NAMES: [&str; 9] = [
 /// (PartPlate.cpp and PresetBundle.cpp keep them with the project).
 const PLACED: [&str; 2] = ["filament_nozzle_assignment", "filament_side_pin"];
 
-/// Whether `key` is one of [`PLACED`] and says something.
+/// The process chosen for each nozzle, saved where one was
+/// (PresetBundle.cpp `set_nozzle_process` keeps them with the project).
+const PROCESSES: &str = "nozzle_process_presets";
+
+/// Whether `key` is one of [`PLACED`] or [`PROCESSES`] and says something.
 fn is_placed(key: &str, value: &Value) -> bool {
+    let Value::Many(items) = value else {
+        return false;
+    };
+    if key == PROCESSES {
+        return items.iter().any(|name| !name.trim().is_empty());
+    }
     PLACED.contains(&key)
-        && matches!(value, Value::Many(items)
-            if items.iter().any(|item| item.trim().parse::<i64>().is_ok_and(|n| n > 0)))
+        && (items.iter()).any(|item| item.trim().parse::<i64>().is_ok_and(|n| n > 0))
 }
 
 /// Settings settled here, as a project's file holds them: only the
