@@ -3021,8 +3021,8 @@ regions and the best of the nearest-next orders is kept for more.
 Where the reference tells two rows are beside each other by following
 the outline between them, here they are when they overlap. A bridge reaches 0.4 mm onto each support where the reference's
 reaches 0.8 mm, a bridge over infill is turned the other way from the
-reference's on about one layer in five where the vote between the two
-directions of a grid is close (below, under Bridges over infill),
+reference's where the vote between the two directions of a grid is close
+(below, under Bridges over infill; 17 of 52 patches measured),
 narrow parts of top and
 bottom surfaces get no gap fill
 (`gap_fill_target`), and eight of the
@@ -3578,7 +3578,8 @@ and the share of ours within 0.05 mm of the reference's:
 
 Solid fill by `0,90` is 13.73 m on both sides and its ironing 7.19. Some
 of the bridge over infill on the turned grid (2.75 / 2.59 m) runs in
-another of the grid's directions, as on other near-square ones. Not as
+another of the grid's directions, as on other near-square ones (below,
+under Bridges over infill). Not as
 the reference, which there does not do what its own description says: a
 range counted in shell layers after a curve (`+45/B`), a range that is no
 whole number of layers or runs past the top, a repeated step after a
@@ -4952,16 +4953,27 @@ in all) at 135° in both, its lines' ends on the reference's to 0.3 mm
 on average; at z = 8.25 five patches of 490.5 mm² in both. `holes` at
 z = 5.25 is 1847.2 mm² against 1848.0 (1645.7 before), the ends 0.04
 mm from the reference's on average; `shelf`, `steps` (z = 9.25) and the
-Benchy's at z = 5.65, 7.65 and 19.65 the same to 0.3%. Over the 56
-parts and settings compared, the direction of each layer's bridges
-over infill is the reference's on 138 of 170 layers (56 before). The
-rest are close votes: on a part laid out symmetrically about the
-pattern's origin, as all of these are, a point of a patch's outline
-can be exactly as near a line of each of a grid's two directions, and
-which is taken is the reference's search tree's to say; three of the
-five patches on `gaps` at z = 8.25 are turned as the reference turns
-them, and `steps` at 5.25, `frame` and `tube` are each turned the
-other way. Where the surfaces differ the bridges follow: on the Benchy
+Benchy's at z = 5.65, 7.65 and 19.65 the same to 0.3%.
+
+Which way a patch is bridged is voted on along its outline, and that is
+not as in the reference, on purpose. There the edge back to the
+outline's first point has no vote (`determine_bridging_angle` ends its
+loop one short), and a point as near two lines votes for whichever its
+search tree finds first. Over a near-square area both decide the way:
+over `concentric` fill the reference bridges every box taller than wide
+the long way. Here every edge votes, and a point as near several lines
+(to 0.1 mm) shares its vote between them. On eight such boxes from 20 x
+21 to 33 x 35 mm the bridges now go the short way, their lines free over
+9.1 mm on average where it was 12.7, and all 29 tried that are wider
+than tall stay as they were. Over a grid either way is as good (4.2 mm
+free in both). Of the 128 patches in the test projects 6 are turned, 3
+of them for the better and none for the worse. Over `gyroid`, whose
+lines have no direction of their own, 13 of 60 are turned, 8 a little
+for the better and 4 a little for the worse. On 31 parts of
+`tools/make_fixture.py` the direction is the reference's on 35 patches
+of 52, and was on 44 with its way of voting.
+
+Where the surfaces differ the bridges follow: on the Benchy
 the reference has a band of solid fill one layer lower (14.05 against
 14.25 mm, 213 against 266 mm of bridge) and a different top surface
 round the cabin roof; on plate 1 the sparse fill beneath, 23% more of
