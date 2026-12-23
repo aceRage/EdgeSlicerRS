@@ -394,7 +394,7 @@ impl Octrees {
                                 .filter(|area| {
                                     (area.contour.points.first())
                                         .and_then(|point| object_of(*point))
-                                        == Some(object.frame)
+                                        .is_some_and(|frame| object.frame.same_object(&frame))
                                 })
                                 .collect()
                         })
@@ -602,7 +602,7 @@ impl OctreeLayer {
     pub(crate) fn lines(&self, frame: &Frame, point: Point2) -> Vec<(Point2, Point2)> {
         let objects = &self.trees.objects;
         let Some(object) = (objects.iter())
-            .find(|object| object.frame == *frame)
+            .find(|object| object.frame.same_object(frame))
             .or(objects.first())
         else {
             return Vec::new();
@@ -766,8 +766,24 @@ mod tests {
             spanned: Vec::new(),
             spacings: vec![how(2.0), how(1.0)],
         };
+        // The object is known by where it stands, whatever else is said of
+        // it for a surface; another stands before it.
+        let seen = Frame {
+            turned: 0.5,
+            body: Some((Point2::from_mm(17.0, 0.0), Point2::from_mm(27.0, 10.0))),
+            ..frame
+        };
+        let other = OctreeObject {
+            frame: Frame {
+                origin: Point2::from_mm(90.0, 0.0),
+                ..frame
+            },
+            pieces: vec![block([0.0; 3], [40.0, 40.0, 40.0])],
+            spanned: Vec::new(),
+            spacings: vec![how(2.0), how(1.0)],
+        };
         let trees =
-            Arc::new(Octrees::build(&[object], &outlines, &tops, &|_| Some(frame)).unwrap());
+            Arc::new(Octrees::build(&[other, object], &outlines, &tops, &|_| Some(seen)).unwrap());
         for (part, x) in [(&tall, 5.0), (&low, 22.0)] {
             for lines in [2.0, 1.0] {
                 let layer = OctreeLayer {
@@ -777,7 +793,7 @@ mod tests {
                     z: tops[4],
                 };
                 assert_eq!(
-                    layer.lines(&frame, Point2::from_mm(x, 5.0)),
+                    layer.lines(&seen, Point2::from_mm(x, 5.0)),
                     Octree::new(part, &[], lines, false).lines(tops[4]),
                     "{x} {lines}"
                 );

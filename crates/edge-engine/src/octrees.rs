@@ -43,7 +43,8 @@ pub(crate) fn plant(
     let first = |area: &ExPolygon| area.contour.points.first().copied();
     let mut planted = Vec::new();
     for &(frame, mesh) in objects {
-        let of_it = |area: &ExPolygon| first(area).is_some_and(|point| frame_of(point) == frame);
+        let of_it =
+            |area: &ExPolygon| first(area).is_some_and(|point| frame_of(point).same_object(&frame));
         let mut spacings: Vec<OctreeSpacing> = Vec::new();
         for (own, surfaces) in settings.iter().zip(layers.surfaces) {
             if let Some(spacing) = own.octree_spacing()
@@ -134,7 +135,7 @@ pub(crate) fn branch(
     let mut grown = Vec::new();
     for &frame in objects {
         let of_it = |area: &ExPolygon| {
-            (area.contour.points.first()).is_some_and(|point| frame_of(*point) == frame)
+            (area.contour.points.first()).is_some_and(|point| frame_of(*point).same_object(&frame))
         };
         let mut own: Vec<LightningHow> = Vec::new();
         for (how, surfaces) in hows.iter().zip(surfaces) {

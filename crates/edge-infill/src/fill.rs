@@ -489,6 +489,12 @@ pub enum SurfaceCentre {
 }
 
 impl Frame {
+    /// Whether both are of one object: where it stands tells, and not what
+    /// else is said of it for one surface or another.
+    pub fn same_object(&self, other: &Self) -> bool {
+        (self.origin, self.bounds) == (other.origin, other.bounds)
+    }
+
     /// The frame of the body alone, where there is one.
     fn of_body(self) -> Self {
         match self.body {
