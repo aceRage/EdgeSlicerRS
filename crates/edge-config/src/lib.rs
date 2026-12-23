@@ -5,6 +5,7 @@ pub mod bambu;
 pub mod bundle;
 mod defaults;
 pub mod filaments;
+mod preset_options;
 mod settings;
 pub mod user;
 pub mod variants;
@@ -15,6 +16,7 @@ use std::{io, path::PathBuf};
 pub use defaults::{
     deserialized, reference_defaults, reference_knows, reference_producer, serialized,
 };
+pub use preset_options::preset_options;
 pub use settings::{FloatOrPercent, Reads, Settings, Value, float_number, plain_number, renamed};
 pub use user::{UserPreset, UserPresets};
 pub use vendor::{Kind, Vendor};

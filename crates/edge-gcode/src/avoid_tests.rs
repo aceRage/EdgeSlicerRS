@@ -78,6 +78,7 @@ fn layer<'a>(z: f64, paths: &'a [ExtrusionPath], shelter: &'a [ExPolygon]) -> La
         tower: &[],
         tower_z: None,
         tower_first: false,
+        time_tower: None,
         visits: &[],
         around: &[],
         support: &[],

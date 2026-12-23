@@ -80,6 +80,27 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
     }
 }
 
+/// Makes the block as much taller as a resin rim and the whole top shell it
+/// needs under it (`crate::resin_rim`): that the block is too low for them
+/// says nothing of a model.
+fn make_room_for_a_rim(job: &mut crate::Job) -> Result<(), Failure> {
+    let rim = crate::resin_rim::asked(&job.settings)?;
+    if rim == 0 {
+        return Ok(());
+    }
+    let shell = (job.settings.integer("top_shell_layers")?).map_or(0, |layers| layers.max(0));
+    let layers = rim as f64 + shell as f64;
+    let thickness = job.settings.float("top_shell_thickness")?.unwrap_or(0.0);
+    let more = (layers * job.layer_height.0 + thickness.max(0.0)).min(100.0) as f32;
+    let (min, mut max) = job.loaded.bounds;
+    max[2] += more;
+    job.loaded.bounds = (min, max);
+    for body in &mut job.loaded.bodies {
+        body.solid = Mesh::from_triangle_soup(primitives::cuboid(min, max));
+    }
+    Ok(())
+}
+
 /// What the engine does with the settings a model would be sliced with:
 /// the presets chosen, what is set over them, and a project's own
 /// settings under both, exactly as [`crate::prepare`] takes them.
@@ -104,6 +125,7 @@ pub fn followed_in(
         // The block is put in the middle of the bed, as a bare model is:
         // a project's settings say nothing of where this one would be.
         job.is_project = false;
+        make_room_for_a_rim(&mut job)?;
         let sliced = crate::slice(job, &Unwatched)?;
         notes = sliced.gaps();
         sliced.gcode("")?;
@@ -236,9 +258,10 @@ mod tests {
     }
 
     #[test]
-    fn a_smooth_timelapse_in_one_filament_is_said_not_to_be_printed() {
-        // The reference lays a prime tower for the photos of a part in one
-        // filament; none is laid here. A raft is, with supports or not.
+    fn a_photo_tower_that_is_not_printed_is_said() {
+        // For the photos of a part in one filament only Bambu's tower is
+        // laid, on every layer; the reference begins the other and leaves
+        // it at its first layer. A raft is laid, with supports or not.
         let asked_for = asked(
             r#"{"raft_layers": "3", "enable_support": "0",
                 "timelapse_type": "1", "enable_prime_tower": "1"}"#,
@@ -252,6 +275,13 @@ mod tests {
                 "timelapse_type \"1\": no prime tower is printed for the photos of a print in one filament"
             ]
         );
+        // Bambu's stands, and there is nothing to say.
+        let bambus = asked(
+            r#"{"raft_layers": "3", "wipe_tower_type": "type1",
+                "timelapse_type": "1", "enable_prime_tower": "1"}"#,
+        );
+        assert_eq!(bambus.refused, None);
+        assert_eq!(bambus.notes_on("timelapse_type").count(), 0);
         // Without a prime tower the reference lays none for the photos
         // either.
         let other = asked(

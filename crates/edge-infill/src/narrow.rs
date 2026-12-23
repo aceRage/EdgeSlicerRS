@@ -539,8 +539,9 @@ pub(crate) fn loops(
 pub(crate) struct Wall {
     /// How many walls lie between it and the area's edge.
     pub inset: usize,
-    closed: bool,
-    line: ThickPolyline,
+    /// Whether it ends where it begins.
+    pub closed: bool,
+    pub line: ThickPolyline,
 }
 
 impl Wall {

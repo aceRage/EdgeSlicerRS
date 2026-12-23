@@ -16,8 +16,8 @@
 //! A Bambu Lab printer skips a copy by dropping its blocks (`M624` to
 //! `M625`) whole, so whatever a block changes for what comes after it is
 //! lost with it: how far the filament is pulled back, the head's height,
-//! a change of filament. On a plate of several copies in several filaments
-//! without a prime tower the blocks are kept neutral ([`Neutral`]).
+//! a change of filament. On a plate of several copies in several filaments,
+//! or with a prime tower, the blocks are kept neutral ([`Neutral`]).
 
 use edge_extrusion::ExtrusionLoop;
 use edge_geom::{Point2, unscaled};
