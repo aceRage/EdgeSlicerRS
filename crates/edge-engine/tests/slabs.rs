@@ -279,6 +279,15 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
         "rotation template",
     );
     refused(&two_blocks(dir.path(), 2.2, false), "{}", "both nozzles");
+    // A resin rim, on the whole plate or on the one object of either nozzle.
+    refused(&apart, r#"{"resin_rim_layers": "2"}"#, "a resin rim");
+    for object in 0..2 {
+        let mut model = two_blocks(dir.path(), 2.2, true);
+        let id = model.objects()[object].id();
+        let rim = [("resin_rim_layers".into(), Some("2".into()))];
+        model.set_object_settings(None, id, &rim).unwrap();
+        refused(&model, "{}", "a resin rim");
+    }
     // Supports are laid, but for what needs lines of one height and width.
     for (key, with) in [
         ("support_interface_loop_pattern", ""),

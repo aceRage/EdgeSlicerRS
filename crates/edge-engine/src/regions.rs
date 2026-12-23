@@ -1162,8 +1162,9 @@ pub(crate) fn note_set(
 /// whole rather than region by region: its brim, and the filament it is
 /// laid in (`crate::features::brim_filament`; Brim.cpp reads
 /// `brim_type`, `brim_width`, `brim_object_gap`, `brim_use_efc_outline` and
-/// the `brim_ears_*` from each object's config).
-const OBJECT_FOLLOWED: [&str; 9] = [
+/// the `brim_ears_*` from each object's config); and its resin rim, a
+/// region made for it (`crate::resin_rim`).
+const OBJECT_FOLLOWED: [&str; 11] = [
     "brim_ears_detection_length",
     "brim_ears_max_angle",
     "brim_ears_outer_only",
@@ -1173,6 +1174,8 @@ const OBJECT_FOLLOWED: [&str; 9] = [
     "brim_object_gap",
     "brim_use_efc_outline",
     "flush_into_support",
+    "resin_rim_layers",
+    "resin_rim_wall_loops",
 ];
 
 /// What an object may set for itself that decides where it is cut
@@ -1604,11 +1607,13 @@ fn walls_of_an_object() -> &'static [&'static str] {
 /// before it is. Regions of the plate's settings, one to a filament, are
 /// never alike. Regions no object has both of, which the reference never
 /// lays together, are alike only where the walls are written alike too.
+/// One `alone` is alike with no other.
 pub(crate) fn wall_groups(
     keys: &[usize],
     used: &[usize],
     regions: &Regions,
     plate: &Settings,
+    alone: &dyn Fn(usize) -> bool,
 ) -> Vec<usize> {
     let settings_of = |slot: usize| -> &Settings {
         regions
@@ -1633,6 +1638,8 @@ pub(crate) fn wall_groups(
     let alike = |a: usize, b: usize| {
         let (own, other) = (regions.features(keys[a]), regions.features(keys[b]));
         used[a] == used[b]
+            && !alone(a)
+            && !alone(b)
             && own.outer_wall() == other.outer_wall()
             && (regions.share_an_object(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))

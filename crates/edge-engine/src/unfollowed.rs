@@ -367,8 +367,6 @@ const SILENT: &[Silent] = &[
     // number of moves a second.
     with("zaa_max_segment_rate", Is("0"), "zaa_enabled", Is("0")),
     // Walls.
-    // PrintObject.cpp: walls alone on the layers above a real top surface.
-    gate("resin_rim_layers", Is("0"), &["resin_rim_wall_loops"]),
     // PerimeterGenerator.cpp l.346.
     silent("offset_layers", Is("0")),
 ];
@@ -1042,10 +1040,13 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 19] = [
+    const PARTLY: [&str; 21] = [
         // Followed for loops, said for any other pattern.
         "top_surface_global_fill",
         "bottom_surface_global_fill",
+        // Read to refuse a resin rim beside them (`crate::resin_rim`).
+        "curved_tops_enabled",
+        "offset_layers",
         // Read for Bambu printers of two nozzles alone.
         "enable_pre_heating",
         "stabilizer_supports",
