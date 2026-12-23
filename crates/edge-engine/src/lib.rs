@@ -50,6 +50,7 @@ mod regions;
 mod scene;
 mod sequential;
 mod shared_pass;
+mod slabs;
 pub mod sliced_file;
 mod spiral;
 mod support_filaments;

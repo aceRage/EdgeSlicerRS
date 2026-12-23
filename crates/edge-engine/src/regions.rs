@@ -800,6 +800,9 @@ pub(crate) struct Region {
     /// The region this is taken out of, by key, for what of it prints in
     /// a filament that is not its walls' (`crate::features`).
     pub(crate) part_of: Option<usize>,
+    /// The object it is of, where each has regions of its own
+    /// ([`Regions::set_apart`]).
+    home: Option<usize>,
 }
 
 /// Every region of a plate with settings of its own, by key from
@@ -816,6 +819,8 @@ pub(crate) struct Regions {
     nozzle: Vec<BTreeMap<String, String>>,
     /// Which objects have something in each region.
     homes: BTreeMap<usize, BTreeSet<Option<usize>>>,
+    /// Whether no two objects have a region together.
+    apart: bool,
 }
 
 /// The plate's settings with `pairs` laid over them, each kept a list
@@ -893,16 +898,30 @@ impl Regions {
         filament: usize,
         overrides: &BTreeMap<String, String>,
     ) -> usize {
+        self.key_in(plate, filament, overrides, None)
+    }
+
+    /// As [`Self::key`], for `object` (its place on the plate), which has a
+    /// region to itself where objects are kept apart.
+    pub(crate) fn key_in(
+        &mut self,
+        plate: &Settings,
+        filament: usize,
+        overrides: &BTreeMap<String, String>,
+        object: Option<usize>,
+    ) -> usize {
+        let home = object.filter(|_| self.apart);
         let nozzle = filament
             .checked_sub(1)
             .and_then(|index| self.nozzle.get(index))
             .filter(|nozzle| !nozzle.is_empty());
-        if overrides.is_empty() && nozzle.is_none() {
+        if overrides.is_empty() && nozzle.is_none() && home.is_none() {
             return filament;
         }
         if let Some(at) = (self.own.iter()).position(|region| {
             region.part_of.is_none()
                 && region.filament == filament
+                && region.home == home
                 && region.overrides == *overrides
         }) {
             return BASE + at;
@@ -913,6 +932,7 @@ impl Regions {
             overrides: overrides.clone(),
             settings: Arc::new(settings),
             part_of: None,
+            home,
         });
         BASE + self.own.len() - 1
     }
@@ -965,6 +985,17 @@ impl Regions {
         self.nozzle = nozzle;
     }
 
+    /// Keeps objects apart, before any region is made: slabs are settled
+    /// object by object (`crate::slabs`).
+    pub(crate) fn set_apart(&mut self) {
+        self.apart = true;
+    }
+
+    /// The object region `key` is of, where objects are kept apart.
+    pub(crate) fn home(&self, key: usize) -> Option<usize> {
+        self.own(key).and_then(|region| region.home)
+    }
+
     /// Whether filaments print with settings of their nozzle's own.
     pub(crate) fn by_nozzle(&self) -> bool {
         self.nozzle.iter().any(|own| !own.is_empty())
@@ -993,7 +1024,8 @@ impl Regions {
     pub(crate) fn in_filament(&mut self, key: usize, plate: &Settings, filament: usize) -> usize {
         let mut overrides = self.overrides(key);
         Features::all_in(filament).store(&mut overrides);
-        let made = self.key(plate, filament, &overrides);
+        let home = self.home(key);
+        let made = self.key_in(plate, filament, &overrides, home);
         if let Some(homes) = self.homes.get(&key).cloned() {
             self.homes.entry(made).or_default().extend(homes);
         }
@@ -1008,6 +1040,9 @@ impl Regions {
 
     /// Whether some object has something in both regions.
     pub(crate) fn share_an_object(&self, a: usize, b: usize) -> bool {
+        if self.apart {
+            return self.home(a) == self.home(b);
+        }
         match (self.homes.get(&a), self.homes.get(&b)) {
             (Some(a), Some(b)) => !a.is_disjoint(b),
             _ => true,
@@ -1521,11 +1556,13 @@ const PERIMETER_KEYS: [&str; 53] = [
 /// before it is. Regions of the plate's settings, one to a filament, are
 /// never alike. Regions no object has both of, which the reference never
 /// lays together, are alike only where the walls are written alike too.
+/// One that lays slabs lays its walls alone (Layer.cpp `make_perimeters`).
 pub(crate) fn wall_groups(
     keys: &[usize],
     used: &[usize],
     regions: &Regions,
     plate: &Settings,
+    in_slabs: &dyn Fn(usize) -> bool,
 ) -> Vec<usize> {
     let settings_of = |slot: usize| -> &Settings {
         regions
@@ -1543,6 +1580,8 @@ pub(crate) fn wall_groups(
     let alike = |a: usize, b: usize| {
         let (own, other) = (regions.features(keys[a]), regions.features(keys[b]));
         used[a] == used[b]
+            && !in_slabs(a)
+            && !in_slabs(b)
             && own.outer_wall() == other.outer_wall()
             && (regions.share_an_object(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))
@@ -1677,7 +1716,8 @@ pub(crate) fn lay_over_parts(
                 features.lay(None, &range.settings);
                 let features = features.within(count);
                 features.store(&mut overrides);
-                let child = regions.key(plate, features.wall, &overrides);
+                let home = regions.home(*key);
+                let child = regions.key_in(plate, features.wall, &overrides, home);
                 becomes.insert(*key, child);
                 range_children.insert(child);
             }
@@ -1706,7 +1746,8 @@ pub(crate) fn lay_over_parts(
                 features.lay(modifier.filament, &modifier.settings);
                 let features = features.within(count);
                 features.store(&mut overrides);
-                becomes.insert(*key, regions.key(plate, features.wall, &overrides));
+                let home = regions.home(*key);
+                becomes.insert(*key, regions.key_in(plate, features.wall, &overrides, home));
             }
             met.extend(becomes.values().copied());
             let cut: Vec<Vec<edge_geom::ExPolygon>> = match &modifier.cut {

@@ -260,7 +260,8 @@ pub struct Layer<'a> {
     pub shelter: &'a [ExPolygon],
     /// The outline of everything printed on the layer beneath, which
     /// walls are measured against to find where they overhang. Empty on
-    /// the first layer, or to leave overhangs alone.
+    /// the first layer, or to leave overhangs alone. For slabs of several
+    /// layers, what is under the lowest of them.
     pub below: &'a [ExPolygon],
     /// Which of what hangs over air on the layer comes to lie on support
     /// material: walls there are laid as walls and not as bridges, where
@@ -909,6 +910,7 @@ pub fn write_timed(
             },
         },
         below: None,
+        lain_on: (0, 0),
         ground: None,
         curled,
         seams: {
@@ -1862,6 +1864,8 @@ struct Writer<'a> {
     file: FileInfo,
     /// The outline of the layer beneath the one being written.
     below: Option<overhang::Below>,
+    /// Where the outline `below` was made of is kept, and its length.
+    lain_on: (usize, usize),
     /// Where there is support material under the layer being written.
     ground: Option<overhang::Ground>,
     /// Where each layer's edges are expected to curl up; empty where no
@@ -4249,6 +4253,7 @@ impl Writer<'_> {
         }
         for (offset, layer) in parts.iter().enumerate() {
             self.pass_beneath(layer);
+            self.part_beneath(layer);
             // To the tower, a tool change and a picture from over a pass.
             if layer.filament != self.state.tool
                 || !layer.tower.is_empty()

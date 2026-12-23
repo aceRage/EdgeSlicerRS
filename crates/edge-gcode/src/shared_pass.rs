@@ -58,6 +58,11 @@ impl Layer<'_> {
     }
 }
 
+/// Where an outline is kept, to tell one from another.
+fn address(outline: &[edge_geom::ExPolygon]) -> (usize, usize) {
+    (outline.as_ptr().addr(), outline.len())
+}
+
 impl Writer<'_> {
     /// A layer begins: whether it is a pass, and how high the nozzle
     /// crosses it, over its top by the highest lift of its filaments.
@@ -95,9 +100,22 @@ impl Writer<'_> {
         }
     }
 
+    /// Takes in what is beneath a part of a layer where that is not what is
+    /// beneath the one before: a slab of several layers lies on the layer
+    /// under the lowest of them ([`Layer::below`]).
+    pub(crate) fn part_beneath(&mut self, layer: &Layer<'_>) {
+        if self.state.pass.is_none()
+            && !self.state.first_layer
+            && self.lain_on != address(layer.below)
+        {
+            self.lies_on(layer);
+        }
+    }
+
     /// Takes in the outline beneath a layer above the first, and where
     /// supports are.
     pub(crate) fn lies_on(&mut self, layer: &Layer<'_>) {
+        self.lain_on = address(layer.below);
         self.below = self.beneath(layer.below);
         self.ground = (layer.landing)
             .filter(|_| self.below.is_some())

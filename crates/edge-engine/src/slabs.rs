@@ -1,0 +1,1290 @@
+//! Slabs: on a plate printed from nozzles of two sizes the finest nozzle
+//! prints every layer and a larger one several layers as one line of their
+//! summed height, laid on the last of them (aceRage/EdgeSlicer#1308).
+//!
+//! Which layers a nozzle takes together is its ladder ([`ladder`]), the
+//! same for everything it prints. [`plan`] then says for each region what
+//! area of which layers is laid as one slab, so that no slab reaches down
+//! into lines another nozzle lays, and none hangs under the part.
+//! AdaptiveLayerMerge.cpp has the ladder, PrintObject.cpp
+//! `compute_adaptive_merge_groups` the rest.
+
+use edge_clip::{ClipError, Join};
+use edge_geom::{ExPolygon, scaled};
+use edge_infill::{Surface, SurfaceKind};
+
+use crate::nozzle_process::Laying;
+
+const EPSILON: f64 = 1e-4;
+
+/// The heights a nozzle can lay, in mm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Range {
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Range {
+    /// What a nozzle of `diameter` lays (`adaptive_layer_height_range`).
+    pub(crate) fn of(diameter: f64) -> Self {
+        Self {
+            min: 0.2 * diameter,
+            max: 0.7 * diameter,
+        }
+    }
+
+    pub(crate) fn contains(self, height: f64) -> bool {
+        height >= self.min - EPSILON && height <= self.max + EPSILON
+    }
+}
+
+/// Layers `bottom..=top` laid as one line of `height`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Band {
+    pub bottom: usize,
+    pub top: usize,
+    pub height: f64,
+}
+
+/// How many layers of `base` a nozzle of `diameter` lays as one beside the
+/// finest of `finest`, within `range` (`adaptive_layer_band_size`).
+pub(crate) fn band_size(diameter: f64, finest: f64, base: f64, range: Range) -> usize {
+    if diameter <= EPSILON || finest <= EPSILON || base <= EPSILON || diameter <= finest + EPSILON {
+        return 1;
+    }
+    let mut size = (diameter / finest + 0.5).floor().max(1.0) as usize;
+    while (size as f64) * base + EPSILON < range.min {
+        size += 1;
+    }
+    while size > 1 && (size as f64) * base > range.max + EPSILON {
+        size -= 1;
+    }
+    if (size as f64) * base + EPSILON < range.min {
+        1
+    } else {
+        size
+    }
+}
+
+/// The range a ladder is cut in: `limits`, unless they hold a single
+/// count of layers, which could not cover an odd number of them; then up
+/// to the nozzle's diameter, or what the nozzle lays at all
+/// (`adaptive_ladder_height_range`).
+pub(crate) fn ladder_range(limits: Range, diameter: f64, finest: f64, base: f64) -> Range {
+    if band_size(diameter, finest, base, limits) < 2 {
+        return limits;
+    }
+    let tiles = |range: Range| {
+        (1..)
+            .map(f64::from)
+            .take_while(|count| (count + 1.0) * base <= range.max + EPSILON)
+            .any(|count| range.contains(count * base))
+    };
+    let relaxed = Range {
+        min: limits.min,
+        max: limits.max.max(diameter),
+    };
+    if tiles(limits) {
+        limits
+    } else if tiles(relaxed) {
+        relaxed
+    } else {
+        Range::of(diameter)
+    }
+}
+
+fn total(heights: &[f64], bottom: usize, top: usize) -> f64 {
+    heights[bottom..=top].iter().sum()
+}
+
+/// Layers `bottom..=top` cut into bands within `range`, each as near
+/// `size` layers as they allow; none where no cut serves. Of two as near,
+/// from the bed up the regular one is kept and what is left over comes
+/// last, and elsewhere the thicker band comes last (`cover_span_from_base`,
+/// `cover_span_with_bands`, `split_adaptive_layer_span`).
+fn cover(
+    heights: &[f64],
+    (bottom, top): (usize, usize),
+    size: usize,
+    range: Range,
+    from_base: bool,
+) -> Option<Vec<Band>> {
+    if bottom > top || top >= heights.len() || size == 0 {
+        return None;
+    }
+    let count = top - bottom + 1;
+    // Straying from `size` over the layers from (or up to) each cut, and
+    // the next cut on the best way.
+    let mut cost: Vec<Option<usize>> = vec![None; count + 1];
+    let mut next = vec![0; count + 1];
+    let mut bands = Vec::new();
+    let band = |from: usize, to: usize| Band {
+        bottom: bottom + from,
+        top: bottom + to - 1,
+        height: total(heights, bottom + from, bottom + to - 1),
+    };
+    if from_base {
+        cost[count] = Some(0);
+        for from in (0..count).rev() {
+            let mut height = 0.0;
+            for to in from + 1..=count {
+                height += heights[bottom + to - 1];
+                if height > range.max + EPSILON {
+                    break;
+                }
+                let Some(above) = cost[to].filter(|_| range.contains(height)) else {
+                    continue;
+                };
+                let all = above + size.abs_diff(to - from);
+                if cost[from]
+                    .is_none_or(|best| all < best || (all == best && next[from] - from != size))
+                {
+                    cost[from] = Some(all);
+                    next[from] = to;
+                }
+            }
+        }
+        cost[0]?;
+        let mut from = 0;
+        while from < count {
+            bands.push(band(from, next[from]));
+            from = next[from];
+        }
+    } else {
+        cost[0] = Some(0);
+        for to in 1..=count {
+            let mut height = 0.0;
+            for from in (0..to).rev() {
+                height += heights[bottom + from];
+                if height > range.max + EPSILON {
+                    break;
+                }
+                let Some(below) = cost[from].filter(|_| range.contains(height)) else {
+                    continue;
+                };
+                let all = below + size.abs_diff(to - from);
+                if cost[to].is_none_or(|best| all <= best) {
+                    cost[to] = Some(all);
+                    next[to] = from;
+                }
+            }
+        }
+        cost[count]?;
+        let mut to = count;
+        while to > 0 {
+            bands.push(band(next[to], to));
+            to = next[to];
+        }
+        bands.reverse();
+    }
+    Some(bands)
+}
+
+/// The top layer of the slab a nozzle lays on the bed where the first layer
+/// is too thin for it: the layers from the bed whose sum is nearest half its
+/// diameter; none where the first layer serves or none fit
+/// (`adaptive_first_slab_top`).
+pub(crate) fn bed_slab_top(heights: &[f64], diameter: f64) -> Option<usize> {
+    let range = Range::of(diameter);
+    if heights.len() < 2 || heights[0] >= range.min - EPSILON {
+        return None;
+    }
+    let mut best: Option<(usize, f64)> = None;
+    let mut height = heights[0];
+    for (top, own) in heights.iter().enumerate().skip(1) {
+        height += own;
+        if height > range.max + EPSILON {
+            break;
+        }
+        let off = (height - 0.5 * diameter).abs();
+        if range.contains(height) && best.is_none_or(|(_, least)| off < least - EPSILON) {
+            best = Some((top, off));
+        }
+    }
+    best.map(|(top, _)| top)
+}
+
+/// The bands of a nozzle that takes `size` layers together, over layers of
+/// `heights` from the bed up: the first layer is printed as it is and the
+/// bands are cut above it. A band of one layer is not listed
+/// (`build_adaptive_layer_ladder`, `build_adaptive_layer_bands`, whose
+/// marked layers nothing passes).
+///
+/// `bed_slab` is the top layer of what the region lays as one on the bed,
+/// and `nozzle_slab` that of the nozzle's highest such slab, above which
+/// everything it prints goes on.
+pub(crate) fn ladder(
+    heights: &[f64],
+    size: usize,
+    range: Range,
+    bed_slab: Option<usize>,
+    nozzle_slab: Option<usize>,
+) -> Vec<Band> {
+    if heights.len() < 2 || bed_slab.is_some_and(|top| top >= heights.len()) {
+        return Vec::new();
+    }
+    let mut bands: Vec<Band> = (bed_slab.iter())
+        .map(|top| Band {
+            bottom: 0,
+            top: *top,
+            height: total(heights, 0, *top),
+        })
+        .collect();
+    let start = bed_slab.max(nozzle_slab).unwrap_or(0) + 1;
+    if size >= 2 && start + 1 < heights.len() {
+        bands.extend(
+            cover(heights, (start, heights.len() - 1), size, range, true)
+                .into_iter()
+                .flatten()
+                .filter(|band| band.top > band.bottom),
+        );
+    }
+    bands
+}
+
+/// `band` ended at the last of its layers that has material: none where
+/// that leaves nothing a nozzle lays in one
+/// (`pull_adaptive_band_top_to_material`).
+fn ended_at_material(band: Band, heights: &[f64], range: Range, has: &[bool]) -> Option<Band> {
+    if has[band.top] {
+        return Some(band);
+    }
+    let top = (band.bottom..band.top).rev().find(|layer| has[*layer])?;
+    let height = total(heights, band.bottom, top);
+    (top > band.bottom && range.contains(height)).then_some(Band {
+        top,
+        height,
+        ..band
+    })
+}
+
+/// One region of one object, as [`plan`] takes it.
+pub(crate) struct Printed<'a> {
+    /// The diameter of the nozzle its walls print from.
+    pub nozzle: f64,
+    /// The heights it is laid at ([`ladder_range`]).
+    pub range: Range,
+    /// How many layers it takes together ([`band_size`]).
+    pub size: usize,
+    /// Its area on each layer, as sliced.
+    pub slices: Vec<&'a [ExPolygon]>,
+}
+
+/// An area laid once for several layers, on the last of them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Slab {
+    /// The lowest of its layers.
+    pub bottom: usize,
+    /// The layer it is laid on.
+    pub top: usize,
+    /// What its layers sum to.
+    pub height: f64,
+    pub area: Vec<ExPolygon>,
+}
+
+/// What a region in slabs lays on a layer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Laid {
+    /// The slabs that end here: none where a slab above has this layer in
+    /// it, or nothing of the region can be laid.
+    pub slabs: Vec<Slab>,
+    /// What of the region no slab could take: too thin for its nozzle, and
+    /// laid by nobody.
+    pub lost: Vec<ExPolygon>,
+}
+
+/// The slabs of one object.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Plan {
+    /// By region and layer: none where the region prints the layer as it
+    /// is sliced.
+    pub laid: Vec<Vec<Option<Laid>>>,
+    /// By layer, the outline nobody lays anything in: what is on it hangs
+    /// over air (`adaptive_suppressed_orphan_area`).
+    pub bare: Vec<Vec<ExPolygon>>,
+}
+
+/// The pieces a nozzle of `diameter` can lay a line in, whole. The area is
+/// asked first: two outlines of one shape never meet point for point, and
+/// growing or shrinking the slivers between them gives areas that are not
+/// there (`adaptive_printable_pieces`).
+fn printable(pieces: Vec<ExPolygon>, diameter: f64) -> Result<Vec<ExPolygon>, ClipError> {
+    let mut kept = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        if piece.area_mm2() >= 0.25 * diameter * diameter
+            && !edge_clip::offset(
+                std::slice::from_ref(&piece),
+                -scaled(0.5 * diameter),
+                Join::MITER,
+            )?
+            .is_empty()
+        {
+            kept.push(piece);
+        }
+    }
+    Ok(kept)
+}
+
+/// The same, each piece cut to where a line fits
+/// (`adaptive_printable_core`).
+fn printable_core(pieces: Vec<ExPolygon>, diameter: f64) -> Result<Vec<ExPolygon>, ClipError> {
+    let mut core = Vec::new();
+    for piece in printable(pieces, diameter)? {
+        let piece = std::slice::from_ref(&piece);
+        let opened = edge_clip::opening(piece, scaled(0.5 * diameter), Join::MITER)?;
+        core.extend(edge_clip::intersection(&opened, piece)?);
+    }
+    printable(core, diameter)
+}
+
+/// A band of a region, before what else is in its layers is looked at.
+struct Event {
+    region: usize,
+    band: Band,
+}
+
+/// Layers of a region that no slab could take, and what of them.
+struct Orphan {
+    region: usize,
+    bottom: usize,
+    top: usize,
+    area: Vec<ExPolygon>,
+    /// Its bottom hangs over nothing: it is left out, and the slab above
+    /// keeps its own bottom and bridges over it.
+    floating: bool,
+}
+
+/// Where the band `bottom..=low_top` is cut again so that the tail
+/// `low_top + 1..=tail_top`, too thin alone, gets enough of its layers: the
+/// new top of the lower part.
+fn cut_before_tail(
+    heights: &[f64],
+    (bottom, low_top, tail_top): (usize, usize, usize),
+    range: Range,
+) -> Option<usize> {
+    // What lies on the bed gives nothing away.
+    if bottom == 0 || bottom >= low_top || low_top >= tail_top {
+        return None;
+    }
+    if total(heights, low_top + 1, tail_top) >= range.min - EPSILON {
+        return None;
+    }
+    let from = (bottom + 1..=low_top)
+        .rev()
+        .find(|from| total(heights, *from, tail_top) >= range.min - EPSILON)?;
+    (range.contains(total(heights, from, tail_top))
+        && range.contains(total(heights, bottom, from - 1)))
+    .then_some(from - 1)
+}
+
+/// The bands of one region: the ladder's, each ended where the region
+/// does, with the layers left over laid as bands of their own or taken by
+/// the one above or below. What nothing takes is left to `orphans`.
+fn bands_of(
+    region: usize,
+    printed: &Printed<'_>,
+    heights: &[f64],
+    orphans: &mut Vec<Orphan>,
+) -> Result<Vec<Band>, ClipError> {
+    let (count, range) = (heights.len(), printed.range);
+    let has: Vec<bool> = (printed.slices.iter()).map(|own| !own.is_empty()).collect();
+    let mut covered = vec![false; count];
+    covered[0] = true;
+    let mut bands: Vec<Band> = Vec::new();
+    for band in ladder(heights, printed.size, range, None, None) {
+        if let Some(live) = ended_at_material(band, heights, range, &has) {
+            covered[live.bottom..=live.top].fill(true);
+            bands.push(live);
+        }
+    }
+    let mut layer = 0;
+    while layer < count {
+        if covered[layer] || !has[layer] {
+            layer += 1;
+            continue;
+        }
+        let mut top = layer;
+        while top + 1 < count && !covered[top + 1] && has[top + 1] {
+            top += 1;
+        }
+        let bottom = layer;
+        layer = top + 1;
+        if let Some(own) = cover(heights, (bottom, top), printed.size, range, false) {
+            bands.extend(own);
+            continue;
+        }
+        let below = bands.iter().position(|band| band.top + 1 == bottom);
+        let above = bands.iter().position(|band| band.bottom == top + 1);
+        // The one above first: it keeps its top, so no height comes up that
+        // is not on the ladder.
+        let take = |bands: &mut Vec<Band>, most: f64| {
+            let fits = |height: f64| height >= range.min - EPSILON && height <= most + EPSILON;
+            if let Some(at) = above {
+                let height = total(heights, bottom, bands[at].top);
+                if fits(height) {
+                    (bands[at].bottom, bands[at].height) = (bottom, height);
+                    return true;
+                }
+            }
+            if let Some(at) = below {
+                let height = total(heights, bands[at].bottom, top);
+                if fits(height) {
+                    (bands[at].top, bands[at].height) = (top, height);
+                    return true;
+                }
+            }
+            false
+        };
+        let cut = |bands: &mut Vec<Band>| {
+            let Some(at) = below else { return false };
+            let own = bands[at];
+            let Some(low) = cut_before_tail(heights, (own.bottom, own.top, top), range) else {
+                return false;
+            };
+            bands[at].top = low;
+            bands[at].height = total(heights, own.bottom, low);
+            bands.push(Band {
+                bottom: low + 1,
+                top,
+                height: total(heights, low + 1, top),
+            });
+            true
+        };
+        // What the nozzle lays well first, then up to its whole diameter.
+        if !(take(&mut bands, range.max) || cut(&mut bands) || take(&mut bands, printed.nozzle)) {
+            let all: Vec<ExPolygon> = (printed.slices[bottom..=top].iter())
+                .flat_map(|own| own.iter().cloned())
+                .collect();
+            orphans.push(Orphan {
+                region,
+                bottom,
+                top,
+                area: edge_clip::union_ex(&all)?,
+                floating: false,
+            });
+        }
+    }
+    Ok(bands)
+}
+
+/// How what a slab could not take is taken back, column by column.
+#[derive(Clone, Copy, PartialEq)]
+enum Recovery {
+    /// The slab above reaches down over it.
+    FromAbove,
+    /// The slab below reaches up over it.
+    FromBelow,
+    /// It and the slab below are cut again into two.
+    Cut,
+}
+
+/// Which slabs the regions of one object lay, `heights` being its layers
+/// from the bed up and `outlines` what of the whole object is on each
+/// (PrintObject.cpp `compute_adaptive_merge_groups`). The first layer is
+/// laid as sliced by every nozzle.
+///
+/// A slab never takes a layer where another nozzle's lines lie in its area:
+/// there its bottom is raised over them, piece by piece, and what is too
+/// thin then goes to the slab above or below, or is left out.
+pub(crate) fn plan(
+    heights: &[f64],
+    outlines: &[&[ExPolygon]],
+    regions: &[Printed<'_>],
+) -> Result<Plan, ClipError> {
+    let count = heights.len();
+    let mut laid: Vec<Vec<Option<Laid>>> = vec![vec![None; count]; regions.len()];
+    let mut out = Plan {
+        bare: vec![Vec::new(); count],
+        ..Plan::default()
+    };
+    if count < 2 || regions.iter().all(|region| region.size < 2) {
+        out.laid = laid;
+        return Ok(out);
+    }
+    let mut orphans: Vec<Orphan> = Vec::new();
+    let mut events: Vec<Event> = Vec::new();
+    // What of each layer is taken: every layer a slab goes through, not
+    // only the one it is laid on.
+    let mut occupied: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
+    let occupy = |occupied: &mut Vec<Vec<ExPolygon>>, layer: usize, area: &[ExPolygon]| {
+        if !area.is_empty() {
+            occupied[layer] = edge_clip::union_ex(&[&occupied[layer], area].concat())?;
+        }
+        Ok::<_, ClipError>(())
+    };
+    for (region, printed) in regions.iter().enumerate() {
+        if printed.size < 2 {
+            // Laid as sliced, whatever slabs there are.
+            for (layer, own) in printed.slices.iter().enumerate() {
+                occupy(&mut occupied, layer, own)?;
+            }
+            continue;
+        }
+        occupy(&mut occupied, 0, printed.slices[0])?;
+        let bands = bands_of(region, printed, heights, &mut orphans)?;
+        events.extend(bands.into_iter().map(|band| Event { region, band }));
+    }
+    // From the bottom up, the larger nozzle first.
+    events.sort_by(|a, b| {
+        let (p, q) = (&regions[a.region], &regions[b.region]);
+        (a.band.bottom.cmp(&b.band.bottom))
+            .then_with(|| {
+                if (p.nozzle - q.nozzle).abs() > EPSILON {
+                    q.nozzle.total_cmp(&p.nozzle)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then(a.band.top.cmp(&b.band.top))
+            .then(a.region.cmp(&b.region))
+    });
+    /// A slab, and the lowest layer of the band it was made for: below its
+    /// own bottom the region lays nothing either.
+    struct Planned {
+        region: usize,
+        from: usize,
+        slab: Slab,
+    }
+    let mut planned: Vec<Planned> = Vec::new();
+    for Event { region, band } in events {
+        let printed = &regions[region];
+        let (nozzle, range) = (printed.nozzle, printed.range);
+        let slices = &printed.slices;
+        // The outline of the band's last layer, and what ends lower down in
+        // it, on the highest layer it is on. The strip a sloped wall leaves
+        // is no such thing: no line fits in it.
+        let mut tops: Vec<(usize, Vec<ExPolygon>)> = vec![(band.top, slices[band.top].to_vec())];
+        let inside: Vec<ExPolygon> = (slices[band.bottom..band.top].iter())
+            .flat_map(|own| own.iter().cloned())
+            .collect();
+        let mut ends = printable_core(
+            edge_clip::difference(&edge_clip::union_ex(&inside)?, slices[band.top])?,
+            nozzle,
+        )?;
+        for layer in (band.bottom..band.top).rev() {
+            if ends.is_empty() {
+                break;
+            }
+            let here = printable_core(edge_clip::intersection(&ends, slices[layer])?, nozzle)?;
+            if !here.is_empty() {
+                ends = edge_clip::difference(&ends, &here)?;
+                tops.push((layer, here));
+            }
+        }
+        let mut slabs: Vec<Slab> = Vec::new();
+        // Where in `orphans` those of this band begin.
+        let own_orphans = orphans.len();
+        for (top, area) in tops {
+            let area = edge_clip::difference(&area, &occupied[top])?;
+            if area.is_empty() {
+                continue;
+            }
+            // Where the object has nothing on a layer below, and what is
+            // over that is too thin to lay alone, the slab does not hang
+            // down into it.
+            let mut unsupported: Vec<Vec<ExPolygon>> = Vec::with_capacity(top - band.bottom);
+            let mut thin: Vec<ExPolygon> = Vec::new();
+            for (layer, outline) in outlines.iter().enumerate().take(top).skip(band.bottom) {
+                let open = printable(edge_clip::difference(&area, outline)?, nozzle)?;
+                if total(heights, layer + 1, top) < range.min - EPSILON {
+                    thin.extend(open.iter().cloned());
+                }
+                unsupported.push(open);
+            }
+            let thin = edge_clip::union_ex(&thin)?;
+            for open in &mut unsupported {
+                *open = if thin.is_empty() {
+                    Vec::new()
+                } else {
+                    printable(edge_clip::intersection(open, &thin)?, nozzle)?
+                };
+            }
+            // Each piece begins right over the highest thing in its way.
+            let mut assigned: Vec<ExPolygon> = Vec::new();
+            let mut thin_from = None;
+            for bottom in band.bottom..=top {
+                let height = total(heights, bottom, top);
+                if height > nozzle + EPSILON {
+                    continue;
+                }
+                if height < range.min - EPSILON {
+                    thin_from = Some(bottom);
+                    break;
+                }
+                let mut in_the_way = assigned.clone();
+                for layer in bottom..top {
+                    in_the_way.extend(occupied[layer].iter().cloned());
+                    in_the_way.extend(unsupported[layer - band.bottom].iter().cloned());
+                }
+                let clear = edge_clip::difference(&area, &in_the_way)?;
+                if clear.is_empty() {
+                    continue;
+                }
+                assigned = edge_clip::union_ex(&[&assigned[..], &clear[..]].concat())?;
+                slabs.push(Slab {
+                    bottom,
+                    top,
+                    height,
+                    area: clear,
+                });
+            }
+            let left = edge_clip::difference(&area, &assigned)?;
+            if let Some(bottom) = thin_from.filter(|_| !left.is_empty()) {
+                let floating = match bottom.checked_sub(1) {
+                    Some(below) => {
+                        !printable(edge_clip::difference(&left, outlines[below])?, nozzle)?
+                            .is_empty()
+                    }
+                    None => false,
+                };
+                orphans.push(Orphan {
+                    region,
+                    bottom,
+                    top,
+                    area: left,
+                    floating,
+                });
+            }
+        }
+        // With nothing laid the region still lays nothing in these layers,
+        // unless all it has there is for the orphans to settle.
+        if slabs.is_empty() {
+            let mut settled = orphans.len() > own_orphans;
+            for (layer, own) in slices
+                .iter()
+                .enumerate()
+                .take(band.top + 1)
+                .skip(band.bottom)
+            {
+                if !settled || own.is_empty() {
+                    continue;
+                }
+                let theirs: Vec<ExPolygon> = (orphans[own_orphans..].iter())
+                    .filter(|orphan| (orphan.bottom..=orphan.top).contains(&layer))
+                    .flat_map(|orphan| orphan.area.iter().cloned())
+                    .collect();
+                settled = !theirs.is_empty()
+                    && edge_clip::opening(
+                        &edge_clip::difference(own, &theirs)?,
+                        scaled(0.01),
+                        Join::MITER,
+                    )?
+                    .is_empty();
+            }
+            if !settled {
+                slabs.push(Slab {
+                    bottom: band.bottom,
+                    top: band.top,
+                    height: band.height,
+                    area: Vec::new(),
+                });
+            }
+        }
+        for slab in slabs {
+            for layer in slab.bottom..=slab.top {
+                occupy(&mut occupied, layer, &slab.area)?;
+            }
+            planned.push(Planned {
+                region,
+                from: band.bottom,
+                slab,
+            });
+        }
+    }
+    for orphan in orphans {
+        let region = &regions[orphan.region];
+        let mut left = orphan.area;
+        let mut recover = |how: Recovery, most: f64| -> Result<bool, ClipError> {
+            for at in 0..planned.len() {
+                if left.is_empty() {
+                    break;
+                }
+                let own = &planned[at];
+                let slab = &own.slab;
+                if own.region != orphan.region || slab.area.is_empty() {
+                    continue;
+                }
+                let touches = match how {
+                    Recovery::FromAbove => slab.bottom == orphan.top + 1,
+                    _ => slab.bottom != 0 && slab.top + 1 == orphan.bottom,
+                };
+                if !touches {
+                    continue;
+                }
+                let mut cut = None;
+                let fits = match how {
+                    Recovery::FromAbove => {
+                        total(heights, orphan.bottom, slab.top) <= most + EPSILON
+                    }
+                    Recovery::FromBelow => {
+                        total(heights, slab.bottom, orphan.top) <= most + EPSILON
+                    }
+                    Recovery::Cut => {
+                        let span = (slab.bottom, slab.top, orphan.top);
+                        cut = cut_before_tail(heights, span, region.range);
+                        cut.is_some()
+                    }
+                };
+                if !fits {
+                    continue;
+                }
+                // The column has to be there on every layer from its new
+                // top or bottom on, and nothing of another's in it.
+                let mut column = edge_clip::intersection(&slab.area, &left)?;
+                for layer in cut.unwrap_or(orphan.bottom)..=orphan.top {
+                    column = edge_clip::intersection(&column, region.slices[layer])?;
+                    if layer >= orphan.bottom {
+                        column = edge_clip::difference(&column, &occupied[layer])?;
+                    }
+                }
+                let column = printable(column, region.nozzle)?;
+                if column.is_empty() {
+                    continue;
+                }
+                let piece = |bottom: usize, top: usize| Slab {
+                    bottom,
+                    top,
+                    height: total(heights, bottom, top),
+                    area: column.clone(),
+                };
+                let (from, bottom, top) = (own.from, slab.bottom, slab.top);
+                let made: Vec<(usize, Slab)> = match (how, cut) {
+                    (Recovery::FromAbove, _) => vec![(from, piece(orphan.bottom, top))],
+                    (_, Some(low)) => vec![
+                        (from, piece(bottom, low)),
+                        (low + 1, piece(low + 1, orphan.top)),
+                    ],
+                    _ => vec![(from, piece(bottom, orphan.top))],
+                };
+                let rest = edge_clip::difference(&slab.area, &column)?;
+                left = edge_clip::difference(&left, &column)?;
+                for layer in orphan.bottom..=orphan.top {
+                    occupy(&mut occupied, layer, &column)?;
+                }
+                let mut made = made.into_iter().map(|(from, slab)| Planned {
+                    region: orphan.region,
+                    from,
+                    slab,
+                });
+                if rest.is_empty() {
+                    if let Some(first) = made.next() {
+                        planned[at] = first;
+                    }
+                } else {
+                    planned[at].slab.area = rest;
+                }
+                planned.extend(made);
+            }
+            Ok(left.is_empty())
+        };
+        let (well, whole) = (region.range.max, region.nozzle);
+        if !orphan.floating
+            && (recover(Recovery::FromAbove, well)?
+                || recover(Recovery::FromBelow, well)?
+                || recover(Recovery::Cut, well)?
+                || recover(Recovery::FromAbove, whole)?
+                || recover(Recovery::FromBelow, whole)?)
+        {
+            continue;
+        }
+        for layer in orphan.bottom..=orphan.top {
+            let lost = edge_clip::intersection(&left, region.slices[layer])?;
+            let own = laid[orphan.region][layer].get_or_insert_default();
+            own.lost.extend(lost);
+        }
+    }
+    let mut through: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
+    for Planned { region, from, slab } in planned {
+        for layer in from.min(slab.bottom)..=slab.top {
+            laid[region][layer].get_or_insert_default();
+            through[layer].extend(slab.area.iter().cloned());
+        }
+        if !slab.area.is_empty() {
+            laid[region][slab.top]
+                .get_or_insert_default()
+                .slabs
+                .push(slab);
+        }
+    }
+    for (layer, bare) in out.bare.iter_mut().enumerate() {
+        let lost: Vec<ExPolygon> = (laid.iter())
+            .filter_map(|own| own[layer].as_ref())
+            .flat_map(|own| own.lost.iter().cloned())
+            .collect();
+        if lost.is_empty() {
+            continue;
+        }
+        let mut carried = std::mem::take(&mut through[layer]);
+        for (own, printed) in laid.iter().zip(regions) {
+            if own[layer].is_none() {
+                carried.extend(printed.slices[layer].iter().cloned());
+            }
+        }
+        *bare = edge_clip::difference(&edge_clip::union_ex(&lost)?, &carried)?;
+    }
+    out.laid = laid;
+    Ok(out)
+}
+
+/// The slabs of everything on a plate, by region and layer; without any,
+/// nothing of it is there.
+#[derive(Default)]
+pub(crate) struct OfPlate {
+    laid: Vec<Vec<Option<Laid>>>,
+    bare: Vec<Vec<ExPolygon>>,
+}
+
+/// The fill of a slab.
+pub(crate) struct Fill {
+    /// How high the slab is.
+    pub height: f64,
+    /// How many layers it has in it.
+    pub layers: usize,
+    pub surfaces: Vec<Surface>,
+}
+
+/// The slabs of each region, those of one object (`home`) settled together
+/// over the layers it has. `share` is a region's area on a layer, `outlines`
+/// the plate's.
+pub(crate) fn of_plate<'a>(
+    layings: &[Laying],
+    home: &dyn Fn(usize) -> Option<usize>,
+    heights: &[f64],
+    outlines: &[&[ExPolygon]],
+    share: &dyn Fn(usize, usize) -> &'a [ExPolygon],
+) -> Result<OfPlate, ClipError> {
+    let mut out = OfPlate {
+        laid: vec![vec![None; heights.len()]; layings.len()],
+        bare: vec![Vec::new(); heights.len()],
+    };
+    let mut homes: Vec<Option<usize>> = (0..layings.len()).map(home).collect();
+    homes.sort_unstable();
+    homes.dedup();
+    for object in homes {
+        let slots: Vec<usize> = (0..layings.len())
+            .filter(|slot| home(*slot) == object)
+            .collect();
+        let count = (0..heights.len())
+            .rev()
+            .find(|layer| slots.iter().any(|slot| !share(*slot, *layer).is_empty()))
+            .map_or(0, |last| last + 1);
+        let printed: Vec<Printed<'_>> = (slots.iter())
+            .map(|slot| Printed {
+                nozzle: layings[*slot].nozzle,
+                range: layings[*slot].range,
+                size: layings[*slot].size,
+                slices: (0..count).map(|layer| share(*slot, layer)).collect(),
+            })
+            .collect();
+        let own = plan(&heights[..count], &outlines[..count], &printed)?;
+        for (slot, laid) in slots.iter().zip(own.laid) {
+            for (layer, laid) in laid.into_iter().enumerate() {
+                out.laid[*slot][layer] = laid;
+            }
+        }
+        for (all, bare) in out.bare.iter_mut().zip(own.bare) {
+            all.extend(bare);
+        }
+    }
+    Ok(out)
+}
+
+impl OfPlate {
+    /// What region `slot` lays on a layer it does not print as sliced.
+    pub(crate) fn at(&self, slot: usize, layer: usize) -> Option<&Laid> {
+        self.laid.get(slot)?.get(layer)?.as_ref()
+    }
+
+    /// Whether region `slot` lays slabs anywhere.
+    pub(crate) fn takes_part(&self, slot: usize) -> bool {
+        (self.laid.get(slot)).is_some_and(|own| own.iter().any(Option::is_some))
+    }
+
+    /// `outline`, of layer `layer`, less what nobody could lay of it.
+    pub(crate) fn carried(
+        &self,
+        layer: usize,
+        outline: &[ExPolygon],
+    ) -> Result<Vec<ExPolygon>, ClipError> {
+        match self.bare.get(layer) {
+            Some(bare) if !bare.is_empty() => edge_clip::difference(outline, bare),
+            _ => Ok(outline.to_vec()),
+        }
+    }
+
+    /// What lies under the slabs each region lays, by layer: the outline
+    /// below the lowest layer in each, `outlines` being the plate's. The
+    /// layer right under the one a slab is laid on is part of the slab.
+    /// Empty without slabs.
+    pub(crate) fn ground(
+        &self,
+        outlines: &[&[ExPolygon]],
+    ) -> Result<Vec<Vec<Option<Vec<ExPolygon>>>>, ClipError> {
+        if !(0..self.laid.len()).any(|slot| self.takes_part(slot)) {
+            return Ok(Vec::new());
+        }
+        let under = |laid: &Laid| -> Result<Option<Vec<ExPolygon>>, ClipError> {
+            let size = |slab: &Slab| slab.area.iter().map(ExPolygon::area_mm2).sum::<f64>();
+            let mut slabs: Vec<&Slab> = laid.slabs.iter().collect();
+            slabs.sort_by(|a, b| size(b).total_cmp(&size(a)));
+            let mut out: Option<Vec<ExPolygon>> = None;
+            for slab in slabs {
+                let own = match slab.bottom.checked_sub(1) {
+                    Some(below) => self.carried(below, outlines[below])?,
+                    None => Vec::new(),
+                };
+                out = Some(match out {
+                    None => own,
+                    // Beside the largest, each by what is under itself.
+                    Some(all) => {
+                        let mut all = edge_clip::difference(&all, &slab.area)?;
+                        all.extend(edge_clip::intersection(&own, &slab.area)?);
+                        edge_clip::union_ex(&all)?
+                    }
+                });
+            }
+            Ok(out)
+        };
+        (self.laid.iter())
+            .map(|own| {
+                (own.iter())
+                    .map(|laid| match laid {
+                        Some(laid) => under(laid),
+                        None => Ok(None),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Takes the fill of region `slot`'s slabs out of its layers (by layer
+    /// in `surfaces`, which keep what is laid at their own height), and
+    /// gives it by the layer it is laid on.
+    ///
+    /// What is solid on any of a slab's layers is solid in the slab: its
+    /// tops and bridges as they are, a top or a bottom lower down in it as
+    /// solid fill, since the slab goes on past it. Only a bottom that begins
+    /// on the layer the slab is laid on is laid apart, at that layer's
+    /// height (PrintObject.cpp `combine_adaptive_infill`).
+    pub(crate) fn fold_fill(
+        &self,
+        slot: usize,
+        surfaces: &mut [Vec<Surface>],
+    ) -> Result<Vec<Vec<Fill>>, ClipError> {
+        let mut thick: Vec<Vec<Fill>> = Vec::new();
+        thick.resize_with(surfaces.len(), Vec::new);
+        if !self.takes_part(slot) {
+            return Ok(thick);
+        }
+        let areas = |own: &[Surface], which: &dyn Fn(SurfaceKind) -> bool| -> Vec<ExPolygon> {
+            (own.iter().filter(|surface| which(surface.kind)))
+                .map(|surface| surface.area.clone())
+                .collect()
+        };
+        for (layer, out) in thick.iter_mut().enumerate() {
+            let Some(laid) = self.at(slot, layer) else {
+                continue;
+            };
+            for slab in &laid.slabs {
+                let fill = areas(&surfaces[layer], &|kind| !is_bottom(kind));
+                let bottoms = areas(&surfaces[layer], &is_bottom);
+                let area = edge_clip::intersection(&edge_clip::union_ex(&fill)?, &slab.area)?;
+                let area = edge_clip::difference(&area, &bottoms)?;
+                if area.is_empty() {
+                    continue;
+                }
+                let mut left = area;
+                let mut own = Vec::new();
+                let mut claim = |surface: &Surface, kind: SurfaceKind| -> Result<(), ClipError> {
+                    let piece = std::slice::from_ref(&surface.area);
+                    for area in edge_clip::intersection(piece, &left)? {
+                        own.push(Surface {
+                            kind,
+                            area,
+                            angle: surface.angle,
+                        });
+                    }
+                    left = edge_clip::difference(&left, piece)?;
+                    Ok(())
+                };
+                let span = &surfaces[slab.bottom..=layer];
+                for surface in &surfaces[layer] {
+                    if surface.kind == SurfaceKind::Top {
+                        claim(surface, SurfaceKind::Top)?;
+                    }
+                }
+                for surface in span.iter().flatten() {
+                    if is_bridge(surface.kind) {
+                        claim(surface, surface.kind)?;
+                    }
+                }
+                for surface in span.iter().flatten() {
+                    match surface.kind {
+                        SurfaceKind::Sparse => {}
+                        _ => claim(surface, SurfaceKind::InternalSolid)?,
+                    }
+                }
+                for surface in &surfaces[layer] {
+                    claim(surface, surface.kind)?;
+                }
+                out.push(Fill {
+                    height: slab.height,
+                    layers: slab.top - slab.bottom + 1,
+                    surfaces: own,
+                });
+            }
+        }
+        // Read before anything was taken out: what is left on the layers.
+        for (layer, own) in surfaces.iter_mut().enumerate() {
+            let Some(laid) = self.at(slot, layer) else {
+                continue;
+            };
+            let within: Vec<ExPolygon> = (laid.slabs.iter())
+                .flat_map(|slab| slab.area.iter().cloned())
+                .collect();
+            let mut kept = Vec::new();
+            for surface in own.iter().filter(|surface| is_bottom(surface.kind)) {
+                let piece = std::slice::from_ref(&surface.area);
+                for area in edge_clip::intersection(piece, &within)? {
+                    kept.push(Surface {
+                        kind: surface.kind,
+                        area,
+                        angle: surface.angle,
+                    });
+                }
+            }
+            *own = kept;
+        }
+        Ok(thick)
+    }
+}
+
+fn is_bottom(kind: SurfaceKind) -> bool {
+    matches!(
+        kind,
+        SurfaceKind::Bottom | SurfaceKind::Bridge | SurfaceKind::OverSupport
+    )
+}
+
+fn is_bridge(kind: SurfaceKind) -> bool {
+    matches!(kind, SurfaceKind::Bridge | SurfaceKind::InternalBridge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use edge_geom::{Point2, Polygon};
+
+    const WIDE: Range = Range {
+        min: 0.16,
+        max: 0.56,
+    };
+
+    fn spans(bands: &[Band]) -> Vec<(usize, usize)> {
+        bands.iter().map(|band| (band.bottom, band.top)).collect()
+    }
+
+    #[test]
+    fn a_nozzle_takes_as_many_layers_as_it_is_wider() {
+        assert_eq!(band_size(0.8, 0.4, 0.2, WIDE), 2);
+        assert_eq!(band_size(0.4, 0.4, 0.2, Range::of(0.4)), 1);
+        // One in four of a 0.2 mm nozzle's.
+        assert_eq!(band_size(0.8, 0.2, 0.1, WIDE), 4);
+        // Held to what the nozzle lays, both ways.
+        assert_eq!(band_size(0.8, 0.2, 0.2, WIDE), 2);
+        assert_eq!(band_size(0.8, 0.4, 0.05, WIDE), 4);
+        assert_eq!(band_size(0.8, 0.4, 0.6, WIDE), 1);
+    }
+
+    #[test]
+    fn a_window_of_one_count_is_widened() {
+        // 0.24 to 0.56 at 0.2 mm holds two layers alone: an odd number of
+        // layers could not be cut.
+        let narrow = Range {
+            min: 0.24,
+            max: 0.56,
+        };
+        let widened = ladder_range(narrow, 0.8, 0.4, 0.2);
+        assert_eq!((widened.min, widened.max), (0.24, 0.8));
+        assert_eq!(ladder_range(WIDE, 0.8, 0.4, 0.2), WIDE);
+    }
+
+    #[test]
+    fn ladders_leave_the_short_band_on_top() {
+        // AdaptiveLayerMerge.hpp: eight layers in fives are 5 + 3.
+        let five = Range { min: 0.1, max: 1.0 };
+        let cut = cover(&[0.1; 8], (0, 7), 5, five, true).unwrap();
+        assert_eq!(spans(&cut), [(0, 4), (5, 7)]);
+        // 21 layers of 0.2 mm for a 0.8 nozzle: the first as sliced, then
+        // two at a time; one more is not a band.
+        let bands = ladder(&[0.2; 21], 2, WIDE, None, None);
+        assert_eq!(bands.len(), 10);
+        assert_eq!((bands[0].bottom, bands[9].top), (1, 20));
+        assert_eq!(ladder(&[0.2; 22], 2, WIDE, None, None), bands);
+        assert!(ladder(&[0.2; 21], 1, WIDE, None, None).is_empty());
+        // Over a slab on the bed the ladder goes on above it, and above the
+        // nozzle's slab where this region has none.
+        let on_bed = ladder(&[0.1; 12], 2, WIDE, Some(3), Some(3));
+        assert_eq!(spans(&on_bed)[..2], [(0, 3), (4, 5)]);
+        assert!((on_bed[0].height - 0.4).abs() < 1e-9);
+        let off = ladder(&[0.1; 12], 2, WIDE, None, Some(3));
+        assert_eq!(spans(&off)[0], (4, 5));
+    }
+
+    #[test]
+    fn the_slab_on_the_bed_is_nearest_half_the_nozzle() {
+        assert_eq!(bed_slab_top(&[0.1; 10], 0.8), Some(3));
+        assert_eq!(bed_slab_top(&[0.2; 10], 0.8), None);
+        assert_eq!(bed_slab_top(&[0.1], 0.8), None);
+    }
+
+    #[test]
+    fn a_thin_tail_takes_layers_of_the_band_below() {
+        // 0.5 + 0.1 becomes 0.4 + 0.2 for a 0.8 nozzle.
+        assert_eq!(cut_before_tail(&[0.1; 8], (1, 5, 6), WIDE), Some(4));
+        // Not what lies on the bed, nor a tail that is thick enough.
+        assert_eq!(cut_before_tail(&[0.1; 8], (0, 5, 6), WIDE), None);
+        assert_eq!(cut_before_tail(&[0.1; 8], (1, 4, 6), WIDE), None);
+    }
+
+    fn block(x0: f64, x1: f64) -> Vec<ExPolygon> {
+        let points = [(x0, 0.0), (x1, 0.0), (x1, 10.0), (x0, 10.0)];
+        vec![ExPolygon {
+            contour: Polygon {
+                points: points
+                    .iter()
+                    .map(|(x, y)| Point2::from_mm(*x, *y))
+                    .collect(),
+            },
+            holes: Vec::new(),
+        }]
+    }
+
+    fn area(of: &[ExPolygon]) -> f64 {
+        of.iter().map(ExPolygon::area_mm2).sum()
+    }
+
+    /// The slabs of a coarse region and a fine one over layers of 0.2 mm,
+    /// with the volume laid for each.
+    fn planned(coarse: &[Vec<ExPolygon>], fine: &[Vec<ExPolygon>]) -> (Plan, f64) {
+        let heights = vec![0.2; coarse.len()];
+        let all: Vec<Vec<ExPolygon>> = (coarse.iter().zip(fine))
+            .map(|(a, b)| edge_clip::union_ex(&[&a[..], &b[..]].concat()).unwrap())
+            .collect();
+        let outlines: Vec<&[ExPolygon]> = all.iter().map(Vec::as_slice).collect();
+        let region = |nozzle: f64, size: usize, own: &'static str| Printed {
+            nozzle,
+            range: Range::of(nozzle),
+            size,
+            slices: match own {
+                "coarse" => coarse.iter().map(Vec::as_slice).collect(),
+                _ => fine.iter().map(Vec::as_slice).collect(),
+            },
+        };
+        let plan = plan(
+            &heights,
+            &outlines,
+            &[region(0.8, 2, "coarse"), region(0.4, 1, "fine")],
+        )
+        .unwrap();
+        let laid: f64 = (0..heights.len())
+            .map(|layer| match &plan.laid[0][layer] {
+                Some(own) => own
+                    .slabs
+                    .iter()
+                    .map(|slab| slab.height * area(&slab.area))
+                    .sum(),
+                None => 0.2 * area(&coarse[layer]),
+            })
+            .sum();
+        assert!(
+            plan.laid[1].iter().all(Option::is_none),
+            "the fine region prints as sliced"
+        );
+        (plan, laid)
+    }
+
+    #[test]
+    fn a_block_keeps_its_volume_whatever_its_height() {
+        for count in 2..30 {
+            let (plan, laid) = planned(&vec![block(0.0, 10.0); count], &vec![Vec::new(); count]);
+            assert!((laid - 20.0 * count as f64).abs() < 1e-3, "{count}: {laid}");
+            assert!(
+                plan.laid[0][0].is_none(),
+                "the first layer prints as sliced"
+            );
+            for slab in plan.laid[0].iter().flatten().flat_map(|own| &own.slabs) {
+                assert!(Range::of(0.8).contains(slab.height));
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_inside_a_band_has_a_top_of_its_own() {
+        // Layers 1 and 2 are a band; the right half ends with layer 1.
+        let mut coarse = vec![block(0.0, 20.0), block(0.0, 20.0)];
+        coarse.resize(5, block(0.0, 10.0));
+        let (plan, laid) = planned(&coarse, &vec![Vec::new(); 5]);
+        let low = plan.laid[0][1].as_ref().unwrap();
+        assert_eq!((low.slabs[0].bottom, low.slabs[0].top), (1, 1));
+        assert!((area(&low.slabs[0].area) - 100.0).abs() < 1e-3);
+        assert!((laid - (2.0 * 40.0 + 3.0 * 20.0)).abs() < 1e-3, "{laid}");
+    }
+
+    #[test]
+    fn no_slab_reaches_into_the_finer_nozzles_lines() {
+        // The fine region stands under the coarse one up to layer 5, and
+        // beside it: the band of layers 5 and 6 may not reach down into it.
+        let mut coarse = vec![Vec::new(); 6];
+        coarse.resize(11, block(0.0, 10.0));
+        let mut fine = vec![block(0.0, 20.0); 6];
+        fine.resize(11, block(10.0, 20.0));
+        let (plan, laid) = planned(&coarse, &fine);
+        let first = plan.laid[0][6].as_ref().unwrap();
+        assert_eq!((first.slabs[0].bottom, first.slabs[0].top), (6, 6));
+        assert!((laid - 5.0 * 20.0).abs() < 1e-3, "{laid}");
+        assert!(plan.laid[0][5].as_ref().unwrap().slabs.is_empty());
+    }
+
+    #[test]
+    fn what_is_too_thin_goes_to_the_slab_above() {
+        // Layers of 0.12 mm, two to a band, of which the fine region has
+        // the lower: the 0.12 mm left are too thin for a 0.8 nozzle, so the
+        // slab above reaches down over them.
+        let heights = [0.12; 7];
+        let mut coarse = vec![Vec::new(); 2];
+        coarse.resize(7, block(0.0, 10.0));
+        let mut fine = vec![block(0.0, 10.0); 2];
+        fine.resize(7, Vec::new());
+        let slices = |own: &[Vec<ExPolygon>]| own.to_vec();
+        let (coarse, fine) = (slices(&coarse), slices(&fine));
+        let whole = block(0.0, 10.0);
+        let outlines: Vec<&[ExPolygon]> = vec![&whole; 7];
+        let plan = plan(
+            &heights,
+            &outlines,
+            &[
+                Printed {
+                    nozzle: 0.8,
+                    range: WIDE,
+                    size: 2,
+                    slices: coarse.iter().map(Vec::as_slice).collect(),
+                },
+                Printed {
+                    nozzle: 0.4,
+                    range: Range::of(0.4),
+                    size: 1,
+                    slices: fine.iter().map(Vec::as_slice).collect(),
+                },
+            ],
+        )
+        .unwrap();
+        let laid: Vec<(usize, usize)> = (plan.laid[0].iter().flatten())
+            .flat_map(|own| &own.slabs)
+            .map(|slab| (slab.bottom, slab.top))
+            .collect();
+        assert_eq!(laid, [(2, 4), (5, 6)]);
+        assert!(plan.laid[0].iter().flatten().all(|own| own.lost.is_empty()));
+        assert!(plan.bare.iter().all(Vec::is_empty));
+    }
+}

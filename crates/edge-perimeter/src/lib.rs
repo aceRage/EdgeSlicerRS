@@ -512,6 +512,21 @@ pub struct Perimeters {
     pub over_air: Vec<ExtrusionPath>,
 }
 
+impl Perimeters {
+    /// Adds the walls of another area of the same layer after these.
+    pub fn append(&mut self, more: Self) {
+        let before = self.loops.len();
+        self.loops.extend(more.loops);
+        self.islands
+            .extend((more.islands.into_iter()).map(|own| own.start + before..own.end + before));
+        self.infill.extend(more.infill);
+        self.infill_no_overlap.extend(more.infill_no_overlap);
+        self.gap_fill.extend(more.gap_fill);
+        self.gaps_skipped += more.gaps_skipped;
+        self.over_air.extend(more.over_air);
+    }
+}
+
 /// Concentric constant-width walls for one layer's regions.
 pub fn classic(regions: &[ExPolygon], params: &Params) -> Result<Perimeters, Error> {
     classic_between(regions, params, None)
