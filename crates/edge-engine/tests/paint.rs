@@ -578,7 +578,8 @@ fn lines_in(
             let to = [axis('X').unwrap_or(at[0]), axis('Y').unwrap_or(at[1])];
             let long = (to[0] - at[0]).hypot(to[1] - at[1]);
             at = to;
-            if long > 0.0 && !feature.is_empty() && axis('E').is_some_and(|e| e > 0.0) {
+            // The start G-code's own lines are of no layer.
+            if long > 0.0 && layer > 0 && axis('E').is_some_and(|e| e > 0.0) {
                 *laid
                     .entry((feature.to_owned(), tool, layer - 1))
                     .or_insert(0.0) += long;
