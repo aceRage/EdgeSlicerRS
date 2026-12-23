@@ -1164,7 +1164,7 @@ pub(crate) fn note_set(
 /// `brim_type`, `brim_width`, `brim_object_gap`, `brim_use_efc_outline` and
 /// the `brim_ears_*` from each object's config); and its resin rim, a
 /// region made for it (`crate::resin_rim`).
-const OBJECT_FOLLOWED: [&str; 11] = [
+const OBJECT_FOLLOWED: [&str; 13] = [
     "brim_ears_detection_length",
     "brim_ears_max_angle",
     "brim_ears_outer_only",
@@ -1173,6 +1173,8 @@ const OBJECT_FOLLOWED: [&str; 11] = [
     "brim_width",
     "brim_object_gap",
     "brim_use_efc_outline",
+    "flush_into_infill",
+    "flush_into_objects",
     "flush_into_support",
     "resin_rim_layers",
     "resin_rim_wall_loops",

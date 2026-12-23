@@ -2043,8 +2043,27 @@ Known gap: typed settings (values are text until a stage needs them).
     into the supports of an object with `support_filament_matching`.
     Thirteen plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
     filament and the same changes as the reference, each flush within
-    0.03 mm of filament. Tree supports differ by their own few mm. Not
-    done, and said in a note: flushing into infill or objects.
+    0.03 mm of filament. Tree supports differ by their own few mm.
+  - Walls and fill take a flush ahead of the supports, first of all those of
+    an object that is there for it (`flush_into_objects`), then the sparse
+    infill of any whose walls are down by then (`flush_into_infill`;
+    `edge-engine` `flush_into_objects.rs`, ToolOrdering.cpp
+    `WipingExtrusions`). What may take one asks for no filament: a layer
+    that needs only one is printed in it without a change, and with
+    `flush_into_objects` on every object the print has one filament and no
+    prime tower. Beside a tower, what no change was flushed into is laid in
+    a filament that keeps walls and infill in order, on a toolchanger, which
+    flushes nothing, as well. Printing object by object neither does
+    anything. 68 plates (U1, U1 with one nozzle for all filaments, P2S, H2D;
+    infill first, a soluble filament, own layer heights, rafts, contoured
+    tops, ironing): on 66 every filament lays the same to 0.6%, where up to
+    59% was in another, with the same changes and tower. The other two: with
+    three filaments the reference leaves the infill of some objects in their
+    own, by a bracket in the wrong place (it asks whether the walls come
+    before filament 2, not before the layer's last one); and on nozzles of
+    two sizes the supports, here in their object's filament, bring more
+    changes than there. Copies of an object that takes flushes were not
+    compared.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to
@@ -3423,14 +3442,10 @@ mm of bridge over infill; the reference laid 4210 before.
 
 Not mended:
 
-- `flush_into_objects`: the reference prints parts of an object in the
-  filament just changed to, with a prime tower or without, and on `bands`
-  lays no tower at all. Here each object is printed in its own filaments and
-  the tower laid as before; a note says so.
 - 2026-12-23, seed 9, 120 cases over eight plates with paint, modifiers,
   supports, High Flow and nozzles of two sizes: 104 the same and 6
-  different, none of them new; one, the last layer of an object that is
-  not the tallest, is mended since. Besides `flush_into_objects`:
+  different, none of them new; two, the last layer of an object that is
+  not the tallest and `flush_into_objects`, are mended since. The others:
   - `alternate_extra_wall` lays 14% less solid infill here on two objects in
     two filaments.
   - `default_acceleration` 0 on a P2S still has the walls' and surfaces' own

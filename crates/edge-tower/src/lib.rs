@@ -544,26 +544,6 @@ impl TowerSettings {
             .flatten()
             .and_then(|values| values.first().copied().flatten())
             .unwrap_or(defaults.flush_multiplier);
-        if enabled {
-            // Where the reference would flush into the infill instead
-            // (ToolOrdering.cpp `mark_wiping_extrusions`), on Bambu's tower
-            // from two nozzles too. Into supports, so does the engine; into
-            // objects is said with the settings nothing follows, tower or
-            // none.
-            if bambu_tower || (single_nozzle && purge_in_tower) {
-                let into = if bambu_tower {
-                    "the printer's own purge"
-                } else {
-                    "the prime tower"
-                };
-                if settings.flag("flush_into_infill")?.unwrap_or(false) {
-                    unsupported.push(format!(
-                        "flush_into_infill \"1\": nothing is flushed into infill; the whole \
-                         flushing volume goes into {into}"
-                    ));
-                }
-            }
-        }
         // Bambu Studio names some of the tower's settings its own way; a
         // project of its is read under those names, which the reference
         // takes over ours as it loads it (Format/BambuKeyAliases.cpp).
@@ -5117,27 +5097,6 @@ mod tests {
         // Not for any other printer.
         let other = read(&format!(r#"{{{base}, "prime_tower_rib_wall": "1"}}"#));
         assert_eq!(other.wall, Wall::Box);
-        // Flushing into the print is not done and is said.
-        let rammed = read(
-            r#"{"enable_prime_tower": "1", "enable_filament_ramming": "1", "flush_into_infill": "1"}"#,
-        );
-        let said: Vec<&str> = rammed
-            .unsupported
-            .iter()
-            .map(|note| note.split(' ').next().unwrap())
-            .collect();
-        assert_eq!(said, ["flush_into_infill"]);
-        // Nor on Bambu's tower for two nozzles, a filament on each.
-        let two = read(
-            r#"{"enable_prime_tower": "1", "single_extruder_multi_material": "0",
-            "wipe_tower_type": "type1", "flush_into_infill": "1"}"#,
-        );
-        assert!(two.bambu_tower);
-        assert!(
-            (two.unsupported.iter()).any(|note| note.starts_with("flush_into_infill")),
-            "{:?}",
-            two.unsupported
-        );
         // With nothing rammed, pressure advance is left alone as it is there.
         let pressure = read(
             r#"{"enable_prime_tower": "1", "enable_change_pressure_when_wiping": "1",
