@@ -1058,6 +1058,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut support_islands = Vec::with_capacity(count);
     let mut support_group = Vec::with_capacity(count);
     let mut support_filament = Vec::with_capacity(count);
+    let mut support_leans = Vec::with_capacity(count);
     let mut support_woven = Vec::with_capacity(count);
     let mut shares: Vec<Vec<Vec<ExPolygon>>> = vec![Vec::with_capacity(count); keys.len()];
     let mut walls_by: Vec<Vec<Perimeters>> = vec![Vec::with_capacity(count); keys.len()];
@@ -1090,7 +1091,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut on_support: Vec<ExPolygon> = Vec::new();
         let (mut support_by, mut islands_of) = (Vec::new(), Vec::new());
-        let (mut support_in, mut woven) = (Vec::new(), Vec::new());
+        let (mut support_in, mut leans, mut woven) = (Vec::new(), Vec::new(), Vec::new());
         for &(group, index) in members {
             let stage = &stages[group];
             let own = &stage.layers[index];
@@ -1131,6 +1132,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             support.extend(stage.supports[index].iter().cloned());
             support_by.extend(stage.support_group[index].iter().copied());
             support_in.extend(stage.support_filament[index].iter().copied());
+            leans.extend(stage.support_leans[index].iter().cloned());
             woven.extend(stage.support_woven[index].iter().copied());
             // Without them moves only retract more.
             if crate::pipeline::unite(&mut islands_of, stage.support_islands[index].clone())
@@ -1204,6 +1206,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         supports.push(support);
         support_group.push(support_by);
         support_filament.push(support_in);
+        support_leans.push(leans);
         support_woven.push(woven);
         support_islands.push(islands_of);
     }
@@ -1320,6 +1323,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         support_islands,
         support_group,
         support_filament,
+        support_leans,
         support_woven,
         matching: None,
         support: first.support,

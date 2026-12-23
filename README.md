@@ -2027,8 +2027,8 @@ Known gap: typed settings (values are text until a stage needs them).
     printer's own purge, or the tower's block where the project purges in
     the tower, takes what is left. Neither soluble nor support filaments
     are flushed so, nor anything into a raft or with no prime tower, nor
-    into supports beside slabs, whose nozzle is settled, nor
-    into the body on a layer where it is woven into the dense layers, nor
+    into a support's slabs and dense layers planned for one of two nozzle
+    sizes, nor into the body on a layer where it is woven into the dense layers, nor
     into the supports of an object with `support_filament_matching`.
     Thirteen plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
     filament and the same changes as the reference, each flush within
@@ -2046,13 +2046,16 @@ Known gap: typed settings (values are text until a stage needs them).
     anything. 68 plates (U1, U1 with one nozzle for all filaments, P2S, H2D;
     infill first, a soluble filament, own layer heights, rafts, contoured
     tops, ironing): on 66 every filament lays the same to 0.6%, where up to
-    59% was in another, with the same changes and tower. The other two: with
-    three filaments the reference leaves the infill of some objects in their
-    own, by a bracket in the wrong place (it asks whether the walls come
-    before filament 2, not before the layer's last one); and on nozzles of
-    two sizes the supports, here in their object's filament, bring more
-    changes than there. Copies of an object that takes flushes were not
-    compared.
+    59% was in another, with the same changes and tower. On one with three
+    filaments the reference leaves the infill of some objects in their own,
+    by a bracket in the wrong place (it asks whether the walls come before
+    filament 2, not before the layer's last one). The last, a U1 with
+    supports on nozzles of two sizes, has the changes of the reference since
+    supports ask for no filament there either (2026-12-23, below; 32 before
+    for 16), and is one step out in turn over the supports: there the
+    reference gives a layer that needs no filament the last of the layer
+    under it before that one's order is settled, here the one in hand lays
+    it. Copies of an object that takes flushes were not compared.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to
@@ -2802,13 +2805,21 @@ the filament chosen for them, at that nozzle's width for supports: the
 larger one's in slabs that keep the gap to the part over their whole height,
 dense layers of normal and organic supports too. A line too thin for it (the
 top of a support that ends inside a slab, what a slab leaves beside it) is
-laid by the finest nozzle that prints something on that layer. A raft's
+made for the finest nozzle that prints something on that layer. Lines of a
+body no slab was planned for ask for no filament (2026-12-23): their own
+nozzle lays them where it prints something else on the layer, else another
+no finer that lays their height, at the width they were made, and a change
+may be flushed into them by such a one; before, a change was made for them
+alone (34% of the plastic of an H2D's 0.4 + 0.8 mm plate with
+`flush_into_objects` in another filament than the reference's, now 0.5%, and
+4.9%, now 0.5%, without it; eight plates in all, with the reference's changes
+on each). A raft's
 layers are no higher than a nozzle that lays them can (0.56 mm on a U1 with
 a 0.8 mm nozzle first, where the reference has 0.6), and one higher than the
 finer nozzle lays (0.3 mm on an H2D) is all the larger's. Not as the
 reference, which leaves every line without a filament of its own to the tool
 in hand at the first nozzle's width: the first layer (there all of it from
-the first tool), rafts (0.42 mm lines from the 0.8 mm nozzle), and chosen
+the first tool, on a U1 4% of a small plate's plastic), rafts (0.42 mm lines from the 0.8 mm nozzle), and chosen
 filaments' thin lines. Nor does a support's column rise and fall between
 both tools where only its dense layers have a filament, or the body right
 over the gap to the part move up into it. Refused by name there:

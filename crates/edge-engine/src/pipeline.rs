@@ -2718,7 +2718,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &nozzles,
         )?;
         let support_woven = crate::support_filaments::woven(&supports);
-        let support_filament = crate::support_filaments::taken(
+        let support_leans = crate::support_filaments::leaning(
+            &supports,
+            nozzles.first().map_or(&[][..], |own| own.all.as_slice()),
+        );
+        let mut support_filament = crate::support_filaments::taken(
             &mut supports,
             crate::regions::filaments_in(settings),
             crate::support_filaments::weaves_with(
@@ -2753,6 +2757,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             support_lines_of,
         )?
         .filter(|_| support.enabled || raft.is_some());
+        // Matching goes by the filament each line was made for.
+        if matching.is_some() {
+            crate::support_filaments::ask_for_own(&mut support_filament, &support_leans);
+        }
         // Those laid nozzle by nozzle have their layers' heights already.
         if nozzles.is_empty() {
             heights.fit(&mut supports[raft.as_ref().map_or(0, edge_support::Raft::count)..])?;
@@ -3735,6 +3743,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             contours,
             support_group: Vec::new(),
             support_filament,
+            support_leans,
             support_woven,
             matching,
             support_islands,
@@ -3788,7 +3797,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         supports,
         support_islands,
         support_group,
-        support_filament,
+        mut support_filament,
+        support_leans,
         support_woven,
         matching: _,
         support,
@@ -3914,7 +3924,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     }
     // So has a filament only supports are laid in.
+    let leant_on =
+        (support_leans.iter().flatten()).filter_map(|own| own.as_ref().map(|own| own.own));
     let supports_in: BTreeSet<usize> = (support_filament.iter().flatten().copied())
+        .chain(leant_on)
         .filter(|filament| *filament != 0)
         .collect();
     for filament in supports_in {
@@ -3991,6 +4004,31 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             |filament| filament as u32,
         ))
     };
+    // Supports no filament is asked for, on nozzles of two sizes: in
+    // another where what is laid beside them is in one that lays them too.
+    // One copy after another each keeps its own.
+    if sequence.is_some() {
+        crate::support_filaments::ask_for_own(&mut support_filament, &support_leans);
+    }
+    crate::support_filaments::settle_leaning(
+        &mut support_filament,
+        &support_leans,
+        &used,
+        &|index| {
+            let brims = (brims_in.iter().copied().flatten()).filter(|_| index == 0);
+            (0..used.len())
+                .filter(|slot| match &pieces {
+                    Some(pieces) => pieces.needs(index, *slot),
+                    None => {
+                        !walls_by[*slot][index].loops.is_empty()
+                            || !fills_by[*slot][index].is_empty()
+                    }
+                })
+                .map(|slot| used[slot])
+                .chain(brims)
+                .collect()
+        },
+    );
     // The tools: each filament in use once, in order, and the tool each
     // region is printed with.
     let mut tools = used.clone();
@@ -4905,6 +4943,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &supports,
         support_group.clone(),
         support_filament.clone(),
+        support_leans.clone(),
         &settings,
         &group_settings,
     )?;
@@ -4921,6 +4960,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &supports,
         &support_group,
         &support_filament,
+        &support_leans,
         &support_woven,
         &layering.group_of,
         &mut rams,
@@ -5994,6 +6034,8 @@ pub(crate) struct ObjectStage {
     /// The filament each support line is asked to be laid in, from 1, and
     /// 0 where any will do.
     pub(crate) support_filament: Vec<Vec<usize>>,
+    /// What lays those any will do for, on nozzles of two sizes.
+    pub(crate) support_leans: Vec<Vec<Option<crate::support_filaments::Lean>>>,
     /// Which support lines are the body's stripes in woven layers.
     pub(crate) support_woven: Vec<Vec<bool>>,
     /// What `support_filament_matching` goes by, until it is done.

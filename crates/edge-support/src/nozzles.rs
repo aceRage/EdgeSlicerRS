@@ -17,11 +17,13 @@
 //! - A dense layer whose body went into a slab that ends further down is
 //!   laid down to there.
 //!
-//! What is chosen for no nozzle here (`support_filament` 0) is laid by the
-//! part's own filament, and where that lays no line so thin, by the finest
-//! nozzle that has something else to print there. The reference leaves
-//! those lines to whichever filament the layer starts with, as wide as the
-//! first extruder's nozzle asks, whichever lays them.
+//! What is chosen for no nozzle here (`support_filament` 0) is made for the
+//! part's own filament, and where that lays no line so thin, for the finest
+//! nozzle that has something else to print there. No filament is asked for
+//! on its account ([`crate::made_for`]): where that one prints nothing else
+//! on the layer, or a change is flushed there, another lays it. The
+//! reference leaves those lines to whichever filament the layer starts
+//! with, as wide as the first extruder's nozzle asks, whichever lays them.
 
 use edge_clip::Join;
 use edge_config::FloatOrPercent;
@@ -52,7 +54,8 @@ pub struct Nozzle {
 }
 
 impl Nozzle {
-    fn lays(&self, height: f64) -> bool {
+    /// Whether it lays a line `height` mm high.
+    pub fn lays(&self, height: f64) -> bool {
         height >= self.heights.0 - EPSILON && height <= self.heights.1 + EPSILON
     }
 
@@ -98,6 +101,8 @@ pub(crate) struct Line {
     pub flow: Flow,
     /// The filament it is asked for, where that is settled here.
     filament: Option<u32>,
+    /// What marks how it is asked for ([`crate::made_for`]).
+    mark: u32,
 }
 
 impl Line {
@@ -105,7 +110,7 @@ impl Line {
     pub(crate) fn ask(&self, lines: &mut [ExtrusionPath]) {
         if let Some(filament) = self.filament {
             for line in lines {
-                line.part = filament;
+                line.part = filament | self.mark;
             }
         }
     }
@@ -190,6 +195,7 @@ impl Nozzles {
         Ok(Line {
             flow,
             filament: Some(nozzle.filament as u32),
+            mark: 0,
         })
     }
 
@@ -201,12 +207,19 @@ impl Nozzles {
         first_layer: bool,
         settings: &SupportSettings,
     ) -> Result<Line, SupportError> {
-        self.line(
-            self.thin(None, height, self.chosen(kind)),
-            height,
-            first_layer,
-            settings,
-        )
+        let chosen = self.chosen(kind);
+        Ok(Line {
+            mark: match chosen {
+                Some(_) => 0,
+                None => crate::PLANNED,
+            },
+            ..self.line(
+                self.thin(None, height, chosen),
+                height,
+                first_layer,
+                settings,
+            )?
+        })
     }
 
     /// Which of `all` may lay a support of `kind` that goes through layers
@@ -270,6 +283,7 @@ fn plain(settings: &SupportSettings, height: f64, first: bool) -> Result<Line, S
     Ok(Line {
         flow: settings.flow(height, first)?,
         filament: None,
+        mark: 0,
     })
 }
 
@@ -363,16 +377,23 @@ impl Job<'_> {
             Kind::Body if down > 0 => level.slab_by,
             Kind::Body => None,
         });
-        let at = planned.unwrap_or_else(|| {
-            // A part may have its dense layers in a filament of its own.
-            let chosen = match own.filter(|_| kind == Kind::Dense) {
-                Some(own) => (nozzles.all.iter())
-                    .position(|nozzle| nozzle.filament == own.interface_filament),
-                None => nozzles.chosen(kind),
-            };
-            nozzles.thin(Some(layer), height, chosen)
-        });
-        nozzles.line(at, height, first_layer, self.settings)
+        // A part may have its dense layers in a filament of its own.
+        let chosen = match own.filter(|_| kind == Kind::Dense) {
+            Some(own) => {
+                (nozzles.all.iter()).position(|nozzle| nozzle.filament == own.interface_filament)
+            }
+            None => nozzles.chosen(kind),
+        };
+        let at = planned.unwrap_or_else(|| nozzles.thin(Some(layer), height, chosen));
+        Ok(Line {
+            mark: match planned {
+                Some(at) if nozzles.chosen(kind) == Some(at) => 0,
+                Some(_) => crate::PLANNED,
+                None if chosen.is_some() => 0,
+                None => crate::LEANS,
+            },
+            ..nozzles.line(at, height, first_layer, self.settings)?
+        })
     }
 
     /// Folds what a larger nozzle lays in one; `levels` are the supports'
