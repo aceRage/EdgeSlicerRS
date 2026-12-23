@@ -3091,7 +3091,10 @@ A top surface below the last layer
 keeps only its outer wall, as the reference's `only_one_wall_top` does
 (PerimeterGenerator.cpp `split_top_surfaces`); what stands on that surface
 and is too narrow for two walls a side, such as lettering, has none laid
-round it. `only_one_wall_bottom` does the same for a bottom surface above
+round it. The last layer of an object is its own, not the plate's: one
+wall, fill over it by `top_bottom_infill_wall_overlap`, and the sparse
+fill left for `infill_combination` laid together, whatever stands higher
+beside it. `only_one_wall_bottom` does the same for a bottom surface above
 the first layer, and both kinds can be grown (see "Surfaces grown over
 what is beside them" below). Overhangs are measured as the reference
 measures them, at the same places (see "Walls over overhangs" below), walls
@@ -3291,18 +3294,14 @@ Not mended:
   the tower laid as before; a note says so.
 - 2026-12-23, seed 9, 120 cases over eight plates with paint, modifiers,
   supports, High Flow and nozzles of two sizes: 104 the same and 6
-  different, none of them new. Besides `flush_into_objects`:
+  different, none of them new; one, the last layer of an object that is
+  not the tallest, is mended since. Besides `flush_into_objects`:
   - `alternate_extra_wall` lays 14% less solid infill here on two objects in
     two filaments.
   - `default_acceleration` 0 on a P2S still has the walls' and surfaces' own
     accelerations written here, and none there.
   - `sparse_infill_density` 0: the layer time slows each filament's walls by
     other amounts.
-  - `outer_wall_line_width` 0.59 with `only_one_wall_top`: the last layer of
-    an object that is not the tallest on the plate has a thread of gap fill
-    behind its one wall here (0.11 mm wide, 1.3 mm³), and none there. The
-    last layer is the plate's here and the object's there; with both objects
-    as tall it is alike.
   - `layer_time_speed_smoothing` on two shelves spreads a difference that is
     there without it: layers slowed for their time have walls and infill up
     to 8% apart in speed, on one nozzle size too.
@@ -3694,7 +3693,8 @@ the fill from layer to layer in the reference's small language of angles,
 ranges and curves (`calculate_infill_rotation_angle`; `turns.rs`), the
 ironing and the bridges over the fill with it; the old switch
 `rotate_solid_infill_direction`, which 128 of the library's profiles
-still carry, is read as `0,90`. Metres of sparse fill on `steps` at 20%,
+still carry, is read as `0,90`. A share of the height (`+30/50%`) is of
+each object's own. Metres of sparse fill on `steps` at 20%,
 and the share of ours within 0.05 mm of the reference's:
 
 | Pattern, template | C++ slicer / this engine | together |

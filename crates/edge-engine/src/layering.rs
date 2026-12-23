@@ -866,9 +866,12 @@ fn excluded(
 
 /// The group a body is sliced in.
 fn group_of_body(layering: &Layering, own: &[crate::OwnObject], body: &edge_3mf::Body) -> usize {
-    body.part
+    // An object with nothing of its own set has no part to be found by.
+    (body.part)
         .and_then(|(at, _)| own.get(at))
-        .and_then(|object| layering.group_of.get(object.object))
+        .map(|object| object.object)
+        .or(body.object)
+        .and_then(|place| layering.group_of.get(place))
         .copied()
         .unwrap_or(0)
 }
