@@ -177,6 +177,10 @@ pub struct InfillSettings {
     /// Whether a gyroid comes round sooner with height the sparser it is
     /// (`gyroid_optimized`).
     pub gyroid_optimized: bool,
+    /// How a gyroid, TPMS-D or TPMS-FK grows sparser from the part's
+    /// surface inwards (`adaptive_infill_mode`); None for any other
+    /// pattern, and where nothing of it is left open.
+    pub graded: Option<crate::Graded>,
     pub resolution: f64,
     /// The most a group of layers whose sparse fill is laid once may
     /// come to, in mm, where that is done (`infill_combination`, with
@@ -277,6 +281,9 @@ pub struct InfillSettings {
     /// it is not zero (`internal_bridge_angle`); with
     /// `relative_bridge_angle` it turns the direction found instead.
     pub internal_bridge_angle: f64,
+    /// The direction of a bridge over air, in degrees; zero finds each its
+    /// own (`bridge_angle`).
+    pub bridge_angle: f64,
     pub relative_bridge_angle: bool,
     /// Which bridges get a second layer (`enable_extra_bridge_layer`).
     pub extra_bridge_layer: ExtraBridgeLayer,
@@ -461,6 +468,7 @@ impl Default for InfillSettings {
             side_by_side: 1,
             octree_crossing: false,
             gyroid_optimized: false,
+            graded: None,
             resolution: 0.01,
             combination: None,
             steady_direction: false,
@@ -501,6 +509,7 @@ impl Default for InfillSettings {
             internal_bridge_density: 1.0,
             internal_bridge_filter: InternalBridgeFilter::Filter,
             internal_bridge_angle: 0.0,
+            bridge_angle: 0.0,
             relative_bridge_angle: false,
             extra_bridge_layer: ExtraBridgeLayer::None,
             top_ordered: true,
@@ -586,6 +595,47 @@ fn pattern_named(name: &str) -> Option<Pattern> {
         "lockedzag" => Pattern::LockedZag,
         _ => return None,
     })
+}
+
+/// How `adaptive_infill_mode` and its two settings grade a pattern
+/// (Fill.cpp `group_fills`).
+fn graded(settings: &Settings) -> Result<Option<crate::Graded>, ConfigError> {
+    let bad = |key: &str, found: &str, expected: &'static str| ConfigError::BadValue {
+        key: key.into(),
+        found: found.into(),
+        expected,
+    };
+    let mode = match settings.text("adaptive_infill_mode") {
+        None | Some("disabled") => return Ok(None),
+        Some(name) => crate::GradedMode::named(name).ok_or_else(|| {
+            bad(
+                "adaptive_infill_mode",
+                name,
+                "disabled, distance_warp, smooth_blend, stepped_shells, lobes, normal_x, normal_y or normal_z",
+            )
+        })?,
+    };
+    let gradient = match settings.text("adaptive_infill_gradient") {
+        None | Some("linear") => crate::Gradient::Linear,
+        Some("quadratic") => crate::Gradient::Quadratic,
+        Some("exponential") => crate::Gradient::Exponential,
+        Some(name) => {
+            return Err(bad(
+                "adaptive_infill_gradient",
+                name,
+                "linear, quadratic or exponential",
+            ));
+        }
+    };
+    let percent = match settings.float_or_percent("adaptive_infill_interior_density")? {
+        Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => percent,
+        None => 5.0,
+    };
+    Ok(Some(crate::Graded {
+        mode,
+        gradient,
+        interior: f64::from((0.01 * percent.max(1.0)) as f32),
+    }))
 }
 
 impl InfillSettings {
@@ -674,14 +724,6 @@ impl InfillSettings {
         let bottom_surface_density = surface_density("bottom_surface_density", 10.0)?;
         // Asked for and not done: said, never passed over.
         let mut unsupported = Vec::new();
-        if let Some(FloatOrPercent::Value(value) | FloatOrPercent::Percent(value)) =
-            settings.float_or_percent("bridge_angle")?
-            && value != 0.0
-        {
-            unsupported.push(format!(
-                "bridge_angle \"{value}\": each bridge is turned to span its own gap"
-            ));
-        }
         // What the profile asks of a sparse pattern that is not done.
         let side_by_side = match settings.integer("fill_multiline")? {
             None => 1,
@@ -703,15 +745,7 @@ impl InfillSettings {
         } else {
             side_by_side
         };
-        // An octree pattern has its own way of turning back
-        // (FillAdaptive.cpp `multiline_paths`).
         let octree = matches!(pattern, Pattern::AdaptiveCubic | Pattern::SupportCubic);
-        if octree && settings.text("sparse_infill_strategy") == Some("non_crossing") {
-            unsupported.push(
-                "sparse_infill_strategy \"non_crossing\": the lines of adaptive and support cubic cross"
-                    .to_owned(),
-            );
-        }
         // Fill.cpp `group_fills`, "Align infill angle to model".
         let align_to_model = flag("align_infill_direction_to_model", false)?;
         let separated = flag("separated_infills", false)?;
@@ -740,17 +774,13 @@ impl InfillSettings {
             pattern,
             Pattern::ZigZag | Pattern::CrossZag | Pattern::LockedZag
         ) && settings.flag("symmetric_infill_y_axis")? == Some(true);
-        let graded = matches!(pattern, Pattern::Gyroid | Pattern::TpmsD | Pattern::TpmsFk);
         // PrintConfig.hpp `is_adaptive_infill_pattern`: the pattern denser near
         // the part's surface than deep inside it.
-        if graded
-            && let Some(mode) = settings.text("adaptive_infill_mode")
-            && mode != "disabled"
-        {
-            unsupported.push(format!(
-                "adaptive_infill_mode \"{mode}\": the fill is as dense near the part's surface as inside it"
-            ));
-        }
+        let graded = if matches!(pattern, Pattern::Gyroid | Pattern::TpmsD | Pattern::TpmsFk) {
+            graded(settings)?
+        } else {
+            None
+        };
         // Fill.cpp `group_fills`, FillRectilinear.cpp `FillLockedZag`.
         let locked = if pattern == Pattern::LockedZag {
             let nozzle = settings
@@ -918,7 +948,7 @@ impl InfillSettings {
             && settings.text("sparse_infill_strategy") == Some("crossing");
         let non_crossing = match settings.text("sparse_infill_strategy") {
             None | Some("default" | "crossing") => false,
-            Some("non_crossing") => unsupported_pattern.is_none() && !octree,
+            Some("non_crossing") => unsupported_pattern.is_none(),
             Some(other) => {
                 return Err(ConfigError::BadValue {
                     key: "sparse_infill_strategy".into(),
@@ -931,8 +961,7 @@ impl InfillSettings {
         let can_reinforce = pattern != Pattern::LockedZag
             && !octree
             && pattern != Pattern::Lightning
-            && !(graded
-                && (settings.text("adaptive_infill_mode")).is_some_and(|mode| mode != "disabled"));
+            && graded.is_none();
         let reinforcement = {
             let layers = settings.integer("under_top_infill_layers")?.unwrap_or(0);
             let percent = match settings.float_or_percent("under_top_infill_density")? {
@@ -1202,6 +1231,7 @@ impl InfillSettings {
             gyroid_optimized: settings
                 .flag("gyroid_optimized")?
                 .unwrap_or(defaults.gyroid_optimized),
+            graded,
             smooth_factor: match settings.float_or_percent("sparse_infill_smooth_factor")? {
                 Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => {
                     0.01 * percent
@@ -1300,6 +1330,7 @@ impl InfillSettings {
                 }
             },
             internal_bridge_angle: number("internal_bridge_angle", defaults.internal_bridge_angle)?,
+            bridge_angle: number("bridge_angle", defaults.bridge_angle)?,
             relative_bridge_angle: flag("relative_bridge_angle", defaults.relative_bridge_angle)?,
             extra_bridge_layer: match settings.text("enable_extra_bridge_layer") {
                 None => defaults.extra_bridge_layer,
@@ -1564,6 +1595,9 @@ impl InfillSettings {
             into_sparse: scaled(least),
             into_solid: scaled(shell * std::f64::consts::SQRT_2),
             bridge_extra: scaled(self.bridge_expansion_extra),
+            bridge_angle: (self.bridge_angle > 0.0)
+                .then(|| (self.bridge_angle.to_radians(), self.relative_bridge_angle)),
+            align_to_model: self.align_to_model,
             closing: scaled(0.55 * 0.65 * 1.05 * solid.spacing),
             // An empty inside is not filled however small it is
             // (LayerRegion.cpp `process_external_surfaces`).
@@ -1837,7 +1871,11 @@ impl InfillSettings {
             octree_crossing: self.octree_crossing,
             // For a gyroid alone, so that two regions of another pattern
             // that differ in it are still filled as one.
-            gyroid_optimized: self.gyroid_optimized && self.pattern == Pattern::Gyroid,
+            // Nor for one that is graded.
+            gyroid_optimized: self.gyroid_optimized
+                && self.pattern == Pattern::Gyroid
+                && self.graded.is_none(),
+            graded: None,
             octree: None,
             lightning: None,
             solid,
@@ -1858,7 +1896,9 @@ impl InfillSettings {
             top_density: self.top_surface_density,
             bottom_density: self.bottom_surface_density,
             under_top: self.under_top,
-            non_crossing,
+            non_crossing: non_crossing
+                || self.non_crossing
+                    && matches!(self.pattern, Pattern::AdaptiveCubic | Pattern::SupportCubic),
             reinforced: self.reinforcement.map(|how| how.density).filter(|density| {
                 self.can_reinforce && self.sparse_infill_density_percent / 100.0 < *density
             }),
@@ -2655,21 +2695,18 @@ mod tests {
     }
 
     #[test]
-    fn bridge_settings_not_honoured_are_said() {
+    fn a_direction_set_for_bridges_is_read() {
         let read = |json: &str| InfillSettings::from_settings(&Settings::from_json(json).unwrap());
-        assert!(
-            read(
-                r#"{"bridge_angle": "0", "bridge_line_width": "0", "bridge_expansion_extra": "0"}"#
-            )
-            .unwrap()
-            .unsupported
-            .is_empty()
-        );
-        // Bridges over infill are laid at `internal_bridge_angle` now, so
-        // only `bridge_angle` is said.
+        let of = |json: &str| read(json).unwrap().anchoring(0.2).unwrap();
+        assert_eq!(of(r#"{"bridge_angle": "0"}"#).bridge_angle, None);
         let set = read(r#"{"bridge_angle": "30", "internal_bridge_angle": "45"}"#).unwrap();
-        assert_eq!(set.unsupported.len(), 1);
-        assert!(set.unsupported[0].starts_with("bridge_angle \"30\""));
+        assert!(set.unsupported.is_empty(), "{:?}", set.unsupported);
+        assert_eq!(
+            set.anchoring(0.2).unwrap().bridge_angle,
+            Some((30f64.to_radians(), false))
+        );
+        let added = of(r#"{"bridge_angle": "30", "relative_bridge_angle": "1"}"#);
+        assert_eq!(added.bridge_angle, Some((30f64.to_radians(), true)));
         let over = set.over_infill(0.2).unwrap();
         assert_eq!(over.set_angle, Some((45f64.to_radians(), false)));
         let turned = read(r#"{"internal_bridge_angle": "45", "relative_bridge_angle": "1"}"#)
@@ -2922,16 +2959,25 @@ mod tests {
         assert_eq!(density(r#", "sparse_infill_pattern": "gyroid""#), Some(0.4));
         let graded = r#", "sparse_infill_pattern": "gyroid", "adaptive_infill_mode": "lobes""#;
         assert_eq!(density(graded), None);
-        // Which is said, for the patterns that have it alone.
-        let noted = |pattern: &str| {
-            read(&format!(
-                r#", "sparse_infill_pattern": "{pattern}", "adaptive_infill_mode": "lobes""#
-            ))
-            .unsupported
-            .iter()
-            .any(|note| note.starts_with("adaptive_infill_mode \"lobes\""))
-        };
-        assert!(noted("gyroid") && noted("tpmsd") && noted("tpmsfk") && !noted("grid"));
+        // Which is for the patterns that can be graded alone.
+        let own = |more: &str| read(more).graded;
+        for pattern in ["gyroid", "tpmsd", "tpmsfk"] {
+            let set = format!(
+                r#", "sparse_infill_pattern": "{pattern}", "adaptive_infill_mode": "normal_y",
+                "adaptive_infill_gradient": "quadratic",
+                "adaptive_infill_interior_density": "0.5%""#
+            );
+            let how = own(&set).unwrap();
+            assert_eq!(how.mode, crate::GradedMode::Normal(1));
+            assert_eq!(how.gradient, crate::Gradient::Quadratic);
+            // No sparser than 1 %.
+            assert!((how.interior - 0.01).abs() < 1e-8);
+            assert!(read(&set).unsupported.is_empty());
+        }
+        assert!((own(graded).unwrap().interior - 0.05).abs() < 1e-8);
+        assert_eq!(own(r#", "adaptive_infill_mode": "lobes""#), None);
+        let off = r#", "sparse_infill_pattern": "gyroid", "adaptive_infill_mode": "disabled""#;
+        assert_eq!(own(off), None);
         let off = InfillSettings::from_settings(&Settings::from_json("{}").unwrap()).unwrap();
         assert_eq!(off.reinforcement, None);
     }
@@ -2956,8 +3002,13 @@ mod tests {
                 assert!(!params.non_crossing && params.smooth.is_none(), "{pattern}");
             }
         }
-        for pattern in ["gyroid", "adaptivecubic"] {
-            assert!(!read("non_crossing", pattern).unwrap().non_crossing);
+        assert!(!read("non_crossing", "gyroid").unwrap().non_crossing);
+        // An octree's lines turn back in a way of their own, with nothing
+        // to round.
+        for pattern in ["adaptivecubic", "supportcubic"] {
+            let params = read("non_crossing", pattern).unwrap();
+            assert!(params.non_crossing && params.smooth.is_none(), "{pattern}");
+            assert!(!read("default", pattern).unwrap().non_crossing);
         }
         assert!(read("sideways", "grid").is_err());
     }
@@ -2982,9 +3033,8 @@ mod tests {
             assert!((spacing.lines - 4.5).abs() < 1e-9, "{spacing:?}");
             assert_eq!(spacing.overhangs_only, overhangs_only);
             assert!(own.unsupported.is_empty(), "{:?}", own.unsupported);
-            // The lines cross all the same, and that is said.
             let turning = read(pattern, r#", "sparse_infill_strategy": "non_crossing""#);
-            assert_eq!(turning.unsupported.len(), 1, "{:?}", turning.unsupported);
+            assert!(turning.unsupported.is_empty(), "{:?}", turning.unsupported);
             // A width of 0 is the nozzle's own.
             let auto = read(pattern, r#", "sparse_infill_line_width": "0""#);
             let width = Flow::auto_width(0.4);

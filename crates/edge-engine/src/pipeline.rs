@@ -1466,6 +1466,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let turned_by: Vec<f64> = (places.iter())
             .filter_map(|place| turned_by.get(*place).copied())
             .collect();
+        // How far the object standing at a point is turned.
+        let turned_at =
+            |at: Point2| frame_of(&middles, &turned_by, Some(at)).map_or(0.0, |frame| frame.turned);
         // The raft these objects stand on. They are sliced as they would be
         // on the bed, but for their first layer, one like the others, and
         // put over the raft's layers at the end.
@@ -2474,6 +2477,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 outlines[below],
                                 &params,
                                 bore,
+                                &turned_at,
                             )
                             .map_err(|e| e.to_string())?,
                         ),
@@ -2999,11 +3003,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     })
                     .collect::<Result<_, edge_clip::ClipError>>()
                     .map_err(|e| e.to_string())?;
-                let mut anchored = edge_infill::anchor(&surfaces, inside, &carried, anchoring)
-                    .map_err(|e| e.to_string())?;
+                let mut anchored =
+                    edge_infill::anchor(&surfaces, inside, &carried, anchoring, &turned_at)
+                        .map_err(|e| e.to_string())?;
                 // What the walls left to be bridged over a hole that narrows
                 // is a bridge as it stands, walls between it and the rest.
                 if let Some(bore) = &stages[filament].walls.counterbore {
+                    let fixed = |at: Point2| {
+                        let with = stages[filament].infill.align_to_model;
+                        Some(bore.fixed_angle? + if with { turned_at(at) } else { 0.0 })
+                    };
                     for (index, bridged) in bored_by[filament].iter().enumerate().skip(1) {
                         if !bridged.is_empty() {
                             edge_infill::bridge_counterbores(
@@ -3011,7 +3020,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 bridged,
                                 outlines[index - 1],
                                 shells.opening,
-                                bore.fixed_angle,
+                                &fixed,
                                 bore.added_angle,
                             )
                             .map_err(|e| e.to_string())?;
@@ -3098,8 +3107,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             if !stages[slot].infill.align_to_model {
                 return own;
             }
-            let turned = frame_of(&middles, &turned_by, Some(at)).map_or(0.0, |frame| frame.turned);
-            edge_infill::with_the_model(own, turned)
+            edge_infill::with_the_model(own, turned_at(at))
         };
         let hows: Vec<_> = (stages.iter().map(|stage| stage.infill.lightning_how())).collect();
         let worth = edge_infill::worth_bridging(&anchored_by, &beneath, &over_infill)?
@@ -3165,6 +3173,31 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect::<Vec<_>>(),
             &|point| place(Some(point)),
         )?;
+        // The patterns lie by the height over the bed, on a raft too.
+        let lifted: Vec<f64> = tops.iter().map(|top| lift + top).collect();
+        let graded = crate::octrees::grade(
+            &stages.iter().map(|stage| &stage.infill).collect::<Vec<_>>(),
+            &(middles.iter())
+                .map(|&(low, high, origin)| edge_infill::Frame {
+                    origin,
+                    bounds: Some((low, high)),
+                    turned: 0.0,
+                    body: None,
+                })
+                .chain(objects.is_empty().then(|| place(None)))
+                .collect::<Vec<_>>(),
+            &crate::octrees::Layers {
+                surfaces: &anchored_by,
+                worth: &worth,
+                outlines: &outlines,
+                tops: &lifted,
+                floor: min[2].into(),
+            },
+            &(0..layers.len())
+                .map(|index| heights.height_of(index))
+                .collect::<Vec<_>>(),
+            &|point| place(Some(point)),
+        );
         // What laying a layer's fill needs. A sparse pattern is laid
         // through the middle of the object it fills, as in the reference.
         let params_of = |filament: usize,
@@ -3196,6 +3229,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     z: heights.top_of(index),
                 });
             }
+            if let (Some(fields), Some(how)) = (&graded, stages[filament].infill.graded) {
+                params.graded = Some(edge_infill::GradedLayer {
+                    fields: std::sync::Arc::clone(fields),
+                    how,
+                    middle: params.z - 0.5 * heights.height_of(index),
+                });
+            }
             // Branches are of the object's own layers, on a raft too.
             // (The reference counts the raft's in when it lays them, and
             // so lays those of a layer further up.)
@@ -3216,7 +3256,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     middle == frame.origin && frame.bounds == Some((low, high))
                 })
             };
-            Some(crate::connected::Bodies::of(&outlines, &object_of)?)
+            let pieces = |object: Option<usize>| match object {
+                Some(object) => objects
+                    .get(object)
+                    .is_some_and(edge_mesh::split::is_splittable),
+                None => bare.as_ref().is_some_and(edge_mesh::split::is_splittable),
+            };
+            Some(crate::connected::Bodies::of(
+                &outlines, &object_of, &pieces,
+            )?)
         } else {
             None
         };
@@ -4666,8 +4714,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         watch.grouped(&grouped);
     }
     // What the profile asks of the order and is not followed.
-    // What the walls were asked for and do not do goes with these.
-    let mut order_notes = walls.notes(&settings);
+    let mut order_notes: Vec<String> = Vec::new();
     let plate_pattern = (plate_stages.infill.unsupported_pattern.as_ref())
         .map(|pattern| format!("sparse_infill_pattern \"{pattern}\": grid is used in its place"));
     order_notes.extend(size_notes);
@@ -4709,15 +4756,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // What a region's own settings ask of its walls and fill that is not
     // done, said once.
     for (key, own) in keys.iter().zip(&stages) {
-        let Some(region) = regions.own(*key) else {
+        if regions.own(*key).is_none() {
             continue;
-        };
+        }
         let pattern = (own.infill.unsupported_pattern.as_ref()).map(|pattern| {
             format!("sparse_infill_pattern \"{pattern}\": grid is used in its place")
         });
-        let said = (own.walls.notes(&region.settings).into_iter())
-            .chain(own.infill.unsupported.iter().cloned())
-            .chain(pattern);
+        let said = (own.infill.unsupported.iter().cloned()).chain(pattern);
         for note in said {
             let plate_says = order_notes.contains(&note)
                 || plate_stages.infill.unsupported.contains(&note)

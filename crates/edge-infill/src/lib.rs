@@ -10,6 +10,7 @@
 //! turned to cross them, as `PrintObject::bridge_over_infill` does.
 
 mod anchored;
+mod bounce;
 mod bridges;
 mod combine;
 mod concentric;
@@ -18,6 +19,7 @@ mod counterbore;
 mod curves;
 mod cxx_sort;
 mod fill;
+mod graded;
 mod growth;
 mod hooks;
 mod internal_bridges;
@@ -47,6 +49,7 @@ pub use fill::{
     FillError, FillParams, Frame, GapFillTarget, SolidLines, SurfaceCentre, append_parts, fill,
     fill_from, fill_layer, fill_under_tops, fill_within,
 };
+pub use graded::{Graded, GradedFields, GradedLayer, GradedMode, GradedObject, Gradient};
 pub use growth::{Growth, GrowthDirection};
 pub use internal_bridges::{
     BridgeDirection, BridgeTurn, InternalBridgeFilter, OverInfill, WorthBridging,

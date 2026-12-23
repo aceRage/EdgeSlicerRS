@@ -81,6 +81,28 @@ pub(crate) fn copies(lines: Vec<Vec<Point2>>, count: usize, spacing: f64) -> Vec
     all
 }
 
+/// Each straight line `count` times in turn, `spacing` units apart
+/// (FillAdaptive.cpp `crossing_copies`). Unlike [`copies`] moved by the
+/// nearest whole units: two of them at 60 degrees to an outline meet it so
+/// far apart that they are only just joined there.
+pub(crate) fn walls(lines: &[Vec<Point2>], count: usize, spacing: f64) -> Vec<Vec<Point2>> {
+    let mut all = Vec::with_capacity(lines.len() * count);
+    for line in lines {
+        let [a, .., b] = line[..] else { continue };
+        let (x, y) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let long = x.hypot(y);
+        for number in 0..count {
+            let by = (number as f64 - 0.5 * (count as f64 - 1.0)) * spacing;
+            let moved = |p: Point2| Point2 {
+                x: p.x + (-y / long * by).round() as Coord,
+                y: p.y + (x / long * by).round() as Coord,
+            };
+            all.push(vec![moved(a), moved(b)]);
+        }
+    }
+    all
+}
+
 /// Each line `count` times, `spacing` units apart: itself for an odd
 /// count, and closed outlines about it (FillBase.cpp
 /// `multiline_outlines`). Lines that turn back where they would cross
@@ -95,12 +117,8 @@ pub(crate) fn outlines(
     }
     let mut all = Vec::new();
     for by in offsets(count).filter(|by| *by > 0.0) {
-        let by = by * spacing;
-        let ground = edge_clip::thicken_mitred(
-            lines.iter().map(Vec::as_slice),
-            by as Coord,
-            (0.002 * by) as Coord,
-        )?;
+        let by = f64::from((by * spacing) as f32);
+        let ground = edge_clip::thicken_mitred(lines.iter().map(Vec::as_slice), by, 0.002 * by)?;
         for ring in ground.iter().flat_map(edge_geom::ExPolygon::rings) {
             let mut ring = ring.points.clone();
             ring.extend(ring.first().copied());
@@ -113,6 +131,14 @@ pub(crate) fn outlines(
         all = lines;
     }
     Ok(all)
+}
+
+/// Where the closed ones of these lines start.
+pub(crate) fn starts(lines: &[Vec<Point2>]) -> Vec<Point2> {
+    (lines.iter())
+        .filter(|line| line.first() == line.last())
+        .filter_map(|line| line.first().copied())
+        .collect()
 }
 
 /// Puts back together the two pieces of a closed outline that clipping has
@@ -228,6 +254,25 @@ mod tests {
         let laid = copies(vec![ring], 2, 2f64.sqrt() * 2.0);
         assert_eq!(laid[1][0], laid[1][4]);
         assert!((laid[1][0].x - 1_000_000).abs() <= 1 && (laid[1][0].y - 1_000_000).abs() <= 1);
+    }
+
+    /// Two walls at 60 degrees to an outline meet it twice their spacing
+    /// apart, which is just what joins them there: a unit too near and
+    /// they are not.
+    #[test]
+    fn walls_lie_the_nearest_whole_unit_to_their_spacing() {
+        let spacing = 407_079.6;
+        let line = |x: i64, y: i64| vec![Point2 { x: 0, y: 0 }, Point2 { x, y }];
+        let level = walls(&[line(9_000_000, 0)], 2, spacing);
+        assert_eq!(level[0][0].y, -203_540);
+        assert_eq!(level[1][0].y, 203_540);
+        let odd = walls(&[line(0, 9_000_000)], 3, spacing);
+        let xs: Vec<i64> = odd.iter().map(|wall| wall[0].x).collect();
+        assert_eq!(xs, [407_080, 0, -407_080]);
+        // And so do the sides of an outline about a line.
+        let round = outlines(vec![line(9_000_000, 0)], 2, spacing).unwrap();
+        let far = round[0].iter().map(|p| p.y).max();
+        assert_eq!(far, Some(203_540));
     }
 
     #[test]
