@@ -576,24 +576,25 @@ pub fn thicken_round<'a>(
 
 /// The ground within `half_width` of open lines with corners mitred, so
 /// that its edges stay parallel to the lines, and ends rounded, no point
-/// of an arc more than `tolerance` off a true one.
+/// of an arc more than `tolerance` off a true one. Both need not be whole
+/// units: the corners are rounded, not the width.
 pub fn thicken_mitred<'a>(
     lines: impl IntoIterator<Item = &'a [Point2]>,
-    half_width: Coord,
-    tolerance: Coord,
+    half_width: f64,
+    tolerance: f64,
 ) -> Result<Vec<ExPolygon>, ClipError> {
     let lines: Paths64 = lines
         .into_iter()
         .filter(|line| line.len() >= 2)
         .map(|line| line.iter().map(|p| Point64::new(p.x, p.y)).collect())
         .collect();
-    if lines.is_empty() || half_width <= 0 {
+    if lines.is_empty() || half_width <= 0.0 {
         return Ok(Vec::new());
     }
-    let mut offsetter = ClipperOffset::new(3.0, tolerance as f64, false, false);
+    let mut offsetter = ClipperOffset::new(3.0, tolerance, false, false);
     offsetter.add_paths(&lines, JoinType::Miter, EndType::Round);
     offsetter
-        .execute_tree(half_width as f64)
+        .execute_tree(half_width)
         .map(|tree| regions_of(&tree))
         .map_err(ClipError::from)
 }

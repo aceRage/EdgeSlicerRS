@@ -2,14 +2,16 @@
 //! adaptive and support cubic from a tree of cubes, out of its mesh and the
 //! solid fill that is to bridge its sparse fill (PrintObject.cpp
 //! `prepare_adaptive_infill_data`), lightning from branches grown through
-//! its layers (`prepare_lightning_infill_data`).
+//! its layers (`prepare_lightning_infill_data`), and gyroid and its like
+//! that grow sparser inwards from how deep its layers lie
+//! (`prepare_adaptive_infill_fields`).
 
 use std::sync::Arc;
 
 use edge_geom::{ExPolygon, Point2, UNITS_PER_MM};
 use edge_infill::{
-    Frame, InfillSettings, Lightning, LightningHow, LightningObject, OctreeObject, OctreeSpacing,
-    Octrees, Surface, WorthBridging,
+    Frame, GradedFields, GradedMode, GradedObject, InfillSettings, Lightning, LightningHow,
+    LightningObject, OctreeObject, OctreeSpacing, Octrees, Surface, WorthBridging,
 };
 use edge_mesh::Mesh;
 
@@ -43,7 +45,8 @@ pub(crate) fn plant(
     let first = |area: &ExPolygon| area.contour.points.first().copied();
     let mut planted = Vec::new();
     for &(frame, mesh) in objects {
-        let of_it = |area: &ExPolygon| first(area).is_some_and(|point| frame_of(point) == frame);
+        let of_it =
+            |area: &ExPolygon| first(area).is_some_and(|point| frame_of(point).same_object(&frame));
         let mut spacings: Vec<OctreeSpacing> = Vec::new();
         for (own, surfaces) in settings.iter().zip(layers.surfaces) {
             if let Some(spacing) = own.octree_spacing()
@@ -76,31 +79,11 @@ pub(crate) fn plant(
         let spanned = (layers.worth.surfaces(layers.surfaces))
             .filter(|(layer, _, area)| *layer > 0 && of_it(area))
             .map(|(layer, _, area)| {
-                let ring = |points: &[Point2]| -> Vec<[f64; 2]> {
-                    points
-                        .iter()
-                        .map(|p| {
-                            [
-                                (p.x - frame.origin.x) as f64 / UNITS_PER_MM,
-                                (p.y - frame.origin.y) as f64 / UNITS_PER_MM,
-                            ]
-                        })
-                        .collect()
-                };
-                let holes: Vec<_> = area.holes.iter().map(|hole| ring(&hole.points)).collect();
-                let flat =
-                    edge_mesh::primitives::flat_triangles(&ring(&area.contour.points), &holes)
-                        .ok_or(
-                            "a bridge over adaptive cubic infill could not be cut into triangles",
-                        )?;
                 let z = layers.tops[layer - 1];
-                let triangles = flat
-                    .iter()
-                    .map(|corners| corners.map(|[x, y]| [x, y, z]))
-                    .collect();
-                Ok((layer, area.contour.points[0], triangles))
+                let triangles = edge_infill::flat_triangles(area, frame.origin, z);
+                (layer, area.contour.points[0], triangles)
             })
-            .collect::<Result<_, Failure>>()?;
+            .collect();
         planted.push(OctreeObject {
             frame,
             pieces,
@@ -114,6 +97,62 @@ pub(crate) fn plant(
         layers.tops,
         &|point| Some(frame_of(point)),
     )?)))
+}
+
+/// How deep every point of an object is that some region of has its sparse
+/// fill graded by it; None where none has. `heights` are the layers' own
+/// and `tops` their tops over the plate, in mm.
+pub(crate) fn grade(
+    settings: &[&InfillSettings],
+    objects: &[Frame],
+    layers: &Layers<'_>,
+    heights: &[f64],
+    frame_of: &(dyn Fn(Point2) -> Frame + Sync),
+) -> Option<Arc<GradedFields>> {
+    // Full fill is not sparser anywhere.
+    let mode = |own: &InfillSettings| {
+        let open = (0.0..100.0).contains(&own.sparse_infill_density_percent);
+        own.graded.filter(|_| open).map(|how| how.mode)
+    };
+    if settings.iter().all(|own| mode(own).is_none()) {
+        return None;
+    }
+    let graded: Vec<GradedObject<'_>> = (objects.iter())
+        .map(|&frame| {
+            let of_it = |area: &ExPolygon| {
+                (area.contour.points.first())
+                    .is_some_and(|point| frame_of(*point).same_object(&frame))
+            };
+            let mut modes: Vec<GradedMode> = Vec::new();
+            for (own, surfaces) in settings.iter().zip(layers.surfaces) {
+                if let Some(mode) = mode(own)
+                    && !modes.contains(&mode)
+                    && (surfaces.iter().flatten()).any(|surface| of_it(&surface.area))
+                {
+                    modes.push(mode);
+                }
+            }
+            // The tops by adding up the layers, as the reference has them:
+            // a top that lies on the grid is in or out by the last digit.
+            let foot = (layers.tops.first().zip(heights.first()))
+                .map_or(0.0, |(top, height)| top - height);
+            let slices = (layers.outlines.iter().zip(heights))
+                .scan(0.0, |low, (islands, height)| {
+                    let high = *low + height;
+                    let (top, height) = (high + foot, high - *low);
+                    *low = high;
+                    let islands = islands.iter().filter(|area| of_it(area)).collect();
+                    Some((top - height, top, islands))
+                })
+                .collect();
+            GradedObject {
+                frame,
+                slices,
+                modes,
+            }
+        })
+        .collect();
+    Some(Arc::new(GradedFields::of(&graded)))
 }
 
 /// The branches of the objects some region of which lays its sparse fill as
@@ -134,7 +173,7 @@ pub(crate) fn branch(
     let mut grown = Vec::new();
     for &frame in objects {
         let of_it = |area: &ExPolygon| {
-            (area.contour.points.first()).is_some_and(|point| frame_of(*point) == frame)
+            (area.contour.points.first()).is_some_and(|point| frame_of(*point).same_object(&frame))
         };
         let mut own: Vec<LightningHow> = Vec::new();
         for (how, surfaces) in hows.iter().zip(surfaces) {

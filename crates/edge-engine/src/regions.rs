@@ -2059,6 +2059,7 @@ pub(crate) fn support_annotations(
     let mut annotations = edge_support::Annotations {
         enforcers: vec![Vec::new(); planes.len()],
         blockers: vec![Vec::new(); planes.len()],
+        bridges: Vec::new(),
         blocking_volumes: vec![Vec::new(); planes.len()],
         groups: Vec::new(),
     };
@@ -2330,6 +2331,7 @@ pub(crate) mod tests {
             }],
             objects: vec![cube(0.0), cube(15.0)],
             middles: Vec::new(),
+            turns: Vec::new(),
             labels: Vec::new(),
             negatives: vec![Mesh::default(), Mesh::default()],
             brim_ears: Vec::new(),
@@ -2368,6 +2370,7 @@ pub(crate) mod tests {
             own: Vec::new(),
             objects: vec![cube(0.0), cube(15.0)],
             middles: Vec::new(),
+            turns: Vec::new(),
             labels: Vec::new(),
             negatives: vec![Mesh::default(), Mesh::default()],
             brim_ears: Vec::new(),
@@ -3344,6 +3347,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_locked_zigzags_bands_keep_their_widths_where_two_layers_are_laid_as_one() {
+        let cube = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 20.0, 20.0, 6.0]))
+        };
+        let process = r#"{"sparse_infill_pattern": "lockedzag", "sparse_infill_line_width": "0.45",
+            "skin_infill_line_width": "0.5", "skeleton_infill_line_width": "0.6",
+            "layer_height": "0.2", "initial_layer_print_height": "0.2",
+            "infill_combination": "1", "infill_combination_max_layer_height": "0.4"}"#;
+        let sliced = two_of(&cube, &[], &[], Vec::new(), Vec::new(), process);
+        let mut lines = std::collections::BTreeMap::new();
+        for path in sliced.fills_by.iter().flatten().flatten() {
+            if path.role == edge_extrusion::Role::SparseInfill && path.flow.height > 0.3 {
+                *lines
+                    .entry((path.flow.width * 100.0).round() as i64)
+                    .or_insert(0) += 1;
+            }
+        }
+        assert_eq!(lines.into_keys().collect::<Vec<_>>(), [50, 60]);
+    }
+
+    #[test]
     fn an_objects_last_layer_is_laid_as_such_beside_a_taller_one() {
         // 10 mm and 5 mm high: layer 24 is the last of the lower one, and an
         // inner one of the other.
@@ -3487,6 +3511,69 @@ pub(crate) mod tests {
         near(&raised[1], &thin[1], 1e-6);
         // Densest at half height, so that a shift would show.
         assert!(thin[1][20] > 1.15 * thin[1][0]);
+    }
+
+    #[test]
+    fn a_graded_gyroid_is_sparser_inside_each_object() {
+        // Two blocks 24 mm wide and 10 mm high, 30 mm apart.
+        let cube = |x: f32| {
+            let low = 3.6 * x;
+            Mesh::from_triangle_soup(primitives::cuboid(
+                [low, 0.0, 0.0],
+                [low + 24.0, 24.0, 10.0],
+            ))
+        };
+        for mode in [
+            "disabled",
+            "distance_warp",
+            "smooth_blend",
+            "stepped_shells",
+            "lobes",
+        ] {
+            // Outlines that are grown leave the object's bounds.
+            for (raft, grown) in [("0", "0"), ("2", "0"), ("0", "0.1")] {
+                let process = format!(
+                    r#"{{"sparse_infill_pattern": "gyroid", "sparse_infill_density": "30%",
+                        "adaptive_infill_mode": "{mode}", "raft_layers": "{raft}",
+                        "xy_contour_compensation": "{grown}"}}"#
+                );
+                let sliced = two_of(&cube, &[], &[], Vec::new(), Vec::new(), &process);
+                // Half way up, mm of sparse line to the mm² in the middle
+                // 8 mm of a cube, and over the rest of it.
+                let dense = |middle: f64| -> [f64; 2] {
+                    let mut laid = [0.0; 2];
+                    for path in (sliced.fills_by.iter())
+                        .flat_map(|fills| &fills[20..30])
+                        .flatten()
+                    {
+                        if path.role != edge_extrusion::Role::SparseInfill {
+                            continue;
+                        }
+                        for pair in path.points.windows(2) {
+                            let at = |v: i64| edge_geom::unscaled(v);
+                            let off = (at(pair[0].x) - middle)
+                                .abs()
+                                .max((at(pair[0].y) - 12.0).abs());
+                            if off < 12.0 {
+                                laid[usize::from(off > 4.0)] +=
+                                    at(pair[1].x - pair[0].x).hypot(at(pair[1].y - pair[0].y));
+                            }
+                        }
+                    }
+                    [laid[0] / 64.0, laid[1] / (22.0 * 22.0 - 64.0)]
+                };
+                for middle in [12.0, 66.0] {
+                    let [inside, round] = dense(middle);
+                    assert!(round > 0.0);
+                    let sparser = inside < 0.6 * round;
+                    assert_eq!(
+                        sparser,
+                        mode != "disabled",
+                        "{mode} {raft} {grown} {middle}: {inside} {round}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

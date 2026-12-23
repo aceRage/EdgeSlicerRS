@@ -136,6 +136,26 @@ pub(crate) fn build(
     Ok((lines, reaching))
 }
 
+/// What is woven of a layer's dense areas, and those areas without it.
+fn weave(
+    job: &Job<'_>,
+    drawn: &Drawn,
+) -> Result<(crate::interlock::Woven, Vec<ExPolygon>), SupportError> {
+    let settings = job.settings;
+    let mut both: Vec<ExPolygon> = (drawn.roofs.iter().chain(&drawn.lowest_roofs))
+        .cloned()
+        .collect();
+    let woven = crate::interlock::weave(
+        &mut both,
+        &crate::interlock::over(&drawn.under, 0, settings),
+        &drawn.not_woven,
+        0,
+        settings,
+        job.stripe_spacing(settings)?,
+    )?;
+    Ok((woven, both))
+}
+
 /// What of a layer's bodies a larger nozzle lays in one with those under
 /// it (`crate::nozzles`).
 struct Slab {
@@ -154,9 +174,13 @@ fn folded(
     if job.nozzles.is_none() {
         return Ok(None);
     }
+    let woven = (drawn.par_iter())
+        .map(|drawn| Ok(!weave(job, drawn)?.0.is_empty()))
+        .collect::<Result<Vec<_>, SupportError>>()?;
     let piece = |areas: Vec<ExPolygon>| Piece { areas, down: 0 };
-    let mut levels: Vec<Level> = (drawn.iter())
-        .map(|drawn| Level {
+    let mut levels: Vec<Level> = (drawn.iter().zip(woven))
+        .map(|(drawn, woven)| Level {
+            woven,
             feet: piece(drawn.floors.clone()),
             dense: piece(
                 (drawn.roofs.iter().chain(&drawn.lowest_roofs))
@@ -274,21 +298,11 @@ fn toolpaths(
         // Woven for the object as a whole: its stripes are in the object's
         // own filament, whatever a part has the rest of its dense layers in
         // (a limit the reference states in `generate_toolpaths`).
-        let stripe_line = settings.flow(job.layer_height, false)?.scaled_spacing();
-        let mut both: Vec<ExPolygon> = roofs.iter().chain(&lowest).cloned().collect();
-        let woven = crate::interlock::weave(
-            &mut both,
-            &crate::interlock::over(&drawn.under, 0, settings),
-            &drawn.not_woven,
-            0,
-            settings,
-            stripe_line,
-        )?;
+        let (woven, both) = weave(job, drawn)?;
         if !woven.is_empty() {
             roofs = crate::tree::intersection(&roofs, &both)?;
             lowest = crate::tree::intersection(&lowest, &both)?;
-            let flow = settings.flow(job.height_of(whole), first)?;
-            woven.lay(settings, stripe_line, &flow, &mut out)?;
+            woven.lay(settings, &job.stripes(whole, settings)?, &mut out)?;
         }
     }
     for (group, own) in claims.settings.iter().enumerate() {

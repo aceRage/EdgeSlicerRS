@@ -104,6 +104,7 @@ mod tests {
             own: Vec::new(),
             objects: Vec::new(),
             middles: Vec::new(),
+            turns: Vec::new(),
             labels: Vec::new(),
             negatives: Vec::new(),
             brim_ears: Vec::new(),

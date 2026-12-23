@@ -227,6 +227,8 @@ MESHES = {
     "studs": studs(),
     "finetext": finetext(),
     "flare": flare(),
+    # a sloping post and a block that touch: one body of two pieces
+    "abutting": [frustum(120.5, 136, 14, 6, 64, 0, 8), box(126.5, 128, 0, 24, 16, 6)],
 }
 
 SHAPES = {
@@ -235,6 +237,8 @@ SHAPES = {
     "mushroom": [(130.5, 131, 0, 10, 10, 10), (120.5, 121, 10, 30, 30, 4)],
     # a plate, a post on it and a shelf from the post out over the plate
     "shelf": [(115.5, 126, 0, 40, 20, 2), (120.5, 131, 2, 10, 10, 10), (120.5, 131, 12, 30, 10, 3)],
+    # Three blocks that nowhere touch, of different sizes.
+    "islands": [(105.5, 121, 0, 30, 12, 6), (107.5, 137, 0, 13, 9, 6), (149, 118, 0, 21, 26, 6)],
     # a tall thin tower
     "tower": [(132.5, 133, 0, 6, 6, 80)],
     # two posts 30 mm apart and a deck across them

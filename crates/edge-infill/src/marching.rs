@@ -9,11 +9,11 @@ use edge_geom::{Coord, Point2, UNITS_PER_MM};
 /// A corner of the grid is this far from the next, in pixels, and a pixel
 /// this wide in whole units: lines are made of pieces of about 0.4 mm whose
 /// ends are true to 0.004 mm.
-const WINDOW: i64 = 100;
-const PIXEL: i64 = 4000;
+pub(crate) const WINDOW: i64 = 100;
+pub(crate) const PIXEL: i64 = 4000;
 /// How far the lines may be drawn from those pieces, in whole units
 /// (`SCALED_SPARSE_INFILL_RESOLUTION`).
-const TOLERANCE: f64 = 0.04 * UNITS_PER_MM;
+pub(crate) const TOLERANCE: f64 = 0.04 * UNITS_PER_MM;
 
 /// Ways out of a square, as bits.
 const LEFT: u8 = 1;
@@ -21,35 +21,30 @@ const DOWN: u8 = 2;
 const RIGHT: u8 = 4;
 const UP: u8 = 8;
 
-fn fischer_koch(x: f32, y: f32, z: f32) -> f32 {
+pub(crate) fn fischer_koch(x: f32, y: f32, z: f32) -> f32 {
     (2.0 * x).cos() * y.sin() * z.cos()
         + (2.0 * y).cos() * z.sin() * x.cos()
         + (2.0 * z).cos() * x.sin() * y.cos()
 }
 
-/// The field over the area's bounds, `rows` by `cols` pixels.
-struct Field {
-    low: Point2,
-    rows: i64,
-    cols: i64,
-    z: f64,
-    turns: f32,
+/// A field over an area, `rows` by `cols` pixels, whose rings are traced
+/// from corners `window` pixels apart, round where it is above a value.
+pub(crate) struct Raster {
+    pub rows: i64,
+    pub cols: i64,
+    pub window: i64,
+    pub above: f32,
 }
 
-impl Field {
-    fn at(&self, row: i64, col: i64) -> f32 {
-        let turns = f64::from(self.turns);
-        let mm = |at: Coord| at as f64 / UNITS_PER_MM;
-        fischer_koch(
-            (turns * mm(col * PIXEL + self.low.x)) as f32,
-            (turns * mm(row * PIXEL + self.low.y)) as f32,
-            (turns * self.z) as f32,
-        )
-    }
-
-    /// Where the field first comes to nought or above going from one corner
-    /// of a square to the next, one pixel at a time.
-    fn crossing(&self, from: (i64, i64), to: (i64, i64)) -> (i64, i64) {
+impl Raster {
+    /// Where the field first comes to the value or above going from one
+    /// corner of a square to the next, one pixel at a time.
+    fn crossing(
+        &self,
+        value: &impl Fn(i64, i64) -> f32,
+        from: (i64, i64),
+        to: (i64, i64),
+    ) -> (i64, i64) {
         let step = ((to.0 - from.0).signum(), (to.1 - from.1).signum());
         let past = (to.0 + step.0, to.1 + step.1);
         let from = (
@@ -62,7 +57,7 @@ impl Field {
         while left > 0 {
             let half = left / 2;
             let middle = (first.0 + step.0 * half, first.1 + step.1 * half);
-            if self.at(middle.0, middle.1) < 0.0 {
+            if value(middle.0, middle.1) < self.above {
                 first = (middle.0 + step.0, middle.1 + step.1);
                 left -= half + 1;
             } else {
@@ -74,6 +69,101 @@ impl Field {
             first.0 + i64::from(step.0 < 0),
             first.1 + i64::from(step.1 < 0),
         )
+    }
+
+    /// The rings, each corner a row and a column; none of them closed by
+    /// its first corner again. The bounds are never above.
+    pub(crate) fn rings(&self, value: &impl Fn(i64, i64) -> f32) -> Vec<Vec<(i64, i64)>> {
+        if self.rows <= 0 || self.cols <= 0 {
+            return Vec::new();
+        }
+        // One corner more than the bounds have, all round, that is never above.
+        let (rows, cols) = (2 + self.rows / self.window, 2 + self.cols / self.window);
+        let pixel = |row: i64, col: i64| ((row - 1) * self.window, (col - 1) * self.window);
+        let above: Vec<bool> = (0..rows * cols)
+            .map(|at| {
+                let (row, col) = pixel(at / cols, at % cols);
+                (0..self.rows).contains(&row)
+                    && (0..self.cols).contains(&col)
+                    && value(row, col) > self.above
+            })
+            .collect();
+        let above = |row: i64, col: i64| {
+            // The last column's far side is the next row's first, never above.
+            row < rows && col < cols && above[(row * cols + col) as usize]
+        };
+        // The ways the rings leave each square, round what is above to the
+        // left: over a side whose corners go from not above to above, counted
+        // from the top left down, along and up.
+        let mut ways: Vec<u8> = (0..rows * cols)
+            .map(|at| {
+                let (row, col) = (at / cols, at % cols);
+                let a = above(row, col);
+                let b = above(row + 1, col);
+                let c = above(row + 1, col + 1);
+                let d = above(row, col + 1);
+                let way = |from: bool, to: bool, way: u8| if !from && to { way } else { 0 };
+                way(a, b, LEFT) | way(b, c, DOWN) | way(c, d, RIGHT) | way(d, a, UP)
+            })
+            .collect();
+        let next = |ways: u8, came: Option<u8>| match ways {
+            // Two rings pass through the square: keep to one's own.
+            w if w == LEFT | RIGHT => {
+                if came == Some(UP) {
+                    LEFT
+                } else {
+                    RIGHT
+                }
+            }
+            w if w == UP | DOWN => {
+                if came == Some(RIGHT) {
+                    UP
+                } else {
+                    DOWN
+                }
+            }
+            w => w,
+        };
+        let mut rings = Vec::new();
+        let mut start = 0;
+        while start < ways.len() {
+            if ways[start] == 0 {
+                start += 1;
+                continue;
+            }
+            let mut ring = Vec::new();
+            let mut at = start;
+            let mut way = next(ways[at], None);
+            loop {
+                ways[at] &= !way;
+                let (row, col) = (at as i64 / cols, at as i64 % cols);
+                let (top, left) = pixel(row, col);
+                let (a, b) = ((top, left), (top + self.window, left));
+                let (c, d) = (
+                    (top + self.window, left + self.window),
+                    (top, left + self.window),
+                );
+                let (from, to) = match way {
+                    LEFT => (a, b),
+                    DOWN => (b, c),
+                    RIGHT => (c, d),
+                    _ => (d, a),
+                };
+                ring.push(self.crossing(value, from, to));
+                at = match way {
+                    LEFT => at - 1,
+                    DOWN => at + cols as usize,
+                    RIGHT => at + 1,
+                    _ => at - cols as usize,
+                };
+                way = next(ways[at], Some(way));
+                if at == start || way == 0 {
+                    break;
+                }
+            }
+            rings.push(ring);
+        }
+        rings
     }
 }
 
@@ -92,112 +182,35 @@ pub(crate) fn tpms_fk(
     }
     let period =
         f64::from(4.18f32) * spacing * beside as f64 / f64::from((density as f32).min(0.9));
-    let field = Field {
-        low,
+    let raster = Raster {
         rows: (high.y - low.y) / PIXEL,
         cols: (high.x - low.x) / PIXEL,
-        z,
-        turns: (2.0 * std::f64::consts::PI) as f32 / period as f32,
+        window: WINDOW,
+        above: 0.0,
     };
-    if field.rows <= 0 || field.cols <= 0 {
-        return Vec::new();
-    }
-    // One corner more than the bounds have, all round, that is never above.
-    let (rows, cols) = (2 + field.rows / WINDOW, 2 + field.cols / WINDOW);
-    let pixel = |row: i64, col: i64| ((row - 1) * WINDOW, (col - 1) * WINDOW);
-    let above: Vec<bool> = (0..rows * cols)
-        .map(|at| {
-            let (row, col) = pixel(at / cols, at % cols);
-            (0..field.rows).contains(&row)
-                && (0..field.cols).contains(&col)
-                && field.at(row, col) > 0.0
-        })
-        .collect();
-    let above = |row: i64, col: i64| {
-        // The last column's far side is the next row's first, never above.
-        row < rows && col < cols && above[(row * cols + col) as usize]
+    let turns = f64::from((2.0 * std::f64::consts::PI) as f32 / period as f32);
+    let place = |(row, col): (i64, i64)| Point2 {
+        x: col * PIXEL + low.x,
+        y: row * PIXEL + low.y,
     };
-    // The ways the rings leave each square, round what is above to the
-    // left: over a side whose corners go from not above to above, counted
-    // from the top left down, along and up.
-    let mut ways: Vec<u8> = (0..rows * cols)
-        .map(|at| {
-            let (row, col) = (at / cols, at % cols);
-            let a = above(row, col);
-            let b = above(row + 1, col);
-            let c = above(row + 1, col + 1);
-            let d = above(row, col + 1);
-            let way = |from: bool, to: bool, way: u8| if !from && to { way } else { 0 };
-            way(a, b, LEFT) | way(b, c, DOWN) | way(c, d, RIGHT) | way(d, a, UP)
-        })
-        .collect();
-    let next = |ways: u8, came: Option<u8>| match ways {
-        // Two rings pass through the square: keep to one's own.
-        w if w == LEFT | RIGHT => {
-            if came == Some(UP) {
-                LEFT
-            } else {
-                RIGHT
-            }
-        }
-        w if w == UP | DOWN => {
-            if came == Some(RIGHT) {
-                UP
-            } else {
-                DOWN
-            }
-        }
-        w => w,
+    let value = |row: i64, col: i64| {
+        let p = place((row, col));
+        let turned = |at: Coord| (turns * (at as f64 / UNITS_PER_MM)) as f32;
+        fischer_koch(turned(p.x), turned(p.y), (turns * z) as f32)
     };
-    let mut rings = Vec::new();
-    let mut start = 0;
-    while start < ways.len() {
-        if ways[start] == 0 {
-            start += 1;
-            continue;
-        }
-        let mut ring = Vec::new();
-        let mut at = start;
-        let mut way = next(ways[at], None);
-        loop {
-            ways[at] &= !way;
-            let (row, col) = (at as i64 / cols, at as i64 % cols);
-            let (top, left) = pixel(row, col);
-            let (a, b) = ((top, left), (top + WINDOW, left));
-            let (c, d) = ((top + WINDOW, left + WINDOW), (top, left + WINDOW));
-            let (from, to) = match way {
-                LEFT => (a, b),
-                DOWN => (b, c),
-                RIGHT => (c, d),
-                _ => (d, a),
-            };
-            let (row, col) = field.crossing(from, to);
-            ring.push(Point2 {
-                x: col * PIXEL + low.x,
-                y: row * PIXEL + low.y,
-            });
-            at = match way {
-                LEFT => at - 1,
-                DOWN => at + cols as usize,
-                RIGHT => at + 1,
-                _ => at - cols as usize,
-            };
-            way = next(ways[at], Some(way));
-            if at == start || way == 0 {
-                break;
-            }
-        }
-        if ring.len() > 1 {
+    (raster.rings(&value).into_iter())
+        .filter(|ring| ring.len() > 1)
+        .map(|ring| {
+            let mut ring: Vec<Point2> = ring.into_iter().map(place).collect();
             ring.push(ring[0]);
-            rings.push(thinned(&ring, TOLERANCE));
-        }
-    }
-    rings
+            thinned(&ring, TOLERANCE)
+        })
+        .collect()
 }
 
 /// A line with the points left out that it passes within `tolerance` of
 /// without them (MultiPoint.cpp `_douglas_peucker`).
-fn thinned(line: &[Point2], tolerance: f64) -> Vec<Point2> {
+pub(crate) fn thinned(line: &[Point2], tolerance: f64) -> Vec<Point2> {
     let Some(&first) = line.first() else {
         return Vec::new();
     };

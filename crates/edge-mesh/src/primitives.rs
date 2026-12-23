@@ -34,32 +34,6 @@ pub fn cuboid(min: [f32; 3], max: [f32; 3]) -> Vec<Triangle> {
 /// A flat region: its outline (anticlockwise) and holes (clockwise), in mm.
 pub type FlatRegion = (Vec<[f32; 2]>, Vec<Vec<[f32; 2]>>);
 
-/// A flat region cut into triangles by ear cutting, corners in mm. `None`
-/// when it cannot be cut whole.
-pub fn flat_triangles(outline: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) -> Option<Vec<[[f64; 2]; 3]>> {
-    let corners: Vec<[f64; 2]> = (outline.iter().copied())
-        .chain(holes.iter().flatten().copied())
-        .collect();
-    let mut from = 0;
-    let mut ring = |count: usize| -> Option<Vec<u32>> {
-        let first = u32::try_from(from).ok()?;
-        from += count;
-        Some((first..u32::try_from(from).ok()?).collect())
-    };
-    let outline = ring(outline.len())?;
-    let holes = (holes.iter())
-        .map(|hole| ring(hole.len()))
-        .collect::<Option<Vec<_>>>()?;
-    let mut triangles = Vec::new();
-    crate::earcut::triangulate(&outline, &holes, &|v| corners[v as usize], &mut triangles).then(
-        || {
-            (triangles.iter())
-                .map(|corner| corner.map(|v| corners[v as usize]))
-                .collect()
-        },
-    )
-}
-
 /// A flat region raised into a solid from `z0` to `z1` (Emboss.cpp
 /// `polygons2model` with a `ProjectZ`): each region an outline
 /// (anticlockwise) and its holes (clockwise), corners in mm. The caps are

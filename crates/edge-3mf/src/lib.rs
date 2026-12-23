@@ -795,6 +795,23 @@ impl Project {
             .collect()
     }
 
+    /// How far each of those instances is turned about the vertical from
+    /// how its object is modelled, in radians and in the same order: what
+    /// the reference turns fill by to go with the model (Fill.cpp
+    /// `group_fills`, "Align infill angle to model").
+    pub fn instance_turns(&self, plate: Option<usize>) -> Vec<f64> {
+        self.printable(plate)
+            .filter(|(object, _)| {
+                (object.parts.iter())
+                    .any(|part| part.kind == PartKind::Normal && !part.mesh.triangles.is_empty())
+            })
+            .map(|(_, instance)| {
+                let rows = &instance.transform.rows;
+                rows[0][1].atan2(rows[0][0])
+            })
+            .collect()
+    }
+
     /// The volumes cut out of each of those instances (its negative
     /// parts), in the same order and coordinates: an empty mesh for an
     /// instance with none. For what goes by an object's whole surface,

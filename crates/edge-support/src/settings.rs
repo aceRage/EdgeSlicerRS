@@ -334,11 +334,6 @@ impl SupportSettings {
                     "the first layers are supported like the rest",
                 ),
                 (
-                    "bridge_no_support",
-                    &["0"][..],
-                    "bridges are supported like any overhang",
-                ),
-                (
                     "independent_support_layer_height",
                     &["0"][..],
                     "support layers are the part's layers",
@@ -352,12 +347,10 @@ impl SupportSettings {
                 ),
             ] {
                 // Organic trees are built on the part's layers whatever
-                // this says, in the reference too; and bridges are left
-                // unsupported by `max_bridge_length` there, not by this.
-                // The older trees have layers of their own there.
+                // this says, in the reference too. The older trees have
+                // layers of their own there.
                 if match key {
                     "independent_support_layer_height" => style == Style::Tree,
-                    "bridge_no_support" => style.is_tree(),
                     "support_base_pattern" => older.is_some() && text(key) == Some("hollow"),
                     _ => false,
                 } {
@@ -368,16 +361,6 @@ impl SupportSettings {
                 {
                     unsupported.push(format!("{key} \"{value}\": {instead}"));
                 }
-            }
-            // The reference's trees leave out the support under bridges
-            // shorter than this, which needs the walls and the bridges the
-            // fill finds, and is not done here.
-            let bridges = settings.float("max_bridge_length")?.unwrap_or(10.0);
-            if style.is_tree() && bridges > 0.0 {
-                unsupported.push(format!(
-                    "max_bridge_length \"{bridges}\": bridges are held up like any overhang, \
-                     where the reference leaves out the support under one shorter than this"
-                ));
             }
         }
         // A share of full density, written as a percentage.

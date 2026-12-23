@@ -302,6 +302,13 @@ fn a_bambu_filament_at_high_flow_reads_the_high_flow_values() {
         ask(&session, "nozzle_set", args);
     }
     assert_eq!(readers(), (json!([]), json!([1])));
+    // Nozzles that differ, and no map by hand: the slice decides.
+    let known = || ask(&session, "process", json!({ "project": id }))["flows"]["known"].clone();
+    assert_eq!(known(), true);
+    let args = json!({ "project": id, "nozzle": 1, "flow": "Standard" });
+    ask(&session, "nozzle_set", args);
+    assert_eq!(readers(), (json!([]), json!([])));
+    assert_eq!(known(), false);
 }
 
 /// The saved project says the flows itself, so it is sliced the same when

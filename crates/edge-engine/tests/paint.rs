@@ -500,7 +500,7 @@ fn printed_in(set: &str, features: [&str; 2]) -> [Vec<usize>; 2] {
     );
     let mut model = Model::open(&path).unwrap();
     paint_far_side(&mut model, 0);
-    laid_in(&model, set, features)
+    laid_in(model.place(None).unwrap(), set, features)
 }
 
 /// Paints the side of an object that is furthest along X in filament 2.
@@ -522,8 +522,8 @@ fn paint_far_side(model: &mut Model, at: usize) {
 
 /// The filaments (from 1) that lay each feature named in a slice of a model
 /// on a U1 with three filaments, whose process sets `set`.
-fn laid_in(model: &Model, set: &str, features: [&str; 2]) -> [Vec<usize>; 2] {
-    let laid = lines_in(model, set);
+fn laid_in(placed: edge_engine::Loaded, set: &str, features: [&str; 2]) -> [Vec<usize>; 2] {
+    let laid = lines_in(placed, set);
     features.map(|name| {
         let tools: std::collections::BTreeSet<usize> = (laid.keys())
             .filter(|(feature, ..)| feature == name)
@@ -535,7 +535,10 @@ fn laid_in(model: &Model, set: &str, features: [&str; 2]) -> [Vec<usize>; 2] {
 
 /// How long each feature's lines are in a slice as [`laid_in`] makes it, in
 /// mm: by the feature, the filament (from 1) and the layer (from 0).
-fn lines_in(model: &Model, set: &str) -> std::collections::BTreeMap<(String, usize, usize), f64> {
+fn lines_in(
+    placed: edge_engine::Loaded,
+    set: &str,
+) -> std::collections::BTreeMap<(String, usize, usize), f64> {
     use edge_config::{Kind, Settings, Vendor};
     use edge_engine::{Chosen, Overrides, Unwatched};
     let profiles =
@@ -555,7 +558,7 @@ fn lines_in(model: &Model, set: &str) -> std::collections::BTreeMap<(String, usi
         settings: Settings::from_json(set).unwrap(),
         ..Overrides::default()
     };
-    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
+    let job = edge_engine::prepare(placed, &chosen, &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     let gcode = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
     let (mut tool, mut feature, mut layer) = (0, "", 0);
@@ -628,7 +631,11 @@ fn an_objects_own_outer_wall_filament_holds_under_its_paint_beside_another() {
         paint_far_side(&mut model, named);
         // Filament 1 lays the other object's; the paint is on no outer wall.
         assert_eq!(
-            laid_in(&model, "{}", ["Outer wall", "Inner wall"]),
+            laid_in(
+                model.place(None).unwrap(),
+                "{}",
+                ["Outer wall", "Inner wall"]
+            ),
             [vec![1, 3], vec![1, 2]],
             "object {named}"
         );
@@ -640,10 +647,91 @@ fn an_objects_own_outer_wall_filament_holds_under_its_paint_beside_another() {
         model.set_object_settings(None, id, &own).unwrap();
         paint_far_side(&mut model, 1 - named);
         assert_eq!(
-            laid_in(&model, "{}", ["Outer wall", "Inner wall"]),
+            laid_in(
+                model.place(None).unwrap(),
+                "{}",
+                ["Outer wall", "Inner wall"]
+            ),
             [vec![1, 2, 3], vec![1, 2]],
             "beside object {named}"
         );
+    }
+}
+
+/// A model that slicing moves to the middle of the bed takes its paint
+/// along: here one read from beside it, without settings of its own.
+#[test]
+fn paint_goes_to_the_middle_of_the_bed_with_its_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(dir.path(), "cube.stl", &[([0.0; 3], [10.0, 10.0, 2.0])]);
+    let mut model = Model::open(&path).unwrap();
+    paint_far_side(&mut model, 0);
+    let mut placed = model.place(None).unwrap();
+    placed.placed = false;
+    assert_eq!(
+        laid_in(placed, "{}", ["Outer wall", "Inner wall"]),
+        [vec![1, 2], vec![1, 2]]
+    );
+}
+
+/// Every kind of paint stands on its object on each plate, wherever the
+/// plate lies in the project.
+#[test]
+fn paint_is_on_its_object_on_every_plate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(dir.path(), "cube.stl", &[([0.0; 3], [10.0, 10.0, 10.0])]);
+    let mut model = Model::open(&path).unwrap();
+    model.add_plate(Some(&BED)).unwrap();
+    let object = model.objects()[0].id();
+    let part = model.objects()[0].shape().part_ids()[0];
+    let whole = codes(&[(0, "4"), (1, "8"), (2, "4"), (3, "8")]);
+    for kind in [PaintKind::Color, PaintKind::Seam, PaintKind::Supports] {
+        model
+            .set_paint(Some(&BED), object, kind, &[(part, whole.clone())])
+            .unwrap();
+    }
+    let (copy, _) = model.duplicate_plate(Some(&BED), 1).unwrap();
+    let saved = dir.path().join("plates.3mf");
+    let bed = r#"{"printable_area": ["0x0", "200x0", "200x200", "0x200"]}"#;
+    let saving = Saving::Settings {
+        settings: edge_config::Settings::from_json(bed).unwrap(),
+        presets: false,
+    };
+    model.save(&saved, &saving, Some(&BED)).unwrap();
+    let opened = Model::open(&saved).unwrap();
+    let places = |plate: u32| {
+        [
+            model.place(Some(plate)),
+            opened.place(Some(plate)),
+            edge_engine::open(&saved, Some(plate)).unwrap().place(),
+        ]
+        .map(|placed| (plate, placed))
+    };
+    for (plate, placed) in [copy, 1].into_iter().flat_map(places) {
+        let placed = placed.unwrap();
+        let (low, high) = placed.objects[0].bounds().unwrap();
+        assert!(low[0] >= 0.0 && high[0] <= 200.0, "{low:?} {high:?}");
+        let on = |corner: &[f32; 3]| {
+            (0..3).all(|k| (low[k] - 1e-3..=high[k] + 1e-3).contains(&corner[k]))
+        };
+        let supports = &placed.own[0].support_paint;
+        let seams = [&placed.parts[0].enforcers, &placed.parts[0].blockers];
+        let coloured = &placed.painted[0].facets;
+        assert_eq!([supports.len(), seams[0].len(), seams[1].len()], [4, 2, 2]);
+        for (what, corners) in [
+            (
+                "supports",
+                supports.iter().map(|(at, _)| at).collect::<Vec<_>>(),
+            ),
+            ("seams", seams.into_iter().flatten().collect()),
+            (
+                "colour",
+                coloured.iter().map(|facet| &facet.corners).collect(),
+            ),
+        ] {
+            let there = corners.into_iter().flatten().all(on);
+            assert!(there, "{what} on plate {plate}");
+        }
     }
 }
 
@@ -666,21 +754,21 @@ fn paint_takes_the_settings_of_the_object_it_is_on() {
             .collect();
         model.set_object_settings(None, object, &own).unwrap();
         paint_far_side(&mut model, 0);
-        model
+        model.place(None).unwrap()
     };
     let set = r#"{"wall_loops": "4", "sparse_infill_density": "50%"}"#;
     let by_object = lines_in(
-        &painted(&[("wall_loops", "4"), ("sparse_infill_density", "50%")]),
+        painted(&[("wall_loops", "4"), ("sparse_infill_density", "50%")]),
         "{}",
     );
-    assert_eq!(by_object, lines_in(&painted(&[]), set));
+    assert_eq!(by_object, lines_in(painted(&[]), set));
     let inner = |laid: &std::collections::BTreeMap<(String, usize, usize), f64>| -> f64 {
         (laid.iter())
             .filter(|((feature, tool, _), _)| feature == "Inner wall" && *tool == 2)
             .map(|(_, long)| long)
             .sum()
     };
-    let plain = lines_in(&painted(&[]), "{}");
+    let plain = lines_in(painted(&[]), "{}");
     assert!(inner(&by_object) > 1.5 * inner(&plain));
 }
 
@@ -717,10 +805,11 @@ fn colour_on_a_top_goes_as_deep_as_it_is_set_to() {
         model
             .set_paint(None, object, PaintKind::Color, &[(part, top)])
             .unwrap();
-        let found: std::collections::BTreeSet<usize> = (lines_in(&model, set).keys())
-            .filter(|(feature, tool, _)| *tool == 2 && feature != "Prime tower")
-            .map(|(_, _, layer)| *layer)
-            .collect();
+        let found: std::collections::BTreeSet<usize> = (lines_in(model.place(None).unwrap(), set)
+            .keys())
+        .filter(|(feature, tool, _)| *tool == 2 && feature != "Prime tower")
+        .map(|(_, _, layer)| *layer)
+        .collect();
         found.into_iter().collect::<Vec<_>>()
     };
     let shell = r#"{"top_shell_layers": "5", "top_shell_thickness": "0"}"#;
