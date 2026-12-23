@@ -1273,8 +1273,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if let Some(nozzle) = by_nozzle {
         if !painted.is_empty() {
             return Err(
-                "nozzles of two sizes: colour painted on a part is not laid with the \
-                        process of each colour's nozzle yet; no G-code was written"
+                "nozzles with processes of their own: colour painted on a part is not laid \
+                        with the process of each colour's nozzle yet; no G-code was written"
                     .into(),
             );
         }

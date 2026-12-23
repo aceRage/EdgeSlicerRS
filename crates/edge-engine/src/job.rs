@@ -41,6 +41,9 @@ pub struct Overrides {
     /// extruder n + 1's own entry of the printer's lists with a value for
     /// each extruder (`retraction_length`, `nozzle_diameter`).
     pub extruders: Vec<Settings>,
+    /// What is changed of single nozzles' processes, over the project's own
+    /// changes (`nozzle_process_edits`).
+    pub nozzle_edits: crate::NozzleEdits,
     /// The calibration the project was made for, which the slice changes
     /// from layer to layer ([`crate::calib`]); none for any other print.
     pub calibration: Option<crate::calib::CalibParams>,
@@ -476,6 +479,11 @@ fn prepare_at(
     }
     // What was set by hand comes over all of them.
     settings.overlay(&overrides.settings);
+    if !overrides.nozzle_edits.is_empty() {
+        let mut edits = crate::NozzleEdits::of(&settings);
+        edits.overlay(&overrides.nozzle_edits);
+        settings.insert(crate::nozzle_edits::KEY, Value::Many(edits.stored()));
+    }
     // The process's values go by each filament's flow too, where the
     // project says it and the presets came over the project's settings.
     if !flows.is_empty() && (of_nozzles.is_some() || settings.get("filament_volume_type").is_none())

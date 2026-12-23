@@ -475,12 +475,14 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
         })
         // Filled by `crate::nozzle_process` on nozzles of two sizes, and
         // followed there.
+        .filter(|silent| !(by_nozzle && silent.key == "nozzle_region_values"))
+        // Followed, or said there, on any printer with several nozzles.
         .filter(|silent| {
-            !(by_nozzle
-                && matches!(
-                    silent.key,
-                    "nozzle_region_values" | "nozzle_process_presets"
-                ))
+            let several = || {
+                (settings.unnoted("nozzle_diameter"))
+                    .is_some_and(|value| matches!(value, Value::Many(sizes) if sizes.len() > 1))
+            };
+            silent.key != "nozzle_process_presets" || !several()
         })
         .filter_map(|silent| {
             let value = settings.unnoted(silent.key)?;
@@ -941,7 +943,8 @@ mod tests {
         "filament_rack_nozzle_slot",
         "flush_multiplier_fast",
         // Followed or refused on nozzles of two sizes (`crate::nozzle_process`),
-        // said on nozzles of one.
+        // said on nozzles of one; the processes of single nozzles and their
+        // changes followed there too, or said by it.
         "line_width_nozzle_diameter",
         "nozzle_process_edits",
         "nozzle_process_presets",
