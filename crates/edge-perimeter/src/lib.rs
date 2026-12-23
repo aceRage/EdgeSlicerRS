@@ -1090,7 +1090,7 @@ pub fn arachne(
                 .max()
                 .unwrap_or(0);
             if widest > ext_spacing + 2 * tolerance {
-                let nominal = edge_clip::offset(&last, -ext_spacing, Join::MITER)?;
+                let nominal = edge_clip::offset(&last, -(ext_spacing + wall_0_inset), Join::MITER)?;
                 let (mut zone, mut uncovered) = tops_of(&nominal)?;
                 if one_bottom {
                     let bottoms = bottoms_of(&nominal)?;
@@ -1120,19 +1120,20 @@ pub fn arachne(
             if uncovered || !bottoms.is_empty() {
                 // The inner walls go round what is not a top surface, or
                 // where fill takes their place are made for all of it and
-                // cut away over the surface after. Not as the reference with a precise outer wall: it takes
-                // this region in by half of what the outer wall is wider
-                // than its spacing (`offset_ex(.., wall_0_inset)`, 0.02 mm
-                // on a 0.4 mm nozzle), which moves every inner wall on a
-                // layer with a top surface that much away from the outer
-                // wall and from the walls below and above it.
+                // cut away over the surface after. A precise outer wall is set
+                // back out, and the area inside it with it: that is taken off
+                // again, so that the inner walls lie where the full pass puts
+                // them on the layers above and below.
                 let cut_tops = one_wall_top.is_some_and(|(top, _)| top.cut_inner);
                 let reroute = uncovered && !cut_tops;
-                let inner_region = if reroute {
+                let mut inner_region = if reroute {
                     edge_clip::difference(&infill_contour, &tops)?
                 } else {
                     infill_contour.clone()
                 };
+                if wall_0_inset != 0 {
+                    inner_region = edge_clip::offset(&inner_region, wall_0_inset, Join::MITER)?;
+                }
                 let inner = walled(&inner_region, spacing, inner_walls, 0, true)?;
                 let mut inner_paths = inner.toolpaths;
                 // A wall cut for a bottom surface can reach past it: the
@@ -2470,6 +2471,55 @@ mod tests {
                 width
             };
             assert!((apart(&walls) - expected).abs() < 2e-3, "{}", apart(&walls));
+        }
+    }
+
+    #[test]
+    fn a_precise_outer_wall_keeps_the_walls_behind_it_in_place_under_a_top_surface() {
+        // A 40 x 20 mm layer, its right half uncovered: the inner walls on
+        // the covered half lie where they do on a layer with no top surface
+        // (PerimeterGenerator.cpp, `offset_ex(.., wall_0_inset)`). Without
+        // that they are half the outer wall's overlap further out.
+        let layer = [block(0.0, 0.0, 40.0, 20.0)];
+        let (upper, lower) = ([block(0.0, 0.0, 20.0, 20.0)], [block(0.0, 0.0, 40.0, 20.0)]);
+        for cut_inner in [false, true] {
+            let full = Params {
+                precise_outer_wall: true,
+                ..varying(3)
+            };
+            let thinned = Params {
+                one_wall_top: Some(OneWall {
+                    min_width: scaled(0.9),
+                    infill_width: scaled(0.45),
+                    bridge_margin: scaled(1.0),
+                    wall_loops: 3,
+                    overlap_percent: 25.0,
+                    cut_inner,
+                }),
+                ..full
+            };
+            let around = Around {
+                upper: &upper,
+                lower: Some(&lower),
+            };
+            let left = |walls: &Perimeters| {
+                // Walls cut open over the surface are among the lines.
+                let mut left: Vec<Coord> = (walls.loops.iter().map(|wall| &wall.polygon.points))
+                    .chain(walls.gap_fill.iter().map(|path| &path.points))
+                    .map(|points| points.iter().map(|point| point.x).min().unwrap())
+                    .collect();
+                left.sort_unstable();
+                left
+            };
+            let whole = left(&classic(&layer, &full).unwrap());
+            let under = left(&classic_between(&layer, &thinned, Some(around)).unwrap());
+            assert_eq!((whole.len(), under.len()), (3, 3));
+            for (a, b) in whole.iter().zip(&under) {
+                assert!(
+                    unscaled(a - b).abs() < 2e-3,
+                    "{cut_inner}: {whole:?} {under:?}"
+                );
+            }
         }
     }
 
