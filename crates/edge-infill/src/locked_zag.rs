@@ -71,8 +71,12 @@ pub(crate) fn all_sparse(
     // Surfaces that touch are one, across a gap of rounding.
     let near = 10;
     let grown = edge_clip::offset(&areas(true), near, Join::MITER)?;
-    let whole = edge_clip::offset(&grown, -near, Join::MITER)?;
-    let solid = edge_clip::offset(&areas(false), near, Join::MITER)?;
+    // That leaves edges a few nanometres long round every curve, which
+    // point any way at all: moved in by half a line, each is a tooth of
+    // some hundredths of a mm.
+    let smooth = |areas: &[ExPolygon]| edge_clip::simplify_rings(areas, 10 * near);
+    let whole = smooth(&edge_clip::offset(&grown, -near, Join::MITER)?);
+    let solid = smooth(&edge_clip::offset(&areas(false), near, Join::MITER)?);
     Ok((whole.into_iter().map(sparse).collect(), solid))
 }
 
@@ -246,6 +250,30 @@ mod tests {
         assert_eq!(solid(true), 0);
         let [skin, _] = laid(&surfaces, 4, true);
         assert!((skin.iter().flat_map(|path| &path.points)).any(|p| p.x > 50_000_000));
+    }
+
+    #[test]
+    fn surfaces_made_one_keep_their_round_holes() {
+        // As the slicer leaves it: a corner every 0.3 mm, to the nanometre.
+        let ring = |r: f64| -> Polygon {
+            let at = |k: i32| f64::from(k) * std::f64::consts::TAU / 64.0 + 0.013;
+            Polygon {
+                points: (0..64)
+                    .map(|k| Point2::from_mm(20.0 + r * at(k).cos(), 20.0 - r * at(k).sin()))
+                    .collect(),
+            }
+        };
+        let mut plate = square(0.0, 40.0);
+        plate.holes.push(ring(3.247_705));
+        let (whole, _) = all_sparse(&[sparse(plate)]).unwrap();
+        let hole = &whole[0].area.holes[0];
+        assert_eq!(hole.points.len(), 64);
+        // Half a line in, no corner sticks out.
+        let moved = edge_clip::offset(&[whole[0].area.clone()], -200_000, Join::MITER).unwrap();
+        for p in &moved[0].holes[0].points {
+            let r = ((p.x as f64 / 1e6 - 20.0).powi(2) + (p.y as f64 / 1e6 - 20.0).powi(2)).sqrt();
+            assert!((3.443..3.4525).contains(&r), "{r}");
+        }
     }
 
     #[test]
