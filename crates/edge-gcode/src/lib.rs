@@ -1294,6 +1294,8 @@ pub fn write_timed(
             }
             let at = ends[line - 1];
             let lead = at_change - gone(at).unwrap_or(at_change);
+            // The change itself waits for the temperature it prints at.
+            let temperature = (temperature + wanted.preheat_delta).max(0.0);
             slipped.push((
                 at,
                 format!("M104 S{temperature:.0} T{tool} ; preheat T{tool} time: {lead:.0}s\n"),

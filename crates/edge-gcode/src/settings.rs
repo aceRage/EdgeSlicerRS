@@ -479,6 +479,9 @@ pub struct PrintSettings {
     /// (`idle_temperature`; 0, the default, for none).
     pub idle_temperature: Option<f64>,
     pub preheat_time: f64,
+    /// What is added to the temperature it is then heated to
+    /// (`delta_temperature`).
+    pub preheat_delta: f64,
     /// Whether the tool's temperature is waited for after a change.
     pub tool_change_temperature_wait: bool,
     /// One nozzle takes every filament in turn
@@ -872,6 +875,7 @@ impl Default for PrintSettings {
             standby_temperature_delta: None,
             idle_temperature: None,
             preheat_time: 30.0,
+            preheat_delta: 0.0,
             tool_change_temperature_wait: true,
             single_nozzle: true,
             change_on_tower: false,
@@ -1885,6 +1889,7 @@ impl PrintSettings {
             preheat_time: settings
                 .float("preheat_time")?
                 .unwrap_or(defaults.preheat_time),
+            preheat_delta: settings.float("delta_temperature")?.unwrap_or(0.0),
             tool_change_temperature_wait: settings
                 .flag("tool_change_temprature_wait")?
                 .unwrap_or(defaults.tool_change_temperature_wait),

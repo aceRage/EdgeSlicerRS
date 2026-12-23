@@ -2972,6 +2972,20 @@ fn the_next_tool_is_warmed_ahead_of_its_turn() {
         .lines()
         .position(|line| line.starts_with("; Change Tool0 -> Tool1"))
         .unwrap();
+    // By as many degrees more or less as asked for (`delta_temperature`);
+    // the change is told what it prints at.
+    let less = settings.clone().map(|settings| PrintSettings {
+        preheat_delta: -30.0,
+        ..settings
+    });
+    let mut out = Vec::new();
+    write_tools(&mut out, &plan, &less).unwrap();
+    let cooler = String::from_utf8(out).unwrap();
+    assert!(
+        cooler.contains("\nM104 S220 T1 ; preheat T1 time:"),
+        "{cooler}"
+    );
+    assert!(cooler.contains("\nM109 S250 T1\n"), "{cooler}");
     // Before the change, and after the long wall has started.
     let wall_start = text
         .lines()
