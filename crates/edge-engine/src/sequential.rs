@@ -319,6 +319,19 @@ pub(crate) fn validate(
                 .into(),
         );
     }
+    // A shield round everything goes up with the first copy, and the head
+    // would then have to pass over it to the next. The reference does not
+    // look (Print.cpp l.11175 only has skirts round each copy).
+    if order.len() > 1
+        && settings.text("draft_shield") == Some("enabled")
+        && settings.integer("skirt_loops")?.unwrap_or(0) > 0
+    {
+        return Err(
+            "draft_shield with print_sequence \"by object\": the shield would stand in the way \
+             of every copy after the first; no G-code was written"
+                .into(),
+        );
+    }
     Ok(Some(order))
 }
 
@@ -505,6 +518,7 @@ mod tests {
             middles: Vec::new(),
             labels: vec![label(0, "Tall"), label(1, "Short")],
             negatives: vec![Mesh::default(), Mesh::default()],
+            brim_ears: Vec::new(),
             parts: Vec::new(),
             plate: 0,
             first_layer_sequence: Vec::new(),

@@ -902,7 +902,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
     if let Some(first) = sliced.around.first().filter(|first| !first.is_empty()) {
         println!(
             "{skirt_loops} skirt loop(s) on {} layer(s), {} brim loop(s): {:.2} m on the first layer",
-            adhesion.skirt_height.min(layers.len()),
+            adhesion.skirt_layers(layers.len()),
             first.len() - skirt_loops,
             first.iter().map(ExtrusionLoop::length_mm).sum::<f64>() / 1e3,
         );

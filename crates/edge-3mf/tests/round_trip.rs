@@ -576,6 +576,37 @@ fn a_layer_height_profile_is_read_set_and_written_as_the_reference_writes_it() {
     );
 }
 
+#[test]
+fn brim_ears_are_read_where_each_copy_stands() {
+    use std::io::Write;
+    let read = |version: &str| {
+        let mut file = zip::ZipWriter::new_append(Cursor::new(saved(&two_copies()))).unwrap();
+        file.start_file(
+            "Metadata/brim_ear_points.txt",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        write!(file, "{version}object_id=1|1 0 0 4 0 1 0.5 2.5 7\n").unwrap();
+        Project::read(Cursor::new(file.finish().unwrap().into_inner())).unwrap()
+    };
+    let project = read("brim_points_format_version=0\n");
+    assert_eq!(
+        project.instance_brim_ears(Some(0)),
+        [10.0, 20.0].map(|x| vec![([x + 1.0, 10.0, 0.0], 4.0), ([x, 11.0, 0.5], 2.5)])
+    );
+    // Kept through a save, and without a first line taken for version 0,
+    // as the reference takes it; another version is not read.
+    for file in [&project, &read("")] {
+        let again = Project::read(Cursor::new(saved(file))).unwrap();
+        assert_eq!(
+            again.instance_brim_ears(Some(0)),
+            project.instance_brim_ears(Some(0))
+        );
+    }
+    let newer = read("brim_points_format_version=1\n");
+    assert!(newer.instance_brim_ears(None).iter().all(Vec::is_empty));
+}
+
 /// Four parts of one mesh, so of one id in `model_settings.config`: each
 /// keeps its own place, name and filament.
 #[test]

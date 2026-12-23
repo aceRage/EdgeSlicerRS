@@ -339,7 +339,8 @@ pub(crate) fn brim_filament(
     };
     let asked = match brim.brim {
         edge_adhesion::BrimKind::None => false,
-        edge_adhesion::BrimKind::Auto => true,
+        // Ears put by hand have a size of their own.
+        edge_adhesion::BrimKind::Auto | edge_adhesion::BrimKind::Painted => true,
         _ => brim.brim_width > 0.0,
     };
     (asked && (1..=crate::regions::filaments_in(plate)).contains(&chosen)).then_some(chosen)

@@ -1633,11 +1633,16 @@ Known gap: typed settings (values are text until a stage needs them).
     first cuts it where it hangs clear and thins each stretch; and a
     loop no wider than `resolution` is left as made, where the
     reference lays the two points left of it as a line out and back.
-- Skirt and brim: skirt loops around everything, and a brim round the
-  outside of each part, either of the width asked for or, with
-  `brim_type` `auto_brim` (the default), as wide as the reference's rule of
-  thumb says each object needs from its height, footprint, material and
-  print speed.
+- Skirt and brim: skirt loops around everything, up to the top of the
+  print as a wall against draughts with `draft_shield`; and a brim round
+  each part, in its holes or both, of the width asked for or, with
+  `brim_type` `auto_brim` (the default), round the outside as wide as the
+  reference's rule of thumb says each object needs from its height,
+  footprint, material and print speed. `brim_ears` puts a pad at each
+  sharp corner instead, `painted` one wherever the project has a brim ear
+  put by hand. No brim is laid on the first layer of supports or rafts.
+  A shield is refused when several copies are printed one by one, as the
+  head would have to pass over it.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
@@ -2744,7 +2749,7 @@ is read through one reader of the codes (`edge_mesh::selector::code`),
 and paint made with the desktop app's painting tools goes into the model
 (`Model::set_paint`) and is saved as the reference saves it.
 
-Not done in G-code: brims inside holes, draft shields, seams put by Precise Seam
+Not done in G-code: seams put by Precise Seam
 parts (read as helpers, not printed, with a note), a fan speed of its own for bridges over infill, preview pictures in the file
 (thumbnails). A setting that asks for one of these is listed as a
 note when the file is written. A template that needs a variable not
@@ -2882,9 +2887,8 @@ so regions agree in shape and area but not vertex for vertex.
 
 Supports are a first working version, not a port: the gap a normal support
 keeps from a square corner is square (the reference cuts the corner off),
-a support's lines are not sheltered from retraction, bridges are
-supported like any overhang, and where a brim and a support meet on the
-first layer neither gives way. Tree supports
+a support's lines are not sheltered from retraction, and bridges are
+supported like any overhang. Tree supports
 are a port of the reference's organic trees and of its older styles.
 What still differs in the older ones: where two branches run into one can
 be elsewhere, by where an outline starts; they are laid on the part's

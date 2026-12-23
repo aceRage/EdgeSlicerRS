@@ -449,16 +449,16 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
     assert!(!listed(&last, "unread", "unsupported_wall_last"));
     assert_eq!(last["notes"].get("unsupported_wall_last"), None);
     // Read, and not done as asked: followed with the engine's own note.
-    let shield = ask(
+    let each = ask(
         &session,
         "process_set",
-        json!({ "key": "draft_shield", "value": "enabled" }),
+        json!({ "key": "skirt_type", "value": "perobject" }),
     );
     assert!(
-        shield["notes"]["draft_shield"][0]
+        each["notes"]["skirt_type"][0]
             .as_str()
             .unwrap()
-            .contains("the skirt keeps to skirt_height")
+            .contains("one skirt goes round everything")
     );
     // The same is said with the print: the engine's notes, and after
     // them what was set here that the slice never asked for.
@@ -473,7 +473,7 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
         .collect();
     assert!(
         gaps.iter()
-            .any(|gap| gap.contains("the skirt keeps to skirt_height")),
+            .any(|gap| gap.contains("one skirt goes round everything")),
         "{gaps:?}"
     );
     assert!(
