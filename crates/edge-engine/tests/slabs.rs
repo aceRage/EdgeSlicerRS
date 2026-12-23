@@ -117,6 +117,20 @@ fn sliced_in(model: &Model, count: usize, set: &str) -> Result<String, String> {
 
 /// The same, and what the slice notes.
 fn noted(model: &Model, count: usize, set: &str) -> Result<(String, Vec<String>), String> {
+    said(model, count, set).map(|(text, _, notes)| (text, notes))
+}
+
+/// The same, and what it settled by itself and says.
+fn remarked(model: &Model, count: usize, set: &str) -> Result<(String, Vec<String>), String> {
+    said(model, count, set).map(|(text, remarks, _)| (text, remarks))
+}
+
+/// The G-code, the remarks and the notes.
+fn said(
+    model: &Model,
+    count: usize,
+    set: &str,
+) -> Result<(String, Vec<String>, Vec<String>), String> {
     let vendor = Vendor::open(&reference("resources/profiles"), "BBL").unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let filament = preset(Kind::Filament, "Bambu PLA Basic @BBL H2D");
@@ -149,7 +163,8 @@ fn noted(model: &Model, count: usize, set: &str) -> Result<(String, Vec<String>)
     let sliced = edge_engine::slice(job, &Unwatched).map_err(|error| error.to_string())?;
     let notes = sliced.notes().cloned().collect();
     let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
-    Ok((String::from_utf8(gcode.text).unwrap(), notes))
+    let text = String::from_utf8(gcode.text).unwrap();
+    Ok((text, sliced.remarks.clone(), notes))
 }
 
 /// A height a tool lays at, the line height the file gives there for its
@@ -332,26 +347,26 @@ fn a_part_from_both_nozzles_is_no_higher_than_the_finer_lays() {
     model.set_filament(None, object, 1).unwrap();
     let outer = [("outer_wall_filament".into(), Some("2".into()))];
     model.set_object_settings(None, object, &outer).unwrap();
-    let (text, notes) = noted(&model, 2, "{}").unwrap();
+    let (text, notes) = remarked(&model, 2, "{}").unwrap();
     let layers: Vec<(f64, f64)> = (1..=11).map(|at| (f64::from(at) * 0.2, 0.2)).collect();
     is(&laid(&text, 1), &layers);
     // The topmost has but the outer wall and what is inside it.
     assert_eq!(laid(&text, 0).len(), 10);
-    let said = |notes: &[String]| {
+    let says = |notes: &[String]| {
         (notes.iter()).any(|note| {
             note.contains("print the same part")
                 && note.contains("laid 0.2 mm at a time instead of 0.4 mm")
         })
     };
-    assert!(said(&notes), "{notes:?}");
-    let (text, notes) = noted(&model, 2, r#"{"layer_height": "0.12"}"#).unwrap();
+    assert!(says(&notes), "{notes:?}");
+    let (text, notes) = remarked(&model, 2, r#"{"layer_height": "0.12"}"#).unwrap();
     let finer = laid(&text, 1);
     assert!(finer.iter().all(|one| one.1 < 0.28 + 1e-6), "{finer:?}");
     assert!(
         (finer[1..finer.len() - 1].iter()).all(|one| (one.1 - 0.24).abs() < 1e-6),
         "{finer:?}"
     );
-    assert!(!said(&notes), "{notes:?}");
+    assert!(!says(&notes), "{notes:?}");
 }
 
 #[test]

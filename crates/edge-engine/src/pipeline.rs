@@ -2033,7 +2033,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             layer_height,
             names,
         )?;
-        size_notes.extend(merging.notes);
+        let laying_remarks = merging.notes;
         let layings = merging.layings;
         if let Some(layings) = &layings {
             let not_done = |what: &str| {
@@ -3742,6 +3742,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             object_filaments,
             quality_notes,
             size_notes,
+            laying_remarks,
             ironing_notes,
             paint_notes,
             code_notes,
@@ -3794,6 +3795,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         object_filaments,
         mut quality_notes,
         size_notes,
+        laying_remarks,
         ironing_notes,
         paint_notes,
         mut code_notes,
@@ -4617,6 +4619,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let plate_pattern = (plate_stages.infill.unsupported_pattern.as_ref())
         .map(|pattern| format!("sparse_infill_pattern \"{pattern}\": grid is used in its place"));
     order_notes.extend(size_notes);
+    remarks.extend(laying_remarks);
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
     order_notes.extend(ironing_notes);
@@ -5842,6 +5845,8 @@ pub(crate) struct ObjectStage {
     pub(crate) object_filaments: Vec<usize>,
     pub(crate) quality_notes: Vec<String>,
     pub(crate) size_notes: Vec<String>,
+    /// What was settled of how high parts from two nozzles are laid.
+    pub(crate) laying_remarks: Vec<String>,
     pub(crate) ironing_notes: Vec<String>,
     pub(crate) paint_notes: Vec<String>,
     pub(crate) code_notes: Vec<String>,

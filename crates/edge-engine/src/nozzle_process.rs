@@ -2244,7 +2244,7 @@ pub(crate) fn merging_regions(
                 "Filament {} ({} mm nozzle) and filament {} ({} mm nozzle) print the same part: it \
                  is laid {} mm at a time instead of {} mm, as the finer nozzle's lines are at most \
                  {} mm high. To print it in thicker layers, set all its features to filaments of \
-                 the {} mm nozzle.",
+                 the {} mm nozzle",
                 names.of(*walls),
                 size_text(laying.nozzle),
                 names.of(finer),
