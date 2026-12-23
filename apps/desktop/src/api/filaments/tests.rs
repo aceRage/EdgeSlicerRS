@@ -899,6 +899,62 @@ fn where_a_filament_is_used_is_said_before_it_goes_and_undo_brings_it_all_back()
 
 /// What the process preset itself names follows the list too, set over the
 /// preset; one set to no filament stays as it is.
+/// What names a filament the project does not have prints in filament 1 or
+/// in its object's, so it is a use of that one.
+#[test]
+fn what_prints_in_the_first_for_want_of_its_own_filament_uses_the_first() {
+    use edge_engine::{LayerRange, Model};
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let id = in_every_way(&session, dir.path());
+    let edit = |model: &mut Model| {
+        let tower = model.objects()[0].id();
+        let parts = model.objects()[0].shape().part_ids().to_vec();
+        model.set_filament(None, tower, 9).unwrap();
+        (model.set_part_filament(None, tower, &parts, Some(9))).unwrap();
+        let own = [("top_surface_filament".to_owned(), None)];
+        model.set_object_settings(None, tower, &own).unwrap();
+        let range = LayerRange {
+            min_z: 1.0,
+            max_z: 1.4,
+            settings: vec![("extruder".to_owned(), "9".to_owned())],
+        };
+        model.set_height_ranges(None, tower, vec![range]).unwrap();
+        let mut info = model.custom_gcode(None).unwrap().clone();
+        info.items[1].extruder = 9;
+        model.set_custom_gcode(None, info).unwrap();
+    };
+    {
+        let mut state = super::lock(&session.state);
+        let project = &mut state.projects[0];
+        let mut model = project.file.as_ref().unwrap().model.clone();
+        edit(&mut model);
+        assert_eq!(model.filament_count(), 4);
+        project.file = Some(Arc::new(super::File::of(model)));
+        let set = [("support_filament", "9"), ("brim_filament_id", "9")];
+        project.choices.over = set
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .into();
+    }
+    let args = json!({ "project": id, "filament": 1 });
+    let said = ask(&session, "filament_uses", args);
+    let found: Vec<(&str, &str)> = (said["uses"].as_array().unwrap().iter())
+        .map(|one| {
+            let (kind, name) = (one["kind"].as_str(), one["names"][0].as_str());
+            (kind.unwrap(), name.unwrap())
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("object", "Tower"),
+            ("range", "Tower, 1-1.4 mm"),
+            ("process", "Support/raft base"),
+            ("change", "1.2 mm"),
+        ]
+    );
+}
+
 #[test]
 fn what_a_process_preset_names_keeps_its_filament() {
     let preset = edge_config::Settings::from_json(

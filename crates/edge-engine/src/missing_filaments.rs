@@ -51,7 +51,7 @@ const TOWER: &str = "wipe_tower_filament";
 
 /// What a setting that names a filament the project does not have goes to:
 /// filament 1, or 0, what it follows.
-fn instead(key: &str) -> usize {
+pub(crate) fn instead(key: &str) -> usize {
     match key {
         "outer_wall_filament"
         | "top_surface_filament"

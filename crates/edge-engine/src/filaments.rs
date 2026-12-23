@@ -90,6 +90,16 @@ impl Model {
         filament.filter(|filament| *filament <= self.filament_count())
     }
 
+    /// The filament a setting that names `filament` prints in, 0 for what
+    /// it follows: one the project does not have goes to the first or to
+    /// that (`crate::missing_filaments`). `extruder` is a height range's.
+    pub fn filament_named(&self, key: &str, filament: usize) -> usize {
+        if filament > self.filament_count() {
+            return crate::missing_filaments::instead(key);
+        }
+        filament
+    }
+
     /// The filament a part of one of its objects prints in: its own, its
     /// object's or the first, whichever the project has.
     pub fn part_filament(&self, object: &ModelObject, part: &edge_3mf::Part) -> usize {

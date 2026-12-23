@@ -247,12 +247,18 @@ fn uses(
     let mm = |z: f64| (z * 1000.0).round() / 1000.0;
     let set = |pairs: &[(String, String)]| -> Vec<String> {
         (FILAMENT_NUMBERS.iter())
-            .filter(|key| (pairs.iter()).any(|(name, value)| name == *key && number(value) == gone))
+            .filter(|key| {
+                (pairs.iter()).any(|(name, value)| {
+                    name == *key && model.filament_named(key, number(value)) == gone
+                })
+            })
             .map(|key| tr(feature(key)))
             .collect()
     };
     let of = |filament: usize| (filament + usize::from(filament >= gone), filament);
-    // What is set to no filament prints in those the process names.
+    // What is set to no filament, or to one there is none of, prints in
+    // those the process names.
+    let own = |filament: Option<usize>| model.filament_it_has(filament);
     let plain = EVERYWHERE.iter().any(|key| process(key).max(1) == gone);
     let [walls, sparse, solid] = EVERYWHERE.map(|key| after(key).max(1));
     let one = (walls == sparse && walls == solid).then_some(of(walls));
@@ -263,10 +269,10 @@ fn uses(
         let shape = object.shape();
         let printed =
             (shape.parts().iter()).filter(|part| part.kind == edge_engine::PartKind::Normal);
-        if object.filament() == Some(gone)
-            || (object.filament().is_none()
+        if own(object.filament()) == Some(gone)
+            || (own(object.filament()).is_none()
                 && plain
-                && printed.clone().any(|part| part.own_filament.is_none()))
+                && (printed.clone()).any(|part| own(part.own_filament).is_none()))
         {
             objects.push(name.clone());
         }
@@ -301,9 +307,9 @@ fn uses(
         }
         for range in object.layer_ranges() {
             let full = format!("{name}, {}-{} mm", mm(range.min_z), mm(range.max_z));
-            if (range.settings.iter())
-                .any(|(key, value)| key == "extruder" && number(value) == gone)
-            {
+            if (range.settings.iter()).any(|(key, value)| {
+                key == "extruder" && model.filament_named(key, number(value)) == gone
+            }) {
                 ranges.push(full.clone());
             }
             let sets = set(&range.settings);
@@ -338,7 +344,8 @@ fn uses(
     for plate in &plates {
         for item in (model.custom_gcode(*plate).into_iter()).flat_map(|info| &info.items) {
             if item.kind == edge_engine::CustomKind::ToolChange
-                && usize::try_from(item.extruder) == Ok(gone)
+                && usize::try_from(item.extruder)
+                    .is_ok_and(|to| model.filament_named("extruder", to) == gone)
             {
                 let at = format!("{} mm", mm(item.print_z));
                 changes.push(match plate {
@@ -395,10 +402,10 @@ impl Session {
             let value = (settled.as_ref().and_then(|settled| settled.text(key)))
                 .or_else(|| choices.over.get(key).map(String::as_str))
                 .or_else(|| file.settings.as_ref()?.text(key));
-            value.map_or(0, number)
+            file.model.filament_named(key, value.map_or(0, number))
         };
         let less = |old: usize| match old {
-            old if old == gone => 0,
+            old if old == gone || old > count => 0,
             old => old - usize::from(old > gone),
         };
         let preset = self.process_preset(&choices, Some(file));
@@ -681,6 +688,7 @@ impl Session {
                     .map_err(|e| e.to_string())?;
                 // As the engine renumbers the model.
                 wanted.named = renamed(&choices.over, process.as_ref(), &|old| match old {
+                    old if old > count => 0,
                     old if old == gone => into.map_or(0, |into| into - usize::from(into > gone)),
                     old => old - usize::from(old > gone),
                 });

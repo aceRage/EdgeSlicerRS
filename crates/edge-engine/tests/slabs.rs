@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Chosen, FlushBasis, LayerRange, Model, NewPart, Overrides, PartKind, Transform, Unwatched};
+use edge_engine::{
+    Chosen, FlushBasis, LayerRange, Model, NewPart, Overrides, PartKind, Transform, Unwatched,
+};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 fn reference(path: &str) -> PathBuf {
