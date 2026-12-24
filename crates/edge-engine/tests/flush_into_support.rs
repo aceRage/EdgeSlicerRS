@@ -238,7 +238,7 @@ fn nothing_is_flushed_into_a_woven_layer() {
         laid_in(3, &own, more)
     };
     let (on, off) = (woven(""), woven(r#", "flush_into_support": "0""#));
-    assert!((on.notes.iter()).all(|note| !note.contains("interlock")));
+    assert!((on.notes.iter()).all(|note| !note.contains("support_interface_")));
     let taken: Vec<bool> = (on.flushed_on.iter().zip(&off.flushed_on))
         .map(|(on, off)| on + 1.0 < *off)
         .collect();
