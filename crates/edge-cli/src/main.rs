@@ -864,6 +864,10 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         println!("warning: {leaky} layers have open contours; the mesh is not watertight there");
     }
 
+    for warning in &sliced.warnings {
+        println!("warning: {warning}");
+    }
+
     let sample = walls.params(layer_height, false)?;
     let loops = || perimeters.iter().flat_map(|layer| &layer.loops);
     let external = loops().filter(|wall| wall.role == Role::ExternalPerimeter);

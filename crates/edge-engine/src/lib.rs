@@ -76,6 +76,7 @@ mod tac_data;
 mod tool_space;
 mod toolpath;
 mod unfollowed;
+mod warnings;
 
 use std::{error::Error, fmt};
 
@@ -126,6 +127,7 @@ pub use preview::Stroke;
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
 pub use toolpath::{Feature, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};
+pub use warnings::{ThinKind, ThinNotice, Warning};
 
 /// Anything that stops the work, said in words fit to show a person.
 pub type Failure = Box<dyn Error + Send + Sync>;

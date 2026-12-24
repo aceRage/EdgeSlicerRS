@@ -462,6 +462,12 @@ Working:
   `min_bead_width`; thicker walls stay as they are, and so does the first
   layer. With classic walls it brings `detect_thin_wall`. Such lines go no
   faster than `fine_detail_speed`.
+- Two warnings that stop nothing (`edge_engine`'s `Warning`), in the app
+  among a print's problems and on the command line: how many thin features of
+  an object got no line, or one wider than the model, and what would print
+  them thinner (`edge-perimeter`'s `thin`; from 5 mm in all, as
+  ThinFeatures.cpp); and on how many layers support is laid inside the object
+  it holds up (`warnings.rs`; SupportOverlapCheck.cpp).
 - Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`; `edge_engine`'s
   `resin_rim`): an object's last layers are walls alone, as many as asked
   for, closed without a seam gap and with nothing between them, and the
@@ -3813,9 +3819,7 @@ count when nothing else sets it apart from its neighbours. What differs:
   thread over air, which is narrower than a wall's line whatever the wall, and
   holds every overhang wall to `fine_detail_speed` (`ledge`, `bridge_speed`
   90: 50 mm/s there, 90 here).
-- The notice of the thin features a slice widened or left out
-  (ThinFeatures.cpp) is not here, nor is the note of the percentages in
-  millimetres on the process page.
+- The note of the percentages in millimetres on the process page is not here.
 
 ### Surfaces grown over what is beside them
 

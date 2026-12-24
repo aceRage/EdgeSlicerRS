@@ -20,6 +20,7 @@ use edge_tower::{Tower, TowerSettings};
 use rayon::prelude::*;
 
 use crate::features::Features;
+use crate::warnings::Warning;
 use crate::{Failure, Job, Stage, Watcher};
 
 /// How long each stage took.
@@ -283,6 +284,8 @@ pub struct Sliced {
     pub(crate) passes: crate::shared_pass::Passes,
     /// Things settled before slicing that the person should know of.
     pub remarks: Vec<String>,
+    /// What of the print to look at before it is printed.
+    pub warnings: Vec<Warning>,
     /// The calibration sliced for, which the G-code changes from layer
     /// to layer.
     pub calibration: Option<crate::calib::CalibParams>,
@@ -2293,13 +2296,40 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             true => index + 1,
             false => layers.len(),
         };
-        let walled: Vec<(Perimeters, Vec<ExPolygon>)> = (0..used.len() * count)
+        // What of the outlines these walls will not show as they are, by
+        // object (`crate::warnings`).
+        let look = |walls: &WallSettings,
+                    area: &[ExPolygon],
+                    params: &edge_perimeter::Params,
+                    index: usize,
+                    layers: usize|
+         -> Result<Vec<(usize, edge_perimeter::Thin)>, String> {
+            let mut found = Vec::new();
+            for island in area {
+                let thin = walls
+                    .thin_in(std::slice::from_ref(island), params, index, layers)
+                    .map_err(|e| e.to_string())?;
+                let first = island.contour.points.first();
+                let owner = match (middles.is_empty(), first) {
+                    (false, Some(first)) => owner_of(&middles, *first),
+                    _ => 0,
+                };
+                found.extend(thin.into_iter().map(|thin| (owner, thin)));
+            }
+            Ok(found)
+        };
+        #[expect(clippy::type_complexity, reason = "one use, taken apart below")]
+        let walled: Vec<(
+            Perimeters,
+            Vec<ExPolygon>,
+            Vec<(usize, edge_perimeter::Thin)>,
+        )> = (0..used.len() * count)
             .into_par_iter()
             .map(|at| {
                 let (filament, index) = (at / count, at % count);
                 let group = members(filament, index);
                 if group[0] != filament {
-                    return Ok((Perimeters::default(), Vec::new()));
+                    return Ok((Perimeters::default(), Vec::new(), Vec::new()));
                 }
                 if let Some(laid) = slabs
                     .at(filament, index)
@@ -2308,7 +2338,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     // Each slab's walls as high as its layers together, over
                     // what is under the lowest of them (Layer.cpp
                     // `make_merged_perimeters`).
-                    let mut all = Perimeters::default();
+                    let (mut all, mut thin) = (Perimeters::default(), Vec::new());
                     for slab in &laid.slabs {
                         let whole = edge_clip::intersection(share(filament, index), &slab.area)
                             .map_err(|e| e.to_string())?;
@@ -2350,6 +2380,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 upper,
                                 lower: lower.as_deref(),
                             });
+                            let walls = &stages[filament].walls;
+                            thin.extend(look(
+                                walls,
+                                area,
+                                &params,
+                                index,
+                                layers_for(index, last),
+                            )?);
                             let mut made = edge_perimeter::classic_between(area, &params, around)
                                 .map_err(|e| e.to_string())?;
                             circle_marks
@@ -2358,7 +2396,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             all.append(made);
                         }
                     }
-                    return Ok((all, Vec::new()));
+                    return Ok((all, Vec::new(), thin));
                 }
                 let present: Vec<usize> = (group.iter().copied())
                     .filter(|member| !share(*member, index).is_empty())
@@ -2440,7 +2478,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let height = heights.height_of(index);
                 let walls = &stages[lays].walls;
                 let mut made = Perimeters::default();
-                let mut bridged = Vec::new();
+                let (mut bridged, mut thin) = (Vec::new(), Vec::new());
                 for (last, regions) in ends.runs(regions, index) {
                     let mut params = walls
                         .params_at(height, index, layers_for(index, last))
@@ -2516,6 +2554,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         }
                         None => Cow::Borrowed(regions),
                     };
+                    thin.extend(look(
+                        walls,
+                        &walled,
+                        &params,
+                        index,
+                        layers_for(index, last),
+                    )?);
                     let mut own = edge_perimeter::classic_between(&walled, &params, around)
                         .map_err(|e| e.to_string())?;
                     // The walls round a compensated circle are told apart,
@@ -2528,7 +2573,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     made.append(own);
                 }
                 if lent.is_empty() {
-                    return Ok((made, bridged));
+                    return Ok((made, bridged, thin));
                 }
                 let sequence = edge_perimeter::WallSequence::named(
                     (regions_ref.own(keys[lays]))
@@ -2548,11 +2593,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     made.infill_no_overlap = within(&made.infill_no_overlap)?;
                 }
                 let bridged = edge_clip::difference(&bridged, &lent).map_err(|e| e.to_string())?;
-                Ok((made, bridged))
+                Ok((made, bridged, thin))
             })
             .collect::<Result<_, String>>()?;
         let mut walled = walled;
-        for (at, (made, _)) in walled.iter_mut().enumerate() {
+        for (at, (made, _, thin)) in walled.iter_mut().enumerate() {
             // What a slab above has in it lays nothing here. Its walls were
             // worked out all the same: what is inside them says what of the
             // slab is solid.
@@ -2562,6 +2607,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     infill_no_overlap: std::mem::take(&mut made.infill_no_overlap),
                     ..Perimeters::default()
                 };
+                thin.clear();
+            }
+        }
+        let mut thin_of = vec![vec![Vec::new(); count]; middles.len().max(1)];
+        for (at, (_, _, thin)) in walled.iter_mut().enumerate() {
+            for (owner, thin) in std::mem::take(thin) {
+                thin_of[owner][at % count].push(thin);
             }
         }
         let (mut walls_by, mut bored_by): (Vec<Vec<Perimeters>>, Vec<Vec<Vec<ExPolygon>>>) = (
@@ -2570,8 +2622,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         );
         let mut walled = walled.into_iter();
         for _ in 0..used.len() {
-            let (walls, bored): (Vec<Perimeters>, Vec<Vec<ExPolygon>>) =
-                walled.by_ref().take(count).unzip();
+            let (walls, bored): (Vec<Perimeters>, Vec<Vec<ExPolygon>>) = (walled
+                .by_ref()
+                .take(count)
+                .map(|(walls, bored, _)| (walls, bored)))
+            .unzip();
             walls_by.push(walls);
             bored_by.push(bored);
         }
@@ -3038,6 +3093,46 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             raft.as_ref(),
             &nozzles,
         )?;
+        // What to look at before printing, by object, in the heights its
+        // layers have over a raft.
+        let warnings = {
+            let under = raft.as_ref().map_or(0, edge_support::Raft::count);
+            let over = match &raft {
+                Some(raft) => heights.clone().over(raft.heights()),
+                None => heights.clone(),
+            };
+            let top = |index: usize| over.top_of(under + index);
+            let named = |at: usize| {
+                let place = places.get(at).copied().unwrap_or(0);
+                (instance_labels.get(place)).map_or((place, String::new()), |label| {
+                    (label.object, label.name.clone())
+                })
+            };
+            let mut warnings = Vec::new();
+            for (at, layers) in thin_of.iter().enumerate() {
+                let (object, name) = named(at);
+                let notice = crate::warnings::thin(&name, layers, &top)?;
+                warnings.extend(notice.map(|notice| (object, Warning::Thin(notice))));
+            }
+            let inside = crate::warnings::support_inside(
+                &supports[under..],
+                &support_lines_of[under..],
+                &outlines,
+                middles.len().max(1),
+                &|point| match middles.is_empty() {
+                    true => 0,
+                    false => owner_of(&middles, point),
+                },
+            )?;
+            for (at, layers) in inside.iter().enumerate() {
+                if let Some(first) = layers.first() {
+                    let (object, name) = named(at);
+                    let (layers, from) = (layers.len(), top(*first));
+                    warnings.push((object, Warning::SupportInside { name, layers, from }));
+                }
+            }
+            warnings
+        };
         let support_woven = crate::support_filaments::woven(&supports);
         let support_leans = crate::support_filaments::leaning(
             &supports,
@@ -3852,6 +3947,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ironing_notes,
             paint_notes,
             code_notes,
+            warnings,
             times: [
                 slice_time,
                 cut_time,
@@ -3905,6 +4001,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         ironing_notes,
         paint_notes,
         mut code_notes,
+        warnings,
         times:
             [
                 slice_time,
@@ -6082,6 +6179,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         entries,
         passes,
         remarks,
+        warnings: crate::warnings::once_each(warnings),
         calibration,
         timings: Timings {
             slice: slice_time,
@@ -6181,6 +6279,9 @@ pub(crate) struct ObjectStage {
     pub(crate) ironing_notes: Vec<String>,
     pub(crate) paint_notes: Vec<String>,
     pub(crate) code_notes: Vec<String>,
+    /// What to look at before printing, with the object in the project
+    /// each is about.
+    pub(crate) warnings: Vec<(usize, Warning)>,
     /// Slicing, cutting, painting, walls, supports, telling surfaces
     /// apart, and fill with them.
     pub(crate) times: [Duration; 7],

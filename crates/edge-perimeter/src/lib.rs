@@ -17,6 +17,7 @@ mod counterbore;
 mod cut;
 mod extra;
 mod settings;
+mod thin;
 
 use std::ops::Range;
 
@@ -29,6 +30,7 @@ use edge_geom::{Coord, ExPolygon, scaled, unscaled};
 pub use counterbore::{Counterbore, CounterboreMode, Counterbores, split_counterbores};
 pub use cut::WallSequence;
 pub use settings::{ArachneSettings, FineDetail, FuzzySettings, WallSettings};
+pub use thin::{Spot, Thin};
 
 /// How much of its spacing an external wall may lose before a narrow island
 /// gets a thinner wall instead (PerimeterGenerator.cpp).
@@ -563,12 +565,7 @@ pub fn classic_between(
     // Loops keep their full spacing; this smaller figure only decides when
     // an area is too narrow to take another loop at all.
     let min_spacing = (spacing as f64 * (1.0 - INSET_OVERLAP_TOLERANCE)) as Coord;
-    let ext_min_spacing_smaller =
-        (ext_spacing as f64 * (1.0 - SMALLER_EXT_INSET_OVERLAP_TOLERANCE)) as Coord;
-    let narrow_flow = params.outer.with_width(
-        params.outer.width - 0.5 * SMALLER_EXT_INSET_OVERLAP_TOLERANCE * params.outer.spacing,
-    )?;
-    let narrow_area = unscaled(ext_width + ext_min_spacing_smaller) * NARROW_LOOP_LENGTH_THRESHOLD;
+    let (narrow_flow, ext_min_spacing_smaller, narrow_area) = narrow_loop(params)?;
 
     let fuzzed = Fuzzed::new(params, around.as_ref())?;
     let mut result = Perimeters::default();
@@ -924,6 +921,52 @@ pub fn classic_between(
 /// cutting it (`thick_polyline_to_multi_path`).
 const LOOP_WIDTH_TOLERANCE: Coord = 50_000;
 
+/// What `edge_arachne` walls a layer by.
+fn arachne_params(
+    params: &Params,
+    tuning: &ArachneParams,
+    bead_width_0: Coord,
+    inset_count: usize,
+    wall_0_inset: Coord,
+    second_pass: bool,
+) -> edge_arachne::Params {
+    edge_arachne::Params {
+        bead_width_0,
+        bead_width_x: params.inner.scaled_spacing(),
+        inset_count,
+        wall_0_inset,
+        layer_height: params.outer.height,
+        min_bead_width: tuning.min_bead_width,
+        min_feature_size: tuning.min_feature_size,
+        thin_bead_width: tuning.thin_bead_width,
+        thin_feature_size: tuning.thin_feature_size,
+        min_odd_wall_width: tuning.min_odd_wall_width,
+        min_even_wall_width: tuning.min_even_wall_width,
+        min_length_factor: tuning.min_length_factor,
+        wall_transition_length: tuning.wall_transition_length,
+        wall_transition_angle: tuning.wall_transition_angle,
+        wall_transition_filter_deviation: tuning.wall_transition_filter_deviation,
+        wall_distribution_count: tuning.wall_distribution_count,
+        is_top_or_bottom_layer: tuning.is_top_or_bottom_layer,
+        keep_last_printed_line: !second_pass,
+        wall_maximum_resolution: tuning.wall_maximum_resolution,
+        wall_maximum_deviation: tuning.wall_maximum_deviation,
+    }
+}
+
+/// The flow a short island too narrow for a full-width wall is walled in,
+/// how near two lines come in the test for one, and the area below which an
+/// island is short, in mm².
+fn narrow_loop(params: &Params) -> Result<(Flow, Coord, f64), Error> {
+    let tight = (params.outer.scaled_spacing() as f64 * (1.0 - SMALLER_EXT_INSET_OVERLAP_TOLERANCE))
+        as Coord;
+    let flow = params.outer.with_width(
+        params.outer.width - 0.5 * SMALLER_EXT_INSET_OVERLAP_TOLERANCE * params.outer.spacing,
+    )?;
+    let area = unscaled(params.outer.scaled_width() + tight) * NARROW_LOOP_LENGTH_THRESHOLD;
+    Ok((flow, tight, area))
+}
+
 /// Walls of changing width for one layer's regions: as many as fit
 /// wherever the region is measured, up to `wall_loops`
 /// (`PerimeterGenerator::process_arachne`, PerimeterGenerator.cpp).
@@ -967,31 +1010,15 @@ pub fn arachne(
                   inset_count: usize,
                   wall_0_inset: Coord,
                   second_pass: bool| {
-        edge_arachne::generate(
-            outline,
-            &edge_arachne::Params {
-                bead_width_0,
-                bead_width_x: spacing,
-                inset_count,
-                wall_0_inset,
-                layer_height: height,
-                min_bead_width: tuning.min_bead_width,
-                min_feature_size: tuning.min_feature_size,
-                thin_bead_width: tuning.thin_bead_width,
-                thin_feature_size: tuning.thin_feature_size,
-                min_odd_wall_width: tuning.min_odd_wall_width,
-                min_even_wall_width: tuning.min_even_wall_width,
-                min_length_factor: tuning.min_length_factor,
-                wall_transition_length: tuning.wall_transition_length,
-                wall_transition_angle: tuning.wall_transition_angle,
-                wall_transition_filter_deviation: tuning.wall_transition_filter_deviation,
-                wall_distribution_count: tuning.wall_distribution_count,
-                is_top_or_bottom_layer: tuning.is_top_or_bottom_layer,
-                keep_last_printed_line: !second_pass,
-                wall_maximum_resolution: tuning.wall_maximum_resolution,
-                wall_maximum_deviation: tuning.wall_maximum_deviation,
-            },
-        )
+        let made = arachne_params(
+            params,
+            tuning,
+            bead_width_0,
+            inset_count,
+            wall_0_inset,
+            second_pass,
+        );
+        edge_arachne::generate(outline, &made)
     };
     // One wall over top surfaces needs a wall to give up and the layers
     // next to this one to tell a top surface by.

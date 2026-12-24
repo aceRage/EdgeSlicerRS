@@ -180,6 +180,11 @@ pub struct FineDetail {
 }
 
 impl FineDetail {
+    pub(crate) const FINE_TEXT: Self = Self {
+        line_percent: 45.0,
+        feature_percent: 15.0,
+    };
+
     /// What the settings ask for: a named level means the same whatever
     /// the two raw values say, which only `custom` reads (FineDetail.cpp
     /// `floors`).
@@ -204,7 +209,7 @@ impl FineDetail {
         Ok(match settings.text("fine_detail") {
             None | Some("off") => None,
             Some("balanced") => Some(level(60.0, 0.0)),
-            Some("fine_text") => Some(level(45.0, 15.0)),
+            Some("fine_text") => Some(Self::FINE_TEXT),
             Some("custom") => Some(custom),
             Some(other) => {
                 return Err(ConfigError::BadValue {

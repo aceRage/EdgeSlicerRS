@@ -19,7 +19,7 @@ pub mod stitch;
 mod toolpaths;
 mod transitions;
 
-pub use toolpaths::{Error, Params, Walls, generate};
+pub use toolpaths::{Error, Params, Walls, generate, thinnest};
 
 use edge_geom::{Coord, Point2};
 

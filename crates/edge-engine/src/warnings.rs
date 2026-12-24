@@ -1,0 +1,454 @@
+//! What the person should look at before printing, that does not stop a
+//! slice: parts of an object its walls leave out or lay bolder than the
+//! model has them (ThinFeatures.cpp), and support laid through the object it
+//! holds up (Support/SupportOverlapCheck.cpp). Nothing of the print is laid
+//! any differently for them.
+
+use edge_clip::ClipError;
+use edge_extrusion::ExtrusionPath;
+use edge_geom::{Coord, ExPolygon, Point2, scaled, unscaled};
+use edge_perimeter::{Spot, Thin};
+use rayon::prelude::*;
+
+/// Less length than this in an object is not worth a word, in mm
+/// (`thin_feature_min_total_length`).
+const WORTH_SAYING: f64 = 5.0;
+
+/// A layer's supports count as inside the object from this much of them, in
+/// mm² (`MIN_AREA_MM2`), so far inside its outline, in mm (`INSET_MM`).
+const INSIDE_FROM: f64 = 0.05;
+const INSET: f64 = 0.005;
+
+/// Something to look at before printing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Warning {
+    Thin(ThinNotice),
+    /// Support laid inside the object called `name` on so many layers, the
+    /// lowest at `from` mm (`support_overlap::Report`).
+    SupportInside {
+        name: String,
+        layers: usize,
+        from: f64,
+    },
+}
+
+/// What of an object is thinner than its walls can follow
+/// (`ThinFeatureSummary`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThinNotice {
+    pub name: String,
+    /// What gets no line, and what a line wider than itself.
+    pub skipped: ThinKind,
+    pub widened: ThinKind,
+    /// `fine_detail` at fine text would print it thinner, and so would
+    /// `detect_thin_wall`.
+    pub finer_helps: bool,
+    pub thin_walls_help: bool,
+}
+
+/// One of the two (`ThinFeatureKind`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThinKind {
+    /// How many there are: what lies one over another on the layers in turn
+    /// is one.
+    pub count: usize,
+    /// How long they are, all layers together, in mm.
+    pub length: f64,
+    /// How narrow the narrowest is, in mm.
+    pub from: f64,
+    /// The widest that gets no line, or the widest line laid, in mm.
+    pub limit: f64,
+    /// The top of the layer the longest piece of the largest one is on.
+    pub at: f64,
+}
+
+impl ThinKind {
+    fn worth_saying(&self) -> bool {
+        self.count > 0 && self.length >= WORTH_SAYING
+    }
+}
+
+impl Warning {
+    /// The warning in the words `tr` has for each of the reference's.
+    pub fn said_in(&self, tr: &dyn Fn(&str) -> String) -> String {
+        match self {
+            Self::Thin(notice) => notice.said_in(tr),
+            Self::SupportInside { name, layers, from } => fill(
+                &tr(
+                    "Object %1%: support overlaps the model on %2% layer(s) from a height of %3% mm. \
+                     The support prints inside the part there; please check those layers in the preview.",
+                ),
+                &[
+                    name,
+                    &layers.to_string(),
+                    &((from * 100.0).round() / 100.0).to_string(),
+                ],
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for Warning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said_in(&|text| text.to_owned()))
+    }
+}
+
+/// `text` with its `%1%` and on filled in.
+fn fill(text: &str, with: &[&str]) -> String {
+    (with.iter().enumerate()).fold(text.to_owned(), |text, (at, with)| {
+        text.replace(&format!("%{}%", at + 1), with)
+    })
+}
+
+impl ThinNotice {
+    /// ThinFeatures.cpp `thin_feature_notice`.
+    fn said_in(&self, tr: &dyn Fn(&str) -> String) -> String {
+        let mm = |value: f64| format!("{value:.2}");
+        let (wide, out) = (&self.widened, &self.skipped);
+        let (says_wide, says_out) = (wide.worth_saying(), out.worth_saying());
+        let mut text = format!("{}: ", self.name);
+        let count = out.count.to_string();
+        if says_wide {
+            text += &match wide.count {
+                1 => fill(
+                    &tr("1 thin feature (%1% mm) was printed wider than the model, at %2% mm"),
+                    &[&mm(wide.from), &mm(wide.limit)],
+                ),
+                many => fill(
+                    &tr(
+                        "%1% thin features (down to %2% mm) were printed wider than the model, at %3% mm",
+                    ),
+                    &[&many.to_string(), &mm(wide.from), &mm(wide.limit)],
+                ),
+            };
+            if says_out {
+                text += &match out.count {
+                    1 => fill(
+                        &tr("; 1 thinner than %1% mm was skipped"),
+                        &[&mm(out.limit)],
+                    ),
+                    _ => fill(
+                        &tr("; %1% thinner than %2% mm were skipped"),
+                        &[&count, &mm(out.limit)],
+                    ),
+                };
+            }
+        } else {
+            text += &match out.count {
+                1 => fill(
+                    &tr("1 thin feature thinner than %1% mm was not printed"),
+                    &[&mm(out.limit)],
+                ),
+                _ => fill(
+                    &tr("%1% thin features thinner than %2% mm were not printed"),
+                    &[&count, &mm(out.limit)],
+                ),
+            };
+        }
+        text.push('.');
+        if self.finer_helps {
+            text.push(' ');
+            text += &tr(match self.thin_walls_help {
+                true => {
+                    "Set Fine detail to Fine text, or turn on Detect thin wall, to print them thinner."
+                }
+                false => "Set Fine detail to Fine text to print them thinner.",
+            });
+        }
+        let largest = if says_out { out } else { wide };
+        text.push(' ');
+        text += &fill(&tr("Largest at Z %1% mm."), &[&mm(largest.at)]);
+        text
+    }
+}
+
+/// What an object's walls left out or widened, layer by layer: `layers` in
+/// their order, `top` how high each one's top is (`summarize_thin_features`).
+/// Nothing where it is not worth a word.
+pub(crate) fn thin(
+    name: &str,
+    layers: &[Vec<Thin>],
+    top: &dyn Fn(usize) -> f64,
+) -> Result<Option<ThinNotice>, ClipError> {
+    let all = || layers.iter().flatten();
+    let from = |narrowest: &dyn Fn(&Thin) -> f64| {
+        (all().map(narrowest))
+            .filter(|from| *from > 0.0)
+            .reduce(f64::min)
+            .unwrap_or(0.0)
+    };
+    let notice = ThinNotice {
+        name: name.to_owned(),
+        skipped: ThinKind {
+            from: from(&|thin| thin.skipped_from),
+            ..stacked(layers, &|thin| &thin.skipped, top)?
+        },
+        widened: ThinKind {
+            from: from(&|thin| thin.widened_from),
+            ..stacked(layers, &|thin| &thin.widened, top)?
+        },
+        finer_helps: all().any(|thin| thin.finer_helps),
+        thin_walls_help: all().any(|thin| thin.thin_walls_help),
+    };
+    Ok((notice.skipped.worth_saying() || notice.widened.worth_saying()).then_some(notice))
+}
+
+type Box2 = [Coord; 4];
+
+fn bounds(shape: &ExPolygon) -> Box2 {
+    let start = [Coord::MAX, Coord::MAX, Coord::MIN, Coord::MIN];
+    (shape.contour.points.iter()).fold(start, |[x0, y0, x1, y1], at| {
+        [x0.min(at.x), y0.min(at.y), x1.max(at.x), y1.max(at.y)]
+    })
+}
+
+fn meet(a: &Box2, b: &Box2) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
+/// Pieces over one another on layers in turn made one (`summarize_kind`).
+fn stacked(
+    layers: &[Vec<Thin>],
+    of: &dyn Fn(&Thin) -> &Vec<Spot>,
+    top: &dyn Fn(usize) -> f64,
+) -> Result<ThinKind, ClipError> {
+    struct Node<'a> {
+        layer: usize,
+        spot: &'a Spot,
+        bounds: Box2,
+        parent: usize,
+    }
+    fn root(nodes: &[Node<'_>], mut at: usize) -> usize {
+        while nodes[at].parent != at {
+            at = nodes[at].parent;
+        }
+        at
+    }
+    let mut nodes: Vec<Node<'_>> = Vec::new();
+    let mut kind = ThinKind::default();
+    let mut under = 0..0;
+    for (layer, found) in layers.iter().enumerate() {
+        let start = nodes.len();
+        for spot in found.iter().flat_map(of) {
+            let at = nodes.len();
+            nodes.push(Node {
+                layer,
+                spot,
+                bounds: bounds(&spot.shape),
+                parent: at,
+            });
+            for below in under.clone() {
+                if !meet(&nodes[below].bounds, &nodes[at].bounds) {
+                    continue;
+                }
+                let (a, b) = (root(&nodes, below), root(&nodes, at));
+                let shape = |at: usize| std::slice::from_ref(&nodes[at].spot.shape);
+                if a != b && !edge_clip::intersection(shape(below), shape(at))?.is_empty() {
+                    nodes[a.max(b)].parent = a.min(b);
+                }
+            }
+            kind.length += spot.length;
+            kind.limit = kind.limit.max(spot.limit);
+        }
+        under = start..nodes.len();
+    }
+    // How long each is, and its longest piece.
+    let mut stacks = std::collections::BTreeMap::<usize, (f64, usize)>::new();
+    for at in 0..nodes.len() {
+        let (length, longest) = stacks.entry(root(&nodes, at)).or_insert((0.0, at));
+        *length += nodes[at].spot.length;
+        if nodes[at].spot.length > nodes[*longest].spot.length {
+            *longest = at;
+        }
+    }
+    kind.count = stacks.len();
+    let largest = (stacks.values()).reduce(|a, b| if b.0 > a.0 { b } else { a });
+    if let Some((_, longest)) = largest {
+        kind.at = top(nodes[*longest].layer);
+    }
+    Ok(kind)
+}
+
+/// On how many layers support is laid inside the object it holds up, and the
+/// top of the lowest (`support_overlap::check`), by object. `lines` are each
+/// layer's, `owner` the object of each, `outlines` the layer's outlines and
+/// `of` the object of an island. A layer of the raft has no outline.
+pub(crate) fn support_inside(
+    lines: &[Vec<ExtrusionPath>],
+    owner: &[Vec<usize>],
+    outlines: &[&[ExPolygon]],
+    objects: usize,
+    of: &(dyn Fn(Point2) -> usize + Sync),
+) -> Result<Vec<Vec<usize>>, ClipError> {
+    let by_layer: Vec<Vec<usize>> = (outlines.par_iter().enumerate())
+        .map(|(index, islands)| {
+            let (lines, owner) = (&lines[index], &owner[index]);
+            if lines.is_empty() || islands.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut mine: Vec<(Box2, Vec<&ExtrusionPath>)> =
+                vec![([Coord::MAX, Coord::MAX, Coord::MIN, Coord::MIN], Vec::new()); objects];
+            for (line, owner) in lines.iter().zip(owner) {
+                let (edge, own) = &mut mine[*owner];
+                for at in &line.points {
+                    *edge = [
+                        edge[0].min(at.x),
+                        edge[1].min(at.y),
+                        edge[2].max(at.x),
+                        edge[3].max(at.y),
+                    ];
+                }
+                own.push(line);
+            }
+            let mut inside = Vec::new();
+            for (object, (edge, own)) in mine.iter().enumerate() {
+                let near: Vec<ExPolygon> = (islands.iter())
+                    .filter(|island| !own.is_empty() && meet(edge, &bounds(island)))
+                    .filter(|island| {
+                        (island.contour.points.first()).is_some_and(|at| of(*at) == object)
+                    })
+                    .cloned()
+                    .collect();
+                if near.is_empty() {
+                    continue;
+                }
+                let near = edge_clip::offset(&near, -scaled(INSET), edge_clip::Join::MITER)?;
+                let mut area = 0.0;
+                for own in own.chunk_by(|a, b| a.flow.width == b.flow.width) {
+                    let points: Vec<Vec<Point2>> =
+                        own.iter().map(|line| line.points.clone()).collect();
+                    let length: f64 = (edge_clip::clip_lines(&points, &near)?.iter())
+                        .flat_map(|line| line.windows(2))
+                        .map(|ends| {
+                            let (a, b) = (ends[0], ends[1]);
+                            unscaled(b.x - a.x).hypot(unscaled(b.y - a.y))
+                        })
+                        .sum();
+                    area += length * (own[0].flow.width * 1000.0).round() * 0.001;
+                }
+                if area >= INSIDE_FROM {
+                    inside.push(object);
+                }
+            }
+            Ok(inside)
+        })
+        .collect::<Result<_, ClipError>>()?;
+    let mut on = vec![Vec::new(); objects];
+    for (layer, inside) in by_layer.iter().enumerate() {
+        for object in inside {
+            on[*object].push(layer);
+        }
+    }
+    Ok(on)
+}
+
+/// Each thing to look at said once, however many copies of an object there
+/// are, thin parts before supports, object by object.
+pub(crate) fn once_each(mut found: Vec<(usize, Warning)>) -> Vec<Warning> {
+    found.sort_by_key(|(object, warning)| {
+        (matches!(warning, Warning::SupportInside { .. }), *object)
+    });
+    let mut said = std::collections::BTreeSet::new();
+    (found.into_iter())
+        .filter(|(object, warning)| said.insert((*object, warning.to_string())))
+        .map(|(_, warning)| warning)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use edge_extrusion::{Flow, Role};
+    use edge_geom::Polygon;
+
+    use super::*;
+
+    fn block(x0: f64, y0: f64, x1: f64, y1: f64) -> ExPolygon {
+        ExPolygon {
+            contour: Polygon {
+                points: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                    .map(|(x, y)| Point2::from_mm(x, y))
+                    .to_vec(),
+            },
+            holes: Vec::new(),
+        }
+    }
+
+    fn skipped(x: f64, length: f64) -> Spot {
+        Spot {
+            shape: block(x, 0.0, x + 0.3, length),
+            length,
+            limit: 0.42,
+        }
+    }
+
+    #[test]
+    fn what_stands_on_several_layers_is_one_feature() {
+        let layer = |spots: Vec<Spot>| {
+            vec![Thin {
+                skipped: spots,
+                skipped_from: 0.3,
+                finer_helps: true,
+                thin_walls_help: true,
+                ..Thin::default()
+            }]
+        };
+        // A rib on three layers, one beside it on the last alone.
+        let layers = [
+            layer(vec![skipped(0.0, 2.0)]),
+            layer(vec![skipped(0.0, 3.0)]),
+            layer(vec![skipped(0.0, 2.0), skipped(5.0, 1.0)]),
+        ];
+        let top = |index: usize| 0.2 * (index + 1) as f64;
+        let notice = thin("part", &layers, &top).unwrap().unwrap();
+        assert_eq!(notice.skipped.count, 2);
+        assert!((notice.skipped.length - 8.0).abs() < 1e-9);
+        assert_eq!(
+            Warning::Thin(notice).to_string(),
+            "part: 2 thin features thinner than 0.42 mm were not printed. Set Fine detail to \
+             Fine text, or turn on Detect thin wall, to print them thinner. Largest at Z 0.40 mm."
+        );
+        // Less than 5 mm in all is not worth a word.
+        assert_eq!(thin("part", &layers[..1], &top).unwrap(), None);
+        // Nor is it said again for a copy.
+        let said = Warning::SupportInside {
+            name: "part".to_owned(),
+            layers: 2,
+            from: 9.8500001,
+        };
+        assert!(
+            said.to_string()
+                .contains("2 layer(s) from a height of 9.85 mm.")
+        );
+        let twice = vec![(1, said.clone()), (0, said.clone()), (1, said)];
+        assert_eq!(once_each(twice).len(), 2);
+    }
+
+    #[test]
+    fn supports_inside_their_own_object_are_told() {
+        let line = |x0: f64, x1: f64| ExtrusionPath {
+            points: [x0, x1].map(|x| Point2::from_mm(x, 5.0)).to_vec(),
+            role: Role::Support,
+            flow: Flow::new(0.4, 0.2, 0.4).unwrap(),
+            in_turn: false,
+            part: 0,
+        };
+        // Two objects side by side.
+        let islands = [block(0.0, 0.0, 10.0, 10.0), block(20.0, 0.0, 30.0, 10.0)];
+        let of = |at: Point2| usize::from(at.x > scaled(15.0));
+        let on = |lines: Vec<ExtrusionPath>, owner: Vec<usize>| {
+            let outlines: [&[ExPolygon]; 2] = [&[], &islands];
+            let lines = [lines.clone(), lines];
+            let owner = [owner.clone(), owner];
+            support_inside(&lines, &owner, &outlines, 2, &of).unwrap()
+        };
+        // 2 mm into its own, and as far into the other's, which is that
+        // one's affair.
+        let nowhere = [Vec::<usize>::new(), Vec::new()];
+        assert_eq!(on(vec![line(8.0, 15.0)], vec![0]), [vec![1], vec![]]);
+        assert_eq!(on(vec![line(8.0, 15.0)], vec![1]), nowhere);
+        // Up to it, and a tenth of a millimetre in: less than counts.
+        assert_eq!(on(vec![line(10.0, 15.0)], vec![0]), nowhere);
+        assert_eq!(on(vec![line(9.9, 15.0)], vec![0]), nowhere);
+    }
+}
