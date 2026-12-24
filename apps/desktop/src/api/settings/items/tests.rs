@@ -737,3 +737,107 @@ fn an_items_value_for_one_flow_is_its_own_and_goes_back_alone() {
     ask(&session, "undo", json!({ "project": project }));
     assert_eq!(held().as_deref(), Some("200,70"));
 }
+
+/// "Object/Part Setting" (GUI_ObjectTable.cpp): a row for each object and
+/// part; a value typed is every flow's, and the one over it is no value of
+/// the item's own.
+#[test]
+fn the_table_has_every_item_and_sets_a_value_for_every_flow() {
+    let session = Arc::new(Session::new(None));
+    let project = open(&session, &reference(SMALL));
+    choose_presets(&session, project);
+    let table = || ask(&session, "object_table", json!({ "project": project }))["rows"].clone();
+    let rows = table();
+    let scene = ask(&session, "scene", json!({ "project": project }));
+    let expected: usize = (scene["objects"].as_array().unwrap().iter())
+        .map(
+            |object| match object["part_list"].as_array().unwrap().len() {
+                1 => 1,
+                parts => 1 + parts,
+            },
+        )
+        .sum();
+    assert_eq!(rows.as_array().unwrap().len(), expected);
+    let object = rows[0]["object"].clone();
+    let part = rows[1]["part"].clone();
+    // What only an object has is empty on a part.
+    assert_eq!(rows[0]["cells"].as_object().unwrap().len(), 6);
+    let on_part: Vec<_> = rows[1]["cells"].as_object().unwrap().keys().collect();
+    assert_eq!(on_part.len(), 3);
+    assert_eq!(rows[1]["cells"]["layer_height"], Value::Null);
+    let set = |part: Option<&Value>, key: &str, value: Value| {
+        let mut args = json!({
+            "project": project, "op": "item_set", "object": object,
+            "key": key, "value": value, "every": true,
+        });
+        if let Some(part) = part {
+            args["part"] = part.clone();
+        }
+        edit(&session, args)
+    };
+    // The part's stands over the object's, which stands over the plate's.
+    set(None, "wall_loops", json!(5));
+    set(Some(&part), "wall_loops", json!(7));
+    let rows = table();
+    assert_eq!(rows[0]["cells"]["wall_loops"]["value"], "5");
+    let cell = json!({ "value": "7", "over": "5", "own": true });
+    assert_eq!(rows[1]["cells"]["wall_loops"], cell);
+    set(Some(&part), "wall_loops", json!(5));
+    let cell = json!({ "value": "5", "over": "5", "own": false });
+    assert_eq!(table()[1]["cells"]["wall_loops"], cell);
+    // A speed: both flows, and gone where it is the plate's.
+    let plates = table()[0]["cells"]["outer_wall_speed"]["value"].clone();
+    set(None, "outer_wall_speed", json!(61));
+    let view = |flow: &str| {
+        let args = json!({ "project": project, "object": object, "flow": flow });
+        ask(&session, "item_settings", args)["set"]["outer_wall_speed"].clone()
+    };
+    assert_eq!([view("standard"), view("high_flow")], ["61", "61"]);
+    set(None, "outer_wall_speed", plates);
+    assert_eq!(table()[0]["cells"]["outer_wall_speed"]["own"], json!(false));
+    set(None, "outer_wall_speed", json!(61));
+    set(None, "outer_wall_speed", Value::Null);
+    assert_eq!(view("high_flow"), Value::Null);
+}
+
+/// The "Fila." cell of a height range: its layers print in that filament.
+#[test]
+fn a_height_range_has_a_filament_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let project = open(&session, &reference(SMALL));
+    choose_presets(&session, project);
+    let scene = || ask(&session, "scene", json!({ "project": project }))["objects"][0].clone();
+    let object = scene()["id"].clone();
+    ask(
+        &session,
+        "filament_edit",
+        json!({ "project": project, "op": "add", "upto": 4 }),
+    );
+    edit(&session, json!({ "op": "range_add", "object": object }));
+    assert_eq!(scene()["ranges"][0]["filament"], 0);
+    let give = |filament: u32| json!({ "op": "range_filament", "object": object, "range": 0, "filament": filament });
+    let detail = ask(&session, "project", json!({ "project": project }));
+    let plate = detail["plates"][0]["id"].as_u64().unwrap();
+    let changes = |name: &str| {
+        sliced(&session, project, plate);
+        let text = exported(&session, project, dir.path(), name);
+        text.lines().filter(|line| line.trim() == "T3").count()
+    };
+    assert_eq!(changes("before.gcode"), 0);
+    assert_eq!(edit(&session, give(4))["done"], "Change Filament");
+    assert_eq!(scene()["ranges"][0]["filament"], 4);
+    assert!(changes("after.gcode") > 0);
+    // The same again is no step.
+    assert_eq!(edit(&session, give(4))["done"], Value::Null);
+    // A filament before it taken out of the list: it follows.
+    let gone = json!({ "project": project, "op": "delete", "filament": 2 });
+    ask(&session, "filament_edit", gone);
+    assert_eq!(scene()["ranges"][0]["filament"], 3);
+    ask(&session, "undo", json!({ "project": project }));
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(scene()["ranges"][0]["filament"], 0);
+    let none = json!({ "op": "range_filament", "object": object, "range": 3, "filament": 1 });
+    let why = refused(&session, "scene_edit", none);
+    assert!(why.contains("no height range 4"), "{why}");
+}

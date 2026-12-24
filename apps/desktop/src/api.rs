@@ -1503,7 +1503,9 @@ impl Session {
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
-            "item_settings" | "item_needs" | "layer_profile" => self.items_json(name, args),
+            "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
+                self.items_json(name, args)
+            }
             name if ticks::JSON.contains(&name) => self.ticks_json(name, args),
             name if filaments::JSON.contains(&name) => self.filaments_json(name, args),
             name if print_host::JSON.contains(&name) => self.print_host_json(name, args),

@@ -707,6 +707,8 @@ impl Session {
                         json!({
                             "min_z": range.min_z,
                             "max_z": range.max_z,
+                            // Its own filament, 0 for "default".
+                            "filament": range.settings.iter().find(|(key, _)| key == "extruder").and_then(|(_, value)| value.parse::<usize>().ok()).unwrap_or(0),
                             "layer_height": range.settings.iter().find(|(key, _)| key == "layer_height").map(|(_, value)| value),
                             "settings": own_count(&besides, ItemKind::Range),
                         })

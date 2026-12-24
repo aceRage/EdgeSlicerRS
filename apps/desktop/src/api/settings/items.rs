@@ -57,12 +57,13 @@ pub(crate) mod words {
 }
 
 /// The `scene_edit` operations made here.
-pub(crate) const OPS: [&str; 9] = [
+pub(crate) const OPS: [&str; 10] = [
     "item_set",
     "item_reset",
     "range_add",
     "range_set",
     "range_delete",
+    "range_filament",
     "profile_reset",
     "profile_adaptive",
     "profile_smooth",
@@ -287,12 +288,76 @@ pub(crate) fn global(session: &Session, id: u32) -> Result<(Settings, usize), St
     Ok((complete, filaments))
 }
 
+/// The settings of the table "Object/Part Setting" (GUI_ObjectTable.cpp
+/// `init_cols`), and whether a part has none of its own.
+const TABLE: [(&str, bool); 6] = [
+    ("layer_height", true),
+    ("wall_loops", false),
+    ("sparse_infill_density", false),
+    ("enable_support", true),
+    ("brim_type", true),
+    ("outer_wall_speed", false),
+];
+
 impl Session {
+    /// What the table shows of the settings of every object and, where
+    /// it has more than one, of its parts and modifiers: for each column
+    /// the value, the one over it, and whether it is the item's own. Of a
+    /// list with a value for each nozzle flow, the first.
+    fn object_table(&self, args: &Value) -> Result<Value, String> {
+        let (id, file) = {
+            let state = lock(&self.state);
+            let project = &state.projects[state.target(args)?];
+            (project.id, project.file.clone())
+        };
+        let (global, filaments) = global(self, id)?;
+        let cells = |over: &Settings, own: &[(String, String)], part: bool| -> Value {
+            let settled = laid_over(over, own);
+            let shown = |settings: &Settings, key: &str| {
+                let option = pages(Book::Process).options.get(key)?;
+                settings.get(key).map(|value| shown(option, value))
+            };
+            TABLE
+                .iter()
+                .filter(|(_, whole)| !(part && *whole))
+                .map(|&(key, _)| {
+                    let set = own.iter().any(|(held, _)| held == key);
+                    let cell = json!({
+                        "value": shown(&settled, key),
+                        "over": shown(over, key),
+                        "own": set,
+                    });
+                    (key.to_owned(), cell)
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        let mut rows = Vec::new();
+        for object in file.iter().flat_map(|file| file.model.objects()) {
+            let own = object.settings();
+            rows.push(json!({ "object": object.id(), "cells": cells(&global, &own, false) }));
+            let parts = object.shape().parts();
+            if parts.len() < 2 {
+                continue;
+            }
+            let over = laid_over(&global, &own);
+            for (part, id) in parts.iter().zip(object.shape().part_ids()) {
+                // One that is not printed has no settings of its own.
+                let cells = matches!(part.kind, PartKind::Normal | PartKind::Modifier)
+                    .then(|| cells(&over, &part.settings(), true));
+                rows.push(json!({ "object": object.id(), "part": id, "cells": cells }));
+            }
+        }
+        let columns: Vec<&str> = TABLE.iter().map(|(key, _)| *key).collect();
+        Ok(json!({ "project": id, "filaments": filaments, "columns": columns, "rows": rows }))
+    }
+
     pub(crate) fn items_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "item_settings" => self.item_settings(args),
             "item_needs" => self.item_needs(args),
             "layer_profile" => self.layer_profile(args),
+            "object_table" => self.object_table(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -693,8 +758,19 @@ pub(crate) fn apply(
                 ItemKind::Object => global.clone(),
                 _ => laid_over(global, &item.object_own),
             };
+            // From the table ("Object/Part Setting"): a value is every
+            // flow's and nozzle's, and the one over it is given back
+            // (GUI_ObjectTable.cpp `update_value_to_config`,
+            // `update_speed_value_to_config`).
+            let every = args.get("every").and_then(Value::as_bool) == Some(true);
             match args.get("value") {
                 None => return Err("value was not given".into()),
+                Some(Value::Null) if every => {
+                    if !item.own.iter().any(|(held, _)| held == key) {
+                        return Ok(None);
+                    }
+                    changes.push((key.to_owned(), None));
+                }
                 // The arrow: the value goes back to the one over it.
                 Some(Value::Null) => {
                     let Some((_, own)) = item.own.iter().find(|(held, _)| held == key) else {
@@ -739,7 +815,11 @@ pub(crate) fn apply(
                         let own = (item.own.iter().find(|(held, _)| held == key))
                             .map(|(_, own)| edge_config::deserialized(own));
                         let mut now = own.or_else(|| parent.get(key).cloned());
-                        for place in layout.seen(now.as_ref(), view) {
+                        let places = match every {
+                            true => layout.places(now.as_ref()),
+                            false => layout.seen(now.as_ref(), view),
+                        };
+                        for place in places {
                             now = layout.with(now.as_ref(), place, value.clone()).or(now);
                         }
                         now.ok_or_else(|| format!("there is no value of {key} to set"))?
@@ -747,15 +827,22 @@ pub(crate) fn apply(
                         held(option, &value, parent.get(address(key).0))
                     };
                     let text = edge_config::serialized(key, &setting);
-                    if item
+                    let over = parent.get(key).map(|over| shown(option, over));
+                    if every && over.as_ref() == Some(&value) {
+                        if !item.own.iter().any(|(held, _)| held == key) {
+                            return Ok(None);
+                        }
+                        changes.push((key.to_owned(), None));
+                    } else if item
                         .own
                         .iter()
                         .any(|(held, now)| held == key && *now == text)
                         && args.get("with").is_none()
                     {
                         return Ok(None);
+                    } else {
+                        changes.push((key.to_owned(), Some(text)));
                     }
-                    changes.push((key.to_owned(), Some(text)));
                 }
             }
             // What the option brings with it (`item_needs`), in the same
@@ -792,7 +879,7 @@ pub(crate) fn apply(
             // Tab.cpp `TabPrintModel::reset_model_config`.
             "Reset Options".to_owned()
         }
-        "range_add" | "range_set" | "range_delete" => {
+        "range_add" | "range_set" | "range_delete" | "range_filament" => {
             let mut ranges = model
                 .objects()
                 .iter()
@@ -844,6 +931,21 @@ pub(crate) fn apply(
                     ranges[at].min_z = min_z;
                     ranges[at].max_z = max_z;
                     words::EDIT_RANGE
+                }
+                "range_filament" => {
+                    // The list's "Fila." cell of a range (GUI_ObjectList.cpp
+                    // `update_filament_in_config`): 0 is "default".
+                    let filament = whole(args, "filament")?.to_string();
+                    let at = at.ok_or("range was not given")?;
+                    let held = ranges
+                        .get_mut(at)
+                        .ok_or_else(|| format!("the object has no height range {}", at + 1))?;
+                    let now = held.settings.iter().find(|(key, _)| key == "extruder");
+                    if now.map_or("0", |(_, now)| now) == filament {
+                        return Ok(None);
+                    }
+                    set_in(&mut held.settings, "extruder", Some(filament));
+                    "Change Filament"
                 }
                 _ => {
                     let at = at.ok_or("range was not given")?;
