@@ -238,6 +238,8 @@ struct Reader {
     /// starts with its first line, as the reference counts them.
     changes: usize,
     pending: bool,
+    /// The next height said is the layer's; a later one is a line's own.
+    height_due: bool,
     layer_z: f64,
     layer_height: f64,
     /// Cross-section of the filament in mm².
@@ -268,6 +270,7 @@ impl Reader {
             filament: 1,
             changes: 0,
             pending: false,
+            height_due: true,
             layer_z: 0.0,
             layer_height: 0.0,
             filament_area: std::f64::consts::PI * 1.75 * 1.75 / 4.0,
@@ -341,7 +344,7 @@ impl Reader {
             self.width = value.trim().parse().unwrap_or(self.width);
         } else if let Some(value) = text.strip_prefix("HEIGHT:") {
             self.height = value.trim().parse().unwrap_or(self.height);
-            if self.pending || self.changes <= 1 {
+            if std::mem::take(&mut self.height_due) || self.changes == 0 {
                 self.layer_height = self.height;
                 self.note_first_layer();
             }
@@ -352,6 +355,7 @@ impl Reader {
             self.changes += 1;
             // The first change opens the layer the start G-code is already in.
             self.pending = self.changes > 1;
+            self.height_due = true;
         } else if text == "WIPE_START" {
             self.wiping = true;
         } else if text == "WIPE_END" {
@@ -812,6 +816,29 @@ mod tests {
         assert_eq!(bambu.layers.len(), ours.layers.len());
         assert_eq!(bambu.moves[1].feature, Feature::OuterWall);
         assert_eq!(bambu.moves[1].width, 0.42);
+    }
+
+    #[test]
+    fn a_layer_begun_with_a_thicker_line_keeps_its_own_height() {
+        // Infill laid for three layers at once, before the walls.
+        let path = read_toolpath(
+            b"M83\nG1 X0 Y0 Z0.12\n\
+              ;LAYER_CHANGE\n;Z:0.12\n;HEIGHT:0.12\n\
+              ;TYPE:Outer wall\n;WIDTH:0.42\n\
+              G1 X60 E1\n\
+              ;LAYER_CHANGE\n;Z:0.24\n;HEIGHT:0.12\n\
+              ;TYPE:Sparse infill\n;HEIGHT:0.36\n\
+              G1 X0 E3\n\
+              ;TYPE:Outer wall\n;HEIGHT:0.12\n\
+              G1 X60 E1\n",
+        );
+        assert_eq!(path.layers.len(), 2);
+        assert_eq!((path.layers[1].z, path.layers[1].height), (0.24, 0.12));
+        let laid: Vec<f32> = (path.moves.iter())
+            .filter(|line| line.kind == MoveKind::Extrude)
+            .map(|line| line.height)
+            .collect();
+        assert_eq!(laid, [0.12, 0.36, 0.12]);
     }
 
     #[test]

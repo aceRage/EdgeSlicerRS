@@ -3700,7 +3700,10 @@ wall, fill over it by `top_bottom_infill_wall_overlap`, and the sparse
 fill left for `infill_combination` laid together, whatever stands higher
 beside it. With a `sparse_infill_density` of 100% it is the solid fill
 inside that is laid once every few layers, thick (PrintObject.cpp
-`combine_infill`). `only_one_wall_bottom` does the same for a bottom surface above
+`combine_infill`). Such a file says each line's height where it changes
+(`;HEIGHT:0.36` before infill laid for three layers of 0.12 mm), as the
+reference does in every file, so that a viewer draws it as thick as it is.
+`only_one_wall_bottom` does the same for a bottom surface above
 the first layer, and both kinds can be grown (see "Surfaces grown over
 what is beside them" below). Overhangs are measured as the reference
 measures them, at the same places (see "Walls over overhangs" below), walls
@@ -5191,7 +5194,8 @@ Not as the reference besides: the fan is set for ironing before the
 move to it and given back straight after, where the reference changes
 it as the first ironing line begins and as the next line of another
 kind does; the file has no `;HEIGHT:` comment under `;TYPE:Ironing`
-(this engine writes a layer's height once, at its start); where the
+(this engine writes a layer's height once, at its start, unless the
+print has lines of other heights: see `infill_combination`); where the
 loops of a `concentric` area fall into several nests each is taken
 nearest first; and the reference's dithering of ironing
 through an image is not here. The ironing flow calibration's ramp is

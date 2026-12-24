@@ -714,10 +714,11 @@ pub struct PrintSettings {
     /// height is said where it changes, as the reference says it
     /// (GCode.cpp `_extrude`, the Height tag), not only the layer's.
     pub own_heights: bool,
-    /// Some lines are laid thinner than their layer, in passes of one mixed
-    /// filament's filaments: each line's height is said where it changes, as
-    /// with `own_heights`, and nothing else goes by it.
-    pub thin_passes: bool,
+    /// Some lines are laid thinner or thicker than their layer, in passes of
+    /// one mixed filament's filaments or as infill laid for several layers at
+    /// once: each line's height is said where it changes, as with
+    /// `own_heights`, and nothing else goes by it.
+    pub line_heights: bool,
     /// A calibration print's change from layer to layer (`calib.rs`);
     /// none for any other print.
     pub calibration: Option<crate::calib::Calibration>,
@@ -1062,7 +1063,7 @@ impl Default for PrintSettings {
             physical_nozzles: None,
             produced_at: None,
             own_heights: false,
-            thin_passes: false,
+            line_heights: false,
             calibration: None,
             spiral: None,
             exhaust_fan: [None, None],
@@ -2410,7 +2411,7 @@ impl PrintSettings {
             physical_nozzles: physical_nozzle_properties(settings),
             produced_at: None,
             own_heights: false,
-            thin_passes: false,
+            line_heights: false,
             calibration: None,
             exhaust_fan: exhaust_fan(settings, index)?,
             unsupported,
