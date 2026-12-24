@@ -17,7 +17,8 @@ pocket is for make_overhang_printable: a slab 8 mm tall with two square
 pockets 3 mm up into it from underneath, 100 mm2 and 16 mm2, so a hole size
 between the two fills one and keeps the other.
 
-Shapes: mushroom and shelf need supports; tower and bar get an automatic
+Shapes: mushroom and shelf need supports, and shelves, whose four parts are a
+post, a shelf on either side of it and a low plate under the right one; tower and bar get an automatic
 brim; bridge is a deck across two posts; cube is a plain 20 mm cube;
 ledge is a plate on a frame, overhanging all round and with a hole over the
 frame's, for walls wholly over air (unsupported_wall_last);
@@ -266,6 +267,10 @@ SHAPES = {
     # tops and one small post on the deck
     "table": [(115, 116, 0, 40, 38, 2), (120, 121, 2, 8, 8, 3), (134, 119, 2, 1.2, 32, 3),
               (141, 130, 2, 10, 14, 3), (116, 118, 5, 38, 34, 2), (128, 132, 7, 6, 6, 1.6)],
+    # a post with a shelf out of either side, the right one over a low plate
+    # it does not touch: four parts, for the supports each has of its own
+    "shelves": [(129.5, 116, 0, 12, 40, 16), (109.5, 116, 10, 20, 40, 2),
+                (141.5, 116, 12, 20, 40, 2), (141.5, 116, 0, 20, 40, 3)],
     # two blocks that touch, one in each of two filaments
     "span": [(120.5, 126, 0, 10, 20, 6), (140.5, 126, 0, 10, 20, 6), (130.5, 126, 5, 10, 20, 1)],
     "twotone": [(115.5, 126, 0, 20, 20, 6), (135.5, 126, 0, 20, 20, 4)],

@@ -632,6 +632,7 @@ pub(crate) fn per_region(key: &str) -> bool {
     (region_reads().contains(key)
         || WRITTEN_BY_REGION.contains(&key)
         || WALLS_WRITTEN_BY_REGION.contains(&key)
+        || LANDED_BY_REGION.contains(&key)
         || SHAPED_BY_REGION.contains(&key)
         || CONTOURED_BY_REGION.contains(&key)
         || crate::features::KEYS.contains(&key))
@@ -709,6 +710,14 @@ const CONTOURED_BY_REGION: [&str; 4] = [
     "zaa_min_z",
     "zaa_minimize_perimeter_height",
     "zaa_speed_scaling",
+];
+
+/// What the writer lays what of a region lies on supports by: it keeps
+/// two regions' fill apart where there is any ([`landed_alike`]).
+const LANDED_BY_REGION: [&str; 3] = [
+    "over_support_surfaces",
+    "over_support_flow",
+    "over_support_speed",
 ];
 
 /// What the G-code writer reads from a region's own settings as it lays
@@ -1318,7 +1327,7 @@ const LAYERING_FOLLOWED: [&str; 2] = ["layer_height", "precise_z_height"];
 /// PrintObject.cpp), and how fast its supports are laid as they are
 /// written (GCode.cpp `extrude_support`). The settings its supports are
 /// made by come with them ([`support_keys`]).
-const OBJECT_WIDE: [&str; 30] = [
+const OBJECT_WIDE: [&str; 31] = [
     // How deep the colours painted on it go (`crate::paint`).
     "mmu_segmented_region_interlocking_depth",
     "paint_depth_mm",
@@ -1349,6 +1358,7 @@ const OBJECT_WIDE: [&str; 30] = [
     "small_support_perimeter_speed",
     "small_support_perimeter_threshold",
     "support_interface_speed",
+    "support_ironing_speed",
     "support_speed",
     "xy_contour_compensation",
     "xy_hole_compensation",
@@ -1356,25 +1366,25 @@ const OBJECT_WIDE: [&str; 30] = [
 
 /// What a part may set of its supports that is followed for the dense
 /// layers that hold it up or stand on it ([`support_groups`]).
-const PART_SUPPORT_FOLLOWED: [&str; 6] = [
+const PART_SUPPORT_FOLLOWED: [&str; 11] = [
     "support_bottom_interface_spacing",
     "support_interface_bottom_layers",
     "support_interface_filament",
     "support_interface_loop_pattern",
+    "support_interface_pattern",
     "support_interface_spacing",
     "support_interface_top_layers",
-];
-
-/// The rest of what the reference has a part set of its supports
-/// (PrintConfig.cpp `part_support_keys`; `over_support_surfaces` and its
-/// like are followed region by region): object-wide there too, but for the
-/// pattern and the ironing, which are not done here at all.
-const PART_SUPPORT_OTHER: [&str; 8] = [
-    "support_interface_pattern",
     "support_ironing",
     "support_ironing_flow",
     "support_ironing_pattern",
     "support_ironing_spacing",
+];
+
+/// The rest of what the reference has a part set of its supports
+/// (PrintConfig.cpp `part_support_keys`; `over_support_surfaces` and its
+/// like are followed region by region): object-wide there too, which keeps
+/// them with the part and says so.
+const PART_SUPPORT_OTHER: [&str; 3] = [
     "support_style",
     "support_threshold_angle",
     "support_top_z_distance",
@@ -1439,6 +1449,8 @@ fn support_keys() -> &'static BTreeSet<String> {
             settings.insert("enable_support", Value::One("1".to_owned()));
             settings.insert("support_type", Value::One(kind.to_owned()));
             settings.insert("support_style", Value::One(style.to_owned()));
+            // How they are ironed is read only where they are.
+            settings.insert("support_ironing", Value::One("1".to_owned()));
             settings
         };
         // The older tree styles have branch settings of their own.
@@ -1459,8 +1471,6 @@ fn support_keys() -> &'static BTreeSet<String> {
             ("enforce_support_layers", "3"),
             ("independent_support_layer_height", "1"),
             ("support_base_pattern", "honeycomb"),
-            ("support_interface_pattern", "concentric"),
-            ("support_ironing", "1"),
         ];
         let not_done = |key: &str| {
             (asked.iter().filter(|(own, _)| *own == key)).any(|(key, value)| {
@@ -1728,6 +1738,13 @@ pub(crate) fn written_alike(a: &Settings, b: &Settings) -> bool {
     let contoured = plate_text(a, "zaa_enabled").is_some_and(|on| same_value(&on, "1"));
     let contouring: &[&str] = if contoured { &CONTOURED_BY_REGION } else { &[] };
     all_alike(&WRITTEN_BY_REGION, a, b) && all_alike(contouring, a, b)
+}
+
+/// Whether what of two regions lies on supports is written alike: asked
+/// where some does, as other fill is laid together all the same (Fill.cpp
+/// `group_fills`, `SurfaceFillParams::over_support_flow`).
+pub(crate) fn landed_alike(a: &Settings, b: &Settings) -> bool {
+    all_alike(&LANDED_BY_REGION, a, b)
 }
 
 /// Whether two regions' settings agree in all of `keys`.
@@ -3022,6 +3039,97 @@ pub(crate) mod tests {
         assert!(settable("support_threshold_angle").on_part);
         assert!(!settable("support_threshold_angle").followed_on_part);
         assert!(!settable("enable_support").on_part);
+    }
+
+    /// PrintConfig.cpp `part_support_keys`: the pattern and the ironing of
+    /// what holds a part up are its own.
+    #[test]
+    fn a_part_has_its_supports_ironed_and_laid_its_own_way() {
+        let sliced =
+            |part: &[(&str, &str)]| two_of(&table, &[], part, Vec::new(), Vec::new(), HELD);
+        let of = |sliced: &Sliced, role: edge_extrusion::Role, low: f64, high: f64| -> f64 {
+            (sliced.supports.iter().flatten())
+                .filter(|line| {
+                    let x = edge_geom::unscaled(line.points[0].x);
+                    line.role == role && x >= low && x <= high
+                })
+                .map(edge_extrusion::ExtrusionPath::length_mm)
+                .sum()
+        };
+        use edge_extrusion::Role::{SupportInterface, SupportIroning};
+        let plain = sliced(&[]);
+        assert_eq!(of(&plain, SupportIroning, -5.0, 30.0), 0.0);
+        let ironed = sliced(&[
+            ("support_ironing", "1"),
+            ("support_ironing_spacing", "0.2"),
+            ("support_ironing_flow", "20%"),
+        ]);
+        assert_eq!(ironed.gaps(), plain.gaps());
+        assert_eq!(of(&ironed, SupportIroning, -5.0, 13.0), 0.0);
+        assert!(of(&ironed, SupportIroning, 13.0, 30.0) > 100.0);
+        // Solid where it is ironed, and as it was elsewhere.
+        assert_eq!(
+            of(&ironed, SupportInterface, -5.0, 13.0),
+            of(&plain, SupportInterface, -5.0, 13.0)
+        );
+        assert!(
+            of(&ironed, SupportInterface, 13.0, 30.0)
+                > 1.5 * of(&plain, SupportInterface, 13.0, 30.0)
+        );
+        // Half as far apart, twice as long.
+        let close = sliced(&[
+            ("support_ironing", "1"),
+            ("support_ironing_spacing", "0.1"),
+            ("support_ironing_pattern", "concentric"),
+        ]);
+        let ratio =
+            of(&close, SupportIroning, 13.0, 30.0) / of(&ironed, SupportIroning, 13.0, 30.0);
+        assert!((ratio - 2.0).abs() < 0.1, "{ratio}");
+        let grid = sliced(&[("support_interface_pattern", "grid")]);
+        assert_eq!(grid.gaps(), plain.gaps());
+        assert_ne!(
+            of(&grid, SupportInterface, 13.0, 30.0),
+            of(&plain, SupportInterface, 13.0, 30.0)
+        );
+        // What of it lies on them has a speed of its own as well, in fill
+        // and walls: 33 mm/s.
+        let over = sliced(&[("over_support_surfaces", "1"), ("over_support_speed", "33")]);
+        assert_eq!(over.gaps(), plain.gaps());
+        let text = String::from_utf8(over.gcode("").unwrap().text).unwrap();
+        let (mut role, mut speed) = ("", "");
+        let mut speeds = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for line in text.lines() {
+            role = line.strip_prefix(";TYPE:").unwrap_or(role);
+            if line.starts_with("G1 ") {
+                speed = (line.split(' ').find_map(|word| word.strip_prefix('F'))).unwrap_or(speed);
+                if line.contains(" X") && line.contains(" E") {
+                    speeds.entry(role).or_default().insert(speed);
+                }
+            }
+        }
+        assert_eq!(
+            speeds["Bottom surface over support"],
+            BTreeSet::from(["1980"])
+        );
+        // Where nothing lies on supports they keep no fill apart, only walls
+        // (the baseline `twopart_groups_oversupport`).
+        let [mut own, other] = [Settings::default(), Settings::default()];
+        own.insert("over_support_flow", Value::One("0.9".to_owned()));
+        assert!(written_alike(&own, &other) && !landed_alike(&own, &other));
+        assert!(!all_alike(&PERIMETER_KEYS, &own, &other));
+        for key in (PART_SUPPORT_FOLLOWED.into_iter()).chain([
+            "over_support_surfaces",
+            "over_support_flow",
+            "over_support_speed",
+        ]) {
+            assert!(settable(key).followed_on_part, "{key}");
+        }
+        // Of those the plate's and an object's, a part has the first four.
+        for key in ["inset", "speed", "direction"] {
+            let key = format!("support_ironing_{key}");
+            assert!(settable(&key).followed_on_object, "{key}");
+            assert!(!settable(&key).on_part, "{key}");
+        }
     }
 
     #[test]

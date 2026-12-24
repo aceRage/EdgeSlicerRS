@@ -213,7 +213,7 @@ impl Tools {
         for (layer, lines) in supports.iter().enumerate() {
             for (at, line) in lines.iter().enumerate() {
                 let (own, filament) = (tools.group_of(layer, at), tools.asked[layer][at]);
-                if line.role == Role::SupportInterface
+                if line.role != Role::Support
                     && filament != 0
                     && tools.lean(layer, at).is_none()
                     && filament != tools.dense[own]
@@ -252,7 +252,7 @@ impl Tools {
         let own = self.group_of(layer, line);
         let soluble = (self.soluble.get(filament - 1)).is_some_and(|soluble| *soluble);
         let a_parts = (self.a_parts.get(&own)).is_some_and(|all| all.contains(&filament));
-        let dense = role != Role::SupportInterface && filament == self.dense[own];
+        let dense = role == Role::Support && filament == self.dense[own];
         let lays = (self.lean(layer, line)).is_none_or(|own| own.may(filament));
         Some(lays && !soluble && !a_parts && !dense)
     }

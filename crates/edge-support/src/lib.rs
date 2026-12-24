@@ -28,6 +28,7 @@
 //!
 //! Not done: bridges left unsupported.
 
+mod dense;
 mod groups;
 mod interlock;
 mod loops;
@@ -48,6 +49,7 @@ use outline::Outline;
 use raft::Reaching;
 use rayon::prelude::*;
 
+pub use dense::{InterfacePattern, SupportIroning};
 pub use groups::PartGroup;
 pub use interlock::Interlock;
 pub use nozzles::{Nozzle, Nozzles};
@@ -60,6 +62,8 @@ pub enum SupportError {
     Clip(#[from] ClipError),
     #[error(transparent)]
     Flow(#[from] FlowError),
+    #[error(transparent)]
+    Fill(#[from] edge_infill::FillError),
 }
 
 /// Gap kept beside a support from the part's layers just above and below
@@ -702,7 +706,7 @@ pub fn generate_with(
     for path in supports.lines.iter_mut().flatten() {
         if path.part == 0 {
             path.part = match path.role {
-                Role::SupportInterface => settings.interface_filament,
+                Role::SupportInterface | Role::SupportIroning => settings.interface_filament,
                 _ => settings.filament,
             } as u32;
         } else if path.part == ANY {
@@ -841,6 +845,7 @@ fn about_origin(
             raft,
             slices[job.ground()],
             &reaching,
+            &islands[raft.layers.len().min(slices.len() - 1)],
             layer_height,
             settings,
             nozzles,
@@ -1273,7 +1278,7 @@ fn normal(
                     // above it where the column goes on up beside it.
                     let from = if settings.snug { index } else { index + 1 };
                     let under: Vec<_> = dense[from..top].iter().flatten().cloned().collect();
-                    let mut near = rounded(under, own.interface_spacing)?;
+                    let mut near = rounded(under, own.top_gap())?;
                     near.extend(tops[index].iter().cloned());
                     Ok(near)
                 })
@@ -1339,6 +1344,37 @@ fn normal(
     let levels = folded(job, &made, claims, &tops[0], &dense[0], |index| {
         Ok(outline.reach(&settings.flow(height_of(index), false)?))
     })?;
+    let turns = dense::turns(&claims.settings, job.raft, count, |index| {
+        let own = &made[index];
+        if own.area.is_empty() {
+            return Ok(dense::Has::Nothing);
+        }
+        if own.footings.iter().any(|foot| !foot.is_empty()) {
+            return Ok(dense::Has::Dense);
+        }
+        let near: Vec<ExPolygon> = own.interfaces.concat();
+        if near.is_empty() {
+            return Ok(dense::Has::Body);
+        }
+        let flow = settings.flow(height_of(index), false)?;
+        let top = edge_clip::offset(
+            &edge_clip::union_ex(&contacts[index])?,
+            outline.reach(&flow),
+            Join::MITER,
+        )?;
+        let rest = edge_clip::difference(&near, &top)?;
+        let rest = edge_clip::opening(&rest, flow.scaled_width() / 2, Join::MITER)?;
+        Ok(match rest.is_empty() {
+            true => dense::Has::Contact,
+            false => dense::Has::Dense,
+        })
+    })?;
+    // What lies over a layer's tops is not ironed.
+    let covers: Vec<Vec<ExPolygon>> = match claims.settings.iter().any(|own| own.ironing.is_some())
+    {
+        true => made.iter().map(|made| made.area.clone()).collect(),
+        false => Vec::new(),
+    };
     // How far up what a slab took from a layer can be.
     let loops_reach = (levels.iter().flatten().map(|level| level.dense.down)).max();
     let loops_reach = loops_reach.unwrap_or(0);
@@ -1397,11 +1433,13 @@ fn normal(
             // The top contact edged with a loop where it faces the
             // overhang (SupportCommon.cpp `LoopInterfaceProcessor`, with
             // dense tops only, as there), its fill kept off the loop.
+            let mut ironed = Vec::new();
             for (at, own) in claims.settings.iter().enumerate() {
-                if !own.interface_loops
+                let edged =
+                    own.interface_loops && !held[low..=index].iter().all(|held| held.is_empty());
+                if !(edged || own.ironing.is_some())
                     || own.interface_top_layers == 0
                     || contacts[low..=index].iter().all(Vec::is_empty)
-                    || held[low..=index].iter().all(Vec::is_empty)
                 {
                     continue;
                 }
@@ -1419,6 +1457,14 @@ fn normal(
                     let laid = edge_clip::offset(&further, reach, Join::MITER)?;
                     contact = edge_clip::difference(&contact, &laid)?;
                 }
+                let from = ironed.len();
+                let above = covers.get(index + 1).map_or(&[][..], Vec::as_slice);
+                dense::iron(&contact, above, own, turns[index], &line.flow, &mut ironed)?;
+                own.asks_for(&mut ironed[from..]);
+                line.ask(&mut ironed[from..]);
+                if !edged {
+                    continue;
+                }
                 let (mut loops, covered) =
                     loops::contact_loops(&contact, &gathered(&held), &line.flow)?;
                 if !loops.is_empty() {
@@ -1434,15 +1480,8 @@ fn normal(
                 }
                 let from = paths.len();
                 let line = job.line(Kind::Dense, index, 0, level, Some(own))?;
-                fill(
-                    foot,
-                    line.flow.spacing + own.bottom_interface_spacing,
-                    settings.dense_angle(),
-                    Role::SupportInterface,
-                    &line.flow,
-                    Laid::Base,
-                    &mut paths,
-                )?;
+                let gap = own.bottom_interface_spacing;
+                dense::lay(foot, own, gap, turns[index], &line.flow, &mut paths)?;
                 own.asks_for(&mut paths[from..]);
                 line.ask(&mut paths[from..]);
             }
@@ -1493,18 +1532,13 @@ fn normal(
                 }
                 let from = paths.len();
                 let line = job.line(Kind::Dense, index, down, level, Some(own))?;
-                fill(
-                    &interface,
-                    line.flow.spacing + own.interface_spacing,
-                    settings.dense_angle(),
-                    Role::SupportInterface,
-                    &line.flow,
-                    Laid::Base,
-                    &mut paths,
-                )?;
+                let gap = own.top_gap();
+                dense::lay(&interface, own, gap, turns[index], &line.flow, &mut paths)?;
                 own.asks_for(&mut paths[from..]);
                 line.ask(&mut paths[from..]);
             }
+            // After everything else of the layer, the loops too.
+            paths.extend(ironed);
             Ok((paths, area))
         })
         .collect::<Result<Vec<_>, _>>()?

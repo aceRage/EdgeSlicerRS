@@ -905,21 +905,259 @@ fn a_roof_is_never_left_on_nothing() {
 }
 
 #[test]
-fn ironing_a_supports_top_is_said_not_to_be_done() {
-    let read =
-        |json: &str| SupportSettings::from_settings(&Settings::from_json(json).unwrap()).unwrap();
-    let ironed =
-        read(r#"{"enable_support": "1", "support_type": "normal(auto)", "support_ironing": "1"}"#);
+fn how_a_supports_top_is_ironed_is_read() {
+    let read = |more: &str| {
+        let json = format!(r#"{{"enable_support": "1", "support_type": "normal(auto)"{more}}}"#);
+        SupportSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap()
+    };
+    let plain = read(r#", "support_ironing": "0", "support_ironing_flow": "20%""#);
+    assert_eq!(plain.ironing, None);
+    // What the reference has where nothing is said (PrintConfig.cpp).
+    let ironed = read(r#", "support_ironing": "1""#);
+    assert!(ironed.unsupported.is_empty(), "{:?}", ironed.unsupported);
     assert_eq!(
-        ironed.unsupported,
-        ["support_ironing \"1\": the dense top of a support is not ironed"]
+        ironed.ironing,
+        Some(SupportIroning {
+            loops: false,
+            flow: 0.1,
+            spacing: 0.1,
+            inset: 0.0,
+            direction: 0.0,
+        })
     );
-    // Off, or with no supports to iron, there is nothing to say.
-    let plain =
-        read(r#"{"enable_support": "1", "support_type": "normal(auto)", "support_ironing": "0"}"#);
-    assert!(plain.unsupported.is_empty());
-    let none = read(r#"{"enable_support": "0", "support_ironing": "1"}"#);
-    assert!(none.unsupported.is_empty());
+    // The lines under the ironing leave no gap.
+    assert_eq!((plain.top_gap(), ironed.top_gap()), (0.5, 0.0));
+    assert_eq!(
+        ironed.bottom_interface_spacing,
+        plain.bottom_interface_spacing
+    );
+    let own = read(
+        r#", "support_ironing": "1", "support_ironing_pattern": "concentric",
+            "support_ironing_flow": "15%", "support_ironing_spacing": "0.01",
+            "support_ironing_inset": "0.2", "support_ironing_direction": "30""#,
+    );
+    let own = own.ironing.unwrap();
+    assert!(own.loops);
+    assert_eq!((own.flow, own.spacing), (0.15, 0.05));
+    assert_eq!((own.inset, own.direction), (0.2, 30.0));
+    // With no plastic there is no ironing, which is said.
+    let dry = read(r#", "support_ironing": "1", "support_ironing_flow": "0%""#);
+    assert_eq!(dry.ironing, None);
+    assert!(dry.unsupported[0].starts_with("support_ironing_flow"));
+}
+
+#[test]
+fn no_gap_over_a_support_leaves_none_under_its_dense_foot() {
+    let gaps = |top: &str, bottom_layers: &str| {
+        let json = format!(
+            r#"{{"enable_support": "1", "support_type": "normal(auto)",
+                "support_top_z_distance": "{top}", "support_bottom_z_distance": "0.3",
+                "support_interface_top_layers": "2",
+                "support_interface_bottom_layers": "{bottom_layers}"}}"#
+        );
+        let read = SupportSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap();
+        (read.top_z_distance, read.bottom_z_distance)
+    };
+    assert_eq!(gaps("0.2", "2"), (0.2, 0.3));
+    assert_eq!(gaps("0", "2"), (0.0, 0.0));
+    assert_eq!(gaps("0", "-1"), (0.0, 0.0));
+    // A foot that is not dense keeps its gap.
+    assert_eq!(gaps("0", "0"), (0.0, 0.3));
+}
+
+/// The settings with the tops of supports ironed at a tenth of a layer.
+fn ironed(settings: SupportSettings) -> SupportSettings {
+    SupportSettings {
+        ironing: Some(SupportIroning {
+            loops: false,
+            flow: 0.1,
+            spacing: 0.1,
+            inset: 0.0,
+            direction: 0.0,
+        }),
+        ..settings
+    }
+}
+
+#[test]
+fn only_the_top_of_a_support_is_ironed_and_all_of_it() {
+    // A post through the middle of a cap of 60 mm square.
+    let layers = post_and_cap();
+    for settings in [on(), snug(), tree(), older("tree_hybrid")] {
+        for loops in [false, true] {
+            let mut settings = ironed(settings.clone());
+            if let Some(ironing) = &mut settings.ironing {
+                ironing.loops = loops;
+            }
+            let found = supports(&layers, &settings);
+            let laid_in = |role: Role| -> Vec<f64> {
+                (found.iter())
+                    .map(|layer| {
+                        (layer.iter().filter(|line| line.role == role))
+                            .map(length)
+                            .sum()
+                    })
+                    .collect()
+            };
+            let (dense, ironing) = (
+                laid_in(Role::SupportInterface),
+                laid_in(Role::SupportIroning),
+            );
+            let top = dense.iter().rposition(|laid| *laid > 1.0).unwrap();
+            let name = format!("{:?} {loops}", settings.style);
+            for (layer, laid) in ironing.iter().enumerate() {
+                assert_eq!(*laid > 0.0, layer == top, "{name} {layer} {ironing:?}");
+            }
+            // Lines a tenth of a millimetre apart over what lines of a
+            // line's own spacing fill below them.
+            let flow = settings.flow(0.2, false).unwrap();
+            let (under, over) = (dense[top] * flow.spacing, ironing[top] * 0.1);
+            assert!((over / under - 1.0).abs() < 0.1, "{name} {over} {under}");
+            // Last of its layer, as wide as the lines and a tenth as high.
+            let first = (found[top].iter())
+                .position(|line| line.role == Role::SupportIroning)
+                .unwrap();
+            for line in &found[top][first..] {
+                assert_eq!(line.role, Role::SupportIroning);
+                assert!((line.flow.height - 0.02).abs() < 1e-9);
+                assert!((line.flow.width - flow.width).abs() < 1e-9);
+            }
+        }
+    }
+}
+
+#[test]
+fn what_lies_under_more_support_is_not_ironed() {
+    // Two shelves off one post, the lower on the left, the higher going
+    // out over it: the support of the higher stands beside the lower's.
+    let post = rect(0.0, -10.0, 10.0, 10.0);
+    let layers: Vec<Vec<ExPolygon>> = (0..45)
+        .map(|layer| {
+            vec![match layer {
+                20..25 => rect(-20.0, -10.0, 10.0, 10.0),
+                40..45 => rect(0.0, -10.0, 30.0, 10.0),
+                _ => post.clone(),
+            }]
+        })
+        .collect();
+    for settings in [on(), tree()] {
+        let found = supports(&layers, &ironed(settings.clone()));
+        let on_side = |low: f64, high: f64| -> Vec<usize> {
+            (found.iter().enumerate())
+                .filter(|(_, layer)| {
+                    (layer
+                        .iter()
+                        .filter(|line| line.role == Role::SupportIroning))
+                    .any(|line| {
+                        let x = unscaled(line.points[0].x);
+                        x > low && x < high
+                    })
+                })
+                .map(|(layer, _)| layer)
+                .collect()
+        };
+        assert_eq!(on_side(-30.0, 5.0), [18], "{:?}", settings.style);
+        assert_eq!(on_side(5.0, 40.0), [38], "{:?}", settings.style);
+    }
+}
+
+#[test]
+fn a_part_has_a_pattern_and_ironing_of_its_own() {
+    let bends = |found: &[Vec<ExtrusionPath>], low: f64, high: f64| -> bool {
+        // Loops come back to where they began.
+        (found.iter().flatten())
+            .filter(|line| line.role == Role::SupportInterface)
+            .filter(|line| {
+                line.points.iter().all(|point| {
+                    let x = unscaled(point.x);
+                    x >= low && x <= high
+                })
+            })
+            .any(is_loop)
+    };
+    let irons = |found: &[Vec<ExtrusionPath>]| -> [f64; 2] {
+        let mut sides = [0.0, 0.0];
+        for line in found.iter().flatten() {
+            if line.role == Role::SupportIroning {
+                sides[usize::from(unscaled(line.points[0].x) > 0.0)] += length(line);
+            }
+        }
+        sides
+    };
+    for object in [on(), tree(), older("tree_hybrid")] {
+        let object = SupportSettings {
+            interface_loops: false,
+            interface_filament: 3,
+            ..object
+        };
+        let own = ironed(SupportSettings {
+            interface_pattern: InterfacePattern::Concentric,
+            interface_filament: 2,
+            ..object.clone()
+        });
+        let name = format!("{:?}", object.style);
+        let found = halved(&object, own.clone());
+        assert!(bends(&found, 0.5, 40.0), "{name}");
+        assert!(!bends(&found, -40.0, -0.5), "{name}");
+        let [left, right] = irons(&found);
+        assert!(
+            left < 0.02 * right && right > 100.0,
+            "{name} {left} {right}"
+        );
+        // In the filament of the part's dense layers.
+        assert!(
+            (found.iter().flatten())
+                .all(|line| line.role != Role::SupportIroning || line.part == 2)
+        );
+        // The other way round, the object's but for the part's.
+        let found = halved(
+            &SupportSettings {
+                interface_filament: 3,
+                ..own
+            },
+            object.clone(),
+        );
+        assert!(!bends(&found, 0.5, 40.0), "{name}");
+        assert!(bends(&found, -40.0, -0.5), "{name}");
+        let [left, right] = irons(&found);
+        assert!(right < 0.02 * left && left > 100.0, "{name} {left} {right}");
+    }
+}
+
+#[test]
+fn interlaced_dense_lines_cross_on_each_layer() {
+    let layers = post_and_cap();
+    for settings in [on(), tree(), older("tree_hybrid")] {
+        let settings = SupportSettings {
+            interface_pattern: InterfacePattern::Interlaced,
+            interface_top_layers: 3,
+            interface_bottom_layers: 0,
+            ..settings
+        };
+        let found = supports(&layers, &settings);
+        // The way most of a layer's dense lines run, in degrees.
+        let ways: Vec<i64> = (found.iter())
+            .filter_map(|layer| {
+                let mut by = std::collections::BTreeMap::new();
+                for line in layer
+                    .iter()
+                    .filter(|line| line.role == Role::SupportInterface)
+                {
+                    for ends in line.points.windows(2) {
+                        let (x, y) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+                        let way = (y as f64).atan2(x as f64).to_degrees().rem_euclid(180.0);
+                        *by.entry(way.round() as i64 % 180).or_insert(0.0) +=
+                            (x as f64).hypot(y as f64);
+                    }
+                }
+                let most = by.into_iter().max_by(|a, b| f64::total_cmp(&a.1, &b.1))?;
+                Some(most.0)
+            })
+            .collect();
+        assert_eq!(ways.len(), 3, "{:?} {ways:?}", settings.style);
+        assert!(ways.iter().all(|way| [45, 135].contains(way)), "{ways:?}");
+        assert!(ways[0] != ways[1] && ways[0] == ways[2], "{ways:?}");
+    }
 }
 
 /// What `generate_with` lays with blockers and enforcers on some layers.
@@ -2194,7 +2432,7 @@ fn plain_dense_lines_lie_askew_over_a_snug_support() {
     ] {
         let settings = read(style, pattern);
         assert_eq!(settings.snug, style == "snug");
-        assert_eq!(settings.dense_angle(), angle, "{style} {pattern}");
+        assert_eq!(settings.dense_angle(0), angle, "{style} {pattern}");
         assert!(
             settings.unsupported.is_empty(),
             "{:?}",

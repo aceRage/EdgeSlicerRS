@@ -33,13 +33,13 @@ mod tips;
 mod volumes;
 
 use edge_clip::Join;
-use edge_extrusion::{ExtrusionPath, Role};
+use edge_extrusion::ExtrusionPath;
 use edge_geom::{ExPolygon, scaled};
 use rayon::prelude::*;
 
 use crate::nozzles::{Kind, Level, Piece};
 use crate::raft::{Raft, Reaching, sheathed, spread_out};
-use crate::{Claims, Job, Laid, SupportError, fill};
+use crate::{Claims, Job, Laid, SupportError};
 use config::{EPSILON, SCALED_EPSILON, TreeConfig};
 use geometry::{Polys, diff, intersection, offset, simplify, union};
 
@@ -124,8 +124,16 @@ pub(crate) fn build(
     let tops: Vec<Vec<Polys>> = (layers.dense.iter())
         .map(|dense| dense.contacts.clone())
         .collect();
+    let covers = covers(claims, &layers)?;
+    let turns = turns(job, claims, &layers)?;
     let levels = folded(job, claims, &mut layers)?;
-    let (mut out, islands) = toolpaths(job, claims, &layers, &tops, levels.as_deref())?;
+    let plan = Plan {
+        tops: &tops,
+        covers: &covers,
+        turns: &turns,
+        levels: levels.as_deref(),
+    };
+    let (mut out, islands) = toolpaths(job, claims, &layers, &plan)?;
     clock.lap("toolpaths");
     out.resize(count, Vec::new());
     reaching.islands = islands;
@@ -292,7 +300,7 @@ fn finish(
         let contacts = split(&contacts, group, 0)?;
         let roof_interfaces = split(&roof_interfaces, group, 0)?;
         let feet = split(&feet, group, 1 + job.gap_below)?;
-        let top_density = (flow.spacing / (flow.spacing + own.interface_spacing)).min(1.0);
+        let top_density = (flow.spacing / (flow.spacing + own.top_gap())).min(1.0);
         let bottom_density =
             (flow.spacing / (flow.spacing + own.bottom_interface_spacing)).min(1.0);
         let island_top = (spacing as f64 / top_density) as i64;
@@ -447,16 +455,71 @@ fn folded(
     Ok(Some(levels))
 }
 
+/// What the lines of a layer are laid by that takes the other layers.
+struct Plan<'a> {
+    /// Each part's contacts as they were made.
+    tops: &'a [Vec<Polys>],
+    /// Everything on each layer ([`covers`]).
+    covers: &'a [Polys],
+    /// The number of each layer's dense layer ([`crate::dense::numbered`]).
+    turns: &'a [usize],
+    levels: Option<&'a [Level]>,
+}
+
+/// What the supports cover on every layer, where some are ironed: nothing
+/// is under it.
+fn covers(claims: &Claims, layers: &Layers) -> Result<Vec<Polys>, SupportError> {
+    if claims.settings.iter().all(|own| own.ironing.is_none()) {
+        return Ok(Vec::new());
+    }
+    (layers.base.par_iter().enumerate())
+        .map(|(layer, base)| {
+            let mut all = base.clone();
+            for own in &layers.dense {
+                all.extend(own.contacts[layer].iter().cloned());
+                all.extend(own.interfaces[layer].iter().cloned());
+                all.extend(own.bottom_interfaces[layer].iter().cloned());
+            }
+            union(&all)
+        })
+        .collect()
+}
+
+fn turns(job: &Job<'_>, claims: &Claims, layers: &Layers) -> Result<Vec<usize>, SupportError> {
+    use crate::dense::Has;
+    crate::dense::turns(&claims.settings, job.raft, layers.base.len(), |layer| {
+        let any = |of: fn(&Dense) -> &Vec<Polys>| {
+            (layers.dense.iter()).any(|own| !of(own)[layer].is_empty())
+        };
+        Ok(
+            if any(|own| &own.interfaces) || any(|own| &own.bottom_interfaces) {
+                Has::Dense
+            } else if any(|own| &own.contacts) {
+                Has::Contact
+            } else if !layers.base[layer].is_empty() {
+                Has::Body
+            } else {
+                Has::Nothing
+            },
+        )
+    })
+}
+
 /// The lines of every layer (`generate_raft_base` for the first layer and
 /// `generate_support_toolpaths`).
 fn toolpaths(
     job: &Job<'_>,
     claims: &Claims,
     layers: &Layers,
-    tops: &[Vec<Polys>],
-    levels: Option<&[Level]>,
+    plan: &Plan<'_>,
 ) -> Result<(Vec<Vec<ExtrusionPath>>, Vec<Polys>), SupportError> {
     let settings = job.settings;
+    let Plan {
+        tops,
+        covers,
+        turns,
+        levels,
+    } = *plan;
     let count = layers.base.len();
     (0..count)
         .into_par_iter()
@@ -515,6 +578,7 @@ fn toolpaths(
                 line.ask(&mut paths[from..]);
                 base.extend(slab.areas.iter().cloned());
             }
+            let mut ironed = Vec::new();
             for ((dense, tops), own) in layers.dense.iter().zip(tops).zip(&claims.settings) {
                 let from = paths.len();
                 let mut contacts = dense.contacts[layer].clone();
@@ -524,13 +588,12 @@ fn toolpaths(
                     interfaces = intersection(&interfaces, std::slice::from_ref(bed))?;
                 }
                 let foot = job.line(Kind::Dense, layer, 0, level, Some(own))?;
-                fill(
+                crate::dense::lay(
                     &dense.bottom_interfaces[layer],
-                    foot.flow.spacing + own.bottom_interface_spacing,
-                    settings.angle + 90.0,
-                    Role::SupportInterface,
+                    own,
+                    own.bottom_interface_spacing,
+                    turns[layer],
                     &foot.flow,
-                    Laid::Base,
                     &mut paths,
                 )?;
                 // On slabs the layers that are woven are set beforehand.
@@ -549,6 +612,15 @@ fn toolpaths(
                 };
                 own.asks_for(&mut paths[from..]);
                 foot.ask(&mut paths[from..]);
+                if own.ironing.is_some() && !contacts.is_empty() {
+                    let down = level.map_or(0, |level| level.contact.down);
+                    let line = job.line(Kind::Dense, layer, down, level, Some(own))?;
+                    let above = covers.get(layer + 1).map_or(&[][..], Vec::as_slice);
+                    let (turn, from) = (turns[layer], ironed.len());
+                    crate::dense::iron(&contacts, above, own, turn, &line.flow, &mut ironed)?;
+                    own.asks_for(&mut ironed[from..]);
+                    line.ask(&mut ironed[from..]);
+                }
                 // Those laid in one with others apart from those that are not.
                 let mut pieces = Vec::with_capacity(2);
                 match level {
@@ -564,15 +636,8 @@ fn toolpaths(
                 for (dense, down) in pieces {
                     let from = paths.len();
                     let line = job.line(Kind::Dense, layer, down, level, Some(own))?;
-                    fill(
-                        &dense,
-                        line.flow.spacing + own.interface_spacing,
-                        settings.angle + 90.0,
-                        Role::SupportInterface,
-                        &line.flow,
-                        Laid::Base,
-                        &mut paths,
-                    )?;
+                    let gap = own.top_gap();
+                    crate::dense::lay(&dense, own, gap, turns[layer], &line.flow, &mut paths)?;
                     own.asks_for(&mut paths[from..]);
                     line.ask(&mut paths[from..]);
                 }
@@ -580,6 +645,7 @@ fn toolpaths(
                     woven.lay(own, &job.stripes(layer, own)?, &mut paths)?;
                 }
             }
+            paths.extend(ironed);
             // The bodies and every part's dense layers.
             let mut covered = base;
             for own in &layers.dense {

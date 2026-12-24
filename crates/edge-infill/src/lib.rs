@@ -37,6 +37,7 @@ mod side_by_side;
 mod smooth;
 mod spiral_inset;
 mod support_base;
+mod support_dense;
 mod surfaces;
 mod turning;
 mod turns;
@@ -70,6 +71,7 @@ pub use settings::{
     ExtraBridgeLayer, InfillSettings, Pattern, extra_solid_layer, steady_direction,
 };
 pub use support_base::support_lines;
+pub use support_dense::{DensePattern, iron_support, support_pattern};
 pub use surfaces::{
     Anchoring, Beneath, Ensure, OverSupport, Shells, Surface, SurfaceKind, WallsAround, anchor,
     classify, classify_over, inside_walls, inside_walls_by_layer, internal, shell_depths,

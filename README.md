@@ -39,7 +39,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
-| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a post with two shelves and a low plate under one, four parts of one object (`shelves`), a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -871,15 +871,21 @@ Working:
     supports and trees of every style.
   - A part's own dense layers of support (EdgeSlicer's support groups,
     PrintObject.cpp `support_groups`): how many above and below, their
-    spacing, their loop and their filament. The supports are built once for
+    spacing, pattern, loop and filament, and whether and how their tops are
+    ironed. The supports are built once for
     the object, and each spot of their dense layers goes by the part it
     holds up or stands on (`edge_support::PartGroup`). A part that asks for
     no gap over its supports has all of its object's touch, as there. What
     lies on supports without a gap is laid as a bottom and not as a bridge
     (`detect_surfaces_type`). Not as
     the reference: a part's loop is followed, which it leaves at the
-    object's, and a tree's dense layers are laid once where only one of two
-    parts has some at that height, which it lays twice.
+    object's; a tree's dense layers are laid once where only one of two
+    parts has some at that height, which it lays twice; and a part's
+    interlaced lines turn from layer to layer in the older tree styles too,
+    where there they only do if the object's are interlaced. What of a part
+    lies on supports has its own flow and speed (`over_support_surfaces`).
+    Threshold angle, style and a gap other than 0 stay the object's, as
+    there, with a note.
   - An object's own seams (`seam_position`, `seam_prefer_part_joints`,
     `staggered_inner_seams`; SeamPlacer.cpp `init`).
   - `edge_engine::settable(key)` says whether the reference reads a
@@ -908,7 +914,7 @@ Working:
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
-  | dense layers of supports: how many, spacing, loop, filament | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
+  | dense layers of supports: how many, spacing, pattern, loop, filament, ironing with its flow, spacing and pattern | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
   | gap over supports, threshold angle, style | yes | noted (the object's, as the reference; a gap of 0 is followed) | noted (`support_group`) | ignored |
 
   Not as the reference, each marked in the code: where parts of one
@@ -1788,6 +1794,18 @@ Known gap: typed settings (values are text until a stage needs them).
   - The lines of columns and dense layers are joined along the region's
     edge as the reference's support pattern joins them (FillBase.cpp
     `connect_base_support`, `crates/edge-infill/src/support_base.rs`).
+  - Dense layers in every pattern of `support_interface_pattern`
+    (`crates/edge-support/src/dense.rs`): straight lines, askew over a snug
+    support where asked for by name; interlaced ones, across those of the
+    dense layer beneath; a grid; loops, which are also what `auto` lays
+    where the part rests on them without a gap; and spirals. A
+    `support_top_z_distance` of 0 leaves no gap under a dense foot either.
+    With `support_ironing` the tops are solid and gone over again, the last
+    thing on their layer, with the flow, spacing, pattern, inset, direction
+    and speed set for it. Not as the reference: every top is ironed the way
+    `support_ironing_direction` says, which there is a quarter turn off on
+    every other layer, and the older tree styles lay the dense layers under
+    ironing solid too, which its comment promises and its code does not do.
   - Tree (`tree(auto)`, which the U1 profiles use): a port of the
     reference's organic trees (TreeSupport3D.cpp, TreeModelVolumes.cpp),
     what `tree(auto)` with the default style builds. A tip thinner than
@@ -2884,7 +2902,9 @@ stripe takes a flush (`flush_into_support`), so that each stays in its own
 filament; the reference lays all of a woven layer in the interface's where
 the body's filament is not on the layer. A
 contact's loop (`support_interface_loop_pattern`) is as high and wide as
-the slab it is laid with. With each nozzle laying every layer, and no filament chosen, supports are laid as
+the slab it is laid with, and so is its ironing. Where a part has support
+settings of its own the supports of its object are in no slab either, as in
+the reference, with a note. With each nozzle laying every layer, and no filament chosen, supports are laid as
 on a plate of one size, at the first nozzle's width by the tool in hand.
 On 144 plates of the U1 and the H2D with parts from both nozzles in one
 object (side by side, one on or in the other, modifiers, height ranges) the
@@ -3351,9 +3371,7 @@ supports but under blockers, only in enforcers with manual ones, and not
 where the supports leave out a short bridge. On `mushroom` 1953 mm of fill
 and 233 mm of wall are named so in both, at the same speeds, and on
 `capblocker` and `capenforcer` (half the cap) 962 and 116 mm, and 976 and
-117 mm, in both. With no gap over the supports
-(`support_top_z_distance` 0) the reference lays all undersides on automatic
-supports as plain bottoms, and here they are still bridges.
+117 mm, in both.
 With `adaptive_pressure_advance` the filament's measurements give each wall
 and line its own pressure advance, by its flow and acceleration
 (`edge-gcode` `adaptive.rs`), once the layer's speeds are settled. On
@@ -4799,9 +4817,7 @@ it as the first ironing line begins and as the next line of another
 kind does; the file has no `;HEIGHT:` comment under `;TYPE:Ironing`
 (this engine writes a layer's height once, at its start); where the
 loops of a `concentric` area fall into several nests each is taken
-nearest first;
-ironing the dense top of a support (`support_ironing`) is noted by the
-supports and not done; and the reference's dithering of ironing
+nearest first; and the reference's dithering of ironing
 through an image is not here. The ironing flow calibration's ramp is
 `iron_ramped`.
 
@@ -5401,6 +5417,32 @@ From the 0.8 mm nozzle the reference lays 0.42 mm lines where a layer is in
 no slab, and its loops in slabs too; here they are 0.82 mm, with the same
 gap between them. Where a stripe's edge is narrower than such a line, as on
 the tips of slim trees, it stays empty (41 mm for 59 on one layer).
+
+One part's dense layers laid its own way, 2026-12-23, the same way:
+`shelves`, four parts of one object, a post with a shelf on either side,
+the right one 2 mm higher and over a low plate (mm of filament under the
+left / the right shelf; the bodies and what is not set within 0.5%, with
+organic trees within 3.4%):
+
+| Set on one part | Normal, ref / now | `tree_hybrid`, ref / now | Organic, ref / now |
+| --- | --- | --- | --- |
+| left, `concentric` | 66.2 / 66.2 | 59.7 / 59.7 | 83.3 / 55.6 |
+| left, `rectilinear_interlaced` | 66.5 / 66.5 | 61.1 / 61.1 | 84.5 / 56.3 |
+| left, `grid` | 67.6 / 67.6 | 60.4 / 60.3 | 84.2 / 56.1 |
+| right, ironed: dense | 208.2 / 208.1 | 73.7 / 145.8 | 138.3 / 136.6 |
+| right, ironed: ironing | 31.0 / 31.0 | 27.9 / 27.9 | 26.2 / 26.2 |
+
+The X1 Carbon's and the Centauri Carbon's normal supports are within 0.1%
+so. The third less under the left shelf's organic trees is what the
+reference lays twice in one place, and the twice as much under an ironed
+`tree_hybrid` is that its top is solid here. Each of these settings alone
+(105 slices on the three printers) and 36 random sets of two to five of
+them, all tree styles among them, show four other differences over 5%: the
+body of organic trees (up to 12%); 13.6 mm for 15.4 under an organic
+tree's foot; an older tree with a single dense layer is ironed here and is
+not there; and a part without dense layers gets none here where the object
+has `support_interface_loop_pattern`, and the loop alone there. Ironing's speed, fan and line
+width are the reference's.
 
 Normal supports called for by paint are dense at the top wherever the
 overhang goes more than 0.6 of a line past the layer below, as any are.

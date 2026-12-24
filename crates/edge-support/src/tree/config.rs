@@ -133,7 +133,7 @@ impl TreeConfig {
             top_rate: (s.tree_top_rate * 100.0).max(1.0),
             roof_layers: s.interface_top_layers,
             floor_layers: s.interface_bottom_layers,
-            roof_line_distance: scaled(s.interface_spacing) + roof_line_width,
+            roof_line_distance: scaled(s.top_gap()) + roof_line_width,
             minimum_roof_area: (scaled(1.0) as f64).powi(2),
             line_spacing: flow.scaled_spacing(),
             roof_line_spacing: flow.scaled_spacing(),

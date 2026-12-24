@@ -811,7 +811,7 @@ pub fn iron_ramped(
 ///
 /// The lines lie on a grid through `origin`, half a spacing off it, as
 /// the reference aligns fill it does not fit to its area.
-fn rectilinear(
+pub(crate) fn rectilinear(
     area: &ExPolygon,
     spacing: f64,
     angle: f64,

@@ -838,12 +838,6 @@ mod tests {
             // Whether the printer has the "Fast" of prime_volume_mode.
             "support_fast_purge_mode",
             "support_group",
-            "support_ironing_direction",
-            "support_ironing_flow",
-            "support_ironing_inset",
-            "support_ironing_pattern",
-            "support_ironing_spacing",
-            "support_ironing_speed",
             // WipeTower2.cpp: with enable_pre_heating and
             // filament_pre_cooling_temperature.
             "tower_precool_max_time",

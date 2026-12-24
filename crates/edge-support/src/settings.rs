@@ -1,6 +1,8 @@
 use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
 
+use crate::{InterfacePattern, SupportIroning};
+
 /// Branches whose wall's line goes round more than this, in mm², get a
 /// second wall inside it
 /// (SupportParameters.hpp `tree_branch_diameter_double_wall_area_scaled`).
@@ -55,10 +57,10 @@ pub struct SupportSettings {
     /// Normal supports keep to the outline of what they hold up instead of
     /// being squared off to a grid (`support_style` "snug").
     pub snug: bool,
-    /// Dense layers are asked for as straight lines
-    /// (`support_interface_pattern` "rectilinear"), which a snug support
-    /// lays askew.
-    pub plain_interface: bool,
+    /// What dense layers are laid in (`support_interface_pattern`).
+    pub interface_pattern: InterfacePattern,
+    /// Whether and how their tops are ironed (`support_ironing`).
+    pub ironing: Option<SupportIroning>,
     /// A surface rising at less than this angle from level is held up;
     /// zero to go by `threshold_overlap` instead.
     pub threshold_angle: f64,
@@ -166,7 +168,8 @@ impl Default for SupportSettings {
             enabled: false,
             style: Style::Normal,
             snug: false,
-            plain_interface: false,
+            interface_pattern: InterfacePattern::Auto,
+            ironing: None,
             threshold_angle: 30.0,
             threshold_overlap: FloatOrPercent::Percent(50.0),
             on_build_plate_only: false,
@@ -218,6 +221,50 @@ impl Default for SupportSettings {
             unsupported: Vec::new(),
         }
     }
+}
+
+/// How the tops of supports are ironed, if they are (SupportParameters.hpp,
+/// from `support_ironing` on).
+fn ironing(
+    settings: &Settings,
+    unsupported: &mut Vec<String>,
+) -> Result<Option<SupportIroning>, ConfigError> {
+    if settings.flag("support_ironing")? != Some(true) {
+        return Ok(None);
+    }
+    let number = |key: &str, default: f64| -> Result<f64, ConfigError> {
+        Ok(settings.float(key)?.unwrap_or(default).max(0.0))
+    };
+    let flow = match settings.float_or_percent("support_ironing_flow")? {
+        Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => percent / 100.0,
+        None => 0.1,
+    };
+    let loops = match settings.text("support_ironing_pattern") {
+        None | Some("rectilinear") => false,
+        Some("concentric") => true,
+        Some(other) => {
+            unsupported.push(format!(
+                "support_ironing_pattern \"{other}\": not a pattern supports are ironed in; \
+                 straight lines are laid"
+            ));
+            false
+        }
+    };
+    if flow <= 0.0 {
+        unsupported.push(
+            "support_ironing_flow \"0\": without any flow the tops of supports are not ironed"
+                .to_owned(),
+        );
+        return Ok(None);
+    }
+    Ok(Some(SupportIroning {
+        loops,
+        flow,
+        // PrintConfig.hpp `IRONING_SPACING_MIN`.
+        spacing: number("support_ironing_spacing", 0.1)?.max(0.05),
+        inset: number("support_ironing_inset", 0.0)?,
+        direction: number("support_ironing_direction", 0.0)?,
+    }))
 }
 
 impl SupportSettings {
@@ -324,11 +371,6 @@ impl SupportSettings {
                     "supports are filled with straight lines",
                 ),
                 (
-                    "support_interface_pattern",
-                    &["auto", "rectilinear"][..],
-                    "the dense top is straight lines across the support's",
-                ),
-                (
                     "enforce_support_layers",
                     &["0"][..],
                     "the first layers are supported like the rest",
@@ -337,13 +379,6 @@ impl SupportSettings {
                     "independent_support_layer_height",
                     &["0"][..],
                     "support layers are the part's layers",
-                ),
-                // With it go `support_ironing_pattern`, `_flow`,
-                // `_spacing`, `_inset`, `_speed` and `_direction`.
-                (
-                    "support_ironing",
-                    &["0"][..],
-                    "the dense top of a support is not ironed",
                 ),
             ] {
                 // Organic trees are built on the part's layers whatever
@@ -374,12 +409,38 @@ impl SupportSettings {
             "support_interface_top_layers",
             defaults.interface_top_layers,
         )?;
+        // -1 stands for "as many as at the top".
+        let bottom_layers = match settings.integer("support_interface_bottom_layers")? {
+            Some(-1) => top_layers,
+            Some(layers) => usize::try_from(layers).unwrap_or(0),
+            None => defaults.interface_bottom_layers,
+        };
+        // Dense layers right against the part come off by dissolving, so a
+        // dense foot under them stands on it as closely (Slicing.cpp
+        // `zero_gap_interface_bottom`).
+        let top_z_distance = number("support_top_z_distance", defaults.top_z_distance)?;
+        let bottom_z_distance = match top_z_distance == 0.0 && bottom_layers > 0 {
+            true => 0.0,
+            false => number("support_bottom_z_distance", defaults.bottom_z_distance)?,
+        };
+        let interface_pattern = match settings.text("support_interface_pattern") {
+            None => InterfacePattern::Auto,
+            Some(name) => InterfacePattern::named(name).unwrap_or_else(|| {
+                unsupported.push(format!(
+                    "support_interface_pattern \"{name}\": not a pattern this engine knows; \
+                     straight lines are laid"
+                ));
+                InterfacePattern::Auto
+            }),
+        };
+        let ironing = ironing(settings, &mut unsupported)?;
         let interlock = crate::Interlock::from_settings(settings, top_layers, &mut unsupported)?;
         Ok(Self {
             enabled,
             style,
             snug: style == Style::Normal && settings.text("support_style") == Some("snug"),
-            plain_interface: settings.text("support_interface_pattern") == Some("rectilinear"),
+            interface_pattern,
+            ironing,
             threshold_angle: number("support_threshold_angle", defaults.threshold_angle)?,
             threshold_overlap: width("support_threshold_overlap", defaults.threshold_overlap)?,
             on_build_plate_only: flag("support_on_build_plate_only", false)?,
@@ -389,28 +450,17 @@ impl SupportSettings {
             )?,
             xy_distance: number("support_object_xy_distance", defaults.xy_distance)?,
             first_layer_gap: number("support_object_first_layer_gap", defaults.first_layer_gap)?,
-            top_z_distance: number("support_top_z_distance", defaults.top_z_distance)?,
-            bottom_z_distance: number("support_bottom_z_distance", defaults.bottom_z_distance)?,
+            top_z_distance,
+            bottom_z_distance,
             base_spacing: number("support_base_pattern_spacing", defaults.base_spacing)?,
             angle: number("support_angle", defaults.angle)?,
-            interface_top_layers: count(
-                "support_interface_top_layers",
-                defaults.interface_top_layers,
-            )?,
+            interface_top_layers: top_layers,
             interface_spacing: number("support_interface_spacing", defaults.interface_spacing)?,
             interface_loops: flag("support_interface_loop_pattern", defaults.interface_loops)?,
             filament: count("support_filament", defaults.filament)?,
             interface_filament: count("support_interface_filament", defaults.interface_filament)?,
             interlock,
-            // -1 stands for "as many as at the top".
-            interface_bottom_layers: match settings.integer("support_interface_bottom_layers")? {
-                Some(-1) => count(
-                    "support_interface_top_layers",
-                    defaults.interface_top_layers,
-                )?,
-                Some(layers) => usize::try_from(layers).unwrap_or(0),
-                None => defaults.interface_bottom_layers,
-            },
+            interface_bottom_layers: bottom_layers,
             bottom_interface_spacing: number(
                 "support_bottom_interface_spacing",
                 defaults.bottom_interface_spacing,
@@ -621,15 +671,6 @@ impl SupportSettings {
         } else {
             None
         })
-    }
-
-    /// The way the lines of dense layers run, in degrees: across the
-    /// body's, and half way between for a snug support's where straight
-    /// lines are asked for by name (SupportParameters.hpp
-    /// `support_interface_angle`).
-    pub(crate) fn dense_angle(&self) -> f64 {
-        let askew = self.snug && self.style == Style::Normal && self.plain_interface;
-        self.angle + if askew { 45.0 } else { 90.0 }
     }
 
     /// The area, in mm², over which a branch gets a second wall.

@@ -53,6 +53,7 @@ impl HeightSlowdown {
             | Role::Brim
             | Role::Support
             | Role::SupportInterface
+            | Role::SupportIroning
             | Role::PrimeTower
             | Role::PrimeLine => false,
         };
