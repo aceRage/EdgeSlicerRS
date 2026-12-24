@@ -23,12 +23,18 @@
 //! and reported. The tables are the reference's (`known.rs`, written by
 //! tools/make_bambu_keys.py).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::{Settings, Value};
 
 #[rustfmt::skip]
 mod known;
+mod missing;
+
+pub use missing::{not_read, without_counterpart};
 
 /// How Bambu sizes a list (`VariantClass`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,26 +217,67 @@ pub fn find_key(bambu_key: &str) -> Option<&'static Def> {
         .map(|at| &known::KEYS[at])
 }
 
-/// The renamed setting of ours, if `our_key` is one.
-fn alias_of(
-    our_key: &str,
-) -> Option<&'static (
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-    Option<&'static str>,
-)> {
-    known::ALIASES.iter().find(|alias| alias.0 == our_key)
+/// A setting both have, under another name (`Alias`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Alias {
+    pub ours: &'static str,
+    pub bambu: &'static str,
+    /// The reference's functions that turn a value into the other's.
+    pub to_bambu: Option<&'static str>,
+    pub from_bambu: Option<&'static str>,
+    /// Why `to_bambu` can refuse one.
+    pub refused: Option<&'static str>,
+    /// The type of our option (`coFloats`).
+    pub kind: &'static str,
+}
+
+/// The renamed setting of ours, if `our_key` is one (`by_ours`).
+fn alias_of(our_key: &str) -> Option<&'static Alias> {
+    known::ALIASES.iter().find(|alias| alias.ours == our_key)
+}
+
+/// The one of ours Bambu's key is another name of, if it is one
+/// (`by_bambu`).
+pub(crate) fn alias_from(bambu_key: &str) -> Option<&'static Alias> {
+    known::ALIASES.iter().find(|alias| alias.bambu == bambu_key)
 }
 
 /// Bambu's name for one of our keys (`bambu_key_name`).
 pub fn bambu_key_name(our_key: &str) -> &str {
-    alias_of(our_key).map_or(our_key, |alias| alias.1)
+    alias_of(our_key).map_or(our_key, |alias| alias.bambu)
 }
 
 /// The renamed settings: ours and Bambu's.
 pub fn renamed() -> impl Iterator<Item = (&'static str, &'static str)> {
-    known::ALIASES.iter().map(|alias| (alias.0, alias.1))
+    known::ALIASES.iter().map(|alias| (alias.ours, alias.bambu))
+}
+
+/// Our spelling of one of Bambu's values of a choice both have; none where
+/// ours takes it as it is, or has none (`import_enum_value`).
+pub(crate) fn enum_from_bambu(key: &str, value: &str) -> Option<&'static str> {
+    (known::ENUM_IMPORTS.iter())
+        .find(|(of, theirs, _)| *of == key && *theirs == value)
+        .map(|(_, _, ours)| *ours)
+}
+
+/// Whether Bambu has this value of a choice and ours has nothing for it.
+pub(crate) fn enum_unmatched(key: &str, value: &str) -> bool {
+    known::ENUMS_UNMATCHED.contains(&(key, value))
+}
+
+/// Whether one of our settings, one with no "nil" that Bambu has a list for
+/// that may hold them, has one value; none for any other
+/// (BambuConfigCompat.cpp: `nullable`, `is_scalar`).
+pub(crate) fn has_no_nil(key: &str) -> Option<bool> {
+    (known::WITHOUT_NIL.iter())
+        .find(|(of, _)| *of == key)
+        .map(|(_, one)| *one)
+}
+
+/// Bambu's settings read as they are that also set one of ours where the
+/// file does not: Bambu's, ours (`load_fallbacks`).
+pub(crate) fn fallbacks() -> impl Iterator<Item = (&'static str, &'static str)> {
+    known::FALLBACKS.iter().copied()
 }
 
 fn ratio_over(our_key: &str) -> Option<&'static str> {
@@ -284,6 +331,41 @@ fn to_bambu(function: &str, value: &mut String) -> bool {
             unreachable!("no conversion {other}: tools/make_bambu_keys.py names one not ported")
         }
     }
+}
+
+/// Carries out the reference's conversion of one entry of Bambu's named
+/// `function`; false where the value has no equivalent here.
+pub(crate) fn from_bambu(function: &str, value: &mut String) -> bool {
+    let ours = match (function, value.as_str()) {
+        // top_one_wall_type -> only_one_wall_top: "topmost", one wall on the
+        // topmost surface alone, is nearest to on. The reference reads any
+        // other text as on too, but for "none", which no Bambu file has.
+        ("one_wall_top_from_bambu", "not apply") => "0",
+        ("one_wall_top_from_bambu", "all top" | "topmost") => "1",
+        // prime_tower_rib_wall -> wipe_tower_wall_type.
+        ("tower_wall_from_bambu", "1") => "rib",
+        ("tower_wall_from_bambu", "0") => "rectangle",
+        // filament_colour_type -> filament_colour_mode.
+        ("colour_mode_from_bambu", "0") => "1",
+        ("colour_mode_from_bambu", "1") => "0",
+        ("one_wall_top_from_bambu" | "tower_wall_from_bambu" | "colour_mode_from_bambu", _) => {
+            return false;
+        }
+        // prime_tower_skip_points -> wipe_tower_wall_gap: the same, and not
+        // read from a preset that comes with the reference, which
+        // [`crate::legacy`] sees to.
+        ("wall_gap_from_bambu", _) => return true,
+        // "#RRGGBB #RRGGBB" -> "#RRGGBB|#RRGGBB".
+        ("multi_colours_from_bambu", _) => {
+            *value = value.split_whitespace().collect::<Vec<_>>().join("|");
+            return true;
+        }
+        (other, _) => {
+            unreachable!("no conversion {other}: tools/make_bambu_keys.py names one not ported")
+        }
+    };
+    ours.clone_into(value);
+    true
 }
 
 // ---------------------------------------------------------------------
@@ -450,7 +532,12 @@ struct KeyResult {
 
 /// The conversion tied to a rename (`rename_value`).
 fn rename_value(our_key: &str, value: &mut BambuValue, result: &mut KeyResult) -> bool {
-    let Some((_, _, Some(function), reason)) = alias_of(our_key) else {
+    let Some(Alias {
+        to_bambu: Some(function),
+        refused: reason,
+        ..
+    }) = alias_of(our_key)
+    else {
         return true;
     };
     if value.values.is_empty() {
@@ -933,6 +1020,62 @@ fn paint_penetration(
     }
 }
 
+/// `cfg` with what was not read when it was opened ([`crate::legacy`])
+/// under its own name again, in place of the one of ours it stands for.
+fn with_unread(cfg: &Settings) -> Cow<'_, Settings> {
+    let unread: Vec<(String, Value)> = (cfg.iter())
+        .filter_map(|(key, value)| Some((crate::legacy::unread(key)?.to_owned(), value.clone())))
+        .collect();
+    if unread.is_empty() {
+        return Cow::Borrowed(cfg);
+    }
+    let mut cfg = cfg.clone();
+    for (key, value) in unread {
+        cfg.remove(crate::legacy::name(&key));
+        cfg.insert(key, value);
+    }
+    Cow::Owned(cfg)
+}
+
+/// What a project of Bambu Studio's has that ours has no place for, to go
+/// with it when it is exported again: `opened` as its file had it, `saved`
+/// as it is now. Not what says nothing of the print (the times a printer
+/// takes), as the printer may be another one now; nor a value that was not
+/// read, where the setting has one here by now.
+pub fn carry(opened: &Settings, saved: &mut Settings) {
+    for (key, value) in opened.iter() {
+        let ours = crate::legacy::stands_for(key);
+        let still = match crate::legacy::unread(key) {
+            Some(_) => saved.get(ours) == opened.get(ours),
+            None => missing::is_missing(key),
+        };
+        if still && saved.get(key).is_none() {
+            saved.insert(key, value.clone());
+        }
+    }
+}
+
+/// Our pictures' sizes as Bambu has them, where they are PNG (its only
+/// kind), which one that names no format is.
+fn thumbnail_sizes(value: &Value) -> Option<BambuValue> {
+    let text = match value {
+        Value::One(text) => text.clone(),
+        Value::Many(items) => items.join(","),
+    };
+    let values: Option<Vec<String>> = (text.split(',').map(str::trim))
+        .map(|picture| {
+            let size = picture.strip_suffix("/PNG").unwrap_or(picture);
+            let (width, height) = size.split_once('x')?;
+            (number(width).is_some() && number(height).is_some()).then(|| size.to_owned())
+        })
+        .collect();
+    Some(BambuValue {
+        vector: true,
+        strings: false,
+        values: values?,
+    })
+}
+
 /// Every key of `cfg` converted (`convert_impl`).
 fn convert_settings(
     cfg: &Settings,
@@ -941,6 +1084,7 @@ fn convert_settings(
     report: &mut Report,
     at: &str,
 ) -> Config {
+    let cfg = &*with_unread(cfg);
     let mut out = Config::new();
     let mut local = Report::default();
     let ours_print = make_layout(
@@ -961,7 +1105,18 @@ fn convert_settings(
     let mut dropped: Vec<(String, String)> = Vec::new();
     const NOT_BAMBUS: &str = "not a Bambu Studio setting";
     for (our_key, value) in cfg.iter() {
+        if crate::legacy::unread(our_key).is_some() {
+            continue;
+        }
         if LAYOUT_KEYS.contains(&our_key) && scope != Scope::Object {
+            continue;
+        }
+        // Its `thumbnail_size` is read as our `thumbnails`; the reference
+        // does not write it back, and leaves it out.
+        if our_key == "thumbnails"
+            && let Some(sizes) = thumbnail_sizes(value)
+        {
+            out.insert("thumbnail_size".into(), sizes);
             continue;
         }
         let mut bambu_key = bambu_key_name(our_key);
@@ -1376,7 +1531,7 @@ fn escape_cstyle(text: &str) -> String {
 
 /// `escape_strings_cstyle`: each in quotes where it needs them, joined by
 /// ";". One holding a ";" is quoted too (aceRage/EdgeSlicer#1035).
-fn escape_strings_cstyle(items: &[String]) -> String {
+pub(crate) fn escape_strings_cstyle(items: &[String]) -> String {
     let alone = items.len() == 1;
     items
         .iter()
@@ -1445,7 +1600,7 @@ fn unescape_cstyle(text: &str) -> String {
 }
 
 /// A list of texts as `unescape_strings_cstyle` reads it.
-fn unescape_strings_cstyle(text: &str) -> Vec<String> {
+pub(crate) fn unescape_strings_cstyle(text: &str) -> Vec<String> {
     let mut items = Vec::new();
     let mut rest = text;
     if rest.is_empty() {

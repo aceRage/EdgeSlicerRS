@@ -2498,6 +2498,7 @@ pub(crate) mod tests {
             painted: Vec::new(),
             fuzzy_painted: Vec::new(),
             settings: None,
+            unread: Vec::new(),
             precise_seams: false,
             own: vec![OwnObject {
                 object: 1,
@@ -2548,6 +2549,7 @@ pub(crate) mod tests {
             painted: Vec::new(),
             fuzzy_painted: Vec::new(),
             settings: None,
+            unread: Vec::new(),
             precise_seams: false,
             own: Vec::new(),
             objects: vec![cube(0.0), cube(15.0)],

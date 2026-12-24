@@ -418,8 +418,11 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     let manual = read(r#"{"enable_support": "1", "support_type": "tree(manual)"}"#);
     assert!(manual.enabled && !manual.auto && manual.style == Style::Tree);
     // A type there is no answer for is said louder.
-    let odd = read(r#"{"enable_support": "1", "support_type": "hybrid(auto)"}"#);
+    let odd = read(r#"{"enable_support": "1", "support_type": "lattice(auto)"}"#);
     assert!(!odd.enabled && odd.unsupported[0].contains("NO supports"));
+    // Bambu Studio's old name for a tree of the hybrid style.
+    let hybrid = read(r#"{"enable_support": "1", "support_type": "hybrid(auto)"}"#);
+    assert_eq!(hybrid.style, Style::OlderTree(OlderTree::Hybrid));
     // With supports off nothing is noted of them.
     let off = read(r#"{"enable_support": "0", "support_type": "tree(auto)", "raft_layers": "0"}"#);
     assert!(!off.enabled && off.unsupported.is_empty());

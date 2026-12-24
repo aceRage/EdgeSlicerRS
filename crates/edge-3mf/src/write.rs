@@ -527,6 +527,8 @@ fn write_entries(out: &mut String, entries: &[Entry], indent: &str) {
     for entry in entries {
         match entry {
             Entry::Meta { key, value } => {
+                // What was not read of it goes back under its own name.
+                let key = edge_config::unread(key).unwrap_or(key);
                 let _ = writeln!(
                     out,
                     r#"{indent}<metadata key="{}" value="{}"/>"#,

@@ -16,9 +16,11 @@ use std::{
 
 use quick_xml::{Reader, events::Event};
 
+use edge_config::{Settings, Value};
+
 use crate::model_settings::ByComponent;
 use crate::{
-    Error,
+    Error, Object,
     xml::{attributes, malformed},
 };
 
@@ -285,10 +287,137 @@ pub(crate) const PRECISE_SEAM_PREFIX: &str = "precise_seam_config:";
 
 /// Whether a part's metadata key is one of its settings.
 pub(crate) fn is_setting(key: &str) -> bool {
-    !key.is_empty() && !NOT_SETTINGS.contains(&key)
+    !key.is_empty() && !NOT_SETTINGS.contains(&key) && edge_config::unread(key).is_none()
+}
+
+/// What Bambu Studio's settings among `entries` say that is not read here,
+/// each under the name it is kept by ([`edge_config::unread`]).
+fn unread_in(entries: &[Entry]) -> Vec<(String, String)> {
+    (entries.iter())
+        .filter_map(|entry| match entry {
+            Entry::Meta { key, value } if edge_config::unread(key).is_some() => {
+                Some((key.clone(), value.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What `entries` set, to look a value up in: a list as one.
+fn set_in(entries: &[Entry]) -> Settings {
+    let mut settings = Settings::default();
+    for entry in entries {
+        if let Entry::Meta { key, value } = entry
+            && is_setting(key)
+        {
+            let items = value.split(',').map(|item| item.trim().to_owned());
+            settings.insert(key.as_str(), Value::Many(items.collect()));
+        }
+    }
+    settings
+}
+
+/// Fills in the "nil"s among an object's or a part's settings
+/// ([`edge_config::settle_nil`]).
+fn settle_nil(entries: &mut Vec<Entry>, parents: &[&Settings]) {
+    entries.retain_mut(|entry| {
+        let Entry::Meta { key, value } = entry else {
+            return true;
+        };
+        if !is_setting(key) || !value.contains("nil") {
+            return true;
+        }
+        let mut pair = vec![(key.clone(), std::mem::take(value))];
+        edge_config::settle_nil(&mut pair, parents);
+        match pair.pop() {
+            Some((_, settled)) => {
+                *value = settled;
+                true
+            }
+            None => false,
+        }
+    });
+}
+
+/// Fills in the "nil"s in what the parts of an object and its height ranges
+/// set, and then in what it sets itself, from the object and the
+/// project's settings (BambuConfigCompat.cpp `OverrideScope`): a setting
+/// that does not apply to a nozzle is there what it would be without it.
+pub(crate) fn settle_object(object: &mut Object, project: Option<&Settings>) {
+    let nothing = Settings::default();
+    let project = project.unwrap_or(&nothing);
+    let own = (object.kept.as_deref()).map_or_else(Settings::default, |kept| set_in(&kept.entries));
+    let has_nil = |entries: &[Entry]| {
+        (entries.iter())
+            .any(|entry| matches!(entry, Entry::Meta { value, .. } if value.contains("nil")))
+    };
+    for part in &mut object.parts {
+        if let Some(kept) = &mut part.kept
+            && has_nil(&kept.entries)
+        {
+            settle_nil(&mut Arc::make_mut(kept).entries, &[&own, project]);
+        }
+    }
+    if let Some(kept) = &mut object.kept {
+        if kept
+            .layer_ranges
+            .as_deref()
+            .is_some_and(|text| text.contains("nil"))
+        {
+            let mut ranges = kept.ranges_with_unread();
+            let mut any = false;
+            for range in &mut ranges {
+                any |= edge_config::settle_nil(&mut range.settings, &[&own, project]);
+            }
+            if any {
+                *kept = Arc::new(kept.with_height_ranges(&ranges));
+            }
+        }
+        if has_nil(&kept.entries) {
+            settle_nil(&mut Arc::make_mut(kept).entries, &[project]);
+        }
+    }
+}
+
+/// An object's or a part's entries with its settings under today's names
+/// and values ([`edge_config::renamed`]: Bambu Studio's, and those of
+/// older versions), together where the first of them stands. What is not
+/// read stays, under a name of its own.
+fn read_as_ours(entries: &mut Vec<Entry>) {
+    // A part kept as a Precise Seam part has them under a prefix.
+    let bare = |key: &str| key.strip_prefix(PRECISE_SEAM_PREFIX).map(str::to_owned);
+    let found: Vec<(String, String)> = (entries.iter())
+        .filter_map(|entry| match entry {
+            Entry::Meta { key, value } if is_setting(key) => {
+                Some((bare(key).unwrap_or_else(|| key.clone()), value.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    let (ours, unread) = edge_config::renamed(found.clone());
+    if unread.is_empty() && ours == found {
+        return;
+    }
+    let seam = (entries.iter()).any(|entry| entry.key().is_some_and(|key| bare(key).is_some()));
+    let at = (entries.iter())
+        .position(|entry| entry.key().is_some_and(is_setting))
+        .unwrap_or(0);
+    entries.retain(|entry| !entry.key().is_some_and(is_setting));
+    let prefix = if seam { PRECISE_SEAM_PREFIX } else { "" };
+    let ours = ours.into_iter().map(|(key, value)| Entry::Meta {
+        key: format!("{prefix}{key}"),
+        value,
+    });
+    let unread = (unread.into_iter()).map(|(key, value)| Entry::Meta { key, value });
+    entries.splice(at..at, ours.chain(unread));
 }
 
 impl PartKept {
+    /// What its settings of Bambu Studio's say that is not read here.
+    pub fn unread(&self) -> Vec<(String, String)> {
+        unread_in(&self.entries)
+    }
+
     /// What its mesh's triangles carry, as the file has it.
     pub fn extras(&self) -> Option<&Arc<Extras>> {
         self.extras.as_ref()
@@ -576,10 +705,24 @@ impl ObjectKept {
     /// heights, and what it sets, in the file's order. A range whose
     /// heights cannot be read is left out, as the reference leaves it.
     pub fn layer_ranges(&self) -> Vec<LayerRange> {
-        self.layer_ranges
-            .as_deref()
+        let mut ranges = self.ranges_with_unread();
+        for range in &mut ranges {
+            (range.settings).retain(|(key, _)| edge_config::unread(key).is_none());
+        }
+        ranges
+    }
+
+    /// Its height ranges, and among what each sets what is not read here
+    /// ([`edge_config::unread`]).
+    pub fn ranges_with_unread(&self) -> Vec<LayerRange> {
+        (self.layer_ranges.as_deref())
             .map(parse_ranges)
             .unwrap_or_default()
+    }
+
+    /// What its settings of Bambu Studio's say that is not read here.
+    pub fn unread(&self) -> Vec<(String, String)> {
+        unread_in(&self.entries)
     }
 }
 
@@ -647,6 +790,8 @@ fn parse_ranges(text: &str) -> Vec<LayerRange> {
             }
             options = &after[close..];
         }
+        let (mut settings, unread) = edge_config::renamed(settings);
+        settings.extend(unread);
         ranges.push(LayerRange {
             min_z,
             max_z,
@@ -1314,6 +1459,12 @@ pub(crate) fn read_settings(text: &str, part: &str) -> Result<KeptSettings, Erro
                 element_text(text, &mut reader, start, empty, &name, part)?;
             }
         }
+    }
+    for (object, parts) in kept.objects.values_mut() {
+        read_as_ours(object);
+        parts
+            .all_mut()
+            .for_each(|part| read_as_ours(&mut part.entries));
     }
     Ok(kept)
 }

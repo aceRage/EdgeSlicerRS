@@ -100,6 +100,7 @@ mod tests {
             painted: Vec::new(),
             fuzzy_painted: Vec::new(),
             settings: None,
+            unread: Vec::new(),
             precise_seams: false,
             own: Vec::new(),
             objects: Vec::new(),

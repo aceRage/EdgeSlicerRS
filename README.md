@@ -2002,6 +2002,23 @@ Known gap: typed settings (values are text until a stage needs them).
     filaments are shared out while slicing, each takes the flow of the
     nozzle the grouping puts it on, as in the reference: the same G-code as
     with that map set by hand (`crates/edge-engine/src/by_flow.rs`).
+  - Settings under Bambu Studio's names and values, or those of an older
+    version, are read as ours wherever they stand: a project, the presets
+    inside it, an object, a part or a height range, and a preset, as the
+    reference reads them whatever program the file names (PrintConfig.cpp
+    `handle_legacy`, Format/BambuKeyAliases.cpp, BambuConfigCompat.cpp;
+    `crates/edge-config/src/legacy.rs`). Our name wins where a file has
+    both. "nil", which Bambu Studio writes for a nozzle a setting does not
+    apply to, takes a value of the same list or, on an object, the
+    project's. A value or a setting Bambu Studio alone has is named in a
+    note, and goes back into the file "Export Bambu 3MF" writes. On the
+    reference's own Bambu projects (A1, H2D, A1 mini) no setting differs
+    any more for its name or its value's spelling, but `thumbnails`, listed
+    without the picture's format. Not as the reference: it falls back to
+    the option's default for a value it does not know, where the system
+    preset's is used here if one is chosen; `sub_top_surface_pattern`,
+    which is `undertop_surface_pattern` here, is only noted, as the
+    reference does not read it either.
   - The lists Bambu Studio packs by filament and kind of nozzle
     (`filament_self_index`, `filament_extruder_variant`; some 45 settings,
     the volumetric speed, temperatures and flow ratio among them) are read
@@ -2155,11 +2172,7 @@ Known gap: typed settings (values are text until a stage needs them).
     force, `G4 S0` when the new filament is in and when the block is
     done, no acceleration and no temperature of its own (the change
     G-code's, and its "reheat before wipe"), the filament changed where
-    the nozzle is and the tower reached after. Bambu Studio's names
-    (`prime_tower_rib_wall`, `prime_tower_rib_width`,
-    `prime_tower_extra_rib_length`, `prime_tower_fillet_wall`,
-    `prime_tower_max_speed`) are read for it, as the reference reads
-    them from a Bambu project. In a smooth timelapse it stands on every
+    the nozzle is and the tower reached after. In a smooth timelapse it stands on every
     layer, for a print in one filament too (below). Not done, each said
     in a note where set: sparse layers combined into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
     the tower's own

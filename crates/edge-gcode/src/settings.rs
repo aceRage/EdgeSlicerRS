@@ -4113,7 +4113,7 @@ mod tests {
                     "0.20 Standard @Snapmaker U1 (0.4 nozzle)"
                 ),
                 ("printable_area", "0x0,270x0,270x270,0x270"),
-                ("retraction_length", "0.8,nil"),
+                ("retraction_length", "0.8,0.8"),
                 ("z_hop_types", "Auto Lift,Auto Lift"),
             ]
         );

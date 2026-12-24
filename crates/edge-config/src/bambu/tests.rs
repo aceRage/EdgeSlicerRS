@@ -48,11 +48,12 @@ fn the_table_is_the_references() {
     assert!(find_key("chamber_temperature").is_none());
     assert!(find_key("top_one_wall_type").is_some());
     // Every conversion the table names is ported.
-    for (ours, _, function, _) in known::ALIASES {
-        if let Some(function) = function {
-            let mut value = "1".to_owned();
-            let _ = to_bambu(function, &mut value);
-            assert!(!ours.is_empty());
+    for alias in known::ALIASES {
+        if let Some(function) = alias.to_bambu {
+            let _ = to_bambu(function, &mut "1".to_owned());
+        }
+        if let Some(function) = alias.from_bambu {
+            let _ = from_bambu(function, &mut "1".to_owned());
         }
     }
 }
@@ -99,7 +100,11 @@ fn renamed_keys_go_out_under_bambus_names() {
 
 #[test]
 fn a_negative_ironing_angle_is_left_out_with_the_references_reason() {
-    let (out, _, report) = project(r##"{"ironing_angle": "-1", "nozzle_diameter": ["0.4"]}"##);
+    // Set here: a file's is read as 0 (`handle_legacy`).
+    let mut set = settings(r##"{"nozzle_diameter": ["0.4"]}"##);
+    set.insert("ironing_angle", Value::One("-1".into()));
+    let mut report = Report::default();
+    let out = convert_project(&set, &mut Context::of(&set), &mut report);
     assert!(!out.contains_key("ironing_direction"));
     assert!(report.dropped.contains("ironing_angle"));
     assert!(report.notes.iter().any(|note| note.contains(
@@ -111,9 +116,10 @@ fn a_negative_ironing_angle_is_left_out_with_the_references_reason() {
 
 #[test]
 fn with_both_spellings_bambus_name_wins() {
-    let (out, _, report) = project(
-        r##"{"infill_anchor": "1", "sparse_infill_anchor": "2", "nozzle_diameter": ["0.4"]}"##,
-    );
+    let mut project = settings(r##"{"infill_anchor": "1", "nozzle_diameter": ["0.4"]}"##);
+    project.insert("sparse_infill_anchor", Value::One("2".into()));
+    let mut report = Report::default();
+    let out = convert_project(&project, &mut Context::of(&project), &mut report);
     assert_eq!(one(&out, "sparse_infill_anchor"), "2");
     assert!(report.dropped.contains("infill_anchor"));
 }
@@ -222,7 +228,10 @@ fn values_are_reshaped_to_bambus_types() {
             .any(|note| note.contains("relative value \"110%\" has nothing to resolve against"))
     );
     // "nil" only where Bambu lets a list be empty.
-    let (out, _, report) = project(r##"{"nozzle_diameter": ["0.4"], "fan_max_speed": ["nil"]}"##);
+    let mut set = settings(r##"{"nozzle_diameter": ["0.4"]}"##);
+    set.insert("fan_max_speed", Value::Many(vec!["nil".into()]));
+    let mut report = Report::default();
+    let out = convert_project(&set, &mut Context::of(&set), &mut report);
     assert!(!out.contains_key("fan_max_speed"));
     assert!(report.dropped.contains("fan_max_speed"));
 }
@@ -472,4 +481,18 @@ fn numbers_are_written_as_printf_g_writes_them() {
     ] {
         assert_eq!(format_number(value), text, "{value}");
     }
+}
+
+/// Our pictures go out as Bambu's sizes, but for a kind it does not have.
+#[test]
+fn the_pictures_sizes_go_out() {
+    let (out, _, _) =
+        project(r##"{"nozzle_diameter": ["0.4"], "thumbnails": "48x48/PNG, 300x300/PNG"}"##);
+    assert_eq!(many(&out, "thumbnail_size"), ["48x48", "300x300"]);
+    let (out, _, _) = project(r##"{"nozzle_diameter": ["0.4"], "thumbnail_size": ["50x50"]}"##);
+    assert_eq!(many(&out, "thumbnail_size"), ["50x50"]);
+    let (out, _, report) =
+        project(r##"{"nozzle_diameter": ["0.4"], "thumbnails": "300x300/COLPIC"}"##);
+    assert!(!out.contains_key("thumbnail_size"));
+    assert!(report.dropped.contains("thumbnails"));
 }
