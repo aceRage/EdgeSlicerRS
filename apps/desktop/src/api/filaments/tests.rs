@@ -1137,6 +1137,12 @@ fn mixes_are_made_changed_and_deleted() {
     assert!(ask(&session, "mix_preview", own)["error"].is_string());
     let fading = json!({ "way": "gradient", "a": 1, "b": 2, "from": 90, "to": 10 });
     let mut own = fading.clone();
+    own["op"] = json!("mix_change");
+    own["filament"] = json!(count + 1);
+    own["each_part"] = json!(true);
+    filaments(&session, id, own.clone());
+    assert_eq!(listed().1[0]["each_part"], true);
+    ask(&session, "undo", json!({ "project": id }));
     own["method"] = json!("shared");
     let faded = ask(&session, "mix_preview", fading);
     assert_eq!(

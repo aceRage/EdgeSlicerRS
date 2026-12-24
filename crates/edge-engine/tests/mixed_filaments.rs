@@ -233,6 +233,49 @@ fn a_gradient_goes_over_its_own_objects_height() {
     );
 }
 
+/// One object of 4 mm with a part from the bed to 2 mm and one from there up.
+fn stacked(row: &str) -> Model {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block0.stl");
+    let mut soup = cuboid([100.0, 100.0, 0.0], [112.0, 112.0, 2.05]).to_vec();
+    soup.extend(cuboid([120.0, 100.0, 2.05], [132.0, 112.0, 4.05]));
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    for _ in 0..2 {
+        (model.add_filament(None, "#E02020", &FlushBasis::default())).unwrap();
+    }
+    let rows = Mixed::parse(row, 3).rows().to_vec();
+    model.set_mixed(None, rows).unwrap();
+    let block = ids(&model)[0];
+    model.split_to_parts(Some(&BED), block).unwrap();
+    assert_eq!(model.objects()[0].parts(), 2);
+    model.set_filament(None, block, 4).unwrap();
+    model
+}
+
+#[test]
+fn a_gradient_starts_over_in_each_part_where_it_is_asked_to() {
+    // Ten layers in each part, in the order of the test above both times.
+    let (gcode, said) = sliced(&stacked("1,2,1,1,50,0,sm1,r1/0.9/0.25,rp1"), "{}");
+    assert_eq!(said, Vec::<String>::new());
+    let laid = turns(&gcode);
+    assert_eq!(laid[0][..10], [1, 1, 2, 1, 1, 2, 1, 2, 2, 1]);
+    assert_eq!(laid[0][10..], [1, 1, 2, 1, 1, 2, 1, 2, 2, 1]);
+    let (gcode, _) = sliced(&stacked("1,2,1,1,50,0,sm1,r1/0.9/0.25"), "{}");
+    assert_ne!(turns(&gcode), laid);
+
+    // In thinner layers too: each part starts with the first filament alone and
+    // ends with the second.
+    let (gcode, said) = sliced(&stacked("1,2,1,1,50,0,sm3,r1/0.9/0.1,rp1"), "{}");
+    assert_eq!(said, Vec::<String>::new());
+    let of = |own: &[(usize, i64)]| own.iter().map(|(tool, _)| *tool).collect::<Vec<_>>();
+    let laid = steps(&gcode);
+    let ends = [0, 9, 10, 19].map(|layer| of(&laid[layer]));
+    assert_eq!(ends, [[1], [2], [1], [2]], "{laid:?}");
+    assert!(laid.iter().any(|own| own.len() == 2), "{laid:?}");
+}
+
 #[test]
 fn what_is_not_laid_yet_is_said() {
     let mut model = blocks(&[1.0], "1,2,1,1,50,0,sm3");

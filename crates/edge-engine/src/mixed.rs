@@ -39,6 +39,61 @@ pub(crate) fn loaded_of(
     loaded
 }
 
+/// The layers each solid part of an object is cut on, first and last, for a
+/// gradient that starts over in every part (`MixedFilament::gradient_per_part`;
+/// PrintObjectSlice.cpp `build_local_z_plan`, "Per-part gradient").
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Runs(Vec<(usize, usize)>);
+
+impl Runs {
+    /// Of parts that reach from one height to another each, on layers cut at
+    /// `planes`, as far as the gradient is `on` them.
+    fn new(
+        parts: impl IntoIterator<Item = (f64, f64)>,
+        planes: &[f64],
+        on: impl Fn(usize) -> bool,
+    ) -> Self {
+        const NEAR: f64 = 1e-4;
+        let runs = parts.into_iter().filter_map(|(low, high)| {
+            let mut own = (planes.iter().enumerate())
+                .filter(|(_, at)| **at >= low - NEAR && **at <= high + NEAR)
+                .map(|(layer, _)| layer)
+                .filter(|layer| on(*layer));
+            let first = own.next()?;
+            Some((first, own.last().unwrap_or(first)))
+        });
+        Self(runs.collect())
+    }
+
+    /// The layers the gradient goes over at `layer`: those of the part with the
+    /// fewest that is there, `whole` where there is none.
+    pub(crate) fn at(&self, layer: usize, whole: (usize, usize)) -> (usize, usize) {
+        (self.0.iter())
+            .filter(|(first, last)| (*first..=*last).contains(&layer))
+            .min_by_key(|(first, last)| last - first)
+            .copied()
+            .unwrap_or(whole)
+    }
+}
+
+/// The layers objects are cut into, and how far up each of their parts goes.
+pub(crate) struct Cut<'a> {
+    pub(crate) planes: &'a [f64],
+    pub(crate) heights: &'a [f64],
+    /// The object of each solid part, with its bottom and its top.
+    pub(crate) parts: Vec<(Option<usize>, f64, f64)>,
+}
+
+impl Cut<'_> {
+    /// The runs of the parts of the object `home`, of all where none is named.
+    pub(crate) fn runs(&self, home: Option<usize>, on: impl Fn(usize) -> bool) -> Runs {
+        let own = (self.parts.iter())
+            .filter(|(object, _, _)| home.is_none() || *object == home)
+            .map(|(_, low, high)| (*low, *high));
+        Runs::new(own, self.planes, on)
+    }
+}
+
 /// Which loaded filament each line of an object's layers is laid in.
 pub(crate) struct Turns<'a> {
     mixed: &'a Mixed,
@@ -64,14 +119,41 @@ impl<'a> Turns<'a> {
         }
     }
 
-    /// Takes a gradient over the layers of `object`, which has `count` of them.
-    pub(crate) fn over(&mut self, filament: usize, object: Option<usize>, count: usize) {
+    /// Takes a gradient over the layers of `object`, which has `count` of them,
+    /// or over those of each of its parts, `runs`, where the row asks for that.
+    /// The reference has no eye for it in whole layers, though its window says
+    /// that the gradient starts over in every part.
+    pub(crate) fn over(
+        &mut self,
+        filament: usize,
+        object: Option<usize>,
+        count: usize,
+        runs: &Runs,
+    ) {
         let heights: Vec<f64> = (self.places.iter().take(count))
             .map(|place| place.height)
             .collect();
-        if let Some(layers) = self.mixed.over_layers(filament, &heights) {
-            self.gradients.insert((filament, object), layers);
+        let Some(mut layers) = self.mixed.over_layers(filament, &heights) else {
+            return;
+        };
+        if self.mixed.row(filament).is_some_and(|row| row.each_part) {
+            let whole = (0, count.saturating_sub(1));
+            let mut own: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+            for (layer, laid) in layers.iter_mut().enumerate() {
+                let run = runs.at(layer, whole);
+                if run == whole {
+                    continue;
+                }
+                let part = own.entry(run).or_insert_with(|| {
+                    let heights = heights.get(run.0..=run.1).unwrap_or_default();
+                    (self.mixed.over_layers(filament, heights)).unwrap_or_default()
+                });
+                if let Some(filament) = part.get(layer - run.0) {
+                    *laid = *filament;
+                }
+            }
         }
+        self.gradients.insert((filament, object), layers);
     }
 
     /// Said where the layers are too thick for a pair laid by height
@@ -405,11 +487,6 @@ pub(crate) fn notes(
                 .map(|with| format!(" with {with}"))
                 .unwrap_or_default();
             notes.push(format!("{name}: {what}{with}; {instead}"));
-        }
-        if gradient && row.each_part {
-            notes.push(format!(
-                "{name}: its gradient goes over the height of each part (rp1); that is not done yet, and it goes over the object's"
-            ));
         }
         if row.turns == Taking::Picture {
             notes.push(format!(

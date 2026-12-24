@@ -3862,6 +3862,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
             .unzip();
         let mut turns = crate::mixed::Turns::new(&mixed, &tops, &thick);
+        let cut = crate::mixed::Cut {
+            planes: &planes,
+            heights: &thick,
+            parts: (bodies.iter())
+                .filter_map(|body| Some((body.object, body.solid.bounds()?)))
+                .map(|(object, (low, high))| (object, low[2].into(), high[2].into()))
+                .collect(),
+        };
         size_notes.extend((mixed_used.iter()).filter_map(|number| turns.lopsided(*number)));
         for number in mixed_used
             .iter()
@@ -3876,14 +3884,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .filter_map(|(_, layers)| layers.iter().rposition(|share| !share.is_empty()))
                     .max()
                     .map_or(layers.len(), |last| last + 1);
-                turns.over(*number, home, count);
+                turns.over(*number, home, count, &cut.runs(home, |layer| layer < count));
             }
         }
         let whole: Vec<&[ExPolygon]> = (layers.iter())
             .map(|layer| layer.regions.as_slice())
             .collect();
         let sublayers = crate::sublayers::Sublayers::new(
-            &thinner, &mixed, regions, &keys, &shares, &whole, &thick,
+            &thinner, &mixed, regions, &keys, &shares, &whole, &cut,
         )?;
         let rises = crate::features::part_out(
             &mut crate::features::Slots {

@@ -670,6 +670,8 @@ Swap filaments	MixedFilamentDialog.cpp
 Delete mixed filament	Plater.cpp
 The filaments alternate whole layers.	MixedFilamentDialog.cpp
 Auto (%s)	MixedFilamentDialog.cpp
+Enable per-part gradient	MixedFilamentDialog.cpp
+Restart the gradient inside each part of the object, using that part's own height. When off, the gradient runs once over the whole object.	MixedFilamentDialog.cpp
 Cadence	MixedFilamentDialog.cpp
 Subdivide	MixedFilamentDialog.cpp
 Cadence (whole layers)	MixedFilamentDialog.cpp

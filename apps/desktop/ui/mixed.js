@@ -94,7 +94,7 @@ const Mixes = (() => {
     const now = way();
     if (now === 'cycle') return { way: now, pattern: $('mix-pattern').value.trim() };
     const pair = { way: now, method: $('mix-method').value, in_order: $('mix-order').checked, a: Number($('mix-a').value), b: Number($('mix-b').value) };
-    if (now === 'gradient') return { ...pair, from: Number($('mix-from').value), to: Number($('mix-to').value) };
+    if (now === 'gradient') return { ...pair, from: Number($('mix-from').value), to: Number($('mix-to').value), each_part: $('mix-each-part').checked };
     return { ...pair, mix: Number($('mix-share').value) };
   }
 
@@ -136,7 +136,7 @@ const Mixes = (() => {
         value: String(at + 1), textContent: `${at + 1}  ${Filaments.presetName(project, at) || fmt(t('Filament %d'), at + 1)}`,
       })));
     }
-    const now = { way: 'ratio', a: 1, b: 2, mix: 50, pattern: '12', from: 100, to: 0, method: 'auto', in_order: false, ...(mix || {}) };
+    const now = { way: 'ratio', a: 1, b: 2, mix: 50, pattern: '12', from: 100, to: 0, method: 'auto', in_order: false, each_part: false, ...(mix || {}) };
     $('mix-title').textContent = mix ? t('Edit Mix') : t('Add Mix');
     $('mix-a').value = String(now.a);
     $('mix-b').value = String(now.b);
@@ -144,6 +144,7 @@ const Mixes = (() => {
     $('mix-pattern').value = now.pattern;
     $('mix-from').value = String(now.from);
     $('mix-to').value = String(now.to);
+    $('mix-each-part').checked = now.each_part;
     $('mix-method').value = now.method;
     $('mix-order').checked = now.in_order;
     pick(now.way);

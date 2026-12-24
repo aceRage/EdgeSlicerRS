@@ -40,6 +40,7 @@ pub(super) fn listed(model: &Model) -> Vec<Value> {
                 // The share of the first at the bottom and at the top, percent.
                 said["from"] = json!((row.start * 100.0).round());
                 said["to"] = json!((row.end * 100.0).round());
+                said["each_part"] = json!(row.each_part);
             }
             said
         })
@@ -164,6 +165,9 @@ fn set(row: &mut Row, args: &Value) -> Result<(), String> {
             row.curve = Curve::default();
         }
         (row.start, row.end) = (start, end);
+        if let Some(asked) = args.get("each_part").and_then(Value::as_bool) {
+            row.each_part = asked;
+        }
         row.mix_b = 50;
     } else {
         row.mix_b = part("mix")?;

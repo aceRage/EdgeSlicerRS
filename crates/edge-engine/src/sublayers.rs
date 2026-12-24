@@ -31,6 +31,7 @@ use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_geom::ExPolygon;
 
 use crate::Failure;
+use crate::mixed::{Cut, Runs};
 use crate::regions::Regions;
 
 const EPSILON: f64 = 1e-4;
@@ -200,8 +201,8 @@ pub(crate) struct Sublayers<'a> {
 
 impl<'a> Sublayers<'a> {
     /// Works them out for the slots of `keys`, which cover `shares` of the
-    /// layers (the whole of each where there are none), each `heights` thick
-    /// and `outlines` across.
+    /// layers (the whole of each where there are none), each as thick as
+    /// `cut` says and `outlines` across.
     pub(crate) fn new(
         asked: &'a Asked,
         mixed: &'a Mixed,
@@ -209,8 +210,9 @@ impl<'a> Sublayers<'a> {
         keys: &[usize],
         shares: &[Vec<Vec<ExPolygon>>],
         outlines: &[&[ExPolygon]],
-        heights: &[f64],
+        cut: &Cut<'_>,
     ) -> Result<Self, Failure> {
+        let heights = cut.heights;
         let mut zones = Vec::new();
         for number in &asked.rows {
             let mut slots: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
@@ -235,6 +237,10 @@ impl<'a> Sublayers<'a> {
         }
         let mut plans = BTreeMap::new();
         for (number, home, areas) in &zones {
+            let runs = match mixed.row(*number) {
+                Some(row) if row.each_part => cut.runs(*home, |layer| !areas[layer].is_empty()),
+                _ => Runs::default(),
+            };
             let plan = match asked.in_turn.get(number) {
                 Some(how) => {
                     let alone = |layer: usize| {
@@ -242,9 +248,9 @@ impl<'a> Sublayers<'a> {
                             other != number && its == home && !areas[layer].is_empty()
                         })
                     };
-                    plan_in_turn(mixed, *number, how, areas, heights, alone)
+                    plan_in_turn(mixed, *number, how, areas, heights, &runs, alone)
                 }
-                None => plan(asked, mixed, *number, areas, outlines, heights)?,
+                None => plan(asked, mixed, *number, areas, outlines, heights, &runs)?,
             };
             if let Some(plan) = plan {
                 plans.insert((*number, *home), plan);
@@ -288,7 +294,7 @@ fn ends(areas: &[Vec<ExPolygon>]) -> Option<(usize, usize)> {
 
 /// How far up a gradient from layer `first` to layer `last` the middle of layer
 /// `layer` is.
-fn up(layer: usize, first: usize, last: usize) -> f64 {
+fn up(layer: usize, (first, last): (usize, usize)) -> f64 {
     (2.0 * (layer - first) as f64 + 1.0) / (2.0 * (last - first + 1) as f64)
 }
 
@@ -301,6 +307,7 @@ fn plan_in_turn(
     how: &Splitting,
     areas: &[Vec<ExPolygon>],
     heights: &[f64],
+    runs: &Runs,
     alone: impl Fn(usize) -> bool,
 ) -> Option<Plan> {
     let (first, last) = ends(areas)?;
@@ -312,7 +319,7 @@ fn plan_in_turn(
             turn = Turn::default();
             continue;
         }
-        let up = gradient.then(|| up(layer, first, last));
+        let up = gradient.then(|| up(layer, runs.at(layer, (first, last))));
         let passes = mixed.split_up(number, how, heights[layer], up, alone(layer), &mut turn);
         // The first one is only counted.
         if layer > 0 && passes.len() > 1 {
@@ -331,6 +338,7 @@ fn plan(
     areas: &[Vec<ExPolygon>],
     outlines: &[&[ExPolygon]],
     heights: &[f64],
+    runs: &Runs,
 ) -> Result<Option<Plan>, Failure> {
     let Some((first, last)) = ends(areas) else {
         return Ok(None);
@@ -349,7 +357,7 @@ fn plan(
         if layer == 1 || areas[layer - 1].is_empty() {
             owed = Owed::default();
         }
-        let up = gradient.then(|| up(layer, first, last));
+        let up = gradient.then(|| up(layer, runs.at(layer, (first, last))));
         let parts: Vec<Part> = (mixed.shares(number, up).into_iter())
             .map(|(filament, share)| Part {
                 filament,
