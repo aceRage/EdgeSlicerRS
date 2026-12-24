@@ -618,8 +618,14 @@ impl TowerSettings {
             && (settings.text("timelapse_type") == Some("1")
                 || !on("wipe_tower_no_sparse_layers")?
                     && !on("wipe_tower_sparse_layers_combination")?);
+        // The other tower is for them too, where the printer has G-code that
+        // takes one: the reference plans only its first layer (Print.cpp
+        // `_make_wipe_tower` stops before the first layer with no
+        // `wipe_tower_partitions`), under photos to the top of the print.
         let smooth = enabled
-            && bambu_tower
+            && (bambu_tower
+                || (settings.text("time_lapse_gcode"))
+                    .is_some_and(|template| !template.trim().is_empty()))
             && settings.text("timelapse_type") == Some("1")
             && settings.flag("spiral_mode")? != Some(true);
         let time_loops = if timed {
@@ -2615,17 +2621,20 @@ pub fn plan_changes(
         timed: false,
         primed: Vec::new(),
     };
-    // For the time its loops take it stands on every layer, with no change
-    // of filament on any.
+    // For the time its loops take, or for the photos of a smooth timelapse,
+    // it stands on every layer, with no change of filament on any: its wall,
+    // and the loops there are.
     let last = changes.iter().rposition(|changes| !changes.is_empty());
-    let timed = settings.time_loops.filter(|_| last.is_none());
+    let timed = (settings.time_loops)
+        .or(settings.smooth.then_some(0))
+        .filter(|_| last.is_none());
     let Some(last) = last.or_else(|| timed.and_then(|_| count.checked_sub(1))) else {
         return Ok(tower);
     };
     if !settings.enabled {
         return Ok(tower);
     }
-    tower.timed = timed.is_some();
+    tower.timed = timed.is_some() && settings.time_loops.is_some();
     let line = WIDTH_TO_NOZZLE * settings.nozzle_diameter;
     // The layers the tower is laid on: every one up to the last tool
     // change, or with the layers that have none left out, only those that
@@ -6003,6 +6012,38 @@ mod tests {
         );
         // Off, nothing is said of its height.
         assert!(off.layers.iter().all(|layer| layer.z.is_none()));
+    }
+
+    #[test]
+    fn a_smooth_timelapse_in_one_filament_has_its_wall_on_every_layer() {
+        let read = |more: &str| {
+            let json = format!(
+                r#"{{"enable_prime_tower": "1", "timelapse_type": "1", "filament_type": ["PLA"]{more}}}"#
+            );
+            TowerSettings::from_settings(&Settings::from_json(&json).unwrap(), 0).unwrap()
+        };
+        let photos = r#", "time_lapse_gcode": "TIMELAPSE_TAKE_FRAME""#;
+        let own = read(photos);
+        assert!(own.smooth && own.idle && own.time_loops.is_none());
+        // Nothing to take one with, or no stop to take one at.
+        assert!(!read("").idle);
+        assert!(!read(&format!(r#"{photos}, "spiral_mode": "1""#)).idle);
+        // To the top, closed all round, and nothing inside it above the bed.
+        let tower = plan(&counts(&[0; 20]), &[0.2; 20], &own).unwrap();
+        assert!(!tower.timed);
+        for layer in &tower.layers[1..] {
+            let kinds: Vec<u32> = layer.finish.iter().map(|path| path.part).collect();
+            assert!(kinds.contains(&ExtrusionPath::TOWER_WALL));
+            assert!(
+                (kinds.iter()).all(|kind| {
+                    [ExtrusionPath::TOWER_WALL, ExtrusionPath::TOWER_BRIM].contains(kind)
+                }),
+                "{kinds:?}"
+            );
+        }
+        // One that purges ends where its changes do.
+        let purging = plan(&counts(&[1, 1, 0, 0]), &[0.2; 4], &own).unwrap();
+        assert!(purging.layers[1].finish.len() > 1 && purging.layers[2].finish.is_empty());
     }
 
     #[test]

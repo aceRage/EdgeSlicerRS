@@ -6398,15 +6398,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // A smooth timelapse is photographed before the head wipes on the prime
     // tower, which stands on every layer for it, in one filament as well
     // (Print.cpp `has_wipe_tower`, ToolOrdering.cpp
-    // `fill_wipe_tower_partitions`); only Bambu's, not the other
-    // (Print.cpp `_make_wipe_tower` stops planning that one after its first
-    // layer), nor in vase mode, whose outline goes up without a stop.
+    // `fill_wipe_tower_partitions`): but not in vase mode, whose outline goes
+    // up without a stop, nor where the printer has no G-code to take one.
     if tower_settings.enabled
         && !tower_on
         && matches!(settings.unnoted("timelapse_type"), Some(Value::One(kind)) if kind == "1")
     {
         order_notes.push(
-            "timelapse_type \"1\": no prime tower is printed for the photos of a print in one filament"
+            "timelapse_type \"1\": no prime tower is printed for the photos of a print in one filament \
+             in vase mode, or by a printer without time_lapse_gcode"
                 .to_owned(),
         );
     }
@@ -6616,9 +6616,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let under = rafts.iter().map(|raft| raft.layers).max().unwrap_or(0);
     let last = rams.iter().rposition(|changes| !changes.is_empty());
     // Bambu's stands under every photo of a smooth timelapse, to the top,
-    // and either is on every layer whose time its loops are to fill.
+    // the other in a print in one filament, and either is on every layer
+    // whose time its loops are to fill.
     let timed = tower_on && tower_settings.time_loops.is_some();
-    let last = if timed || bambus && settings.text("timelapse_type") == Some("1") {
+    let photographed = (bambus || tower_settings.smooth && last.is_none())
+        && settings.text("timelapse_type") == Some("1");
+    if tower_settings.smooth && !bambus && last.is_some_and(|last| last + 1 < layers.len()) {
+        order_notes.push(
+            "timelapse_type \"1\": the prime tower ends at the last change of filament; the photos \
+             above it are taken with none to wipe on"
+                .to_owned(),
+        );
+    }
+    let last = if timed || photographed {
         (last.is_some() || tower_on).then(|| layers.len() - 1)
     } else {
         last

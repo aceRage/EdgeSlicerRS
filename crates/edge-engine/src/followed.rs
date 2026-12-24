@@ -263,9 +263,9 @@ mod tests {
 
     #[test]
     fn a_photo_tower_that_is_not_printed_is_said() {
-        // For the photos of a part in one filament only Bambu's tower is
-        // laid, on every layer; the reference begins the other and leaves
-        // it at its first layer. A raft is laid, with supports or not.
+        // For the photos of a part in one filament a tower is laid on every
+        // layer, but not where the printer has no G-code to take one. A raft
+        // is laid, with supports or not.
         let asked_for = asked(
             r#"{"raft_layers": "3", "enable_support": "0",
                 "timelapse_type": "1", "enable_prime_tower": "1"}"#,
@@ -276,9 +276,15 @@ mod tests {
         assert_eq!(
             said("timelapse_type"),
             [
-                "timelapse_type \"1\": no prime tower is printed for the photos of a print in one filament"
+                "timelapse_type \"1\": no prime tower is printed for the photos of a print in one \
+                 filament in vase mode, or by a printer without time_lapse_gcode"
             ]
         );
+        let taken = asked(
+            r#"{"time_lapse_gcode": "TIMELAPSE_TAKE_FRAME", "timelapse_type": "1",
+                "enable_prime_tower": "1"}"#,
+        );
+        assert_eq!(taken.notes_on("timelapse_type").count(), 0);
         // Bambu's stands, and there is nothing to say.
         let bambus = asked(
             r#"{"raft_layers": "3", "wipe_tower_type": "type1",
