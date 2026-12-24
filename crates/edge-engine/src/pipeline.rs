@@ -1796,6 +1796,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             closing_radius: scaled(closing_radius),
             mode: edge_slice::SlicingMode::from_name(mode)
                 .ok_or_else(|| format!("slicing_mode {mode:?} is not known"))?,
+            smaller_carves: (plate_settings.flag("enable_order_independent_overlap_carving")?)
+                .unwrap_or(false),
         };
         let middles: Vec<(Point2, Point2, Point2)> = (places.iter())
             .filter_map(|place| middles.get(*place).copied())

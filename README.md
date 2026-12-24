@@ -310,6 +310,16 @@ Working:
   object, its modifiers and negative parts too, and not above a vase's
   bottom. Deterministic across thread
   counts. Every 3MF in the reference repository slices with no open contours.
+  Where two parts of one object overlap, the later one has the overlap, or
+  with `enable_order_independent_overlap_carving` the one whose box holds
+  less, wherever it stands in the object (PrintObjectSlice.cpp
+  `slices_to_regions`): a block inside a plate and listed before it is then
+  printed, where it was lost. On such a part (`tools/make_fixture.py`,
+  `inside`, block and plate in two filaments) both slicers write 24
+  tool commands on the U1 with it and 4 without, and lay 287.8 mm of filament in
+  the outer walls with it and 74.4 without. With height ranges the
+  reference takes the box of what lies in the range; here it is the whole
+  part's.
 - Elephant foot compensation (`elefant_foot_compensation`, over
   `elefant_foot_compensation_layers`, the amount falling off evenly
   layer by layer): the first layers are printed smaller than modelled

@@ -127,10 +127,7 @@ const SILENT: &[Silent] = &[
         ],
         many: Many::One,
     },
-    // Extrusion.
     // Geometry.
-    // PrintObjectSlice.cpp l.319.
-    silent("enable_order_independent_overlap_carving", Is("0")),
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
     // Tool changes.
