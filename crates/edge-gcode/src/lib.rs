@@ -997,6 +997,7 @@ fn pass(
         },
         clock: clock::Clock::new(settings[first].limits),
         free: Vec::new(),
+        scaled: Vec::new(),
         timed_from: 0,
         limit: None,
         smoother: settings[first].rate_smoothing.map(|asked| {
@@ -2215,6 +2216,9 @@ struct Writer<'a> {
     /// Where in `out` each of the layer's lines starts that the cooling
     /// may slow.
     free: Vec<usize>,
+    /// Which of them are contoured lines whose speed says how tall they
+    /// are, which are slowed in proportion ([`cooling::Line::scaled`]).
+    scaled: Vec<usize>,
     /// Where in `out` the layer's timing starts.
     timed_from: usize,
     /// What holds the travel in hand back for its height (`height.rs`).
@@ -4938,14 +4942,28 @@ impl Writer<'_> {
             Some(ahead) => (ahead.text.as_slice(), ahead.free.as_slice(), ahead.from),
             None => (self.out.as_slice(), self.free.as_slice(), self.timed_from),
         };
+        let scaled = self.scaled_of(smoothed.as_ref());
         let laid = clock::Laid {
             text,
             free,
+            scaled: &scaled,
             from,
             twice,
             tools,
         };
         self.clock.cool(start, &laid, asked)
+    }
+
+    /// Which of the lines that may be slowed are slowed in proportion, as
+    /// the smoothing leaves them where it has gone `ahead`.
+    fn scaled_of(&self, ahead: Option<&smoothing::Ahead>) -> Vec<usize> {
+        let Some(ahead) = ahead.filter(|_| !self.scaled.is_empty()) else {
+            return self.scaled.clone();
+        };
+        (ahead.whose.iter().enumerate())
+            .filter(|(_, whose)| self.scaled.binary_search(whose).is_ok())
+            .map(|(own, _)| own)
+            .collect()
     }
 
     /// How long the layer just laid takes with nothing in it that is there
@@ -4960,9 +4978,11 @@ impl Writer<'_> {
         find(&self.out, clock::ONLY_START)?;
         let ahead =
             (self.smoother.as_ref()).map(|smoother| smoother.ahead(&self.out, self.timed_from));
+        let scaled = self.scaled_of(ahead.as_ref());
         let laid = clock::Laid {
             text: ahead.as_ref().map_or(&self.out, |ahead| &ahead.text),
             free: ahead.as_ref().map_or(&self.free, |ahead| &ahead.free),
+            scaled: &scaled,
             from: ahead.as_ref().map_or(self.timed_from, |ahead| ahead.from),
             twice,
             tools,
@@ -5001,6 +5021,7 @@ impl Writer<'_> {
                 let laid = clock::Laid {
                     text: &ahead.text,
                     free: &ahead.free,
+                    scaled: &self.scaled_of(Some(ahead)),
                     from: ahead.from,
                     twice: false,
                     tools,
@@ -5011,6 +5032,7 @@ impl Writer<'_> {
                 let laid = clock::Laid {
                     text: &self.out,
                     free: &self.free,
+                    scaled: &self.scaled,
                     from: self.timed_from,
                     twice: false,
                     tools,
@@ -5062,6 +5084,7 @@ impl Writer<'_> {
     /// Everything the layer prints, each filament's part in turn.
     fn body(&mut self, index: usize, parts: &[Layer<'_>], cursor: usize) -> Result<(), GcodeError> {
         self.free.clear();
+        self.scaled.clear();
         self.reaches.clear();
         self.wall_speeds.clear();
         self.timed_from = 0;
@@ -9096,12 +9119,12 @@ impl Writer<'_> {
             * contoured.as_ref().map_or(1.0, |contoured| contoured.flow);
         let volume = length * flow.mm3_per_mm() * ratios * share;
         let feed = volume / self.filament_area;
+        let scaled = contoured.as_ref().is_some_and(|c| c.speed.is_some());
         let speed = match self.factor {
             _ if held => own,
             // A layer brought to one time is retimed by its inner lines, and
             // slowed no other way.
             Some(factor) => {
-                let scaled = contoured.as_ref().is_some_and(|c| c.speed.is_some());
                 let reach = (even::inner(role) && !motion.slowed && !scaled)
                     .then(|| {
                         let melts = s.melted_at(flow.height);
@@ -9112,11 +9135,16 @@ impl Writer<'_> {
                 self.reaches.push(reach);
                 reach.map_or(own, |reach| reach.at(own, factor))
             }
+            None if scaled => (self.slowdowns.get(self.state.tool))
+                .map_or(own, |slowdown| slowdown.apply_scaled(own)),
             None => self.slowed(own),
         };
         self.mark_advance(role, flow, motion);
         self.feed(speed);
         if !held {
+            if scaled {
+                self.scaled.push(self.free.len());
+            }
             self.free.push(self.out.len());
         }
         let mut feed_word = self.feed_word();

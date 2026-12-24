@@ -6,6 +6,10 @@
 //! speed allowed. Each filament has its own time and its own slowest speed,
 //! and only its own lines are slowed for it, or those of a filament that
 //! asks for longer still.
+//!
+//! A contoured line goes as fast as it is tall ([`Line::scaled`]): a common
+//! top speed would undo that, so those are slowed by as much as the fastest
+//! line of the rest is.
 
 /// What to do to a filament's extrusion speeds on a layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,21 +18,51 @@ pub struct Slowdown {
     pub cap: f64,
     /// Then every line takes this many times as long.
     pub stretch: f64,
+    /// The speed `cap` is held against for [`Line::scaled`] ones, that of
+    /// the fastest line of the rest; zero where there are no such lines.
+    pub top: f64,
+    /// What those are never taken below.
+    pub floor: f64,
 }
 
 impl Slowdown {
     pub const NONE: Self = Self {
         cap: f64::INFINITY,
         stretch: 1.0,
+        top: 0.0,
+        floor: 0.0,
     };
 
     pub fn apply(self, speed: f64) -> f64 {
         speed.min(self.cap) / self.stretch
     }
 
-    /// `cap` on top of what is asked already.
-    fn capped(&mut self, cap: f64) {
+    /// The same for a line that is to stay as much slower than the others
+    /// as it is ([`Line::scaled`]; CoolingBuffer.cpp
+    /// `zaa_proportional_factor`, ContourZ.hpp `contour_z_cooled_feedrate`).
+    pub fn apply_scaled(self, speed: f64) -> f64 {
+        let slowed = if self.cap < self.top {
+            speed.min((speed * self.cap / self.top).max(self.floor))
+        } else {
+            speed
+        };
+        slowed / self.stretch
+    }
+
+    /// What becomes of `line`'s speed.
+    pub fn of(self, line: &Line) -> f64 {
+        if line.scaled {
+            self.apply_scaled(line.speed)
+        } else {
+            self.apply(line.speed)
+        }
+    }
+
+    /// `cap` on top of what is asked already, `top` and `floor` for the
+    /// lines slowed in proportion.
+    fn capped(&mut self, cap: f64, top: f64, floor: f64) {
         self.cap = self.cap.min(cap * self.stretch);
+        (self.top, self.floor) = (top, floor);
     }
 }
 
@@ -49,6 +83,9 @@ pub struct Line {
     /// In mm/s.
     pub speed: f64,
     pub filament: usize,
+    /// Its speed says how tall it is (`zaa_speed_scaling`): it is slowed in
+    /// proportion to the others, not down to the same speed.
+    pub scaled: bool,
 }
 
 /// How a layer spends its time.
@@ -74,7 +111,7 @@ impl Timing {
                 .iter()
                 .map(|line| {
                     let slowdown = slowdowns.get(line.filament).unwrap_or(&Slowdown::NONE);
-                    line.length / slowdown.apply(line.speed)
+                    line.length / slowdown.of(line)
                 })
                 .sum::<f64>()
     }
@@ -133,19 +170,41 @@ impl Timing {
                 .find(|(own, _)| *own == filament)
                 .map(|(_, cooled)| cooled.min_speed)
         };
-        let mut lines: Vec<Line> = (self.lines.iter())
-            .map(|line| Line {
-                speed: slowdowns
-                    .get(line.filament)
-                    .map_or(line.speed, |slowdown| slowdown.apply(line.speed)),
+        let tops = self.tops(&floor, slowdowns.len());
+        // Lines slowed in proportion stand here as lines at the speed of the
+        // fastest of the rest that take as long, and fall out at the level
+        // that has them at the slowest speed allowed.
+        let mut fallen: Vec<Line> = Vec::new();
+        let mut lines: Vec<Line> = Vec::new();
+        for line in self.lines.iter().filter(|line| line.length > 0.0) {
+            let slowdown = (slowdowns.get(line.filament)).map_or(Slowdown::NONE, |own| *own);
+            let now = slowdown.of(line);
+            let Some(floor) = floor(line.filament).filter(|floor| now > *floor) else {
+                continue;
+            };
+            if !line.scaled {
+                lines.push(Line {
+                    speed: now,
+                    ..*line
+                });
+                continue;
+            }
+            let top = tops[line.filament];
+            let share = top / line.speed;
+            let like = Line {
+                length: line.length * share,
+                speed: top.min(slowdown.cap) / slowdown.stretch,
                 ..*line
-            })
-            .filter(|line| {
-                line.length > 0.0 && floor(line.filament).is_some_and(|floor| line.speed > floor)
-            })
-            .collect();
+            };
+            lines.push(like);
+            fallen.push(Line {
+                speed: floor * share,
+                ..like
+            });
+        }
         // Stable, so that the sums come out the same whatever the count.
         lines.sort_by(|a, b| b.speed.total_cmp(&a.speed));
+        fallen.sort_by(|a, b| b.speed.total_cmp(&a.speed));
         let Some(first) = lines.first() else {
             return;
         };
@@ -159,13 +218,20 @@ impl Timing {
         // lines are down to.
         let mut lengths = vec![0.0; slowdowns.len()];
         let mut level = first.speed;
-        let mut next = 0;
+        let (mut next, mut out) = (0, 0);
         loop {
             while let Some(line) = lines.get(next).filter(|line| line.speed >= level) {
                 lengths[line.filament] += line.length;
                 next += 1;
             }
-            let below = lines.get(next).map_or(0.0, |line| line.speed);
+            while let Some(line) = fallen.get(out).filter(|line| line.speed >= level) {
+                lengths[line.filament] = (lengths[line.filament] - line.length).max(0.0);
+                out += 1;
+            }
+            let below = [lines.get(next), fallen.get(out)]
+                .into_iter()
+                .flatten()
+                .fold(0.0, |below: f64, line| below.max(line.speed));
             let mut from = 0;
             while let Some(&(_, floor)) = floors.get(from) {
                 let group = &floors[from..];
@@ -174,7 +240,7 @@ impl Timing {
                     let adjustable: f64 = (self.lines.iter())
                         .filter(|line| line.length > 0.0 && line.speed > 0.0)
                         .filter(|line| group.iter().any(|(own, _)| *own == line.filament))
-                        .map(|line| line.length / slowdowns[line.filament].apply(line.speed))
+                        .map(|line| line.length / slowdowns[line.filament].of(line))
                         .sum();
                     for (filament, _) in group {
                         slowdowns[*filament].stretch *= (adjustable + stretch) / adjustable;
@@ -191,8 +257,8 @@ impl Timing {
                     } else {
                         limit
                     };
-                    for (filament, _) in group {
-                        slowdowns[*filament].capped(cap);
+                    for (filament, floor) in group {
+                        slowdowns[*filament].capped(cap, tops[*filament], *floor);
                     }
                     if done {
                         return;
@@ -208,11 +274,35 @@ impl Timing {
                     lengths[*filament] = 0.0;
                 }
             }
-            if next == lines.len() {
+            if next == lines.len() && out == fallen.len() {
                 return;
             }
             level = below;
         }
+    }
+
+    /// For each of `count` filaments, the speed its lines that are slowed in
+    /// proportion go by: that of its fastest line of the others that may be
+    /// slowed, or with none of those of its fastest line. Zero for a
+    /// filament with no line slowed in proportion.
+    fn tops(&self, floor: &impl Fn(usize) -> Option<f64>, count: usize) -> Vec<f64> {
+        let mut tops = vec![(0.0_f64, 0.0_f64, false); count];
+        for line in self.lines.iter().filter(|line| line.length > 0.0) {
+            if floor(line.filament).is_some_and(|floor| line.speed > floor)
+                && let Some((plain, scaled, any)) = tops.get_mut(line.filament)
+            {
+                let top = if line.scaled { &mut *scaled } else { plain };
+                *top = top.max(line.speed);
+                *any |= line.scaled;
+            }
+        }
+        (tops.into_iter())
+            .map(|(plain, scaled, any)| match any {
+                true if plain > 0.0 => plain,
+                true => scaled,
+                false => 0.0,
+            })
+            .collect()
     }
 }
 
@@ -393,6 +483,7 @@ mod tests {
             length,
             speed,
             filament,
+            scaled: false,
         }
     }
 
@@ -471,6 +562,47 @@ mod tests {
         assert_eq!(slowdowns[0].cap, f64::INFINITY);
         assert!((slowdowns[0].stretch - 9.01 / 3.0).abs() < 1e-9);
         assert!((timing.seconds_after(&slowdowns) - 10.01).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_contoured_line_stays_as_much_slower_as_it_is() {
+        let scaled = |length: f64, speed: f64| Line {
+            scaled: true,
+            ..line(0, length, speed)
+        };
+        // Three seconds to be six: the 100 mm/s go at 50, and what goes at
+        // 50 for its height at 25, not at 50 like the rest.
+        let layer = timing(0.0, &[line(0, 100.0, 100.0), scaled(100.0, 50.0)]);
+        let slowdowns = layer.slowdowns(&[cooled(6.0 / 1.001, 10.0)], 1.0);
+        assert!((slowdowns[0].apply(100.0) - 50.0).abs() < 1e-9);
+        assert!((slowdowns[0].apply_scaled(50.0) - 25.0).abs() < 1e-9);
+        assert!((layer.seconds_after(&slowdowns) - 6.0).abs() < 1e-9);
+        // Never below the slowest speed allowed, and what it cannot give
+        // the others do.
+        let layer = timing(0.0, &[line(0, 100.0, 100.0), scaled(100.0, 20.0)]);
+        let slowdowns = layer.slowdowns(&[cooled(10.0 / 1.001, 15.0)], 1.0);
+        assert!((slowdowns[0].apply_scaled(20.0) - 15.0).abs() < 1e-9);
+        assert!((slowdowns[0].apply(100.0) - 30.0).abs() < 1e-9);
+        assert!((layer.seconds_after(&slowdowns) - 10.0).abs() < 1e-9);
+        // With nothing else on the layer they go by the fastest of them.
+        let layer = timing(0.0, &[scaled(100.0, 100.0), scaled(100.0, 50.0)]);
+        let slowdowns = layer.slowdowns(&[cooled(6.0 / 1.001, 10.0)], 1.0);
+        assert!((slowdowns[0].apply_scaled(100.0) - 50.0).abs() < 1e-9);
+        assert!((slowdowns[0].apply_scaled(50.0) - 25.0).abs() < 1e-9);
+        // Another filament's time comes after, on top of the first.
+        let layer = timing(
+            0.0,
+            &[
+                line(0, 100.0, 100.0),
+                scaled(100.0, 50.0),
+                line(1, 100.0, 100.0),
+            ],
+        );
+        let asked = [cooled(12.0 / 1.001, 10.0), cooled(8.0 / 1.001, 10.0)];
+        let slowdowns = layer.slowdowns(&asked, 1.0);
+        assert!((layer.seconds_after(&slowdowns) - 12.0).abs() < 1e-9);
+        let [plain, scaled] = [slowdowns[0].apply(100.0), slowdowns[0].apply_scaled(50.0)];
+        assert!((plain - 2.0 * scaled).abs() < 1e-9 && slowdowns[1].apply(100.0) > plain);
     }
 
     #[test]

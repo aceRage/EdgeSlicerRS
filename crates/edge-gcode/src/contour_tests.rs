@@ -222,6 +222,24 @@ fn a_thinner_move_goes_slower_with_speed_scaling() {
 }
 
 #[test]
+fn a_layer_slowed_to_cool_keeps_a_thinner_move_as_much_slower() {
+    let free = moves(&written(&settings(), true), "Top surface");
+    let cooled = PrintSettings {
+        slow_down_for_layer_cooling: true,
+        slow_down_layer_time: 4.0,
+        slow_down_min_speed: 2.0,
+        ..settings()
+    };
+    let slowed = moves(&written(&cooled, true), "Top surface");
+    let shares: Vec<f64> = free.iter().zip(&slowed).map(|(f, s)| s.4 / f.4).collect();
+    let (least, most) = (shares.iter()).fold((f64::MAX, 0.0_f64), |(least, most), share| {
+        (least.min(*share), most.max(*share))
+    });
+    assert!(shares.len() == free.len() && free.len() > 4);
+    assert!(most < 0.5 && most - least < 0.01, "{shares:?}");
+}
+
+#[test]
 fn a_wipe_over_a_contoured_line_keeps_to_its_heights() {
     let text = written(&settings(), false);
     let mut in_wipe = false;

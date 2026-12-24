@@ -1421,9 +1421,12 @@ Known gap: typed settings (values are text until a stage needs them).
   `zaa_speed_scaling`, that much slower, never faster than the line's
   own speed nor slower than 10 mm/s, and held to the hot end's limit,
   a new speed only where the height has moved 5 % from the one that
-  set the last. With `zaa_dont_alternate_fill_direction` fill and
-  ironing keep one direction on every layer. A wall of changing width
-  is contoured as a whole loop, where the reference contours each of
+  set the last. On a layer slowed to cool those moves are slowed by
+  as much as its fastest other line is, down to `slow_down_min_speed`,
+  and so keep the speeds their heights ask for among themselves
+  (CoolingBuffer.cpp `zaa_proportional_factor`). With
+  `zaa_dont_alternate_fill_direction` fill and ironing keep one
+  direction on every layer. A wall of changing width is contoured as a whole loop, where the reference contours each of
   its pieces of one width by itself. As in the reference nothing is
   contoured with `spiral_mode` or `dithering_local_z_mode` on, and
   each says so. A contoured wall is closed with the seam gap and no
