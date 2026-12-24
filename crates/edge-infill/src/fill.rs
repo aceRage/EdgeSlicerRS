@@ -249,6 +249,7 @@ impl FillParams {
             Pattern::Lines if self.side_by_side > 1 => vec![(along + turned, 0.0)],
             Pattern::AlignedLines if self.side_by_side > 1 => vec![(along, 0.0)],
             Pattern::Lines
+            | Pattern::Line
             | Pattern::AlignedLines
             | Pattern::ZigZag
             | Pattern::CrossZag
@@ -366,7 +367,7 @@ impl FillParams {
     pub fn internal_bridge_angle(&self, layer_index: usize) -> f64 {
         self.sparse_angle
             + match self.pattern {
-                Pattern::Lines | Pattern::ZigZag | Pattern::CrossZag => {
+                Pattern::Lines | Pattern::Line | Pattern::ZigZag | Pattern::CrossZag => {
                     if self.sparse_alternate && layer_index % 2 == 1 {
                         FRAC_PI_2
                     } else {
@@ -909,6 +910,13 @@ pub fn fill_within(
                     Lay::Zigzag,
                     &[params.sparse_angle + sparse_turned],
                 ),
+                Pattern::Line => (
+                    params.sparse,
+                    Role::SparseInfill,
+                    params.sparse_spacing / params.density,
+                    Lay::Curved,
+                    &[params.sparse_angle + sparse_turned],
+                ),
                 Pattern::Concentric => (
                     params.sparse,
                     Role::SparseInfill,
@@ -1185,7 +1193,7 @@ pub fn fill_within(
                     | Pattern::AdaptiveCubic
                     | Pattern::SupportCubic
                     | Pattern::Lightning => 0.0,
-                    Pattern::Hilbert | Pattern::Archimedean | Pattern::Octagram => {
+                    Pattern::Hilbert | Pattern::Archimedean | Pattern::Octagram | Pattern::Line => {
                         angles[0] + FRAC_PI_2
                     }
                     _ => angles[0],
@@ -1251,6 +1259,18 @@ pub fn fill_within(
                             },
                         )
                     });
+                    if params.pattern == Pattern::Line {
+                        for points in crate::line::lines(&area, line, density)? {
+                            paths.push(ExtrusionPath {
+                                points: points.into_iter().map(back).collect(),
+                                role,
+                                flow: line_laid,
+                                in_turn: false,
+                                part,
+                            });
+                        }
+                        continue;
+                    }
                     // Corners rounded as the pattern is made, before it is
                     // cut to the area, as there.
                     let smoothing = params.smooth.filter(|_| {

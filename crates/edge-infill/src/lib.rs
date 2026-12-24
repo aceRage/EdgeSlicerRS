@@ -25,6 +25,7 @@ mod hooks;
 mod internal_bridges;
 mod ironing;
 mod lightning;
+mod line;
 pub mod lines;
 mod locked_zag;
 mod marching;

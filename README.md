@@ -1257,9 +1257,16 @@ Known gap: typed settings (values are text until a stage needs them).
   are as good but for a fraction of a micron, the two engines can pick
   differently (nine layers of the benchy, bridges over them included).
   Lines in one direction
-  (`rectilinear`, `zig-zag`, `line`) are one zigzag that turns half a
+  (`rectilinear`, `zig-zag`) are one zigzag that turns half a
   spacing inside the wall, or each a line of its own where
-  `infill_anchor_max` is under 0.05 mm (`dont_connect`). The first solid layer over sparse
+  `infill_anchor_max` is under 0.05 mm (`dont_connect`). `line` is a
+  pattern of its own (FillLine.cpp; `line.rs`): every other line leans
+  from one gap to the next, and they are joined by straight steps, not
+  along the wall. On six plates and two cylinders for the U1 and the
+  Centauri Carbon no layer of it differs. The chain they are joined in is
+  shortened by cutting it in two places and in three; the reference does
+  the latter for any number of lines, this engine up to 80 in an area,
+  since it takes seconds a layer at a few hundred. The first solid layer over sparse
   fill is laid as an internal bridge: round threads across the lines
   beneath, at `internal_bridge_speed`. What it lies over is taken from
   the whole layer beneath, whatever the filament, so a colour that
@@ -5586,8 +5593,8 @@ narrow or wide after what the reference fills before it is taken out of it
 ten units, and were told wide before.
 
 Not laid, and printed as a grid with a note: `spiralinset`, which the
-reference offers for solid surfaces alone. `line` is noted as laid like
-`rectilinear`.
+reference offers for solid surfaces alone. `line` as the skin or skeleton of
+`lockedzag` is laid like `rectilinear`, with a note.
 
 `adaptive_infill_mode` lays gyroid, TPMS-D and TPMS-FK denser near the
 part's surface than deep inside it, down to

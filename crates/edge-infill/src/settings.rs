@@ -14,6 +14,9 @@ use crate::{
 pub enum Pattern {
     /// One set of parallel lines, turned 90° each layer (`rectilinear`).
     Lines,
+    /// Lines that lean from one gap to the next, every other one, and are
+    /// joined by straight steps; turned 90° each layer (`line`).
+    Line,
     /// One set of parallel lines, the same way on every layer
     /// (`alignedrectilinear`).
     AlignedLines,
@@ -583,7 +586,8 @@ fn surface_growth(
 fn pattern_named(name: &str) -> Option<Pattern> {
     Some(match name {
         "grid" => Pattern::Grid,
-        "line" | "rectilinear" | "zig-zag" => Pattern::Lines,
+        "line" => Pattern::Line,
+        "rectilinear" | "zig-zag" => Pattern::Lines,
         "alignedrectilinear" => Pattern::AlignedLines,
         "triangles" => Pattern::Triangles,
         "tri-hexagon" => Pattern::Stars,
@@ -828,7 +832,10 @@ impl InfillSettings {
                     "lightning",
                 ];
                 let pattern = (settings.text(key)).filter(|name| !own.contains(name));
-                let laid = pattern.and_then(pattern_named);
+                let laid = pattern.and_then(pattern_named).map(|laid| match laid {
+                    Pattern::Line => Pattern::Lines,
+                    laid => laid,
+                });
                 if let (Some(asked), None) = (pattern, laid) {
                     unsupported.push(format!("{key} \"{asked}\": laid as a zigzag"));
                 }
@@ -866,12 +873,6 @@ impl InfillSettings {
         } else {
             None
         };
-        if settings.text("sparse_infill_pattern") == Some("line") {
-            unsupported.push(
-                "sparse_infill_pattern \"line\": laid as rectilinear, joined along the walls"
-                    .to_owned(),
-            );
-        }
         // Straight lines and loops are what this engine lays on a surface; any other
         // pattern is laid as joined lines and said so.
         let mut lines = |key: &str, joined: bool, ordered: bool| {
@@ -1888,6 +1889,7 @@ impl InfillSettings {
         let reaches = self.combines_solid.unwrap_or(matches!(
             self.pattern,
             Pattern::Lines
+                | Pattern::Line
                 | Pattern::Grid
                 | Pattern::LateralLattice
                 | Pattern::Honeycomb
@@ -2740,7 +2742,7 @@ mod tests {
         );
         assert_eq!(
             (settings.pattern, settings.unsupported_pattern.as_deref()),
-            (Pattern::Lines, None)
+            (Pattern::Line, None)
         );
         let params = settings.params(0.3, false).unwrap();
         assert_eq!(
@@ -2847,9 +2849,10 @@ mod tests {
         assert_eq!(leaning.cross_step, 0.6);
         assert!((leaning.overhang_lean - 50f64.to_radians()).abs() < 1e-12);
         let line = read(r#"{"sparse_infill_pattern": "line"}"#).unwrap();
-        assert_eq!(line.pattern, Pattern::Lines);
+        assert_eq!(line.pattern, Pattern::Line);
         assert!(
-            line.unsupported
+            !line
+                .unsupported
                 .iter()
                 .any(|note| note.contains("\"line\""))
         );

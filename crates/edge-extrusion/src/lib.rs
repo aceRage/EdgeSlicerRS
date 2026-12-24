@@ -9,10 +9,11 @@ use edge_geom::{Coord, ExPolygon, Point2, Polygon, UNITS_PER_MM};
 
 mod bridge_width;
 mod chain;
+mod exchange;
 mod feature_lines;
 
 pub use bridge_width::{bridge_line_width, check_bridge_line_width};
-pub use chain::chain;
+pub use chain::{chain, chain_open};
 pub use feature_lines::{
     Feature, FeatureLines, FeatureTexts, KEYS as FEATURE_LINE_KEYS, set_feature_lines,
 };
