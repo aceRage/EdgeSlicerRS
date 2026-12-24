@@ -7338,6 +7338,25 @@ fn one_nozzle_rams_draws_up_and_pushes_down_over_the_tower() {
             "G1 X60.000 Y41.350 E",
         ],
     );
+    // The speed set on the printer's screen is put aside for it, where the
+    // printer can.
+    assert!(!text.contains("M220"));
+    let (kept, _) = written(true, &|settings| PrintSettings {
+        speed_backup: true,
+        ..settings
+    });
+    in_order(
+        &kept,
+        &[
+            "M220 B",
+            "M220 S100",
+            "M907 E750",
+            "; Change Tool0 -> Tool1",
+            "G1 X60.000 Y41.350 E",
+            "M220 R",
+        ],
+    );
+    assert_eq!(kept.matches("M220").count(), 3);
     // What goes up and down the tube is not laid.
     assert!((used - written(false, &|settings| settings).1).abs() < 1e-6);
     // Klipper waits in milliseconds and has no motor current to set, and

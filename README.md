@@ -2982,7 +2982,12 @@ the second layer (`M1003`, and Marlin 2's `M413` elsewhere, by
 (`scan_first_layer`, `M976`), a tool change on the tower framed as the
 tower writes it (`; CP TOOLCHANGE START`, the material, `M220 S100`,
 `; WIPE_TOWER_START` / `_END`, the filament's end G-code before the
-filament is pulled back). Every Marlin or RepRapFirmware printer is told
+filament is pulled back). On the other tower a change of filament puts the
+speed override set on the printer's screen aside and takes it up again
+after (`M220 B`, `M220 S100`, `M220 R`), so that ram and purge go at their
+own speeds, on Marlin printers and Snapmaker's U1, which can. Elsewhere the
+override is left alone, where the reference sets it to 100% at the first
+change for the rest of the print. Every Marlin or RepRapFirmware printer is told
 its limits before the start G-code (`M201`, `M203`, `M204`, `M205`,
 `emit_machine_limits_to_gcode`). Accelerations are said in the firmware's
 own words (GCodeWriter.cpp `set_acceleration_internal`; 2026-11-16):

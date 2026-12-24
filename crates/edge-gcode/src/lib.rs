@@ -5223,6 +5223,9 @@ impl Writer<'_> {
                 Some(pass) => Some(layer.tower_z.unwrap_or(pass.anchor)),
                 None => layer.tower_z.filter(|tower| *tower < layer.z - 1e-6),
             };
+            let aside = layer.visits.is_empty()
+                && layer.filament != self.state.tool
+                && layer.wipe.is_some();
             if !layer.visits.is_empty() {
                 for visit in layer.visits {
                     if visit.tool_change && layer.filament != self.state.tool {
@@ -5249,6 +5252,9 @@ impl Writer<'_> {
                     }
                     None => layer.enter,
                 };
+                if aside {
+                    self.speed_override(true);
+                }
                 self.state.waits_at_tower =
                     self.waits_at_tower(layer.filament, layer.wipe.is_some());
                 let in_place = self.change_tool(
@@ -5335,6 +5341,9 @@ impl Writer<'_> {
             self.state.waits_at_tower = false;
             if let Some(wipe) = layer.wipe {
                 self.tower_wipe(wipe, low, layer.ram.is_some())?;
+                if aside {
+                    self.speed_override(false);
+                }
             }
             self.inner_wall = layer
                 .loops
@@ -7019,6 +7028,20 @@ impl Writer<'_> {
             }
         }
         Ok(())
+    }
+
+    /// What the printer's screen says of the speed put aside for a change
+    /// of filament on the prime tower, or taken up again after it, where the
+    /// printer can ([`PrintSettings::speed_backup`]): the ram, the change and
+    /// the purge go as fast as they were worked out to (WipeTower2.cpp
+    /// `tool_change`).
+    fn speed_override(&mut self, aside: bool) {
+        if self.settings.speed_backup {
+            self.out.extend_from_slice(match aside {
+                true => b"M220 B\nM220 S100\n".as_slice(),
+                false => b"M220 R\n",
+            });
+        }
     }
 
     /// The move to the start of one of the tower's own lines, the way
