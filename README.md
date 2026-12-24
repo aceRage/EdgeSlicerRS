@@ -803,9 +803,10 @@ Working:
   one set laid round all of them, by the settings of the densest, each
   keeping its own part of the area inside and its own fuzzy skin;
   regions in one filament whose fill is laid alike and at the same
-  speeds on a layer are filled as one. The single set of walls that
-  tells walls between regions from the shell is as deep as the deepest
-  walls on each layer (`discover_vertical_shells`). Tool order is
+  speeds on a layer are filled as one where they meet, and each object's
+  fill after its own walls. The single set of walls that tells walls
+  between regions from the shell is as deep as the deepest walls of the
+  object on each layer (`discover_vertical_shells`). Tool order is
   worked out for tools, each printing its regions in turn.
   - Modifiers take what of their own object's parts lies inside them on
     each layer, every region they meet becoming one with the modifier's

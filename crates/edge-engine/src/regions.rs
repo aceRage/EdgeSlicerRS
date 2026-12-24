@@ -1881,6 +1881,76 @@ pub(crate) fn wall_groups(
     groups
 }
 
+/// Of several regions' surfaces on a layer, those region `own` lays the
+/// fill of, by region. Those that meet, also by way of others, are filled
+/// together, by the region that `laid_by` names for the first region with a
+/// part in it. The regions of an object meet along their edges, those of two
+/// objects never.
+pub(crate) fn fills_that_meet(
+    regions: &[&[edge_infill::Surface]],
+    laid_by: &[usize],
+    own: usize,
+) -> Result<Vec<Vec<edge_infill::Surface>>, edge_clip::ClipError> {
+    let all: Vec<(usize, &edge_infill::Surface)> = (regions.iter().enumerate())
+        .flat_map(|(region, surfaces)| surfaces.iter().map(move |surface| (region, surface)))
+        .collect();
+    let bounds: Vec<_> = (all.iter())
+        .map(|(_, surface)| {
+            let points = &surface.area.contour.points;
+            points.iter().fold(
+                (i64::MAX, i64::MAX, i64::MIN, i64::MIN),
+                |(left, front, right, back), at| {
+                    let (x, y) = (at.x, at.y);
+                    (left.min(x), front.min(y), right.max(x), back.max(y))
+                },
+            )
+        })
+        .collect();
+    // Wider than the seam `merge_surfaces` closes.
+    let near = 2 * crate::neighbours::SAFETY;
+    let mut first: Vec<usize> = (0..all.len()).collect();
+    let root = |first: &[usize], mut at: usize| {
+        while first[at] != at {
+            at = first[at];
+        }
+        at
+    };
+    for a in 0..all.len() {
+        for b in a + 1..all.len() {
+            let (one, two) = (bounds[a], bounds[b]);
+            if all[a].0 == all[b].0
+                || one.0 > two.2 + near
+                || two.0 > one.2 + near
+                || one.1 > two.3 + near
+                || two.1 > one.3 + near
+            {
+                continue;
+            }
+            let (low, high) = (root(&first, a), root(&first, b));
+            if low == high {
+                continue;
+            }
+            let grown = edge_clip::offset(
+                std::slice::from_ref(&all[a].1.area),
+                near,
+                edge_clip::Join::MITER,
+            )?;
+            if !edge_clip::intersection(&grown, std::slice::from_ref(&all[b].1.area))?.is_empty() {
+                first[low.max(high)] = low.min(high);
+            }
+        }
+    }
+    let mut mine = vec![Vec::new(); regions.len()];
+    for (at, (region, surface)) in all.iter().enumerate() {
+        // The surfaces are listed by region, so that the first of those
+        // that meet is of the first region.
+        if laid_by[all[root(&first, at)].0] == own {
+            mine[*region].push((*surface).clone());
+        }
+    }
+    Ok(mine)
+}
+
 /// The surfaces of several regions filled as one: those of a kind and a
 /// direction united across them, in the order each first comes; and
 /// what is inside all of their walls.
@@ -2614,6 +2684,51 @@ pub(crate) mod tests {
 
     const FOUR: &str = r#"{"filament_diameter": ["1.75", "1.75", "1.75", "1.75"],
         "wall_loops": "2", "only_one_wall_top": "0", "detect_thin_wall": "0"}"#;
+
+    /// Surfaces of several regions are filled together where they meet, by
+    /// the first region with a part in it, and else by their own.
+    #[test]
+    fn surfaces_that_meet_are_filled_by_the_first_of_their_regions() {
+        let square = |x: f64| edge_infill::Surface {
+            kind: edge_infill::SurfaceKind::Sparse,
+            area: edge_geom::ExPolygon {
+                contour: edge_geom::Polygon {
+                    points: [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)]
+                        .map(|(left, y)| edge_geom::Point2::from_mm(x + left, y))
+                        .to_vec(),
+                },
+                holes: Vec::new(),
+            },
+            angle: None,
+        };
+        let regions = [
+            vec![square(0.0), square(100.0)],
+            vec![square(5.0), square(50.0)],
+            vec![square(10.0), square(55.0), square(200.0)],
+        ];
+        let regions: Vec<&[edge_infill::Surface]> = regions.iter().map(Vec::as_slice).collect();
+        let mine = |laid_by: [usize; 3], own: usize| -> Vec<Vec<f64>> {
+            (fills_that_meet(&regions, &laid_by, own).unwrap().iter())
+                .map(|surfaces| {
+                    (surfaces.iter())
+                        .map(|surface| edge_geom::unscaled(surface.area.contour.points[0].x))
+                        .collect()
+                })
+                .collect()
+        };
+        let apart = [0, 1, 2];
+        assert_eq!(mine(apart, 0), [vec![0.0, 100.0], vec![5.0], vec![10.0]]);
+        assert_eq!(mine(apart, 1), [vec![], vec![50.0], vec![55.0]]);
+        assert_eq!(mine(apart, 2), [vec![], vec![], vec![200.0]]);
+        // The third's walls are laid with the first's.
+        let walled = [0, 1, 0];
+        assert_eq!(
+            mine(walled, 0),
+            [vec![0.0, 100.0], vec![5.0], vec![10.0, 200.0]]
+        );
+        assert_eq!(mine(walled, 1), [vec![], vec![50.0], vec![55.0]]);
+        assert!(mine(walled, 2).iter().all(Vec::is_empty));
+    }
 
     #[test]
     fn features_of_an_object_print_in_filaments_of_their_own() {

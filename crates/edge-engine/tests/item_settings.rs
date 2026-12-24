@@ -233,3 +233,66 @@ fn ranges_that_overlap_or_end_where_they_start_and_helpers_settings_are_refused(
         assert_eq!(done.is_ok(), takes, "{kind:?}");
     }
 }
+
+/// Fill.cpp `group_fills` gathers a layer's surfaces an object at a time: an
+/// object with walls of its own and the plate's fill has that laid after its
+/// walls, not with the fill of the object beside it.
+#[test]
+fn an_objects_fill_comes_after_its_own_walls_beside_another() {
+    use edge_config::{Kind, Settings, Vendor};
+    use edge_engine::{Chosen, Overrides, Unwatched};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two.stl");
+    let blocks = [100.0, 150.0]
+        .map(|x| edge_mesh::primitives::cuboid([x, 125.0, 0.0], [x + 20.0, 145.0, 3.0]));
+    let mesh = edge_mesh::Mesh::from_triangle_soup(blocks.concat());
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let both = model.objects()[0].id();
+    model.split_to_objects(None, both).unwrap();
+    let vendor = Vendor::open(&reference("resources/profiles"), "Snapmaker").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let chosen = Chosen {
+        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
+        process: Some(preset(
+            Kind::Process,
+            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+        )),
+        filaments: vec![preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle")],
+    };
+    let overrides = Overrides {
+        settings: Settings::from_json(r#"{"wall_sequence": "inner wall/outer wall"}"#).unwrap(),
+        ..Overrides::default()
+    };
+    for own in [0, 1] {
+        let mut model = model.clone();
+        let object = model.objects()[own].id();
+        let one = [("wall_loops".to_owned(), Some("1".to_owned()))];
+        model.set_object_settings(None, object, &one).unwrap();
+        let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
+        let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+        let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+        // The features of each object, on each layer, in the order laid.
+        let (mut object, mut feature, mut layers) = ("", "", 0);
+        let mut filled = std::collections::BTreeSet::new();
+        for line in text.lines() {
+            if line == ";LAYER_CHANGE" {
+                layers += 1;
+                filled.clear();
+            } else if let Some(name) = line.strip_prefix("EXCLUDE_OBJECT_START NAME=") {
+                object = name;
+            } else if let Some(name) = line.strip_prefix(";TYPE:") {
+                feature = name;
+            } else if layers > 0 && line.starts_with("G1 X") && line.contains(" E0") {
+                if feature.contains("infill") {
+                    filled.insert(object);
+                }
+                assert!(
+                    !(feature.contains("wall") && filled.contains(object)),
+                    "layer {layers}: walls of {object} after its fill"
+                );
+            }
+        }
+        assert!(layers > 10);
+    }
+}

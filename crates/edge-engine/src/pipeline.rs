@@ -3732,9 +3732,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         //
         // Regions in one filament whose fill is laid alike on a layer are
         // filled as one, as the reference fills together the surfaces of a
-        // layer that share their fill's parameters (Fill.cpp `group_fills`):
-        // the first of them lays the lines over the surfaces of all, each
-        // kind of surface united across them.
+        // layer of an object that share their fill's parameters (Fill.cpp
+        // `group_fills`): where surfaces of theirs meet, the first of those
+        // lays the lines over them all, each kind of surface united across
+        // them; what meets no other region's, its own; and in place of either
+        // the region that has their walls, where its fill is alike. Laid by
+        // the first of all, an object's fill would come before its walls.
         let count = layers.len();
         let filled: Vec<Vec<ExtrusionPath>> = (0..bridged_by.len() * count)
             .into_par_iter()
@@ -3870,20 +3873,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     )),
                         )
                     };
-                    // The first region with anything on the layer lays the
-                    // lines of all: one with nothing there lays none.
-                    if bridged_by[filament][index].is_empty() {
-                        return combined();
-                    }
-                    for (other, surfaces) in bridged_by.iter().enumerate() {
-                        if other < filament && same(other)? && !surfaces[index].is_empty() {
-                            // An earlier region lays this one's lines.
-                            return combined();
-                        }
-                        if other > filament && same(other)? {
+                    for other in 0..bridged_by.len() {
+                        if other != filament && same(other)? {
                             alike.push(other);
                         }
                     }
+                    alike.sort_unstable();
                 }
                 // The top surfaces of the layer above, in every filament,
                 // where the solid fill under them is laid apart
@@ -3915,11 +3910,30 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     edge_infill::append_parts(&mut paths, combined()?);
                     return Ok(paths);
                 }
+                let at = alike.iter().position(|slot| *slot == filament);
+                let mine = crate::regions::fills_that_meet(
+                    &(alike.iter())
+                        .map(|slot| bridged_by[*slot][index].as_slice())
+                        .collect::<Vec<_>>(),
+                    // The region its walls are laid with, where that lays
+                    // fill alike.
+                    &(alike.iter().enumerate())
+                        .map(|(at, slot)| {
+                            let walls = alike.iter().position(|own| *own == groups[*slot]);
+                            walls.unwrap_or(at)
+                        })
+                        .collect::<Vec<_>>(),
+                    at.unwrap_or(0),
+                )
+                .map_err(|e| e.to_string())?;
+                if mine.iter().all(Vec::is_empty) {
+                    return combined();
+                }
                 let (merged, no_overlap) = crate::regions::merge_surfaces(
-                    alike.iter().map(|slot| bridged_by[*slot][index].as_slice()),
-                    alike
-                        .iter()
-                        .map(|slot| walls_by[*slot][index].infill_no_overlap.as_slice()),
+                    mine.iter().map(Vec::as_slice),
+                    (alike.iter().zip(&mine))
+                        .filter(|(_, surfaces)| !surfaces.is_empty())
+                        .map(|(slot, _)| walls_by[*slot][index].infill_no_overlap.as_slice()),
                 )
                 .map_err(|e| e.to_string())?;
                 let mut paths = edge_infill::fill_layer(
