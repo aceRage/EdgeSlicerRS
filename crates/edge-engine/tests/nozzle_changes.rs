@@ -277,6 +277,39 @@ fn an_objects_own_value_goes_before_its_nozzles() {
     assert!(moves(&own) == moves(&none));
 }
 
+/// Fill from another nozzle than the walls goes by that nozzle's changes
+/// (NozzleProcess.cpp `stamp_nozzle_region_values`), and by what the object
+/// sets itself before them, also where that is what the plate has.
+#[test]
+fn fill_from_another_nozzle_goes_by_its_changes_unless_the_object_sets_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_blocks(dir.path());
+    let object = model.objects()[0].id();
+    let parts = model.objects()[0].shape().part_ids().to_vec();
+    (model.set_part_filament(None, object, &parts, Some(1))).unwrap();
+    let mut set = |own: &[(&str, &str)]| {
+        let own: Vec<_> = (own.iter())
+            .map(|(key, value)| ((*key).to_owned(), Some((*value).to_owned())))
+            .collect();
+        model.set_object_settings(None, object, &own).unwrap();
+        model.clone()
+    };
+    let plate = r#"{"sparse_infill_density": "15%", "top_shell_layers": "2",
+        "bottom_shell_layers": "2", "top_shell_thickness": "0"}"#;
+    let edit = "T2\nsparse_infill_density = 40%\nwall_loops = 4";
+    let fill = ("sparse_infill_filament", "2");
+    let filled = set(&[fill]);
+    let (none, _) = slice(&filled, plate, &[]);
+    let (own, _) = slice(&filled, plate, &[edit]);
+    let dense = plate.replace("15%", "40%");
+    let (all, _) = slice(&filled, &dense, &[]);
+    assert!(moves(&own) != moves(&none));
+    assert!(moves(&own) == moves(&all), "the fill's nozzle has no walls");
+    let kept = set(&[fill, ("sparse_infill_density", "15%")]);
+    let (kept, _) = slice(&kept, plate, &[edit]);
+    assert!(moves(&kept) == moves(&none));
+}
+
 /// Supports in a filament chosen for them are as wide as its nozzle's
 /// process has them, unless the object sets a width; in no filament of
 /// their own they keep the plate's, and that is said.
