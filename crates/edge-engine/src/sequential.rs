@@ -35,6 +35,9 @@ pub(crate) struct Copy<'a> {
     pub mesh: &'a Mesh,
     /// How far its raft lifts it off the bed, in mm.
     pub(crate) lift: f64,
+    /// How much larger it is printed across the bed than it was placed, and
+    /// about where, in mm (`crate::shrinkage`).
+    pub(crate) grown: (f64, [f64; 2]),
 }
 
 /// Whether the plate prints object by object.
@@ -56,6 +59,41 @@ fn clearance_radius(settings: &Settings) -> Result<f64, Failure> {
         return Ok(max);
     }
     Ok(settings.float("extruder_clearance_radius")?.unwrap_or(0.0))
+}
+
+/// How far a skirt round each copy asks the copies to stand off each other
+/// beyond the clearance, in mm (Print.cpp `Print::object_skirt_offset`).
+fn object_skirt_offset(
+    settings: &Settings,
+    short: bool,
+    nozzle_height: f64,
+) -> Result<f64, Failure> {
+    let skirt = edge_adhesion::AdhesionSettings::from_settings(settings)?;
+    if skirt.skirt_loops == 0 || !skirt.skirt_per_object {
+        return Ok(0.0);
+    }
+    let most = |key: &str| -> Result<f64, Failure> {
+        Ok((settings
+            .floats(key)?
+            .unwrap_or_default()
+            .into_iter()
+            .flatten())
+        .fold(0.0, f64::max))
+    };
+    let flow = skirt.skirt_flow(settings.float("initial_layer_print_height")?.unwrap_or(0.2))?;
+    let wide = flow.width + (skirt.skirt_loops - 1) as f64 * flow.spacing;
+    let reach = skirt.skirt_distance + wide;
+    Ok(if short {
+        reach
+    } else if skirt.shield || skirt.skirt_height as f64 * most("max_layer_height")? > nozzle_height
+    {
+        skirt.skirt_distance
+            + skirt
+                .initial_layer_line_width
+                .resolve(most("nozzle_diameter")?)
+    } else {
+        (reach - clearance_radius(settings)? / 2.0).max(0.0)
+    })
 }
 
 fn on_excluded(name: &str) -> String {
@@ -94,13 +132,13 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
             })
         })
         .collect();
-    // `Print::is_all_objects_are_short`; the skirt round each copy is not
-    // made here, so it adds nothing (`object_skirt_offset`).
+    // `Print::is_all_objects_are_short`.
     let short = heights.iter().all(|height| *height < nozzle_height);
+    let skirt = object_skirt_offset(settings, short, nozzle_height)?;
     let distance = if short {
-        0.5 * MAX_OUTER_NOZZLE_DIAMETER - 0.1
+        (0.5 * MAX_OUTER_NOZZLE_DIAMETER).max(skirt) - 0.1
     } else {
-        0.5 * clearance_radius(settings)? - 0.1
+        0.5 * clearance_radius(settings)? + skirt - 0.1
     };
     let points = settings.texts("bed_exclude_area").unwrap_or_default();
     let excluded = crate::excluded::areas(&crate::excluded::points(points))?;
@@ -117,8 +155,20 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
             contour: hull,
             holes: Vec::new(),
         }];
+        // Whether copies clear one another goes by them as they were placed,
+        // not by what they are made larger for their plastic to shrink
+        // (Print.cpp takes the hull of the model): copies arranged with just
+        // the room they need are not refused for a filament that shrinks.
+        let (across, middle) = copy.grown;
+        let placed = vec![ExPolygon {
+            contour: convex_hull(copy.mesh.vertices.iter().map(|v| {
+                let at = |c: usize| middle[c] + (f64::from(v[c]) - middle[c]) / across;
+                Point2::from_mm(at(0), at(1))
+            })),
+            holes: Vec::new(),
+        }];
         let grown = edge_clip::offset(
-            &outline,
+            &placed,
             scaled(distance),
             Join::Round {
                 tolerance: scaled(0.1),
@@ -306,23 +356,12 @@ pub(crate) fn validate(
                 .into(),
         );
     }
-    // A skirt round each copy (`skirt_type` "perobject") is not made:
-    // one skirt goes round everything, which printing object by object
-    // would lay round copies not yet printed.
-    if settings.text("skirt_type") == Some("perobject")
-        && settings.integer("skirt_loops")?.unwrap_or(0) > 0
-        && settings.integer("skirt_height")?.unwrap_or(0) > 0
-    {
-        return Err(
-            "skirt_type \"perobject\" with print_sequence \"by object\": a skirt round each \
-             copy is not made yet; no G-code was written"
-                .into(),
-        );
-    }
     // A shield round everything goes up with the first copy, and the head
     // would then have to pass over it to the next. The reference does not
-    // look (Print.cpp l.11175 only has skirts round each copy).
+    // look (Print.cpp l.11175 only has skirts round each copy). A skirt
+    // round each copy is told from the next by [`object_skirt_offset`].
     if order.len() > 1
+        && settings.text("skirt_type") != Some("perobject")
         && settings.text("draft_shield") == Some("enabled")
         && settings.integer("skirt_loops")?.unwrap_or(0) > 0
     {
@@ -366,6 +405,7 @@ mod tests {
                 name,
                 mesh,
                 lift: 0.0,
+                grown: (1.0, [0.0; 2]),
             })
             .collect();
         order(&copies, settings).map_err(|e| e.to_string())
@@ -413,6 +453,7 @@ mod tests {
                 name: "A",
                 mesh: &mesh,
                 lift: 0.0,
+                grown: (1.0, [0.0; 2]),
             };
             validate(&settings, &[copy], false).map_err(|err| err.to_string())
         };
@@ -461,6 +502,7 @@ mod tests {
                 name,
                 mesh,
                 lift: 0.0,
+                grown: (1.0, [0.0; 2]),
             })
             .collect();
         let refused = |extra: &str, calibration: bool| {

@@ -92,7 +92,7 @@ fn footprint(
     let height = ground.height as f32;
     let rib = match tower.wall {
         crate::Wall::Ribs { width, extra, .. } => Some((width as f32, extra as f32)),
-        crate::Wall::Box => None,
+        crate::Wall::Box | crate::Wall::Cone { .. } => None,
     };
     // Bambu Studio's prime_tower_line_width (Type1 only; 0 is from the nozzle).
     let line_width = if type1 {
@@ -171,7 +171,13 @@ fn footprint(
                 } else {
                     own as f32
                 };
-                grown(own)
+                // With the flush in the tower as well, the largest into
+                // the filament from another of these.
+                let flushed = (ground.filaments.iter())
+                    .filter(|from| tower.flush_into_tower && *from != filament)
+                    .filter_map(|from| tower.flushed_on(*from, *filament, 0))
+                    .fold(0.0, f32::max);
+                grown(own + flushed)
             })
             .collect();
         // Each filament's block: its own category, or for 0 the one Bambu's
@@ -322,17 +328,95 @@ fn footprint(
     Ok(Some((w, depth, brim)))
 }
 
-/// The tower's size as estimated before slicing, in mm: width, depth and
-/// the brim's width; none where the plate has no tower to size (one
-/// filament). What the reference checks a plate against before slicing
+/// The tower as estimated before slicing, in mm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub width: f64,
+    pub depth: f64,
+    /// The brim round it.
+    pub brim: f64,
+    /// How far it is turned ([`TowerSettings::turned`]), in degrees.
+    pub turned: f64,
+    /// How far a cone round it reaches on the bed from its middle, front
+    /// and back, and to the sides; zeros for none.
+    pub cone: [f64; 2],
+}
+
+/// How far the cone of a tower reaches ([`Size::cone`]).
+pub fn cone_reach(width: f64, depth: f64, height: f64, angle: f64) -> [f64; 2] {
+    let (radius, scale) = crate::cone_base(width, height, depth, angle);
+    [radius, radius / scale]
+}
+
+impl Size {
+    /// The ground it takes with its corner at `x`, `y`, `margin` mm round
+    /// it and its brim (`placed_wipe_tower_footprint`,
+    /// `estimated_compacted_wipe_tower_footprint`).
+    pub fn outline(&self, (x, y): (f64, f64), margin: f64) -> Polygon {
+        let by = self.brim + margin;
+        let (left, front) = (-by, -by);
+        let (right, back) = (self.width + by, self.depth + by);
+        let mut corners = vec![(left, front), (right, front), (right, back), (left, back)];
+        let [deep, wide] = self.cone;
+        let round = deep > 0.0 && (2.0 * deep > self.depth || 2.0 * wide > self.width);
+        if round {
+            corners.extend((0..40).map(|step| {
+                let (sin, cos) = (f64::from(step) * std::f64::consts::PI / 20.0).sin_cos();
+                (
+                    self.width / 2.0 + (wide + by) * cos,
+                    self.depth / 2.0 + (deep + by) * sin,
+                )
+            }));
+        }
+        let (sin, cos) = self.turned.to_radians().sin_cos();
+        let on_bed = |(a, b): (f64, f64)| {
+            if self.turned == 0.0 {
+                return Point2::from_mm(x + a, y + b);
+            }
+            Point2::from_mm(x + a * cos - b * sin, y + a * sin + b * cos)
+        };
+        let points: Vec<Point2> = corners.into_iter().map(on_bed).collect();
+        match round {
+            true => convex_hull(points),
+            false => Polygon { points },
+        }
+    }
+
+    /// The box round [`Self::outline`], as min x, min y, max x, max y.
+    pub fn bounds(&self, at: (f64, f64)) -> [f64; 4] {
+        let outline = self.outline(at, 0.0);
+        crate::bounds((outline.points.iter()).map(|p| (unscaled(p.x), unscaled(p.y))))
+    }
+}
+
+/// The tower as estimated before slicing; none where the plate has no tower
+/// to size (one filament). What the reference checks a plate against before slicing
 /// (Print.cpp `wipe_tower_data`, the estimate it falls back on).
 pub fn estimated_size(
     settings: &Settings,
     tower: &TowerSettings,
     ground: &Ground,
-) -> Result<Option<(f64, f64, f64)>, ConfigError> {
-    Ok(footprint(settings, tower, ground)?
-        .map(|(width, depth, brim)| (f64::from(width), f64::from(depth), f64::from(brim))))
+) -> Result<Option<Size>, ConfigError> {
+    Ok(
+        footprint(settings, tower, ground)?.map(|(width, depth, brim)| Size {
+            width: f64::from(width),
+            depth: f64::from(depth),
+            brim: f64::from(brim),
+            turned: tower.turned,
+            cone: cone_of(tower, width, depth, ground.height),
+        }),
+    )
+}
+
+/// [`Size::cone`] of a tower estimated `width` wide and `depth` deep under
+/// objects `height` tall (`estimate_wipe_tower_first_layer_outline`).
+fn cone_of(tower: &TowerSettings, width: f32, depth: f32, height: f64) -> [f64; 2] {
+    match tower.wall {
+        crate::Wall::Cone { angle } => {
+            cone_reach(f64::from(width), f64::from(depth), height, angle)
+        }
+        _ => [0.0; 2],
+    }
 }
 
 fn align_ceil(value: f32, base: f32) -> f32 {
@@ -690,7 +774,7 @@ pub fn placement_box(settings: &Settings, bed: [f64; 4]) -> Result<[f64; 4], Cli
 
 /// The place for the tower, when the one saved does not fit; none where
 /// it does (`PartPlate::estimate_wipe_tower_polygon`, on a rectangular
-/// bed and a tower square to it). `obstacles` gives each object's outline
+/// bed). `obstacles` gives each object's outline
 /// on the bed, with its brim and a millimetre round it
 /// (`PartPlate::wipe_tower_obstacles`), asked for only when the tower
 /// is to be moved. On a printer of two nozzles the bed is the part both
@@ -708,15 +792,38 @@ pub fn relocate(
         return Ok(None);
     };
     let [bx0, by0, bx1, by1] = placement_box(settings, ground.bed)?.map(|value| value as f32);
-    let margin = MARGIN + brim;
-    let (x_lo, y_lo) = (bx0 + margin, by0 + margin);
-    let (x_hi, y_hi) = (
-        (bx1 - w - margin).max(x_lo),
-        (by1 - depth - margin).max(y_lo),
-    );
-    let comfort = AUTO_MARGIN + brim;
-    let (mut x_lo_c, mut x_hi_c) = (bx0 + comfort, bx1 - w - comfort);
-    let (mut y_lo_c, mut y_hi_c) = (by0 + comfort, by1 - depth - comfort);
+    // How far it reaches each way from its corner, which it is turned about
+    // (`wipe_tower_rotated_extents`), and where the corner may go to be
+    // `margin` mm inside the bed.
+    let size = Size {
+        width: f64::from(w),
+        depth: f64::from(depth),
+        brim: f64::from(brim),
+        turned: tower.turned,
+        cone: cone_of(tower, w, depth, ground.height),
+    };
+    let reach = size.bounds((0.0, 0.0));
+    let within = |margin: f32| {
+        if tower.turned == 0.0 && size.cone == [0.0; 2] {
+            let margin = margin + brim;
+            return [
+                bx0 + margin,
+                by0 + margin,
+                bx1 - w - margin,
+                by1 - depth - margin,
+            ];
+        }
+        let margin = f64::from(margin);
+        [
+            bx0 + (margin - reach[0]) as f32,
+            by0 + (margin - reach[1]) as f32,
+            bx1 - (margin + reach[2]) as f32,
+            by1 - (margin + reach[3]) as f32,
+        ]
+    };
+    let [x_lo, y_lo, x_hi, y_hi] = within(MARGIN);
+    let (x_hi, y_hi) = (x_hi.max(x_lo), y_hi.max(y_lo));
+    let [mut x_lo_c, mut y_lo_c, mut x_hi_c, mut y_hi_c] = within(AUTO_MARGIN);
     if x_lo_c > x_hi_c {
         (x_lo_c, x_hi_c) = (x_lo, x_hi);
     }
@@ -741,13 +848,7 @@ pub fn relocate(
         let obstacles = obstacles()?;
         // Clear of every object where there is room: the place found, or
         // the clear one nearest the saved place.
-        let shape = [
-            (-brim, -brim),
-            (w + brim, -brim),
-            (w + brim, depth + brim),
-            (-brim, depth + brim),
-        ]
-        .map(|(x, y)| Point2::from_mm(f64::from(x), f64::from(y)));
+        let shape = size.outline((0.0, 0.0), 0.0).points;
         let at = |x: f32, y: f32| Point2::from_mm(f64::from(x), f64::from(y));
         let placed = at(x, y);
         if nearest_clear([placed, placed], &shape, &obstacles, placed)?.is_none() {
@@ -976,7 +1077,7 @@ mod tests {
             estimated_size(&settings, &tower, &ground)
                 .unwrap()
                 .unwrap()
-                .1
+                .depth
         };
         assert!((depth("1") - 50.2).abs() < 1e-3, "{}", depth("1"));
         assert!((depth("0") - 27.0).abs() < 1e-3, "{}", depth("0"));
@@ -998,7 +1099,7 @@ mod tests {
             estimated_size(&settings, &tower, &ground())
                 .unwrap()
                 .unwrap()
-                .1
+                .depth
         };
         assert!((depth(r#""0.4""#) - 200.0 / 7.0).abs() < 1e-4);
         assert!((depth(r#""0.4", "0.4""#) - 400.0 / 7.0).abs() < 1e-4);
@@ -1019,7 +1120,7 @@ mod tests {
             };
             estimated_size(&settings, &tower, &ground).unwrap().unwrap()
         };
-        let (width, depth, _) = size(
+        let Size { width, depth, .. } = size(
             r#"{"enable_prime_tower": "1", "prime_tower_infill_gap": "150%",
                 "printer_model": "Bambu Lab X1 Carbon",
                 "prime_tower_width": "35", "nozzle_diameter": ["0.4"],
@@ -1028,7 +1129,7 @@ mod tests {
         );
         assert!((width - 41.1569).abs() < 1e-3, "{width}");
         assert!((depth - 41.1569).abs() < 1e-3, "{depth}");
-        let (width, depth, _) = size(
+        let Size { width, depth, .. } = size(
             r#"{"enable_prime_tower": "1", "prime_tower_infill_gap": "150%",
                 "printer_model": "Bambu Lab H2D",
                 "prime_tower_width": "60", "nozzle_diameter": ["0.4", "0.4"],
@@ -1038,6 +1139,57 @@ mod tests {
         );
         assert!((width - 60.0).abs() < 1e-3, "{width}");
         assert!((depth - 22.25).abs() < 1e-3, "{depth}");
+    }
+
+    #[test]
+    fn a_turned_or_coned_tower_is_placed_by_what_it_covers() {
+        let plain = Size {
+            width: 30.0,
+            depth: 20.0,
+            brim: 3.0,
+            turned: 0.0,
+            cone: [0.0; 2],
+        };
+        assert_eq!(plain.bounds((10.0, 10.0)), [7.0, 7.0, 43.0, 33.0]);
+        // A quarter turn puts it on the left of its corner.
+        let turned = Size {
+            turned: 90.0,
+            ..plain
+        };
+        let own = turned.bounds((50.0, 10.0));
+        for (own, by_hand) in own.iter().zip([27.0, 7.0, 53.0, 43.0]) {
+            assert!((own - by_hand).abs() < 1e-5, "{own} {by_hand}");
+        }
+        // A cone reaching 26.8 mm front and back.
+        let cone = Size {
+            cone: [26.8, 9.5],
+            ..plain
+        };
+        let own = cone.bounds((0.0, 0.0));
+        for (own, by_hand) in own.iter().zip([-3.0, 10.0 - 29.8, 33.0, 10.0 + 29.8]) {
+            assert!((own - by_hand).abs() < 1e-5, "{own} {by_hand}");
+        }
+
+        // At its corner in the bed's left a turned one is off the bed, and
+        // is moved in, where the same one square to the bed stays.
+        let read = |angle: &str| {
+            tower(&format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_width": "35",
+                    "wipe_tower_x": ["15"], "wipe_tower_y": ["100"], "prime_volume": "45",
+                    "filament_diameter": ["1.75", "1.75"], "nozzle_diameter": ["0.4"],
+                    "prime_tower_brim_width": "3", "wipe_tower_rotation_angle": "{angle}"}}"#
+            ))
+        };
+        let (settings, square) = read("0");
+        let place = |settings: &Settings, tower: &TowerSettings| {
+            relocate(settings, tower, &ground(), || Ok(Vec::new())).unwrap()
+        };
+        assert_eq!(place(&settings, &square), None);
+        let (settings, turned) = read("90");
+        let moved = place(&settings, &turned).unwrap();
+        let size = (estimated_size(&settings, &turned, &ground()).unwrap()).unwrap();
+        let [left, _, _, _] = size.bounds((moved.x, moved.y));
+        assert!((left - f64::from(AUTO_MARGIN)).abs() < 1e-3, "{left}");
     }
 
     #[test]
@@ -1086,7 +1238,7 @@ mod tests {
             height: 6.2,
             ..ground()
         };
-        let (_, depth, _) = estimated_size(&settings, &tower, &four).unwrap().unwrap();
+        let Size { depth, .. } = estimated_size(&settings, &tower, &four).unwrap().unwrap();
         assert!((depth - 45.5).abs() < 1e-4, "{depth}");
         let moved = relocate(&settings, &tower, &four, || Ok(Vec::new()))
             .unwrap()
@@ -1117,7 +1269,10 @@ mod tests {
         };
         let depth = |map: &str| {
             let (settings, tower) = tower(&json(map));
-            estimated_size(&settings, &tower, &two).unwrap().unwrap().1
+            estimated_size(&settings, &tower, &two)
+                .unwrap()
+                .unwrap()
+                .depth
         };
         let (across, within) = (depth(r#"["1", "2"]"#), depth(r#"["1", "1"]"#));
         assert!((across - 22.75).abs() < 1e-4, "{across}");
@@ -1148,11 +1303,14 @@ mod tests {
         // tall, 20 mm at 100 mm, in between in proportion.
         let low = size("type1", "1", "0", "rectangle", 4.0).unwrap();
         let tall = size("type1", "1", "0", "rectangle", 100.0).unwrap();
-        assert!((low.1 - 5.0).abs() < 0.01, "{low:?}");
-        assert!((tall.1 - 20.0).abs() < 0.01, "{tall:?}");
+        assert!((low.depth - 5.0).abs() < 0.01, "{low:?}");
+        assert!((tall.depth - 20.0).abs() < 0.01, "{tall:?}");
         // Behind ribs it is a square of that depth, ribs aside.
         let ribs = size("type1", "1", "0", "rib", 100.0).unwrap();
-        assert!(ribs.0 >= 20.0 && (ribs.0 - ribs.1).abs() < 0.01, "{ribs:?}");
-        assert!(ribs.0 < 35.0, "{ribs:?}");
+        assert!(
+            ribs.width >= 20.0 && (ribs.width - ribs.depth).abs() < 0.01,
+            "{ribs:?}"
+        );
+        assert!(ribs.width < 35.0, "{ribs:?}");
     }
 }

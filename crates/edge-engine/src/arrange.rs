@@ -250,8 +250,8 @@ fn least_tower_depth(height: f64) -> f64 {
 }
 
 /// The ground a prime tower takes on a plate, for `filaments` filaments
-/// and objects up to `height` mm tall, as `[min_x, min_y, max_x, max_y]`
-/// in mm on the plate (PartPlate.cpp `estimate_wipe_tower_polygon`, with
+/// and objects up to `height` mm tall, its outline on the bed
+/// (PartPlate.cpp `estimate_wipe_tower_polygon`, with
 /// the size of WipeTowerEstimate.cpp `estimate_wipe_tower_footprint` for a
 /// tower that purges the prime volume at each change: a box wall `width`
 /// wide and as deep as the purges need, or a rib wall squared to them).
@@ -261,7 +261,7 @@ fn tower_box(
     filaments: usize,
     height: f64,
     bed: &Bed,
-) -> [f64; 4] {
+) -> Polygon {
     let width = config.number("prime_tower_width").max(1.0);
     let mut layer = config.number("layer_height");
     let first = config.number("initial_layer_print_height");
@@ -311,18 +311,45 @@ fn tower_box(
     // Kept on the bed, a millimetre in, as the reference keeps a tower
     // the person has not placed (WIPE_TOWER_MARGIN).
     let margin = 1.0 + brim;
-    let place = |at: f64, size: f64, room: f64| {
-        let hi = (room - size - margin).max(margin);
-        at.clamp(margin, hi)
+    // Turned about its corner it reaches another way from it
+    // (`wipe_tower_rotated_extents`); Bambu's is not turned.
+    let bambus = config.text("printer_model").starts_with("Bambu Lab")
+        || config.text("wipe_tower_type") == "type1";
+    let turned = match bambus {
+        true => 0.0,
+        false => config.number("wipe_tower_rotation_angle"),
     };
-    let x = place(config.number_at("wipe_tower_x", plate), wide, size_x);
-    let y = place(config.number_at("wipe_tower_y", plate), deep, size_y);
-    [
-        bed.min[0] + x - brim,
-        bed.min[1] + y - brim,
-        bed.min[0] + x + wide + brim,
-        bed.min[1] + y + deep + brim,
-    ]
+    // And a cone round it stands out of it.
+    let cone = match config.text("wipe_tower_wall_type").as_str() {
+        "cone" if !bambus => {
+            let angle = config.number("wipe_tower_cone_angle");
+            edge_tower::cone_reach(wide, deep, height, angle)
+        }
+        _ => [0.0; 2],
+    };
+    let bare = edge_tower::Size {
+        width: wide,
+        depth: deep,
+        brim: 0.0,
+        turned,
+        cone,
+    };
+    let [left, front, right, back] = bare.bounds((0.0, 0.0));
+    let place = |at: f64, low: f64, high: f64, room: f64| {
+        let least = margin - low;
+        let most = (room - high - margin).max(least);
+        at.clamp(least, most)
+    };
+    let x = place(config.number_at("wipe_tower_x", plate), left, right, size_x);
+    let y = place(config.number_at("wipe_tower_y", plate), front, back, size_y);
+    let size = edge_tower::Size {
+        width: wide,
+        depth: deep,
+        brim,
+        turned,
+        cone,
+    };
+    size.outline((bed.min[0] + x, bed.min[1] + y), 0.0)
 }
 
 fn rectangle(b: [f64; 4]) -> Polygon {
@@ -725,7 +752,7 @@ impl Model {
                 let index = bins.get(b).copied().unwrap_or(self.plates.len() + b);
                 let b_box = tower_box(&config, index, count, tallest, &bed);
                 fixed.push(Piece {
-                    outline: rectangle(b_box),
+                    outline: b_box,
                     bed: b as i32,
                     is_virtual: true,
                     is_wipe_tower: true,
@@ -771,7 +798,7 @@ impl Model {
                 let index = plate.unwrap_or(self.plates.len() + b);
                 let b_box = tower_box(&config, index, count, tallest, &bed);
                 fixed.push(Piece {
-                    outline: rectangle(b_box),
+                    outline: b_box,
                     bed: b as i32,
                     is_virtual: true,
                     is_wipe_tower: true,

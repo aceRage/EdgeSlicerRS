@@ -8,7 +8,8 @@
 //! On each of a copy's layers its filaments go in the plate's order, but
 //! the one in use goes first, as the reference's tool order for one
 //! object starts from the tool the last one ended with
-//! (ToolOrdering.cpp `reorder_extruders`). The skirt goes with the first
+//! (ToolOrdering.cpp `reorder_extruders`), or in the order set for that
+//! layer of the copy ([`Fixed`]). The skirt goes with the first
 //! copy, which the reference prints it with (GCode.cpp
 //! `m_skirt_group_done`). A copy's support and brim go with its first
 //! filament on the layer, whichever filament began the plate's layer.
@@ -16,8 +17,11 @@
 use std::ops::Range;
 
 use edge_contour::LayerProfiles;
-use edge_extrusion::{ExtrusionLoop, ExtrusionPath};
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_gcode::{CopyShares, Layer, ObjectLabel, ObjectRun};
+use edge_geom::Point2;
+
+use crate::order::Fixed;
 
 /// One entry of a copy's layer: what of a plate entry is the copy's.
 struct Kept {
@@ -46,6 +50,26 @@ pub(crate) struct Split {
 /// asked to be laid in one.
 pub(crate) type Suits<'a> = &'a dyn Fn(usize, usize, usize) -> Option<bool>;
 
+/// The copy a skirt goes round, if it goes round one alone.
+fn skirt_of(copies: &[ObjectLabel], skirt: &ExtrusionLoop) -> Option<usize> {
+    if skirt.role != Role::Skirt {
+        return None;
+    }
+    let points = &skirt.polygon.points;
+    // A skirt is convex and turns to the left.
+    let within = |at: &Point2| {
+        (points.iter().zip(points.iter().cycle().skip(1))).all(|(a, b)| {
+            i128::from(b.x - a.x) * i128::from(at.y - a.y)
+                >= i128::from(b.y - a.y) * i128::from(at.x - a.x)
+        })
+    };
+    let mut inside = (0..copies.len()).filter(|copy| {
+        let hull = &copies[*copy].hull;
+        !hull.is_empty() && hull.iter().all(within)
+    });
+    inside.next().filter(|_| inside.next().is_none())
+}
+
 impl Split {
     /// Shares out `base`, the plate's entries, `layer_of` giving each
     /// one's layer, among `copies` printed in `order`. `profiles` are the
@@ -53,6 +77,8 @@ impl Split {
     /// the support lines of each entry are its filament's to lay, but for
     /// those any will do for, which go with a turn the copy has;
     /// otherwise all of a copy's go with its first turn on a layer.
+    /// `fixed` has the orders set for layers, counted for each copy from
+    /// its own first.
     pub(crate) fn new(
         base: &[Layer<'_>],
         layer_of: &[usize],
@@ -60,6 +86,7 @@ impl Split {
         copies: &[ObjectLabel],
         profiles: &[&LayerProfiles],
         supports_apart: Option<Suits<'_>>,
+        fixed: &Fixed,
     ) -> Self {
         let shares: Vec<CopyShares> = base
             .iter()
@@ -79,6 +106,7 @@ impl Split {
         let mut tool: Option<usize> = None;
         for (run, &copy) in order.iter().enumerate() {
             let start = kept.len();
+            let mut own_layer = 0;
             for range in &layers {
                 let mut on_layer: Vec<Kept> = Vec::new();
                 let mut around = Vec::new();
@@ -89,9 +117,9 @@ impl Split {
                 for entry in range.clone() {
                     let (layer, share) = (&base[entry], &shares[entry]);
                     for (lp, owner) in layer.around.iter().zip(&share.around) {
-                        let ours = match owner {
-                            Some(owner) => *owner == copy,
-                            // The skirt, and a brim of several copies,
+                        let ours = match owner.or_else(|| skirt_of(copies, lp)) {
+                            Some(owner) => owner == copy,
+                            // The skirt round them all, and a brim of several copies,
                             // with the first copy.
                             None => run == 0,
                         };
@@ -181,12 +209,17 @@ impl Split {
                         profiles: LayerProfiles::default(),
                     });
                 }
-                if let Some(first) = on_layer
-                    .iter()
-                    .position(|k| Some(base[k.entry].filament) == tool)
-                {
+                let tools: Vec<usize> = (on_layer.iter())
+                    .map(|own| base[own.entry].filament)
+                    .collect();
+                if let Some(order) = fixed.order(own_layer, &tools, |tool| tool as u32 + 1) {
+                    on_layer.sort_by_key(|own| {
+                        (order.iter()).position(|tool| *tool == base[own.entry].filament)
+                    });
+                } else if let Some(first) = tools.iter().position(|own| Some(*own) == tool) {
                     on_layer.rotate_left(first);
                 }
+                own_layer += 1;
                 on_layer[0].around = around;
                 match supports_apart {
                     None => {

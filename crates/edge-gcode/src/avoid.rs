@@ -67,18 +67,23 @@ impl Writer<'_> {
             return Ok(());
         }
         let slices = self.slices;
+        // From one copy to the next is outside the part as well.
+        let several = (self.all.first()).is_some_and(|first| first.plate.labels.len() > 1);
         self.routes = groups
             .par_iter()
             .map(|group| {
                 let parts = &layers[group.clone()];
                 let needs = Needs {
                     supports: parts.iter().any(|part| !part.support.is_empty()),
-                    outside: parts.iter().any(|part| {
-                        !(part.around.is_empty() && part.tower.is_empty() && part.enter.is_empty())
-                            || part.ram.is_some()
-                            || part.before.is_some()
-                            || !part.visits.is_empty()
-                    }),
+                    outside: several
+                        || parts.iter().any(|part| {
+                            !(part.around.is_empty()
+                                && part.tower.is_empty()
+                                && part.enter.is_empty())
+                                || part.ram.is_some()
+                                || part.before.is_some()
+                                || !part.visits.is_empty()
+                        }),
                 };
                 edge_avoid::Layer::new(&slices[group.start], needs).map_err(|error| {
                     io::Error::other(format!(

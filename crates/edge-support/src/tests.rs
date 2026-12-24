@@ -206,6 +206,65 @@ fn only_what_leans_past_the_threshold_is_supported() {
     assert!(!supports(&slope(0.5), &by_overlap).iter().all(Vec::is_empty));
 }
 
+/// The first layers are held up in any case, as many as asked for, and with
+/// "(manual)" supports those alone.
+#[test]
+fn the_first_layers_are_held_up_as_asked() {
+    // A shelf to the right on layer 40 and one to the left on layer 60.
+    let mut layers = vec![vec![rect(0.0, 0.0, 10.0, 10.0)]; 40];
+    layers.extend(vec![vec![rect(0.0, 0.0, 25.0, 10.0)]; 20]);
+    layers.extend(vec![vec![rect(-15.0, 0.0, 25.0, 10.0)]; 5]);
+    for plain in [on(), tree()] {
+        let sides = |enforced_layers, auto| {
+            let settings = SupportSettings {
+                enforced_layers,
+                auto,
+                ..plain.clone()
+            };
+            let made = supports(&layers, &settings);
+            let near = |side: fn(f64) -> bool| {
+                (made.iter().flat_map(|layer| points(layer))).any(|(x, _)| side(x))
+            };
+            (near(|x| x < -8.0), near(|x| x > 18.0))
+        };
+        assert_eq!(sides(0, false), (false, false));
+        // Layer 40 of 41 is the one that hangs over.
+        assert_eq!(sides(40, false), (false, false));
+        assert_eq!(sides(41, false), (false, true));
+        assert_eq!(sides(61, false), (true, true));
+        assert_eq!(sides(41, true), (true, true));
+        // Nothing is set against walls that stand upright.
+        let post = supports(
+            &vec![vec![rect(0.0, 0.0, 10.0, 10.0)]; 20],
+            &SupportSettings {
+                enforced_layers: 15,
+                ..plain.clone()
+            },
+        );
+        assert!(
+            post.iter().all(|layer| layer.is_empty()),
+            "{:?}",
+            plain.style
+        );
+        // Whatever the angle: 0.3 mm a layer at 34 degrees from level,
+        // where nothing past 10 is held up.
+        let lean = |enforced_layers| {
+            let settings = SupportSettings {
+                threshold_angle: 10.0,
+                enforced_layers,
+                ..plain.clone()
+            };
+            let made = supports(&slope(0.3), &settings);
+            made.iter().rposition(|layer| !layer.is_empty())
+        };
+        assert_eq!(lean(0), None);
+        if plain.style != Style::Tree {
+            let top = lean(8).expect("the first layers are held up");
+            assert!(top < 8, "{top}");
+        }
+    }
+}
+
 /// A plate five layers thick, a post on it to layer 14, and a shelf from
 /// the post out over the plate. The plate is wide enough that the squares
 /// the support is rounded out to all stand on it.
@@ -386,10 +445,17 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     assert!(normal.unsupported.is_empty(), "{:?}", normal.unsupported);
 
     assert_eq!(normal.style, Style::Normal);
-    // Layers to be held up with supports off are said to be left alone.
+    // Layers held up with supports off, and those alone.
     let enforced = read(r#"{"enable_support": "0", "enforce_support_layers": "5"}"#);
-    assert_eq!(enforced.unsupported.len(), 1, "{:?}", enforced.unsupported);
-    assert!(enforced.unsupported[0].starts_with("enforce_support_layers \"5\""));
+    assert!(
+        enforced.unsupported.is_empty(),
+        "{:?}",
+        enforced.unsupported
+    );
+    assert!(enforced.enabled && !enforced.auto);
+    assert_eq!(enforced.enforced_layers, 5);
+    let off = read(r#"{"enable_support": "0", "enforce_support_layers": "0"}"#);
+    assert!(!off.enabled);
     let tree = read(r#"{"enable_support": "1", "support_type": "tree(auto)", "raft_layers": "2"}"#);
     assert!(tree.enabled);
     assert_eq!((tree.style, tree.raft_layers), (Style::Tree, 2));

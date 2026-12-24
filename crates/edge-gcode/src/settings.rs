@@ -339,6 +339,11 @@ pub struct PrintSettings {
     /// Set by the pipeline; none for no tower, Bambu Lab's tower, or a
     /// wall without gaps.
     pub tower_envelope: Option<[f64; 4]>,
+    /// How far the tower is turned about its corner, in radians, and where
+    /// along the way its rows run then the middle of it is, in mm from the
+    /// bed's origin (`wipe_tower_rotation_angle`); none where it stands
+    /// square to the bed.
+    pub tower_turned: Option<(f64, f64)>,
     /// The last filament unloaded over the prime tower once the print is
     /// done (`edge_tower::FinalPurge`); set by the pipeline.
     pub final_purge: Option<FinalPurge>,
@@ -547,6 +552,9 @@ pub struct PrintSettings {
     /// In how many steps, at even times over `preheat_time`, it is told
     /// (`preheat_steps`), at least one.
     pub preheat_steps: usize,
+    /// The tool cooled over the prime tower before it is put away
+    /// (`enable_pre_heating`; [`crate::tower_cool`]).
+    pub tower_cooling: Option<crate::tower_cool::TowerCooling>,
     /// A Prusa XL (`printer_notes`; PrintConfig.cpp `is_XL_printer`), told
     /// to preheat with `M104.1` and how long it has.
     pub xl: bool,
@@ -884,6 +892,7 @@ impl Default for PrintSettings {
             min_layer_time_pause: 0.0,
             pause_park: crate::pause::Park::Away,
             tower_envelope: None,
+            tower_turned: None,
             final_purge: None,
             priming: None,
             filament_diameter: 1.75,
@@ -973,6 +982,7 @@ impl Default for PrintSettings {
             preheat_time: 30.0,
             preheat_delta: 0.0,
             preheat_steps: 1,
+            tower_cooling: None,
             xl: false,
             tool_change_temperature_wait: true,
             single_nozzle: true,
@@ -1117,6 +1127,15 @@ impl PrintSettings {
             .unwrap_or(Self::default().nozzle_diameter);
         let on = !matches!(settings.text("fine_detail"), None | Some("off"));
         Ok((on && speed > 0.0).then_some((usual * 0.01 * smallest, speed)))
+    }
+
+    /// A Bambu Lab printer, by its model or its preset's name.
+    pub(crate) fn is_bambu(settings: &Settings) -> bool {
+        (settings
+            .text("printer_model")
+            .filter(|model| !model.is_empty()))
+        .or(settings.text("printer_settings_id"))
+        .is_some_and(|name| name.starts_with("Bambu Lab"))
     }
 
     /// The same for a filament that prints from a nozzle of `nozzle` mm,
@@ -1405,11 +1424,7 @@ impl PrintSettings {
                 .round()
                 .clamp(0.0, 100.0),
         );
-        let bambu = settings
-            .text("printer_model")
-            .filter(|model| !model.is_empty())
-            .or(settings.text("printer_settings_id"))
-            .is_some_and(|name| name.starts_with("Bambu Lab"));
+        let bambu = Self::is_bambu(settings);
         // Idle tools kept cooler, on a printer with a nozzle for each
         // filament: not on one nozzle, nor on any Bambu Lab printer, whose
         // own firmware cools the nozzle it leaves (Print.hpp
@@ -1870,6 +1885,7 @@ impl PrintSettings {
             min_layer_time_pause: settings.float("min_layer_time_pause")?.unwrap_or(0.0),
             pause_park,
             tower_envelope: None,
+            tower_turned: None,
             final_purge: None,
             priming: None,
             filament_diameter: number("filament_diameter", defaults.filament_diameter)?,
@@ -2099,6 +2115,13 @@ impl PrintSettings {
             preheat_steps: settings
                 .float("preheat_steps")?
                 .map_or(1, |steps| steps.max(1.0) as usize),
+            tower_cooling: crate::tower_cool::TowerCooling::from_settings(
+                settings,
+                index,
+                bambu,
+                ooze_prevention,
+                first_travel,
+            )?,
             xl: settings.text("printer_notes").is_some_and(|notes| {
                 notes.contains("PRINTER_VENDOR_PRUSA3D") && notes.contains("PRINTER_MODEL_XL")
             }),
@@ -2211,14 +2234,8 @@ impl PrintSettings {
                 })
             },
             flush_volumes: {
-                // Some projects write the multiplier as a list of one;
-                // what cannot be read flushes nothing, as an empty matrix.
-                let multiplier = settings
-                    .floats("flush_multiplier")
-                    .ok()
-                    .flatten()
-                    .and_then(|values| values.first().copied().flatten())
-                    .unwrap_or(1.0);
+                // What cannot be read flushes nothing, as an empty matrix.
+                let multiplier = settings.flush_multiplier().unwrap_or(1.0);
                 settings
                     .floats("flush_volumes_matrix")
                     .ok()
@@ -2908,6 +2925,10 @@ pub struct Plate {
     /// project's order, each one's copies in theirs). Empty for a print
     /// whose copies are not known apart.
     pub labels: Vec<ObjectLabel>,
+    /// How much of each of those copies' brim is laid (`brim_flow_ratio`),
+    /// where an object sets that for itself; otherwise empty, and
+    /// [`PrintSettings::brim_flow_ratio`] is every brim's.
+    pub brim_flow: Vec<f64>,
     /// Where the prime tower is set to stand (`wipe_tower_x`,
     /// `wipe_tower_y`), which the copies a tool prints on a layer with a
     /// tower are ordered from.

@@ -462,6 +462,12 @@ Working:
   `min_bead_width`; thicker walls stay as they are, and so does the first
   layer. With classic walls it brings `detect_thin_wall`. Such lines go no
   faster than `fine_detail_speed`.
+- Two warnings that stop nothing (`edge_engine`'s `Warning`), in the app
+  among a print's problems and on the command line: how many thin features of
+  an object got no line, or one wider than the model, and what would print
+  them thinner (`edge-perimeter`'s `thin`; from 5 mm in all, as
+  ThinFeatures.cpp); and on how many layers support is laid inside the object
+  it holds up (`warnings.rs`; SupportOverlapCheck.cpp).
 - Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`; `edge_engine`'s
   `resin_rim`): an object's last layers are walls alone, as many as asked
   for, closed without a seam gap and with nothing between them, and the
@@ -520,6 +526,20 @@ Working:
   is resized as a whole and each filament keeps its share of it. Not
   used on an object with colour painted on it, and a note says so, as in
   the reference; the others on its plate are resized.
+- What the plastic shrinks as it cools (`filament_shrink` across the bed,
+  `filament_shrinkage_compensation_z` upwards): every copy is made larger
+  by as much before anything is measured or cut, about its own middle and
+  the bed, with what is painted on it, its cuts, its ranges of heights and
+  its brim ears (`crate::shrinkage`; PrintApply.cpp
+  `print_objects_from_model_object`). As in the reference it takes
+  filaments that shrink alike: where those that print do not, nothing is
+  made larger and a note says so. The reference grows a copy about its
+  object's origin, so one whose origin is off its middle moves by as much
+  of that offset, and leaves brim ears set by hand where they were
+  (Brim.cpp), beside the corners they were set for.
+  Whether copies printed object by object clear one another goes by them as
+  they were placed, as there, so that a plate arranged with just that room
+  is sliced.
 - Polyholes (`hole_to_polyhole`): a round hole that runs up through
   the part is walled as a polygon of few sides with its flats on the
   circle, so the hole prints the size it is drawn (PrintObject.cpp
@@ -824,8 +844,16 @@ Working:
     (TreeModelVolumes.cpp `m_anti_overhang`). `normal(manual)` and
     `tree(manual)` hold up only what is enforced. With `enable_support`
     off nothing is supported, enforcers or not, as in the reference.
+    `enforce_support_layers` holds up all that hangs over on so many of
+    the first layers, whatever the angle, with manual supports too and
+    with supports off. With supports off and a type that is "(auto)" the
+    reference then holds up the whole object, which is not what the
+    setting says and is not copied; nor are the tips its trees set
+    against every upright wall on those layers
+    (`tree_support_lower_layer_offset`), nor its trees being left out
+    with supports off.
   - An object's own brim (`brim_type`, `brim_width`, `brim_object_gap`,
-    and which corners get an ear).
+    which corners get an ear, and how much is laid, `brim_flow_ratio`).
   - What a slice reads for an object as a whole (`regions::object_wide`):
     its supports, on or off and every option of theirs the engine
     follows; its size and elephant foot compensation, closing radius,
@@ -1136,6 +1164,8 @@ Known gap: typed settings (values are text until a stage needs them).
   from that layer's sparse surfaces (the reference lays them again,
   `generate_sparse_infill_polylines_for_anchoring`; here they are laid
   only under layers with something to bridge, and are not printed).
+  It stays within what is filled in the filament of its solid fill, where
+  a part or a modifier has a filament of its own for that.
   Its direction is chosen by those lines: every 2 mm or so along its
   outline the nearest line votes for running square to itself, and a
   patch run out near one already made takes that one's direction; for
@@ -1612,9 +1642,10 @@ Known gap: typed settings (values are text until a stage needs them).
     when it is asked whether it retracts; with
     `reduce_infill_retraction_mode` a way round that stays inside the part
     goes unretracted; and the lift is made over the first stretch of
-    the way. Everything on a plate is sliced as one, so a move from one
-    object to another is routed as one between two pieces of an object,
-    where the reference takes it round holes only; a note says so.
+    the way. The move to another copy goes round holes only. Everything
+    on a plate is sliced as one, so a move between two pieces of one object
+    goes round what stands between them of another too, which the
+    reference passes straight over.
     Layers are made ready to route on in parallel, a stretch of them at
     a time, ahead of being written, and a routed travel that would
     leave the bed is not made.
@@ -1767,8 +1798,14 @@ Known gap: typed settings (values are text until a stage needs them).
     first cuts it where it hangs clear and thins each stretch; and a
     loop no wider than `resolution` is left as made, where the
     reference lays the two points left of it as a line out and back.
-- Skirt and brim: skirt loops around everything, up to the top of the
-  print as a wall against draughts with `draft_shield`; and a brim round
+- Skirt and brim: skirt loops around everything, or round each object
+  with `skirt_type` "perobject" (those whose skirts would meet, or a
+  prime tower in the way, have one together), as many as
+  `min_skirt_length` of filament asks for if that is more, begun on the
+  first layer where the `skirt_start_angle` of the object it goes round
+  says (of several, or of all, the first on the plate), and up to the
+  top of the print as a wall against draughts with `draft_shield`; and a
+  brim round
   each part, in its holes or both, of the width asked for or, with
   `brim_type` `auto_brim` (the default), round the outside as wide as the
   reference's rule of thumb says each object needs from its height,
@@ -1781,8 +1818,11 @@ Known gap: typed settings (values are text until a stage needs them).
   a whole; the reference takes speeds set on the object, and each group of
   parts that touch on the first layer by itself. A shield is laid in the gap over a raft
   too, where the reference's next line is as thick as gap and layer together.
-  It is refused when several copies are printed one by one, as the head
-  would have to pass over it.
+  One round everything is refused when several copies are printed one by
+  one, as the head would have to pass over it. The skirts of a layer are
+  laid at the start of the first filament that prints any of their objects
+  there, like the brims, where the reference lays each just before its
+  object. Refused still: a skirt round each object on nozzles of two sizes.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
@@ -1894,7 +1934,12 @@ Known gap: typed settings (values are text until a stage needs them).
     first layer the tool whose smallest piece is largest goes first, or
     the plate's own order where it sets one
     (`first_layer_print_sequence`). After that each layer starts with
-    the tool in hand and takes the rest as the reference's solver does.
+    the tool in hand and takes the rest as the reference's solver does,
+    but where the order is set: by the plate for ranges of layers
+    (`other_layers_print_sequence`), or one for all of them with cyclic
+    tool changes (`toolchange_ordering`). A filament such an order does
+    not name goes last; where a range does not name one, the reference
+    lays what it prints there in another filament.
     With a nozzle for each filament every order costs the tower the
     same, so which one comes out is a matter of how that solver breaks
     ties and of the order it is handed the tools in; both are ported as
@@ -1929,6 +1974,17 @@ Known gap: typed settings (values are text until a stage needs them).
     filament of its heater is (`physical_extruder_map`). After the
     change G-code the fans go back to the layer's speeds. RepRapFirmware is
     told every nozzle temperature with `G10 S P`, waiting with `M116`.
+  - `enable_pre_heating` with `ooze_prevention` on a printer with a nozzle
+    for each filament (not Bambu's; `edge-gcode`'s `tower_cool.rs`,
+    WipeTower2.cpp `toolchange_Unload`): once it stands over the prime
+    tower the tool put away is told its filament's
+    `filament_pre_cooling_temperature`, no lower than it is to wait at, and
+    goes to and fro along the row of its ram for as long as its nozzle
+    needs (`hotend_cooling_rate`, `tower_precool_max_time` at most; not on
+    its last change) and `filament_ramming_travel_time` more; one with
+    nothing to ram goes there for it. A time cut short, and what is missing
+    for any of it, is said in a note. Not as there, on purpose: a tool that
+    would not be cooler for it does not wait
   - `wait_for_temp_on_wipe_tower`: a new tool is told its temperature
     ahead of the change and waited for beside the prime tower, 2 mm clear
     of the wall and brim it has on that layer, on the nearer side, nearer
@@ -2086,7 +2142,12 @@ Known gap: typed settings (values are text until a stage needs them).
     tools on a layer are taken in the order that flushes least on one
     nozzle, whoever purges (as the reference orders them since
     aceRage/EdgeSlicer#1477; before it, only where the tower does), and on
-    a Bambu Lab printer. The new filament's temperature is set with `M104` and not
+    a Bambu Lab printer. Where `prime_volume_mode` is "Fast" on a printer
+    with `support_fast_purge_mode` (the A2L) the multiplier is
+    `flush_multiplier_fast` and the flush temperature
+    `filament_flush_temp_fast` (PrintConfig.cpp
+    `effective_flush_multiplier`); on two nozzles the multiplier is not,
+    and said. The new filament's temperature is set with `M104` and not
     waited for: in the tower before the change, on the first layer and
     wherever it differs from the last (`toolchange_Unload`), or after the
     change with no tower; a Bambu Lab printer's tower heats the nozzle
@@ -2184,10 +2245,17 @@ Known gap: typed settings (values are text until a stage needs them).
     done, no acceleration and no temperature of its own (the change
     G-code's, and its "reheat before wipe"), the filament changed where
     the nozzle is and the tower reached after. In a smooth timelapse it stands on every
-    layer, for a print in one filament too (below). Not done, each said
-    in a note where set: sparse layers combined into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
-    the tower's own
-    acceleration (`prime_tower_acceleration`) and tower interfaces
+    layer, for a print in one filament too (below). Above the first
+    layer its lines take `prime_tower_acceleration` where one is set, and
+    the ways between them the travel acceleration (WipeTower.cpp
+    `acceleration_for`); the first line after a change too, which the
+    reference lays at the travel acceleration, its tower not seeing what
+    the change G-code set. With `flush_into_prime_tower` (X1, P1, A1, H2S)
+    what each change flushes, less what went into the print, is purged on
+    the tower over what it primes, and the change G-code flushes only what
+    the tower could not take; the A1's and H2S's firmware flushes by the
+    volumes in the file as well, so they are written as zeros there and kept
+    beside them. Not done, each said in a note where set: tower interfaces
     (`wipe_tower_interface_*`, `enable_tower_interface_features`). A
     plain (rectangle) wall is laid at the tower's wall speed, as the
     reference does at the pin (WipeTower.cpp `print_outer_wall`;
@@ -2535,10 +2603,17 @@ nozzle 2 mm further on than the next copy takes it for, and with lengths of
 2 and 3 mm four of the skips of three blocks leave one 1 to 3 mm off. The
 cost is a change or more that a skipped copy still makes.
 
+**Every filament loaded on the first layer** (`preload_all_filaments`, off in
+the shipped profiles): on the printers that group filaments onto nozzles (H2S,
+P2S, H2D, H2C, X2D) those the first layer does not print are purged into the
+tower ahead of its own, extruder by extruder (ToolOrdering.cpp
+`apply_preload_all_filaments`).
+
 **A prime tower with its sparse layers combined**
 (`wipe_tower_sparse_layers_combination`, off in the shipped profiles): on
-the Type2 tower a run of layers without a tool change is laid by the last of
-them, as high as the run, up to the `max_layer_height` of the nozzle in hand;
+the Type2 tower and Bambu Lab's a run of layers without a tool change is laid
+by the last of them, as high as the run, up to the `max_layer_height` of the
+nozzle in hand;
 the tower's first layer and those with a change stay as they are, and each
 line's height is said (`;HEIGHT:`). Not with a smooth timelapse, nor where
 sparse layers are left out, as there. On six plates of 79 and 98 layers (U1
@@ -2736,9 +2811,8 @@ print's filaments ask (`activate_air_filtration`, with
 highest `complete_print_exhaust_fan_speed` after the end G-code, as the
 reference does (GCode.cpp `_do_export`; 2026-11-16); like the reference it
 does not ask the printer's `support_air_filtration` there, which the
-printer's own templates read. And every file has the reference's
-`;_SET_FAN_SPEED_CHANGING_LAYER` marker after each layer change. Positions
-are taken back by `extruder_offset` (0x2 on the P1 and X1). The
+printer's own templates read. A layer
+with nothing to lay is not counted among the print's. Positions are taken back by `extruder_offset` (0x2 on the P1 and X1). The
 timelapse G-code (`time_lapse_gcode`, dropped before) goes where the
 reference puts it: as the layer starts, or on a bed-slinger such as the A1
 before the first tower work of the layer, else once the first island with
@@ -3176,12 +3250,10 @@ profile a generic preamble is written and the file is only good for viewing.
 
 Multi-filament printing is a first working version. Where parts of
 different filaments overlap, the higher-numbered filament has the overlap
-(the reference gives it to the later part). `toolchange_ordering` other
-than the default and `other_layers_print_sequence` are noted and not
-followed. A plate's own settings in a project ("Customize current plate":
-its bed type, print sequence, vase mode, later layers' order) are laid over
-the project's for that plate's slice, as the reference lays a plate's
-config over the whole.
+(the reference gives it to the later part). A plate's own settings in a
+project ("Customize current plate": its bed type, print sequence, vase
+mode, skirt's start, later layers' order) are laid over the project's for
+that plate's slice, as the reference lays a plate's config over the whole.
 
 Printing object by object (`print_sequence` "by object", the plate's own
 over the project's) prints each copy whole before the next starts
@@ -3199,12 +3271,14 @@ taken up to the highest layer printed so far and across to the middle of
 the next copy's box, then `printing_by_object_gcode` and the first layer's
 temperatures; layers are numbered on through the copies, and first-layer
 speeds, fans and the second layer's temperatures go by each copy's own.
-The skirt goes with the first copy, each brim with its own. Vase mode
+A skirt round everything goes with the first copy, one round each copy
+with that copy and needs room between them (Print.cpp
+`object_skirt_offset`); each brim with its own. Vase mode
 prints several copies this way, each a vase. Several copies have no prime
 tower: the setting is turned off for the plate, as the reference turns it
 off (PrintConfig.cpp `normalize_fdm_2`, for copies of one object too since
 aceRage/EdgeSlicer#1075). Refused with it: smooth
-timelapse, calibration prints and per-object skirts; G-code set at layers is
+timelapse, calibration prints and copies whose own skirts would meet; G-code set at layers is
 left out with a note, as the reference leaves it out. Compared with the
 reference on two objects and three copies on a U1, a tall and a short
 object (the reference's order), two objects in two filaments, two vases,
@@ -3214,8 +3288,13 @@ what it is short by printing layer by layer. On the first layer two tools whose 
 same to a millionth count as the same, and the lower number goes first;
 the reference compares exactly, so where it has identical parts in
 several filaments its order among them can differ (plate 3 of
-`mcbrim_test.3mf` starts 1, 5, 4, 3, 2 there and 1, 3, 4, 5, 2 here). The tower has no
-cone wall, which is noted when the profile asks for it. The tower is
+`mcbrim_test.3mf` starts 1, 5, 4, 3, 2 there and 1, 3, 4, 5, 2 here). The tower may
+have a cone round it (`wipe_tower_wall_type` at `cone`,
+`wipe_tower_cone_angle`; its foot filled on the first layer), and may be
+turned about its corner (`wipe_tower_rotation_angle`); the bed check, the
+arranging, the skirt, the brims and the ways round it go by what it covers
+then. Bambu Lab's does neither, as there. With `wipe_tower_filament` every
+layer of the tower changes to that filament, which lays its wall. The tower is
 turned end for end on alternate layers, as the reference's is, and once the
 print is done the last filament is unloaded over it as there (its final
 purge: rammed on a layer of its own where the printer and filament ram and
@@ -3271,8 +3350,13 @@ cracks when it slices. The reference does not, so where paint makes
 both sides of a crack one filament it
 lays walls round the crack, a slit of two loops in the middle of a
 solid area. That is not copied; nor is the hair of solid infill it lays
-beside paint where another height of the object has more walls. Beam interlocking
-(`interlocking_beam`) is noted and not followed. Seams
+beside paint where another height of the object has more walls. With
+`interlocking_beam` two filaments of an object, parts, modifiers and
+painted colours alike, are keyed into each other where they touch by beams
+of each that cross layer by layer (`edge_slice::interlock`), away from the
+outside (`interlocking_boundary_avoidance`), as the whole process, or an
+object for itself, asks. Parts up to 0.1 mm apart count as touching, as the
+reference means it; as it counts, only those a ten-thousandth apart do. Seams
 painted on or off are followed (G-code, Seams, below), and so are
 supports painted on or off (Regions, below) and fuzzy skin painted on
 (Walls, below). Paint
@@ -3396,7 +3480,7 @@ measures them, at the same places (see "Walls over overhangs" below), walls
 and the lines of a bridge alike: a bridge line that ends half over the edge of its anchor is
 slowed there. With `slowdown_for_curled_perimeters` both are slowed as well
 over edges of the layer beneath that are expected to have curled up
-(`edge-gcode` `curled.rs`), and a wall with nothing under it goes at the last
+(`edge-gcode` `curled.rs`; for one object or part too), and a wall with nothing under it goes at the last
 overhang speed. The estimate is the reference's with two slips put right: it
 looks for bends by lengths that are off by one piece of the wall, and puts a
 curl where a wall happens to start on a corner. How far a wall curls goes
@@ -3909,9 +3993,7 @@ count when nothing else sets it apart from its neighbours. What differs:
   thread over air, which is narrower than a wall's line whatever the wall, and
   holds every overhang wall to `fine_detail_speed` (`ledge`, `bridge_speed`
   90: 50 mm/s there, 90 here).
-- The notice of the thin features a slice widened or left out
-  (ThinFeatures.cpp) is not here, nor is the note of the percentages in
-  millimetres on the process page.
+- The note of the percentages in millimetres on the process page is not here.
 
 ### Surfaces grown over what is beside them
 

@@ -60,7 +60,7 @@ pub fn other_layers_sequences(ranges: i64, values: &[i64]) -> Vec<LayerSequence>
 /// The order the plate gives layer `layer` (from 0), as filament numbers
 /// from 1: the last range that holds it (ToolOrdering.cpp
 /// `create_custom_seq_function` without the first layer's).
-pub(crate) fn custom_sequence(sequences: &[LayerSequence], layer: usize) -> Option<&[i64]> {
+pub fn custom_sequence(sequences: &[LayerSequence], layer: usize) -> Option<&[i64]> {
     let number = layer as i64 + 1;
     (sequences.iter().rev())
         .find(|((first, last), _)| number >= *first && number <= *last)

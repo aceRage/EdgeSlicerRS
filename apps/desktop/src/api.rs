@@ -2424,6 +2424,7 @@ fn summary(done: &Done, plate: Option<u32>) -> Value {
             "{leaky} layers have open contours; the mesh is not watertight there."
         ));
     }
+    problems.extend((sliced.warnings.iter()).map(|warning| warning.said_in(&i18n::tr)));
     let skipped: usize = sliced
         .walls_by
         .iter()
@@ -2654,6 +2655,68 @@ mod tests {
                 "filaments": vec![filament; filaments], "initial": true,
             }),
         )
+    }
+
+    #[test]
+    fn a_wall_thinner_than_its_line_is_among_the_problems() {
+        // A block 10 mm wide, and beside it a wall 0.25 mm thick.
+        let corners = |[x0, y0]: [f64; 2], [x1, y1]: [f64; 2]| {
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|at: usize| {
+                let x = if matches!(at % 4, 1 | 2) { x1 } else { x0 };
+                let y = if at % 4 > 1 { y1 } else { y0 };
+                format!("vertex {x} {y} {}", if at > 3 { 4 } else { 0 })
+            })
+        };
+        let faces = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let mut stl = "solid thin\n".to_owned();
+        for corners in [
+            corners([0.0, 0.0], [10.0, 10.0]),
+            corners([12.0, 0.0], [12.25, 10.0]),
+        ] {
+            for face in faces {
+                let [a, b, c] = face.map(|at: usize| &corners[at]);
+                stl +=
+                    &format!("facet normal 0 0 0\nouter loop\n{a}\n{b}\n{c}\nendloop\nendfacet\n");
+            }
+        }
+        stl += "endsolid thin\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("thin.stl");
+        std::fs::write(&path, stl).unwrap();
+        let session = Arc::new(Session::with_settings(None, None));
+        let id = ask(
+            &session,
+            "project_open",
+            json!({ "path": path.to_string_lossy() }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        choose_presets(&session, id, 1);
+        ask(&session, "slice", json!({}));
+        let status = wait(&session, id);
+        assert_eq!(status["state"], "done", "{status}");
+        let summary = ask(&session, "summary", Value::Null);
+        let problems = summary["problems"].as_array().unwrap();
+        assert!(
+            (problems.iter()).any(|said| {
+                let said = said.as_str().unwrap();
+                said.contains("thin feature") && said.contains("Fine detail")
+            }),
+            "{problems:?}"
+        );
     }
 
     #[test]

@@ -54,6 +54,22 @@ impl SlicingMesh {
         (self.mesh.triangles).extend(other.mesh.triangles.iter().map(|t| t.map(|v| v + offset)));
     }
 
+    /// Makes the copy larger about its object's middle by `across`, and about
+    /// the bed by `up`.
+    pub fn stretch(&mut self, across: f64, up: f64) {
+        for (corner, exact) in self.mesh.vertices.iter_mut().zip(&mut self.exact) {
+            for c in 0..3 {
+                let (by, units) = if c < 2 {
+                    (across, UNITS_PER_MM)
+                } else {
+                    (up, 1.0)
+                };
+                exact[c] *= by;
+                corner[c] = (exact[c] * units) as f32;
+            }
+        }
+    }
+
     /// Adds `local`, a part's mesh in its own frame, moved by `to_object`
     /// (millimetres, the part's frame to its object's, the middle of the
     /// object's box at the origin across the bed) as the reference moves
@@ -135,6 +151,22 @@ pub fn centred(mesh: &Mesh) -> (Mesh, [f64; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stretched_copy_stays_about_its_middle_and_on_the_bed() {
+        let local = Mesh {
+            vertices: vec![[-4.0, -2.0, 0.0], [4.0, -2.0, 0.0], [0.0, 2.0, 3.0]],
+            triangles: vec![[0, 1, 2]],
+        };
+        let mut cut = SlicingMesh::at([1_000_000, 2_000_000]);
+        cut.append(&local, &Transform::IDENTITY);
+        cut.stretch(1.25, 2.0);
+        assert_eq!(cut.shift, [1_000_000, 2_000_000]);
+        assert_eq!(cut.exact[1], [5.0, -2.5, 0.0]);
+        assert_eq!(cut.exact[2], [0.0, 2.5, 6.0]);
+        assert_eq!(cut.mesh.vertices[1], [5e6, -2.5e6, 0.0]);
+        assert_eq!(cut.mesh.vertices[2], [0.0, 2.5e6, 6.0]);
+    }
 
     /// The pinned build, under lldb, on m2b_three: its first block runs
     /// from 155 to 168.3 mm (single precision), and the part's corners

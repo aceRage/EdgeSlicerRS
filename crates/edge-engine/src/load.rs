@@ -765,6 +765,15 @@ pub(crate) fn plate_config(kept: Option<&PlateKept>) -> Vec<(&'static str, Strin
         Some("false" | "0") => config.push(("spiral_mode", "0".into())),
         _ => {}
     }
+    // Where the plate's skirt starts, taken where it is an angle: the number
+    // the value starts with (bbs_3mf.cpp, `string_to_double_decimal_point`).
+    if let Some(angle) = kept
+        .value("skirt_start_angle")
+        .and_then(leading_number)
+        .filter(|angle| (-180.0..=180.0).contains(angle))
+    {
+        config.push(("skirt_start_angle", angle.to_string()));
+    }
     // A plate grouped by hand keeps its own map of filaments to nozzles;
     // the automatic modes are worked out again (bbs_3mf.cpp: only
     // "Manual" is read, and `filament_maps` only after it, in filament
@@ -788,6 +797,16 @@ pub(crate) fn plate_config(kept: Option<&PlateKept>) -> Vec<(&'static str, Strin
         config.push(("other_layers_print_sequence_nums", count.trim().to_owned()));
     }
     config
+}
+
+/// The number a text starts with, if it starts with one.
+fn leading_number(text: &str) -> Option<f64> {
+    let text = text.trim_start();
+    (1..=text.len())
+        .rev()
+        .filter_map(|end| text.get(..end))
+        .find_map(|start| start.parse::<f64>().ok())
+        .filter(|number| number.is_finite())
 }
 
 /// [`plate_config`] as settings to lay over a slice's.
@@ -892,6 +911,120 @@ impl Standing<'_> {
     }
 }
 
+/// The middle of the copy `at` across the bed, in mm: as the plate has it
+/// in `middles`, else that of its model.
+pub(crate) fn middle_of(middles: &[[i64; 2]], at: usize, mesh: &Mesh) -> Option<[f64; 2]> {
+    if let Some(middle) = middles.get(at) {
+        return Some(middle.map(|units| units as f64 / 1e6));
+    }
+    let (lo, hi) = mesh.bounds()?;
+    Some([0, 1].map(|c| (f64::from(lo[c]) + f64::from(hi[c])) / 2.0))
+}
+
+impl Standing<'_> {
+    /// Makes every copy larger, across the bed about its own middle, which
+    /// stays where it is, and upwards about the bed (Geometry.cpp
+    /// `get_matrix_with_applied_shrinkage_compensation`): the models with
+    /// what is painted on them, cut out of them and set for heights of
+    /// them. `bare` is the middle of a model that is no object's.
+    pub(crate) fn stretch(self, by: &crate::shrinkage::Stretch, bare: [f64; 2]) {
+        let crate::shrinkage::Stretch { across, up } = *by;
+        let middles: Vec<[f64; 2]> = (self.objects.iter().enumerate())
+            .map(|(at, mesh)| middle_of(self.middles, at, mesh).unwrap_or(bare))
+            .collect();
+        let of = |object: Option<usize>| {
+            (object.and_then(|at| middles.get(at)).copied()).unwrap_or(bare)
+        };
+        let corner = |corner: &mut [f32; 3], middle: [f64; 2]| {
+            for c in 0..2 {
+                corner[c] = (middle[c] + (f64::from(corner[c]) - middle[c]) * across) as f32;
+            }
+            corner[2] = (f64::from(corner[2]) * up) as f32;
+        };
+        let meshes = |meshes: &mut dyn Iterator<Item = &mut Mesh>, middle: [f64; 2]| {
+            for vertex in meshes.flat_map(|mesh| &mut mesh.vertices) {
+                corner(vertex, middle);
+            }
+        };
+        let triangles = |triangles: &mut dyn Iterator<Item = &mut edge_mesh::Triangle>,
+                         middle: [f64; 2]| {
+            for vertex in triangles.flatten() {
+                corner(vertex, middle);
+            }
+        };
+        for body in self.bodies {
+            let middle = of(body.object);
+            let solids = std::iter::once(&mut body.solid).chain(body.negative.as_mut());
+            meshes(&mut { solids }, middle);
+            for cut in body.cut.iter_mut().chain(&mut body.negative_cut) {
+                cut.stretch(across, up);
+            }
+        }
+        for (at, mesh) in self.objects.iter_mut().enumerate() {
+            meshes(&mut std::iter::once(mesh), of(Some(at)));
+        }
+        for (at, mesh) in self.negatives.iter_mut().enumerate() {
+            meshes(&mut std::iter::once(mesh), of(Some(at)));
+        }
+        for (at, ears) in self.brim_ears.iter_mut().enumerate() {
+            let middle = of(Some(at)).map(|mm| mm * 1e6);
+            for ear in ears {
+                let moved =
+                    |at: i64, middle: f64| (middle + (at as f64 - middle) * across).round() as i64;
+                ear.at.x = moved(ear.at.x, middle[0]);
+                ear.at.y = moved(ear.at.y, middle[1]);
+            }
+        }
+        for (at, object) in self.parts.iter_mut().enumerate() {
+            let middle = of(Some(at));
+            meshes(&mut object.parts.iter_mut(), middle);
+            let seams = object.enforcers.iter_mut().chain(&mut object.blockers);
+            triangles(&mut { seams }, middle);
+        }
+        for object in self.own {
+            let middle = of(Some(object.object));
+            let volumes = object.volumes.iter_mut().map(|volume| &mut volume.mesh);
+            meshes(&mut volumes.chain([&mut object.solid]), middle);
+            for cut in object.volumes.iter_mut().filter_map(|own| own.cut.as_mut()) {
+                cut.stretch(across, up);
+            }
+            triangles(
+                &mut object.support_paint.iter_mut().map(|(at, _)| at),
+                middle,
+            );
+            // Heights are the model's (Slicing.cpp `generate_object_layers`,
+            // PrintApply.cpp `LayerRanges::assign`); how thick the layers
+            // are is not.
+            object.bottom *= up;
+            for range in &mut object.ranges {
+                range.min_z *= up;
+                range.max_z *= up;
+            }
+            for height in object
+                .layer_height_profile
+                .iter_mut()
+                .flat_map(|own| own.iter_mut().step_by(2))
+            {
+                *height *= up;
+            }
+        }
+        for object in self.painted.iter_mut().chain(self.fuzzy_painted) {
+            let middle = of(object.object);
+            meshes(
+                &mut object.parts.iter_mut().chain(&mut object.negative),
+                middle,
+            );
+            triangles(
+                &mut object.facets.iter_mut().map(|facet| &mut facet.corners),
+                middle,
+            );
+            for cut in object.part_cuts.iter_mut().chain(&mut object.negative_cut) {
+                cut.stretch(across, up);
+            }
+        }
+    }
+}
+
 fn shift_triangles<'a>(
     triangles: impl Iterator<Item = &'a mut edge_mesh::Triangle>,
     x: f64,
@@ -934,6 +1067,28 @@ pub(crate) fn plate_origin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The numbers as the reference reads them: 45 and "90abc" start the
+    /// skirt elsewhere, 200 and a word leave it where it was.
+    #[test]
+    fn a_plate_has_a_skirt_start_of_its_own() {
+        let angle = |text: &str| {
+            let kept = PlateKept::fresh(1, &[]).with("skirt_start_angle", Some(text));
+            let settings = plate_settings(Some(&kept));
+            settings.text("skirt_start_angle").map(str::to_owned)
+        };
+        for (text, read) in [
+            ("45", "45"),
+            ("-180", "-180"),
+            ("12.5", "12.5"),
+            ("90abc", "90"),
+        ] {
+            assert_eq!(angle(text).as_deref(), Some(read), "{text}");
+        }
+        for text in ["200", "-180.5", "corner", "", "nan"] {
+            assert_eq!(angle(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn plates_are_laid_out_in_a_grid_running_back_along_y() {

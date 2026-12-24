@@ -53,6 +53,7 @@ mod smoothing;
 mod spiral_vase;
 mod swap;
 mod timelapse;
+pub mod tower_cool;
 mod tower_wait;
 mod two_nozzles;
 mod unsupported;
@@ -192,6 +193,21 @@ pub struct TowerWipe<'a> {
     /// included, in mm: a new tool waits beside it
     /// ([`PrintSettings::wait_at_tower`]).
     pub sides: Option<[f64; 2]>,
+    /// The row of the tower the tool in use before may go to and fro over
+    /// while it cools, from where its ram ends or would start
+    /// ([`tower_cool`]).
+    pub cool: Option<[Point2; 2]>,
+}
+
+/// What a change made on Bambu's tower leaves its G-code to flush.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Flushing {
+    /// The flushing volume between the two, or as much of it as is left
+    /// ([`TowerVisit::flush`]).
+    All(Option<f64>),
+    /// This much of it, in mm³, the tower having taken the rest
+    /// ([`TowerVisit::chute`]).
+    Chute(f64),
 }
 
 /// One layer's toolpaths.
@@ -727,11 +743,10 @@ fn pass(
     // writes nothing for a layer with no extruders (GCode.cpp
     // `process_layer`, "Nothing to extrude"; ToolOrdering.cpp gives a
     // layer extruders only for walls or fill it has): a pointed top can
-    // leave a layer whose slice is too small for any line. It still
-    // counts among the print's layers (`m_layer_count`, the zs of every
-    // object layer), and the layers after it are numbered as laid.
+    // leave a layer whose slice is too small for any line. It does not
+    // count among the print's layers either (`count_printed_layers`), so
+    // that the last layer's number is their count.
     // Printing object by object, every layer is written.
-    let total_layers = groups.len();
     if runs.is_empty() {
         let kept: Vec<bool> = (groups.iter())
             .map(|group| {
@@ -745,6 +760,7 @@ fn pass(
         let mut at = 0..;
         own.retain(|_| kept[at.next().unwrap_or(0)]);
     }
+    let total_layers = groups.len();
     // Where each filament is used for the last time, after which its tool
     // can be switched off. Object by object, never: another copy may need
     // it again, and the reference keeps every tool at its standby
@@ -1065,7 +1081,6 @@ fn pass(
         contoured: HashMap::new(),
         codes,
         layer_count: total_layers,
-        laid_layers: groups.len(),
         spiral_layer: false,
         object_layer: None,
         current_run: None,
@@ -2224,8 +2239,6 @@ struct Writer<'a> {
     /// calibration's per-layer values are spread over (GCode.cpp
     /// `m_layer_count`).
     layer_count: usize,
-    /// How many of those are written: a layer with nothing to lay is not.
-    laid_layers: usize,
     /// Whether the layer being laid is turned into a spiral
     /// (`spiral_mode`, GCode.cpp `spiral_vase_enable`): its loop is then
     /// not clipped short of its seam (`m_enable_loop_clipping`).
@@ -2354,6 +2367,11 @@ impl<'a> Laid<'a> {
 /// can be laid out once to see how long it takes and then again, slower.
 #[derive(Clone, Debug, Default)]
 struct State {
+    /// How much of the brim being laid is laid, where its object says so
+    /// itself (`Plate::brim_flow`).
+    brim_flow: Option<f64>,
+    /// The copy last printed of, by its label, on this layer or one before.
+    last_copy: Option<usize>,
     /// Where the nozzle is, once it has been anywhere.
     position: Option<Point2>,
     /// Where the writer last had it, in the file's coordinates, for the
@@ -2983,7 +3001,7 @@ impl Writer<'_> {
         // The layers written, as the reference's processor counts them
         // in the file (GCodeProcessor.cpp, `m_layer_id`): a layer with
         // nothing to lay is not.
-        writeln!(self.out, "; total layer number: {}", self.laid_layers)?;
+        writeln!(self.out, "; total layer number: {}", self.layer_count)?;
         // A Bambu Lab printer's list of the copies it may skip, by number
         // (GCode.cpp `_do_export`, "; model label id: ").
         if self.labelling() == Some(Labelling::Bambu) {
@@ -3430,7 +3448,7 @@ impl Writer<'_> {
         layer: Option<usize>,
         z: f64,
         toolchange_z: f64,
-        on_tower: Option<Option<f64>>,
+        on_tower: Option<Flushing>,
     ) -> Result<Swapped, GcodeError> {
         let first_layer = layer.is_none_or(|layer| layer == 0);
         let old = from.and_then(|tool| usize::try_from(tool).ok());
@@ -3591,9 +3609,13 @@ impl Writer<'_> {
         // (GCode.cpp `append_tcr`, `g_min_purge_volume`). Only there: a
         // change with no tower, or on the other tower, gives the volume as
         // it is (`set_extruder`, `append_tcr2`).
-        let flushed = if let Some(left) = on_tower {
-            let flushed = left.map_or(flushed, |left| flushed.min(left));
-            let flushed = if new_settings.bambu {
+        let flushed = if let Some(on_tower) = on_tower {
+            let flushed = match on_tower {
+                Flushing::All(left) => left.map_or(flushed, |left| flushed.min(left)),
+                Flushing::Chute(left) => left,
+            };
+            let grabs = new_settings.bambu && matches!(on_tower, Flushing::All(_));
+            let flushed = if grabs {
                 // The new filament's extruder's (its `filament_map`).
                 let grab = match nozzles {
                     Some(map) => {
@@ -3835,12 +3857,24 @@ impl Writer<'_> {
         enter: &[Point2],
         ram: Option<Ram<'_>>,
         low: Option<f64>,
+        cool: Option<[Point2; 2]>,
         first: bool,
     ) -> Result<bool, GcodeError> {
         let from = self.state.tool;
         let s = self.settings;
         let ram = ram.filter(|_| self.state.primed);
         let rammed = ram.is_some();
+        // Told to cool over the tower before it is put away. A tool that is
+        // not rammed goes there for it only where it stays a while
+        // (WipeTower2.cpp `m_precool_visit`).
+        let print = self.temperature(from, layer == 0);
+        let done = self.last_use[from] < cursor;
+        let cool = cool
+            .filter(|_| self.state.primed)
+            .and_then(|row| Some((row, self.tower_cooling(print, done)?)))
+            .filter(|(row, cooling)| {
+                rammed || (cooling.stays() && distance(row[0], row[1]) >= 1.0)
+            });
         // The reference's own tower (WipeTower2.cpp) unloads the old tool
         // on it for every change it has a block for, and that unload ends
         // by letting the planner's queue run empty, on Klipper too since
@@ -3849,7 +3883,8 @@ impl Writer<'_> {
         let unloads = over.is_some() && s.prime_tower;
         // A tool of the reference's other tower changed where it is
         // (described below).
-        let in_place = ram.is_none() && !(s.single_nozzle || s.change_on_tower || first);
+        let in_place =
+            !rammed && cool.is_none() && !(s.single_nozzle || s.change_on_tower || first);
         match ram {
             // A rammed filament is pushed out fast on the tower, and its
             // tool then waits just clear of what it laid.
@@ -3888,6 +3923,12 @@ impl Writer<'_> {
                         for point in enter {
                             self.travel(*point, false, None)?;
                         }
+                        if let Some((_, cooling)) = &cool {
+                            if enter.is_empty() {
+                                self.travel(line.points[0], false, None)?;
+                            }
+                            self.cool_at_tower(from, cooling)?;
+                        }
                     }
                     self.travel(line.points[0], false, None)?;
                     if index == 0
@@ -3913,6 +3954,9 @@ impl Writer<'_> {
                     for point in &line.points[1..] {
                         self.extrude(*point, line.role, &line.flow, motion)?;
                     }
+                }
+                if let Some((row, cooling)) = &cool {
+                    self.stay_over_tower(*row, cooling)?;
                 }
                 if !swapped {
                     self.tower_temperature(to, layer)?;
@@ -3963,8 +4007,25 @@ impl Writer<'_> {
                     for point in enter {
                         self.travel(*point, false, None)?;
                     }
-                    self.travel(over, false, None)?;
-                    self.prime()?;
+                    match &cool {
+                        // To the row it cools over, down to the tower.
+                        Some((row, cooling)) => {
+                            if enter.is_empty() {
+                                self.travel(row[0], false, None)?;
+                            }
+                            self.cool_at_tower(from, cooling)?;
+                            self.travel(row[0], false, None)?;
+                            if let Some(tower) = low {
+                                self.lower_to_tower(tower)?;
+                            }
+                            self.prime()?;
+                            self.stay_over_tower(*row, cooling)?;
+                        }
+                        None => {
+                            self.travel(over, false, None)?;
+                            self.prime()?;
+                        }
+                    }
                 }
                 if unloads && self.state.primed {
                     self.swap_current(true)?;
@@ -4008,16 +4069,7 @@ impl Writer<'_> {
         // its filament's own idle temperature where it has one, else by
         // the delta; one that is not needed again is switched off
         // (GCode.cpp `OozePrevention::pre_toolchange`).
-        let standby = match (s.standby_temperature_delta, s.idle_temperature) {
-            (None, None) => None,
-            _ if self.last_use[from] < cursor => Some(0.0),
-            (_, Some(idle)) => Some(idle),
-            (Some(delta), None) if delta != 0.0 => {
-                Some((self.temperature(from, layer == 0) + delta).max(0.0))
-            }
-            (Some(_), None) => None,
-        };
-        if let Some(standby) = standby {
+        if let Some(standby) = s.standby(print, done) {
             let line = self.heat(standby, from, false, " ; set nozzle temperature ;cooldown");
             self.out.extend_from_slice(line.as_bytes());
         }
@@ -4192,7 +4244,18 @@ impl Writer<'_> {
         }
         if first.filament != self.state.tool {
             self.leave_block(false)?;
-            self.change_tool(first.filament, 0, first.z, 0, None, &[], None, None, true)?;
+            self.change_tool(
+                first.filament,
+                0,
+                first.z,
+                0,
+                None,
+                &[],
+                None,
+                None,
+                None,
+                true,
+            )?;
             // The fans the change G-code may have touched are not known:
             // the next copy's first layer sets them, whatever they were
             // (the reference leaves its mark for them unread here, its
@@ -4372,9 +4435,6 @@ impl Writer<'_> {
             self.mass_so_far();
             self.custom("layer_change_gcode", template)?;
         }
-        // Where the reference's cooling sets the layer's fan; a marker in
-        // the file, as there (GCode.cpp `process_layer`).
-        writeln!(self.out, ";_SET_FAN_SPEED_CHANGING_LAYER")?;
         // A calibration print's change at this layer, before the second
         // layer's things (GCode.cpp `process_layer`).
         if let Some(calibration) = &s.calibration {
@@ -4562,7 +4622,7 @@ impl Writer<'_> {
         // longest any region on the layer asks for.
         let last = match self.object_layer {
             Some((number, count)) => number + 1 == count,
-            None => index + 1 == self.laid_layers,
+            None => index + 1 == self.layer_count,
         };
         // One brought to the time all the layers are to take waits for that
         // instead, where it may (`even.rs`).
@@ -4610,7 +4670,7 @@ impl Writer<'_> {
         let doubled = self.spiral_layer
             && match self.object_layer {
                 Some((number, count)) => number + 1 == count,
-                None => index + 1 == self.laid_layers,
+                None => index + 1 == self.layer_count,
             };
         let start = clock::Start {
             tool: before.tool,
@@ -5102,6 +5162,7 @@ impl Writer<'_> {
                     enter,
                     layer.ram,
                     low,
+                    layer.wipe.and_then(|wipe| wipe.cool),
                     // On the tower already, the change is made there
                     // (`force_travel`).
                     offset == 0 || laid_before,
@@ -5212,10 +5273,12 @@ impl Writer<'_> {
             // prints copy by copy, as the reference prints every plate (the
             // loop over `instances_to_print`).
             // So does a pass: the nozzle goes from one copy to the next over
-            // all of them.
+            // all of them. And so does travel that goes round the walls,
+            // which is routed otherwise from copy to copy than inside one.
             let by_copy = (self.stringing_grid().is_some()
                 || self.all[0].label_comments
                 || self.all[0].listed_order
+                || (self.settings.reduce_crossing_wall && self.copies().len() > 1)
                 || self.in_pass())
                 && !self.copies().is_empty();
             if self.labelling().is_none() && !by_copy {
@@ -5259,6 +5322,11 @@ impl Writer<'_> {
                 self.pass_visit(layer.z);
                 self.stringing_copy(copy)?;
                 self.begin_copy(copy)?;
+                // The way to another copy goes round holes only, not along
+                // the inside of the walls of both (GCode.cpp
+                // `process_layer`, `m_last_obj_copy`).
+                self.state.routing.outside_once |= self.state.last_copy != Some(copy);
+                self.state.last_copy = Some(copy);
                 let own: Vec<&ExtrusionLoop> = (layer.around.iter().zip(&brims))
                     .filter(|(_, owner)| **owner == Some(copy))
                     .map(|(around, _)| around)
@@ -5861,6 +5929,8 @@ impl Writer<'_> {
         // skirt, and from a brim, the move to whatever is printed
         // next goes straight (`disable_once`).
         let mut before = None;
+        // How far out the skirt's loop before was.
+        let mut skirt: Option<usize> = None;
         for around in loops {
             let points = &around.polygon.points;
             if points.len() < 3 {
@@ -5871,15 +5941,26 @@ impl Writer<'_> {
                 self.state.routing.straight_once |= self.state.first_layer;
             }
             before = Some(around.role);
-            // Skirt and brim start wherever is nearest.
+            // Skirt and brim start wherever is nearest, but for the first
+            // loop of a skirt on the first layer, which has been turned to
+            // start where `skirt_start_angle` says (GCode.cpp
+            // `generate_skirt`).
+            let begins = around.role == Role::Skirt
+                && self.state.first_layer
+                && skirt.is_none_or(|depth| around.depth >= depth);
+            skirt = (around.role == Role::Skirt).then_some(around.depth);
             let (edge, start) = match self.state.position {
-                Some(at) => seam::project(points, at),
-                None => (0, points[0]),
+                Some(at) if !begins => seam::project(points, at),
+                _ => (0, points[0]),
             };
+            self.state.brim_flow = (self.all.first())
+                .filter(|_| around.role == Role::Brim)
+                .and_then(|first| first.plate.brim_flow_of(around));
             let mut path = seam::open_at(points, edge, start);
             seam::clip_end(&mut path, self.settings.seam_gap);
             self.path(&path, around.role, &around.flow, false, true)?;
         }
+        self.state.brim_flow = None;
         self.state.routing.straight_once |= match before {
             Some(Role::Skirt) => self.state.first_layer,
             Some(_) => true,
@@ -5899,14 +5980,19 @@ impl Writer<'_> {
         ironing_fan: Option<u8>,
         chosen: impl Fn(usize) -> bool,
     ) -> io::Result<()> {
-        let mut by: Vec<(Option<usize>, Vec<&ExtrusionPath>)> = Vec::new();
+        // A stretch of brim, laid with them, is its object's own way too.
+        type Way = (Option<usize>, Option<f64>);
+        let mut by: Vec<(Way, Vec<&ExtrusionPath>)> = Vec::new();
         for (at, line) in layer
             .support
             .iter()
             .enumerate()
             .filter(|(at, _)| chosen(*at))
         {
-            let own = layer.support_own.get(at).copied().flatten();
+            let brim_flow = (self.all.first())
+                .filter(|_| line.role == Role::Brim)
+                .and_then(|first| first.plate.brim_flow_at(line));
+            let own = (layer.support_own.get(at).copied().flatten(), brim_flow);
             match by.iter_mut().find(|(theirs, _)| *theirs == own) {
                 Some((_, lines)) => lines.push(line),
                 None => by.push((own, vec![line])),
@@ -5914,7 +6000,7 @@ impl Writer<'_> {
         }
         self.state.routing.kind = Kind::Support;
         let tool = self.settings;
-        for (own, lines) in by {
+        for ((own, brim_flow), lines) in by {
             if let Some(own) = own.and_then(|at| self.regions.get(at)) {
                 self.settings = own;
             }
@@ -5922,9 +6008,11 @@ impl Writer<'_> {
             // second `extrude_support`).
             let (ironing, rest): (Vec<_>, Vec<_>) =
                 (lines.into_iter()).partition(|line| line.role == Role::SupportIroning);
+            self.state.brim_flow = brim_flow;
             let laid = self
                 .lines(&rest, layer.support_islands)
                 .and_then(|()| self.ironing(&ironing, layer.support_islands, ironing_fan));
+            self.state.brim_flow = None;
             self.settings = tool;
             laid?;
         }
@@ -6491,17 +6579,21 @@ impl Writer<'_> {
             return Ok(());
         }
         let end = (unscaled(to.x), unscaled(to.y));
-        // Out of the gap across the side of the tower it is on.
-        let side = if end.0 < 0.5 * (min_x + max_x) {
-            -1.0
-        } else {
-            1.0
+        // Out of the gap across the side of the tower it is on, which on a
+        // turned tower faces another way.
+        let ray = match s.tower_turned {
+            Some((angle, middle)) => {
+                let (sin, cos) = angle.sin_cos();
+                let left = end.0 * cos + end.1 * sin < middle;
+                if left { (-cos, -sin) } else { (cos, sin) }
+            }
+            None if end.0 < 0.5 * (min_x + max_x) => (-1.0, 0.0),
+            None => (1.0, 0.0),
         };
         let edge = |index: usize| (corners[index], corners[(index + 1) % 4]);
         let cross = |a: (f64, f64), b: (f64, f64)| a.0 * b.1 - a.1 * b.0;
         let minus = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0, a.1 - b.1);
         // Where the ray from the gap meets the box.
-        let ray = (side, 0.0);
         let out = (0..4).find_map(|index| {
             let (b, c) = edge(index);
             let along = minus(c, b);
@@ -8112,7 +8204,7 @@ impl Writer<'_> {
             Role::BottomOverSupport => s.over_support_flow,
             Role::OverSupportPerimeter => s.over_support_flow,
             Role::InternalBridge => s.internal_bridge_flow,
-            Role::Brim => s.brim_flow_ratio,
+            Role::Brim => self.state.brim_flow.unwrap_or(s.brim_flow_ratio),
             _ => 1.0,
         };
         flow.mm3_per_mm() * s.filament_flow_ratio * s.print_flow_ratio * share
@@ -8822,7 +8914,7 @@ impl Writer<'_> {
                 s.over_support_flow * sloping.as_ref().map_or(1.0, |sloping| sloping.flow)
             }
             Role::InternalBridge => s.internal_bridge_flow,
-            Role::Brim => s.brim_flow_ratio,
+            Role::Brim => self.state.brim_flow.unwrap_or(s.brim_flow_ratio),
             _ => sloping.as_ref().map_or(1.0, |sloping| sloping.flow),
         };
         // On a line contoured in height the move climbs or falls as it

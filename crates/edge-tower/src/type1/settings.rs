@@ -179,14 +179,12 @@ pub struct Settings {
     /// ([`crate::TowerSettings::time_loops`]), given by who plans it: with
     /// them it stands on every layer too.
     pub time_loops: Option<usize>,
-    /// `enable_arc_fitting`, not for a rotated tower.
+    /// `enable_arc_fitting`. This tower is never turned
+    /// (`wipe_tower_rotation_angle` is 0 for it, PrintApply.cpp), so its
+    /// arcs stand.
     pub arc_fitting: bool,
-    /// `wipe_tower_rotation_angle`, in degrees.
-    pub rotation: f32,
     /// `prime_tower_feedrate_factor`, at least 0.01.
     pub feedrate_factor: f32,
-    /// `prime_tower_acceleration`, rounded; 0 for none.
-    pub acceleration: u32,
     /// `extruder_printable_height` per extruder; 0 is no limit.
     pub printable_height: Vec<f64>,
     /// `enable_tower_interface_features`, where the reference acts on it
@@ -227,6 +225,9 @@ pub struct Settings {
     /// (`physical_extruder_map`).
     pub nozzle_diameters: Vec<f32>,
     pub physical_extruders: Vec<usize>,
+    /// The tallest layer each extruder lays (`max_layer_height`); 0 for
+    /// what its nozzle's width allows.
+    pub max_layer_heights: Vec<f32>,
     /// The shared part of the bed both nozzles reach, min x, min y, max x,
     /// max y (`printable_area` cut by `extruder_printable_area`;
     /// WipeTowerInterface.cpp `shared_printable_box`); none for no bed.
@@ -430,7 +431,6 @@ impl Settings {
         let combine_sparse = flag("wipe_tower_sparse_layers_combination", false)?
             && !skip_sparse
             && !timelapse_smooth;
-        let rotation = number("wipe_tower_rotation_angle", 0.0)? as f32;
         let prime_volume_mode = match config.text("prime_volume_mode") {
             None | Some("Default") => PrimeVolumeMode::Default,
             Some("Saving") => PrimeVolumeMode::Saving,
@@ -732,22 +732,17 @@ impl Settings {
             first_layer_flow_ratio: number("bottom_solid_infill_flow_ratio", 1.0)? as f32,
             prime_volume,
             prime_volume_mode,
-            flush_multiplier: first_of("flush_multiplier", 1.0)? as f32,
+            flush_multiplier: config.flush_multiplier().unwrap_or(1.0) as f32,
             skip_sparse,
             combine_sparse,
             smooth_timelapse: timelapse_smooth,
             time_loops: None,
-            arc_fitting: flag("enable_arc_fitting", false)? && rotation.abs() < 1e-4,
-            rotation,
+            arc_fitting: flag("enable_arc_fitting", false)?,
             feedrate_factor: (number("prime_tower_feedrate_factor", 1.0)? as f32).max(0.01),
-            acceleration: {
-                let acceleration = number("prime_tower_acceleration", 0.0)?;
-                if acceleration > 0.0 {
-                    (acceleration + 0.5).floor() as u32
-                } else {
-                    0
-                }
-            },
+            max_layer_heights: list("max_layer_height")?
+                .into_iter()
+                .map(|height| height.unwrap_or(0.0) as f32)
+                .collect(),
             printable_height: list("extruder_printable_height")?
                 .into_iter()
                 .map(|height| height.unwrap_or(0.0))
@@ -856,6 +851,18 @@ impl Settings {
             .or(self.nozzle_diameters.first())
             .copied()
             .unwrap_or(self.nozzle_diameter)
+    }
+
+    /// The tallest layer `filament`'s nozzle lays: its `max_layer_height`,
+    /// or three quarters of its width where none is given
+    /// (`filament_max_layer_height`).
+    pub fn max_layer_height(&self, filament: usize) -> f32 {
+        let extruder = self.filaments.get(filament).map_or(0, |f| f.extruder);
+        let own = (self.max_layer_heights.get(extruder)).or(self.max_layer_heights.first());
+        match own.copied().filter(|most| *most > 0.0) {
+            Some(most) => most,
+            None => 0.75 * self.nozzle_of(filament),
+        }
     }
 
     /// The physical extruder a temperature line for `filament` names

@@ -948,6 +948,48 @@ fn fuzzy_skin_painted_on_a_side_roughens_the_wall_there() {
     assert!(same(behind, behind_some), "{behind} {behind_some}");
 }
 
+/// What is painted on a part grows with it where the part is made larger by
+/// what its plastic shrinks (`crate::shrinkage`), whatever kind it is.
+#[test]
+fn paint_of_every_kind_is_on_a_part_made_larger() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "cube.stl",
+        &[([125.0, 125.0, 0.0], [20.0, 20.0, 3.0])],
+    );
+    let plain = Model::open(&path).unwrap();
+    // Twice as wide and twice as tall: the 23rd layer is above the part as
+    // it was, its far side 10 mm further out.
+    let twice = r#"{"filament_shrink": ["50%", "50%", "50%"],
+        "filament_shrinkage_compensation_z": ["50%", "50%", "50%"]}"#;
+    let laid = |model: &Model, tool: usize| {
+        let laid = lines_in(model.place(None).unwrap(), twice);
+        let long = laid.get(&("Outer wall".to_owned(), tool, 22)).copied();
+        long.unwrap_or(0.0)
+    };
+    let smooth = laid(&plain, 1);
+    assert!((155.0..161.0).contains(&smooth), "{smooth}");
+    let mut fuzzy = plain.clone();
+    paint_far_side_with(&mut fuzzy, 0, PaintKind::FuzzySkin, "4");
+    let rough = laid(&fuzzy, 1);
+    assert!(rough > smooth + 1.0, "{rough} {smooth}");
+    let mut coloured = plain.clone();
+    paint_far_side(&mut coloured, 0);
+    let side = laid(&coloured, 2);
+    // As much as on a part that is as large to begin with.
+    let path = boxes(
+        dir.path(),
+        "large.stl",
+        &[([115.0, 115.0, 0.0], [40.0, 40.0, 6.0])],
+    );
+    let mut large = Model::open(&path).unwrap();
+    paint_far_side(&mut large, 0);
+    let there = lines_in(large.place(None).unwrap(), "{}");
+    let there = there[&("Outer wall".to_owned(), 2, 22)];
+    assert!((side - there).abs() < 0.5, "{side} {there}");
+}
+
 /// MultiMaterialSegmentation.cpp `multi_material_segmentation_by_painting`:
 /// a depth counted in walls goes by the widest walls any region of the
 /// object has, also where that region is not: here a height range above.
@@ -987,4 +1029,40 @@ fn a_depth_in_walls_goes_by_the_widest_walls_of_the_object() {
     };
     let (plain, by_widest) = (painted(&[]), painted(&[above]));
     assert!(by_widest > 1.2 * plain, "{by_widest} {plain}");
+}
+
+/// InterlockingGenerator.cpp: painted colour is keyed into what it is
+/// painted on by beams, on the object that asks for them alone and away
+/// from its bottom and top.
+#[test]
+fn painted_colour_is_keyed_by_beams_where_an_object_asks_for_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "cube.stl",
+        &[([125.0, 125.0, 0.0], [20.0, 20.0, 4.0])],
+    );
+    let walls = |own: &[(&str, &str)], set: &str| -> Vec<f64> {
+        let mut model = Model::open(&path).unwrap();
+        let object = model.objects()[0].id();
+        let own: Vec<_> = (own.iter())
+            .map(|(key, value)| ((*key).to_owned(), Some((*value).to_owned())))
+            .collect();
+        model.set_object_settings(None, object, &own).unwrap();
+        paint_far_side(&mut model, 0);
+        let mut by_layer = vec![0.0; 20];
+        for ((feature, tool, layer), long) in lines_in(model.place(None).unwrap(), set) {
+            if feature == "Outer wall" && tool == 2 {
+                by_layer[layer] += long;
+            }
+        }
+        by_layer
+    };
+    let plain = walls(&[], "{}");
+    let own = walls(&[("interlocking_beam", "1")], "{}");
+    assert_eq!(own, walls(&[], r#"{"interlocking_beam": "1"}"#));
+    for layer in [0, 1, 18, 19] {
+        assert!((own[layer] - plain[layer]).abs() < 0.5, "layer {layer}");
+    }
+    assert!(own[9] > 1.3 * plain[9], "{} {}", own[9], plain[9]);
 }

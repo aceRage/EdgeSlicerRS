@@ -41,6 +41,10 @@ pub struct TowerVisit {
     /// What the change has left to flush, in mm³, where some of it goes
     /// into the print (`flush_into_support`). None for all of it.
     pub flush: Option<f64>,
+    /// Where the tower takes the change's flush (`flush_into_prime_tower`):
+    /// what it left of it for the change G-code, in mm³, as it is
+    /// (`purge_volume`). None where the change G-code flushes.
+    pub chute: Option<f64>,
     /// The change G-code may cool the nozzle before the purge, which then
     /// heats it back up (`reheats_after_cooling`).
     pub reheats_after_cooling: bool,
@@ -199,9 +203,10 @@ impl Writer<'_> {
             self.prime()?;
         }
         // The ramming rows are print moves: Bambu Studio's tower writer
-        // sets the acceleration round them (Edge, review S2/N5).
+        // sets the acceleration round them (Edge, review S2/N5). Above the
+        // first layer the tower's own is stated with its lines.
         let s = self.settings;
-        if s.default_acceleration > 0.0 {
+        if s.default_acceleration > 0.0 && self.own_acceleration().is_none() {
             let acceleration = if layer == 0 && s.initial_layer_acceleration > 0.0 {
                 s.initial_layer_acceleration
             } else {
@@ -321,7 +326,10 @@ impl Writer<'_> {
             Some(layer),
             z,
             toolchange_z,
-            Some(visit.flush),
+            Some(match visit.chute {
+                Some(left) => crate::Flushing::Chute(left),
+                None => crate::Flushing::All(visit.flush),
+            }),
         );
         self.state.after_change = None;
         for (name, value) in kept.into_iter().rev() {
@@ -400,6 +408,14 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// The tower's own acceleration, where one is set
+    /// (`prime_tower_acceleration`): not on the first layer, laid at the
+    /// first layer's (WipeTower.hpp `writer_tower_acceleration`).
+    fn own_acceleration(&self) -> Option<f64> {
+        let own = self.settings.prime_tower_acceleration;
+        (own > 0.0 && self.state.layer > 0).then_some(own)
+    }
+
     /// One line of the tower's writer, moved to the tower's place
     /// (`post_process_wipe_tower_moves`), and what it does counted.
     fn tower_text(&mut self, line: &str, origin: [f64; 2]) -> io::Result<()> {
@@ -435,6 +451,21 @@ impl Writer<'_> {
         } else {
             None
         };
+        // The tower's lines at its own acceleration and the ways between
+        // them at the travel one (WipeTower.cpp `acceleration_for`). Told
+        // through this writer, which knows what is in force: the
+        // reference's tower does not see what the change G-code and the
+        // way back from it have set, and lays the first line after a
+        // change at the travel acceleration.
+        if to.is_some()
+            && let Some(own) = self.own_acceleration()
+        {
+            if e.is_some_and(|e| e != 0.0) {
+                self.accelerate(own)?;
+            } else {
+                self.accelerate_travel((self.settings.travel_acceleration + 0.5).floor())?;
+            }
+        }
         let mut out = String::from(command);
         if let Some(to) = to {
             write!(out, " X{:.3} Y{:.3}", self.gcode_x(to), self.gcode_y(to)).ok();

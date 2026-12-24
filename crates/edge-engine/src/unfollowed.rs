@@ -117,23 +117,17 @@ const SILENT: &[Silent] = &[
     // Geometry.
     // PrintObjectSlice.cpp l.319.
     silent("enable_order_independent_overlap_carving", Is("0")),
-    // PrintApply.cpp l.1476: the model scaled in XY, and in Z.
-    silent("filament_shrink", Is("100%")),
-    silent("filament_shrinkage_compensation_z", Is("100%")),
     // PrintObjectSlice.cpp l.198.
     silent("slicing_mode", Is("regular")),
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
     // Tool changes.
-    // ToolOrdering.cpp l.1617, GCode.cpp l.493: flushing for "Fast"; ours
-    // follows "Saving" alone. flush_multiplier_fast scales only the flush
-    // matrices the nozzle grouping weighs (`prepare_flush_matrices`, for
-    // `build_filament_group_context`), on printers of two extruders or a
-    // nozzle rack; not the tower's flushes nor the order of tools on a
-    // layer. That grouping is worked out here (`crate::grouping`), with it,
-    // but two-nozzle Bambu printers are still refused at the tower and the
-    // writer, so it stays said with "Fast". Measured: on the U1
-    // (mcbrim_test.3mf) the reference's G-code is the same with it at 3.
+    // PrintConfig.cpp `effective_prime_volume_mode`: "Fast" is "Default"
+    // but on printers with `support_fast_purge_mode`, and there flushes by
+    // `flush_multiplier_fast`: the first of them, followed on one nozzle
+    // (`Settings::flush_multiplier`). On two each nozzle has its own, which
+    // only the grouping of filaments weighs here; said there
+    // (`slow_flushes`).
     gate(
         "prime_volume_mode",
         Unless("Fast", "Default"),
@@ -143,7 +137,6 @@ const SILENT: &[Silent] = &[
     // The prime tower: the flush laid in the tower and not dropped at the
     // chute, a tower for each object printed by object, and the nozzle's
     // run-in.
-    silent("flush_into_prime_tower", Is("0")).many(Many::Printing),
     gate(
         "prime_tower_per_object",
         Is("0"),
@@ -161,11 +154,6 @@ const SILENT: &[Silent] = &[
         Is("0"),
     )
     .many(Many::Printing),
-    // WipeTower2.cpp: with ooze prevention the outgoing tool is cooled over
-    // the tower to its filament's pre-cooling temperature. Followed on
-    // Bambu printers of two nozzles (edge-gcode's `pre_heating`), which
-    // have no ooze prevention.
-    with("enable_pre_heating", Is("0"), "ooze_prevention", Is("0")).many(Many::Printing),
     // MultiAcePurge.cpp.
     silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
     // Mixed (virtual) filaments: PrintApply.cpp l.1808-1831.
@@ -433,6 +421,7 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
                 (settings.unnoted(other)).is_some_and(|value| off.first_on(value).is_some())
             })
         })
+        .filter(|silent| silent.key != "prime_volume_mode" || slow_flushes(settings))
         // Filled by `crate::nozzle_process` on nozzles of two sizes, and
         // followed there.
         .filter(|silent| !(by_nozzle && silent.key == "nozzle_region_values"))
@@ -452,6 +441,18 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
         .chain(leveling_note(settings))
         .chain(even_notes(settings, printing))
         .collect()
+}
+
+/// Whether the flushes of a printer that can flush fast are not multiplied
+/// by each nozzle's own `flush_multiplier_fast`: on two nozzles.
+fn slow_flushes(settings: &Settings) -> bool {
+    let entries = |key: &str| match settings.unnoted(key) {
+        Some(Value::One(text)) => vec![text.trim()],
+        Some(Value::Many(entries)) => entries.iter().map(|text| text.trim()).collect(),
+        None => Vec::new(),
+    };
+    matches!(entries("support_fast_purge_mode")[..], ["1" | "true", ..])
+        && entries("nozzle_diameter").len() > 1
 }
 
 /// A bed leveling tool that cannot be had, which the reference warns of
@@ -610,7 +611,7 @@ mod tests {
         assert!(said.is_empty(), "{said:?}");
         // Turned off in other words, nothing either.
         let off = Settings::from_json(
-            r#"{"z_offset": "0.0", "filament_shrink": ["100", "100%"],
+            r#"{"z_offset": "0.0",
                 "bottom_layer_direction": "-3", "curved_tops_enabled": "false",
                 "mixed_filament_definitions": "\"\"",
                 "prime_volume_mode": "Saving"}"#,
@@ -635,8 +636,9 @@ mod tests {
     #[test]
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
-            r#"{"filament_shrink": ["100%", "98%"],
-                "prime_volume_mode": "Fast", "stabilizer_supports": "auto",
+            r#"{"slicing_mode": "even_odd",
+                "prime_volume_mode": "Fast", "support_fast_purge_mode": "1",
+                "nozzle_diameter": ["0.4", "0.4"], "stabilizer_supports": "auto",
                 "mixed_filament_definitions": "1,2 first\nline and second"}"#,
         )
         .unwrap();
@@ -644,7 +646,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                "filament_shrink \"98%\": not followed; the print is made as if it were \"100%\"",
+                "slicing_mode \"even_odd\": not followed; the print is made as if it were \"regular\"",
                 "prime_volume_mode \"Fast\": not followed; the print is made as if it were \"Default\"",
                 "mixed_filament_definitions \"1,2 first…\": not followed; the print is made as if it were \"\"",
                 "stabilizer_supports \"auto\": not followed; the print is made as if it were \"off\"",
@@ -658,7 +660,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(followed.notes_on("slow_down").count(), 0);
-        assert_eq!(followed.notes_on("filament_shrink").count(), 1);
+        assert_eq!(followed.notes_on("slicing_mode").count(), 1);
         // Looking does not count as reading: what a slice reads is how the
         // desktop app tells a setting that changes nothing.
         let reads = edge_config::Reads::default();
@@ -670,7 +672,14 @@ mod tests {
 
     #[test]
     fn what_is_about_more_filaments_than_one_waits_for_them() {
-        let one = Settings::from_json(r#"{"prime_volume_mode": "Fast"}"#).unwrap();
+        // Fast flushes on two nozzles; followed on one, and as "Default" on
+        // a printer without them.
+        let fast = |rest: &str| {
+            Settings::from_json(&format!(r#"{{"prime_volume_mode": "Fast"{rest}}}"#)).unwrap()
+        };
+        assert!(notes(&fast(""), 2).is_empty());
+        assert!(notes(&fast(r#", "support_fast_purge_mode": "1""#), 2).is_empty());
+        let one = fast(r#", "support_fast_purge_mode": "1", "nozzle_diameter": ["0.4", "0.4"]"#);
         assert!(notes(&one, 1).is_empty());
         // Two printing: tool changes are written.
         let said = notes(&one, 2);
@@ -791,7 +800,7 @@ mod tests {
     /// audit of 2026-11-16 (each judged from the reference's code).
     mod allowed {
         /// Said by another setting's note, or refused: brim ears, older
-        /// tree styles, support filaments, interlocking beams, two-nozzle
+        /// tree styles, support filaments, two-nozzle
         /// Bambu printers, adaptive bed mesh.
         pub const NOTED: &[&str] = &[
             "adaptive_bed_mesh_margin",
@@ -824,11 +833,6 @@ mod tests {
             "hotend_cooling_rate",
             "hotend_cooling_rate_on_rack",
             "hotend_heating_rate",
-            "interlocking_beam_layer_count",
-            "interlocking_beam_width",
-            "interlocking_boundary_avoidance",
-            "interlocking_depth",
-            "interlocking_orientation",
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
             "master_extruder_id",
@@ -940,7 +944,6 @@ mod tests {
             "prime_tower_side_scrape_wall_gap",
             "prime_tower_tail_slowdown_volume",
             "prime_tower_tail_speed_factor",
-            "wipe_tower_cone_angle",
             "wipe_tower_interface_trigger",
             "z_hop_when_prime",
         ];
@@ -970,12 +973,10 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 19] = [
+    const PARTLY: [&str; 18] = [
         // Read to refuse a resin rim beside them (`crate::resin_rim`).
         "curved_tops_enabled",
         "offset_layers",
-        // Read for Bambu printers of two nozzles alone.
-        "enable_pre_heating",
         "stabilizer_supports",
         "prime_volume_mode",
         "handle_hotend_as_extruder",

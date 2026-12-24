@@ -1250,6 +1250,9 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         all
     };
     let quality_notes = notes(|stage| &stage.quality_notes);
+    let warnings = (stages.iter())
+        .flat_map(|stage| stage.warnings.iter().cloned())
+        .collect();
     let size_notes = notes(|stage| &stage.size_notes);
     let laying_remarks = notes(|stage| &stage.laying_remarks);
     let ironing_notes = notes(|stage| &stage.ironing_notes);
@@ -1355,6 +1358,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         infill: first.infill,
         object_filaments,
         quality_notes,
+        warnings,
         size_notes,
         laying_remarks,
         ironing_notes,

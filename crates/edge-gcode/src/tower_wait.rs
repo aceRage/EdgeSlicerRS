@@ -32,13 +32,23 @@ impl PrintSettings {
 /// Where the nozzle waits for a tool that starts at `at`, on a tower whose
 /// wall and brim reach from `left` to `right` on the layer: beside it on
 /// the nearer side, as far off as the bed lets it be, or on the other side;
-/// none where neither has room.
+/// none where neither has room. On a turned tower `left` and `right` are
+/// measured along the way its rows run, and it waits along that way.
 pub(crate) fn beside(s: &PrintSettings, at: Point2, [left, right]: [f64; 2]) -> Option<Point2> {
-    let (x, y) = (unscaled(at.x), unscaled(at.y));
+    let (at_x, at_y) = (unscaled(at.x), unscaled(at.y));
+    let (sin, cos) = (s.tower_turned).map_or((0.0, 1.0), |(angle, _)| angle.sin_cos());
+    let x = match s.tower_turned {
+        Some(_) => at_x * cos + at_y * sin,
+        None => at_x,
+    };
+    let there = |to: f64| match s.tower_turned {
+        Some(_) => [at_x + (to - x) * cos, at_y + (to - x) * sin],
+        None => [to, at_y],
+    };
     let on_left = x < (left + right) / 2.0;
     // `off` mm clear of the tower on its left or its right.
     let clear = |on_left: bool, off: f64| if on_left { left - off } else { right + off };
-    let fits = |x: f64| s.over_bed([x, y]);
+    let fits = |x: f64| s.over_bed(there(x));
     let near = clear(on_left, BESIDE);
     let limit = clear(on_left, LEAST_BESIDE);
     let far = clear(!on_left, BESIDE);
@@ -61,9 +71,14 @@ pub(crate) fn beside(s: &PrintSettings, at: Point2, [left, right]: [f64; 2]) -> 
     } else {
         return None;
     };
+    let [x, y] = there(found);
     Some(Point2 {
-        x: scaled(found),
-        y: at.y,
+        x: scaled(x),
+        y: if s.tower_turned.is_some() {
+            scaled(y)
+        } else {
+            at.y
+        },
     })
 }
 

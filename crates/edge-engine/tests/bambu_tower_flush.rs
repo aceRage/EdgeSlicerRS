@@ -1,0 +1,187 @@
+//! What a change flushes laid on Bambu Lab's prime tower
+//! (`flush_into_prime_tower`), its layers with no change laid as one
+//! (`wipe_tower_sparse_layers_combination`), and every filament loaded on
+//! the first layer (`preload_all_filaments`), in the G-code of the shipped
+//! presets.
+
+use std::path::Path;
+
+use edge_config::{Kind, Settings, Vendor};
+use edge_engine::{Chosen, Model, Overrides, Unwatched};
+use edge_mesh::{Mesh, primitives::cuboid};
+
+/// Three blocks one on the other: 2.4 mm in filament 1, 0.4 mm in filament
+/// 2 and 1.2 mm in filament 3.
+fn stack(dir: &Path) -> Model {
+    let soup = cuboid([110.0, 120.0, 0.0], [125.0, 135.0, 2.4])
+        .into_iter()
+        .chain(cuboid([110.0, 120.0, 2.4], [125.0, 135.0, 2.8]))
+        .chain(cuboid([110.0, 120.0, 2.8], [125.0, 135.0, 4.0]));
+    let mesh = Mesh::from_triangle_soup(soup);
+    let path = dir.join("stack.stl");
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_parts(None, object).unwrap();
+    let parts = model.objects()[0].shape().part_ids().to_vec();
+    for (part, filament) in parts.into_iter().zip(1..).skip(1) {
+        model
+            .set_part_filament(None, object, &[part], Some(filament))
+            .unwrap();
+    }
+    model
+}
+
+fn chosen(machine: &str, process: &str, filament: &str) -> Chosen {
+    let profiles = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../reference/EdgeSlicer")
+        .join("resources/profiles");
+    let vendor = Vendor::open(&profiles, "BBL").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    Chosen {
+        machine: Some(preset(Kind::Machine, machine)),
+        process: Some(preset(Kind::Process, process)),
+        filaments: vec![preset(Kind::Filament, filament); 3],
+    }
+}
+
+fn x1c() -> Chosen {
+    chosen(
+        "Bambu Lab X1 Carbon 0.4 nozzle",
+        "0.20mm Standard @BBL X1C",
+        "Bambu PLA Basic @BBL X1C",
+    )
+}
+
+fn h2s() -> Chosen {
+    chosen(
+        "Bambu Lab H2S 0.4 nozzle",
+        "0.20mm Standard @BBL H2S",
+        "Bambu PLA Basic @BBL H2S",
+    )
+}
+
+/// The G-code, and the notes.
+fn slice(chosen: &Chosen, set: &str) -> (String, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let model = stack(dir.path());
+    let set = format!(
+        r#"{{"enable_prime_tower": "1", "flush_multiplier": "1",
+            "flush_volumes_matrix": ["0","280","280","280","0","280","280","280","0"]{set}}}"#
+    );
+    let overrides = Overrides {
+        settings: Settings::from_json(&set).unwrap(),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), chosen, &overrides).unwrap();
+    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+    let notes = sliced.notes().cloned().collect();
+    (String::from_utf8(gcode.text).unwrap(), notes)
+}
+
+/// The filament laid by the tower's own moves, in mm.
+fn on_the_tower(text: &str) -> f64 {
+    let mut tower = false;
+    let mut laid = 0.0;
+    for line in text.lines() {
+        if let Some(kind) = line.strip_prefix("; FEATURE: ") {
+            tower = kind == "Prime tower";
+        } else if tower && line.starts_with("G1 X") {
+            let e = line.split(" E").nth(1).and_then(|e| e.split(' ').next());
+            laid += e
+                .and_then(|e| e.parse::<f64>().ok())
+                .unwrap_or(0.0)
+                .max(0.0);
+        }
+    }
+    laid
+}
+
+/// The filament the change G-code flushes on its own, in mm.
+fn flushed(text: &str) -> f64 {
+    let mut on = false;
+    let mut fed = 0.0;
+    for line in text.lines() {
+        match line.trim() {
+            "; FLUSH_START" => on = true,
+            "; FLUSH_END" => on = false,
+            line if on && line.starts_with("G1 E") => {
+                let e = line[4..].split(' ').next();
+                fed += e.and_then(|e| e.parse::<f64>().ok()).unwrap_or(0.0);
+            }
+            _ => {}
+        }
+    }
+    fed
+}
+
+/// The value a setting has in the G-code's own list of them.
+fn stated<'a>(text: &'a str, key: &str) -> &'a str {
+    let head = format!("; {key} = ");
+    (text.lines())
+        .find_map(|line| line.strip_prefix(&head))
+        .unwrap()
+}
+
+#[test]
+fn the_tower_takes_the_flush_and_the_change_flushes_nothing() {
+    const ON: &str = r#", "flush_into_prime_tower": "1""#;
+    let (off, _) = slice(&x1c(), "");
+    let (on, notes) = slice(&x1c(), ON);
+    // Two changes, 280 mm³ each: 116.4 mm of filament, all but what the
+    // change G-code pushes with nothing to flush.
+    let less = flushed(&off) - flushed(&on);
+    assert!(less > 2.0 * 116.4 * 0.95, "{less}");
+    let more = on_the_tower(&on) - on_the_tower(&off);
+    assert!(more > 2.0 * 116.4 * 0.95, "{more}");
+    assert!(!notes.iter().any(|note| note.contains("flush_into_prime")));
+    // The X1's firmware flushes nothing of its own: the volumes stand.
+    assert!(stated(&on, "flush_volumes_matrix").starts_with("0,280,280"));
+
+    // The H2S's does, by the volumes it reads.
+    let (off, _) = slice(&h2s(), "");
+    let (on, _) = slice(&h2s(), ON);
+    assert!(stated(&off, "flush_volumes_matrix").contains("280"));
+    assert_eq!(stated(&on, "flush_volumes_matrix"), "0,0,0,0,0,0,0,0,0");
+    assert!(on_the_tower(&on) > on_the_tower(&off) + 2.0 * 116.4 * 0.95);
+}
+
+#[test]
+fn the_tower_s_layers_with_no_change_are_laid_as_one() {
+    let visits = |text: &str| text.matches("; FEATURE: Prime tower").count();
+    let (off, _) = slice(&x1c(), r#", "layer_height": "0.1""#);
+    let (on, notes) = slice(
+        &x1c(),
+        r#", "layer_height": "0.1", "wipe_tower_sparse_layers_combination": "1""#,
+    );
+    assert!(
+        visits(&on) + 8 < visits(&off),
+        "{} {}",
+        visits(&on),
+        visits(&off)
+    );
+    // Two layers of 0.1 mm go into the 0.28 mm the nozzle lays at most.
+    assert!(on.contains("; LAYER_HEIGHT: 0.2\n"));
+    assert!(!notes.iter().any(|note| note.contains("sparse_layers")));
+}
+
+#[test]
+fn every_filament_is_loaded_on_the_first_layer() {
+    // The tools taken up before the second layer.
+    let first = |text: &str| -> Vec<String> {
+        let start = text.find("; CHANGE_LAYER").unwrap();
+        let end = start + 1 + text[start + 1..].find("; CHANGE_LAYER").unwrap();
+        (text[start..end].lines())
+            .filter(|line| ["T0", "T1", "T2"].contains(line))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (off, _) = slice(&h2s(), "");
+    let (on, notes) = slice(&h2s(), r#", "preload_all_filaments": "1""#);
+    assert!(first(&off).is_empty(), "{:?}", first(&off));
+    // Filaments 2 and 3 first, and the layer's own last.
+    assert_eq!(first(&on).last().map(String::as_str), Some("T0"));
+    assert_eq!(first(&on).len(), 2, "{:?}", first(&on));
+    assert!(!notes.iter().any(|note| note.contains("preload")));
+}

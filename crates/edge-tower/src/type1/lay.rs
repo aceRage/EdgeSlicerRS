@@ -1075,18 +1075,15 @@ impl Layer<'_> {
             .filaments
             .get(tool)
             .map_or(0.0, |f| f.run_in_distance);
-        let alpha = f64::from(self.settings.rotation) * std::f64::consts::PI / 180.0;
         let shift = (
             self.plan.rib_offset.0,
             self.y_shift + self.plan.rib_offset.1,
         );
         let origin = self.plan.origin;
         let to_bed = |p: V2| -> (f64, f64) {
-            let (x, y) = (f64::from(p.0 + shift.0), f64::from(p.1 + shift.1));
-            let (sin, cos) = alpha.sin_cos();
             (
-                ((x * cos - y * sin) as f32 + origin.0) as f64,
-                ((x * sin + y * cos) as f32 + origin.1) as f64,
+                f64::from(p.0 + shift.0 + origin.0),
+                f64::from(p.1 + shift.1 + origin.1),
             )
         };
         let along = match self.settings.shared_bed {
@@ -1193,6 +1190,7 @@ impl Layer<'_> {
         writer.append("G4 S0\n");
         self.current_tool = new_tool;
         let reheats = !first_layer && !solid;
+        let fed_before = writer.fed;
         let after_nozzle_change = nozzle_change
             .as_ref()
             .is_some_and(|nc| !nc.gcode.is_empty());
@@ -1204,6 +1202,15 @@ impl Layer<'_> {
             reheats,
             after_nozzle_change,
         );
+        // The rows end with the change's block: what of the flush they did
+        // not take is flushed by the change's G-code after all.
+        let area = (self.settings.filaments.get(new_tool)).map_or(1.0, |f| f.area);
+        let purge_volume = purge_volume
+            + chute_remainder(
+                planned.tower_prime,
+                planned.tower_flush,
+                (writer.fed - fed_before) * area,
+            );
         writer.append("; WIPE_TOWER_END\n");
         if self.settings.speed_backup {
             writer.append("M220 R\n");
@@ -1633,6 +1640,17 @@ impl Layer<'_> {
     }
 }
 
+/// What of a flush of `flush` mm³ meant for the tower, on top of the
+/// `prime` it is primed with, is left for the change's G-code where the
+/// tower laid `laid`: nothing below 1 mm³ (`chute_flush_remainder`).
+fn chute_remainder(prime: f32, flush: f32, laid: f32) -> f32 {
+    if flush <= 0.0 {
+        return 0.0;
+    }
+    let missing = (prime + flush - laid).clamp(0.0, flush);
+    if missing < 1.0 { 0.0 } else { missing }
+}
+
 /// The outline as the reference's offset takes it (clipper.cpp
 /// `ClipperOffset::AddPath` with `ShortestEdgeLength`, ClipperUtils.cpp
 /// `raw_offset`): corners closer than 0.005 of the offset to the last one
@@ -1967,6 +1985,7 @@ mod tests {
                     old: index % 2,
                     new: 1 - index % 2,
                     purge_volume: 100.0,
+                    tower_flush: 0.0,
                     nozzle_change: None,
                 }],
             })
@@ -1986,6 +2005,27 @@ mod tests {
         // (The ironing at the start runs at the first row's speed.)
         feeds.dedup();
         feeds
+    }
+
+    #[test]
+    fn what_the_tower_did_not_take_of_a_flush_goes_down_the_chute() {
+        // Nothing asked of it, all of it laid, 20 mm³ short, less than 1 mm³
+        // short, and never more than the flush itself.
+        assert_eq!(super::chute_remainder(45.0, 0.0, 0.0), 0.0);
+        assert_eq!(super::chute_remainder(45.0, 90.0, 140.0), 0.0);
+        assert_eq!(super::chute_remainder(45.0, 90.0, 115.0), 20.0);
+        assert_eq!(super::chute_remainder(45.0, 90.0, 134.5), 0.0);
+        assert_eq!(super::chute_remainder(45.0, 90.0, 10.0), 90.0);
+        let s = settings("");
+        let mut given = layers(6);
+        for layer in &mut given {
+            layer.changes[0].purge_volume = 0.0;
+            layer.changes[0].tower_flush = 90.0;
+        }
+        let planned = plan(&s, &given, 0).unwrap();
+        for visit in lay(&planned, &s).unwrap().iter().flatten() {
+            assert_eq!(visit.purge_volume, 0.0);
+        }
     }
 
     #[test]
@@ -2137,6 +2177,7 @@ mod tests {
             old,
             new,
             purge_volume: 0.0,
+            tower_flush: 0.0,
             nozzle_change: None,
         };
         let input: Vec<LayerIn> = (0..20)
@@ -2189,12 +2230,14 @@ mod tests {
                 old: new,
                 new: old,
                 purge_volume: 30.0,
+                tower_flush: 0.0,
                 nozzle_change: None,
             },
             ChangeIn {
                 old,
                 new,
                 purge_volume: 77.0,
+                tower_flush: 0.0,
                 nozzle_change: None,
             },
         ];
@@ -2437,6 +2480,7 @@ mod tests {
             old,
             new,
             purge_volume: 0.0,
+            tower_flush: 0.0,
             nozzle_change: None,
         };
         let input: Vec<LayerIn> = (0..20)

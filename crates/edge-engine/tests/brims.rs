@@ -36,6 +36,11 @@ fn blocks(dir: &Path, at: &[f32]) -> Model {
 /// Sliced for a Snapmaker U1 with PLA, its presets as shipped but for
 /// `set`; or why it was refused.
 fn slice(model: &Model, set: &str) -> Result<Sliced, String> {
+    slice_placed(model.place(None).unwrap(), set)
+}
+
+/// As [`slice`], of what a model puts on the bed.
+fn slice_placed(placed: edge_engine::Loaded, set: &str) -> Result<Sliced, String> {
     let profiles: PathBuf =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
     let vendor = Vendor::open(&profiles, "Snapmaker").unwrap();
@@ -52,7 +57,7 @@ fn slice(model: &Model, set: &str) -> Result<Sliced, String> {
         settings: Settings::from_json(set).unwrap(),
         ..Overrides::default()
     };
-    edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
+    edge_engine::prepare(placed, &chosen, &overrides)
         .and_then(|job| edge_engine::slice(job, &Unwatched))
         .map_err(|error| error.to_string())
 }
@@ -181,4 +186,225 @@ fn a_shield_goes_up_to_the_top_round_everything() {
     let refused = slice(&model, &set(r#", "print_sequence": "by object""#));
     let refused = refused.err().unwrap();
     assert!(refused.starts_with("draft_shield"), "{refused}");
+}
+
+/// The least and greatest x of each skirt loop of a layer, in order.
+fn skirts(sliced: &Sliced, layer: usize) -> Vec<(f64, f64)> {
+    let mut found: Vec<(f64, f64)> = (of(sliced, layer, Role::Skirt).iter())
+        .map(|line| {
+            (points(&[*line]).iter()).fold((f64::MAX, f64::MIN), |(lo, hi), (x, _)| {
+                (lo.min(*x), hi.max(*x))
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found
+}
+
+#[test]
+fn each_object_has_a_skirt_of_its_own_unless_two_would_meet() {
+    let dir = tempfile::tempdir().unwrap();
+    // The first two are 6 mm apart, the third 80 mm further on.
+    let model = blocks(dir.path(), &[60.0, 78.0, 170.0]);
+    let set = |more: &str| {
+        format!(
+            r#"{{"brim_type": "no_brim", "skirt_loops": "2", "skirt_distance": "3",
+                "skirt_height": "2", "draft_shield": "disabled", "min_skirt_length": "0"{more}}}"#
+        )
+    };
+    let whole = slice(&model, &set(r#", "skirt_type": "combined""#)).unwrap();
+    assert_eq!(skirts(&whole, 0).len(), 2);
+    assert_eq!(skirts(&whole, 1).len(), 2);
+    let each = slice(&model, &set(r#", "skirt_type": "perobject""#)).unwrap();
+    let first = skirts(&each, 0);
+    assert_eq!(first.len(), 4, "{first:?}");
+    // Two loops round the first two together, 30 mm across, and two round
+    // the third, 12 mm; 3 mm off, and a line more for the outer.
+    for ((lo, hi), wide) in first.iter().zip([30.0, 30.0, 12.0, 12.0]) {
+        let off = (hi - lo - wide) / 2.0;
+        assert!((3.0..4.0).contains(&off), "{first:?}");
+    }
+    assert!(first[1].1 < first[2].0, "{first:?}");
+    // The same above, on as many layers as the skirt is high.
+    assert_eq!(skirts(&each, 1).len(), 4);
+    assert_eq!(skirts(&each, 2).len(), 0);
+    // More loops where a length is asked for: a skirt of 20 mm of filament
+    // round the small one takes more of them than round the two.
+    let long = slice(
+        &model,
+        &set(r#", "skirt_type": "perobject", "min_skirt_length": "20""#),
+    );
+    let long = long.unwrap();
+    let on_bed = skirts(&long, 0);
+    let near = on_bed.iter().filter(|(lo, _)| *lo < 100.0).count();
+    let far = on_bed.len() - near;
+    assert!(near > 2 && far > near, "{on_bed:?}");
+    // Written once a layer, one skirt after the other.
+    let text = String::from_utf8(long.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap();
+    assert_eq!(text.matches(";TYPE:Skirt").count(), 2);
+}
+
+#[test]
+fn printed_object_by_object_each_skirt_goes_with_its_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = r#"{"brim_type": "no_brim", "skirt_loops": "1", "skirt_distance": "3",
+        "skirt_height": "1", "skirt_type": "perobject", "print_sequence": "by object"}"#;
+    let apart = blocks(dir.path(), &[40.0, 200.0]);
+    let sliced = slice(&apart, set).unwrap();
+    let text = String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap();
+    let places: Vec<usize> = (text.match_indices(";TYPE:Skirt"))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(places.len(), 2);
+    // Each with its object: the first is done before the second's skirt.
+    let between = &text[places[0]..places[1]];
+    assert!(between.contains(";TYPE:Outer wall") && between.contains(";TYPE:Top surface"));
+    // Too near for a skirt between them: refused, in the reference's words.
+    let near = blocks(dir.path(), &[60.0, 78.0]);
+    assert!(slice(&near, set).is_err());
+}
+
+/// The object whose copy is nearest this x, given settings of its own.
+fn own(model: &mut Model, x: f64, key: &str, value: &str) {
+    let object = (model.objects().iter())
+        .find(|object| {
+            let copy = object.copies()[0].id();
+            let low = model.in_scene(Some(&U1), copy).unwrap().1.unwrap()[0][0];
+            (low - x).abs() < 1.0
+        })
+        .unwrap_or_else(|| panic!("nothing at {x}"))
+        .id();
+    let set = [(key.to_owned(), Some(value.to_owned()))];
+    model.set_object_settings(Some(&U1), object, &set).unwrap();
+}
+
+/// Where the first loop of each skirt on the first layer starts, in the
+/// G-code: the end of the way there.
+fn skirt_starts(sliced: &Sliced) -> Vec<(f64, f64)> {
+    let text = String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap();
+    let word = |line: &str, letter: char| {
+        (line.split_whitespace())
+            .find_map(|word| word.strip_prefix(letter))
+            .and_then(|number| number.parse::<f64>().ok())
+    };
+    let (mut at, mut found) = ((0.0, 0.0), Vec::new());
+    let (mut skirt, mut begun) = (false, false);
+    for line in text.lines() {
+        if let Some(kind) = line.strip_prefix(";TYPE:") {
+            (skirt, begun) = (kind == "Skirt", false);
+        } else if line.starts_with("G1 ") {
+            let to = (
+                word(line, 'X').unwrap_or(at.0),
+                word(line, 'Y').unwrap_or(at.1),
+            );
+            let lays = to != at && word(line, 'E').is_some_and(|feed| feed > 0.0);
+            if lays && skirt && !begun {
+                found.push(at);
+                begun = true;
+            }
+            at = to;
+        }
+    }
+    found
+}
+
+#[test]
+fn each_object_says_where_its_skirt_starts_and_how_much_its_brim_lays() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = blocks(dir.path(), &[60.0, 170.0]);
+    let set = r#"{"brim_type": "no_brim", "skirt_loops": "1", "skirt_distance": "3",
+        "skirt_height": "1", "draft_shield": "disabled", "min_skirt_length": "0",
+        "skirt_type": "perobject", "skirt_start_angle": "0", "print_sequence": "by object"}"#;
+    // Straight out in x from the middle of each, between two corners. The
+    // blocks stand in the middle of the bed, at 74.5 and 184.5 mm.
+    let plate = skirt_starts(&slice(&model, set).unwrap());
+    assert_eq!(plate.len(), 2, "{plate:?}");
+    let off = plate[0].0 - 86.5;
+    assert!((3.0..4.0).contains(&off), "{plate:?}");
+    for ((x, y), right) in plate.iter().zip([86.5, 196.5]) {
+        assert!((x - right - off).abs() < 0.01, "{plate:?}");
+        assert!((y - 136.0).abs() < 0.01, "{plate:?}");
+    }
+    // The second one's own is up in y; the first keeps the plate's.
+    own(&mut model, 184.5, "skirt_start_angle", "90");
+    let sliced = slice(&model, set).unwrap();
+    let each = skirt_starts(&sliced);
+    assert_eq!(each[0], plate[0]);
+    let (x, y) = each[1];
+    assert!((x - 190.5).abs() < 0.01, "{each:?}");
+    assert!((y - 142.0 - off).abs() < 0.01, "{each:?}");
+    assert!(!(sliced.notes()).any(|note| note.starts_with("skirt_start_angle")));
+
+    // A plate's own takes the place of the process's, and an object's own
+    // counts before both (Plater.cpp lays the plate's config over the
+    // process's, PrintApply.cpp the object's over the outcome).
+    let mut placed = model.place(None).unwrap();
+    placed
+        .plate_settings
+        .insert("skirt_start_angle", edge_config::Value::One("180".into()));
+    let of_plate = skirt_starts(&slice_placed(placed, set).unwrap());
+    assert!((of_plate[0].0 - (74.5 - off)).abs() < 0.01, "{of_plate:?}");
+    assert!((of_plate[0].1 - 136.0).abs() < 0.01, "{of_plate:?}");
+    assert_eq!(of_plate[1], each[1]);
+
+    // Half the brim on the second: a quarter less in all.
+    let set = r#"{"brim_type": "outer_only", "brim_width": "4", "skirt_loops": "0"}"#;
+    let brim = |model: &Model| -> f64 {
+        let sliced = slice(model, set).unwrap();
+        assert!(
+            !sliced
+                .notes()
+                .any(|note| note.starts_with("brim_flow_ratio"))
+        );
+        let text = String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text);
+        let text = text.unwrap();
+        let mut laid = 0.0;
+        for part in text.split(";TYPE:Brim\n").skip(1) {
+            let part = part.split(";TYPE:").next().unwrap();
+            laid += (part.lines().filter(|line| line.starts_with("G1 X")))
+                .filter_map(|line| {
+                    line.split(" E")
+                        .nth(1)?
+                        .split(' ')
+                        .next()?
+                        .parse::<f64>()
+                        .ok()
+                })
+                .filter(|feed| *feed > 0.0)
+                .sum::<f64>();
+        }
+        laid
+    };
+    let whole = brim(&model);
+    own(&mut model, 184.5, "brim_flow_ratio", "0.5");
+    let less = brim(&model);
+    assert!(
+        whole > 1.0 && (less / whole - 0.75).abs() < 0.01,
+        "{less} of {whole}"
+    );
+}
+
+/// Whether copies printed one after another clear the head goes by how
+/// they were placed: a plate arranged with just the room it needs is not
+/// refused for a filament that shrinks, for which each is made larger.
+#[test]
+fn copies_that_clear_one_another_do_so_made_larger_for_shrinkage() {
+    let dir = tempfile::tempdir().unwrap();
+    let shrinks = r#"{"print_sequence": "by object", "brim_type": "no_brim",
+        "filament_shrink": ["98%", "98%", "98%", "98%"]}"#;
+    // A U1's head is 72.5 mm across.
+    let clear = slice(&blocks(dir.path(), &[60.0, 144.4]), shrinks).unwrap();
+    let walls = clear.layers[2].regions.iter();
+    let reach = walls
+        .flat_map(|region| &region.contour.points)
+        .fold((i64::MAX, i64::MIN), |(lo, hi), at| {
+            (lo.min(at.x), hi.max(at.x))
+        });
+    let wide = unscaled(reach.1 - reach.0);
+    assert!(
+        (wide - 96.4 - 12.0 * (1.0 / 0.98 - 1.0)).abs() < 0.01,
+        "{wide}"
+    );
+    let near = slice(&blocks(dir.path(), &[60.0, 142.0]), shrinks);
+    assert!(near.is_err_and(|error| error.contains("too close to others")));
 }

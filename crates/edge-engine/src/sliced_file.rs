@@ -419,7 +419,18 @@ impl Model {
         plate: Option<u32>,
         pictures: BTreeMap<u32, Pictures>,
     ) -> Result<Saved, Failure> {
-        let (text, settings) = self.saving_text(saving)?;
+        let (mut text, settings) = self.saving_text(saving)?;
+        // Where every plate's flush went into its prime tower, on a printer
+        // whose firmware would flush by the file's volumes as well
+        // (Plater.cpp `export_3mf`).
+        if !slices.is_empty()
+            && slices.iter().all(|slice| slice.sliced.flushes_zeroed)
+            && let Some(settings) = &settings
+        {
+            let mut zeroed = settings.clone();
+            edge_3mf::zero_flush_volumes(&mut zeroed);
+            text = Some(edge_3mf::settings_text(&zeroed));
+        }
         let project = self.as_project(None, settings.as_ref());
         let identify = edge_3mf::identify_numbers(&project);
         let filaments = settings

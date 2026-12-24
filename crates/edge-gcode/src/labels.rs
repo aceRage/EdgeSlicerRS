@@ -19,12 +19,12 @@
 //! a change of filament. On a plate of several copies in several filaments,
 //! or with a prime tower, the blocks are kept neutral ([`Neutral`]).
 
-use edge_extrusion::ExtrusionLoop;
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath};
 use edge_geom::{Point2, unscaled};
 use edge_template::stream_double;
 
 use crate::copy_order;
-use crate::settings::{Labelling, ObjectLabel};
+use crate::settings::{Labelling, ObjectLabel, Plate};
 
 /// GCode.cpp `sanitize_instance_name`: each run of the characters
 /// `[ !@#$%^&*()=+[]{};:",']` made one underscore, and one underscore
@@ -334,6 +334,68 @@ pub(crate) fn owner(labels: &[ObjectLabel], point: Point2) -> usize {
             })
             .map_or(0, |(at, _)| at)
     })
+}
+
+/// How far a point lies from a copy's outline, in units, squared; nothing
+/// inside it.
+fn away(hull: &[Point2], point: Point2) -> f64 {
+    if in_hull(hull, point) {
+        return 0.0;
+    }
+    (0..hull.len())
+        .map(|at| {
+            let (a, b) = (hull[at], hull[(at + 1) % hull.len()]);
+            let (ex, ey) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+            let (px, py) = ((point.x - a.x) as f64, (point.y - a.y) as f64);
+            let long = ex * ex + ey * ey;
+            let along = if long > 0.0 {
+                ((px * ex + py * ey) / long).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (px - along * ex).powi(2) + (py - along * ey).powi(2)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+impl Plate {
+    /// The share of its plastic a loop of brim is laid with, where an object
+    /// sets one: its object's (GCode.cpp `_extrude`, `brim_flow_ratio`, with
+    /// the settings of the object whose brim is laid). A brim round several
+    /// is the largest one's; there the one the head comes to first.
+    pub(crate) fn brim_flow_of(&self, brim: &ExtrusionLoop) -> Option<f64> {
+        if self.brim_flow.is_empty() {
+            return None;
+        }
+        let round = (self.labels.iter().enumerate())
+            .filter(|(_, label)| crate::inside::within(&brim.polygon, middle(label)))
+            .max_by_key(|(at, label)| (hull_area(&label.hull), std::cmp::Reverse(*at)))
+            .map(|(at, _)| at);
+        let at = match round {
+            Some(at) => at,
+            None => self.nearest(*brim.polygon.points.first()?)?,
+        };
+        self.brim_flow.get(at).copied()
+    }
+
+    /// The same of a stretch of brim cut out by the wall it lies nearest
+    /// (`brim_filament_source`). The reference lays those with whichever
+    /// object's settings it used last.
+    pub(crate) fn brim_flow_at(&self, brim: &ExtrusionPath) -> Option<f64> {
+        if self.brim_flow.is_empty() {
+            return None;
+        }
+        let middle = brim.points.get(brim.points.len() / 2)?;
+        self.brim_flow.get(self.nearest(*middle)?).copied()
+    }
+
+    /// The copy whose outline is nearest a point.
+    fn nearest(&self, point: Point2) -> Option<usize> {
+        (self.labels.iter().enumerate())
+            .map(|(at, label)| (away(&label.hull, point), at))
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, at)| at)
+    }
 }
 
 /// The copy a brim loop belongs to: the one copy it goes round; none for
