@@ -688,13 +688,18 @@ const PLATE_WIDE: [&str; 4] = [
 
 /// What is done to a region's outline and lines by its own settings
 /// outside the stages above: its round holes made polyholes
-/// (`crate::holes`), its overhangs made printable (`crate::printable`).
-const SHAPED_BY_REGION: [&str; 5] = [
+/// (`crate::holes`), its overhangs made printable (`crate::printable`),
+/// how many layers colour painted on its faces goes through
+/// (`crate::paint::shells`), and whether it takes any.
+const SHAPED_BY_REGION: [&str; 8] = [
+    "bottom_color_penetration_layers",
     "hole_to_polyhole",
     "hole_to_polyhole_max_edges",
     "hole_to_polyhole_threshold",
     "hole_to_polyhole_twisted",
     "make_overhang_printable",
+    "override_paint",
+    "top_color_penetration_layers",
 ];
 
 /// What a region is contoured in height by (`crate::contour`), beside
@@ -904,6 +909,7 @@ pub(crate) fn lay_over(
 impl Regions {
     /// The key of the region printed in `filament` with `overrides` over
     /// the plate's settings: the filament itself when there are none.
+    #[cfg(test)]
     pub(crate) fn key(
         &mut self,
         plate: &Settings,
@@ -1110,6 +1116,41 @@ impl Regions {
         made
     }
 
+    /// The region that what is painted in `colour` over region `key` is
+    /// printed as: the same settings, in the paint's filament but for what
+    /// keeps its own (`crate::features::Features::painted`). A region that
+    /// overrides the paint (`override_paint`, "Override paint" on a
+    /// modifier) keeps all that is its own (PrintApply.cpp
+    /// `paint_targets_parent_region`).
+    pub(crate) fn painted(
+        &mut self,
+        key: usize,
+        plate: &Settings,
+        colour: usize,
+        own_sparse: bool,
+    ) -> usize {
+        let settings = self.own(key).map_or(plate, |region| &region.settings);
+        if settings.flag("override_paint").ok().flatten() == Some(true) {
+            return key;
+        }
+        let mut overrides = self.overrides(key);
+        let features = self.features(key).painted(colour, own_sparse);
+        features.store(&mut overrides);
+        let home = self.home(key);
+        let made = self.key_in(plate, colour, &overrides, home);
+        if let Some(homes) = self.homes.get(&key).cloned() {
+            self.homes.entry(made).or_default().extend(homes);
+        }
+        made
+    }
+
+    /// The regions something of `object` (its place on the plate) is in.
+    pub(crate) fn met_by(&self, object: usize) -> impl Iterator<Item = usize> + '_ {
+        (self.homes.iter())
+            .filter(move |(_, homes)| homes.contains(&Some(object)))
+            .map(|(key, _)| *key)
+    }
+
     /// Sets down that `object` (its place on the plate; none for what is
     /// no object's) has something in region `key`.
     pub(crate) fn met(&mut self, key: usize, object: Option<usize>) {
@@ -1125,13 +1166,6 @@ impl Regions {
             (Some(a), Some(b)) => !a.is_disjoint(b),
             _ => true,
         }
-    }
-
-    /// Whether any region has settings of its own besides its features'
-    /// filaments.
-    pub(crate) fn any_settings(&self) -> bool {
-        (self.own.iter().flat_map(|own| own.overrides.keys()))
-            .any(|key| !crate::features::KEYS.contains(&key.as_str()))
     }
 
     /// Whether any region has settings of its own.
@@ -1284,7 +1318,14 @@ const LAYERING_FOLLOWED: [&str; 2] = ["layer_height", "precise_z_height"];
 /// PrintObject.cpp), and how fast its supports are laid as they are
 /// written (GCode.cpp `extrude_support`). The settings its supports are
 /// made by come with them ([`support_keys`]).
-const OBJECT_WIDE: [&str; 24] = [
+const OBJECT_WIDE: [&str; 30] = [
+    // How deep the colours painted on it go (`crate::paint`).
+    "mmu_segmented_region_interlocking_depth",
+    "paint_depth_mm",
+    "paint_depth_mode",
+    "paint_depth_solid_interfaces",
+    "paint_depth_walls",
+    "paint_infill_override",
     "circle_compensation_manual_offset",
     // What a support line is laid with, beside its speeds.
     "default_acceleration",

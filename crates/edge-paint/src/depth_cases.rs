@@ -68,10 +68,12 @@ impl Case {
             top: Shell {
                 layers: 0,
                 thickness: 0.0,
+                penetration: 0,
             },
             bottom: Shell {
                 layers: 0,
                 thickness: 0.0,
+                penetration: 0,
             },
         }
     }
@@ -282,10 +284,12 @@ fn a_painted_top_claims_its_shell_by_thickness_in_thin_layers() {
         top: Shell {
             layers: 4,
             thickness: 0.6,
+            penetration: 0,
         },
         bottom: Shell {
             layers: 3,
             thickness: 0.0,
+            penetration: 0,
         },
         ..Case::new(Mode::Unlimited)
     };
@@ -311,10 +315,12 @@ fn a_flat_painted_top_stops_at_its_shell_under_a_bounded_depth() {
         top: Shell {
             layers: 4,
             thickness: 0.6,
+            penetration: 0,
         },
         bottom: Shell {
             layers: 3,
             thickness: 0.0,
+            penetration: 0,
         },
         ..Case::new(Mode::Walls)
     };

@@ -877,6 +877,68 @@ fn compensate_size(
     Ok(())
 }
 
+/// [`compensate_size`] for all of a layer but the islands `painted` objects
+/// lie on, which stay as modelled (PrintObjectSlice.cpp
+/// `drop_xy_compensation`, object by object there).
+fn compensate_beside(
+    layer: &mut edge_slice::LayerRegions,
+    painted: &[ExPolygon],
+    contour: i64,
+    hole: i64,
+) -> Result<(), edge_clip::ClipError> {
+    let split = |pieces: Vec<ExPolygon>, by: &[ExPolygon]| {
+        let (mut held, mut free) = (Vec::new(), Vec::new());
+        for piece in pieces {
+            match kept_inside(std::slice::from_ref(&piece), by)?.is_empty() {
+                true => free.push(piece),
+                false => held.push(piece),
+            }
+        }
+        Ok::<_, edge_clip::ClipError>((held, free))
+    };
+    let (held, free) = split(std::mem::take(&mut layer.regions), painted)?;
+    if held.is_empty() {
+        layer.regions = free;
+        return compensate_size(layer, contour, hole);
+    }
+    if free.is_empty() {
+        layer.regions = held;
+        return Ok(());
+    }
+    let mut rest = edge_slice::LayerRegions {
+        z: layer.z,
+        regions: free,
+        by_filament: Vec::new(),
+        cut_by_filament: Vec::new(),
+        open_chains: 0,
+    };
+    let mut stay = Vec::with_capacity(layer.by_filament.len());
+    for (key, own) in layer.by_filament.drain(..) {
+        let (own, theirs) = split(own, &held)?;
+        if !theirs.is_empty() {
+            rest.by_filament.push((key, theirs));
+        }
+        stay.push((key, own));
+    }
+    compensate_size(&mut rest, contour, hole)?;
+    // Grown, they stop at what is painted.
+    let clear = |own: Vec<ExPolygon>| match kept_inside(&own, &held)?.is_empty() {
+        true => Ok(own),
+        false => edge_clip::difference(&own, &held),
+    };
+    let mut theirs: std::collections::BTreeMap<_, _> = rest.by_filament.into_iter().collect();
+    for (key, mut own) in stay {
+        own.extend(clear(theirs.remove(&key).unwrap_or_default())?);
+        if !own.is_empty() {
+            layer.by_filament.push((key, own));
+        }
+    }
+    let mut regions = clear(rest.regions)?;
+    regions.splice(0..0, held);
+    layer.regions = regions;
+    Ok(())
+}
+
 /// What each of `regions` has inside `within`, region by region, so that
 /// they stay in their order.
 fn kept_inside(
@@ -970,6 +1032,21 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let first_layer_sequence = loaded.first_layer_sequence;
     let custom_gcode = loaded.custom_gcode;
     let mut own = loaded.own;
+    // "Override paint" means something over colour painted alone: on an
+    // object without any it would only part the walls at a modifier's
+    // outline (PrintApply.cpp `modifier_region_config`).
+    for object in &mut own {
+        if painted
+            .iter()
+            .any(|painted| painted.object == Some(object.object))
+        {
+            continue;
+        }
+        (object.volumes.iter_mut().map(|volume| &mut volume.settings))
+            .chain(object.ranges.iter_mut().map(|range| &mut range.settings))
+            .chain([&mut object.settings])
+            .for_each(|settings| settings.retain(|(key, _)| key != "override_paint"));
+    }
     let (min, max) = loaded.bounds;
 
     // Nozzles of two sizes: a first layer only the larger prints on the bed
@@ -1710,10 +1787,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // Read whether or not anything is painted: how deep paint goes is a
         // setting a print follows, with paint or without.
         let wall_params = walls.params(layer_height, false)?;
-        let (paint, forced_interfaces, notes) = crate::paint::settings(
+        let asked = crate::paint::settings(
             settings,
-            &wall_params.outer,
-            &wall_params.inner,
+            (&wall_params.outer, &wall_params.inner),
+            &[],
             wall_params.arachne.is_none(),
             !painted.is_empty(),
         )?;
@@ -1724,9 +1801,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // object by object, for a painted object; here the plate is sliced as
         // one, and a bounded depth on a painted object makes every filament's
         // share on the plate its own shell.
-        let interfaces = forced_interfaces || settings.flag("interface_shells")? == Some(true);
+        let mut interfaces = asked.shells_apart || settings.flag("interface_shells")? == Some(true);
+        // Each painted object's own outline, layer by layer.
+        let mut painted_outlines: Vec<Vec<Vec<ExPolygon>>> = Vec::new();
         if !painted.is_empty() {
-            paint_notes = notes;
+            paint_notes.clone_from(&asked.notes);
             let z: Vec<[f64; 2]> = (0..planes.len())
                 .map(|index| {
                     let top = heights.top_of(index);
@@ -1734,56 +1813,113 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect();
             let base = body_keys.first().copied().unwrap_or(1);
-            // What a colour paints of an object some of whose features are
-            // in filaments of their own: weighed against its first part's.
-            // By object: the region it is cut from, and where each colour
-            // goes.
-            let mut weighed: Vec<(usize, std::collections::BTreeMap<usize, usize>)> =
+            // What a colour paints of an object with settings or feature
+            // filaments of its own is a region of its own: that of what it
+            // is painted over, in the painted filament (PrintApply.cpp, "add
+            // painting regions"). By object: the region it is cut from, and
+            // where each colour goes from each region.
+            let mut weighed: Vec<(usize, crate::paint::Becomes, edge_paint::PaintSettings)> =
                 Vec::with_capacity(painted.len());
             for object in painted {
-                let first = (bodies.iter())
-                    .position(|body| object.object.is_some() && body.object == object.object)
-                    .unwrap_or(0);
+                let its = |body: &&Body| object.object.is_some() && body.object == object.object;
+                let first = bodies.iter().position(|body| its(&body)).unwrap_or(0);
                 let from = body_keys.get(first).copied().unwrap_or(base);
-                let features = regions.features(from);
-                let own_sparse = match bodies.get(first) {
-                    Some(Body {
-                        part: Some((object, volume)),
-                        ..
-                    }) => {
-                        let (object, volume) = (&own[*object], &own[*object].volumes[*volume]);
+                // Whether the sparse infill has a filament chosen for it,
+                // part by part; what modifiers and height ranges make of a
+                // part goes by the object's first.
+                let own_sparse = |body: &Body| match body.part {
+                    Some((object, volume)) => {
+                        let (object, volume) = (&own[object], &own[object].volumes[volume]);
                         Features::own_sparse(
                             plate_settings,
                             (object.filament, &object.settings),
                             (volume.filament, &volume.settings),
                         )
                     }
-                    Some(body) => {
+                    None => {
                         let given = body.given.then_some(body.filament);
                         Features::own_sparse(plate_settings, (given, &[]), (None, &[]))
                     }
-                    None => false,
                 };
+                let of_first = bodies.get(first).is_some_and(own_sparse);
+                let mut under: std::collections::BTreeMap<usize, bool> = match bodies
+                    .get(first)
+                    .and_then(|body| body.part)
+                {
+                    Some((place, _)) => regions.met_by(place).map(|key| (key, of_first)).collect(),
+                    None => Default::default(),
+                };
+                under.insert(from, of_first);
+                for (body, key) in bodies.iter().zip(&body_keys).rev() {
+                    if its(&body) {
+                        under.insert(*key, own_sparse(body));
+                    }
+                }
+                // How far its paint goes is asked of its first part's
+                // settings, and of the walls of all it has.
+                let its_own = if under.keys().any(|key| regions.own(*key).is_some()) {
+                    let of = |key: usize| -> Result<_, Failure> {
+                        let theirs =
+                            (regions.own(key)).map_or(plate_settings, |region| &*region.settings);
+                        let params =
+                            WallSettings::from_settings(theirs)?.params(layer_height, false)?;
+                        Ok((theirs, params))
+                    };
+                    let (theirs, params) = of(from)?;
+                    let others = (under.keys().filter(|key| **key != from))
+                        .map(|key| of(*key).map(|(own, params)| (own, params.outer, params.inner)))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Some(crate::paint::settings(
+                        theirs,
+                        (&params.outer, &params.inner),
+                        &others,
+                        params.arachne.is_none(),
+                        true,
+                    )?)
+                } else {
+                    None
+                };
+                let asks = its_own.as_ref().unwrap_or(&asked);
+                interfaces |= asks.shells_apart;
+                for note in &asks.notes {
+                    if !paint_notes.contains(note) {
+                        paint_notes.push(note.clone());
+                    }
+                }
                 let colours: std::collections::BTreeSet<usize> = (object.facets.iter())
                     .map(|facet| usize::from(facet.filament))
                     .filter(|colour| *colour > 0)
                     .collect();
-                let mut becomes = std::collections::BTreeMap::new();
-                for colour in colours {
-                    let theirs = features.painted(colour, own_sparse);
-                    if !features.one() || theirs != Features::all_in(colour) {
-                        let mut overrides = Default::default();
-                        theirs.store(&mut overrides);
-                        becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
+                let (top, bottom) = crate::paint::shells(under.keys().map(|key| {
+                    (regions.own(*key)).map_or(plate_settings, |region| &*region.settings)
+                }))?;
+                let paint = edge_paint::PaintSettings {
+                    top,
+                    bottom,
+                    ..asks.paint
+                };
+                let keeps_fill = !asks.fills;
+                let mut becomes = crate::paint::Becomes::new();
+                for (under, own_sparse) in under {
+                    for &colour in &colours {
+                        let key = regions.painted(
+                            under,
+                            plate_settings,
+                            colour,
+                            own_sparse || keeps_fill,
+                        );
+                        if key != colour {
+                            becomes.insert((under, colour), key);
+                        }
                     }
                 }
-                weighed.push((from, becomes));
+                weighed.push((from, becomes, paint));
             }
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
                 .zip(&weighed)
-                .map(|(object, (from, _))| {
+                .map(|(object, (from, _, paint))| {
                     let own =
                         crate::paint::outlines(object, &planes, scaled(closing_radius), *from)
                             .map_err(|e| e.to_string())?;
@@ -1801,24 +1937,27 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map(|facet| usize::from(facet.filament))
                         .filter(|filament| *filament > 0)
                         .collect();
-                    used.push(*from);
+                    used.push(regions.filament(*from));
                     used.sort_unstable();
                     used.dedup();
                     let paint = edge_paint::PaintSettings {
                         run_scale: crate::paint::run_scale(settings, used)
                             .map_err(|e| e.to_string())?,
-                        ..paint
+                        ..*paint
                     };
-                    edge_paint::segment(&outlines, &planes, &z, &facets, &paint)
-                        .map_err(|e| e.to_string())
+                    let shares = edge_paint::segment(&outlines, &planes, &z, &facets, &paint)
+                        .map_err(|e| e.to_string())?;
+                    Ok((shares, own))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            let (shares, outlines): (Vec<_>, Vec<_>) = shares.into_iter().unzip();
+            painted_outlines = outlines;
             layers
                 .par_iter_mut()
                 .enumerate()
                 .try_for_each(|(index, layer)| {
                     let painted: Vec<_> = (shares.iter().zip(&weighed))
-                        .map(|(object, (_, becomes))| (object[index].as_slice(), becomes))
+                        .map(|(object, (_, becomes, _))| (object[index].as_slice(), becomes))
                         .collect();
                     crate::paint::apply(layer, &painted, base)
                 })?;
@@ -1836,11 +1975,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // it, the first to come keeping what two would both reach; shrinking
         // trims every share to the layer shrunk.
         //
-        // As the reference has it, none of it is done where colour is
-        // painted on: the two cannot be combined. Not as the reference: it
-        // leaves out the painted object only, and here everything on the
-        // plate is sliced together, so one painted object leaves the whole
-        // plate as modelled. A note says so.
+        // As the reference has it, none of it is done to an object with
+        // colour painted on: the two cannot be combined. A note says so.
         let xy_contour = settings.float("xy_contour_compensation")?.unwrap_or(0.0);
         let xy_hole = settings.float("xy_hole_compensation")?.unwrap_or(0.0);
         let mut size_notes = Vec::new();
@@ -1851,8 +1987,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     compensate_size(layer, contour, hole).map_err(|e| e.to_string())
                 })?;
             } else {
+                let (contour, hole) = (scaled(xy_contour), scaled(xy_hole));
+                (layers.par_iter_mut().enumerate()).try_for_each(|(index, layer)| {
+                    let painted: Vec<ExPolygon> = (painted_outlines.iter())
+                        .flat_map(|object| object[index].iter().cloned())
+                        .collect();
+                    compensate_beside(layer, &painted, contour, hole).map_err(|e| e.to_string())
+                })?;
                 size_notes.push(
-                    "xy_contour_compensation, xy_hole_compensation: not used on a plate with colour painted on it"
+                    "xy_contour_compensation, xy_hole_compensation: not used on an object with colour painted on it"
                         .to_owned(),
                 );
             }
@@ -4906,12 +5049,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 order_notes.push(note);
             }
         }
-    }
-    if regions.any_settings() && !painted.is_empty() {
-        order_notes.push(
-            "paint: colour painted on an object with settings of its own prints with the plate's settings"
-                .to_owned(),
-        );
     }
     // Everything on the plate is sliced as one, so travel that goes
     // round the walls takes a move from one object to another as it
@@ -8189,6 +8326,33 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// PrintObjectSlice.cpp `drop_xy_compensation`: a painted object stays
+    /// as modelled, and the others on its layer do not.
+    #[test]
+    fn a_painted_object_alone_keeps_its_size() {
+        let block = |x0: f64, x1: f64| ExPolygon {
+            contour: rect(x0, 0.0, x1, 20.0),
+            holes: Vec::new(),
+        };
+        let mut layer = edge_slice::LayerRegions {
+            z: 0.1,
+            regions: vec![block(0.0, 20.0), block(30.0, 50.0)],
+            by_filament: vec![
+                (1, vec![block(0.0, 10.0), block(30.0, 50.0)]),
+                (2, vec![block(10.0, 20.0)]),
+            ],
+            cut_by_filament: Vec::new(),
+            open_chains: 0,
+        };
+        compensate_beside(&mut layer, &[block(0.0, 20.0)], scaled(0.1), 0).unwrap();
+        assert_eq!(layer.regions[0], block(0.0, 20.0));
+        assert_eq!(layer.by_filament[1], (2, vec![block(10.0, 20.0)]));
+        assert_eq!(layer.by_filament[0].1[0], block(0.0, 10.0));
+        let other = |regions: &[ExPolygon]| area(&regions[1..]);
+        assert!((other(&layer.regions) - 20.2 * 20.2).abs() < 1e-3);
+        assert!((other(&layer.by_filament[0].1) - 20.2 * 20.2).abs() < 1e-3);
     }
 
     #[test]

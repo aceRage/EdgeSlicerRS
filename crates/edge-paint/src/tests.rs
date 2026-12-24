@@ -44,10 +44,12 @@ fn settings(top_layers: usize, bottom_layers: usize) -> PaintSettings {
         top: Shell {
             layers: top_layers,
             thickness: 0.0,
+            penetration: 0,
         },
         bottom: Shell {
             layers: bottom_layers,
             thickness: 0.0,
+            penetration: 0,
         },
         wall_width: scaled(0.5),
         wall_spacing: scaled(0.5),
