@@ -619,6 +619,33 @@ fn a_feature_the_process_names_a_filament_for_keeps_it_under_paint() {
     );
 }
 
+/// "Override paint" on a modifier is for the filament it names: with none
+/// it leaves the paint as it is, as in the reference (PrintObject.cpp
+/// `region_config_from_model_volume`). The reference's own test project: a
+/// cube with colour on it, and a modifier in filament 1.
+#[test]
+fn a_modifier_overrides_paint_only_with_a_filament_of_its_own() {
+    let laid = |name: &str, change: &dyn Fn(&mut Model, u64, u64)| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../reference/EdgeSlicer/tests/data")
+            .join(name);
+        let mut model = Model::open(&path).unwrap();
+        let object = model.objects()[0].id();
+        let modifier = model.objects()[0].shape().part_ids()[1];
+        change(&mut model, object, modifier);
+        lines_in(model.place(None).unwrap(), "{}")
+    };
+    let bare = |model: &mut Model, object: u64, modifier: u64| {
+        model
+            .set_part_filament(None, object, &[modifier], None)
+            .unwrap();
+    };
+    let as_it_is = |_: &mut Model, _: u64, _: u64| {};
+    let painted = laid("override_paint_off.3mf", &bare);
+    assert_eq!(laid("override_paint_on.3mf", &bare), painted);
+    assert_ne!(laid("override_paint_on.3mf", &as_it_is), painted);
+}
+
 /// What is painted on an object is weighed against its own filaments, not
 /// those of whichever object the plate has first.
 #[test]
