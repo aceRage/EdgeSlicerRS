@@ -179,10 +179,10 @@ pub struct Settings {
     /// ([`crate::TowerSettings::time_loops`]), given by who plans it: with
     /// them it stands on every layer too.
     pub time_loops: Option<usize>,
-    /// `enable_arc_fitting`, not for a rotated tower.
+    /// `enable_arc_fitting`. This tower is never turned
+    /// (`wipe_tower_rotation_angle` is 0 for it, PrintApply.cpp), so its
+    /// arcs stand.
     pub arc_fitting: bool,
-    /// `wipe_tower_rotation_angle`, in degrees.
-    pub rotation: f32,
     /// `prime_tower_feedrate_factor`, at least 0.01.
     pub feedrate_factor: f32,
     /// `extruder_printable_height` per extruder; 0 is no limit.
@@ -431,7 +431,6 @@ impl Settings {
         let combine_sparse = flag("wipe_tower_sparse_layers_combination", false)?
             && !skip_sparse
             && !timelapse_smooth;
-        let rotation = number("wipe_tower_rotation_angle", 0.0)? as f32;
         let prime_volume_mode = match config.text("prime_volume_mode") {
             None | Some("Default") => PrimeVolumeMode::Default,
             Some("Saving") => PrimeVolumeMode::Saving,
@@ -738,8 +737,7 @@ impl Settings {
             combine_sparse,
             smooth_timelapse: timelapse_smooth,
             time_loops: None,
-            arc_fitting: flag("enable_arc_fitting", false)? && rotation.abs() < 1e-4,
-            rotation,
+            arc_fitting: flag("enable_arc_fitting", false)?,
             feedrate_factor: (number("prime_tower_feedrate_factor", 1.0)? as f32).max(0.01),
             max_layer_heights: list("max_layer_height")?
                 .into_iter()

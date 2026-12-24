@@ -1075,18 +1075,15 @@ impl Layer<'_> {
             .filaments
             .get(tool)
             .map_or(0.0, |f| f.run_in_distance);
-        let alpha = f64::from(self.settings.rotation) * std::f64::consts::PI / 180.0;
         let shift = (
             self.plan.rib_offset.0,
             self.y_shift + self.plan.rib_offset.1,
         );
         let origin = self.plan.origin;
         let to_bed = |p: V2| -> (f64, f64) {
-            let (x, y) = (f64::from(p.0 + shift.0), f64::from(p.1 + shift.1));
-            let (sin, cos) = alpha.sin_cos();
             (
-                ((x * cos - y * sin) as f32 + origin.0) as f64,
-                ((x * sin + y * cos) as f32 + origin.1) as f64,
+                f64::from(p.0 + shift.0 + origin.0),
+                f64::from(p.1 + shift.1 + origin.1),
             )
         };
         let along = match self.settings.shared_bed {

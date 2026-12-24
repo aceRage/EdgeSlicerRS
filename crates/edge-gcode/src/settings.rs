@@ -339,6 +339,11 @@ pub struct PrintSettings {
     /// Set by the pipeline; none for no tower, Bambu Lab's tower, or a
     /// wall without gaps.
     pub tower_envelope: Option<[f64; 4]>,
+    /// How far the tower is turned about its corner, in radians, and where
+    /// along the way its rows run then the middle of it is, in mm from the
+    /// bed's origin (`wipe_tower_rotation_angle`); none where it stands
+    /// square to the bed.
+    pub tower_turned: Option<(f64, f64)>,
     /// The last filament unloaded over the prime tower once the print is
     /// done (`edge_tower::FinalPurge`); set by the pipeline.
     pub final_purge: Option<FinalPurge>,
@@ -887,6 +892,7 @@ impl Default for PrintSettings {
             min_layer_time_pause: 0.0,
             pause_park: crate::pause::Park::Away,
             tower_envelope: None,
+            tower_turned: None,
             final_purge: None,
             priming: None,
             filament_diameter: 1.75,
@@ -1879,6 +1885,7 @@ impl PrintSettings {
             min_layer_time_pause: settings.float("min_layer_time_pause")?.unwrap_or(0.0),
             pause_park,
             tower_envelope: None,
+            tower_turned: None,
             final_purge: None,
             priming: None,
             filament_diameter: number("filament_diameter", defaults.filament_diameter)?,

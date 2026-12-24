@@ -949,7 +949,6 @@ mod tests {
             "prime_tower_side_scrape_wall_gap",
             "prime_tower_tail_slowdown_volume",
             "prime_tower_tail_speed_factor",
-            "wipe_tower_cone_angle",
             "wipe_tower_interface_trigger",
             "z_hop_when_prime",
         ];
