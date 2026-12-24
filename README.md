@@ -927,8 +927,16 @@ Working:
   part, a modifier, a feature or paint in one prints each whole layer in
   the filament whose turn it is: by ratio, by a pattern (also wall by
   wall), by height, or as a gradient over the object's height. Adding or
-  deleting a filament moves the rows and what prints in them. Not done yet,
-  and said in a note: layers split into thinner ones (sublayers, Local-Z),
+  deleting a filament moves the rows and what prints in them. With
+  `enable_mixed_color_sublayer` (`crates/edge-engine/src/sublayers.rs`,
+  MixedSublayer.cpp) every layer has a thinner one of each filament over the
+  other, where the mix is painted, in a gradient of two, and with
+  `dithering_local_z_whole_objects` in any part: heights and filaments are
+  those of the reference, but the tool goes on from the last one, where with
+  a prime tower the reference goes back to its planned tool and makes about
+  a change more for each layer. Not done yet, and said in a note: Local-Z
+  layers, sublayers with layer heights of an object's own, object by object,
+  on printers with several nozzles for a filament or with contoured surfaces,
   pictures, component bias, surface indentation, a gradient over each part,
   and supports in turns. The desktop app lists them under the loaded
   filaments, makes and changes them, and offers them for objects, parts and
@@ -3084,7 +3092,6 @@ print is done the last filament is unloaded over it as there (its final
 purge: rammed on a layer of its own where the printer and filament ram and
 the print leaves room, otherwise at the print's height). A filament with no tool of its own (the fifth on a
 four-tool printer) is written as the reference writes it, with a warning.
-Filaments mixed from others are not read.
 
 Painted colours are a first working version. A project's `paint_color`
 is read, triangles cut up as the paint cuts them (a port of

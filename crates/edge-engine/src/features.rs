@@ -22,6 +22,7 @@ use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_infill::IronedSurface;
 
 use crate::regions::{Regions, StageSettings};
+use crate::sublayers::{Rise, loop_in, path_in, rises as rises_of};
 
 /// The settings that name a feature's filament.
 pub(crate) const KEYS: [&str; 7] = [
@@ -449,7 +450,10 @@ pub(crate) fn part_out(
     layers: &[edge_slice::LayerRegions],
     ironed: &[Vec<Vec<usize>>],
     turns: &crate::mixed::Turns<'_>,
-) {
+    sublayers: &crate::sublayers::Sublayers<'_>,
+    heights: &[f64],
+) -> crate::sublayers::Rises {
+    let mut rises = crate::sublayers::Rises::new();
     for slot in 0..slots.keys.len() {
         let key = slots.keys[slot];
         let features = regions.laid(key);
@@ -469,7 +473,11 @@ pub(crate) fn part_out(
         // Fill goes with the innermost wall where each wall has its own turns.
         let innermost = slots.stages[slot].walls.wall_loops.saturating_sub(1);
         let mut taken: BTreeMap<usize, Taken> = BTreeMap::new();
+        // And what is laid in thinner layers, with where in its layer.
+        let mut thinner: BTreeMap<usize, Taken> = BTreeMap::new();
+        let mut lies: BTreeMap<usize, Vec<Option<Rise>>> = BTreeMap::new();
         for index in 0..layers.len() {
+            let passes = |filament: usize| sublayers.at(regions, key, filament, index);
             let walls = &mut slots.walls_by[slot][index];
             let fills = &mut slots.fills_by[slot][index];
             let ironing: &[usize] = ironed
@@ -478,7 +486,26 @@ pub(crate) fn part_out(
                 .map_or(&[], Vec::as_slice);
             let into = filaments_of(&features, walls, fills, ironing);
             for (at, path) in std::mem::take(fills).into_iter().enumerate() {
-                let filament = turns.at_wall(into[at], home, index, innermost);
+                let filament = match passes(into[at]) {
+                    Some([whole]) => whole.filament,
+                    Some(passes) => {
+                        let height = heights[index];
+                        for (order, (pass, (filament, rise))) in
+                            passes.iter().zip(rises_of(passes)).enumerate()
+                        {
+                            let last = order + 1 == passes.len();
+                            let share = pass.height / height;
+                            if let Some(own) = path_in(&path, share, last, height) {
+                                layer_of(&mut thinner, filament, layers.len(), index)
+                                    .1
+                                    .push(own);
+                                layer_in(&mut lies, filament, layers.len())[index] = Some(rise);
+                            }
+                        }
+                        continue;
+                    }
+                    None => turns.at_wall(into[at], home, index, innermost),
+                };
                 if filament == stays {
                     fills.push(path);
                 } else {
@@ -490,8 +517,12 @@ pub(crate) fn part_out(
             if features.outer_wall() == features.wall && !turns.mixes(features.wall) {
                 continue;
             }
+            let split = |line: &ExtrusionLoop| {
+                passes(features.wall_at(line.depth)).filter(|passes| passes.len() > 1)
+            };
             // A wall in a filament of its own goes by the whole pattern.
             let of = |line: &ExtrusionLoop| match features.wall_at(line.depth) {
+                own if let Some([whole]) = passes(own) => whole.filament,
                 own if own != features.wall => turns.at(own, home, index),
                 own => turns.at_wall(own, home, index, line.depth),
             };
@@ -499,14 +530,28 @@ pub(crate) fn part_out(
             let islands = std::mem::take(&mut walls.islands);
             for island in islands {
                 let theirs = &loops[island];
+                // All the walls of an island a pass lays, as one island.
+                if let Some(passes) = theirs.iter().find_map(split) {
+                    for (pass, (filament, rise)) in passes.iter().zip(rises_of(passes)) {
+                        let share = pass.height / heights[index];
+                        let own: Vec<ExtrusionLoop> = (theirs.iter())
+                            .filter(|line| split(line).is_some())
+                            .map(|line| loop_in(line, share))
+                            .collect();
+                        let into = layer_of(&mut thinner, filament, layers.len(), index);
+                        add_island(&mut into.0, own.iter());
+                        layer_in(&mut lies, filament, layers.len())[index] = Some(rise);
+                    }
+                }
+                let whole = || theirs.iter().filter(|line| split(line).is_none());
                 let mut filaments: Vec<usize> = Vec::new();
-                for filament in theirs.iter().map(of) {
+                for filament in whole().map(of) {
                     if !filaments.contains(&filament) {
                         filaments.push(filament);
                     }
                 }
                 for filament in filaments {
-                    let lines = theirs.iter().filter(|line| of(line) == filament);
+                    let lines = whole().filter(|line| of(line) == filament);
                     if filament == stays {
                         add_island(walls, lines);
                     } else {
@@ -516,7 +561,7 @@ pub(crate) fn part_out(
                 }
             }
         }
-        if taken.is_empty() {
+        if taken.is_empty() && thinner.is_empty() {
             continue;
         }
         // A region alone on the plate has the layers themselves.
@@ -525,8 +570,18 @@ pub(crate) fn part_out(
                 .shares
                 .push(layers.iter().map(|layer| layer.regions.clone()).collect());
         }
-        for (filament, laid) in taken {
-            slots.keys.push(regions.taken_out(key, filament));
+        let whole = taken
+            .into_iter()
+            .map(|(filament, laid)| (filament, laid, None));
+        let thinner =
+            (thinner.into_iter()).map(|(filament, laid)| (filament, laid, lies.remove(&filament)));
+        for (filament, laid, lies) in whole.chain(thinner) {
+            slots
+                .keys
+                .push(regions.taken_out(key, filament, lies.is_some()));
+            if let Some(lies) = lies {
+                rises.insert(slots.keys.len() - 1, lies);
+            }
             slots.used.push(filament);
             slots.shares.push(vec![Vec::new(); layers.len()]);
             slots.surfaces_by.push(vec![Vec::new(); layers.len()]);
@@ -536,6 +591,15 @@ pub(crate) fn part_out(
             slots.fills_by.push(fills);
         }
     }
+    rises
+}
+
+fn layer_in(
+    lies: &mut BTreeMap<usize, Vec<Option<Rise>>>,
+    filament: usize,
+    count: usize,
+) -> &mut Vec<Option<Rise>> {
+    lies.entry(filament).or_insert_with(|| vec![None; count])
 }
 
 fn layer_of(

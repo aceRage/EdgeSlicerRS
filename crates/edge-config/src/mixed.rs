@@ -11,9 +11,11 @@ mod colour;
 mod curve;
 mod pigment;
 mod row;
+mod share;
 
 pub use curve::{Curve, Stop};
 pub use row::{Row, Turns, Way};
+pub use share::{Owed, Part, Pass, share_out};
 
 use crate::{ConfigError, Settings, Value};
 

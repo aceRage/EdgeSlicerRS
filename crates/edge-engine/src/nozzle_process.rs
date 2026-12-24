@@ -1927,6 +1927,38 @@ pub(crate) fn highest_layer(settings: &Settings, filament: usize) -> Result<f64,
     }))
 }
 
+/// The thinnest layer `filament` (from 1) can be laid in, by its nozzle and
+/// its extruder's limit (`adaptive_layer_height_range_for_filament`).
+pub(crate) fn lowest_layer(settings: &Settings, filament: usize) -> Result<f64, Failure> {
+    if let Some(tools) = mixed(settings)? {
+        return Ok(height_range(settings, &tools, filament).0);
+    }
+    let at = filament.saturating_sub(1);
+    let sizes = settings.floats("nozzle_diameter")?.unwrap_or_default();
+    let extruder = (extruders_of(settings, sizes.len()).get(at)).map_or(0, |own| *own);
+    let of = |own: &[Option<f64>], at: usize| own.get(at).copied().flatten();
+    let size = of(&sizes, extruder).or(of(&sizes, 0)).unwrap_or(0.4);
+    let (window, highest) = nozzle_range(size);
+    // By filament where filaments share a nozzle and there is one for each.
+    let limit = |key: &str| -> Result<Option<f64>, Failure> {
+        let own = settings.floats(key)?.unwrap_or_default();
+        let filaments = settings
+            .texts("filament_diameter")
+            .map_or(0, <[String]>::len);
+        let by_filament = own.len() == filaments
+            && (own.len() != sizes.len()
+                || settings.flag("single_extruder_multi_material")? == Some(true));
+        Ok(of(&own, if by_filament { at } else { extruder }).filter(|own| *own > EPSILON))
+    };
+    let lowest = limit("min_layer_height")?.map_or(window, |own| window.max(own));
+    let highest = limit("max_layer_height")?.map_or(highest, |own| highest.min(own));
+    Ok(if lowest > highest + EPSILON {
+        window
+    } else {
+        lowest
+    })
+}
+
 /// The lowest whole number of `base` layers within `range`, as a height
 /// (AdaptiveLayerMerge.cpp `adaptive_first_reachable_slab`).
 fn reachable_slab(range: (f64, f64), base: f64) -> Option<f64> {

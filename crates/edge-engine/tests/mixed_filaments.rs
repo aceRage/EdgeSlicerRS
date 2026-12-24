@@ -155,9 +155,9 @@ fn walls_and_features_take_their_own_turns() {
     assert_eq!((&layers[8], &layers[9]), (&[1, 2].into(), &[2, 3].into()));
 }
 
-#[test]
-fn a_painted_patch_counts_from_where_it_begins() {
-    // The front of a block from 0.6 mm up, which is its fourth layer.
+/// A block of 12 mm, 2 mm high, in filament 3 with filament 4, which is `row`,
+/// painted on its front from 0.6 mm up, which is its fourth layer.
+fn painted_block(row: &str) -> Model {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("block0.stl");
     let low = cuboid([100.0, 100.0, 0.0], [112.0, 112.0, 0.6]);
@@ -168,7 +168,7 @@ fn a_painted_patch_counts_from_where_it_begins() {
     for _ in 0..2 {
         (model.add_filament(None, "#E02020", &FlushBasis::default())).unwrap();
     }
-    let rows = Mixed::parse("1,2,1,50", 3).rows().to_vec();
+    let rows = Mixed::parse(row, 3).rows().to_vec();
     model.set_mixed(None, rows).unwrap();
     let block = ids(&model)[0];
     model.set_filament(None, block, 3).unwrap();
@@ -194,6 +194,12 @@ fn a_painted_patch_counts_from_where_it_begins() {
         .collect();
     assert_eq!(codes.len(), 2);
     (model.set_paint(None, block, PaintKind::Color, &[(part, codes)])).unwrap();
+    model
+}
+
+#[test]
+fn a_painted_patch_counts_from_where_it_begins() {
+    let model = painted_block("1,2,1,50");
     assert_eq!(model.filaments(), [1, 2, 3]);
     let painted = |set: &str| -> Vec<usize> {
         let (gcode, said) = sliced(&model, set);
@@ -238,7 +244,7 @@ fn what_is_not_laid_yet_is_said() {
     assert_eq!(
         said,
         [
-            "mixed filament 4 (of 1, 2): its row asks for a thinner layer of each filament in every layer (sm3); that is not done yet, and whole layers are laid in turns"
+            "mixed filament 4 (of 1, 2): a thinner layer of each filament in every layer is for what is painted; a part in it is laid in whole layers in turns, as in the reference: dithering_local_z_whole_objects puts a thinner layer of each filament in every layer there too"
         ]
     );
     // By height, 0.1 mm of each in turn. The first layer, 0.25 mm thick, has its
@@ -341,4 +347,138 @@ fn what_cannot_be_mixed_is_refused() {
     );
     let off = r#"{"mixed_filament_definitions": "1,5,0,50;1,2,1,50"}"#;
     assert_eq!(refused(&model, off), None);
+}
+
+/// What each layer of a file is laid in, in the order it is, with the top of
+/// each step in hundredths of a millimetre: a filament's lines at one height.
+fn steps(gcode: &str) -> Vec<Vec<(usize, i64)>> {
+    let mut layers: Vec<Vec<(usize, i64)>> = Vec::new();
+    let (mut tool, mut z, mut object) = (1, 0, false);
+    for line in gcode.lines() {
+        if line.starts_with(";LAYER_CHANGE") {
+            layers.push(Vec::new());
+        } else if line.starts_with("; printing object block") {
+            object = true;
+        } else if line.starts_with("; stop printing object") {
+            object = false;
+        } else if let Some(Ok(number)) = line.strip_prefix('T').map(str::parse::<usize>) {
+            tool = number + 1;
+        } else if line.starts_with("G1 ") {
+            for word in line.split(';').next().unwrap().split(' ') {
+                if let Some(Ok(at)) = word.strip_prefix('Z').map(str::parse::<f64>) {
+                    z = (at * 100.0).round() as i64;
+                }
+            }
+            if object && line.starts_with("G1 X") && line.contains(" E") && !line.contains(" E-") {
+                let own = layers.last_mut().unwrap();
+                if own.last() != Some(&(tool, z)) {
+                    own.push((tool, z));
+                }
+            }
+        }
+    }
+    layers
+}
+
+const SUBLAYERS: &str = r#"{"enable_mixed_color_sublayer": "1"}"#;
+const WHOLE_PARTS: &str =
+    r#"{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1"}"#;
+
+#[test]
+fn a_part_in_thinner_layers_has_each_filament_in_every_layer() {
+    let mut model = blocks(&[1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let (gcode, said) = sliced(&model, WHOLE_PARTS);
+    assert_eq!(said, Vec::<String>::new());
+    let laid = steps(&gcode);
+    assert_eq!(laid.len(), 5);
+    // The first layer is whole; then half of each, the lower one in the
+    // filament that is in hand.
+    assert_eq!(laid[0].len(), 1);
+    let mut held = laid[0][0].0;
+    for (layer, own) in laid.iter().enumerate().skip(1) {
+        let top = 25 + 20 * layer as i64;
+        // What is seen from above always ends with the same one.
+        let low = if layer == 4 { 1 } else { held };
+        assert_eq!(*own, [(low, top - 10), (3 - low, top)], "layer {layer}");
+        held = 3 - low;
+    }
+    // A part is laid so only where that is asked for.
+    let (gcode, said) = sliced(&model, SUBLAYERS);
+    assert!(steps(&gcode).iter().all(|own| own.len() == 1));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("dithering_local_z_whole_objects"));
+}
+
+#[test]
+fn what_is_painted_is_laid_in_thinner_layers_beside_the_rest() {
+    let model = painted_block("1,2,1,50");
+    let (gcode, said) = sliced(&model, SUBLAYERS);
+    assert_eq!(said, Vec::<String>::new());
+    for (layer, own) in steps(&gcode).iter().enumerate() {
+        let top = 25 + 20 * layer as i64;
+        let of = |tool: usize| -> Vec<i64> {
+            (own.iter())
+                .filter(|(own, _)| *own == tool)
+                .map(|(_, z)| *z)
+                .collect()
+        };
+        // The block itself always at the layer's own height, after what is lower.
+        assert_eq!(of(3), [top], "layer {layer}: {own:?}");
+        assert!(own.is_sorted_by_key(|(_, z)| *z), "layer {layer}: {own:?}");
+        let mut painted = [of(1), of(2)].concat();
+        painted.sort_unstable();
+        match layer {
+            // Nor the last one, under which the paint ends.
+            0..=2 | 9 => assert!(painted.is_empty(), "layer {layer}: {own:?}"),
+            _ => assert_eq!(painted, [top - 10, top], "layer {layer}: {own:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_gradient_goes_from_one_filament_to_the_other_in_thinner_layers() {
+    let mut model = blocks(&[2.0], "1,2,1,1,50,0,r1/0.9/0.1");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let (gcode, said) = sliced(&model, SUBLAYERS);
+    assert_eq!(said, Vec::<String>::new());
+    let laid = steps(&gcode);
+    assert!(laid.iter().all(|own| own.len() <= 2), "{laid:?}");
+    // Mostly the first below, mostly the second above: never less of either than
+    // the 0.08 mm the nozzle lays, so only the middle is split.
+    let first = |layers: &[Vec<(usize, i64)>]| -> i64 {
+        let mut under = 0;
+        let mut all = 0;
+        for own in layers {
+            for (tool, z) in own {
+                all += if *tool == 1 { z - under } else { 0 };
+                under = *z;
+            }
+        }
+        all
+    };
+    let below = first(&laid[..5]);
+    let above = first(&laid) - below;
+    assert!(below > 60 && above < 40, "{below} {above}");
+    let split = laid.iter().filter(|own| own.len() == 2).count();
+    assert_eq!(split, 2, "{laid:?}");
+}
+
+#[test]
+fn what_keeps_layers_from_being_laid_thinner_is_said() {
+    let mut model = blocks(&[1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let set = r#"{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
+                  "zaa_enabled": "1"}"#;
+    let (gcode, said) = sliced(&model, set);
+    assert!(steps(&gcode).iter().all(|own| own.len() == 1));
+    assert!(
+        said.iter()
+            .any(|said| said.starts_with("mixed filament 4 (of 1, 2)")
+                && said.contains("with contoured surfaces (zaa_enabled)")),
+        "{said:?}"
+    );
 }

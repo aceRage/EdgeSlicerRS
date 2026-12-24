@@ -1293,6 +1293,8 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut first = stages.swap_remove(0);
     first.support.unsupported = unsupported;
     ObjectStage {
+        // Not with layer heights of their own (`crate::sublayers::hindered`).
+        rises: Default::default(),
         heights: shared_heights.unwrap_or_else(|| {
             crate::layer_heights::LayerHeights::tops(
                 first.heights.height_of(0),

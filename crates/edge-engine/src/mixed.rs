@@ -123,9 +123,11 @@ impl<'a> Turns<'a> {
 /// each layer. A patch counts its layers from where it begins: the first layer
 /// that holds none of the same colour under it. A pattern with a group for each
 /// wall and a gradient are left for [`Turns`], which know the walls and the
-/// object's height.
+/// object's height, and what is laid in `thinner` layers for
+/// [`crate::sublayers`].
 pub(crate) fn give_over(
     mixed: &Mixed,
+    thinner: &crate::sublayers::Asked,
     layers: &mut [Vec<Share>],
     tops: &[f64],
     heights: &[f64],
@@ -146,7 +148,8 @@ pub(crate) fn give_over(
             let number = usize::from(colour);
             let whole = mixed.row(number).is_none()
                 || mixed.is_grouped(number)
-                || mixed.is_gradient(number);
+                || mixed.is_gradient(number)
+                || thinner.paint(number);
             for patch in area {
                 let into = if whole {
                     colour
@@ -312,12 +315,15 @@ pub(crate) fn notes(
     mixed: &Mixed,
     used: &[usize],
     painted: &[usize],
+    thinner: &crate::sublayers::Asked,
+    not_thinner: Option<&str>,
 ) -> Result<Vec<String>, ConfigError> {
     const WHOLE: &str = "that is not done yet, and whole layers are laid in turns";
     let on = |key: &str| Ok::<_, ConfigError>(settings.flag(key)?.unwrap_or(false));
     let shared = on("enable_mixed_color_sublayer")?;
     let split = on("dithering_local_z_mode")?;
-    let split_parts = split && on("dithering_local_z_whole_objects")?;
+    let parts = on("dithering_local_z_whole_objects")?;
+    let split_parts = split && parts;
     let bias = on("mixed_filament_component_bias_enabled")?;
     let inset = settings
         .float("mixed_filament_surface_indentation")?
@@ -336,32 +342,42 @@ pub(crate) fn notes(
         let name = called(mixed, *number);
         let on_paint = painted.contains(number);
         let gradient = mixed.is_gradient(*number);
-        let splits = match row.way {
-            Way::Whole => None,
-            Way::Shared if row.stops.is_empty() => Some((
-                "its row asks for a thinner layer of each filament in every layer (sm3)",
-                WHOLE,
-            )),
+        // What is painted in it, and a part in a gradient of two, is laid in
+        // thinner layers; a part in it is only where the project asks for that.
+        let whole = "a part in it is laid in whole layers in turns, as in the reference: \
+                     dithering_local_z_whole_objects puts a thinner layer of each filament in \
+                     every layer there too";
+        let splits = match mixed.way(*number, shared, split) {
+            Way::Shared if !row.splits() => None,
+            Way::Shared if thinner.paint(*number) => {
+                let stops = !row.stops.is_empty();
+                (!on_paint && !parts && (!gradient || stops)).then_some((
+                    "a thinner layer of each filament in every layer is for what is painted",
+                    whole,
+                ))
+            }
             Way::Shared => Some((
-                "as a gradient of several colours it is split into a thinner layer of each filament",
+                "it is to be laid as a thinner layer of each filament in every layer \
+                 (enable_mixed_color_sublayer)",
                 WHOLE,
             )),
-            Way::Split => Some(("its row asks for split layers (sm2)", WHOLE)),
-            Way::AsSet if split_parts || split && on_paint => {
+            Way::Split if row.way == Way::Split => {
+                Some(("its row asks for split layers (sm2)", WHOLE))
+            }
+            Way::Split if split_parts || split && on_paint => {
                 Some(("dithering_local_z_mode splits its layers", WHOLE))
             }
-            Way::AsSet if shared => Some((
-                "enable_mixed_color_sublayer lays a thinner layer of each filament in every layer",
-                WHOLE,
-            )),
-            Way::AsSet if gradient && on_paint => Some((
+            Way::Split if gradient && on_paint => Some((
                 "a gradient that is painted on is laid in split layers",
                 WHOLE,
             )),
-            Way::AsSet => None,
+            Way::Split | Way::Whole | Way::AsSet => None,
         };
         if let Some((what, instead)) = splits {
-            notes.push(format!("{name}: {what}; {instead}"));
+            let with = (not_thinner.filter(|_| mixed.way(*number, shared, split) == Way::Shared))
+                .map(|with| format!(" with {with}"))
+                .unwrap_or_default();
+            notes.push(format!("{name}: {what}{with}; {instead}"));
         }
         if gradient && row.each_part {
             notes.push(format!(

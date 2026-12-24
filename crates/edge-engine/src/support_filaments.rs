@@ -212,19 +212,25 @@ impl Tools {
     /// line: the first in its filament, else the first of its layer. Empty where all of each layer's go with the
     /// turn that starts it. A layer's turns need not follow one another:
     /// between those of a shared pass lie the other layers' of the pass.
+    /// `own_height` is which of them lie at their layer's own height, as
+    /// supports do, and not in a thinner layer (`crate::sublayers`); all of
+    /// them where it is empty.
     pub(crate) fn turns(
         &self,
         supports: &[Vec<ExtrusionPath>],
         entries: &[(usize, usize, bool)],
+        own_height: &[bool],
     ) -> Vec<Vec<usize>> {
         let mut on: Vec<Vec<usize>> = vec![Vec::new(); supports.len()];
         for (entry, (layer, ..)) in entries.iter().enumerate() {
-            if let Some(turns) = on.get_mut(*layer) {
+            if own_height.get(entry) != Some(&false)
+                && let Some(turns) = on.get_mut(*layer)
+            {
                 turns.push(entry);
             }
         }
         let mut turns = Vec::with_capacity(supports.len());
-        let mut apart = false;
+        let mut apart = own_height.contains(&false);
         for (layer, (lines, here)) in supports.iter().zip(&on).enumerate() {
             let first = here.first().copied().unwrap_or(entries.len());
             let on_layer: Vec<usize> = (0..lines.len())
@@ -316,7 +322,10 @@ mod tests {
                 (flushes.then_some((*layer, *filament, true)).into_iter()).chain([own])
             })
             .collect();
-        tools.turns(&supports, &entries).pop().unwrap_or_default()
+        tools
+            .turns(&supports, &entries, &[])
+            .pop()
+            .unwrap_or_default()
     }
 
     #[test]
@@ -335,7 +344,11 @@ mod tests {
         let entries = [(0, 1), (1, 1), (2, 1), (1, 2), (2, 2)];
         let mut tools = Tools::new(&supports, Vec::new(), asked, &plate, &[]).unwrap();
         tools.settle(&supports, &|_| vec![1, 2], &|_, _| Taken::default());
-        let turns = tools.turns(&supports, &entries.map(|(layer, own)| (layer, own, false)));
+        let turns = tools.turns(
+            &supports,
+            &entries.map(|(layer, own)| (layer, own, false)),
+            &[],
+        );
         assert_eq!(turns, [vec![], vec![1, 3], vec![2, 4]]);
     }
 
@@ -386,7 +399,11 @@ mod tests {
         let asked = vec![vec![3, 2]; 2];
         let mut tools = Tools::new(&supports, Vec::new(), asked, &plate, &[]).unwrap();
         tools.settle(&supports, &|_| vec![2, 3], &|_, _| Taken::default());
-        let turns = tools.turns(&supports, &entries.map(|(layer, own)| (layer, own, false)));
+        let turns = tools.turns(
+            &supports,
+            &entries.map(|(layer, own)| (layer, own, false)),
+            &[],
+        );
         assert_eq!(turns, [[2, 0], [3, 1]]);
     }
 

@@ -274,3 +274,150 @@ fn colours_mix_as_pigments() {
     assert_eq!(colour("1,2,1,1,50,0,12,21"), is("#2F8D38"));
     assert_eq!(over("1,2,1,50", 3).colour(2, &colours, 2), None);
 }
+
+/// Each layer's passes as filaments and heights in thousandths of a millimetre.
+fn laid(layers: &[(Vec<Part>, f64, bool)]) -> Vec<Vec<(usize, i64)>> {
+    let mut owed = Owed::default();
+    (layers.iter())
+        .map(|(parts, height, ascending)| {
+            let passes = share_out(parts, *height, *ascending, &mut owed);
+            let all: f64 = passes.iter().map(|pass| pass.height).sum();
+            assert!((all - height).abs() < 1e-12);
+            (passes.iter())
+                .map(|pass| (pass.filament, (pass.height * 1000.0).round() as i64))
+                .collect()
+        })
+        .collect()
+}
+
+fn parts(shares: &[(usize, f64)]) -> Vec<Part> {
+    (shares.iter())
+        .map(|(filament, share)| Part {
+            filament: *filament,
+            share: *share,
+            thinnest: 0.08,
+        })
+        .collect()
+}
+
+#[test]
+fn a_layer_is_shared_out_as_the_reference_does() {
+    // What `plan_mixed_ratio_layer` gives, compiled. A quarter of 0.2 mm is
+    // less than the nozzle lays, so it comes every other layer.
+    let quarter = parts(&[(1, 0.75), (3, 0.25)]);
+    let layers: Vec<_> = (0..8)
+        .map(|layer| (quarter.clone(), 0.2, layer == 7))
+        .collect();
+    let (whole, split) = (vec![(1, 200)], vec![(1, 100), (3, 100)]);
+    assert_eq!(laid(&layers), vec![[whole, split]; 4].concat());
+    let three = parts(&[(4, 0.5), (1, 0.3), (2, 0.2)]);
+    let layers = [
+        (0.2, false),
+        (0.28, false),
+        (0.2, false),
+        (0.12, false),
+        (0.28, true),
+        (0.3, false),
+    ]
+    .map(|(height, ascending)| (three.clone(), height, ascending));
+    assert_eq!(
+        laid(&layers),
+        [
+            vec![(4, 200)],
+            vec![(1, 168), (2, 112)],
+            vec![(4, 200)],
+            vec![(1, 120)],
+            vec![(2, 119), (4, 161)],
+            vec![(4, 152), (1, 148)],
+        ]
+    );
+    // A gradient, all of one at the bottom and all of the other at the top.
+    let layers: Vec<_> = (0..10)
+        .map(|layer| {
+            let up = f64::from(2 * layer + 1) / 20.0;
+            let first = (1.2 - 1.4 * up).clamp(0.0, 1.0);
+            (parts(&[(2, first), (1, 1.0 - first)]), 0.2, false)
+        })
+        .collect();
+    assert_eq!(
+        laid(&layers),
+        [
+            vec![(2, 200)],
+            vec![(2, 200)],
+            vec![(2, 200)],
+            vec![(2, 110), (1, 90)],
+            vec![(1, 86), (2, 114)],
+            vec![(2, 86), (1, 114)],
+            vec![(1, 200)],
+            vec![(1, 112), (2, 88)],
+            vec![(1, 200)],
+            vec![(1, 200)],
+        ]
+    );
+}
+
+#[test]
+fn a_row_says_what_share_each_filament_has() {
+    // The reference's own cases (test_mixed_sublayer.cpp, "components of a row").
+    let near = |got: Vec<(usize, f64)>, want: &[(usize, f64)]| {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for (got, want) in got.iter().zip(want) {
+            assert!(got.0 == want.0 && (got.1 - want.1).abs() < 1e-6, "{got:?}");
+        }
+    };
+    let of = |row: Row, up| Mixed::parse("", 4).with_rows(vec![row]).shares(5, up);
+    let pair = Row::pair(1, 3, 30);
+    near(of(pair.clone(), None), &[(1, 0.7), (3, 0.3)]);
+    let gradient = Row {
+        gradient: true,
+        ..pair.clone()
+    };
+    near(of(gradient.clone(), Some(0.25)), &[(1, 0.65), (3, 0.35)]);
+    // All of one: the other stays listed, with nothing.
+    let held = Row {
+        curve: Curve::through(&[(0.0, 1.0), (0.5, 1.0), (1.0, 0.0)]),
+        ..gradient
+    };
+    near(of(held, Some(0.25)), &[(1, 1.0), (3, 0.0)]);
+    let stop = |filament, from, to| Stop { filament, from, to };
+    let several = Row {
+        gradient: true,
+        stops: vec![stop(1, 0.0, 0.2), stop(2, 0.4, 0.6), stop(3, 0.8, 1.0)],
+        stop_curves: vec![Curve::default(); 2],
+        ..pair.clone()
+    };
+    near(of(several, Some(0.7)), &[(1, 0.0), (2, 0.5), (3, 0.5)]);
+    let weighed = Row {
+        ids: vec![1, 2, 4],
+        weights: vec![50, 25, 25],
+        turns: Turns::Cycle,
+        ..pair.clone()
+    };
+    near(of(weighed, None), &[(1, 0.5), (2, 0.25), (4, 0.25)]);
+    // Nothing of one of them, and a pattern, cannot be shared out.
+    near(of(Row::pair(1, 3, 100), None), &[]);
+    let mut pattern = pair;
+    assert!(pattern.set_pattern("112"));
+    near(of(pattern, None), &[]);
+}
+
+#[test]
+fn a_row_goes_before_the_projects_settings() {
+    let row = |way, gradient| Row {
+        way,
+        gradient,
+        ..Row::pair(1, 2, 50)
+    };
+    let way = |own: Row, shared, split| {
+        Mixed::parse("", 2)
+            .with_rows(vec![own])
+            .way(3, shared, split)
+    };
+    for own in [Way::Whole, Way::Split, Way::Shared] {
+        assert_eq!(way(row(own, false), true, true), own);
+    }
+    assert_eq!(way(row(Way::AsSet, false), true, true), Way::Split);
+    assert_eq!(way(row(Way::AsSet, true), true, false), Way::Shared);
+    assert_eq!(way(row(Way::AsSet, true), false, false), Way::Split);
+    assert_eq!(way(row(Way::AsSet, false), false, false), Way::Whole);
+}

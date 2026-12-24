@@ -807,6 +807,12 @@ pub(crate) struct Region {
     /// The mixed filament it prints in, `filament` being the first of those it
     /// is made of, whose nozzle its lines are worked out for (`crate::mixed`).
     mixed: Option<usize>,
+    /// Whether it is painted in a mixed filament whose layers are laid as
+    /// thinner ones, which a part in the same one may not be
+    /// (`crate::sublayers`).
+    painted: bool,
+    /// Whether it is what [`Regions::taken_out`] of a layer is laid thinner.
+    thinner: bool,
 }
 
 /// Every region of a plate with settings of its own, by key from
@@ -827,6 +833,9 @@ pub(crate) struct Regions {
     apart: bool,
     /// The plate's mixed filaments.
     mixed: edge_config::mixed::Mixed,
+    /// Those of them whose layers are laid as thinner ones, which each object
+    /// has by its own layers (`crate::sublayers`).
+    split: BTreeSet<usize>,
 }
 
 /// The plate's settings with `pairs` laid over them, each kept a list
@@ -917,6 +926,29 @@ impl Regions {
         overrides: &BTreeMap<String, String>,
         object: Option<usize>,
     ) -> usize {
+        self.key_of(plate, filament, overrides, object, false)
+    }
+
+    /// As [`Self::key_in`], for what is painted in a filament whose layers are
+    /// laid as thinner ones.
+    pub(crate) fn key_painted(
+        &mut self,
+        plate: &Settings,
+        filament: usize,
+        overrides: &BTreeMap<String, String>,
+        object: Option<usize>,
+    ) -> usize {
+        self.key_of(plate, filament, overrides, object, true)
+    }
+
+    fn key_of(
+        &mut self,
+        plate: &Settings,
+        filament: usize,
+        overrides: &BTreeMap<String, String>,
+        object: Option<usize>,
+        painted: bool,
+    ) -> usize {
         let home = object.filter(|_| self.apart);
         let mixed = self.mixed.row(filament).map(|_| filament);
         let filament = self.first_of(filament);
@@ -924,7 +956,8 @@ impl Regions {
             .checked_sub(1)
             .and_then(|index| self.nozzle.get(index))
             .filter(|nozzle| !nozzle.is_empty());
-        if overrides.is_empty() && nozzle.is_none() && home.is_none() && mixed.is_none() {
+        if overrides.is_empty() && nozzle.is_none() && home.is_none() && mixed.is_none() && !painted
+        {
             return filament;
         }
         if let Some(at) = (self.own.iter()).position(|region| {
@@ -932,6 +965,7 @@ impl Regions {
                 && region.filament == filament
                 && region.mixed == mixed
                 && region.home == home
+                && region.painted == painted
                 && region.overrides == *overrides
         }) {
             return BASE + at;
@@ -944,16 +978,20 @@ impl Regions {
             part_of: None,
             home,
             mixed,
+            painted,
+            thinner: false,
         });
         BASE + self.own.len() - 1
     }
 
     /// The key of what of region `key`, which has settings of its own,
     /// prints in `filament` and not in its walls'.
-    pub(crate) fn taken_out(&mut self, key: usize, filament: usize) -> usize {
-        if let Some(at) = (self.own.iter())
-            .position(|region| region.part_of == Some(key) && region.filament == filament)
-        {
+    /// `thinner` is what of it is laid in a thinner layer
+    /// (`crate::sublayers`).
+    pub(crate) fn taken_out(&mut self, key: usize, filament: usize, thinner: bool) -> usize {
+        if let Some(at) = (self.own.iter()).position(|region| {
+            region.part_of == Some(key) && region.filament == filament && region.thinner == thinner
+        }) {
             return BASE + at;
         }
         let Some(region) = self.own(key).cloned() else {
@@ -963,6 +1001,7 @@ impl Regions {
             filament,
             part_of: Some(key),
             mixed: None,
+            thinner,
             ..region
         });
         BASE + self.own.len() - 1
@@ -1004,6 +1043,12 @@ impl Regions {
         self.mixed = mixed;
     }
 
+    /// Sets the mixed filaments whose layers are laid as thinner ones, before
+    /// any region is made.
+    pub(crate) fn set_split(&mut self, numbers: BTreeSet<usize>) {
+        self.split = numbers;
+    }
+
     /// The loaded filament the lines of `filament` are worked out for: itself,
     /// or the first of those a mixed one is made of.
     pub(crate) fn first_of(&self, filament: usize) -> usize {
@@ -1020,19 +1065,27 @@ impl Regions {
         self.apart = true;
     }
 
+    /// Whether region `key` is painted ([`Self::key_painted`]).
+    pub(crate) fn painted(&self, key: usize) -> bool {
+        self.own(key).is_some_and(|region| region.painted)
+    }
+
     /// The object region `key` is of, where objects are kept apart.
     pub(crate) fn home(&self, key: usize) -> Option<usize> {
         self.own(key).and_then(|region| region.home)
     }
 
     /// Whether two regions' lines may be laid as one as far as mixed filaments
-    /// go: not those of two objects where one is in a gradient, whose turns go
-    /// by its own object's height (`crate::mixed::Turns::over`).
+    /// go: not those of two objects where one is in a gradient or in thinner
+    /// layers, whose turns go by its own object's (`crate::mixed::Turns::over`,
+    /// `crate::sublayers`), nor what is painted in one and what is not.
     pub(crate) fn turn_alike(&self, a: usize, b: usize) -> bool {
         let gradient = |key: usize| {
-            (self.features(key).used().iter()).any(|filament| self.mixed.is_gradient(*filament))
+            (self.features(key).used().iter())
+                .any(|filament| self.mixed.is_gradient(*filament) || self.split.contains(filament))
         };
-        self.home(a) == self.home(b) || !(gradient(a) || gradient(b))
+        self.painted(a) == self.painted(b)
+            && (self.home(a) == self.home(b) || !(gradient(a) || gradient(b)))
     }
 
     /// Whether filaments print with settings of their nozzle's own.
