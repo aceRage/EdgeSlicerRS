@@ -605,6 +605,9 @@ pub(super) struct Basis {
     /// with a process of its own size, picked from them (edge-engine
     /// `nozzle_process`).
     profiles: Option<PathBuf>,
+    /// The person's processes chosen for single nozzles, and those kept
+    /// inside the project.
+    pub(super) own_processes: Vec<(String, Settings)>,
 }
 
 impl Basis {
@@ -712,6 +715,7 @@ pub(super) fn overrides(choices: &Choices, basis: &Basis) -> Overrides {
         filaments,
         extruders,
         profiles: basis.profiles.clone(),
+        own_processes: basis.own_processes.clone(),
         ..Overrides::default()
     }
 }
@@ -777,6 +781,8 @@ impl Session {
             }
             _ => Chosen::default(),
         };
+        let project = file.and_then(|file| file.model.underlying().cloned());
+        let own_processes = self.nozzles_own_processes(choices, project.as_deref());
         Ok(Basis {
             filaments: file
                 .map_or(0, |file| file.model.filament_count())
@@ -784,8 +790,9 @@ impl Session {
             chosen,
             // What the presets are laid over: the file's own settings, or
             // what says what its filaments are once they were changed.
-            project: file.and_then(|file| file.model.underlying().cloned()),
+            project,
             profiles: self.profiles(),
+            own_processes,
         })
     }
 
@@ -1321,8 +1328,8 @@ fn worked_out(
         });
     let tool = page.as_ref().map(|(nozzle, page)| match page {
         Ok(page) => {
-            let on = super::nozzles::readers(choices, basis, *nozzle);
-            page.json(*nozzle, on.is_some_and(|(_, on)| on.is_none()))
+            let nozzles = edge_engine::NozzleProcesses::of(&settled).ok().flatten();
+            page.json(*nozzle, nozzles.is_some_and(|nozzles| nozzles.by_hand_only))
         }
         Err(failed) => json!({ "nozzle": nozzle + 1, "refused": failed }),
     });

@@ -122,7 +122,16 @@ fn colours_and_flushing_volumes_are_kept_with_the_printer_across_a_restart() {
     // Nothing of it is counted as a change, and the project is still the
     // empty one a file opened takes the place of.
     let project = ask(&session, "projects", Value::Null);
-    assert_eq!(project["projects"][0]["dirty"], false, "{project}");
+    let tile = &project["projects"][0];
+    assert_eq!(tile["dirty"], false, "{project}");
+    assert_eq!(tile["empty"], true, "{project}");
+    assert_eq!(tile["plates_with_objects"], 0, "{project}");
+    // The bed is there with nothing on it, and nothing to slice.
+    let view = ask(&session, "plate_view", json!({ "project": id }));
+    assert!(view["bed"].is_array(), "{view}");
+    assert_eq!(view["objects"], json!([]));
+    let refused = session.call("slice", &json!({ "project": id }));
+    assert!(refused.unwrap_err().contains("empty"));
     let opened = ask(
         &session,
         "project_open",

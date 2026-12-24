@@ -140,7 +140,7 @@ pub use model::{
 pub use names::Names;
 pub use nozzle_edits::{NozzleEdits, is_nozzles_own, nozzle_id};
 pub use nozzle_process::{
-    NozzleOffer, NozzleProcess, NozzleProcesses, ProcessReplacement, plate_nozzle,
+    NozzleOffer, NozzleProcess, NozzleProcesses, OwnProcess, ProcessReplacement, plate_nozzle,
     plate_replacement,
 };
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
