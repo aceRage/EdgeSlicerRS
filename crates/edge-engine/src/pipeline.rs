@@ -3533,6 +3533,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     shells,
                     over_support.as_ref(),
                     &beside,
+                    (middles.len() > 1).then_some(&|at| owner_of(&middles, at)),
                 )
                 .map_err(|e| e.to_string())?;
                 // A vase is solid only in its bottom layers, the last of
