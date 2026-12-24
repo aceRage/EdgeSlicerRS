@@ -2708,6 +2708,38 @@ mod tests {
     }
 
     #[test]
+    fn a_top_surfaces_spiral_is_cut_by_the_resolution_set() {
+        let corners = |resolution: &str| -> usize {
+            let json = format!(
+                r#"{{"resolution": "{resolution}", "top_surface_pattern": "archimedeanchords"}}"#
+            );
+            let settings = InfillSettings::from_settings(&Settings::from_json(&json).unwrap());
+            let params = settings.unwrap().params(0.2, false).unwrap();
+            let square = [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)];
+            let area = edge_geom::ExPolygon {
+                contour: edge_geom::Polygon {
+                    points: square
+                        .map(|(x, y)| edge_geom::Point2::from_mm(x, y))
+                        .to_vec(),
+                },
+                holes: Vec::new(),
+            };
+            let top = crate::Surface {
+                kind: crate::SurfaceKind::Top,
+                area,
+                angle: None,
+            };
+            let laid = crate::fill(&[top], 0, &params).unwrap();
+            laid.iter().map(|path| path.points.len()).sum()
+        };
+        // A chord leaves its arc by the square of its length: four times
+        // as far is half as many.
+        let (fine, coarse) = (corners("0.01"), corners("0.04"));
+        let share = fine as f64 / coarse as f64;
+        assert!((1.8..2.2).contains(&share), "{fine} against {coarse}");
+    }
+
+    #[test]
     fn a_direction_set_for_bridges_is_read() {
         let read = |json: &str| InfillSettings::from_settings(&Settings::from_json(json).unwrap());
         let of = |json: &str| read(json).unwrap().anchoring(0.2).unwrap();
