@@ -3419,9 +3419,13 @@ H2C 90.54, the H2D 297.70, the A1 and the X1C 347.82, the H2S 104.49, the
 U1 with this tower 169.70, the same on every layer, at the same place and
 in the same turn. Where it is kept on the bed, Bambu's tower is now taken
 to be as deep as the reference has it for its height (5 mm up to 5 mm
-tall; it was the other tower's 20). Only Bambu's tower (`wipe_tower_type` Type 1): of the
-other the reference lays the first layer and no more. Here none of that one
-is laid, nor of Bambu's in vase mode, and a note says so.
+tall; it was the other tower's 20). Of the other tower (WipeTower2.cpp) the reference lays the
+first layer and no more, under photos to the top of the print. Here it
+stands on every layer as Bambu's does, where the printer has
+`time_lapse_gcode`: its wall and brim, as small as its height allows (the
+6 mm box: 361 mm of filament on a U1, 238 on a Centauri Carbon, 13.7 and
+6.2 in the reference). In a print in several it ends with the last change,
+as there. That, and vase mode, where there is none, is said in a note.
 
 On a Bambu Lab printer of two nozzles (the H2D, 2026-11-19;
 `crates/edge-gcode/src/timelapse.rs`, GCode.cpp `process_layer`,
@@ -4011,8 +4015,8 @@ first of the two purposely different below:
   internal bridge, as in the reference; it was ordinary solid fill.
 - `raft_layers` with supports off, and `timelapse_type` 1 (smooth) in one
   filament: the reference lays the raft, and a prime tower for the photos.
-  Both are printed since, the tower where it is Bambu's; of the other the
-  reference lays one layer, and a note says that there is none here.
+  Both are printed since, the tower on every printer that can take the
+  photos; where it is not Bambu's the reference lays one layer.
 - A wall over air was as wide as the inner walls, whatever laid it. With
   walls of changing width it now keeps its own, less what `bridge_flow`
   takes off, and a vase's is as wide as an inner wall would be, though it
