@@ -1063,17 +1063,20 @@ Working:
   own. A change of filament made at a layer's own top is flushed into the
   walls, fill and supports beside the thinner layers that are as thick as the
   layer (`flush_into_objects`, `flush_into_infill`, `flush_into_support`); one
-  made for a thinner layer under it goes to the prime tower whole, and
-  thinner layers take none. The reference flushes into the same lines, but
-  lays the thinner layers of that print layer whole, in one filament. The mixed
-  slots of a Bambu Studio project are read as mixes. Refused: a mix of
-  filaments on nozzles of two sizes. Not done yet, and said in a note: thinner
-  layers of either kind with layer heights of an object's own, object by
-  object, on printers with several nozzles for a filament or with contoured
-  surfaces, pictures, component bias, surface indentation, and supports in
-  turns. The desktop app lists them under the loaded filaments, makes and
-  changes them, and offers them for objects, parts and paint in the colour they
-  look like (filament_mixer_model.h).
+  made for a thinner layer under it goes to the prime tower whole, and thinner
+  layers take none. The reference flushes into the same lines, but lays the
+  thinner layers of that print layer whole, in one filament. Objects may have
+  layer heights of their own beside them or in them, each mix laid in its own
+  object's layers; not with a prime tower, which the reference refuses too
+  beside a mix. Over a raft the reference lays the thinner layers as high again
+  as the raft over where they belong; here they lie on it. The mixed slots of a
+  Bambu Studio project are read as mixes. Refused: a mix of filaments on
+  nozzles of two sizes. Not done yet, and said in a note: thinner layers of
+  either kind object by object, on printers with several nozzles for a filament
+  or with contoured surfaces, pictures, component bias, surface indentation,
+  and supports in turns. The desktop app lists them under the loaded filaments,
+  makes and changes them, and offers them for objects, parts and paint in the
+  colour they look like (filament_mixer_model.h).
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and

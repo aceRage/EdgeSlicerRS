@@ -1738,14 +1738,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .collect();
     // Mixes laid as a thinner layer of each filament in every layer.
     let mut thinner = crate::sublayers::Asked::of(&settings, &mixed, &mixed_used)?;
-    let not_thinner = crate::sublayers::hindered(
-        &settings,
-        &own,
-        !layering.groups.is_empty(),
-        sequence.is_some(),
-        two_nozzles,
-    )?
-    .filter(|_| !thinner.is_empty());
+    let not_thinner = crate::sublayers::hindered(&settings, &own, sequence.is_some(), two_nozzles)?
+        .filter(|_| !thinner.is_empty());
     if not_thinner.is_some() {
         thinner = crate::sublayers::Asked::default();
     }

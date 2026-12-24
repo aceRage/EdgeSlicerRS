@@ -700,6 +700,81 @@ fn changes_are_flushed_beside_thinner_layers_and_leave_those_alone() {
     }
 }
 
+/// The filament and the height, in hundredths of a mm, of what is laid of the
+/// plate's first object, in turn; and how far under what is laid already the
+/// nozzle goes from one object to another, in mm.
+fn first_object(gcode: &str) -> (Vec<(usize, i64)>, f64) {
+    let mut own: Vec<(usize, i64)> = Vec::new();
+    let (mut tool, mut z, mut at, mut mine) = (1, 0.0_f64, 0.0_f64, false);
+    let (mut high, mut low, mut relative) = (0.0_f64, 0.0_f64, false);
+    for line in gcode.lines() {
+        if line.starts_with("; printing object") {
+            mine = line.contains("id:0 ");
+        } else if let Some(Ok(number)) = line.strip_prefix('T').map(str::parse::<usize>) {
+            tool = number + 1;
+        } else if line == "G90" || line == "G91" {
+            relative = line == "G91";
+        } else if line.starts_with("G1 ") {
+            let line = line.split(';').next().unwrap();
+            let word = |axis: char| {
+                (line.split(' ')).find_map(|word| word.strip_prefix(axis)?.parse::<f64>().ok())
+            };
+            let from = if relative { z } else { 0.0 };
+            z = word('Z').map_or(z, |to| from + to);
+            let Some(x) = word('X').filter(|_| !relative) else {
+                continue;
+            };
+            if word('E').is_some_and(|e| e > 0.0) {
+                high = high.max(z);
+                let laid = (tool, (z * 100.0).round() as i64);
+                if mine && own.last() != Some(&laid) {
+                    own.push(laid);
+                }
+            } else if (x - at).abs() > 20.0 {
+                low = low.max(high - z);
+            }
+            at = x;
+        }
+    }
+    (own, low)
+}
+
+#[test]
+fn thinner_layers_beside_an_object_of_other_layer_heights_stay_as_they_are() {
+    // The mix at the plate's layers or its own, beside thicker and thinner
+    // ones: what is laid of it is what is laid of it alone.
+    for (of_mix, beside) in [("0.2", "0.28"), ("0.28", "0.2"), ("0.28", "0.12")] {
+        let mut alone = blocks(&[1.37], "1,2,1,50");
+        let block = ids(&alone)[0];
+        alone.set_filament(None, block, 4).unwrap();
+        let set = |height: &str| {
+            format!(
+                r#"{{"enable_mixed_color_sublayer": "1", "enable_prime_tower": "0",
+                    "dithering_local_z_whole_objects": "1", "layer_height": "{height}"}}"#
+            )
+        };
+        let (gcode, _) = sliced(&alone, &set(of_mix));
+        let (expected, _) = first_object(&gcode);
+        assert!(expected.len() > 8, "{expected:?}");
+
+        let mut both = blocks(&[1.37, 1.37], "1,2,1,50");
+        let [mix, other] = ids(&both)[..] else {
+            panic!()
+        };
+        both.set_filament(None, mix, 4).unwrap();
+        both.set_filament(None, other, 1).unwrap();
+        for (object, height) in [(mix, of_mix), (other, beside)] {
+            let own = [("layer_height".to_owned(), Some(height.into()))];
+            both.set_object_settings(Some(&BED), object, &own).unwrap();
+        }
+        let (gcode, said) = sliced(&both, &set("0.2"));
+        assert_eq!(said, Vec::<String>::new());
+        let (laid, low) = first_object(&gcode);
+        assert_eq!(laid, expected, "{of_mix} beside {beside}");
+        assert!(low < 0.001, "{of_mix} beside {beside}: {low} mm too low");
+    }
+}
+
 #[test]
 fn what_keeps_layers_from_being_laid_thinner_is_said() {
     let mut model = blocks(&[1.0], "1,2,1,50");

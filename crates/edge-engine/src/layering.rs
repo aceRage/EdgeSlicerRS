@@ -1153,6 +1153,21 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut support_woven = Vec::with_capacity(count);
     let mut shares: Vec<Vec<Vec<ExPolygon>>> = vec![Vec::with_capacity(count); keys.len()];
     let mut walls_by: Vec<Vec<Perimeters>> = vec![Vec::with_capacity(count); keys.len()];
+    // Where in its layer what is laid thinner lies: each in a region of one
+    // object, and so of one group.
+    let mut rises = crate::sublayers::Rises::new();
+    for (slot, key) in keys.iter().enumerate() {
+        for (group, stage) in stages.iter().enumerate() {
+            let Some(own) = slot_in(stage, *key).and_then(|own| stage.rises.get(&own)) else {
+                continue;
+            };
+            let theirs = rises.entry(slot).or_insert_with(|| vec![None; count]);
+            for (lies, (_, members)) in theirs.iter_mut().zip(&plate) {
+                let mine = members.iter().find(|(of, _)| *of == group);
+                *lies = lies.or(mine.and_then(|(_, index)| own.get(*index).copied().flatten()));
+            }
+        }
+    }
     let mut surfaces_by: Vec<Vec<Vec<edge_infill::Surface>>> =
         vec![Vec::with_capacity(count); keys.len()];
     let mut fills_by: Vec<Vec<Vec<edge_extrusion::ExtrusionPath>>> =
@@ -1391,8 +1406,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     first.support.unsupported = unsupported;
     ObjectStage {
         found: Vec::new(),
-        // Not with layer heights of their own (`crate::sublayers::hindered`).
-        rises: Default::default(),
+        rises,
         heights: shared_heights.unwrap_or_else(|| {
             crate::layer_heights::LayerHeights::tops(
                 first.heights.height_of(0),
