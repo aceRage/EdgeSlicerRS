@@ -1725,7 +1725,10 @@ impl Session {
         // A file to add is read before anything is changed, with the
         // session free to answer other calls.
         let added = match (needed(args, "op")?, text(args, "path")) {
-            ("add" | "part_add", Some(path)) => {
+            ("add", Some(path)) => {
+                Some(Model::open_to_add(Path::new(path)).map_err(|e| e.to_string())?)
+            }
+            ("part_add", Some(path)) => {
                 Some(Model::open(Path::new(path)).map_err(|e| e.to_string())?)
             }
             ("add", None) => return Err("path was not given".into()),

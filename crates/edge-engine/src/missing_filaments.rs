@@ -293,7 +293,7 @@ pub(crate) fn settle(loaded: &mut Loaded, count: &Has) -> Vec<String> {
             pairs(&mut volume.settings, &what, count, &mut notes);
         }
         for range in &mut object.ranges {
-            let mm = |z: f64| (z - object.bottom) * 1000.0;
+            let mm = |z: f64| z * 1000.0;
             let what = format!(
                 "the height range {} to {} mm of {name}",
                 mm(range.min_z).round() / 1000.0,

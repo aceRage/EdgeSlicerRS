@@ -104,6 +104,8 @@ pub(crate) fn settings(
             classic,
             // Set for each object by [`run_scale`].
             run_scale: 1.0,
+            // Set by the plate, which knows whether it stands on one.
+            bed: None,
             depth: depth::Depth {
                 band,
                 interlocking,

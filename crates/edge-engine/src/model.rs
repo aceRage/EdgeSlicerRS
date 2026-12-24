@@ -92,8 +92,8 @@ use crate::{
 pub const MAX_PLATES: usize = 36;
 
 /// How far under the bed a copy's lowest point may be and still count as
-/// standing on it (Model.hpp `SINKING_Z_THRESHOLD`).
-const SINKING: f64 = -0.001;
+/// standing on it.
+const SINKING: f64 = load::SINKING;
 
 /// The room left between objects that are put somewhere for the person:
 /// what is added, cloned or arranged.
@@ -610,6 +610,18 @@ impl Model {
     /// Reads an STL (binary or ASCII) or a 3MF project.
     pub fn open(path: &Path) -> Result<Self, Failure> {
         Ok(Self::from(crate::open(path, None)?))
+    }
+
+    /// [`Model::open`], as the reference's window opens a project
+    /// ([`Opened::as_window_opens_it`]).
+    pub fn open_in_window(path: &Path) -> Result<Self, Failure> {
+        Ok(Self::from(crate::open(path, None)?.as_window_opens_it()))
+    }
+
+    /// [`Model::open`], for objects to add to a plate
+    /// ([`Opened::as_added`]).
+    pub fn open_to_add(path: &Path) -> Result<Self, Failure> {
+        Ok(Self::from(crate::open(path, None)?.as_added()))
     }
 
     fn named(&self) -> PathBuf {

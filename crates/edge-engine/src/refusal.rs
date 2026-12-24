@@ -219,7 +219,7 @@ pub(crate) fn check_values(
             look(whose, &volume.settings, |key| scope(key) == Scope::Region);
         }
         for range in &object.ranges {
-            let height = |z: f64| ((z - object.bottom) * 1000.0).round() / 1000.0;
+            let height = |z: f64| (z * 1000.0).round() / 1000.0;
             let (low, high) = (height(range.min_z), height(range.max_z));
             let whose = format!("height range {low}-{high} mm of object \"{name}\"");
             look(whose, &range.settings, |key| {

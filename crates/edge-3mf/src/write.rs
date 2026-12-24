@@ -1651,7 +1651,13 @@ fn model_settings(
 ) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
     for (object, written) in project.objects.iter().zip(objects_out) {
-        let _ = writeln!(out, r#"  <object id="{}">"#, written.id);
+        let keeps_height = object.kept.as_ref().is_some_and(|kept| kept.keeps_height);
+        let auto_drop = if keeps_height {
+            r#" auto_drop="0""#
+        } else {
+            ""
+        };
+        let _ = writeln!(out, r#"  <object id="{}"{auto_drop}>"#, written.id);
         let (entries, parts) = entries_of(object, &written.name);
         write_entries(&mut out, &entries, "    ");
         for ((part, placed), part_entries) in

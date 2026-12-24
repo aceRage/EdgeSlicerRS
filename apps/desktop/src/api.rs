@@ -976,7 +976,9 @@ impl State {
 /// Reads a model file for a project: its plates, what each holds and the
 /// settings it was saved with.
 fn read(path: &Path) -> Result<File, String> {
-    Ok(File::of(Model::open(path).map_err(|e| e.to_string())?))
+    Ok(File::of(
+        Model::open_in_window(path).map_err(|e| e.to_string())?,
+    ))
 }
 
 /// What stands on a plate, seen from above, where the model has it.

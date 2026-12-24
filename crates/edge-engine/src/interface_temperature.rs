@@ -217,7 +217,6 @@ mod tests {
             ranges: Vec::new(),
             support_paint: Vec::new(),
             layer_height_profile: None,
-            bottom: 0.0,
             solid: edge_mesh::Mesh::default(),
         };
         let both = [object(0, "240"), object(1, "250")];

@@ -297,6 +297,29 @@ pub struct InstanceRef {
     pub instance: usize,
 }
 
+impl Object {
+    /// How low and how high its printed parts reach, in mm, where its first
+    /// copy stands (Model.cpp `update_min_max_z`); none for one without.
+    pub fn reach_up(&self) -> Option<[f64; 2]> {
+        self.reach_up_of(0)
+    }
+
+    /// [`Object::reach_up`] of the copy `copy`.
+    pub fn reach_up_of(&self, copy: usize) -> Option<[f64; 2]> {
+        let copy = self.instances.get(copy)?;
+        (self.parts.iter())
+            .filter(|part| part.kind == PartKind::Normal)
+            .flat_map(|part| {
+                let placed = part.transform.then(&copy.transform);
+                (part.mesh.vertices.iter()).map(move |v| placed.apply(v.map(f64::from))[2])
+            })
+            .fold(None, |reach, z| match reach {
+                None => Some([z, z]),
+                Some([low, high]) => Some([low.min(z), high.max(z)]),
+            })
+    }
+}
+
 impl Project {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         Self::read(BufReader::new(File::open(path)?))
@@ -370,6 +393,13 @@ impl Project {
                         instances: Vec::new(),
                         kept: Some(Arc::new(ObjectKept {
                             index: objects.len() + 1,
+                            // What the object says, else any of its build
+                            // items.
+                            keeps_height: (kept_settings.keeps_height.get(&item.object).copied())
+                                .unwrap_or_else(|| {
+                                    (files[&root].items.iter())
+                                        .any(|of| of.object == item.object && of.keeps_height)
+                                }),
                             entries,
                             ..ObjectKept::default()
                         })),

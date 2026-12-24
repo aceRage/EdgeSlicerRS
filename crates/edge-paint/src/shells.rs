@@ -70,6 +70,63 @@ fn slab(corners: &[[f32; 3]; 3], low: f64, high: f64) -> Option<Polygon> {
     Some(polygon)
 }
 
+/// How far under the bed a face has to reach for its part to be sunk, in mm
+/// (Model.hpp `SINKING_Z_THRESHOLD`).
+const SINKING: f64 = -0.001;
+
+/// What one colour is painted all round of the cut at `plane`: the closed
+/// loops its faces make there, united (`slice_mesh` over the painted faces
+/// alone).
+fn all_round(facets: &[Facet], colour: usize, plane: f64) -> Result<Vec<ExPolygon>, ClipError> {
+    // Each face's cut runs the same way round the part, so a loop is
+    // followed from end to start; two faces meet in the same edge, cut from
+    // its lower end by both.
+    let mut next: BTreeMap<(Coord, Coord), Vec<Point2>> = BTreeMap::new();
+    for facet in facets.iter().filter(|f| f.filament as usize == colour) {
+        let (mut into, mut out) = (None, None);
+        for (at, from) in facet.corners.iter().enumerate() {
+            let to = &facet.corners[(at + 1) % 3];
+            let above = |corner: &[f32; 3]| f64::from(corner[2]) >= plane;
+            if above(from) == above(to) {
+                continue;
+            }
+            let (low, high) = if above(from) { (to, from) } else { (from, to) };
+            let [low, high] = [low, high].map(|corner| corner.map(f64::from));
+            let t = (plane - low[2]) / (high[2] - low[2]);
+            let [x, y] =
+                [0, 1].map(|c| ((low[c] + t * (high[c] - low[c])) * UNITS_PER_MM).round() as Coord);
+            let met = Some(Point2 { x, y });
+            if above(from) { into = met } else { out = met }
+        }
+        if let (Some(from), Some(to)) = (into, out)
+            && from != to
+        {
+            next.entry((from.x, from.y)).or_default().push(to);
+        }
+    }
+    let mut loops = Vec::new();
+    while let Some((&start, _)) = next.first_key_value() {
+        let mut points = Vec::new();
+        let mut at = start;
+        while let Some(ends) = next.get_mut(&at) {
+            let to = ends.pop();
+            if ends.is_empty() {
+                next.remove(&at);
+            }
+            let Some(to) = to else { break };
+            points.push(to);
+            at = (to.x, to.y);
+            if at == start {
+                break;
+            }
+        }
+        if at == start && points.len() > 2 {
+            loops.push(Polygon { points });
+        }
+    }
+    edge_clip::union(&loops)
+}
+
 /// What the faces looking up (or, for `up` false, down) show of each
 /// colour on each layer: `[colour][layer]`. A face belongs to the layer
 /// whose plane is the last below it (the first above it, looking down),
@@ -82,8 +139,17 @@ fn shown(
     facets: &[Facet],
     colours: usize,
     up: bool,
+    bed: Option<f64>,
 ) -> Result<Vec<Vec<Vec<ExPolygon>>>, ClipError> {
     let count = planes.len();
+    // The colours with faces under the bed (`is_volume_sinking`).
+    let mut sunk = vec![false; colours];
+    if let Some(bed) = bed {
+        for facet in facets {
+            let under = |corner: &[f32; 3]| f64::from(corner[2]) - bed < SINKING;
+            sunk[facet.filament as usize] |= facet.corners.iter().any(under);
+        }
+    }
     let mut patches: Vec<Vec<Vec<Polygon>>> = vec![vec![Vec::new(); count]; colours];
     for facet in facets {
         let [a, b, c] = facet.corners.map(|corner| corner.map(f64::from));
@@ -108,7 +174,8 @@ fn shown(
             } else {
                 (
                     if layer == 0 {
-                        f64::NEG_INFINITY
+                        bed.filter(|_| sunk[facet.filament as usize])
+                            .unwrap_or(f64::NEG_INFINITY)
                     } else {
                         planes[layer - 1]
                     },
@@ -123,17 +190,29 @@ fn shown(
             }
         }
     }
+    let mut cut = vec![Vec::new(); colours];
+    if let (false, Some(first)) = (up, planes.first()) {
+        for (colour, cut) in cut.iter_mut().enumerate().filter(|(at, _)| sunk[*at]) {
+            *cut = all_round(facets, colour, *first)?;
+        }
+    }
     patches
         .into_par_iter()
-        .map(|by_layer| {
+        .zip(cut)
+        .map(|(by_layer, cut)| {
             by_layer
                 .into_par_iter()
                 .enumerate()
                 .map(|(layer, patches)| {
-                    if patches.is_empty() {
+                    let cut: &[ExPolygon] = if layer == 0 { &cut } else { &[] };
+                    if patches.is_empty() && cut.is_empty() {
                         return Ok(Vec::new());
                     }
                     let mut face = edge_clip::union(&patches)?;
+                    if !cut.is_empty() {
+                        face.extend_from_slice(cut);
+                        face = edge_clip::union_ex(&face)?;
+                    }
                     let beyond = if up {
                         outlines.get(layer + 1)
                     } else {
@@ -300,7 +379,7 @@ pub(crate) fn faces(
         if !claims(shell) {
             continue;
         }
-        let shown = shown(outlines, planes, facets, colours, up)?;
+        let shown = shown(outlines, planes, facets, colours, up, settings.bed)?;
         type Claim = (usize, Kind, Vec<ExPolygon>);
         let claims: Vec<Vec<Vec<Claim>>> = shown
             .par_iter()

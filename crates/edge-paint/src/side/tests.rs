@@ -74,6 +74,7 @@ fn shares(outline: &[ExPolygon], facets: &[Facet]) -> Vec<(u8, f64)> {
         classic: false,
         run_scale: 1.0,
         depth: crate::depth::Depth::default(),
+        bed: None,
     };
     let painted = segment(&[outline], &[1.0], &[[0.9, 1.1]], facets, &settings).unwrap();
     painted[0]

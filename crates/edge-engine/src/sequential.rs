@@ -571,6 +571,7 @@ mod tests {
             plate_settings: Default::default(),
             bounds: ([20.0, 90.0, 0.0], [140.0, 110.0, 8.0]),
             placed: true,
+            on_bed: false,
             custom_gcode: None,
         };
         let printer = Settings::from_json(

@@ -2011,7 +2011,11 @@ Known gap: typed settings (values are text until a stage needs them).
     columns through one of two or three, keep their angle. `first_layer_acceleration_over_raft` does nothing in
     either.
 - Placement: each plate of a 3MF is moved to bed coordinates, and a bare
-  model is centred on the bed of the machine preset. Export refuses
+  model is centred on the bed of the machine preset. A project of the
+  reference's kind keeps the heights its objects stand at: what lies under
+  the bed is cut away, an object wholly under it is left out, and one that
+  hangs over it is refused unless supports hold it. Every object of any
+  other 3MF is stood on the bed. Export refuses
   toolpaths that leave the bed, and writes the file whole or not at all.
 - More than one filament, for a printer with a nozzle for each:
   - Each part's filament is read from the 3MF, and every layer is shared

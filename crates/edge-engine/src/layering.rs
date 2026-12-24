@@ -185,13 +185,7 @@ fn read_object(
     let ranges: Vec<RangeOf<'_>> = own
         .map(|own| {
             (own.ranges.iter())
-                .map(|range| {
-                    (
-                        range.min_z - own.bottom,
-                        range.max_z - own.bottom,
-                        range.settings.as_slice(),
-                    )
-                })
+                .map(|range| (range.min_z, range.max_z, range.settings.as_slice()))
                 .collect()
         })
         .unwrap_or_default();
@@ -358,8 +352,10 @@ impl crate::Model {
             .map_or(edge_mesh::Transform::IDENTITY, |copy| copy.transform());
         let mut mesh = held.shape().printed_mesh(&transform);
         let (low, high) = mesh.bounds().ok_or("the object has nothing printed")?;
+        // Heights are from the bed; a file's bare model stands on it.
+        let floor = if self.bare() { low[2] } else { 0.0 };
         for vertex in &mut mesh.vertices {
-            vertex[2] -= low[2];
+            vertex[2] -= floor;
         }
         let own = held.settings();
         let ranges = held.layer_ranges();
@@ -380,7 +376,7 @@ impl crate::Model {
             &held.shape().filaments(),
             &ranges,
             file.as_deref(),
-            f64::from(high[2] - low[2]),
+            f64::from(high[2] - floor),
             true,
         )?;
         let own_profile = file
@@ -1472,7 +1468,6 @@ mod tests {
             ranges,
             support_paint: Vec::new(),
             layer_height_profile: None,
-            bottom: 0.0,
             solid: Mesh::default(),
         }
     }

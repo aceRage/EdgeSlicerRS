@@ -418,6 +418,13 @@ fn reinforced_layers(
 /// brim follows that (`edge_adhesion::Footing`).
 type Footprint = (usize, Vec<ExPolygon>, f64, Option<Vec<ExPolygon>>);
 
+/// Where an object with nothing on the bed is taken to be: a kilometre off,
+/// so that nothing is ever nearest to it.
+const NOWHERE: Point2 = Point2 {
+    x: 1_000_000_000_000,
+    y: 1_000_000_000_000,
+};
+
 /// The bounds of each object's first layer, for [`owner_of`].
 fn footprint_bounds(footprints: &[Footprint]) -> Vec<(Point2, Point2, Point2)> {
     footprints
@@ -437,6 +444,9 @@ fn footprint_bounds(footprints: &[Footprint]) -> Vec<(Point2, Point2, Point2)> {
             for point in points {
                 (low.x, low.y) = (low.x.min(point.x), low.y.min(point.y));
                 (high.x, high.y) = (high.x.max(point.x), high.y.max(point.y));
+            }
+            if low.x > high.x {
+                return (NOWHERE, NOWHERE, NOWHERE);
             }
             (low, high, low)
         })
@@ -1087,6 +1097,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .for_each(|settings| settings.retain(|(key, _)| key != "override_paint"));
     }
     let (mut min, mut max) = loaded.bounds;
+    let on_bed = loaded.on_bed;
     crate::refusal::check_values(&settings, &own, layer_height, first_layer_height)?;
 
     // Everything is made larger by what its plastic shrinks, before anything
@@ -1127,6 +1138,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }) {
             (min, max) = bounds;
         }
+    }
+    // The bed: what lies under it is cut away, and what stands over it
+    // stands that much higher. What arithmetic leaves between the lowest
+    // corner and the bed is neither.
+    if on_bed && f64::from(min[2]).abs() > -crate::load::SINKING {
+        min[2] = 0.0;
     }
 
     // Nozzles of two sizes: a first layer only the larger prints on the bed
@@ -1481,7 +1498,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .iter()
         .map(|mesh| {
             mesh.bounds()
-                .map_or(0.0, |(low, high)| f64::from(high[2] - low[2]))
+                .map_or(0.0, |(_, high)| f64::from(high[2] - min[2]))
         })
         .collect();
     // A larger nozzle that takes several layers together does so object by
@@ -2091,6 +2108,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let mut paint = edge_paint::PaintSettings {
                     top,
                     bottom,
+                    bed: on_bed.then_some(min[2].into()),
                     ..asks.paint.clone()
                 };
                 let keeps_fill = !asks.fills;
@@ -5444,13 +5462,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         (meshes.iter().enumerate())
             .filter_map(|(at, mesh)| {
-                let (low, high) = mesh.bounds()?;
+                let (_, high) = mesh.bounds()?;
                 Some(edge_tower::Object {
                     hull: edge_geom::convex_hull(
                         (mesh.vertices.iter())
                             .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
                     ),
-                    top: f64::from(high[2] - low[2]) + lifts.get(at).copied().unwrap_or(0.0),
+                    top: f64::from(high[2] - min[2]) + lifts.get(at).copied().unwrap_or(0.0),
                 })
             })
             .collect()
@@ -5596,11 +5614,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             };
             let outlines: Vec<(Vec<[f64; 2]>, f64)> = (meshes.iter())
                 .filter_map(|mesh| {
-                    let (low, high) = mesh.bounds()?;
+                    let (_, high) = mesh.bounds()?;
                     let points = (mesh.vertices.iter())
                         .map(|v| [f64::from(v[0]), f64::from(v[1])])
                         .collect();
-                    Some((points, f64::from(high[2] - low[2])))
+                    Some((points, f64::from(high[2] - min[2])))
                 })
                 .collect();
             let tower = if tower_on && !by_plate_map {
@@ -5616,14 +5634,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if by_plate_map || !crate::rack::automatic(&settings) {
                     (bodies.iter())
                         .filter_map(|body| {
-                            let (low, high) = body.solid.bounds()?;
+                            let (_, high) = body.solid.bounds()?;
                             let points = (body.solid.vertices.iter())
                                 .map(|v| [f64::from(v[0]), f64::from(v[1])])
                                 .collect();
                             Some((
                                 body.filament.checked_sub(1)? as u32,
                                 points,
-                                f64::from(high[2] - low[2]),
+                                f64::from(high[2] - min[2]),
                                 body.object.unwrap_or(0),
                             ))
                         })
@@ -6634,7 +6652,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if made.on_raft {
                     return None;
                 }
-                let (low, high) = mesh.bounds()?;
+                let (_, high) = mesh.bounds()?;
                 let body = [edge_slice::Body {
                     solid: mesh,
                     negative: None,
@@ -6663,7 +6681,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         }
                         _ => None,
                     };
-                    Ok((object, first, f64::from(high[2] - low[2]), shrunk))
+                    Ok((object, first, f64::from(high[2] - min[2]), shrunk))
                 }))
             })
             .collect::<Result<_, _>>()?
@@ -9448,7 +9466,6 @@ mod tests {
             ranges: Vec::new(),
             support_paint: Vec::new(),
             layer_height_profile: None,
-            bottom: 0.0,
             solid: Mesh::default(),
         };
         let larger = [("nozzle_diameter".to_owned(), "0.6".to_owned())];
