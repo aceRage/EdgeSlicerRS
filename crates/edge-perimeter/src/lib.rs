@@ -1338,6 +1338,7 @@ pub fn arachne(
                         widths,
                         clockwise: false,
                         circle_compensation: false,
+                        brick: Default::default(),
                     };
                     if is_hole {
                         holes.push(made);
@@ -1814,6 +1815,7 @@ fn push_loops(loops: &mut Vec<ExtrusionLoop>, shells: &[ExPolygon], depth: usize
             is_hole,
             depth,
             flow,
+            brick: Default::default(),
         });
     }
 }

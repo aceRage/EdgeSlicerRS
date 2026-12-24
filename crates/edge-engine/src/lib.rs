@@ -14,6 +14,7 @@
 mod arrange_to_slice;
 mod bambu_mixes;
 mod bambu_tower;
+mod brick;
 mod brim_ground;
 mod brim_widths;
 mod by_flow;
@@ -74,6 +75,7 @@ mod regions;
 mod reserved;
 mod resin_rim;
 mod scene;
+pub mod seam_paint;
 mod sequential;
 mod shared_pass;
 mod shrinkage;
@@ -104,6 +106,7 @@ pub use edge_3mf::{
     RecipeKind, RecipeSheet, TextConfiguration, TextVolume, gcode_md5,
 };
 pub use edge_3mf::{DescriptorType, EmbossShape, HorizontalAlign, VerticalAlign, g17};
+pub use edge_gcode::{PlannedSeam, Seam};
 pub use edge_mesh::Transform;
 /// Stops a mesh boolean under way (a curved cut's preview).
 pub use edge_mesh::boolean::Cancel as BooleanCancel;
@@ -118,6 +121,7 @@ pub use empty_layers::EmptyLayers;
 pub use followed::{Followed, followed, followed_in, settled, with_flows};
 pub use gcode_pictures::{Drawing, PictureFormat, PictureWanted, pictures_wanted, with_pictures};
 pub use grouping::Grouped;
+pub use heatless_bed::{Unheated, unheated};
 pub use job::{BedType, Chosen, Job, Overrides, Sourced, prepare, prepare_noted};
 pub use layering::{ObjectLayers, ProfileEdit};
 pub use load::{InstanceLabel, Loaded, Opened, OwnObject, OwnVolume, PlateInfo, open};
@@ -125,13 +129,14 @@ pub use model::SettingChange;
 pub use model::emboss;
 pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
 pub use model::{
-    ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, CONNECTOR_HOLE_OVERLAP,
-    CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape, ConnectorStyle, CutDone,
-    CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut, FIRST_LATER_LAYER, FaceHit,
-    FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look, MAX_FILAMENTS,
-    MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS, NewPart,
-    ObjectBoolean, OrientScope, Oriented, PlateSettings, PlateStamp, Prepared, Reach, Saved,
-    Saving, Shape, connector_mesh, open_edges, own_settings, project_settings,
+    ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,
+    CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,
+    ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,
+    EAR_RADIUS, FIRST_LATER_LAYER, FaceHit, FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME,
+    LayerSequence, Look, MAX_FILAMENTS, MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject,
+    ModelPlate, NEXT_COLOURS, NewPart, ObjectBoolean, OrientScope, Oriented, PRIMITIVES,
+    PlateSettings, PlateStamp, Prepared, Reach, Saved, Saving, Shape, connector_mesh, open_edges,
+    own_settings, primitive_size, project_settings,
 };
 pub use names::Names;
 pub use nozzle_edits::{NozzleEdits, is_nozzles_own, nozzle_id};

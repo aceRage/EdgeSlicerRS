@@ -36,6 +36,7 @@
 //!   `TabPrinter::toggle_options` in [`printer_rules`]).
 
 mod filament_rules;
+pub(super) mod flow_curves;
 pub(super) mod flows;
 pub(super) mod items;
 pub(super) mod kept;
@@ -194,7 +195,10 @@ fn read(book: Book, all: &Value) -> Pages {
                 Some("point" | "points") => Kind::Points,
                 _ => Kind::Text,
             };
-            let fixed = if option["widget"].as_bool() == Some(true) {
+            let fixed = if key == "small_area_infill_flow_compensation_model" {
+                // Its dialog is built (`flow_curves`).
+                None
+            } else if option["widget"].as_bool() == Some(true) {
                 Some(IN_A_DIALOG)
             } else if option["own"].as_bool() == Some(true) {
                 Some(EXTRUDER_COUNT)
@@ -630,56 +634,6 @@ impl Basis {
         let process = self.under(Book::Process).unwrap_or_else(none);
         (process, Layout::of(process))
     }
-}
-
-/// Why plates of `file` are held back for a filament they print in having
-/// no flow, by number, 0 for a file without any (Plater.cpp
-/// `check_flow_ratio_zero`, `flow_ratio_zero_error_text`).
-pub(super) fn without_flow(choices: &Choices, basis: &Basis, file: &File) -> BTreeMap<u32, String> {
-    let settled = edge_engine::settled(
-        &basis.chosen,
-        &Overrides {
-            profiles: None,
-            ..overrides(choices, basis)
-        },
-        basis.project.as_deref(),
-    );
-    let Ok(settled) = settled else {
-        return BTreeMap::new();
-    };
-    let ratios = settled.floats("filament_flow_ratio").ok().flatten();
-    let ratios = ratios.unwrap_or_default();
-    let none = |filament: usize| {
-        let ratio = filament.checked_sub(1).and_then(|at| ratios.get(at));
-        matches!(ratio, Some(Some(ratio)) if *ratio <= 0.0)
-    };
-    if !(1..=ratios.len()).any(none) {
-        return BTreeMap::new();
-    }
-    let names = settled.texts("filament_settings_id").unwrap_or_default();
-    let label = |filament: usize| {
-        let name = names.get(filament - 1).cloned();
-        format!("[{filament}] {}", name.unwrap_or_else(|| tr("unknown")))
-    };
-    let whole = file.plates.is_empty().then(|| (0, file.model.filaments()));
-    let plates = (file.plates.iter()).map(|plate| (plate.id, plate.filaments.clone()));
-    whole
-        .into_iter()
-        .chain(plates)
-        .filter_map(|(plate, filaments)| {
-            let without: Vec<String> = (filaments.into_iter().filter(|filament| none(*filament)))
-                .map(label)
-                .collect();
-            let said = format!(
-                "{}{} {}. {}",
-                tr("Flow ratio is 0%, resulting in zero extrusion and no valid toolpath. "),
-                tr("Filament(s):"),
-                without.join("; "),
-                tr("Please set the flow ratio to a value greater than 0.")
-            );
-            (!without.is_empty()).then_some((plate, said))
-        })
-        .collect()
 }
 
 /// What the person set over the presets and the project, for the engine:

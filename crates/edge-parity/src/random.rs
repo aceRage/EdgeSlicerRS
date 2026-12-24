@@ -17,7 +17,9 @@
 //! process, the filament and the printer alike. A project's own difference
 //! then counts again where a choice makes it larger or smaller by more than
 //! [`MOVED`], and so does a choice that changes one slicer's file and not the
-//! other's.
+//! other's. [`Draw::Numbers`] is the same for what has a number: one case
+//! each, at a value well off the project's ([`well_off`]) or the one named
+//! (`--settings wall_loops=4`).
 //!
 //! A case with a difference is made smaller: each change that the
 //! difference does not need is put back. The same seed draws the same
@@ -42,7 +44,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     Failure,
-    judge::{Finding, Judged, Tolerance, differences, planted},
+    judge::{Finding, Judged, Tolerance, differences, planted, told_otherwise},
 };
 
 const PAGES: &str = include_str!("../../../apps/desktop/src/api/settings_pages.json");
@@ -69,7 +71,8 @@ pub struct Batch {
     pub draw: Draw,
     /// The case to run alone, if one is named.
     pub only: Option<usize>,
-    /// The settings drawn from; all of them, where none is named.
+    /// The settings drawn from; all of them, where none is named. With
+    /// "=" and a value after it, the value to try with [`Draw::Numbers`].
     pub settings: Vec<String>,
     pub jobs: usize,
     pub work: PathBuf,
@@ -88,14 +91,22 @@ pub enum Draw {
     },
     /// Every choice of every setting that has choices, one at a time.
     Each,
+    /// Every number once, at another value.
+    Numbers,
 }
 
 impl Draw {
     fn within(self) -> Tolerance {
         match self {
             Draw::Random { .. } => Tolerance::LOOSE,
-            Draw::Each => Tolerance::CLOSE,
+            Draw::Each | Draw::Numbers => Tolerance::CLOSE,
         }
+    }
+
+    /// Whether settings are changed one at a time, each case held against
+    /// the project as it is.
+    fn alone(self) -> bool {
+        !matches!(self, Draw::Random { .. })
     }
 }
 
@@ -333,6 +344,94 @@ fn each(pages: &Pages, settings: &Map<String, Value>) -> Vec<Vec<Change>> {
     cases
 }
 
+/// A value for a number that is well off `now`, and still one that a person
+/// might print with: half as much again, or six tenths of it where that is
+/// more than the setting takes; for one that is off, something that turns it
+/// on. None for what is no number, and for one that has no other value.
+fn well_off(key: &str, option: &Value, now: &str, filaments: usize) -> Option<String> {
+    let kind = option["type"].as_str()?;
+    if !matches!(kind, "int" | "float" | "percent" | "float_or_percent") {
+        return None;
+    }
+    let value: f64 = now.trim_end_matches('%').trim().parse().ok()?;
+    if key.ends_with("_filament") {
+        return (filaments > 1).then(|| if value == 2.0 { "1" } else { "2" }.to_owned());
+    }
+    let low = option["min"].as_f64().unwrap_or(f64::MIN);
+    let high = option["max"].as_f64().unwrap_or(f64::MAX);
+    let percent = now.ends_with('%') || kind == "percent";
+    let unit = option["unit"].as_str().unwrap_or_default();
+    // Less than nothing is "as another setting has it", but for an angle.
+    let new = if value == 0.0 || (value < 0.0 && !(unit == "°" && value != -1.0)) {
+        match unit {
+            _ if percent => 50.0,
+            _ if unit.starts_with("mm/s²") => 3000.0,
+            _ if unit.starts_with("mm/s") => 40.0,
+            _ if unit.starts_with("mm³/s") => 5.0,
+            "mm³" => 20.0,
+            "mm²" => 10.0,
+            "°" => 30.0,
+            "s" => 5.0,
+            "%" => 50.0,
+            "℃" | "°C" => 60.0,
+            _ if kind == "int" => 2.0,
+            _ => 0.4,
+        }
+    } else if matches!(unit, "℃" | "°C") {
+        value + 10.0
+    } else if key.ends_with("line_width") && !percent {
+        // Twice the nozzle is the widest there is.
+        value * 1.2
+    } else if kind == "int" && (1.0..10.0).contains(&value) {
+        value + 2.0
+    } else if value * 1.5 <= high {
+        value * 1.5
+    } else {
+        value * 0.6
+    };
+    let new = new.clamp(low, high.max(low));
+    let mut new = written(if kind == "int" { new.round() } else { new });
+    if percent {
+        new.push('%');
+    }
+    (new != now).then_some(new)
+}
+
+/// Every number well off what the project has, each a case; `named` gives
+/// the values to try by hand.
+fn numbers(
+    pages: &Pages,
+    settings: &Map<String, Value>,
+    filaments: usize,
+    named: &BTreeMap<String, String>,
+) -> Vec<Vec<Change>> {
+    let mut seen = BTreeSet::new();
+    (pages.groups.iter().flatten())
+        .filter(|key| seen.insert(*key))
+        .filter_map(|key| {
+            let option = &pages.options[key];
+            let mut now = held(settings, option, key);
+            // A filament that leaves it to the printer has the printer's.
+            let of = option["of"]
+                .as_str()
+                .filter(|_| now.is_empty() || now == "nil");
+            let from = of.and_then(|of| Some((of, pages.options.get(of)?)));
+            if let Some((of, theirs)) = from {
+                now = held(settings, theirs, of);
+            }
+            let to = match named.get(key) {
+                Some(value) => Some(value.clone()).filter(|value| *value != now),
+                None => well_off(key, option, &now, filaments),
+            }?;
+            Some(vec![Change {
+                key: key.clone(),
+                from: now,
+                to,
+            }])
+        })
+        .collect()
+}
+
 /// A project read once and written again with settings changed.
 struct Project {
     name: String,
@@ -509,6 +608,8 @@ struct Known {
     gaps: BTreeMap<String, f64>,
     /// [`Judged::commands`] of the reference's file and of this engine's.
     commands: Option<(u64, u64)>,
+    /// And [`Judged::others`] of both.
+    others: Option<(BTreeSet<String>, BTreeSet<String>)>,
 }
 
 struct Slicers<'a> {
@@ -596,7 +697,7 @@ impl Slicers<'_> {
                 let mut found = differences(&theirs, &ours, self.batch.draw.within());
                 found.retain(|finding| {
                     (known.gaps.get(&finding.what)).is_none_or(|gap| {
-                        self.batch.draw == Draw::Each && (finding.gap - gap).abs() > MOVED
+                        self.batch.draw.alone() && (finding.gap - gap).abs() > MOVED
                     })
                 });
                 let changed = known.commands.map_or((false, false), |(there, here)| {
@@ -607,6 +708,12 @@ impl Slicers<'_> {
                     (false, true) => Some("this engine"),
                     _ => None,
                 };
+                if let Some((there, here)) = &known.others {
+                    found.extend(told_otherwise(
+                        &(&theirs.others - there),
+                        &(&ours.others - here),
+                    ));
+                }
                 if let Some(slicer) = one_sided.filter(|_| found.is_empty()) {
                     found.push(Finding {
                         what: format!("only {slicer} prints otherwise"),
@@ -665,11 +772,21 @@ struct Ran {
 }
 
 pub fn run(batch: &Batch) -> Result<(), Failure> {
-    let presets: &[&str] = match batch.draw {
-        Draw::Random { .. } => &["process"],
-        Draw::Each => &["process", "filament", "printer"],
+    let presets: &[&str] = match batch.draw.alone() {
+        false => &["process"],
+        true => &["process", "filament", "printer"],
     };
-    let pages = Pages::read(presets, &batch.settings)?;
+    let mut values = BTreeMap::new();
+    let mut named = Vec::new();
+    for setting in &batch.settings {
+        let (key, value) = match setting.split_once('=') {
+            Some((key, value)) if batch.draw == Draw::Numbers => (key, Some(value)),
+            _ => (setting.as_str(), None),
+        };
+        named.push(key.to_owned());
+        values.extend(value.map(|value| (key.to_owned(), value.to_owned())));
+    }
+    let pages = Pages::read(presets, &named)?;
     let projects: Vec<Project> = (batch.projects.iter())
         .map(|path| Project::open(path))
         .collect::<Result<_, _>>()?;
@@ -698,11 +815,11 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
                 return Err(format!("{name}, planted on purpose, was not found").into());
             }
         }
-        let there = fs::read_to_string(dir.join("reference/plate_1.gcode"))?;
+        let there = Judged::new(&fs::read_to_string(dir.join("reference/plate_1.gcode"))?);
         let known = Known {
             gaps: (found.iter()).map(|f| (f.what.clone(), f.gap)).collect(),
-            commands: (batch.draw == Draw::Each)
-                .then(|| (Judged::new(&there).commands, right.commands)),
+            commands: (batch.draw.alone()).then_some((there.commands, right.commands)),
+            others: (batch.draw.alone()).then(|| (there.others, right.others.clone())),
         };
         if !batch.keep {
             let _ = fs::remove_dir_all(&dir);
@@ -751,12 +868,18 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
                 (each(&pages, &project.settings).into_iter()).map(move |case| (index, case))
             })
             .collect(),
+        Draw::Numbers => (projects.iter().enumerate())
+            .flat_map(|(index, project)| {
+                let cases = numbers(&pages, &project.settings, project.filaments, &values);
+                cases.into_iter().map(move |case| (index, case))
+            })
+            .collect(),
     };
     let numbers: Vec<usize> = match batch.only {
         Some(number) => vec![number],
         None => (0..match batch.draw {
             Draw::Random { cases, .. } => cases,
-            Draw::Each => choices.len(),
+            Draw::Each | Draw::Numbers => choices.len(),
         })
             .collect(),
     };
@@ -776,7 +899,7 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
                     let (settings, filaments) = (&own.settings, own.filaments);
                     (index, case(&pages, settings, filaments, most, &mut dice))
                 }
-                Draw::Each => match choices.get(number) {
+                Draw::Each | Draw::Numbers => match choices.get(number) {
                     Some(choice) => choice.clone(),
                     None => continue,
                 },
@@ -823,7 +946,7 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
         "\n{}{:.0} s, the reference run {} times; --random-case N runs one case again",
         match batch.draw {
             Draw::Random { seed, .. } => format!("seed {seed}, "),
-            Draw::Each => String::new(),
+            Draw::Each | Draw::Numbers => String::new(),
         },
         started.elapsed().as_secs_f64(),
         slicers.asked.load(Ordering::Relaxed)
@@ -977,6 +1100,52 @@ mod tests {
         // A number has no choices; of seven brims and four lifts one is held,
         // and the filament leaves its wipe to the printer.
         assert_eq!(named.each_ref().map(|key| of(key)), [0, 6, 3, 2]);
+    }
+
+    #[test]
+    fn every_number_is_tried_once_well_off_what_it_was() {
+        let presets = ["process", "filament", "printer"];
+        let pages = Pages::read(&presets, &[]).unwrap();
+        let settings: Map<String, Value> = serde_json::from_str(
+            r#"{"wall_loops": "2", "outer_wall_line_width": "0.42", "sparse_infill_density": "15%",
+                "bottom_surface_density": "100%", "skirt_start_angle": "-135", "brim_type": "no_brim",
+                "nozzle_temperature": ["220", "220"], "slow_down_layers": "0", "z_hop": ["0.4"],
+                "filament_z_hop": ["nil"], "wall_filament": "1", "initial_layer_fan_speed": ["-1"]}"#,
+        )
+        .unwrap();
+        let named = BTreeMap::from([("seam_gap".to_owned(), "40%".to_owned())]);
+        let cases = numbers(&pages, &settings, 2, &named);
+        assert!(cases.len() > 400, "{}", cases.len());
+        let to = |key: &str| {
+            let mut of = cases.iter().flatten().filter(|change| change.key == key);
+            let change = of.next();
+            assert!(of.next().is_none(), "{key} twice");
+            change.map(|change| (change.from.as_str(), change.to.as_str()))
+        };
+        for (key, from, value) in [
+            ("wall_loops", "2", "4"),
+            ("outer_wall_line_width", "0.42", "0.504"),
+            ("sparse_infill_density", "15%", "22.5%"),
+            ("bottom_surface_density", "100%", "60%"),
+            ("skirt_start_angle", "-135", "-180"),
+            ("nozzle_temperature", "220", "230"),
+            ("slow_down_layers", "0", "2"),
+            ("filament_z_hop", "0.4", "0.6"),
+            ("wall_filament", "1", "2"),
+            ("initial_layer_fan_speed", "-1", "50"),
+            ("seam_gap", "10%", "40%"),
+        ] {
+            assert_eq!(to(key), Some((from, value)), "{key}");
+        }
+        assert_eq!(to("brim_type"), None);
+        for change in cases.iter().flatten() {
+            let option = &pages.options[&change.key];
+            let number: f64 = change.to.trim_end_matches('%').parse().unwrap();
+            assert!(
+                option["min"].as_f64().is_none_or(|low| number >= low),
+                "{change:?}"
+            );
+        }
     }
 
     #[test]

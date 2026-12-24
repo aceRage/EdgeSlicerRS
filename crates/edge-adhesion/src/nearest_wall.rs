@@ -460,6 +460,7 @@ mod tests {
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,
+            brick: Default::default(),
         }
     }
 

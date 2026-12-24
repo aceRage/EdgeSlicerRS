@@ -1742,7 +1742,7 @@ mod tests {
 
     /// A Bambu printer starts on the plate its model's file names, as in
     /// the reference, not on the engine's own Cool Plate: ABS and PETG have
-    /// no temperature there and are refused.
+    /// no temperature there and are held back.
     #[test]
     fn a_new_project_starts_on_a_plate_its_filaments_print_on() {
         let dir = tempfile::tempdir().unwrap();
@@ -1810,12 +1810,10 @@ mod tests {
         let status = sliced();
         assert_eq!(status["state"], "done", "{status}");
         ask(&session, "project_set", json!({ "bed_type": "Cool Plate" }));
-        let status = sliced();
-        assert_eq!(status["state"], "failed", "{status}");
-        assert_eq!(
-            status["error"],
-            "Plate 1: Cool Plate does not support filament 1 (Bambu ABS @BBL X1C): its cool_plate_temp is 0.\nChoose another bed type, or another filament."
-        );
+        // Held back before it is sliced, by the plate's name on a Bambu.
+        let why = "Plate 1: Smooth Cool Plate does not support filament [1] Bambu ABS @BBL X1C";
+        assert_eq!(refused(&session, "slice", json!({})), why);
+        assert_eq!(ask(&session, "held", json!({}))["plates"]["0"], why);
 
         // The plate is remembered, also where the presets are not.
         ask(

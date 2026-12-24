@@ -821,16 +821,13 @@ impl Project {
     /// in mm. Written in a version of the format the reference does not
     /// know (its is 0), none are read, as there.
     pub fn instance_brim_ears(&self, plate: Option<usize>) -> Vec<Vec<([f64; 3], f64)>> {
-        let version = (self.kept.as_deref())
-            .and_then(|kept| kept.brim_version.as_deref())
-            .and_then(|line| line.split_once('='))
-            .map_or("0", |(_, version)| version.trim());
+        let known = (self.kept.as_deref()).is_none_or(kept::Kept::brim_ears_known);
         (self.instance_places(plate).into_iter())
             .map(|at| {
                 let object = &self.objects[at.object];
                 let placed = &object.instances[at.instance].transform;
                 (object.kept.iter())
-                    .filter(|_| version == "0")
+                    .filter(|_| known)
                     .flat_map(|kept| kept.brim_ears())
                     .map(|[x, y, z, radius]| (placed.apply([x, y, z]), radius))
                     .collect()

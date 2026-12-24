@@ -63,6 +63,9 @@ pub(crate) struct Laid<'a> {
     pub(crate) text: &'a [u8],
     /// Where each line starts that may be slowed, in order.
     pub(crate) free: &'a [usize],
+    /// Which of `free` are slowed in proportion to the rest, in order
+    /// ([`Line::scaled`]).
+    pub(crate) scaled: &'a [usize],
     /// Where the timing starts. The whole layer is timed unless the
     /// filament changes before its first line: then what comes before
     /// that line is left out, so that the change cannot make a quick
@@ -100,6 +103,8 @@ struct Pace {
     free: Vec<Option<usize>>,
     /// And which of those that may be slowed it is.
     order: Vec<Option<usize>>,
+    /// Whether it is one slowed in proportion to the rest.
+    scaled: Vec<bool>,
     /// Which lines are of the prime tower's loops that are slowed for the
     /// layer's time (`consistent_layer_time_tower`).
     loops: Vec<bool>,
@@ -195,6 +200,7 @@ impl Clock {
         let mut free = vec![None; text.lines().count()];
         let head = free.len();
         let mut order = vec![None; head];
+        let mut scaled = vec![false; head];
         text.push_str(&String::from_utf8_lossy(laid.text));
         let mut left_out = vec![false; head];
         let mut waits = vec![false; head];
@@ -218,6 +224,7 @@ impl Clock {
             let own = laid.free.get(next) == Some(&at);
             free.push(own.then_some(tool));
             order.push(own.then_some(next));
+            scaled.push(own && laid.scaled.binary_search(&next).is_ok());
             waits.push(line.starts_with(b"G4 "));
             at += line.len();
         }
@@ -232,6 +239,7 @@ impl Clock {
             moves,
             free,
             order,
+            scaled,
             loops,
             waits,
         }
@@ -617,15 +625,15 @@ impl Pace {
         };
         for (line, length, speed) in self.moves.lengths() {
             if let Some(filament) = self.free[line] {
+                let line = Line {
+                    length,
+                    speed,
+                    filament,
+                    scaled: self.scaled[line],
+                };
                 match timing.lines.last_mut() {
-                    Some(last) if last.speed == speed && last.filament == filament => {
-                        last.length += length;
-                    }
-                    _ => timing.lines.push(Line {
-                        length,
-                        speed,
-                        filament,
-                    }),
+                    Some(last) if (Line { length, ..*last }) == line => last.length += length,
+                    _ => timing.lines.push(line),
                 }
             } else {
                 timing.fixed += length / speed;
@@ -639,7 +647,11 @@ impl Pace {
     fn seconds(&self, slowdowns: &[Slowdown]) -> f64 {
         self.moves.seconds(|line, speed| {
             let slowdown = self.free[line].and_then(|filament| slowdowns.get(filament));
-            match slowdown.map(|slowdown| slowdown.apply(speed)) {
+            let slowed = slowdown.map(|slowdown| match self.scaled[line] {
+                true => slowdown.apply_scaled(speed),
+                false => slowdown.apply(speed),
+            });
+            match slowed {
                 Some(slowed) if slowed < speed => (60.0 * slowed).round() / 60.0,
                 _ => speed,
             }
@@ -690,6 +702,7 @@ mod tests {
         Laid {
             text: text.as_bytes(),
             free,
+            scaled: &[],
             from: 0,
             twice: false,
             tools: Tools {
@@ -871,6 +884,7 @@ G1 E1 F1800\nG1 X4 E1\nG1 X5 E1 F300\n;CLT_PACE_END\nG1 X6 E1 F5400\n"
         let laid = Laid {
             text: &text,
             free: &[],
+            scaled: &[],
             from: 0,
             twice: false,
             tools: Tools {

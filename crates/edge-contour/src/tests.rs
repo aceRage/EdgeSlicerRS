@@ -44,6 +44,7 @@ fn zaa() -> ZaaSettings {
         min_z: 0.05,
         minimize_perimeter_height: 35.0,
         speed_scaling: true,
+        apart: Apart::default(),
     }
 }
 
@@ -54,6 +55,8 @@ fn layer(top: f64) -> At {
         print_z: top,
         slice_z: top - 0.2 + 0.05,
         height: 0.2,
+        raised: 0.0,
+        apart: 0.0,
     }
 }
 
@@ -106,6 +109,48 @@ fn a_flat_top_is_left_flat() {
     );
 }
 
+/// `zaa_max_segment_rate`: at 200 mm/s and 400 moves a second no move is
+/// shorter than half a millimetre but the one up to a point of the line's
+/// own, and those all stay.
+#[test]
+fn a_limit_on_moves_a_second_keeps_points_apart() {
+    let settings = Settings::from_json(
+        r#"{"zaa_enabled": "1", "zaa_max_segment_rate": "400", "top_surface_speed": ["150", "200"],
+            "outer_wall_speed": ["120"], "inner_wall_speed": ["240"], "ironing_speed": ["30"]}"#,
+    )
+    .unwrap();
+    let limited = ZaaSettings::read(&settings).unwrap().zaa.unwrap();
+    let apart = Apart {
+        outer_wall: 0.3,
+        inner_wall: 0.6,
+        top: 0.5,
+        ironing: 0.075,
+    };
+    assert_eq!(limited.apart, apart);
+    let surface = Surface::new([&wedge()]);
+    let own = [(1.0, 5.0), (7.23, 6.5), (19.0, 5.0)].map(|(x, y)| Point2::from_mm(x, y));
+    let laid = |zaa: &ZaaSettings| {
+        let mut paths = vec![ExtrusionPath {
+            points: own.to_vec(),
+            role: Role::TopSolidInfill,
+            flow: Flow::new(0.45, 0.2, 0.4).unwrap(),
+            in_turn: false,
+            part: 0,
+        }];
+        contour_layer(&mut [], &mut paths, &layer(1.6), zaa, &surface);
+        paths.remove(0).points
+    };
+    let (free, held) = (laid(&zaa()), laid(&limited));
+    assert!(held.len() < free.len(), "{} of {}", held.len(), free.len());
+    assert!(held.contains(&own[1]));
+    assert_eq!((held[0], held[held.len() - 1]), (own[0], own[2]));
+    for pair in held.windows(2) {
+        let long = unscaled(pair[1].x - pair[0].x).hypot(unscaled(pair[1].y - pair[0].y));
+        let to_own = own.contains(&pair[1]);
+        assert!(long > 0.4999 || to_own, "{long}");
+    }
+}
+
 #[test]
 fn a_wall_loop_is_lowered_never_raised_and_comes_back_closed() {
     let surface = Surface::new([&wedge()]);
@@ -124,6 +169,7 @@ fn a_wall_loop_is_lowered_never_raised_and_comes_back_closed() {
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,
+        brick: Default::default(),
     }];
     let made = contour_layer(&mut loops, &mut [], &layer(1.6), &zaa(), &surface);
     let profile = made.loops[0].as_ref().unwrap();
@@ -153,11 +199,9 @@ fn settings_say_what_is_left_out() {
     let vase = read(r#"{"zaa_enabled": "1", "spiral_mode": "1"}"#);
     assert_eq!(vase.zaa, None);
     assert_eq!(vase.notes.len(), 1);
-    let scarfed = read(
-        r#"{"zaa_enabled": "1", "seam_slope_type": "all", "slow_down_for_layer_cooling": ["1"]}"#,
-    );
+    let scarfed = read(r#"{"zaa_enabled": "1", "seam_slope_type": "all"}"#);
     assert!(scarfed.zaa.is_some());
-    assert_eq!(scarfed.notes.len(), 2, "{:?}", scarfed.notes);
+    assert_eq!(scarfed.notes.len(), 1, "{:?}", scarfed.notes);
     assert!(
         ZaaSettings::read(
             &Settings::from_json(r#"{"zaa_enabled": "1", "zaa_min_z": "-1"}"#).unwrap()

@@ -760,6 +760,7 @@ pub fn brim(
                 is_hole,
                 depth,
                 flow,
+                brick: Default::default(),
             },
         ));
     }
@@ -942,6 +943,7 @@ pub fn skirt(
             is_hole: false,
             depth: index,
             flow,
+            brick: Default::default(),
         });
     }
     loops.reverse();

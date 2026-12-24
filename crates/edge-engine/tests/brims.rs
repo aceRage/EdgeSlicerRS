@@ -432,6 +432,60 @@ fn each_object_says_where_its_skirt_starts_and_how_much_its_brim_lays() {
     );
 }
 
+/// The kinds of wall the file lays on a layer, each time it goes over to
+/// the other, left of `middle` in x and right of it.
+fn wall_turns(sliced: &Sliced, layer: usize, middle: f64) -> [Vec<&'static str>; 2] {
+    let text = String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap();
+    let laid = text.split(";LAYER_CHANGE\n").nth(layer + 1).unwrap();
+    let mut turns = [Vec::new(), Vec::new()];
+    let mut kind = "";
+    for line in laid.lines() {
+        if let Some(name) = line.strip_prefix(";TYPE:") {
+            kind = match name {
+                "Outer wall" => "outer",
+                "Inner wall" => "inner",
+                _ => "",
+            };
+        } else if !kind.is_empty()
+            && let Some(x) = line.strip_prefix("G1 X")
+            && line.contains(" E")
+        {
+            let x: f64 = x.split(' ').next().unwrap().parse().unwrap();
+            let side = &mut turns[usize::from(x > middle)];
+            if side.last() != Some(&kind) {
+                side.push(kind);
+            }
+        }
+    }
+    turns
+}
+
+#[test]
+fn from_a_brim_outside_alone_the_first_walls_go_inward() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = blocks(dir.path(), &[60.0, 170.0]);
+    let (inward, outward) = (vec!["outer", "inner"], vec!["inner", "outer"]);
+    let turns = |model: &Model, brim: &str, layer: usize| {
+        let set = format!(
+            r#"{{"skirt_loops": "0", "wall_loops": "3", "wall_sequence": "inner wall/outer wall", {brim}}}"#
+        );
+        wall_turns(&slice(model, &set).unwrap(), layer, 130.0)
+    };
+    // On the bed alone, and with a brim that is there and only outside.
+    let outer = r#""brim_type": "outer_only", "brim_width": "4""#;
+    assert_eq!(turns(&model, outer, 0), [inward.clone(), inward.clone()]);
+    assert_eq!(turns(&model, outer, 1), [outward.clone(), outward.clone()]);
+    for other in [
+        r#""brim_type": "outer_only", "brim_width": "0""#,
+        r#""brim_type": "outer_and_inner", "brim_width": "4""#,
+    ] {
+        assert_eq!(turns(&model, other, 0), [outward.clone(), outward.clone()]);
+    }
+    // An object's own brim says it for the object.
+    own(&mut model, 184.5, "brim_type", "no_brim");
+    assert_eq!(turns(&model, outer, 0), [inward, outward]);
+}
+
 /// Whether copies printed one after another clear the head goes by how
 /// they were placed: a plate arranged with just the room it needs is not
 /// refused for a filament that shrinks, for which each is made larger.

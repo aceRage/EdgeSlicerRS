@@ -389,6 +389,13 @@ impl Plate {
         self.brim_flow.get(self.nearest(*middle)?).copied()
     }
 
+    /// Whether the copy with a wall at a point has its outer walls laid
+    /// before the inner ones on the bed ([`Plate::outer_first`]).
+    pub(crate) fn outer_first_at(&self, wall: Point2) -> bool {
+        self.outer_first.contains(&true)
+            && (self.outer_first.get(owner(&self.labels, wall))).is_some_and(|first| *first)
+    }
+
     /// The copy whose outline is nearest a point.
     fn nearest(&self, point: Point2) -> Option<usize> {
         (self.labels.iter().enumerate())

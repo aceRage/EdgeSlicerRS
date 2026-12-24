@@ -877,6 +877,7 @@
         if (GL.edit.hover(x, y)) this.frame();
       });
       canvas.addEventListener('pointerleave', () => { if (!press && GL.painter && GL.painter.active()) GL.painter.leave(); });
+      canvas.addEventListener('pointerleave', () => { if (!press && GL.ears && GL.ears.active()) GL.ears.leave(); });
       canvas.addEventListener('pointerup', release);
       canvas.addEventListener('pointercancel', release);
       canvas.addEventListener('wheel', (event) => {
@@ -885,6 +886,7 @@
         // A painting tool takes the wheel with Ctrl (its size) or Alt (its
         // section view).
         if (this.model.tab === 'prepare' && GL.painter && GL.painter.active() && GL.painter.wheel(event)) return;
+        if (this.model.tab === 'prepare' && GL.ears && GL.ears.active() && GL.ears.wheel(event)) return;
         // A notch of a wheel is a step; a pad sends many small ones, and
         // a pinch comes as a wheel with Ctrl.
         const notch = event.deltaMode === 1 ? 3 : event.ctrlKey ? 10 : 100;
@@ -929,6 +931,8 @@
         GL.cutter.rightClick(press.x, press.y, event);
         return;
       }
+      // "Brim Ears" takes a click whole too: the right button an ear away.
+      if (GL.ears && GL.ears.active() && GL.ears.click(press)) return;
       const mine = this.mine();
       const frame = this.matrices();
       const hit = this.scene.pick(this.camera, frame, press.x, press.y, { plates: true });
