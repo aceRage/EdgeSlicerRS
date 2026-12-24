@@ -589,6 +589,143 @@ fn a_plate_with_a_filament_of_no_flow_is_held_back() {
     assert!(!held.as_object().unwrap().is_empty());
 }
 
+/// A project whose filaments are high-temperature ones or not as `high`
+/// says, on the build plate `bed` with `more` set.
+fn heated(dir: &Path, high: [&str; 7], more: &[(&str, Value)]) -> std::path::PathBuf {
+    with_settings(dir, |settings| {
+        settings.insert("filament_is_high_temperature".into(), json!(high));
+        for (key, value) in more {
+            settings.insert((*key).into(), value.clone());
+        }
+    })
+}
+
+/// Filaments of high and of low temperature do not go on one plate, until
+/// Preferences allows it: then it is said, and the plate is sliced.
+#[test]
+fn filaments_of_very_different_temperatures_hold_their_plate_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = heated(dir.path(), ["0", "0", "1", "0", "0", "0", "0"], &[]);
+    let session = Arc::new(Session::new(None));
+    let opened = ask(&session, "project_open", json!({ "path": path }));
+    let project = ask(&session, "project", json!({ "project": opened["id"] }));
+    let id = &project["id"];
+    let held = ask(&session, "held", json!({ "project": id }));
+    let mut found = 0;
+    for plate in project["plates"].as_array().unwrap() {
+        let printed = plate["filaments"].as_array().unwrap();
+        let both = printed.contains(&json!(3)) && printed.len() > 1;
+        let said = held["plates"][plate["id"].to_string()].as_str();
+        assert_eq!(said.is_some(), both, "{plate} {held}");
+        let Some(said) = said else { continue };
+        found += 1;
+        assert!(
+            said.starts_with("Detected both high and low temperature materials.")
+                && said.contains("\nHigh temperature: [3] ")
+                && said.contains("\nLow temperature: [")
+                && said.ends_with("in Preferences."),
+            "{said}"
+        );
+        let slice = json!({ "project": id, "plate": plate["id"] });
+        assert_eq!(session.call("slice", &slice).unwrap_err(), said);
+    }
+    assert!(found > 0 && held["warned"] == json!({}), "{held}");
+
+    let allow = json!({ "key": "allow_filament_temp_mixing", "value": "true" });
+    ask(&session, "preference_set", allow);
+    let held = ask(&session, "held", json!({ "project": id }));
+    assert_eq!(held["plates"], json!({}));
+    let warned = held["warned"].as_object().unwrap();
+    assert_eq!(warned.len(), found);
+    for said in warned.values() {
+        assert!(!said.as_str().unwrap().contains("Preferences"), "{said}");
+    }
+}
+
+/// On the Cool Steel Plate a filament without a temperature for it holds
+/// its plate back, by the plate's own bed type where it has one; TPU is
+/// said to be hard to remove.
+#[test]
+fn a_plate_too_cold_for_its_filaments_is_held_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let all = |value: &str| json!(vec![value; 7]);
+    let path = heated(
+        dir.path(),
+        ["0"; 7],
+        &[
+            ("supertack_plate_temp", all("0")),
+            ("supertack_plate_temp_initial_layer", all("35")),
+            ("curr_bed_type", json!("Supertack Plate")),
+        ],
+    );
+    let session = Arc::new(Session::new(None));
+    let opened = ask(&session, "project_open", json!({ "path": path }));
+    let id = &opened["id"];
+    let project = ask(&session, "project", json!({ "project": id }));
+    let plates = project["plates"].as_array().unwrap();
+    let held = ask(&session, "held", json!({ "project": id }))["plates"].clone();
+    assert_eq!(held.as_object().unwrap().len(), plates.len());
+    let first = plates[0]["id"].to_string();
+    assert!(
+        held[&first]
+            .as_str()
+            .unwrap()
+            .starts_with("The Cool Steel Plate is not recommended for ["),
+        "{held}"
+    );
+    // On a plate of its own type it is not in the way.
+    ask(
+        &session,
+        "scene_edit",
+        json!({ "project": id, "op": "plate_settings", "plate": plates[0]["id"], "bed_type": "Textured PEI Plate" }),
+    );
+    let held = ask(&session, "held", json!({ "project": id }))["plates"].clone();
+    assert_eq!(held.as_object().unwrap().len(), plates.len() - 1, "{held}");
+    assert!(held[&first].is_null());
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = heated(
+        dir.path(),
+        ["0"; 7],
+        &[
+            ("supertack_plate_temp", all("35")),
+            ("supertack_plate_temp_initial_layer", all("35")),
+            ("filament_type", all("TPU")),
+            ("curr_bed_type", json!("Supertack Plate")),
+        ],
+    );
+    let opened = ask(&session, "project_open", json!({ "path": path }));
+    let held = ask(&session, "held", json!({ "project": opened["id"] }));
+    assert_eq!(held["plates"], json!({}));
+    let said = held["warned"][&first].as_str().unwrap();
+    assert!(said.contains("It may be hard to remove."), "{said}");
+}
+
+/// A Bambu Lab printer is refused a filament its plate has no heat for:
+/// the page says so before it is asked to slice.
+#[test]
+fn a_bambu_plate_without_heat_for_a_filament_is_held_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = heated(
+        dir.path(),
+        ["0"; 7],
+        &[
+            ("printer_model", json!("Bambu Lab X1 Carbon")),
+            ("curr_bed_type", json!("Textured PEI Plate")),
+            (
+                "textured_plate_temp",
+                json!(["55", "0", "0", "0", "0", "0", "0"]),
+            ),
+        ],
+    );
+    let session = Arc::new(Session::new(None));
+    let opened = ask(&session, "project_open", json!({ "path": path }));
+    let held = ask(&session, "held", json!({ "project": opened["id"] }))["plates"].clone();
+    let (plate, said) = held.as_object().unwrap().iter().next().expect("one held");
+    let start = format!("Plate {plate}: Textured PEI Plate does not support filament [");
+    assert!(said.as_str().unwrap().starts_with(&start), "{said}");
+}
+
 fn numbers(value: &Value) -> Vec<f64> {
     value
         .as_array()

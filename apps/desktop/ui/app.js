@@ -1140,6 +1140,11 @@ const heldBack = (plate) => {
   const held = state.held;
   return (held && held.project === activeId() && held.plates[plate]) || '';
 };
+// What is said of a plate that can be sliced all the same.
+const warnedOf = (plate) => {
+  const held = state.held;
+  return (held && held.project === activeId() && held.warned[plate]) || '';
+};
 async function refreshHeld() {
   const id = activeId();
   const held = await call('held', { project: id }).catch(() => null);
@@ -2434,6 +2439,7 @@ window.EdgeGL.editor.init({
   tab: () => state.tab,
   settled: () => state.settled,
   held: heldBack,
+  warned: warnedOf,
   applied: editApplied,
   plate: (id) => attempt(() => selectPlate(id)),
 });

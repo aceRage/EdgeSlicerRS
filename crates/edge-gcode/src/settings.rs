@@ -1206,7 +1206,7 @@ impl PrintSettings {
     }
 
     /// A Bambu Lab printer, by its model or its preset's name.
-    pub(crate) fn is_bambu(settings: &Settings) -> bool {
+    pub fn is_bambu(settings: &Settings) -> bool {
         (settings
             .text("printer_model")
             .filter(|model| !model.is_empty()))

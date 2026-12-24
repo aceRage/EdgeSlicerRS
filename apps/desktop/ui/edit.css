@@ -48,6 +48,7 @@
   bottom: 52px;
   transform: translateX(-50%);
   z-index: var(--z-overlay);
+  width: max-content;
   max-width: min(560px, calc(100% - 2 * var(--stage-inset)));
   margin: 0;
   padding: var(--space-2) var(--space-3);
@@ -55,6 +56,8 @@
   font-size: var(--size-label);
   white-space: pre-line;
 }
+/* What is said of a plate that can be sliced all the same. */
+.edit-warning.advice { border-color: var(--warn); }
 
 #view3d.on-handle { cursor: pointer; }
 

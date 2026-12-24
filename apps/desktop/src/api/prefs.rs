@@ -285,12 +285,20 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
     (
         "Slicing",
         // Preferences.cpp l.2950.
-        &[flag(
-            VIBRATES,
-            "Warn when infill can make the printer vibrate",
-            "After slicing, show a notice when Gyroid, Honeycomb or 3D Honeycomb sparse infill prints at 10000 mm/s² or more, which can make the printer vibrate and get noisy. It is advice only and never stops a slice or a print.",
-            true,
-        )],
+        &[
+            flag(
+                VIBRATES,
+                "Warn when infill can make the printer vibrate",
+                "After slicing, show a notice when Gyroid, Honeycomb or 3D Honeycomb sparse infill prints at 10000 mm/s² or more, which can make the printer vibrate and get noisy. It is advice only and never stops a slice or a print.",
+                true,
+            ),
+            flag(
+                MIXING,
+                "Allow high/low temperature filament mixing",
+                "If enabled, allows printing with both high-temperature and low-temperature filaments simultaneously.",
+                false,
+            ),
+        ],
     ),
     (
         "Cost",
@@ -304,6 +312,18 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
         )],
     ),
 ];
+
+/// Whether a plate may print in filaments of high and of low temperature
+/// (Plater.cpp `get_filament_temp_mixing_state`).
+pub(super) const MIXING: &str = "allow_filament_temp_mixing";
+
+/// Settings asked about before they are turned on: the title and the
+/// question (Preferences.cpp `create_item_checkbox`'s `confirm_cb`).
+const ASKED: [(&str, &str, &str); 1] = [(
+    MIXING,
+    "High and Low Temperature Material Mixing Risk",
+    "Mixing materials with significantly different printing temperatures may result in:\n· Extruder clogging\n· Nozzle damage\n· Layer adhesion issues\n\nDo you want to enable this feature?",
+)];
 
 /// Whether infill that makes the printer vibrate is warned of
 /// (InfillVibration.hpp `INFILL_VIBRATION_WARN_CONFIG_KEY`).
@@ -423,6 +443,9 @@ fn described(groups: &[(&str, &[Pref])]) -> Value {
                             "label": pref.label,
                             "tip": pref.tip,
                             "under": pref.under,
+                            "ask": ASKED.iter().find(|asked| asked.0 == pref.key).map(|(_, title, text)| {
+                                json!({ "title": title, "text": text })
+                            }),
                         });
                         match pref.kind {
                             Kind::Flag => item["kind"] = json!("flag"),

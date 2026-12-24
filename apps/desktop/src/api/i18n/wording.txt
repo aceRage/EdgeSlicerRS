@@ -696,6 +696,21 @@ Each layer prints once per filament, each pass as thick as that filament's share
 Each layer prints in thin passes within the mixed filament height bounds (Subdivide Mix Layer).	MixedFilamentDialog.cpp
 Unrecognized pattern format. Please check the pattern syntax.	MixedFilamentDialog.cpp
 Different filament types cannot be mixed. Please correct the settings.	MixedFilamentDialog.cpp
+# Why "Slice" is held back (held.rs).
+Flow ratio is 0%, resulting in zero extrusion and no valid toolpath. 	GUI/Plater.cpp:493
+Filament(s):	GUI/Plater.cpp:495
+Please set the flow ratio to a value greater than 0.	GUI/Plater.cpp:504
+unknown	GUI/Plater.cpp:364
+Detected both high and low temperature materials. Mixed printing may result in extruder clogging, nozzle damage, or layer adhesion issues.	GUI/Plater.cpp:466
+High temperature:	GUI/Plater.cpp:450
+Low temperature:	GUI/Plater.cpp:457
+To continue printing, enable "Allow high/low temperature filament mixing" in Preferences.	GUI/Plater.cpp:484
+The Cool Steel Plate is not recommended for %1%. To continue printing, set the bed temperature above 0°C for this filament.	GUI/Plater.cpp:547
+The Cool Steel Plate is not recommended for %1%. It may be hard to remove. Use a textured PEI plate or heat the bed.	GUI/Plater.cpp:557
+Allow high/low temperature filament mixing	GUI/Preferences.cpp:2954
+If enabled, allows printing with both high-temperature and low-temperature filaments simultaneously.	GUI/Preferences.cpp:2954
+High and Low Temperature Material Mixing Risk	GUI/Preferences.cpp:2965
+Mixing materials with significantly different printing temperatures may result in:\n· Extruder clogging\n· Nozzle damage\n· Layer adhesion issues\n\nDo you want to enable this feature?	GUI/Preferences.cpp:2960
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -1021,8 +1036,3 @@ Filament 2
 First filament at the bottom
 First filament at the top
 The number of the filament of each layer in turn, such as 1112. Numbers of two digits go in brackets; a comma starts the order of the next wall.
-# Why "Slice" is held back (settings.rs `without_flow`).
-Flow ratio is 0%, resulting in zero extrusion and no valid toolpath. 	GUI/Plater.cpp:493
-Filament(s):	GUI/Plater.cpp:495
-Please set the flow ratio to a value greater than 0.	GUI/Plater.cpp:504
-unknown	GUI/Plater.cpp:364

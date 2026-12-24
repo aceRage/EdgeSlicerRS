@@ -474,6 +474,7 @@ fn height_of(settings: &Settings) -> Option<f64> {
 }
 
 mod crossing;
+mod held;
 pub mod i18n;
 mod print_host;
 mod printers;
@@ -490,6 +491,13 @@ const PLATES: [(&str, &str); 6] = [
     ("Textured Cool Plate", "Textured Cool Plate"),
     ("Supertack Plate", "Cool Plate (SuperTack)"),
 ];
+
+/// What a build plate is called, by its name in the settings.
+fn plate_label(name: &str) -> &str {
+    (PLATES.iter())
+        .find(|(value, _)| *value == name)
+        .map_or(name, |(_, label)| label)
+}
 
 /// A Snapmaker U1's plates, as the reference names them there
 /// (`enum_labels_u1`).
@@ -2060,37 +2068,6 @@ impl Session {
         Ok(json!({ "printer": printer, "process": process, "nozzles": nozzles }))
     }
 
-    /// The plates that cannot be sliced as they are, by number (0 for a file
-    /// without any), and why: the page's "Slice" is off for them
-    /// (MainFrame.cpp `get_enable_slice_status`).
-    fn held(&self, args: &Value) -> Result<Value, String> {
-        let (id, choices, file) = {
-            let state = lock(&self.state);
-            let project = &state.projects[state.target(args)?];
-            (project.id, project.choices.clone(), project.file.clone())
-        };
-        let Some(file) = file else {
-            return Ok(json!({ "project": id, "plates": {} }));
-        };
-        let printer = self.printer_of(&choices, Some(&file))?;
-        let printer = printer.as_ref().map(|(_, printer)| printer);
-        let bed = printer
-            .and_then(|printer| bed_of(printer))
-            .map(edge_engine::Bed::of);
-        let height = printer.and_then(|printer| height_of(printer));
-        // A preset that is not found is said when slicing.
-        let mut held = match self.fitted(id, choices, Some(&file)) {
-            Ok((choices, basis)) => settings::without_flow(&choices, &basis, &file),
-            Err(_) => Default::default(),
-        };
-        for plate in &file.plates {
-            if edit::over_the_edge(&file, bed.as_ref(), height, Some(plate.id)) {
-                held.insert(plate.id, i18n::tr(edit::OVER_THE_EDGE));
-            }
-        }
-        Ok(json!({ "project": id, "plates": held }))
-    }
-
     /// A plate seen from above, for Prepare: the bed of the printer chosen
     /// and the outline of each object on it. A bare model is shown in the
     /// middle of the bed, where slicing puts it.
@@ -2262,9 +2239,10 @@ impl Session {
         // is not there is said at once.
         // Nobody may have looked at the nozzles since one was changed.
         let (choices, basis) = self.fitted(id, choices, Some(&file))?;
-        // Nor is one with a filament of no flow, which would lay nothing
-        // (Plater.cpp `check_flow_ratio_zero`).
-        let held = settings::without_flow(&choices, &basis, &file);
+        // Nor is one whose filaments do not go together or on the build
+        // plate, or lay nothing (`held.rs`).
+        let mixing = prefs::on(&lock(&self.state).store.data.prefs, prefs::MIXING);
+        let held = held::by_filaments(&choices, &basis, &file, mixing).plates;
         let first = plates.first().map(|plate| slot(*plate));
         let plates: Vec<Option<u32>> = plates
             .into_iter()

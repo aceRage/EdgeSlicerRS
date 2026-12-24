@@ -117,6 +117,7 @@ pub use empty_layers::EmptyLayers;
 pub use followed::{Followed, followed, followed_in, settled, with_flows};
 pub use gcode_pictures::{Drawing, PictureFormat, PictureWanted, pictures_wanted, with_pictures};
 pub use grouping::Grouped;
+pub use heatless_bed::{Unheated, unheated};
 pub use job::{BedType, Chosen, Job, Overrides, Sourced, prepare, prepare_noted};
 pub use layering::{ObjectLayers, ProfileEdit};
 pub use load::{InstanceLabel, Loaded, Opened, OwnObject, OwnVolume, PlateInfo, open};

@@ -53,6 +53,8 @@ mod item_settings;
 
 #[path = "arrange.rs"]
 pub(crate) mod arrange;
+#[path = "plate_filaments.rs"]
+mod plate_filaments;
 
 #[path = "cut.rs"]
 mod cut;

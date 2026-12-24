@@ -67,6 +67,12 @@ fn the_dialog_is_described_with_the_references_defaults() {
                         .iter()
                         .filter_map(|key| item[*key].as_str()),
                 );
+                // What is asked before it is turned on.
+                words.extend(
+                    ["title", "text"]
+                        .iter()
+                        .filter_map(|key| item["ask"][*key].as_str()),
+                );
                 for option in item["options"].as_array().into_iter().flatten() {
                     words.push(option["label"].as_str().unwrap());
                 }
