@@ -463,7 +463,8 @@ fn prepare_at(
         // filaments as its own.
         crate::features::keep_legacy(project, chosen.process.is_some(), &mut loaded.own);
     }
-    let is_project = project_settings.is_some();
+    // A bare model may hold its filaments' colours, and is no project yet.
+    let is_project = project_settings.is_some() && !loaded.lone;
     let placed = loaded.placed;
     let [layer_height, first_layer_height, closing_radius] = slice_settings(
         overrides,

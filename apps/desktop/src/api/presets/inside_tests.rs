@@ -99,6 +99,23 @@ fn moves(gcode: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Whether two lines of the settings say the same of `count` filaments, the
+/// first once for all of them and the second for each: what no preset sets
+/// is written so for a project never saved, and so for one that was.
+fn once_for_all(once: &str, each: &str, count: usize) -> bool {
+    let (Some((key, value)), Some((same, values))) =
+        (once.split_once(" = "), each.split_once(" = "))
+    else {
+        return false;
+    };
+    let value = value.trim_matches('"');
+    let values: Vec<&str> = values.split([',', ';']).collect();
+    key.starts_with("; filament_")
+        && key == same
+        && values.len() == count
+        && values.iter().all(|held| *held == value)
+}
+
 fn entry(zip: &Path, name: &str) -> Option<String> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(zip).unwrap()).unwrap();
     let mut file = archive.by_name(name).ok()?;
@@ -231,6 +248,13 @@ fn a_preset_inside_is_saved_with_the_project_opened_again_and_slices_the_same() 
         json!({ "project": id, "kind": "filament", "filament": 1, "name": "Project PLA", "inside": true, "every_printer": true }),
     );
     let before = sliced(&session, id, &dir.path().join("before.gcode"));
+    // The lone model is sliced with the colours the app shows.
+    let shown = ask(&session, "flush_volumes", json!({ "project": id }))["colours"].clone();
+    let colours: Vec<&str> = (shown.as_array().unwrap().iter())
+        .map(|colour| colour.as_str().unwrap())
+        .collect();
+    assert_eq!(colours.len(), 4);
+    assert!(before.contains(&format!("; filament_colour = {}\n", colours.join(";"))));
     let path = dir.path().join("inside.3mf");
     let saved = ask(
         &session,
@@ -282,14 +306,14 @@ fn a_preset_inside_is_saved_with_the_project_opened_again_and_slices_the_same() 
     ask(
         &other,
         "project_set",
-        json!({ "project": opened, "process": "Project process", "filaments": ["Project PLA"] }),
+        json!({ "project": opened, "process": "Project process", "filaments": vec!["Project PLA"; 4] }),
     );
     let after = sliced(&other, opened, &other_dir.path().join("after.gcode"));
     let (before_moves, after_moves) = (moves(&before), moves(&after));
     let differ: Vec<(&&str, &&str)> = before_moves
         .iter()
         .zip(&after_moves)
-        .filter(|(a, b)| a != b)
+        .filter(|(a, b)| a != b && !once_for_all(a, b, 4))
         .take(10)
         .collect();
     assert!(

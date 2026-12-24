@@ -94,6 +94,9 @@ pub struct Loaded {
     /// there by hand ([`crate::Model`]): a model without settings of its
     /// own is then not moved to the middle of the bed.
     pub placed: bool,
+    /// Whether it is a bare model, which slicing puts in the middle of the
+    /// bed whatever is held of its filaments ([`crate::Model::bare`]).
+    pub lone: bool,
     /// Whether heights are measured from the bed, at 0: what lies under it
     /// is cut away and what stands over it is in the air, as in the
     /// reference. A bare model stands on its lowest point instead.
@@ -720,6 +723,7 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
         plate_settings: Settings::default(),
         bounds,
         placed: false,
+        lone: true,
         on_bed: false,
         custom_gcode: None,
         own: Vec::new(),
@@ -817,6 +821,7 @@ pub(crate) fn placed(
             .unwrap_or_default(),
         bounds,
         placed: false,
+        lone: false,
         on_bed: true,
         // Plate 1's for a project without plates, as the reference reads it.
         custom_gcode: project
