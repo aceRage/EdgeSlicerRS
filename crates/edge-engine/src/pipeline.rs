@@ -4792,6 +4792,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     {
         return Err(OOZE_PREVENTION_UNSUPPORTED.into());
     }
+    let heatless = crate::heatless_bed::filaments(&settings, &tools, print.bambu, plate, names)?;
+    if print.bambu && !heatless.is_empty() {
+        let said = heatless.join("\n");
+        return Err(format!("{said}\n{}", crate::heatless_bed::WHAT_TO_DO).into());
+    }
+    remarks.extend(heatless);
     // Objects of different layer heights share the tower: its layers follow
     // the finest one's.
     let ladder = tower_ladder(&settings, layering.mixed.as_ref())?;

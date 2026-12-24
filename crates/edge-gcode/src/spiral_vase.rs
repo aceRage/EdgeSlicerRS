@@ -28,6 +28,12 @@
 //!   spiral has no step in XY either; the flow is scaled to the move's new
 //!   length.
 //!
+//! A person's own G-code may move relatively (`G91` to `G90`): such a move is
+//! left as it is, and only its end counts. Every layer starts absolute, also
+//! where a macro left `G91` on. The reference counts what those moves extrude
+//! into the loop's length, so the ramp ends short of the layer's height;
+//! here only what is ramped is counted.
+//!
 //! The reference tapers the flow only with relative extrusion distances;
 //! this writer always writes them, so it always tapers.
 
@@ -158,10 +164,12 @@ impl Line {
     }
 
     fn dist(&self, axis: usize, reader: &Reader) -> f32 {
-        if self.has(axis) {
-            self.axis[axis] - reader.position[axis]
-        } else {
+        if !self.has(axis) {
             0.0
+        } else if reader.relative && axis <= Z {
+            self.axis[axis]
+        } else {
+            self.axis[axis] - reader.position[axis]
         }
     }
 
@@ -217,6 +225,8 @@ impl Line {
 #[derive(Clone, Debug, Default)]
 struct Reader {
     position: [f32; AXES],
+    /// After `G91`, until `G90`: X, Y and Z are from where the nozzle is.
+    relative: bool,
 }
 
 impl Reader {
@@ -230,13 +240,23 @@ impl Reader {
 
     /// And moves on to where it leaves the nozzle.
     fn after(&mut self, line: &Line) {
-        let cmd = line.cmd();
-        if matches!(cmd, "G0" | "G1" | "G2" | "G3" | "G92") {
-            for axis in 0..AXES {
-                if line.has(axis) {
-                    self.position[axis] = line.axis[axis];
+        match line.cmd() {
+            "G90" => self.relative = false,
+            "G91" => self.relative = true,
+            cmd @ ("G0" | "G1" | "G2" | "G3" | "G92") => {
+                for axis in 0..AXES {
+                    if !line.has(axis) {
+                        continue;
+                    }
+                    // `G92` says where it is, in either mode.
+                    if self.relative && cmd != "G92" && axis <= Z {
+                        self.position[axis] += line.axis[axis];
+                    } else {
+                        self.position[axis] = line.axis[axis];
+                    }
                 }
             }
+            _ => {}
         }
     }
 
@@ -309,6 +329,8 @@ impl SpiralVase {
     /// it is enabled, and how much more filament (mm) it then lays than
     /// before (the flow ramps and smoothing change it).
     pub(crate) fn process_layer(&mut self, gcode: &str, last_layer: bool) -> (String, f64) {
+        // The slicer's own moves come first, which are absolute.
+        self.reader.relative = false;
         if !self.enabled {
             self.reader.read(gcode, |_, _| {});
             return (gcode.to_owned(), 0.0);
@@ -323,10 +345,12 @@ impl SpiralVase {
             clone.read(gcode, |reader, line| {
                 if line.is_g1() {
                     if line.extruding(reader) {
-                        total_layer_length += line.dist_xy(reader);
+                        if !reader.relative {
+                            total_layer_length += line.dist_xy(reader);
+                        }
                     } else if line.has(Z) {
                         layer_height += line.dist(Z, reader);
-                        if !set_z {
+                        if !set_z && !reader.relative {
                             z = line.axis[Z];
                             set_z = true;
                         }
@@ -368,6 +392,12 @@ impl SpiralVase {
                 gcode.push_str(&line.raw);
                 gcode.push('\n');
             };
+            // A relative move, from a person's own G-code: the spiral's
+            // heights are absolute.
+            if line.is_g1() && reader.relative {
+                push(&mut new_gcode, &line);
+                return;
+            }
             if line.is_g1() {
                 // "Orca: Filter out retractions at layer change", and moves
                 // too short to lay anything.
@@ -591,6 +621,37 @@ mod tests {
              G1 Z0.600 X10 Y10 E.4\n"
         );
         assert_eq!(more, 0.0);
+    }
+
+    /// A person's own lift and return at a layer change, and a macro that
+    /// leaves the next layer's first moves after a `G91`.
+    #[test]
+    fn relative_moves_are_left_as_they_are() {
+        let mut vase = SpiralVase::new(plain(), 0.012);
+        vase.enable(false);
+        vase.process_layer(&square(0.2), false);
+        vase.enable(true);
+        vase.process_layer(&square(0.4), false);
+        // The second spiral layer: no transition.
+        vase.enable(true);
+        let own = "G91\nG1 Z5 F120\nG1 X4 E.5 F600\nG1 X-4 E.5\nG1 Z-5\nG90\n";
+        let layer = square(0.6).replacen(";TYPE", &format!("{own};TYPE"), 1);
+        assert!(layer.contains("G91"));
+        let (text, _) = vase.process_layer(&layer, false);
+        assert_eq!(
+            text,
+            format!(
+                ";LAYER_CHANGE\nG1 Z0.400 F1200\n{own};TYPE:Outer wall\nG1 F3000\n\
+                 G1 Z0.450 X20 Y10 E.4\nG1 Z0.500 X20 Y20 E.4\nG1 Z0.550 X10 Y20 E.4\n\
+                 G1 Z0.600 X10 Y10 E.4\n"
+            )
+        );
+        // Left on at the end of a layer.
+        let (text, _) = vase.process_layer(&format!("{}G91\nMACRO\n", square(0.8)), false);
+        assert!(text.ends_with("G91\nMACRO\n"), "{text}");
+        let (text, _) = vase.process_layer(&square(1.0), false);
+        assert!(text.contains("G1 Z0.800 F1200\n"), "{text}");
+        assert!(text.contains("G1 Z1.000 X10 Y10 E.4\n"), "{text}");
     }
 
     #[test]

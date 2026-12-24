@@ -291,7 +291,8 @@ Working:
   `spiral_vase.rs`), read with its G-code reader in single precision:
   the bottom transition's flow ramp (`spiral_starting_flow_ratio`), the
   last layer laid again flat (`spiral_finishing_flow_ratio`) and
-  `spiral_mode_smooth`. Given the reference's own files (a cylinder, a
+  `spiral_mode_smooth`. Relative moves (`G91`) in a person's own G-code
+  are left as they are. Given the reference's own files (a cylinder, a
   cone, a twisted star and a holed cube on a U1 and an Ender-3 V3 SE),
   it writes every ramp again to within one in the last digit, the holed
   cube's 576 moves exactly; sliced here and there, layer counts, wall
@@ -1727,7 +1728,8 @@ Known gap: typed settings (values are text until a stage needs them).
     part fan command that raises the fan is moved back by that many
     seconds of moves (only for an overhang wall, by default), splitting a
     `G1` where the moment falls inside it, never past the layer's start
-    and never inside the printer's own tool-change G-code; with a
+    and never inside the printer's own tool-change G-code or a relative
+    move (`G91`); with a
     kick-start the fan first runs at full speed for its share of
     `fan_kickstart`. A command repeating the speed the fan is at is
     dropped, as there. Not as the reference: an arc takes its time (the
@@ -2090,6 +2092,14 @@ Known gap: typed settings (values are text until a stage needs them).
   - A model without a filament list, printed in a filament its settings
     say nothing of, gets no G-code and a sentence saying which. Printer
     scripts are given a bed temperature for every filament.
+  - A filament whose temperature is 0 on the plate in use is refused on a
+    Bambu Lab printer, whose profiles say so that it is not for that plate,
+    and named among the remarks on another that takes several plates
+    (`support_multi_bed_types`), where 0 can also mean a bed left cold.
+    The refusal names the plate, the filament and its preset, and says to
+    choose another bed type or filament. In the desktop app a new project
+    starts on the plate the printer's model file names (Textured PEI on
+    every Bambu printer), or on the one last used with that printer.
   - A project's filament list can be changed (`Model::add_filament`,
     `remove_filament`, `set_filament_colour`; the desktop app's "Add one
     filament", "Remove last filament", "Delete", "Merge with"). A filament

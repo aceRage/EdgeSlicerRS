@@ -134,11 +134,17 @@ impl Probe {
             .find(|f| f.as_str().is_some_and(|name| name.starts_with(filament)))
             .cloned()
             .unwrap_or_else(|| presets["filaments"][0].clone());
+        // The Cool Plate has no heat for a PET-CF, which is refused on it.
+        let bed = match filament.contains("PLA") {
+            true => "Cool Plate",
+            false => "Textured PEI Plate",
+        };
         self.ask(
             "project_set",
             json!({
                 "project": id, "source": "presets", "vendor": "BBL", "machine": P1S,
                 "process": presets["processes"][0], "filaments": [pla], "initial": true,
+                "bed_type": bed,
             }),
         );
         self.ask("slice", json!({ "project": id }));

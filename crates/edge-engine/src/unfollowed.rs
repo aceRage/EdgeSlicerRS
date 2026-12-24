@@ -920,7 +920,6 @@ mod tests {
             "support_air_filtration",
             "support_cooling_filter",
             "support_chamber_temp_control",
-            "support_multi_bed_types",
             "thumb0",
             "thumb1",
             "thumbnails",
