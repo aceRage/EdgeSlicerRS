@@ -2399,6 +2399,12 @@ fn an_object_is_oriented_in_one_step_onto_the_bed_and_undone_byte_for_byte() {
     let path = tilted_box(&dir.path().join("tilted.stl"));
     let session = Arc::new(Session::new(None));
     let project = stl_project(&session, &path);
+    // It stands on an edge too narrow for a line, and prints on supports.
+    ask(
+        &session,
+        "settings_set",
+        json!({ "project": project, "key": "enable_support", "value": "1" }),
+    );
     // Named, so that a save does not name it after the file it goes to.
     let object = ask(&session, "scene", json!({}))["objects"][0]["id"].clone();
     edit(
