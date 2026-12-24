@@ -1926,6 +1926,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut interfaces = asked.shells_apart || settings.flag("interface_shells")? == Some(true);
         // Each painted object's own outline, layer by layer.
         let mut painted_outlines: Vec<Vec<Vec<ExPolygon>>> = Vec::new();
+        // And which those objects are: their size is not compensated.
+        let mut as_cut: Vec<Option<usize>> = Vec::new();
         if !painted.is_empty() {
             paint_notes.clone_from(&asked.notes);
             let z: Vec<[f64; 2]> = (0..planes.len())
@@ -2171,6 +2173,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect::<Result<Vec<_>, String>>()?;
             let (shares, outlines): (Vec<_>, Vec<_>) = shares.into_iter().unzip();
             painted_outlines = outlines;
+            as_cut.extend(painted.iter().map(|object| object.object));
             let (shares, refitted): (Vec<_>, Vec<_>) = shares.into_iter().unzip();
             paint_notes.extend(
                 (painted.iter().zip(refitted))
@@ -2237,6 +2240,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             if changes {
                 fuzzy_regions = true;
                 painted_outlines.push(own);
+                as_cut.push(object.object);
             }
             fuzzy_paint.resize(planes.len(), Vec::new());
             for (all, own) in fuzzy_paint.iter_mut().zip(shares) {
@@ -3664,15 +3668,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             closing_radius: scaled(closing_radius),
             simplify,
             largest_from: largest_from.clone(),
-            contour: if painted.is_empty() {
-                scaled(xy_contour)
-            } else {
-                0
-            },
-            hole: if painted.is_empty() {
-                scaled(xy_hole)
-            } else {
-                0
+            contour: scaled(xy_contour),
+            hole: scaled(xy_hole),
+            as_cut: match as_cut.contains(&None) {
+                true => places.to_vec(),
+                false => as_cut.into_iter().flatten().collect(),
             },
             elephant_foot,
             elephant_layers,

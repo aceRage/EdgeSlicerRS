@@ -692,3 +692,109 @@ fn a_thin_pass_says_how_high_it_is() {
     let whole = heights("{}");
     assert!(whole[1..].iter().all(|layer| *layer == [0.2]), "{whole:?}");
 }
+
+/// A shield round each object beside one laid in thinner layers: one round
+/// each on every layer, at the layer's own height, whatever turns lay the
+/// objects.
+#[test]
+fn a_shield_round_each_object_stands_beside_thinner_layers() {
+    // One of the two in the mix, then both.
+    for mixes in [1, 2] {
+        let mut model = blocks(&[1.0, 1.0], "1,2,1,50");
+        for block in &ids(&model)[..mixes] {
+            model.set_filament(None, *block, 4).unwrap();
+        }
+        let set = r#"{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
+                  "skirt_type": "perobject", "skirt_loops": "1", "draft_shield": "enabled"}"#;
+        let (gcode, _) = sliced(&model, set);
+        assert!(steps(&gcode)[1..].iter().any(|own| own.len() > 1));
+        // Left and right of the middle between them, by layer, with the height.
+        let mut around: Vec<BTreeSet<(bool, i64)>> = Vec::new();
+        let (mut skirt, mut z) = (false, 0);
+        for line in gcode.lines() {
+            if line.starts_with(";LAYER_CHANGE") {
+                around.push(BTreeSet::new());
+            } else if let Some(kind) = line.strip_prefix(";TYPE:") {
+                skirt = kind == "Skirt";
+            } else if line.starts_with("G1 ") {
+                let of = |axis: char| {
+                    (line.split(' ').find_map(|word| word.strip_prefix(axis)))
+                        .and_then(|at| at.parse::<f64>().ok())
+                };
+                z = of('Z').map_or(z, |at| (at * 100.0).round() as i64);
+                if let (true, Some(x), true) = (skirt, of('X'), of('E').is_some_and(|e| e > 0.0)) {
+                    around.last_mut().unwrap().insert((x > 126.0, z));
+                }
+            }
+        }
+        for (layer, around) in around.iter().enumerate() {
+            let top = 25 + 20 * layer as i64;
+            assert_eq!(
+                around.iter().copied().collect::<Vec<_>>(),
+                [(false, top), (true, top)],
+                "{mixes} layer {layer}"
+            );
+        }
+    }
+}
+
+/// Changes are not flushed into a print that has thinner layers in it, and
+/// each setting that asks for it is named.
+#[test]
+fn flushing_into_a_print_with_thinner_layers_is_said_to_be_left_out() {
+    let mut model = blocks(&[1.0, 1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let set = r#"{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
+                  "flush_into_infill": "1", "flush_into_objects": "1", "enable_prime_tower": "1"}"#;
+    let (_, said) = sliced(&model, set);
+    for key in ["flush_into_infill", "flush_into_objects"] {
+        assert!(said.iter().any(|said| said.starts_with(key)), "{said:?}");
+    }
+    let (_, said) = sliced(&model, WHOLE_PARTS);
+    assert_eq!(said, Vec::<String>::new());
+}
+
+/// The walls of a resin rim take the turns of the part they stand on.
+#[test]
+fn a_resin_rim_goes_on_with_the_turns() {
+    let mut model = blocks(&[2.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let set = r#"{"resin_rim_layers": "3", "top_shell_layers": "3", "bottom_shell_layers": "2"}"#;
+    let (gcode, _) = sliced(&model, set);
+    assert_eq!(turns(&gcode), [[1, 2, 1, 2, 1, 2, 1, 2, 1, 2]]);
+}
+
+/// The order set for the layers after the first holds beside thinner layers,
+/// among the filaments laid at the layer's own height.
+#[test]
+fn an_order_set_for_later_layers_is_kept_beside_thinner_ones() {
+    let mut model = blocks(&[1.0, 1.0], "1,2,1,50");
+    let [left, right] = ids(&model)[..] else {
+        panic!()
+    };
+    model.set_filament(None, left, 4).unwrap();
+    model.set_filament(None, right, 3).unwrap();
+    for order in [["1", "2", "3"], ["3", "2", "1"], ["2", "3", "1"]] {
+        let set = format!(
+            r#"{{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
+                "other_layers_print_sequence": ["2", "2147483646", "{}"],
+                "other_layers_print_sequence_nums": "1"}}"#,
+            order.join("\", \"")
+        );
+        let (gcode, _) = sliced(&model, &set);
+        let place = |tool: usize| order.iter().position(|at| *at == tool.to_string());
+        for (layer, own) in steps(&gcode).iter().enumerate().skip(1) {
+            let top = 25 + 20 * layer as i64;
+            let whole: Vec<usize> = (own.iter().filter(|(_, z)| *z == top))
+                .map(|(tool, _)| *tool)
+                .collect();
+            assert_eq!(whole.len(), 2, "{own:?}");
+            assert!(
+                whole.is_sorted_by_key(|tool| place(*tool)),
+                "{order:?} {own:?}"
+            );
+        }
+    }
+}

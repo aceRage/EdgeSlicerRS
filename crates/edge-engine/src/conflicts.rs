@@ -94,6 +94,8 @@ pub(crate) struct Cutting {
     /// XY compensation of outlines and of holes.
     pub(crate) contour: Coord,
     pub(crate) hole: Coord,
+    /// The objects painted on, to which neither is done.
+    pub(crate) as_cut: Vec<usize>,
     /// What the first layers are shrunk by, and how many.
     pub(crate) elephant_foot: f64,
     pub(crate) elephant_layers: usize,
@@ -294,6 +296,10 @@ pub(crate) fn outlines(
         });
         largest.extend(how.largest_from.get(at));
     }
+    let (contour, hole) = match how.as_cut.contains(&place) {
+        true => (0, 0),
+        false => (how.contour, how.hole),
+    };
     let layers = edge_slice::slice_regions_by_object(
         &own,
         &vec![Some(0); own.len()],
@@ -305,8 +311,8 @@ pub(crate) fn outlines(
     (layers.into_par_iter().enumerate())
         .map(|(index, layer)| {
             let mut outline = layer.regions;
-            if !outline.is_empty() && (how.contour != 0 || how.hole != 0) {
-                outline = crate::pipeline::shrink_contour_holes(how.contour, how.hole, &outline)
+            if !outline.is_empty() && (contour != 0 || hole != 0) {
+                outline = crate::pipeline::shrink_contour_holes(contour, hole, &outline)
                     .map_err(|error| error.to_string())?;
             }
             if index < how.elephant_layers {

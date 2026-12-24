@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use edge_clip::ClipError;
 use edge_config::mixed::{Mixed, Place, Turns as Taking, Way};
 use edge_config::{ConfigError, Settings};
-use edge_geom::ExPolygon;
+use edge_geom::{ExPolygon, unscaled};
 use edge_paint::Share;
 
 /// The highest number a filament of the plate has, a mixed one's included.
@@ -247,7 +247,11 @@ pub(crate) fn give_over(
                         print_z: tops[layer],
                         height: heights[layer],
                     };
-                    next.entry(colour).or_default().push((patch.clone(), start));
+                    // What rounding leaves of paint that ends at a layer lays
+                    // nothing, and is not where the patch begins.
+                    if !is_sliver(&patch) {
+                        next.entry(colour).or_default().push((patch.clone(), start));
+                    }
                     u8::try_from(mixed.at(number, place)).unwrap_or(colour)
                 };
                 if !order.contains(&into) {
@@ -263,6 +267,17 @@ pub(crate) fn give_over(
         below = next;
     }
     Ok(())
+}
+
+/// Whether an area is no wider than a hundredth of a millimetre on the whole.
+fn is_sliver(area: &ExPolygon) -> bool {
+    const WIDTH: f64 = 0.01;
+    let points = &area.contour.points;
+    let around: f64 = (points.iter())
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| unscaled(a.x - b.x).hypot(unscaled(a.y - b.y)))
+        .sum();
+    2.0 * area.area_mm2() < WIDTH * around
 }
 
 fn overlap(a: &ExPolygon, b: &ExPolygon) -> Result<bool, ClipError> {
@@ -510,4 +525,47 @@ pub(crate) fn notes(
 /// Reads the plate's mixed filaments.
 pub(crate) fn read(plate: &Settings) -> Result<Mixed, ConfigError> {
     Mixed::read(plate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use edge_geom::{Point2, Polygon};
+
+    /// A patch 20 mm long and as wide as said.
+    fn patch(width: f64) -> ExPolygon {
+        let corners = [(0.0, 0.0), (20.0, 0.0), (20.0, width), (0.0, width)];
+        ExPolygon {
+            contour: Polygon {
+                points: corners.map(|(x, y)| Point2::from_mm(x, y)).to_vec(),
+            },
+            holes: Vec::new(),
+        }
+    }
+
+    /// Paint that ends at a layer's height may reach into the layer under it by
+    /// a few millionths of a millimetre, as on a part made larger for its
+    /// shrinkage. The turns begin where there is something to lay.
+    #[test]
+    fn a_patch_does_not_begin_with_what_rounding_leaves() {
+        let mixed = Mixed::parse("1,2,1,1,50,0", 2);
+        let laid = |first: Option<f64>| -> Vec<u8> {
+            let mut layers: Vec<Vec<Share>> = std::iter::once(first)
+                .chain([Some(0.8); 3])
+                .map(|width| {
+                    width
+                        .map(|width| (3, vec![patch(width)]))
+                        .into_iter()
+                        .collect()
+                })
+                .collect();
+            let (tops, heights) = ([0.2, 0.4, 0.6, 0.8], [0.2; 4]);
+            let thinner = crate::sublayers::Asked::default();
+            give_over(&mixed, &thinner, &mut layers, &tops, &heights).unwrap();
+            (layers[1..].iter()).map(|shares| shares[0].0).collect()
+        };
+        assert_eq!(laid(None), [1, 2, 1]);
+        assert_eq!(laid(Some(0.000_004)), [1, 2, 1]);
+        assert_eq!(laid(Some(0.8)), [2, 1, 2]);
+    }
 }

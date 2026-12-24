@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Bed, Chosen, Conflict, Model, Overrides, Sliced, Unwatched};
+use edge_engine::{Bed, Chosen, Conflict, Model, Overrides, PaintKind, Sliced, Unwatched};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 const BED: Bed = Bed {
@@ -111,6 +111,26 @@ fn a_part_within_another_is_found() {
     ];
     let found = conflict(&plate(inside, 1, &[]), false, NO_TOWER).unwrap();
     assert_eq!(found.layer, 1);
+}
+
+/// Paint on one object keeps the size compensation from that object alone:
+/// the other is still laid as much larger as is set, into the painted one.
+#[test]
+fn size_compensation_counts_for_the_objects_without_paint() {
+    let more = r#"{"enable_prime_tower": "0", "xy_contour_compensation": "1"}"#;
+    // Filament 2, as TriangleSelector.cpp serializes a whole triangle in it.
+    let painted = |model: &mut Model, at: usize| {
+        let object = &model.objects()[at];
+        let (id, part) = (object.id(), object.shape().part_ids()[0]);
+        let count = object.shape().parts()[0].mesh.triangles.len();
+        let codes = (0..count as u32).map(|at| (at, "8".to_owned())).collect();
+        (model.set_paint(Some(&BED), id, PaintKind::Color, &[(part, codes)])).unwrap();
+    };
+    let mut model = plate(beside(120.4), 1, &[]);
+    painted(&mut model, 0);
+    assert!(conflict(&model, false, more).is_some());
+    painted(&mut model, 1);
+    assert_eq!(conflict(&model, false, more), None);
 }
 
 /// The second in layers of its own height.

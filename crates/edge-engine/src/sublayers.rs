@@ -587,6 +587,21 @@ mod tests {
         assert_eq!(laid[2], [(1000, 1), (0, 0), (0, 2)]);
     }
 
+    /// The order a plate sets for its other layers holds among what lies at one
+    /// height; what is lower still comes first.
+    #[test]
+    fn a_set_order_holds_at_each_height() {
+        let steps = [
+            vec![(0, vec![0])],
+            vec![(1000, vec![1, 2]), (0, vec![0, 1, 2])],
+        ];
+        let falling = |layer: usize, tools: &[usize]| {
+            (layer == 1).then(|| tools.iter().rev().copied().collect())
+        };
+        let laid = turns(&[0], &steps, falling, |tools, _| tools.to_vec());
+        assert_eq!(laid[1], [(1000, 2), (1000, 1), (0, 2), (0, 1), (0, 0)]);
+    }
+
     #[test]
     fn a_layers_passes_fill_it_from_the_bottom_up() {
         let pass = |filament, height| Pass { filament, height };

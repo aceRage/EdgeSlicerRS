@@ -4469,6 +4469,33 @@ pub(crate) mod tests {
         }
     }
 
+    /// A mixed filament's lines are made for the nozzle of the first it is
+    /// made of, for a part in it as for paint in it.
+    #[test]
+    fn a_mixed_filament_prints_with_the_process_of_its_nozzle() {
+        let plate = Settings::from_json(
+            r#"{"nozzle_diameter": ["0.4", "0.8", "0.8"], "sparse_infill_density": "15%"}"#,
+        )
+        .unwrap();
+        let dense = [("sparse_infill_density".to_owned(), "20%".to_owned())];
+        let dense: BTreeMap<String, String> = dense.into();
+        let mut regions = Regions::default();
+        regions.set_nozzles(vec![BTreeMap::new(), dense.clone(), dense]);
+        // Filament 4 is of 2 and 3, 5 of 1 alone and 2.
+        regions.set_mixed(edge_config::mixed::Mixed::parse("2,3,1,50;1,2,1,50", 3));
+        let density = |regions: &Regions, key: usize| {
+            let settings = regions.own(key).map_or(&plate, |region| &region.settings);
+            settings.text("sparse_infill_density").map(str::to_owned)
+        };
+        let mixed = regions.key(&plate, 4, &BTreeMap::new());
+        assert_eq!(density(&regions, mixed).as_deref(), Some("20%"));
+        let thin = regions.key(&plate, 5, &BTreeMap::new());
+        assert_eq!(density(&regions, thin).as_deref(), Some("15%"));
+        assert_eq!((regions.mix(mixed), regions.mix(thin)), (Some(4), Some(5)));
+        let painted = regions.painted(1, &plate, 4, false);
+        assert_eq!(density(&regions, painted).as_deref(), Some("20%"));
+    }
+
     #[test]
     fn regions_are_found_again_by_what_they_set() {
         let plate =
