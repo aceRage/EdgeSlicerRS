@@ -42,12 +42,18 @@ settings = preset("machine", machine)
 FLOW_VARIANT = {
     "filament_flow_ratio", "enable_pressure_advance", "pressure_advance",
     "nozzle_temperature_initial_layer", "nozzle_temperature", "filament_max_volumetric_speed",
-    "fan_min_speed", "fan_max_speed", "additional_cooling_fan_speed", "filament_retraction_length",
-    "filament_retraction_speed", "filament_deretraction_speed", "filament_z_hop_types",
-    "filament_wipe_distance", "filament_retract_length_toolchange", "filament_multitool_ramming",
-    "filament_multitool_ramming_volume", "filament_multitool_ramming_flow",
-    "filament_minimal_purge_on_wipe_tower", "filament_flush_volumetric_speed", "filament_flush_temp",
-    "filament_flush_temp_fast", "filament_cooling_before_tower",
+    "filament_max_print_speed", "filament_adaptive_flow_table", "filament_adaptive_volumetric_speed",
+    "volumetric_speed_coefficients", "fan_min_speed", "fan_max_speed", "additional_cooling_fan_speed",
+    "filament_retraction_length", "filament_retraction_speed", "filament_deretraction_speed",
+    "filament_z_hop_types", "filament_wipe_distance", "filament_retract_length_toolchange",
+    "filament_multitool_ramming", "filament_multitool_ramming_volume",
+    "filament_multitool_ramming_flow", "filament_minimal_purge_on_wipe_tower",
+    "filament_flush_volumetric_speed", "filament_flush_temp", "filament_flush_temp_fast",
+    "filament_cooling_before_tower", "filament_ramming_travel_time", "filament_ramming_travel_time_nc",
+    "filament_ramming_volumetric_speed", "filament_ramming_volumetric_speed_nc",
+    "override_process_overhang_speed", "filament_enable_overhang_speed", "filament_overhang_1_4_speed",
+    "filament_overhang_2_4_speed", "filament_overhang_3_4_speed", "filament_overhang_4_4_speed",
+    "filament_overhang_totally_speed", "filament_bridge_speed",
 }
 
 def standard_entry(key, values, filament):

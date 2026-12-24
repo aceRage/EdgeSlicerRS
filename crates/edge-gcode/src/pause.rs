@@ -283,6 +283,15 @@ impl Shuttle {
     /// ways, 20 at most, over a shorter stretch where it would otherwise be
     /// too fast. None where there is no room for it (`shuttle_wait_gcode`).
     pub(crate) fn wait(self, seconds: f64) -> Option<String> {
+        Some(Self::comment(seconds) + &self.moves(seconds)?)
+    }
+
+    fn comment(seconds: f64) -> String {
+        format!(";CONSISTENT_LAYER_TIME_WAIT {seconds:.2}s (travel over the prime tower)\n")
+    }
+
+    /// The moves alone (`shuttle_moves`).
+    fn moves(self, seconds: f64) -> Option<String> {
         let fastest = self.fastest.max(1.0);
         let length = self.reach.min(seconds.max(0.0) * fastest / 2.0);
         if seconds <= 0.0 || length < 1.0 {
@@ -293,14 +302,94 @@ impl Shuttle {
         let ways = (2 * pairs as usize).clamp(2, 20);
         let feedrate = (ways as f64 * length / seconds * 60.0).round().max(1.0);
         let [x, y] = self.from;
-        let mut text =
-            format!(";CONSISTENT_LAYER_TIME_WAIT {seconds:.2}s (travel over the prime tower)\n");
+        let mut text = String::new();
         for way in 0..ways {
             let to = if way % 2 == 0 { x + length } else { x };
             text.push_str(&format!("G1 X{to:.3} Y{y:.3} F{feedrate:.0}\n"));
         }
         Some(text)
     }
+}
+
+/// The nozzle let cool for the first part of a long wait and heated again
+/// for the rest of it, so that it oozes less (`consistent_layer_time_dip`,
+/// `Dip`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Dip {
+    /// How long before the wait's end it is heated again, and the least
+    /// wait it is worth it for, in seconds.
+    pub lead: f32,
+    pub least: f32,
+    /// The lines that set the one temperature and the other.
+    pub down: String,
+    pub up: String,
+}
+
+impl Dip {
+    const MARK: &str = " DIP|";
+
+    /// The rest of the wait's line in the block laid out, past the way to
+    /// and fro over the tower.
+    pub(crate) fn said(&self) -> String {
+        let (down, up) = (self.down.trim_end(), self.up.trim_end());
+        format!(
+            "{}{:.3}|{:.3}|{down}|{up}",
+            Self::MARK,
+            self.lead,
+            self.least
+        )
+    }
+
+    /// Out of the block laid out in `text`; none where the nozzle is kept
+    /// hot.
+    fn read(text: &[u8]) -> Option<Self> {
+        let line = &text[crate::find(text, DWELL)? + DWELL.len()..];
+        let line = std::str::from_utf8(line.split(|byte| *byte == b'\n').next()?).ok()?;
+        let mut words = line[line.find(Self::MARK)? + Self::MARK.len()..].split('|');
+        Some(Self {
+            lead: words.next()?.parse().ok()?,
+            least: words.next()?.parse().ok()?,
+            down: format!("{}\n", words.next()?),
+            up: format!("{}\n", words.next()?),
+        })
+    }
+}
+
+/// What a wait of `seconds` is written as, by what the block in `text` says
+/// of it: to and fro over the tower where it `shuttles` and there is room,
+/// else standing still, and with the nozzle let cool where that is asked for
+/// and the wait is long enough (`wait_dwell_gcode`).
+pub(crate) fn waited(text: &[u8], shuttles: bool, seconds: f64) -> String {
+    let way = (Shuttle::read(text).filter(|_| shuttles)).filter(|way| way.moves(seconds).is_some());
+    let long = seconds as f32;
+    let Some(dip) = Dip::read(text).filter(|dip| long >= dip.least && long > dip.lead) else {
+        return (way.and_then(|way| way.wait(seconds))).unwrap_or_else(|| wait(seconds));
+    };
+    let ms = |seconds: f32| (f64::from(seconds) * 1000.0).round() as i64;
+    let first = long - dip.lead;
+    let whole_ms = ms(long);
+    let first_ms = ms(first).clamp(0, whole_ms);
+    let part = |seconds: f32, ms: i64| match way.and_then(|way| way.moves(f64::from(seconds))) {
+        Some(moves) => moves,
+        None if ms > 0 => format!("G4 P{ms}\n"),
+        None => String::new(),
+    };
+    let said = match way {
+        Some(_) => Shuttle::comment(seconds),
+        None => format!(
+            ";CONSISTENT_LAYER_TIME_WAIT {:.2}s\n",
+            whole_ms as f64 / 1000.0
+        ),
+    };
+    // The moves before it end first (`M400`), so that the temperature is
+    // set when the head is there and not when the line is read.
+    format!(
+        "{said}M400\n{}{}M400\n{}{}",
+        dip.down,
+        part(first, first_ms),
+        dip.up,
+        part(long - first, whole_ms - first_ms)
+    )
 }
 
 /// `text` with `wait` in the place of the wait's line in its block.
@@ -436,6 +525,56 @@ mod tests {
             String::from_utf8(dropped).unwrap(),
             "G1 X1 Y1 E1\n;LAYER_CHANGE\n"
         );
+    }
+
+    #[test]
+    fn a_long_wait_lets_the_nozzle_cool() {
+        // 20 degrees off 220, down at 2 a second and up again at 4: heated
+        // 5 s ahead, and not worth it under 30 s.
+        let dip = Dip {
+            lead: 5.0,
+            least: 30.0,
+            down: "M104 S200 ; consistent layer time dip\n".into(),
+            up: "M104 S220 ; consistent layer time reheat\n".into(),
+        };
+        let way = Shuttle {
+            from: [10.0, 20.0],
+            reach: 5.0,
+            fastest: 10.0,
+        };
+        let block = |way: Option<Shuttle>| {
+            let way = way.map_or(String::new(), Shuttle::said);
+            [
+                START,
+                b"20 9000\n",
+                DWELL,
+                way.as_bytes(),
+                dip.said().as_bytes(),
+                b"\n",
+                END,
+            ]
+            .concat()
+        };
+        let still = block(None);
+        assert_eq!(Dip::read(&still), Some(dip.clone()));
+        assert_eq!(Shuttle::read(&still), None);
+        assert_eq!(
+            waited(&still, false, 40.0),
+            ";CONSISTENT_LAYER_TIME_WAIT 40.00s\nM400\n\
+             M104 S200 ; consistent layer time dip\nG4 P35000\nM400\n\
+             M104 S220 ; consistent layer time reheat\nG4 P5000\n"
+        );
+        assert_eq!(waited(&still, false, 29.0), wait(29.0));
+        // To and fro over the tower for both parts of it.
+        let over = block(Some(way));
+        assert_eq!(Shuttle::read(&over), Some(way));
+        let text = waited(&over, true, 40.0);
+        let parts: Vec<&str> = text.split("M400\n").collect();
+        assert_eq!(parts.len(), 3);
+        assert!(!text.contains("G4"));
+        assert_eq!(parts[1].matches("G1 X").count(), 20);
+        assert_eq!(parts[2].matches("G1 X").count(), 10);
+        assert_eq!(waited(&over, true, 20.0), way.wait(20.0).unwrap());
     }
 
     #[test]

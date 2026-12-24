@@ -39,10 +39,20 @@ fn thick_lines(line: &ThickPolyline) -> Vec<ThickLine> {
 /// A path along `points` as wide as the gap is, `width` being the gap's
 /// width in scaled units: the line's own width is that plus what its
 /// rounded edges leave unfilled. None when no line is that thin.
+///
+/// A strand of a bridge keeps its height, which may be that of a round
+/// thread, and has the share of its flow's plastic that its width is of the
+/// flow's spacing (VariableWidth.cpp `set_path_flow`).
 fn path(points: Vec<Point2>, width: f64, role: Role, flow: &Flow) -> Option<ExtrusionPath> {
-    let flow = flow
-        .with_width(width / UNITS_PER_MM + flow.height * (1.0 - 0.25 * PI))
-        .ok()?;
+    let spacing = width / UNITS_PER_MM;
+    let rounded = flow.height * (1.0 - 0.25 * PI);
+    let flow = if matches!(role, Role::BridgeInfill | Role::InternalBridge) {
+        let plastic = flow.mm3_per_mm() * spacing / flow.spacing;
+        let strand = flow.with_width(plastic / flow.height + rounded).ok()?;
+        Flow { spacing, ..strand }
+    } else {
+        flow.with_width(spacing + rounded).ok()?
+    };
     (points.len() >= 2).then_some(ExtrusionPath {
         points,
         role,

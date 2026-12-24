@@ -2038,6 +2038,35 @@ fn sets_command(text: &str, commands: &[&str]) -> bool {
     })
 }
 
+/// Whether a start G-code that sets no temperature may still heat the
+/// nozzle, or wait for it, unseen: by another firmware's word for it, by
+/// what is stored on the printer, or by a line that is no G, M or T command,
+/// such as `START_PRINT` (GCode.cpp `start_gcode_may_wait_for_nozzle`).
+fn may_wait_for_nozzle(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start_matches([' ', '\t', '\r']);
+        // Comments, and what is for a host program (OctoPrint's `@pause`).
+        if line.is_empty() || line.starts_with([';', '(', '%', '@']) {
+            return false;
+        }
+        let digits = line.get(1..).map_or("", |rest| {
+            &rest[..rest.bytes().take_while(u8::is_ascii_digit).count()]
+        });
+        let code: Option<u32> = digits.parse().ok();
+        match (line.as_bytes()[0].to_ascii_uppercase(), code) {
+            // Calls a macro.
+            (b'G', Some(code)) => code == 65,
+            // Waits (M6, M116, M133), runs a macro (M98, M810 to M819) or a
+            // file on the card (M32).
+            (b'M', Some(code)) => {
+                matches!(code, 6 | 32 | 98 | 116 | 133 | 810..=819)
+            }
+            (b'T', Some(_)) => false,
+            _ => true,
+        }
+    })
+}
+
 /// Whether G-code sets the jerk itself, which the writer then forgets
 /// (GCode.cpp `custom_gcode_motion_state_changes`): `M205`, `M207` or
 /// `M566` with an X or a Y, or `SET_VELOCITY_LIMIT` with a corner velocity.
@@ -3100,10 +3129,10 @@ impl Writer<'_> {
                 // G-code sets none (GCode.cpp
                 // `_print_first_layer_bed_temperature`,
                 // `_print_first_layer_extruder_temperatures`); Klipper's
-                // start macro heats by itself. The reference waits for the
-                // bed only, and for the nozzle after the start G-code on a
-                // Bambu Lab printer alone, though it says "before and after
-                // start G-code": the print would set off with it cold.
+                // start macro heats by itself. The first nozzle is waited
+                // for ahead of the start G-code, which may lay a prime
+                // line, but not where that may heat it unseen; on a Bambu
+                // Lab printer it is waited for after it.
                 if !s.klipper {
                     let bed = (self.file.first_layer_bed)
                         .filter(|_| !sets_command(&started, &["M140", "M190"]));
@@ -3114,14 +3143,18 @@ impl Writer<'_> {
                         );
                     }
                     let nozzles = !sets_command(&started, self.nozzle_commands());
+                    let mut after = String::new();
                     if nozzles {
                         heat.push_str(&self.first_layer_nozzles());
+                        let wait = self.nozzle_waited_for(self.state.tool);
+                        if s.bambu {
+                            after = wait;
+                        } else if !may_wait_for_nozzle(&started) {
+                            heat.push_str(&wait);
+                        }
                     }
                     self.out.splice(before..before, heat.into_bytes());
-                    if nozzles {
-                        let wait = self.nozzle_waited_for(self.state.tool);
-                        self.out.extend_from_slice(wait.as_bytes());
-                    }
+                    self.out.extend_from_slice(after.as_bytes());
                 }
                 // Where the idle nozzle's pre-cooling starts from
                 // (GCode.cpp `_do_export`: only where it is done).
@@ -4805,11 +4838,13 @@ impl Writer<'_> {
         }
         self.clock.remember(&self.out);
         let paused = if self.evens_out {
-            let shuttled =
-                shuttles.and_then(|seconds| pause::Shuttle::read(&self.out[head..])?.wait(seconds));
-            pause::settle_by(&mut self.out, head, |_| {
-                shuttled.clone().or_else(|| waits.map(pause::wait))
-            })
+            let text = &self.out[head..];
+            let waited = match (shuttles, waits) {
+                (Some(seconds), _) => Some(pause::waited(text, true, seconds)),
+                (None, Some(seconds)) => Some(pause::waited(text, false, seconds)),
+                (None, None) => None,
+            };
+            pause::settle_by(&mut self.out, head, |_| waited.clone())
         } else {
             self.pause_target > 0.0 && pause::settle(&mut self.out, head, seconds)
         };
@@ -5459,6 +5494,7 @@ impl Writer<'_> {
         // A layer brought to one time waits over the prime tower where it
         // may, else where the pause parks.
         let even = self.even.as_ref().filter(|_| self.evens_out);
+        let cools = even.is_some() && self.tower_last;
         let over_tower = even
             .filter(|even| even.asked.wait == even::Wait::PrimeTower && current.is_none())
             .and_then(|_| sites.over_tower());
@@ -5570,6 +5606,21 @@ impl Writer<'_> {
         self.out.extend_from_slice(pause::DWELL);
         if let Some(shuttle) = shuttle {
             self.out.extend_from_slice(shuttle.said().as_bytes());
+        }
+        // The nozzle cools in the wait only where the tower's loops come
+        // between it and the part (GCode.cpp `consistent_layer_time_dip`).
+        if let Some(dip) = s.wait_dip.filter(|_| cools) {
+            let tool = self.state.tool;
+            let heat = |to, why: &str| {
+                self.heat(to, tool, false, &format!(" ; consistent layer time {why}"))
+            };
+            let dip = pause::Dip {
+                lead: dip.lead as f32,
+                least: dip.least as f32,
+                down: heat(dip.low, "dip"),
+                up: heat(dip.print, "reheat"),
+            };
+            self.out.extend_from_slice(dip.said().as_bytes());
         }
         self.out.push(b'\n');
         self.out.extend_from_slice(back.as_bytes());

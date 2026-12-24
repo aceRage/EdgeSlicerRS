@@ -7,11 +7,9 @@
 //! It runs on the finished text of the layers, once they are slowed to cool,
 //! and holds a whole print (or a whole copy, object by object) until its last
 //! layer: a short layer bounds the ones beside it, and they the next, as far
-//! as it goes. Only speeds change; the fans stay as the cooling set them.
-//!
-//! Not as the reference has it, on purpose: the printer's own G-code (a tool
-//! change, a layer change) is left at the speeds it was written with, where
-//! the reference retimes what it extrudes as if it were the line before it.
+//! as it goes. Only speeds change; the fans stay as the cooling set them,
+//! and the printer's own G-code (a tool change, a layer change) is left at
+//! the speeds it was written with.
 
 use crate::LaidLayer;
 use crate::absolute::{TEMPLATE_END, TEMPLATE_START};

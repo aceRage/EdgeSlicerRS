@@ -60,6 +60,45 @@ pub struct ConsistentLayerTime {
     pub tower_min_speed: f64,
 }
 
+/// How far the nozzle cools in a long wait before the prime tower's loops
+/// (`consistent_layer_time_dip`), in degrees and seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaitDip {
+    pub low: f64,
+    pub print: f64,
+    /// How long before the wait's end it is heated again.
+    pub lead: f64,
+    /// The shortest wait it is done in.
+    pub least: f64,
+}
+
+impl WaitDip {
+    /// `dip` degrees off `print`, but not below `floor`, the coolest the
+    /// filament is said to print at: a nozzle that comes back slower than
+    /// its rate says must still extrude. It waits at least `least` seconds,
+    /// and long enough to cool and heat at the printer's `rates`, in degrees
+    /// a second; none where those are not known (GCode.cpp
+    /// `consistent_layer_time_dip`).
+    pub(crate) fn of(
+        print: f64,
+        dip: f64,
+        floor: f64,
+        least: f64,
+        [cooling, heating]: [f64; 2],
+    ) -> Option<Self> {
+        let known = |rate: f64| rate.is_finite() && rate > 0.0;
+        let low = (print - dip).max(floor.max(0.0));
+        let degrees = print - low;
+        let does = dip > 0.0 && print > 0.0 && degrees > 0.0 && known(cooling) && known(heating);
+        does.then(|| Self {
+            low,
+            print,
+            lead: degrees / heating,
+            least: least.max(degrees / cooling + degrees / heating),
+        })
+    }
+}
+
 /// How far a line's speed may be moved.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Reach {
@@ -714,6 +753,21 @@ mod tests {
     }
 
     const FREE: (f64, f64) = (0.0, 1e9);
+
+    #[test]
+    fn the_nozzle_cools_no_further_than_the_filament_prints_at() {
+        let dip = |dip, floor, least, rates| WaitDip::of(220.0, dip, floor, least, rates);
+        let all = dip(20.0, 190.0, 5.0, [2.0, 4.0]).unwrap();
+        assert_eq!(
+            (all.low, all.print, all.lead, all.least),
+            (200.0, 220.0, 5.0, 15.0)
+        );
+        assert_eq!(dip(20.0, 190.0, 30.0, [2.0, 4.0]).unwrap().least, 30.0);
+        assert_eq!(dip(50.0, 190.0, 30.0, [2.0, 4.0]).unwrap().low, 190.0);
+        assert_eq!(dip(20.0, 220.0, 30.0, [2.0, 4.0]), None);
+        assert_eq!(dip(0.0, 190.0, 30.0, [2.0, 4.0]), None);
+        assert_eq!(dip(20.0, 190.0, 30.0, [2.0, 0.0]), None);
+    }
 
     #[test]
     fn a_layer_is_brought_to_the_target_or_left_alone() {

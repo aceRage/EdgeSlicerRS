@@ -5581,9 +5581,8 @@ fn one_nozzle_sets_the_new_temperature_without_waiting() {
     assert_eq!(
         temperatures(&text),
         [
-            // Around a start G-code that sets none.
+            // Ahead of a start G-code that sets none.
             "M104 S220 ; set nozzle temperature",
-            "M109 S220 ; set nozzle temperature and wait for it to be reached",
             "M104 S250",
             "M104 S240",
             "M104 S210",
@@ -5615,7 +5614,6 @@ fn one_nozzle_sets_the_new_temperature_without_waiting() {
         temperatures(&text),
         [
             "M104 S220 ; set nozzle temperature",
-            "M109 S220 ; set nozzle temperature and wait for it to be reached",
             "M104 S220 ; set nozzle temperature",
             "M104 S250 ; set nozzle temperature",
             "M104 S240",
@@ -8338,7 +8336,8 @@ fn a_start_gcode_that_sets_no_temperature_has_it_set_around_it() {
     settings[0].nozzle_temperature_initial_layer = 215.0;
     settings[1].nozzle_temperature_initial_layer = 245.0;
     let head = |settings: &[PrintSettings]| -> Vec<String> {
-        let (text, _) = in_filaments(&[&[1, 0]], settings);
+        let filaments: &[usize] = if settings.len() > 1 { &[1, 0] } else { &[0] };
+        let (text, _) = in_filaments(&[filaments], settings);
         (text.lines())
             .take_while(|line| *line != "G90")
             .filter(|line| line.starts_with(['M', 'G', ';']))
@@ -8348,18 +8347,52 @@ fn a_start_gcode_that_sets_no_temperature_has_it_set_around_it() {
             .map(str::to_owned)
             .collect()
     };
-    // The one that prints first last, and waited for before it does; the
-    // other kept at what it waits at.
+    // The one that prints first last, and waited for ahead of the start
+    // G-code, which may lay a line; the other kept at what it waits at.
+    let set = [
+        "M190 S60 ; set bed temperature and wait for it to be reached",
+        "M104 S65 T0 ; set nozzle temperature",
+        "M104 S245 T1 ; set nozzle temperature",
+    ];
+    let wait = "M109 S245 T1 ; set nozzle temperature and wait for it to be reached";
+    let start = "G28 ; M104 later";
+    assert_eq!(head(&settings)[..], [&set[..], &[wait, start]].concat());
+    // On a Bambu Lab printer after it.
+    let bambu = PrintSettings {
+        bambu: true,
+        tools: 1,
+        ..settings[1].clone()
+    };
     assert_eq!(
-        head(&settings),
+        head(&[bambu]),
         [
-            "M190 S60 ; set bed temperature and wait for it to be reached",
-            "M104 S65 T0 ; set nozzle temperature",
-            "M104 S245 T1 ; set nozzle temperature",
-            "G28 ; M104 later",
-            "M109 S245 T1 ; set nozzle temperature and wait for it to be reached",
+            set[0],
+            "M104 S245 ; set nozzle temperature",
+            start,
+            "M109 S245 ; set nozzle temperature and wait for it to be reached",
         ]
     );
+    // Not where it may heat the nozzle unseen.
+    for unseen in ["START_PRINT", "m116", "G65 P1", "M98 P\"start.g\"", "M815"] {
+        let macros = (settings.clone()).map(|tool| PrintSettings {
+            machine_start_gcode: Some(format!("G28\n{unseen}")),
+            ..tool
+        });
+        let head = head(&macros);
+        assert!(head.contains(&set[2].to_owned()), "{unseen}: {head:?}");
+        assert!(!head.contains(&wait.to_owned()), "{unseen}: {head:?}");
+    }
+    for seen in [
+        "; START_PRINT",
+        "(note)",
+        "@pause",
+        "T0",
+        "M117 hot",
+        "",
+        "G1 X1",
+    ] {
+        assert!(!crate::may_wait_for_nozzle(seen), "{seen}");
+    }
     // What it sets is left to it, and Klipper's macro sets it all.
     for tool in &mut settings {
         tool.machine_start_gcode = Some("M140 S60\nG28\nm109 S200".into());

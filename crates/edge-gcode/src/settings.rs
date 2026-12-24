@@ -453,6 +453,9 @@ pub struct PrintSettings {
     /// `even.rs`), where asked; not in spiral vase mode nor printing object
     /// by object.
     pub even: Option<ConsistentLayerTime>,
+    /// How far this filament's nozzle cools in a long wait of that; never on
+    /// a Bambu Lab printer, as in the reference.
+    pub wait_dip: Option<crate::even::WaitDip>,
     /// Speed of the skirt; zero for the usual speeds.
     pub skirt_speed: f64,
     /// Speeds of a support's sparse body and of its dense top.
@@ -946,6 +949,7 @@ impl Default for PrintSettings {
             rate_smoothing: None,
             layer_times: None,
             even: None,
+            wait_dip: None,
             skirt_speed: 50.0,
             support_speed: 80.0,
             support_interface_speed: 80.0,
@@ -1528,6 +1532,21 @@ impl PrintSettings {
         } else {
             None
         };
+        let wait_dip = if even.is_some() && !bambu {
+            let rate = |key: &str| -> Result<f64, ConfigError> {
+                let rates = settings.floats(key)?.unwrap_or_default();
+                Ok((rates.get(index).or(rates.last()).copied().flatten()).unwrap_or(0.0))
+            };
+            crate::even::WaitDip::of(
+                number("nozzle_temperature", defaults.nozzle_temperature)?,
+                settings.float("consistent_layer_time_dip")?.unwrap_or(0.0),
+                number("nozzle_temperature_range_low", 190.0)?,
+                (settings.float("consistent_layer_time_dip_min_wait")?).unwrap_or(30.0),
+                [rate("hotend_cooling_rate")?, rate("hotend_heating_rate")?],
+            )
+        } else {
+            None
+        };
         // PressureEqualizer.cpp, its constructor.
         // A filament's own overhang speeds in place of the process's, all
         // of them at once (PrintConfig.cpp `filament_overhang_override`).
@@ -2007,6 +2026,7 @@ impl PrintSettings {
             rate_smoothing,
             layer_times,
             even,
+            wait_dip,
             skirt_speed: number("skirt_speed", defaults.skirt_speed)?,
             support_speed: number("support_speed", defaults.support_speed)?,
             support_interface_speed: number(

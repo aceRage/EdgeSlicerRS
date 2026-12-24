@@ -370,7 +370,8 @@ impl Clock {
             // with the layer once and put right by what that comes to.
             let shuttle = pause::Shuttle::read(laid.text);
             settled.shuttles = shuttle.and_then(|shuttle| {
-                let text = pause::with_wait(laid.text, &shuttle.wait(wait)?)?;
+                shuttle.wait(wait)?;
+                let text = pause::with_wait(laid.text, &pause::waited(laid.text, true, wait))?;
                 let with = Laid {
                     text: &text,
                     ..*laid
