@@ -551,6 +551,21 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn runs_are_scaled_by_the_nozzles_of_the_filaments_on_the_part() {
+        // Filaments 1 and 2 print from the second nozzle, 3 from the first.
+        let settings = Settings::from_json(
+            r#"{"nozzle_diameter": ["0.2", "0.4"],
+                "extruder_variant_list": ["Direct Drive Standard,Direct Drive High Flow",
+                    "Direct Drive Standard,Direct Drive High Flow"],
+                "filament_diameter": ["1.75", "1.75", "1.75"],
+                "filament_map": ["2", "2", "1"]}"#,
+        )
+        .unwrap();
+        assert_eq!(run_scale(&settings, [1, 2]).unwrap(), 1.0);
+        assert_eq!(run_scale(&settings, [1, 3]).unwrap(), 0.5);
+    }
+
     fn block(x0: f64, x1: f64) -> Vec<ExPolygon> {
         vec![ExPolygon {
             contour: Polygon {
