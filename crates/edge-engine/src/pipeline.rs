@@ -1838,6 +1838,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             closing_radius: scaled(closing_radius),
             mode: edge_slice::SlicingMode::from_name(mode)
                 .ok_or_else(|| format!("slicing_mode {mode:?} is not known"))?,
+            smaller_carves: (plate_settings.flag("enable_order_independent_overlap_carving")?)
+                .unwrap_or(false),
         };
         let middles: Vec<(Point2, Point2, Point2)> = (places.iter())
             .filter_map(|place| middles.get(*place).copied())
@@ -4805,6 +4807,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &sublayers,
             &thick,
         );
+        // Every other wall half a layer up, by each region's own setting.
+        crate::brick::raise(
+            &(keys.iter())
+                .map(|key| (regions.own(*key)).map_or(plate_settings, |own| &*own.settings))
+                .collect::<Vec<_>>(),
+            bodies,
+            &planes,
+            &mut walls_by,
+        )?;
         // Z contouring: every layer's walls, top surfaces and ironing laid
         // at the height of the model's surface under them.
         let contours = match &zaa.zaa {
@@ -7280,6 +7291,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     plate_facts.labels = object_labels(&meshes, &instance_labels, &lifts, &settings)?;
     plate_facts.brim_flow = brim_flows(&labelled, &own, &settings)?;
+    plate_facts.outer_first = outer_walls_first(&labelled, &own, &settings)?;
     plate_facts.tower_at = Some(Point2::from_mm(tower_settings.x, tower_settings.y));
     plate_facts.nozzles = nozzles;
     plate_facts.named = Some((plate + 1, plate_name));
@@ -8034,6 +8046,7 @@ fn plate_facts(
     Ok(edge_gcode::Plate {
         labels: Vec::new(),
         brim_flow: Vec::new(),
+        outer_first: Vec::new(),
         tower_at: None,
         by_object: Vec::new(),
         nozzles: None,
@@ -8141,6 +8154,34 @@ fn brim_flows(
     Ok(match flows.iter().all(|flow| *flow == plate) {
         true => Vec::new(),
         false => flows,
+    })
+}
+
+/// Which copies lay their outer walls first on the bed, by label as
+/// [`brim_flows`] has them: those with a brim outside alone, so that the
+/// nozzle goes on inward from it, whatever `wall_sequence` says
+/// (PerimeterGenerator.cpp `brim_puts_outer_walls_first`). Empty where none
+/// does.
+fn outer_walls_first(
+    labelled: &[usize],
+    own: &[crate::OwnObject],
+    settings: &Settings,
+) -> Result<Vec<bool>, Failure> {
+    let first = |settings: &Settings| -> Result<bool, Failure> {
+        Ok(settings.text("brim_type") == Some("outer_only")
+            && settings.float("brim_width")?.unwrap_or(0.0) > 0.0)
+    };
+    let plate = first(settings)?;
+    let firsts = (labelled.iter())
+        .map(|at| {
+            (own.iter().find(|own| own.object == *at))
+                .and_then(|own| crate::regions::object_brim(settings, own))
+                .map_or(Ok(plate), |theirs| first(&theirs))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match firsts.contains(&true) {
+        true => firsts,
+        false => Vec::new(),
     })
 }
 
@@ -10344,6 +10385,7 @@ mod tests {
                 is_hole: false,
                 depth: 0,
                 flow: edge_extrusion::Flow::new(0.5, 0.2, 0.4).unwrap(),
+                brick: Default::default(),
             };
             laid_round(&bounds, &grounds, &line)
         };

@@ -26,9 +26,7 @@ pub struct Hit {
 }
 
 /// Everything the height of one point turns on (ContourZ.hpp
-/// `ContourZSampleInput`). The reference's `z_offset_mm`, the shift of
-/// `offset_layers`' raised walls, is not here: those walls are not made
-/// by this engine, so it is always 0.
+/// `ContourZSampleInput`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
     pub kind: Kind,
@@ -38,6 +36,9 @@ pub struct Sample {
     pub slice_z: f64,
     /// The layer's height, in mm.
     pub height: f64,
+    /// How far above `print_z` the line is laid ([`crate::At::raised`],
+    /// the reference's `z_offset_mm`).
+    pub raised: f64,
     /// `zaa_min_z`, in mm.
     pub min_z: f64,
     /// `zaa_minimize_perimeter_height`, in degrees; 0 for none.
@@ -117,6 +118,9 @@ pub fn delta(sample: &Sample) -> f64 {
     } else if d < min_down {
         d = min_down;
     }
+    // From where the wall is laid, which among bricks is above the layer's
+    // top (ContourZ.cpp, "Shift into the path's own frame").
+    d -= sample.raised;
     // "Do not increase the height of perimeters as this may create the
     // appearance of a seam."
     if sample.kind == Kind::Wall && d > 0.0 {
@@ -155,6 +159,7 @@ mod tests {
             print_z: 1.0,
             slice_z: 0.85,
             height: 0.2,
+            raised: 0.0,
             min_z: 0.05,
             minimize_perimeter_height: 35.0,
             half_width: 0.2,
@@ -200,6 +205,22 @@ mod tests {
         // And never below the slicing plane.
         let normal = [80f64.to_radians().sin(), 0.0, 80f64.to_radians().cos()];
         assert!((delta(&sample(Kind::Wall, Some(0.01), normal)) + 0.15).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_raised_wall_comes_down_to_the_same_surface() {
+        // Laid 0.1 above the layer's top, and measured from there.
+        let raised = |distance| {
+            delta(&Sample {
+                raised: 0.1,
+                ..sample(Kind::Wall, Some(distance), UP)
+            })
+        };
+        assert!((raised(0.10) + 0.15).abs() < 1e-12);
+        assert!((raised(0.15) + 0.10).abs() < 1e-12);
+        // Never higher than it is laid, and left there where the surface is
+        // out of reach.
+        assert_eq!(raised(1.0), 0.0);
     }
 
     #[test]

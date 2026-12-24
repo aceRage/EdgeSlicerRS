@@ -280,6 +280,12 @@ pub struct PrintSettings {
     /// `toolchange_wipe_speed`, `toolchange_wipe_distance`).
     pub change_wipe_speed: Option<f64>,
     pub change_wipe_distance: Option<f64>,
+    /// The printer can put the speed override set on its screen aside and
+    /// take it up again (`M220 B`, `M220 R`): Marlin does, and Snapmaker's
+    /// U1 (WipeTower2.cpp `speed_override_backup`, `is_snapmaker_u1`). What
+    /// a change of filament lays on the prime tower is then laid at the
+    /// speeds it was worked out for.
+    pub speed_backup: bool,
     /// A move contoured in height is slowed as it is made thinner
     /// (`zaa_speed_scaling`, `contour.rs`).
     pub contour_speed: bool,
@@ -904,6 +910,7 @@ impl Default for PrintSettings {
             wipe_speed: None,
             change_wipe_speed: None,
             change_wipe_distance: None,
+            speed_backup: false,
             contour_speed: true,
             wipe_on_loops: false,
             wipe_before_external_loop: false,
@@ -1910,6 +1917,7 @@ impl PrintSettings {
                 .clamp(0.0, 1.0),
             retract_after_wipe: share("retract_after_wipe", defaults.retract_after_wipe)?
                 .clamp(0.0, 1.0),
+            speed_backup: speed_backup(settings),
             contour_speed: flag("zaa_speed_scaling", defaults.contour_speed)?,
             change_wipe_speed: settings
                 .float("prime_tower_wipe_speed")?
@@ -2578,6 +2586,19 @@ fn input_shaping_override(settings: &Settings, flavor: &str) -> Result<String, C
     Ok(out)
 }
 
+/// Whether the printer keeps a speed override it is told to
+/// ([`PrintSettings::speed_backup`]). None is known of without a printer.
+///
+/// Not as the reference, which on every other printer sets the override to
+/// 100 % at each change of filament and never puts it back: a print slowed
+/// down on the screen goes on at full speed from the first change on. There
+/// the override is left alone.
+fn speed_backup(settings: &Settings) -> bool {
+    let model = (settings.text("printer_model").unwrap_or_default()).to_ascii_lowercase();
+    matches!(settings.text("gcode_flavor"), Some("marlin" | "marlin2"))
+        || model.contains("snapmaker") && model.contains("u1")
+}
+
 /// GCode.cpp `print_machine_envelope`: the machine's limits, for a Marlin
 /// or RepRapFirmware printer that is to be told them, and the input
 /// shaper where asked ([`input_shaping_override`]), which Klipper is told
@@ -3046,6 +3067,12 @@ pub struct Plate {
     /// where an object sets that for itself; otherwise empty, and
     /// [`PrintSettings::brim_flow_ratio`] is every brim's.
     pub brim_flow: Vec<f64>,
+    /// Which of those copies have their outer walls laid before the inner
+    /// ones on the bed, whatever [`PrintSettings::wall_order`] says: those
+    /// with a brim outside alone, which the walls go on inward from
+    /// (PerimeterGenerator.cpp `brim_puts_outer_walls_first`). Empty where
+    /// none has.
+    pub outer_first: Vec<bool>,
     /// Where the prime tower is set to stand (`wipe_tower_x`,
     /// `wipe_tower_y`), which the copies a tool prints on a layer with a
     /// tower are ordered from.
@@ -4412,6 +4439,31 @@ mod tests {
         .map(Value::to_string)
         .collect();
         assert_eq!(on, ["1"]);
+    }
+
+    #[test]
+    fn who_keeps_a_speed_override() {
+        for (own, kept) in [
+            (r#"{}"#, false),
+            (r#"{"gcode_flavor": "marlin"}"#, true),
+            (r#"{"gcode_flavor": "marlin2"}"#, true),
+            (r#"{"gcode_flavor": "klipper"}"#, false),
+            (
+                r#"{"gcode_flavor": "klipper", "printer_model": "Snapmaker U1"}"#,
+                true,
+            ),
+            (
+                r#"{"gcode_flavor": "klipper", "printer_model": "Snapmaker J1"}"#,
+                false,
+            ),
+        ] {
+            let read = Settings::from_json(own).unwrap();
+            assert_eq!(
+                PrintSettings::from_settings(&read).unwrap().speed_backup,
+                kept,
+                "{own}"
+            );
+        }
     }
 
     #[test]

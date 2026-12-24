@@ -61,6 +61,7 @@ fn wall(polygon: Polygon, depth: usize, is_hole: bool) -> ExtrusionLoop {
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,
+        brick: Default::default(),
     }
 }
 

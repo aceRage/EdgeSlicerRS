@@ -88,6 +88,7 @@ impl Writer<'_> {
         self.state.first_layer = true;
         self.state.z = z;
         writeln!(self.out, ";HEIGHT:{}\n; CP PRIMING START", layer.height)?;
+        self.speed_override(true);
         let mut before: Option<&PrimedFilament> = None;
         for line in &priming.lines {
             let ram = before.and_then(|before| before.ram.as_ref());
@@ -131,6 +132,7 @@ impl Writer<'_> {
             )?;
             before = Some(line);
         }
+        self.speed_override(false);
         writeln!(self.out, "; CP PRIMING END")?;
         if let Some(remove) = priming.stop {
             self.retract(false)?;

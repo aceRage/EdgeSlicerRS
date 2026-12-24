@@ -559,6 +559,7 @@ mod tests {
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,
+            brick: Default::default(),
         };
         let loops = [[square(0.0)], [square(0.3)]];
         let curled = |height: f64, own_heights: bool| -> Vec<f64> {

@@ -124,10 +124,7 @@ const SILENT: &[Silent] = &[
         ],
         many: Many::One,
     },
-    // Extrusion.
     // Geometry.
-    // PrintObjectSlice.cpp l.319.
-    silent("enable_order_independent_overlap_carving", Is("0")),
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
     // Tool changes.
@@ -307,12 +304,6 @@ const SILENT: &[Silent] = &[
             "curved_tops_dev_wipe_speed_cap",
         ],
     ),
-    // ContourZ.cpp l.416: the Z contour's added points thinned to a
-    // number of moves a second.
-    with("zaa_max_segment_rate", Is("0"), "zaa_enabled", Is("0")),
-    // Walls.
-    // PerimeterGenerator.cpp l.346.
-    silent("offset_layers", Is("0")),
 ];
 
 /// Two numbers or two texts alike, as the reference would read them.
@@ -948,10 +939,9 @@ mod tests {
     /// itself is not followed. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
-    const PARTLY: [&str; 16] = [
+    const PARTLY: [&str; 15] = [
         // Read to refuse a resin rim beside them (`crate::resin_rim`).
         "curved_tops_enabled",
-        "offset_layers",
         "stabilizer_supports",
         "handle_hotend_as_extruder",
         // Followed where filaments are grouped onto nozzles (`crate::rack`),
