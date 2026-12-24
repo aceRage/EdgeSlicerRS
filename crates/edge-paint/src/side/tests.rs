@@ -66,6 +66,7 @@ fn shares(outline: &[ExPolygon], facets: &[Facet]) -> Vec<(u8, f64)> {
         lines: crate::Lines {
             wall_width: edge_geom::scaled(0.45),
             wall_spacing: edge_geom::scaled(0.4),
+            keeps: edge_geom::scaled(0.45) + edge_geom::scaled(0.4),
             small: edge_geom::scaled(0.1),
             gaps_filled: true,
         },

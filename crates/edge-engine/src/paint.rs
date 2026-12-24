@@ -148,9 +148,12 @@ pub(crate) fn lines<'a>(
             widest = Some(outer);
         }
     }
+    let wall_width = widest.map_or(0, Flow::scaled_width);
+    let wall_spacing = widest.map_or(0, Flow::scaled_spacing);
     Ok(Lines {
-        wall_width: widest.map_or(0, Flow::scaled_width),
-        wall_spacing: widest.map_or(0, Flow::scaled_spacing),
+        wall_width,
+        wall_spacing,
+        keeps: wall_width + wall_spacing,
         small: edge_geom::scaled(small),
         gaps_filled,
     })

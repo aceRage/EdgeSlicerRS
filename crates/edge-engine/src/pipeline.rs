@@ -1970,7 +1970,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             ..of_all.paint.lines
                         },
                         colours: (laid_in.iter())
-                            .map(|(colour, keys)| Ok((*colour, lines_in(keys)?)))
+                            .map(|(colour, keys)| {
+                                // What a colour is carried through a shell
+                                // keeps from the outline is for the part's
+                                // own wall, which may need more.
+                                let lines = lines_in(keys)?;
+                                let keeps = lines.keeps.max(own.keeps);
+                                Ok((*colour, edge_paint::Lines { keeps, ..lines }))
+                            })
                             .collect::<Result<_, Failure>>()?,
                         ..of_all.paint
                     };

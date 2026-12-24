@@ -103,6 +103,7 @@ impl Case {
             lines: Lines {
                 wall_width: edge_geom::scaled(LINE),
                 wall_spacing: edge_geom::scaled(f64::from(spacing)),
+                keeps: edge_geom::scaled(LINE) + edge_geom::scaled(f64::from(spacing)),
                 small: edge_geom::scaled(0.25 * LINE),
                 gaps_filled: true,
             },

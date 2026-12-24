@@ -58,6 +58,9 @@ pub struct Lines {
     /// Its width and spacing.
     pub wall_width: Coord,
     pub wall_spacing: Coord,
+    /// How far what is carried through a shell keeps from the outlines on
+    /// its way, for a wall to stand there: a wall's width and spacing.
+    pub keeps: Coord,
     /// Painted areas narrower than twice this are dropped: a quarter of
     /// the outer wall's width where gaps are filled, and otherwise half
     /// of what two overlapping walls take up.

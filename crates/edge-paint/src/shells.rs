@@ -258,11 +258,7 @@ pub(crate) fn faces(
             legacy: bounded.then(none),
         });
     }
-    // Each colour's wall stack is that of its own outer wall.
-    let wall_of = |colour: usize| {
-        let lines = settings.lines(colour);
-        lines.wall_width + lines.wall_spacing
-    };
+    let wall_of = |colour: usize| settings.lines(colour).keeps;
     // Painted colours are carried as deep as the depth where it is at
     // least a wall stack (`LayerColorStat::normal_shell`), give or take
     // `SCALED_EPSILON`.
