@@ -537,6 +537,9 @@ Working:
   object's origin, so one whose origin is off its middle moves by as much
   of that offset, and leaves brim ears set by hand where they were
   (Brim.cpp), beside the corners they were set for.
+  Whether copies printed object by object clear one another goes by them as
+  they were placed, as there, so that a plate arranged with just that room
+  is sliced.
 - Polyholes (`hole_to_polyhole`): a round hole that runs up through
   the part is walled as a polygon of few sides with its flats on the
   circle, so the hole prints the size it is drawn (PrintObject.cpp

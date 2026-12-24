@@ -911,22 +911,26 @@ impl Standing<'_> {
     }
 }
 
+/// The middle of the copy `at` across the bed, in mm: as the plate has it
+/// in `middles`, else that of its model.
+pub(crate) fn middle_of(middles: &[[i64; 2]], at: usize, mesh: &Mesh) -> Option<[f64; 2]> {
+    if let Some(middle) = middles.get(at) {
+        return Some(middle.map(|units| units as f64 / 1e6));
+    }
+    let (lo, hi) = mesh.bounds()?;
+    Some([0, 1].map(|c| (f64::from(lo[c]) + f64::from(hi[c])) / 2.0))
+}
+
 impl Standing<'_> {
     /// Makes every copy larger, across the bed about its own middle, which
     /// stays where it is, and upwards about the bed (Geometry.cpp
     /// `get_matrix_with_applied_shrinkage_compensation`): the models with
     /// what is painted on them, cut out of them and set for heights of
     /// them. `bare` is the middle of a model that is no object's.
-    pub(crate) fn stretch(self, by: crate::shrinkage::Stretch, bare: [f64; 2]) {
-        let crate::shrinkage::Stretch { across, up } = by;
+    pub(crate) fn stretch(self, by: &crate::shrinkage::Stretch, bare: [f64; 2]) {
+        let crate::shrinkage::Stretch { across, up } = *by;
         let middles: Vec<[f64; 2]> = (self.objects.iter().enumerate())
-            .map(|(at, mesh)| match (self.middles.get(at), mesh.bounds()) {
-                (Some(middle), _) => middle.map(|units| units as f64 / 1e6),
-                (None, Some((lo, hi))) => {
-                    [0, 1].map(|c| (f64::from(lo[c]) + f64::from(hi[c])) / 2.0)
-                }
-                (None, None) => bare,
-            })
+            .map(|(at, mesh)| middle_of(self.middles, at, mesh).unwrap_or(bare))
             .collect();
         let of = |object: Option<usize>| {
             (object.and_then(|at| middles.get(at)).copied()).unwrap_or(bare)

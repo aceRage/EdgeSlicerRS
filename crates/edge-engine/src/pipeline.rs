@@ -1078,7 +1078,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         used
     })?;
     remarks.extend(unused);
-    if let Some(stretch) = stretch {
+    if let Some(stretch) = &stretch {
         let bare = [0, 1].map(|c| (f64::from(min[c]) + f64::from(max[c])) / 2.0);
         crate::load::Standing {
             bodies: &mut bodies,
@@ -1248,6 +1248,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 name: &instance_labels[*at].name,
                 mesh: &objects[*at],
                 lift: lifts[*at],
+                grown: (
+                    stretch.as_ref().map_or(1.0, |stretch| stretch.across),
+                    crate::load::middle_of(&object_middles, *at, &objects[*at]).unwrap_or_default(),
+                ),
             })
             .collect();
         // One copy is printed the same either way.

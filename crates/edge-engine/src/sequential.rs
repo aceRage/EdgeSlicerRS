@@ -35,6 +35,9 @@ pub(crate) struct Copy<'a> {
     pub mesh: &'a Mesh,
     /// How far its raft lifts it off the bed, in mm.
     pub(crate) lift: f64,
+    /// How much larger it is printed across the bed than it was placed, and
+    /// about where, in mm (`crate::shrinkage`).
+    pub(crate) grown: (f64, [f64; 2]),
 }
 
 /// Whether the plate prints object by object.
@@ -152,8 +155,20 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
             contour: hull,
             holes: Vec::new(),
         }];
+        // Whether copies clear one another goes by them as they were placed,
+        // not by what they are made larger for their plastic to shrink
+        // (Print.cpp takes the hull of the model): copies arranged with just
+        // the room they need are not refused for a filament that shrinks.
+        let (across, middle) = copy.grown;
+        let placed = vec![ExPolygon {
+            contour: convex_hull(copy.mesh.vertices.iter().map(|v| {
+                let at = |c: usize| middle[c] + (f64::from(v[c]) - middle[c]) / across;
+                Point2::from_mm(at(0), at(1))
+            })),
+            holes: Vec::new(),
+        }];
         let grown = edge_clip::offset(
-            &outline,
+            &placed,
             scaled(distance),
             Join::Round {
                 tolerance: scaled(0.1),
@@ -390,6 +405,7 @@ mod tests {
                 name,
                 mesh,
                 lift: 0.0,
+                grown: (1.0, [0.0; 2]),
             })
             .collect();
         order(&copies, settings).map_err(|e| e.to_string())
@@ -437,6 +453,7 @@ mod tests {
                 name: "A",
                 mesh: &mesh,
                 lift: 0.0,
+                grown: (1.0, [0.0; 2]),
             };
             validate(&settings, &[copy], false).map_err(|err| err.to_string())
         };
@@ -485,6 +502,7 @@ mod tests {
                 name,
                 mesh,
                 lift: 0.0,
+                grown: (1.0, [0.0; 2]),
             })
             .collect();
         let refused = |extra: &str, calibration: bool| {

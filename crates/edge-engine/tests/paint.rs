@@ -948,6 +948,48 @@ fn fuzzy_skin_painted_on_a_side_roughens_the_wall_there() {
     assert!(same(behind, behind_some), "{behind} {behind_some}");
 }
 
+/// What is painted on a part grows with it where the part is made larger by
+/// what its plastic shrinks (`crate::shrinkage`), whatever kind it is.
+#[test]
+fn paint_of_every_kind_is_on_a_part_made_larger() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "cube.stl",
+        &[([125.0, 125.0, 0.0], [20.0, 20.0, 3.0])],
+    );
+    let plain = Model::open(&path).unwrap();
+    // Twice as wide and twice as tall: the 23rd layer is above the part as
+    // it was, its far side 10 mm further out.
+    let twice = r#"{"filament_shrink": ["50%", "50%", "50%"],
+        "filament_shrinkage_compensation_z": ["50%", "50%", "50%"]}"#;
+    let laid = |model: &Model, tool: usize| {
+        let laid = lines_in(model.place(None).unwrap(), twice);
+        let long = laid.get(&("Outer wall".to_owned(), tool, 22)).copied();
+        long.unwrap_or(0.0)
+    };
+    let smooth = laid(&plain, 1);
+    assert!((155.0..161.0).contains(&smooth), "{smooth}");
+    let mut fuzzy = plain.clone();
+    paint_far_side_with(&mut fuzzy, 0, PaintKind::FuzzySkin, "4");
+    let rough = laid(&fuzzy, 1);
+    assert!(rough > smooth + 1.0, "{rough} {smooth}");
+    let mut coloured = plain.clone();
+    paint_far_side(&mut coloured, 0);
+    let side = laid(&coloured, 2);
+    // As much as on a part that is as large to begin with.
+    let path = boxes(
+        dir.path(),
+        "large.stl",
+        &[([115.0, 115.0, 0.0], [40.0, 40.0, 6.0])],
+    );
+    let mut large = Model::open(&path).unwrap();
+    paint_far_side(&mut large, 0);
+    let there = lines_in(large.place(None).unwrap(), "{}");
+    let there = there[&("Outer wall".to_owned(), 2, 22)];
+    assert!((side - there).abs() < 0.5, "{side} {there}");
+}
+
 /// MultiMaterialSegmentation.cpp `multi_material_segmentation_by_painting`:
 /// a depth counted in walls goes by the widest walls any region of the
 /// object has, also where that region is not: here a height range above.

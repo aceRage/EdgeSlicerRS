@@ -36,6 +36,11 @@ fn blocks(dir: &Path, at: &[f32]) -> Model {
 /// Sliced for a Snapmaker U1 with PLA, its presets as shipped but for
 /// `set`; or why it was refused.
 fn slice(model: &Model, set: &str) -> Result<Sliced, String> {
+    slice_placed(model.place(None).unwrap(), set)
+}
+
+/// As [`slice`], of what a model puts on the bed.
+fn slice_placed(placed: edge_engine::Loaded, set: &str) -> Result<Sliced, String> {
     let profiles: PathBuf =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
     let vendor = Vendor::open(&profiles, "Snapmaker").unwrap();
@@ -52,7 +57,7 @@ fn slice(model: &Model, set: &str) -> Result<Sliced, String> {
         settings: Settings::from_json(set).unwrap(),
         ..Overrides::default()
     };
-    edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
+    edge_engine::prepare(placed, &chosen, &overrides)
         .and_then(|job| edge_engine::slice(job, &Unwatched))
         .map_err(|error| error.to_string())
 }
@@ -330,6 +335,18 @@ fn each_object_says_where_its_skirt_starts_and_how_much_its_brim_lays() {
     assert!((y - 142.0 - off).abs() < 0.01, "{each:?}");
     assert!(!(sliced.notes()).any(|note| note.starts_with("skirt_start_angle")));
 
+    // A plate's own takes the place of the process's, and an object's own
+    // counts before both (Plater.cpp lays the plate's config over the
+    // process's, PrintApply.cpp the object's over the outcome).
+    let mut placed = model.place(None).unwrap();
+    placed
+        .plate_settings
+        .insert("skirt_start_angle", edge_config::Value::One("180".into()));
+    let of_plate = skirt_starts(&slice_placed(placed, set).unwrap());
+    assert!((of_plate[0].0 - (74.5 - off)).abs() < 0.01, "{of_plate:?}");
+    assert!((of_plate[0].1 - 136.0).abs() < 0.01, "{of_plate:?}");
+    assert_eq!(of_plate[1], each[1]);
+
     // Half the brim on the second: a quarter less in all.
     let set = r#"{"brim_type": "outer_only", "brim_width": "4", "skirt_loops": "0"}"#;
     let brim = |model: &Model| -> f64 {
@@ -365,4 +382,29 @@ fn each_object_says_where_its_skirt_starts_and_how_much_its_brim_lays() {
         whole > 1.0 && (less / whole - 0.75).abs() < 0.01,
         "{less} of {whole}"
     );
+}
+
+/// Whether copies printed one after another clear the head goes by how
+/// they were placed: a plate arranged with just the room it needs is not
+/// refused for a filament that shrinks, for which each is made larger.
+#[test]
+fn copies_that_clear_one_another_do_so_made_larger_for_shrinkage() {
+    let dir = tempfile::tempdir().unwrap();
+    let shrinks = r#"{"print_sequence": "by object", "brim_type": "no_brim",
+        "filament_shrink": ["98%", "98%", "98%", "98%"]}"#;
+    // A U1's head is 72.5 mm across.
+    let clear = slice(&blocks(dir.path(), &[60.0, 144.4]), shrinks).unwrap();
+    let walls = clear.layers[2].regions.iter();
+    let reach = walls
+        .flat_map(|region| &region.contour.points)
+        .fold((i64::MAX, i64::MIN), |(lo, hi), at| {
+            (lo.min(at.x), hi.max(at.x))
+        });
+    let wide = unscaled(reach.1 - reach.0);
+    assert!(
+        (wide - 96.4 - 12.0 * (1.0 / 0.98 - 1.0)).abs() < 0.01,
+        "{wide}"
+    );
+    let near = slice(&blocks(dir.path(), &[60.0, 142.0]), shrinks);
+    assert!(near.is_err_and(|error| error.contains("too close to others")));
 }
