@@ -128,6 +128,33 @@ fn each_nozzle_is_ordered_from_the_filament_it_holds() {
     }
 }
 
+/// The layers of a range keep the order set for them, extruder by extruder
+/// or not; those of no range are ordered as ever.
+#[test]
+fn a_range_of_layers_keeps_the_order_set_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = three_blocks(dir.path());
+    // Layers 2 and 3 in 3, 1, 2; layer 5 and up in 2, 3, 1.
+    let set = r##"{
+        "filament_colour": ["#FF0000", "#00FF00", "#0000FF"],
+        "filament_map": ["1", "1", "2"],
+        "filament_map_mode": "Manual",
+        "other_layers_print_sequence": ["2", "3", "3", "1", "2", "5", "100", "2", "3", "1"],
+        "other_layers_print_sequence_nums": "2"
+    }"##;
+    let layers = layer_tools(&model, set);
+    assert_eq!(layers.len(), 5, "{layers:?}");
+    let mut in_hand = 0;
+    for (index, wanted) in [(1, [2, 0, 1]), (2, [2, 0, 1]), (4, [1, 2, 0])] {
+        if let Some(last) = layers[..index].iter().flatten().last() {
+            in_hand = *last;
+        }
+        // The tool in hand is not taken up again.
+        let wanted = &wanted[usize::from(wanted[0] == in_hand)..];
+        assert_eq!(layers[index], wanted, "layer {index}: {layers:?}");
+    }
+}
+
 /// The fastest each filament's outer walls are laid at, in mm/s.
 fn outer_walls(text: &str) -> [f64; 3] {
     let mut fastest = [0.0_f64; 3];

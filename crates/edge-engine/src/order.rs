@@ -6,13 +6,17 @@
 //! bed the others have already been across; a plate may set its own order
 //! instead (`first_layer_print_sequence`). On every later layer the tool
 //! in hand goes first and the rest follow in the order that wastes least
-//! on the prime tower. On a printer with a nozzle for each filament every
-//! change costs the same, so every order ties, and which one comes out is
-//! a matter of how the reference's solver breaks ties. That is ported as
-//! it stands, with the order it is handed the tools in, because the tower
-//! is one layer taller or shorter by it.
+//! on the prime tower, but where the order is set ([`Fixed`]). On a
+//! printer with a nozzle for each filament every change costs the same, so
+//! every order ties, and which one comes out is a matter of how the
+//! reference's solver breaks ties. That is ported as it stands, with the
+//! order it is handed the tools in, because the tower is one layer taller
+//! or shorter by it.
 
 use std::collections::HashMap;
+
+use edge_config::{ConfigError, Settings};
+use edge_group::LayerSequence;
 
 /// The first layer's order: `pieces` gives, for each tool on it in
 /// ascending order, the area of its smallest piece. Largest first; of two
@@ -85,13 +89,16 @@ pub(crate) fn handed(first: &[usize], later: &[Vec<usize>]) -> Vec<Vec<usize>> {
 
 /// Every layer's order. `first` is the first layer's, already settled;
 /// `later[i]` is the tools on layer `i + 1` in ascending order, empty for
-/// a layer with nothing on it, which keeps the tool in hand.
+/// a layer with nothing on it, which keeps the tool in hand. `fixed` gives
+/// the order of a layer (from 0) whose order is set ([`Fixed::order`]).
 pub(crate) fn layers(
     first: Vec<usize>,
     later: &[Vec<usize>],
+    fixed: impl Fn(usize, &[usize]) -> Option<Vec<usize>>,
     cost: impl Fn(usize, usize) -> f32,
 ) -> Vec<Vec<usize>> {
     let handed = handed(&first, later);
+    let first = fixed(0, &first).unwrap_or(first);
     // Then the solver, layer by layer from the tool in hand; a set of
     // tools met again from the same tool gets the answer it got before
     // (`reorder_extruders_for_minimum_flush_volume`).
@@ -99,9 +106,14 @@ pub(crate) fn layers(
     let mut in_hand = first.last().copied();
     let mut orders = Vec::with_capacity(later.len() + 1);
     orders.push(first);
-    for (tools, list) in later.iter().zip(handed) {
+    for (index, (tools, list)) in later.iter().zip(handed).enumerate() {
         if tools.is_empty() {
             orders.push(Vec::new());
+            continue;
+        }
+        if let Some(order) = fixed(index + 1, tools) {
+            in_hand = order.last().copied().or(in_hand);
+            orders.push(order);
             continue;
         }
         let order = known
@@ -140,8 +152,9 @@ pub(crate) fn layers(
 /// `flush` is each extruder's matrix, multiplier applied, as the grouping
 /// reads it. `lists` is each layer's filaments as the solver is handed
 /// them (the first layer in its settled order, the others as `handed`
-/// turns them; ties fall by it); the first layer keeps its order and the
-/// routines go on from it. Nothing is loaded before it, as the reference
+/// turns them; ties fall by it); the first layer keeps its order, a layer
+/// `asked` gives one for has that (as filament numbers from 1), and the
+/// routines go on from them. Nothing is loaded before it, as the reference
 /// has it (an empty `NozzleStatusRecorder` / `nozzle_status`).
 ///
 /// As there, none (the chain orders
@@ -154,6 +167,7 @@ pub(crate) fn by_nozzle(
     flush: &[edge_group::FlushMatrix],
     lists: &[Vec<u32>],
     rack: bool,
+    asked: impl Fn(usize) -> Option<Vec<i64>>,
 ) -> Option<Vec<Vec<u32>>> {
     if flush.len() != 2 || lists.is_empty() {
         return None;
@@ -173,13 +187,13 @@ pub(crate) fn by_nozzle(
     }
     // The first layer is fixed: its order is the bed's (`first_layer`)
     // or the plate's own, and the reference hands the routine the same
-    // (`order_layers_by_nozzle`'s `fixed`). The plate's orders for its
-    // other layers (`other_layers_print_sequence`), which the reference
-    // keeps fixed, are not followed by this engine on any printer (see
-    // the notes the slice writes), and cyclic tool changes fix every
-    // layer, so the caller does not come here with them.
+    // (`order_layers_by_nozzle`'s `fixed`), as it does the plate's orders
+    // for its other layers. Cyclic tool changes fix every layer, so the
+    // caller does not come here with them.
     let first: Vec<i64> = lists[0].iter().map(|f| i64::from(*f) + 1).collect();
-    let fixed = |layer: usize| (layer == 0 && !first.is_empty()).then(|| first.clone());
+    let fixed = |layer: usize| {
+        asked(layer).or_else(|| (layer == 0 && !first.is_empty()).then(|| first.clone()))
+    };
     let (_, sequences) = if rack {
         edge_group::reorder_for_nozzles(&used, grouping, lists, flush, &fixed)
     } else {
@@ -206,6 +220,75 @@ pub(crate) fn by_nozzle(
     Some(sequences)
 }
 
+/// The orders a plate sets for its layers, which are not worked out
+/// (ToolOrdering.cpp `make_cyclic_custom_seq`).
+pub(crate) struct Fixed {
+    /// For ranges of layers (`other_layers_print_sequence`).
+    ranges: Vec<LayerSequence>,
+    /// Cyclic tool changes: the order, and whether the first layer has it
+    /// too (`toolchange_cyclic_first_layer`).
+    cyclic: Option<(Vec<u32>, bool)>,
+}
+
+impl Fixed {
+    /// Those of a project of `filaments` filaments.
+    pub(crate) fn from_settings(
+        settings: &Settings,
+        filaments: usize,
+    ) -> Result<Self, ConfigError> {
+        let values: Vec<i64> = (settings.floats("other_layers_print_sequence")?)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|number| number.unwrap_or(0.0) as i64)
+            .collect();
+        let ranges = edge_group::other_layers_sequences(
+            settings
+                .integer("other_layers_print_sequence_nums")?
+                .unwrap_or(0),
+            &values,
+        );
+        let cyclic = if settings.text("toolchange_ordering") == Some("cyclic") {
+            let text = settings.text("toolchange_cyclic_order").unwrap_or("");
+            Some((
+                cyclic_sequence(text, &ranges, filaments),
+                settings.flag("toolchange_cyclic_first_layer")? == Some(true),
+            ))
+        } else {
+            None
+        };
+        Ok(Self { ranges, cyclic })
+    }
+
+    /// The order set for the `tools` of layer `layer` (from 0), if one is:
+    /// that of the last range that holds the layer, or else the cyclic one.
+    /// A tool the order does not name goes after those it does, the lowest
+    /// number first. The reference leaves such a tool out where a range does
+    /// not name it, and with it everything it prints on the layer
+    /// (`reorder_extruders_for_minimum_flush_volume`); that is not copied.
+    pub(crate) fn order(
+        &self,
+        layer: usize,
+        tools: &[usize],
+        number: impl Fn(usize) -> u32,
+    ) -> Option<Vec<usize>> {
+        if tools.is_empty() {
+            return None;
+        }
+        if let Some(sequence) = edge_group::custom_sequence(&self.ranges, layer) {
+            let sequence: Vec<u32> = (sequence.iter())
+                .filter_map(|number| u32::try_from(*number).ok())
+                .collect();
+            return Some(in_order(tools, &sequence, number));
+        }
+        match &self.cyclic {
+            Some((sequence, first)) if layer > 0 || *first => {
+                Some(in_order(tools, sequence, number))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The fixed order of cyclic tool changes (`toolchange_ordering`
 /// "cyclic"), as filament numbers from 1: `toolchange_cyclic_order`'s
 /// numbers ("3,2,1,4"), each kept once and only if it is one of the
@@ -214,7 +297,7 @@ pub(crate) fn by_nozzle(
 /// first range of the plate's own order for its other layers
 /// (`other_layers_print_sequence`, read the same way) that names one
 /// (`cyclic_order_from_customized_sequence`); empty for none at all.
-pub(crate) fn cyclic_sequence(text: &str, other_layers: &[Vec<i64>], count: usize) -> Vec<u32> {
+fn cyclic_sequence(text: &str, other_layers: &[LayerSequence], count: usize) -> Vec<u32> {
     let mut sequence: Vec<u32> = Vec::new();
     let keep = |number: i64, into: &mut Vec<u32>| {
         if let Ok(number) = u32::try_from(number)
@@ -234,7 +317,7 @@ pub(crate) fn cyclic_sequence(text: &str, other_layers: &[Vec<i64>], count: usiz
         }
     }
     if sequence.is_empty() {
-        for range in other_layers {
+        for (_, range) in other_layers {
             for &number in range {
                 keep(number, &mut sequence);
             }
@@ -246,36 +329,11 @@ pub(crate) fn cyclic_sequence(text: &str, other_layers: &[Vec<i64>], count: usiz
     sequence
 }
 
-/// The plate's own order for its other layers, one list of filament
-/// numbers per range of layers (ParameterUtils.cpp
-/// `get_other_layers_print_sequence`): `values` in `ranges` groups, each
-/// its first and last layer and then the filaments. None where the
-/// count does not divide them into groups of three or more.
-pub(crate) fn other_layers_sequences(ranges: i64, values: &[i64]) -> Vec<Vec<i64>> {
-    let Ok(ranges) = usize::try_from(ranges) else {
-        return Vec::new();
-    };
-    if ranges == 0
-        || values.is_empty()
-        || !values.len().is_multiple_of(ranges)
-        || values.len() / ranges < 3
-    {
-        return Vec::new();
-    }
-    (values.chunks(values.len() / ranges))
-        .map(|group| group[2..].to_vec())
-        .collect()
-}
-
-/// A layer's order under cyclic tool changes: its `tools` (as the layer
-/// lists them, ascending) in the order of `sequence`, those it does not
-/// name after them, ascending; `number` gives a tool's filament number
+/// A layer's order where it is set: its `tools` (as the layer lists them,
+/// ascending) in the order of `sequence`, those it does not name after
+/// them, ascending; `number` gives a tool's filament number
 /// (ToolOrdering.cpp `apply_cyclic_order`).
-pub(crate) fn cyclic(
-    tools: &[usize],
-    sequence: &[u32],
-    number: impl Fn(usize) -> u32,
-) -> Vec<usize> {
+fn in_order(tools: &[usize], sequence: &[u32], number: impl Fn(usize) -> u32) -> Vec<usize> {
     let mut order = tools.to_vec();
     order.sort_by_key(|tool| number(*tool));
     order.sort_by_key(|tool| {
@@ -293,6 +351,11 @@ mod tests {
 
     fn same(_: usize, _: usize) -> f32 {
         45.0
+    }
+
+    /// No layer's order is set.
+    fn unset(_: usize, _: &[usize]) -> Option<Vec<usize>> {
+        None
     }
 
     fn grouping(map: Vec<i32>, used: Vec<u32>) -> edge_group::GroupResult {
@@ -320,7 +383,7 @@ mod tests {
         let grouping = grouping(vec![0, 0, 1], vec![0, 1, 2]);
         let flush = vec![matrix(), matrix()];
         let lists = vec![vec![0, 1], vec![2, 0, 1], vec![0, 1, 2]];
-        let orders = by_nozzle(&grouping, &flush, &lists, true).unwrap();
+        let orders = by_nozzle(&grouping, &flush, &lists, true, |_| None).unwrap();
         assert_eq!(orders[0], [0, 1]);
         assert_eq!(orders[1], [1, 0, 2]);
         // From 0 on the left and 2 on the right, ending on the right.
@@ -341,10 +404,16 @@ mod tests {
         ];
         let grouping = grouping(vec![0, 0, 1], vec![0, 1, 2]);
         let lists = vec![vec![1, 2], vec![2, 0, 1]];
-        let orders =
-            by_nozzle(&grouping, &[matrix.clone(), matrix.clone()], &lists, false).unwrap();
+        let orders = by_nozzle(
+            &grouping,
+            &[matrix.clone(), matrix.clone()],
+            &lists,
+            false,
+            |_| None,
+        )
+        .unwrap();
         assert_eq!(orders, [vec![1, 2], vec![2, 1, 0]]);
-        let chain = layers(vec![1, 2], &[vec![0, 1, 2]], |a, b| matrix[a][b]);
+        let chain = layers(vec![1, 2], &[vec![0, 1, 2]], unset, |a, b| matrix[a][b]);
         assert_eq!(chain[1], [2, 0, 1]);
     }
 
@@ -362,8 +431,8 @@ mod tests {
         let grouping = grouping(vec![0; 4], vec![0, 1, 2, 3]);
         let flush = vec![matrix.clone(), matrix];
         let lists = vec![vec![0], vec![1, 2], vec![3]];
-        let h2d = by_nozzle(&grouping, &flush, &lists, false).unwrap();
-        let rack = by_nozzle(&grouping, &flush, &lists, true).unwrap();
+        let h2d = by_nozzle(&grouping, &flush, &lists, false, |_| None).unwrap();
+        let rack = by_nozzle(&grouping, &flush, &lists, true, |_| None).unwrap();
         assert_eq!(h2d[1], [2, 1]);
         assert_eq!(rack[1], [1, 2]);
     }
@@ -374,21 +443,21 @@ mod tests {
         let lists = vec![vec![0, 1], vec![0, 1, 2]];
         // A filament with no nozzle.
         let unplaced = grouping(vec![0, 0], vec![0, 1]);
-        assert!(by_nozzle(&unplaced, &flush, &lists, false).is_none());
+        assert!(by_nozzle(&unplaced, &flush, &lists, false, |_| None).is_none());
         // A filament outside its extruder's matrix.
         let placed = grouping(vec![0, 0, 1], vec![0, 1, 2]);
         let short = vec![matrix(), vec![vec![0.0; 2]; 2]];
-        assert!(by_nozzle(&placed, &short, &lists, false).is_none());
+        assert!(by_nozzle(&placed, &short, &lists, false, |_| None).is_none());
         // Not two matrices.
-        assert!(by_nozzle(&placed, &flush[..1], &lists, true).is_none());
+        assert!(by_nozzle(&placed, &flush[..1], &lists, true, |_| None).is_none());
         // A filament numbered 32 or more: the routine keys on a bit each.
         let mut map = vec![0; 33];
         map[32] = 1;
         let big = grouping(map, vec![0, 32]);
         let wide: Vec<Vec<f32>> = vec![vec![10.0; 33]; 33];
         let far = vec![vec![0], vec![32, 0]];
-        assert!(by_nozzle(&big, &[wide.clone(), wide], &far, false).is_none());
-        assert!(by_nozzle(&placed, &flush, &[], true).is_none());
+        assert!(by_nozzle(&big, &[wide.clone(), wide], &far, false, |_| None).is_none());
+        assert!(by_nozzle(&placed, &flush, &[], true, |_| None).is_none());
     }
 
     #[test]
@@ -452,18 +521,18 @@ mod tests {
         assert_eq!(cyclic_sequence("2x,0,-1,1.5", &[], 4), Vec::<u32>::new());
         // With none, the first range of the plate's own order that names
         // one.
-        let other = other_layers_sequences(2, &[2, 4, 9, 9, 5, 9, 3, 1]);
-        assert_eq!(other, [vec![9, 9], vec![3, 1]]);
+        let other = edge_group::other_layers_sequences(2, &[2, 4, 9, 9, 5, 9, 3, 1]);
+        assert_eq!(other, [((2, 4), vec![9, 9]), ((5, 9), vec![3, 1])]);
         assert_eq!(cyclic_sequence("", &other, 4), [3, 1]);
         assert_eq!(cyclic_sequence("2", &other, 4), [2]);
         // A count that does not divide them is no order.
-        assert!(other_layers_sequences(2, &[1, 2, 3, 4, 5]).is_empty());
-        assert!(other_layers_sequences(0, &[1, 2, 3]).is_empty());
+        assert!(edge_group::other_layers_sequences(2, &[1, 2, 3, 4, 5]).is_empty());
+        assert!(edge_group::other_layers_sequences(0, &[1, 2, 3]).is_empty());
         // The layer's tools in that order, the rest after, ascending.
         let own = |tool: usize| tool as u32 + 1;
-        assert_eq!(cyclic(&[1, 2, 3], &[7, 3, 2], own), [2, 1, 3]);
-        assert_eq!(cyclic(&[0, 1, 2, 3], &[], own), [0, 1, 2, 3]);
-        assert_eq!(cyclic(&[0, 3, 5], &[4], own), [3, 0, 5]);
+        assert_eq!(in_order(&[1, 2, 3], &[7, 3, 2], own), [2, 1, 3]);
+        assert_eq!(in_order(&[0, 1, 2, 3], &[], own), [0, 1, 2, 3]);
+        assert_eq!(in_order(&[0, 3, 5], &[4], own), [3, 0, 5]);
     }
 
     #[test]
@@ -476,7 +545,7 @@ mod tests {
         let mut later = vec![five; 5];
         later.extend(vec![six; 5]);
         later.push(vec![2]);
-        let orders = layers(vec![1, 5, 3, 4, 2], &later, same);
+        let orders = layers(vec![1, 5, 3, 4, 2], &later, unset, same);
         let wanted: [&[usize]; 12] = [
             &[1, 5, 3, 4, 2],
             &[2, 5, 4, 3, 1],
@@ -495,7 +564,7 @@ mod tests {
         // Plate 1 of the same project: three tools, then a fourth.
         let mut later = vec![vec![1, 2, 3]; 5];
         later.extend(vec![vec![1, 2, 3, 6]; 5]);
-        let orders = layers(vec![1, 3, 2], &later, same);
+        let orders = layers(vec![1, 3, 2], &later, unset, same);
         let wanted: [&[usize]; 11] = [
             &[1, 3, 2],
             &[2, 3, 1],
@@ -512,7 +581,7 @@ mod tests {
         assert_eq!(orders, wanted);
         // A layer with nothing on it keeps the tool in hand, and the next
         // carries on from it.
-        let orders = layers(vec![0, 1], &[vec![], vec![0, 1]], same);
+        let orders = layers(vec![0, 1], &[vec![], vec![0, 1]], unset, same);
         assert_eq!(orders, [vec![0, 1], vec![], vec![1, 0]]);
     }
 
@@ -534,7 +603,7 @@ mod tests {
             &[0, 2, 3, 1],
             &[1, 0, 3, 2],
         ];
-        assert_eq!(layers(vec![1, 2, 0, 3], &later, per_nozzle), wanted);
+        assert_eq!(layers(vec![1, 2, 0, 3], &later, unset, per_nozzle), wanted);
         // The reference reads the 32 values (as its command line leaves
         // them) as one 5 × 5 square, and its file has these orders.
         let theirs: [f32; 32] = [
@@ -549,6 +618,47 @@ mod tests {
             &[1, 3, 0, 2],
             &[2, 0, 3, 1],
         ];
-        assert_eq!(layers(vec![1, 2, 0, 3], &later, square), wanted);
+        assert_eq!(layers(vec![1, 2, 0, 3], &later, unset, square), wanted);
+    }
+
+    /// A plate's orders for ranges of layers: the last range that holds a
+    /// layer counts, the cyclic order where none does, and the solver goes
+    /// on from the tool a set layer ends with.
+    #[test]
+    fn a_range_of_layers_keeps_the_order_set_for_it() {
+        let read = |json: &str| Fixed::from_settings(&Settings::from_json(json).unwrap(), 3);
+        let number = |tool: usize| tool as u32 + 1;
+        // Layers 2 to 4: 3, 1, 2; from 4 on: 2, 3, and 1 not named.
+        let ranges = r#""other_layers_print_sequence": ["2", "4", "3", "1", "2",
+            "4", "2147483646", "2", "3", "9"], "other_layers_print_sequence_nums": "2""#;
+        let fixed = read(&format!("{{{ranges}}}")).unwrap();
+        let of = |fixed: &Fixed, layer: usize| fixed.order(layer, &[0, 1, 2], number);
+        assert_eq!(of(&fixed, 0), None);
+        assert_eq!(of(&fixed, 2), Some(vec![2, 0, 1]));
+        assert_eq!(of(&fixed, 3), Some(vec![1, 2, 0]));
+        assert_eq!(fixed.order(1, &[0, 1], number), Some(vec![0, 1]));
+        assert_eq!(fixed.order(1, &[], number), None);
+        let later = vec![vec![0, 1, 2]; 4];
+        let first_two = read(
+            r#"{"other_layers_print_sequence": ["2", "3", "3", "1", "2"],
+                "other_layers_print_sequence_nums": "1"}"#,
+        )
+        .unwrap();
+        let orders = layers(
+            vec![0, 1, 2],
+            &later,
+            |layer, tools| first_two.order(layer, tools, number),
+            same,
+        );
+        assert_eq!(orders[1..3], [vec![2, 0, 1], vec![2, 0, 1]]);
+        assert_eq!(orders[3][0], 1, "goes on from the tool in hand");
+        // Cyclic changes hold where no range does.
+        let both = read(&format!(
+            r#"{{{ranges}, "toolchange_ordering": "cyclic", "toolchange_cyclic_order": "2,1",
+                "toolchange_cyclic_first_layer": "1"}}"#
+        ))
+        .unwrap();
+        assert_eq!(of(&both, 0), Some(vec![1, 0, 2]));
+        assert_eq!(of(&both, 1), Some(vec![2, 0, 1]));
     }
 }

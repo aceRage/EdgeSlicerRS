@@ -4410,6 +4410,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let by_plate_map = crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
     let filament_count = crate::grouping::filament_count(&settings);
     let cyclic = settings.text("toolchange_ordering") == Some("cyclic");
+    // The orders the plate sets for its layers itself.
+    let fixed = crate::order::Fixed::from_settings(
+        &settings,
+        (settings.texts("filament_diameter")).map_or(tools.len(), <[String]>::len),
+    )?;
     // The nozzle of each filament and every layer's order: as the layers
     // stand, and again with each pass's as one at its lowest, the others
     // then left without a list, or an order, of their own (the reference
@@ -4550,12 +4555,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         &grouped.input.flush,
                         &grouped.input.layer_filaments,
                         grouped.machine.multi_nozzle,
+                        |layer| {
+                            let on = &grouped.input.layer_filaments[layer];
+                            let on: Vec<usize> = (on.iter())
+                                .filter_map(|own| tools.binary_search(&(*own as usize + 1)).ok())
+                                .collect();
+                            let order = fixed.order(layer, &on, |tool| tools[tool] as u32)?;
+                            Some(order.iter().map(|tool| tools[*tool] as i64).collect())
+                        },
                     )
                 })
             }
             _ => None,
         };
-        let mut orders: Vec<Vec<usize>> = match &nozzle_orders {
+        let orders: Vec<Vec<usize>> = match &nozzle_orders {
             Some(sequences) => (sequences.iter())
                 .map(|layer| {
                     (layer.iter())
@@ -4563,53 +4576,29 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .collect()
                 })
                 .collect(),
-            None => crate::order::layers(on_bed.clone(), &later, |from, to| {
-                let (old, new) = (tools[from] - 1, tools[to] - 1);
-                match &nozzles {
-                    Some(map) => {
-                        tower_settings.change_cost_on(old, new, map.extruder(new), filament_count)
+            None => crate::order::layers(
+                on_bed.clone(),
+                &later,
+                // The orders set for layers: a plate's own for ranges of them,
+                // and cyclic tool changes (ToolOrdering.cpp
+                // `reorder_extruders_for_minimum_flush_volume`,
+                // `get_custom_seq`). The first layer otherwise keeps the order
+                // it was given for the bed.
+                |layer, on| fixed.order(layer, on, |tool| tools[tool] as u32),
+                |from, to| {
+                    let (old, new) = (tools[from] - 1, tools[to] - 1);
+                    match &nozzles {
+                        Some(map) => tower_settings.change_cost_on(
+                            old,
+                            new,
+                            map.extruder(new),
+                            filament_count,
+                        ),
+                        None => tower_settings.change_cost(old, new),
                     }
-                    None => tower_settings.change_cost(old, new),
-                }
-            }),
+                },
+            ),
         };
-        // Cyclic tool changes: every layer above the first, and the first
-        // too where asked, in one fixed order (ToolOrdering.cpp
-        // `reorder_extruders_for_minimum_flush_volume`, `get_custom_seq`).
-        // The first layer otherwise keeps the order it was given for the
-        // bed, which the reference does not turn to start from the tool in
-        // hand either way.
-        if tools.len() > 1 && settings.text("toolchange_ordering") == Some("cyclic") {
-            let count = settings
-                .texts("filament_diameter")
-                .map_or(tools.len(), <[String]>::len);
-            let whole = |key: &str| -> Result<Vec<i64>, Failure> {
-                Ok((settings.floats(key)?.unwrap_or_default().into_iter())
-                    .map(|number| number.unwrap_or(0.0) as i64)
-                    .collect())
-            };
-            let other_layers = crate::order::other_layers_sequences(
-                settings
-                    .integer("other_layers_print_sequence_nums")?
-                    .unwrap_or(0),
-                &whole("other_layers_print_sequence")?,
-            );
-            let sequence = crate::order::cyclic_sequence(
-                settings.text("toolchange_cyclic_order").unwrap_or(""),
-                &other_layers,
-                count,
-            );
-            let from = if settings.flag("toolchange_cyclic_first_layer")? == Some(true) {
-                0
-            } else {
-                1
-            };
-            for order in orders.iter_mut().skip(from) {
-                if !order.is_empty() {
-                    *order = crate::order::cyclic(order, &sequence, |tool| tools[tool] as u32);
-                }
-            }
-        }
         // Back among all the layers.
         let mut settled = orders.into_iter();
         let mut orders: Vec<Vec<usize>> = (0..count)
@@ -4887,21 +4876,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             && kind != "cyclic"
         {
             order_notes.push(format!(
-                "toolchange_ordering \"{kind}\": tools are taken in the order that wastes least"
+                "toolchange_ordering \"{kind}\": not an order this engine knows; tools are taken in \
+                 the default one, that wastes least"
             ));
-        }
-        if settings
-            .floats("other_layers_print_sequence")?
-            .is_some_and(|sequence| sequence.iter().flatten().any(|number| *number != 0.0))
-        {
-            order_notes.push(
-                if settings.text("toolchange_ordering") == Some("cyclic") {
-                    "other_layers_print_sequence: above the first layer tools are taken in the cyclic order"
-                } else {
-                    "other_layers_print_sequence: above the first layer tools are taken in the order that wastes least"
-                }
-                .to_owned(),
-            );
         }
     }
     // Layers all of which is laid with a slab further up, on every object:
@@ -6988,6 +6965,10 @@ impl Sliced {
                     labels,
                     &base_profiles,
                     (!self.support_turn.is_empty()).then_some(&suits),
+                    &crate::order::Fixed::from_settings(
+                        &self.settings,
+                        (self.settings.texts("filament_diameter")).map_or(0, <[String]>::len),
+                    )?,
                 ))
             }
             None => None,

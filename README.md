@@ -1834,7 +1834,12 @@ Known gap: typed settings (values are text until a stage needs them).
     first layer the tool whose smallest piece is largest goes first, or
     the plate's own order where it sets one
     (`first_layer_print_sequence`). After that each layer starts with
-    the tool in hand and takes the rest as the reference's solver does.
+    the tool in hand and takes the rest as the reference's solver does,
+    but where the order is set: by the plate for ranges of layers
+    (`other_layers_print_sequence`), or one for all of them with cyclic
+    tool changes (`toolchange_ordering`). A filament such an order does
+    not name goes last; the reference leaves it out of the layer where a
+    range does not name it, and what it prints there is missing.
     With a nozzle for each filament every order costs the tower the
     same, so which one comes out is a matter of how that solver breaks
     ties and of the order it is handed the tools in; both are ported as
@@ -3027,12 +3032,10 @@ profile a generic preamble is written and the file is only good for viewing.
 
 Multi-filament printing is a first working version. Where parts of
 different filaments overlap, the higher-numbered filament has the overlap
-(the reference gives it to the later part). `toolchange_ordering` other
-than the default and `other_layers_print_sequence` are noted and not
-followed. A plate's own settings in a project ("Customize current plate":
-its bed type, print sequence, vase mode, later layers' order) are laid over
-the project's for that plate's slice, as the reference lays a plate's
-config over the whole.
+(the reference gives it to the later part). A plate's own settings in a
+project ("Customize current plate": its bed type, print sequence, vase
+mode, later layers' order) are laid over the project's for that plate's
+slice, as the reference lays a plate's config over the whole.
 
 Printing object by object (`print_sequence` "by object", the plate's own
 over the project's) prints each copy whole before the next starts
