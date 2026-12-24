@@ -304,7 +304,11 @@ Working:
 - STL and 3MF in, per-layer regions out: outer boundaries counter-clockwise
   with their holes clockwise, overlapping parts united, negative parts
   subtracted from their own object, and cracks between flush parts closed by
-  `slice_closing_radius` as the reference does. Deterministic across thread
+  `slice_closing_radius` as the reference does. `slicing_mode` says what of
+  a part's shells is material: by the way they run, "Even-odd" (models made
+  of shells through one another) or "Close holes"; for a plate or one
+  object, its modifiers and negative parts too, and not above a vase's
+  bottom. Deterministic across thread
   counts. Every 3MF in the reference repository slices with no open contours.
 - Elephant foot compensation (`elefant_foot_compensation`, over
   `elefant_foot_compensation_layers`, the amount falling off evenly
@@ -892,6 +896,7 @@ Working:
   - What a slice reads for an object as a whole (`regions::object_wide`):
     its supports, on or off and every option of theirs the engine
     follows; its size and elephant foot compensation, closing radius,
+    slicing mode,
     circle compensation; `make_overhang_printable_angle` and
     `_hole_size`; `interface_shells`; how it is bridged inside. Objects
     that agree in these (and in their layers) are sliced together, each

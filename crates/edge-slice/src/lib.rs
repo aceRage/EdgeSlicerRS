@@ -205,6 +205,80 @@ fn slice_with(
         .collect()
 }
 
+/// What of a part's outlines at one height is material (`slicing_mode`;
+/// TriangleMeshSlicer.hpp `SlicingMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SlicingMode {
+    /// By the way each outline runs: overlapping shells are one, and an
+    /// outline that runs the other way is a hole.
+    #[default]
+    Regular,
+    /// Whichever way they run, what an odd number of them go round, for
+    /// models made of shells through one another.
+    EvenOdd,
+    /// All that any of them goes round: holes are filled.
+    CloseHoles,
+}
+
+impl SlicingMode {
+    /// The setting's value, as a project names it.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "regular" => Some(Self::Regular),
+            "even_odd" => Some(Self::EvenOdd),
+            "close_holes" => Some(Self::CloseHoles),
+            _ => None,
+        }
+    }
+
+    /// Turns one cut's outlines so that by the way they run they say what
+    /// this takes as material (TriangleMeshSlicer.cpp `make_loops` for
+    /// `Positive`, `slice_mesh_ex` for `EvenOdd`).
+    fn settle(self, polygons: &mut Vec<Polygon>) -> Result<(), ClipError> {
+        match self {
+            Self::Regular => {}
+            Self::EvenOdd if polygons.is_empty() => {}
+            Self::EvenOdd => {
+                *polygons = (edge_clip::union_even_odd(polygons.iter())?.into_iter())
+                    .flat_map(|region| std::iter::once(region.contour).chain(region.holes))
+                    .collect();
+            }
+            Self::CloseHoles => {
+                for polygon in polygons {
+                    if polygon.signed_area_mm2() < 0.0 {
+                        polygon.points.reverse();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One cut's outlines as regions.
+    pub fn regions(self, mut polygons: Vec<Polygon>) -> Result<Vec<ExPolygon>, ClipError> {
+        self.settle(&mut polygons)?;
+        edge_clip::union(&polygons)
+    }
+}
+
+/// How a part's outlines at one height become its material.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Making {
+    /// Cracks narrower than twice this are filled (`slice_closing_radius`);
+    /// zero leaves them open.
+    pub closing_radius: Coord,
+    pub mode: SlicingMode,
+}
+
+impl From<Coord> for Making {
+    fn from(closing_radius: Coord) -> Self {
+        Self {
+            closing_radius,
+            mode: SlicingMode::Regular,
+        }
+    }
+}
+
 /// A solid and, optionally, the volume carved out of it. The carving
 /// applies to this body alone, as a negative part applies only to its object.
 #[derive(Clone, Copy)]
@@ -241,8 +315,8 @@ pub struct LayerRegions {
 }
 
 /// Cuts every body at each plane and resolves the contours into regions:
-/// each body's cracks narrower than twice `closing_radius` are filled (the
-/// reference's `slice_closing_radius`; zero leaves them open), its
+/// each body's outlines are made into material as `making` says (a closing
+/// radius alone will do), its
 /// negative volume is removed from it, and bodies that overlap or touch
 /// are united. `planes` must be sorted ascending.
 ///
@@ -251,13 +325,13 @@ pub struct LayerRegions {
 pub fn slice_regions(
     bodies: &[Body<'_>],
     planes: &[f64],
-    closing_radius: Coord,
+    making: impl Into<Making>,
 ) -> Result<Vec<LayerRegions>, ClipError> {
-    slice_regions_vase(bodies, planes, closing_radius, &[])
+    slice_regions_vase(bodies, planes, making, &[])
 }
 
 /// [`slice_regions`], with each body cut, from the layer `largest_from`
-/// gives it on, to its largest outline alone, turned counter-clockwise:
+/// gives it on, to its largest region alone, whichever way its outlines run:
 /// a vase's layers above its bottom, whose holes are closed and whose
 /// other islands are dropped (TriangleMeshSlicer.cpp
 /// `SlicingMode::PositiveLargestContour`). `largest_from` has an entry
@@ -265,10 +339,10 @@ pub fn slice_regions(
 pub fn slice_regions_vase(
     bodies: &[Body<'_>],
     planes: &[f64],
-    closing_radius: Coord,
+    making: impl Into<Making>,
     largest_from: &[Option<usize>],
 ) -> Result<Vec<LayerRegions>, ClipError> {
-    slice_regions_by_object(bodies, &[], planes, closing_radius, largest_from, 0)
+    slice_regions_by_object(bodies, &[], planes, making, largest_from, 0)
 }
 
 /// [`slice_regions_vase`], each part closed by itself and then
@@ -288,10 +362,17 @@ pub fn slice_regions_by_object(
     bodies: &[Body<'_>],
     objects: &[Option<usize>],
     planes: &[f64],
-    closing_radius: Coord,
+    making: impl Into<Making>,
     largest_from: &[Option<usize>],
     simplify: Coord,
 ) -> Result<Vec<LayerRegions>, ClipError> {
+    let Making {
+        closing_radius,
+        mode,
+    } = making.into();
+    let settle = |layers: &mut [Layer]| {
+        (layers.par_iter_mut()).try_for_each(|layer| mode.settle(&mut layer.polygons))
+    };
     // An object's parts each carry its negative volume: cut once.
     let mut negative_of: Vec<Option<usize>> = Vec::with_capacity(bodies.len());
     type Negative<'m> = (&'m Mesh, Option<[i64; 2]>, Option<&'m [[f64; 3]]>);
@@ -319,8 +400,12 @@ pub fn slice_regions_by_object(
     }
     let negatives: Vec<Vec<Layer>> = negative_meshes
         .iter()
-        .map(|(mesh, frame, exact)| slice_with(mesh, planes, *frame, *exact))
-        .collect();
+        .map(|(mesh, frame, exact)| {
+            let mut cut = slice_with(mesh, planes, *frame, *exact);
+            settle(&mut cut)?;
+            Ok(cut)
+        })
+        .collect::<Result<_, ClipError>>()?;
     let sliced: Vec<(Vec<Layer>, Option<&Vec<Layer>>)> = bodies
         .iter()
         .enumerate()
@@ -329,14 +414,17 @@ pub fn slice_regions_by_object(
                 Some((cut, _)) => slice_cut(cut, planes),
                 None => slice(body.solid, planes),
             };
-            if let Some(Some(from)) = largest_from.get(at) {
-                for layer in solid.iter_mut().skip(*from) {
-                    keep_largest_contour(&mut layer.polygons);
-                }
-            }
-            (solid, negative_of[at].map(|at| &negatives[at]))
+            // Above a vase's bottom that is all there is to it, whatever the
+            // mode (PrintObjectSlice.cpp: `mode_below` is the setting's).
+            let vase = (largest_from.get(at).copied().flatten())
+                .map_or(solid.len(), |from| from.min(solid.len()));
+            let (below, above) = solid.split_at_mut(vase);
+            settle(below)?;
+            (above.par_iter_mut())
+                .try_for_each(|layer| keep_largest(&mut layer.polygons, closing_radius))?;
+            Ok((solid, negative_of[at].map(|at| &negatives[at])))
         })
-        .collect();
+        .collect::<Result<_, ClipError>>()?;
     // The objects, each with its bodies, in the order they first come.
     let object_of = |at: usize| objects.get(at).copied().flatten();
     let mut groups: Vec<(Option<usize>, Vec<usize>)> = Vec::new();
@@ -563,26 +651,34 @@ fn object_layer<'a, 'b: 'a>(
     })
 }
 
-/// Keeps the outline of largest area, holes included in the reckoning,
-/// and turns it counter-clockwise (TriangleMeshSlicer.cpp `make_loops`,
-/// `PositiveLargestContour`).
-fn keep_largest_contour(polygons: &mut Vec<Polygon>) {
-    let mut largest: Option<(usize, f64)> = None;
-    for (at, polygon) in polygons.iter().enumerate() {
-        let area = polygon.signed_area_mm2();
-        if largest.is_none_or(|(_, most)| area.abs() > most.abs()) {
-            largest = Some((at, area));
+/// Keeps the largest region of what any of the outlines goes round, once
+/// cracks are closed, as counter-clockwise outlines (TriangleMeshSlicer.cpp
+/// `slice_mesh_ex` for `PositiveLargestContour`: `Positive`, then
+/// `make_expolygons`, then `keep_largest_contour_only`).
+fn keep_largest(polygons: &mut Vec<Polygon>, closing_radius: Coord) -> Result<(), ClipError> {
+    SlicingMode::CloseHoles.settle(polygons)?;
+    if polygons.len() < 2 {
+        return Ok(());
+    }
+    let united = edge_clip::union(polygons.iter())?;
+    let closed = edge_clip::closing(&united, closing_radius, Join::MITER)?;
+    // What one region holds is united and closed with the rest.
+    if closed.len() < 2 {
+        return Ok(());
+    }
+    let mut largest: Option<(ExPolygon, f64)> = None;
+    for region in closed {
+        let area = region.contour.signed_area_mm2();
+        if largest.as_ref().is_none_or(|(_, most)| area > *most) {
+            largest = Some((region, area));
         }
     }
-    let Some((at, area)) = largest else {
-        return;
-    };
-    let mut kept = polygons.swap_remove(at);
-    if area < 0.0 {
-        kept.points.reverse();
+    if let Some((region, _)) = largest {
+        *polygons = std::iter::once(region.contour)
+            .chain(region.holes)
+            .collect();
     }
-    polygons.clear();
-    polygons.push(kept);
+    Ok(())
 }
 
 /// One triangle's cut: a directed step from one mesh edge to another.
@@ -967,6 +1063,91 @@ mod tests {
         assert_eq!(sorted(&layers[0]), [(100.0, 0), (80.0, 0)]);
         assert_eq!(sorted(&layers[1]), [(88.0, 0), (80.0, 0)]);
         assert!(layers.iter().all(|layer| layer.open_chains == 0));
+    }
+
+    /// Several closed shells as one mesh.
+    fn together(shells: &[Mesh]) -> Mesh {
+        let mut all = Mesh::default();
+        for shell in shells {
+            let first = all.vertices.len() as u32;
+            all.vertices.extend(&shell.vertices);
+            (all.triangles).extend(shell.triangles.iter().map(|ids| ids.map(|v| v + first)));
+        }
+        all
+    }
+
+    #[test]
+    fn a_slicing_mode_says_what_of_shells_through_one_another_is_material() {
+        let shell = |low, high| Mesh::from_triangle_soup(cuboid(low, high));
+        // 20 mm square, with a post through it that runs as it does and a
+        // hole that runs the other way, 4 and 2 mm square.
+        let mut hole = shell([12.0, 12.0, 0.0], [14.0, 14.0, 5.0]);
+        for ids in &mut hole.triangles {
+            ids.reverse();
+        }
+        let mesh = together(&[
+            shell([0.0, 0.0, 0.0], [20.0, 20.0, 5.0]),
+            shell([4.0, 4.0, 0.0], [8.0, 8.0, 5.0]),
+            hole,
+        ]);
+        let body = Body {
+            solid: &mesh,
+            negative: None,
+            filament: 1,
+            cut: None,
+        };
+        let area = |mode, vase: &[Option<usize>]| -> Vec<(usize, f64)> {
+            let making = Making {
+                closing_radius: 49_000,
+                mode,
+            };
+            (slice_regions_vase(&[body], &[1.0, 2.0], making, vase)
+                .unwrap()
+                .iter())
+            .map(|layer| {
+                assert_eq!(layer.regions.len(), 1);
+                let region = &layer.regions[0];
+                let holes: f64 = region.holes.iter().map(Polygon::signed_area_mm2).sum();
+                let area = region.contour.signed_area_mm2() + holes;
+                (region.holes.len(), (area * 100.0).round() / 100.0)
+            })
+            .collect()
+        };
+        assert_eq!(area(SlicingMode::Regular, &[]), [(1, 396.0); 2]);
+        assert_eq!(area(SlicingMode::EvenOdd, &[]), [(2, 380.0); 2]);
+        assert_eq!(area(SlicingMode::CloseHoles, &[]), [(0, 400.0); 2]);
+        // A vase above its first layer.
+        assert_eq!(
+            area(SlicingMode::EvenOdd, &[Some(1)]),
+            [(2, 380.0), (0, 400.0)]
+        );
+    }
+
+    #[test]
+    fn a_vase_keeps_what_overlaps_its_largest_outline_and_nothing_beside_it() {
+        let shell = |low, high| Mesh::from_triangle_soup(cuboid(low, high));
+        // 10 mm square with a block half in its side, and one standing apart.
+        let mesh = together(&[
+            shell([0.0, 0.0, 0.0], [10.0, 10.0, 5.0]),
+            shell([8.0, 2.0, 0.0], [12.0, 6.0, 5.0]),
+            shell([20.0, 0.0, 0.0], [25.0, 5.0, 5.0]),
+        ]);
+        let body = Body {
+            solid: &mesh,
+            negative: None,
+            filament: 1,
+            cut: None,
+        };
+        let layers = slice_regions_vase(&[body], &[1.0, 2.0], 49_000, &[Some(1)]).unwrap();
+        let areas = |layer: &LayerRegions| -> Vec<f64> {
+            (layer.regions.iter())
+                .map(|region| (region.contour.signed_area_mm2() * 100.0).round() / 100.0)
+                .collect()
+        };
+        let mut below = areas(&layers[0]);
+        below.sort_by(f64::total_cmp);
+        assert_eq!(below, [25.0, 108.0]);
+        assert_eq!(areas(&layers[1]), [108.0]);
     }
 
     #[test]

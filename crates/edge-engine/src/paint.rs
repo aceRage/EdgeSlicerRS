@@ -332,7 +332,7 @@ pub(crate) fn run_scale(
 pub(crate) fn outlines(
     object: &edge_3mf::Painted,
     planes: &[f64],
-    closing_radius: edge_geom::Coord,
+    making: edge_slice::Making,
     base: usize,
 ) -> Result<Vec<Vec<ExPolygon>>, ClipError> {
     /// Ten times the reference's `SCALED_EPSILON`, in scaled units.
@@ -352,7 +352,7 @@ pub(crate) fn outlines(
                     cut: (object.part_cuts.get(at)).map(|cut| (cut, object.negative_cut.as_ref())),
                 }],
                 planes,
-                closing_radius,
+                making,
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -594,12 +594,12 @@ mod tests {
 
     #[test]
     fn parts_a_micrometre_apart_are_one_outline_and_wider_cracks_stay() {
-        let touching = outlines(&two_boxes(0.001), &[0.5], 0, 1).unwrap();
+        let touching = outlines(&two_boxes(0.001), &[0.5], 0.into(), 1).unwrap();
         assert_eq!(touching[0].len(), 1);
         assert!((area(&touching[0]) - 200.0).abs() < 0.01);
         // Three micrometres is more than growing each side by one closes,
         // and the crack between the boxes is kept.
-        let apart = outlines(&two_boxes(0.003), &[0.5], 0, 1).unwrap();
+        let apart = outlines(&two_boxes(0.003), &[0.5], 0.into(), 1).unwrap();
         assert_eq!(apart[0].len(), 2);
     }
 

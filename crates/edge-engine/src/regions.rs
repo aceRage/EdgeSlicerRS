@@ -1436,7 +1436,7 @@ const LAYERING_FOLLOWED: [&str; 2] = ["layer_height", "precise_z_height"];
 /// PrintObject.cpp), and how fast its supports are laid as they are
 /// written (GCode.cpp `extrude_support`). The settings its supports are
 /// made by come with them ([`support_keys`]).
-const OBJECT_WIDE: [&str; 38] = [
+const OBJECT_WIDE: [&str; 39] = [
     // How its materials are keyed into each other (`crate::interlocking`).
     "interlocking_beam",
     "interlocking_beam_layer_count",
@@ -1472,6 +1472,7 @@ const OBJECT_WIDE: [&str; 38] = [
     "make_overhang_printable_angle",
     "make_overhang_printable_hole_size",
     "slice_closing_radius",
+    "slicing_mode",
     // What its supports are laid in (`crate::support_matching`).
     "support_filament_matching",
     "small_support_perimeter_speed",
@@ -2141,7 +2142,7 @@ struct Step {
 pub(crate) fn lay_over_parts(
     layers: &mut [edge_slice::LayerRegions],
     planes: &[f64],
-    closing_radius: i64,
+    making: edge_slice::Making,
     own: &[crate::OwnObject],
     bodies: &[edge_3mf::Body],
     body_keys: &[usize],
@@ -2229,7 +2230,7 @@ pub(crate) fn lay_over_parts(
                 None => edge_slice::slice(&modifier.mesh, planes),
             }
             .into_par_iter()
-            .map(|layer| edge_clip::union(&layer.polygons))
+            .map(|layer| making.mode.regions(layer.polygons))
             .collect::<Result<_, _>>()?;
             steps.push(Step {
                 span: (f64::NEG_INFINITY, f64::INFINITY),
@@ -2256,7 +2257,7 @@ pub(crate) fn lay_over_parts(
                 cut: body.cuts(),
             })
             .collect();
-        let outline = edge_slice::slice_regions(&parts, planes, closing_radius)?;
+        let outline = edge_slice::slice_regions(&parts, planes, making)?;
         let single = body_keys.first().copied().unwrap_or(1);
         layers
             .par_iter_mut()
@@ -2423,7 +2424,7 @@ pub(crate) fn support_annotations(
     own: &[crate::OwnObject],
     bodies: &[edge_3mf::Body],
     planes: &[f64],
-    closing_radius: i64,
+    making: edge_slice::Making,
 ) -> Result<edge_support::Annotations, crate::Failure> {
     use crate::PartKind;
     use rayon::prelude::*;
@@ -2453,7 +2454,7 @@ pub(crate) fn support_annotations(
                     cut: body.cuts(),
                 })
                 .collect();
-            let outline = edge_slice::slice_regions(&parts, planes, closing_radius)?;
+            let outline = edge_slice::slice_regions(&parts, planes, making)?;
             for volume in volumes {
                 let cut: Vec<Vec<edge_geom::ExPolygon>> = match &volume.cut {
                     Some(cut) => edge_slice::slice_cut(cut, planes),
@@ -2556,7 +2557,7 @@ pub(crate) fn support_groups(
     places: &[usize],
     bodies: &[edge_3mf::Body],
     planes: &[f64],
-    closing_radius: i64,
+    making: edge_slice::Making,
 ) -> Result<Vec<Vec<edge_support::PartGroup>>, crate::Failure> {
     let of_object = |place: &usize| -> Result<Vec<edge_support::PartGroup>, crate::Failure> {
         let Some((at, object)) = (own.iter().enumerate()).find(|(_, own)| own.object == *place)
@@ -2601,7 +2602,7 @@ pub(crate) fn support_groups(
                         cut: body.cuts(),
                     })
                     .collect();
-                let mask = edge_slice::slice_regions(&parts, planes, closing_radius)?
+                let mask = edge_slice::slice_regions(&parts, planes, making)?
                     .into_iter()
                     .map(|layer| layer.regions)
                     .collect();
@@ -4049,6 +4050,30 @@ pub(crate) mod tests {
         let solid = said(&format!(r#"{together}, "sparse_infill_density": "100%""#));
         assert!(solid["Internal solid infill"].contains(&36), "{solid:?}");
         assert_eq!(solid["Outer wall"], [12], "{solid:?}");
+    }
+
+    #[test]
+    fn one_object_may_have_a_slicing_mode_of_its_own() {
+        // A block with a post through it that runs the way it does.
+        let block = |x: f32| {
+            let shell = |low, high| primitives::cuboid(low, high);
+            Mesh::from_triangle_soup(
+                shell([x, 0.0, 0.0], [x + 10.0, 10.0, 4.0])
+                    .into_iter()
+                    .chain(shell([x + 3.0, 3.0, 0.0], [x + 7.0, 7.0, 4.0])),
+            )
+        };
+        let process = r#"{"wall_loops": "1", "only_one_wall_top": "0"}"#;
+        let loops = |object: &[(&str, &str)]| {
+            let sliced = two_of(&block, object, &[], Vec::new(), Vec::new(), process);
+            let own = loops_within(&sliced, 5, 0.0, 10.0);
+            (own, loops_within(&sliced, 5, 15.0, 25.0))
+        };
+        let plain = loops(&[]);
+        assert_eq!(plain, (1, 1));
+        let odd = loops(&[("slicing_mode", "even_odd")]);
+        assert_eq!((odd.0.min(odd.1), odd.0.max(odd.1)), (1, 2));
+        assert!(settable("slicing_mode").followed_on_object);
     }
 
     #[test]

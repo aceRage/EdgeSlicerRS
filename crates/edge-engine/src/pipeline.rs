@@ -1787,6 +1787,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             _ => closing_radius,
         };
+        // PrintObjectSlice.cpp `slice_volumes_inner`: of the whole object.
+        let mode = settings.text("slicing_mode").unwrap_or("regular");
+        let making = edge_slice::Making {
+            closing_radius: scaled(closing_radius),
+            mode: edge_slice::SlicingMode::from_name(mode)
+                .ok_or_else(|| format!("slicing_mode {mode:?} is not known"))?,
+        };
         let middles: Vec<(Point2, Point2, Point2)> = (places.iter())
             .filter_map(|place| middles.get(*place).copied())
             .collect();
@@ -1966,7 +1973,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &borrowed,
             &body_objects,
             &planes,
-            scaled(closing_radius),
+            making,
             &largest_from,
             simplify,
         )?;
@@ -1975,7 +1982,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         crate::regions::lay_over_parts(
             &mut layers,
             &planes,
-            scaled(closing_radius),
+            making,
             &own,
             bodies,
             &body_keys,
@@ -2242,9 +2249,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .par_iter()
                 .zip(&weighed)
                 .map(|(object, (from, _, paint, least, same, laid_in))| {
-                    let own =
-                        crate::paint::outlines(object, &planes, scaled(closing_radius), *from)
-                            .map_err(|e| e.to_string())?;
+                    let own = crate::paint::outlines(object, &planes, making, *from)
+                        .map_err(|e| e.to_string())?;
                     let outlines: Vec<&[ExPolygon]> = own.iter().map(Vec::as_slice).collect();
                     let facets: Vec<edge_paint::Facet> = object
                         .facets
@@ -2346,8 +2352,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 );
             }
             // In whichever filament: only the outline is asked for.
-            let own = crate::paint::outlines(object, &planes, scaled(closing_radius), 1)
-                .map_err(|e| e.to_string())?;
+            let own =
+                crate::paint::outlines(object, &planes, making, 1).map_err(|e| e.to_string())?;
             let facets: Vec<edge_paint::Facet> = (object.facets.iter())
                 .map(|facet| edge_paint::Facet {
                     corners: facet.corners,
@@ -2529,7 +2535,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             printable,
             planes: planes.clone(),
             heights: heights.clone(),
-            closing_radius: scaled(closing_radius),
+            making,
             shrunk: if elephant_layers > 0 {
                 let outer = first_walls.params(heights.height_of(0), true)?.outer;
                 Some((scaled(outer.width + outer.spacing), scaled(elephant_foot)))
@@ -2548,7 +2554,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &crate::resin_rim::Plate {
                 planes: &planes,
                 heights: &heights,
-                closing_radius: scaled(closing_radius),
+                making,
                 own: &own,
                 bodies,
                 body_keys: &body_keys,
@@ -3385,7 +3391,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         )
                     })
             }) {
-            crate::regions::support_annotations(&own, bodies, &planes, scaled(closing_radius))?
+            crate::regions::support_annotations(&own, bodies, &planes, making)?
         } else {
             edge_support::Annotations::default()
         };
@@ -3400,13 +3406,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         let support_groups = if support.enabled {
             crate::regions::support_groups(
-                settings,
-                &support,
-                &own,
-                places,
-                bodies,
-                &planes,
-                scaled(closing_radius),
+                settings, &support, &own, places, bodies, &planes, making,
             )?
         } else {
             Vec::new()
@@ -3800,7 +3800,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let cutting = crate::conflicts::Cutting {
             places: places.to_vec(),
             planes: planes.clone(),
-            closing_radius: scaled(closing_radius),
+            making,
             simplify,
             largest_from: largest_from.clone(),
             contour: scaled(xy_contour),
@@ -4829,7 +4829,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map(|at| body_objects[*at])
                         .collect::<Vec<_>>(),
                     &planes,
-                    scaled(closing_radius),
+                    making,
                     &theirs
                         .iter()
                         .filter_map(|at| largest_from.get(*at).copied())
@@ -6729,7 +6729,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     &body,
                     alone,
                     &made.planes,
-                    made.closing_radius,
+                    made.making,
                     &made.heights,
                 );
                 // And as printed, where its brim follows that
@@ -7567,7 +7567,7 @@ pub(crate) struct FirstLayerMade {
     pub(crate) printable: crate::printable::Printable,
     pub(crate) planes: Vec<f64>,
     pub(crate) heights: crate::layer_heights::LayerHeights,
-    pub(crate) closing_radius: i64,
+    pub(crate) making: edge_slice::Making,
     /// The outer wall's width and the amount it was shrunk by against
     /// elephant foot, where it was.
     pub(crate) shrunk: Option<(i64, i64)>,

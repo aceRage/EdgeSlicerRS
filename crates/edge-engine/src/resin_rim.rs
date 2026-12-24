@@ -59,7 +59,7 @@ pub(crate) struct Rim {
 pub(crate) struct Plate<'a> {
     pub(crate) planes: &'a [f64],
     pub(crate) heights: &'a LayerHeights,
-    pub(crate) closing_radius: Coord,
+    pub(crate) making: edge_slice::Making,
     pub(crate) own: &'a [crate::OwnObject],
     pub(crate) bodies: &'a [edge_3mf::Body],
     pub(crate) body_keys: &'a [usize],
@@ -195,7 +195,7 @@ fn take_out(
             cut: body.cuts(),
         })
         .collect();
-    let cut = edge_slice::slice_regions(&bodies, plate.planes, plate.closing_radius)?;
+    let cut = edge_slice::slice_regions(&bodies, plate.planes, plate.making)?;
     let count = (cut.iter())
         .rposition(|layer| !layer.regions.is_empty())
         .map_or(0, |last| last + 1);

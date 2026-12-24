@@ -4,7 +4,7 @@
 
 use edge_clip::ClipError;
 use edge_config::{ConfigError, Settings};
-use edge_geom::{Coord, ExPolygon};
+use edge_geom::ExPolygon;
 use edge_slice::{Body, LayerRegions};
 
 use crate::layer_heights::LayerHeights;
@@ -101,7 +101,7 @@ impl Printable {
         body: &[Body<'_>],
         alone: bool,
         planes: &[f64],
-        closing_radius: Coord,
+        making: edge_slice::Making,
         heights: &LayerHeights,
     ) -> Result<Vec<ExPolygon>, ClipError> {
         if let (true, Some(grown)) = (alone, &self.on_bed) {
@@ -113,7 +113,7 @@ impl Printable {
         } else {
             &planes[..1]
         };
-        let mut layers = edge_slice::slice_regions(body, cut, closing_radius)?;
+        let mut layers = edge_slice::slice_regions(body, cut, making)?;
         if let Some(((angle, hole), on_bed)) = grown {
             edge_slice::make_overhangs_printable(&mut layers, &heights.all(), angle, hole)?;
             if self.mixed
@@ -212,7 +212,9 @@ mod tests {
             filament: 1,
             cut: None,
         }];
-        let first = on.first_layer(&body, true, &planes, 0, &heights).unwrap();
+        let first = on
+            .first_layer(&body, true, &planes, 0.into(), &heights)
+            .unwrap();
         assert_eq!(first, layers[0].regions);
     }
 
@@ -236,12 +238,14 @@ mod tests {
         // One object of several is cut and grown by itself, and comes
         // to the same; alone on the plate, the plate's layer is its own.
         for alone in [false, true] {
-            let first = on.first_layer(&body, alone, &planes, 0, &heights).unwrap();
+            let first = on
+                .first_layer(&body, alone, &planes, 0.into(), &heights)
+                .unwrap();
             assert_eq!(first, layers[0].regions);
         }
         // Off, the object's own first layer is all that is cut.
         let first = read("{}")
-            .first_layer(&body, true, &planes, 0, &heights)
+            .first_layer(&body, true, &planes, 0.into(), &heights)
             .unwrap();
         assert!((area(&first) - 100.0).abs() < 1e-6);
     }
