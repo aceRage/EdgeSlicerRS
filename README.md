@@ -2150,6 +2150,9 @@ Known gap: typed settings (values are text until a stage needs them).
     reference gives a layer that needs no filament the last of the layer
     under it before that one's order is settled, here the one in hand lays
     it. Copies of an object that takes flushes were not compared.
+    Outer walls with a filament of their own (`outer_wall_filament`) keep it
+    on a layer that takes a flush; the reference lays them with the inner
+    walls' there, from a 0.4 mm nozzle as wide as the 0.8 mm one's.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to
