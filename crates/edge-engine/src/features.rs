@@ -42,7 +42,7 @@ pub(crate) struct Features {
     pub(crate) wall: usize,
     outer: usize,
     sparse: usize,
-    solid: usize,
+    pub(crate) solid: usize,
     top: usize,
     bottom: usize,
     ironing: usize,

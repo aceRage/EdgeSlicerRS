@@ -706,6 +706,15 @@ pub(crate) fn plate_config(kept: Option<&PlateKept>) -> Vec<(&'static str, Strin
         Some("false" | "0") => config.push(("spiral_mode", "0".into())),
         _ => {}
     }
+    // Where the plate's skirt starts, taken where it is an angle: the number
+    // the value starts with (bbs_3mf.cpp, `string_to_double_decimal_point`).
+    if let Some(angle) = kept
+        .value("skirt_start_angle")
+        .and_then(leading_number)
+        .filter(|angle| (-180.0..=180.0).contains(angle))
+    {
+        config.push(("skirt_start_angle", angle.to_string()));
+    }
     // A plate grouped by hand keeps its own map of filaments to nozzles;
     // the automatic modes are worked out again (bbs_3mf.cpp: only
     // "Manual" is read, and `filament_maps` only after it, in filament
@@ -729,6 +738,16 @@ pub(crate) fn plate_config(kept: Option<&PlateKept>) -> Vec<(&'static str, Strin
         config.push(("other_layers_print_sequence_nums", count.trim().to_owned()));
     }
     config
+}
+
+/// The number a text starts with, if it starts with one.
+fn leading_number(text: &str) -> Option<f64> {
+    let text = text.trim_start();
+    (1..=text.len())
+        .rev()
+        .filter_map(|end| text.get(..end))
+        .find_map(|start| start.parse::<f64>().ok())
+        .filter(|number| number.is_finite())
 }
 
 /// [`plate_config`] as settings to lay over a slice's.
@@ -874,6 +893,28 @@ pub(crate) fn plate_origin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The numbers as the reference reads them: 45 and "90abc" start the
+    /// skirt elsewhere, 200 and a word leave it where it was.
+    #[test]
+    fn a_plate_has_a_skirt_start_of_its_own() {
+        let angle = |text: &str| {
+            let kept = PlateKept::fresh(1, &[]).with("skirt_start_angle", Some(text));
+            let settings = plate_settings(Some(&kept));
+            settings.text("skirt_start_angle").map(str::to_owned)
+        };
+        for (text, read) in [
+            ("45", "45"),
+            ("-180", "-180"),
+            ("12.5", "12.5"),
+            ("90abc", "90"),
+        ] {
+            assert_eq!(angle(text).as_deref(), Some(read), "{text}");
+        }
+        for text in ["200", "-180.5", "corner", "", "nan"] {
+            assert_eq!(angle(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn plates_are_laid_out_in_a_grid_running_back_along_y() {

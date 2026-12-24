@@ -6,6 +6,7 @@
 //! bridge across the first.
 
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::sync::Arc;
 
 use edge_clip::{ClipError, Join};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon};
@@ -125,6 +126,9 @@ pub struct WorthBridging {
     found: Vec<Vec<Candidate>>,
     /// Which filaments lay their sparse fill as lightning, if any do.
     lightning: Vec<bool>,
+    /// For each region, by layer, what is filled in the filament of its
+    /// solid fill; empty where that is one filament for them all.
+    ground: Vec<Arc<Vec<Vec<ExPolygon>>>>,
 }
 
 /// Finds it among each filament's `surfaces`, `beneath` being what each
@@ -141,6 +145,7 @@ pub fn worth_bridging(
         .map(|found| WorthBridging {
             found,
             lightning: Vec::new(),
+            ground: Vec::new(),
         })
 }
 
@@ -149,6 +154,14 @@ impl WorthBridging {
     /// fill is not run out further than 10 mm.
     pub fn with_lightning(mut self, lightning: Vec<bool>) -> Self {
         self.lightning = lightning;
+        self
+    }
+
+    /// Where each region's solid fill is laid in its filament, by layer,
+    /// itself and every other region's with it: a bridge that ran on into
+    /// another filament's would print that in its own.
+    pub fn with_ground(mut self, ground: Vec<Arc<Vec<Vec<ExPolygon>>>>) -> Self {
+        self.ground = ground;
         self
     }
 
@@ -440,6 +453,7 @@ where
                     &lines[layer - 1],
                     &lower,
                     &worth.lightning,
+                    &worth.ground,
                 )?;
                 done.push((layer, bridged));
             }
@@ -598,7 +612,8 @@ fn candidates_on(
 /// sparse lines of the layer beneath and `lower` what was bridged on the
 /// layers beneath within a thread's reach. `lightning` says which filaments
 /// lay such fill, whose branches lie so far apart that no line is run
-/// further than 10 mm for one.
+/// further than 10 mm for one, and `ground` what a bridge of each region
+/// is kept to ([`WorthBridging::with_ground`]).
 #[allow(clippy::too_many_arguments)]
 fn bridges_on(
     layer: usize,
@@ -611,6 +626,7 @@ fn bridges_on(
     lines: &[Vec<Point2>],
     lower: &[ExPolygon],
     lightning: &[bool],
+    ground: &[Arc<Vec<Vec<ExPolygon>>>],
 ) -> Result<Vec<Bridged>, ClipError> {
     let join = Join::MITER;
     // Left to right, then outward from the first: neighbours that would
@@ -785,7 +801,14 @@ fn bridges_on(
         let area = edge_clip::opening(&area, at(0.75), join)?;
         let area = edge_clip::closing(&area, spacing, join)?;
         let area = edge_clip::intersection(&area, &limiting)?;
-        let area = edge_clip::intersection(&area, &touching(&total, &area))?;
+        let mut area = edge_clip::intersection(&area, &touching(&total, &area))?;
+        // Not into another filament's (`fill_area_by_filament`).
+        if let Some(own) = ground.get(candidate.filament) {
+            let own = edge_clip::closing(&touching(&own[layer], &area), SNAP, join)?;
+            if overlap(&area, &edge_clip::difference(&area, &own)?)? {
+                area = edge_clip::intersection(&area, &own)?;
+            }
+        }
         let covered = touching(&top, &area);
         let area = if covered.is_empty() {
             area
@@ -1539,6 +1562,66 @@ mod tests {
         // The second's strip is a bridge, and its own.
         assert!(area(&found[1][1], InternalBridge) >= 120.0 - 1e-3);
         assert!(area(&found[1][1], InternalSolid) < 1e-6);
+    }
+
+    /// A patch at the seam of two regions is run out over it, but not where
+    /// the other's fill is of another filament.
+    #[test]
+    fn a_bridge_stays_in_what_its_filament_fills() {
+        let whole = block(0.0, 0.0, 30.0, 30.0);
+        let (left, right) = (block(0.0, 0.0, 15.0, 30.0), block(15.0, 0.0, 30.0, 30.0));
+        let patch = block(8.0, 10.0, 14.5, 20.0);
+        let mut upper = vec![Surface::new(InternalSolid, patch.clone())];
+        upper.extend(
+            edge_clip::difference(std::slice::from_ref(&left), std::slice::from_ref(&patch))
+                .unwrap()
+                .into_iter()
+                .map(|area| Surface::new(Sparse, area)),
+        );
+        let stacks = [
+            vec![vec![Surface::new(Sparse, left.clone())], upper],
+            vec![vec![Surface::new(Sparse, right.clone())]; 2],
+        ];
+        let beneath: Vec<Beneath> = (0..2)
+            .map(|layer| {
+                Beneath::gather([
+                    (stacks[0][layer].as_slice(), std::slice::from_ref(&left)),
+                    (stacks[1][layer].as_slice(), std::slice::from_ref(&right)),
+                ])
+            })
+            .collect();
+        let over = over(Filter);
+        let reach = |ground: Vec<Arc<Vec<Vec<ExPolygon>>>>| {
+            let worth = worth_bridging(&stacks, &beneath, &over)
+                .unwrap()
+                .with_ground(ground);
+            let found = bridge_over_infill_by::<ClipError>(
+                &stacks,
+                &beneath,
+                &[0.2, 0.4],
+                &over,
+                &|_, _, _| (over.direction, over.set_angle),
+                &worth,
+                &|_| {
+                    // Sparse lines along y every 6 mm.
+                    Ok(lines_in(&[Surface::new(Sparse, whole.clone())], 90.0, 6.0))
+                },
+            )
+            .unwrap();
+            assert!(found[1][1].iter().all(|s| s.kind != InternalBridge));
+            let bridges: Vec<ExPolygon> = (found[0][1].iter())
+                .filter(|surface| surface.kind == InternalBridge)
+                .map(|surface| surface.area.clone())
+                .collect();
+            edge_geom::unscaled(extent(&bridges).unwrap().1.x)
+        };
+        // To the line at 18 mm where one filament fills both.
+        assert!(reach(Vec::new()) > 18.0);
+        let both = Arc::new(vec![vec![left.clone(), right.clone()]; 2]);
+        assert!(reach(vec![both.clone(), both]) > 18.0);
+        let own = |area: &ExPolygon| Arc::new(vec![vec![area.clone()]; 2]);
+        let kept = reach(vec![own(&left), own(&right)]);
+        assert!((kept - 15.0).abs() < 0.01, "{kept}");
     }
 
     #[test]

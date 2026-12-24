@@ -122,6 +122,25 @@ fn layers(gcode: &str) -> Vec<&str> {
     gcode.split(";LAYER_CHANGE\n").skip(1).collect()
 }
 
+/// A layer's text before its first extruding move across.
+fn before_it_prints(layer: &str) -> impl Iterator<Item = &str> {
+    layer.lines().take_while(|line| {
+        !(line.starts_with("G1 ")
+            && line.contains(" X")
+            && line.contains(" E")
+            && !line.contains(" E-"))
+    })
+}
+
+/// The only line there that starts so.
+fn told<'a>(layer: &'a str, start: &str) -> &'a str {
+    let found: Vec<&str> = before_it_prints(layer)
+        .filter(|line| line.starts_with(start))
+        .collect();
+    assert_eq!(found.len(), 1, "{start}: {found:?}");
+    found[0]
+}
+
 #[test]
 fn the_pa_tower_sets_its_pressure_advance_at_every_layer_change() {
     let chosen = presets("Snapmaker", "Snapmaker U1 (0.4 nozzle)");
@@ -131,8 +150,8 @@ fn the_pa_tower_sets_its_pressure_advance_at_every_layer_change() {
     // 51 mm of tower: a 0.2 mm first layer and 0.2 mm layers above.
     let count = layers.len();
     assert_eq!(count, 255, "layers");
-    // GCode.cpp `process_layer`: after the layer change G-code and the
-    // fan marker, before anything of the layer, the PA of its band: band
+    // GCode.cpp `process_layer`: after the layer change G-code,
+    // before anything of the layer, the PA of its band: band
     // floor(index / (count - 1) * 51), held to 50; a U1 is Klipper.
     let expected = |index: usize| -> String {
         let value = edge_gcode::calib::stepped_layer_value(index, count, 0.0, 0.1, 0.002);
@@ -142,11 +161,7 @@ fn the_pa_tower_sets_its_pressure_advance_at_every_layer_change() {
         )
     };
     for (index, text) in layers.iter().enumerate() {
-        let after = text
-            .split_once(";_SET_FAN_SPEED_CHANGING_LAYER\n")
-            .expect("the fan marker")
-            .1;
-        let line = after.lines().next().unwrap();
+        let line = told(text, "SET_PRESSURE_ADVANCE");
         assert_eq!(line, expected(index), "layer {index}");
     }
     let at = |index: usize| {
@@ -220,7 +235,7 @@ fn the_temperature_tower_cools_its_nozzle_block_by_block() {
         "start"
     );
     let layers = layers(&gcode);
-    // GCode.cpp `process_layer`: at every layer, after the fan marker,
+    // GCode.cpp `process_layer`: at every layer,
     // 5 degrees less for each whole 10.001 mm below the layer's top.
     for text in &layers {
         let z: f64 = text
@@ -229,15 +244,11 @@ fn the_temperature_tower_cools_its_nozzle_block_by_block() {
             .unwrap()
             .parse()
             .unwrap();
-        let after = text
-            .split_once(";_SET_FAN_SPEED_CHANGING_LAYER\n")
-            .unwrap()
-            .1;
         // The U1's first layer is 0.25 mm: the last layer's top is 20.05,
         // over 2 × 10.001, so it prints at 220 as in the reference.
         let expected = 230 - 5 * (z / 10.001) as u32;
         assert_eq!(
-            after.lines().next().unwrap(),
+            told(text, "M104"),
             format!("M104 S{expected} ; set nozzle temperature"),
             "at {z}"
         );
@@ -569,14 +580,10 @@ fn the_retraction_tower_lengthens_its_retraction_every_mm() {
         for (index, text) in layers(&gcode).iter().enumerate() {
             let z = tops[index];
             assert!((z - by_layer[index].0).abs() < 1e-6);
-            let after = text
-                .split_once(";_SET_FAN_SPEED_CHANGING_LAYER\n")
-                .unwrap()
-                .1;
-            // GCode.cpp: written after the fan marker, `%g` of each.
+            // GCode.cpp: `%g` of each.
             let length = edge_gcode::calib::tower_retraction(0.0, 0.1, z);
             assert_eq!(
-                after.lines().next().unwrap(),
+                told(text, "; Calib_Retraction_tower"),
                 format!(
                     "; Calib_Retraction_tower: Z_HEIGHT: {}, length:{}",
                     edge_gcode::calib::general(z, 6),
@@ -608,7 +615,7 @@ fn the_retraction_tower_lengthens_its_retraction_every_mm() {
 }
 
 /// The first F word of a layer's extruding moves (an unretraction is
-/// not one) after the calibration's place (the fan marker), in mm/s, and
+/// not one) in mm/s, and
 /// the layer's top.
 fn wall_speeds(gcode: &str) -> Vec<(f64, Option<f64>)> {
     layers(gcode)
@@ -620,9 +627,6 @@ fn wall_speeds(gcode: &str) -> Vec<(f64, Option<f64>)> {
                 .unwrap()
                 .parse()
                 .unwrap();
-            let after = text
-                .split_once(";_SET_FAN_SPEED_CHANGING_LAYER\n")
-                .map_or(*text, |(_, rest)| rest);
             let feed = |line: &str| {
                 line.split_whitespace()
                     .find_map(|word| word.strip_prefix('F'))
@@ -631,7 +635,7 @@ fn wall_speeds(gcode: &str) -> Vec<(f64, Option<f64>)> {
             // A feedrate set on a line of its own before the move counts
             // (a vase's first move too short to keep leaves it so).
             let mut set = None;
-            let speed = after
+            let speed = text
                 .lines()
                 .filter(|line| line.starts_with("G1 "))
                 .find_map(|line| {
@@ -805,26 +809,16 @@ fn made_and_sliced(
     Ok((made, String::from_utf8(text).unwrap()))
 }
 
-/// The lines after each layer's fan marker that a calibration wrote,
+/// The lines a calibration wrote at each layer's start,
 /// those starting with one of `starts`; and whether each came before the
 /// layer's first extruding move.
 fn per_layer_lines<'a>(gcode: &'a str, starts: &[&str]) -> Vec<Vec<&'a str>> {
     layers(gcode)
         .iter()
         .map(|text| {
-            let after = text
-                .split_once(";_SET_FAN_SPEED_CHANGING_LAYER\n")
-                .map_or(*text, |(_, rest)| rest);
-            let mut found = Vec::new();
-            for line in after.lines() {
-                if line.starts_with("G1 ") && line.contains(" X") && line.contains(" E") {
-                    break;
-                }
-                if starts.iter().any(|start| line.starts_with(start)) {
-                    found.push(line);
-                }
-            }
-            found
+            before_it_prints(text)
+                .filter(|line| starts.iter().any(|start| line.starts_with(start)))
+                .collect()
         })
         .collect()
 }
@@ -1213,11 +1207,7 @@ fn the_stringing_grid_sets_its_bands_and_its_columns_retractions() {
                 .unwrap()
                 .parse()
                 .unwrap();
-            let after = text
-                .split_once(";_SET_FAN_SPEED_CHANGING_LAYER\n")
-                .unwrap()
-                .1;
-            let bands: Vec<&str> = after
+            let bands: Vec<&str> = text
                 .lines()
                 .filter(|line| line.starts_with("; Calib_TempRetract: band="))
                 .collect();
@@ -1234,13 +1224,7 @@ fn the_stringing_grid_sets_its_bands_and_its_columns_retractions() {
                         )],
                         "{label} at {z}"
                     );
-                    let next = after
-                        .split_once(bands[0])
-                        .unwrap()
-                        .1
-                        .lines()
-                        .nth(1)
-                        .unwrap();
+                    let next = text.split_once(bands[0]).unwrap().1.lines().nth(1).unwrap();
                     // One filament: no tool named (GCodeWriter.cpp
                     // `set_temperature`, `multiple_extruders`).
                     assert_eq!(
