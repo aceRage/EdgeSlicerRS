@@ -154,6 +154,15 @@ fn dense_layers_go_with_the_surface_over_them_and_bodies_with_the_wall_beside_th
     );
 }
 
+/// A line cut in two for two filaments is two lines to what flushes a
+/// change into supports, too.
+#[test]
+fn lines_cut_for_two_filaments_can_be_flushed_into() {
+    let laid = laid(&cap(), r#", "enable_prime_tower": "1""#);
+    let (left, right) = (Laid::of(&laid.dense, 1), Laid::of(&laid.dense, 2));
+    assert!(left > 100.0 && right > 100.0, "{left} {right}");
+}
+
 /// What is chosen for the supports counts only where nothing is matched;
 /// on the bed they go with what stands on them.
 #[test]
