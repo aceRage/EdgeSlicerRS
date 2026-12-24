@@ -93,6 +93,10 @@ pub struct Loaded {
     /// there by hand ([`crate::Model`]): a model without settings of its
     /// own is then not moved to the middle of the bed.
     pub placed: bool,
+    /// Whether heights are measured from the bed, at 0: what lies under it
+    /// is cut away and what stands over it is in the air, as in the
+    /// reference. A bare model stands on its lowest point instead.
+    pub on_bed: bool,
     /// The G-code set at the plate's layers, when it has an entry.
     pub custom_gcode: Option<edge_3mf::CustomGcode>,
     /// The objects on the plate that set something for themselves: their
@@ -135,9 +139,6 @@ pub struct OwnObject {
     /// Its variable layer height profile, in its own heights (from its
     /// bottom), when its file has one.
     pub layer_height_profile: Option<Vec<f64>>,
-    /// Its bottom as it stands, in mm: what its ranges and profile are
-    /// measured from.
-    pub bottom: f64,
     /// Its printed parts as one mesh, in world coordinates: what its
     /// height is measured by.
     pub solid: Mesh,
@@ -304,9 +305,6 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
                 cut,
             });
         }
-        // A range's heights are the object's own, measured from its
-        // bottom as it stands on the bed (Model.cpp: the ranges are in
-        // the object's coordinates, its bottom at 0).
         let mut solid = Mesh::default();
         for part in object
             .parts
@@ -315,7 +313,6 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
         {
             solid.append(&part.mesh, &part.transform.then(&instance.transform));
         }
-        let bottom = solid.bounds().map_or(0.0, |(low, _)| f64::from(low[2]));
         own.push(OwnObject {
             object: place - 1,
             name: object.name.clone().unwrap_or_default(),
@@ -324,15 +321,9 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
             volumes,
             support_paint,
             layer_height_profile: object.layer_height_profile(),
-            bottom,
             solid,
-            ranges: (object.layer_ranges().into_iter())
-                .map(|range| edge_3mf::LayerRange {
-                    min_z: range.min_z + bottom,
-                    max_z: range.max_z + bottom,
-                    settings: range.settings,
-                })
-                .collect(),
+            // From the bed, wherever the object's own bottom is.
+            ranges: object.layer_ranges(),
         });
     }
     (own, bodies)
@@ -443,6 +434,9 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
     let mut project = Project::open(path).map_err(|e| named(&e))?;
     crate::bambu_mixes::take_in(&mut project)
         .map_err(|error| format!("{}: {error}", path.display()))?;
+    if !project.is_reference_project() {
+        stand_on_bed(&mut project);
+    }
     // One saved here before each filament was given its colour.
     if let Some(settings) = &mut project.settings
         && settings.get("filament_colour").is_some()
@@ -457,6 +451,101 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
             plate,
         },
     })
+}
+
+/// Stands every object of a file that is no project of the reference's on
+/// the bed by itself, as the reference does with a plain model
+/// (Snapmaker_Orca.cpp l.2621, Model.cpp `ensure_on_bed`): all its copies
+/// go up or down by what the first one needs.
+fn stand_on_bed(project: &mut Project) {
+    for object in &mut project.objects {
+        let stays = (object.kept.as_ref()).is_some_and(|kept| kept.keeps_height);
+        if let Some([low, _]) = object.reach_up()
+            && low != 0.0
+            && !stays
+        {
+            raise(object, -low);
+        }
+    }
+}
+
+impl Opened {
+    /// The file as the reference's window opens it (Plater.cpp l.16642,
+    /// Model.cpp `ensure_on_bed`, `allow_negative_z`): an object of a project
+    /// is stood on the bed when it hangs over it or lies wholly under it,
+    /// and left where it is when it is sunk into it; one of several parts
+    /// is only lifted out from under it, and one set to keep its height is
+    /// left alone.
+    pub fn as_window_opens_it(mut self) -> Self {
+        if let Held::Project { project, .. } = &mut self.held {
+            for object in &mut project.objects {
+                let Some([low, high]) = object.reach_up() else {
+                    continue;
+                };
+                let parts = (object.parts.iter())
+                    .filter(|part| part.kind == PartKind::Normal)
+                    .count();
+                let up = match parts {
+                    1 if low >= SINKING || high < 0.0 => -low,
+                    1 => 0.0,
+                    _ => (LEAST_OVER - high).max(0.0),
+                };
+                let stays = (object.kept.as_ref()).is_some_and(|kept| kept.keeps_height);
+                if up != 0.0 && !stays {
+                    raise(object, up);
+                }
+            }
+        }
+        self
+    }
+
+    /// The file as the reference adds its objects to a plate: each stood on
+    /// the bed, but for one set to keep its height.
+    pub fn as_added(mut self) -> Self {
+        if let Held::Project { project, .. } = &mut self.held {
+            stand_on_bed(project);
+        }
+        self
+    }
+}
+
+/// How far under the bed an object still stands on it, in mm (Model.hpp
+/// `SINKING_Z_THRESHOLD`).
+pub(crate) const SINKING: f64 = -0.001;
+/// How much of an object of several parts is left over the bed at the least,
+/// in mm (`SINKING_MIN_Z_THRESHOLD`).
+const LEAST_OVER: f64 = 0.05;
+
+/// Moves all of an object's copies up by `up` mm.
+fn raise(object: &mut edge_3mf::Object, up: f64) {
+    for copy in &mut object.instances {
+        copy.transform.rows[3][2] += up;
+    }
+}
+
+/// The project without the copies that lie wholly under the bed:
+/// the reference takes them for outside what the printer reaches
+/// (BuildVolume.cpp `object_state`) and prints the rest. None when there
+/// are none.
+fn without_buried(project: &Project) -> Option<Project> {
+    let buried: Vec<(usize, usize)> = (project.objects.iter().enumerate())
+        .flat_map(|(at, object)| {
+            (0..object.instances.len())
+                .filter(|copy| {
+                    (object.instances[*copy].printable)
+                        && (object.reach_up_of(*copy)).is_some_and(|[_, high]| high <= 0.0)
+                })
+                .map(move |copy| (at, copy))
+        })
+        .collect();
+    if buried.is_empty() {
+        return None;
+    }
+    let mut rest = project.clone();
+    for (object, copy) in buried {
+        rest.objects[object].instances[copy].printable = false;
+    }
+    Some(rest)
 }
 
 /// The position of plate `plate` in a project, the first plate when left
@@ -630,6 +719,7 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
         plate_settings: Settings::default(),
         bounds,
         placed: false,
+        on_bed: false,
         custom_gcode: None,
         own: Vec::new(),
     })
@@ -645,6 +735,8 @@ pub(crate) fn placed(
     origin: Option<(f64, f64)>,
     settings: Option<Settings>,
 ) -> Result<Loaded, Failure> {
+    let rest = without_buried(project);
+    let project = rest.as_ref().unwrap_or(project);
     let first_layer_sequence = plate
         .map(|index| project.plates[index].first_layer_sequence.clone())
         .unwrap_or_default();
@@ -724,6 +816,7 @@ pub(crate) fn placed(
             .unwrap_or_default(),
         bounds,
         placed: false,
+        on_bed: true,
         // Plate 1's for a project without plates, as the reference reads it.
         custom_gcode: project
             .custom_gcode
@@ -1001,7 +1094,6 @@ impl Standing<'_> {
             // Heights are the model's (Slicing.cpp `generate_object_layers`,
             // PrintApply.cpp `LayerRanges::assign`); how thick the layers
             // are is not.
-            object.bottom *= up;
             for range in &mut object.ranges {
                 range.min_z *= up;
                 range.max_z *= up;

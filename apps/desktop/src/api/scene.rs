@@ -27,7 +27,7 @@ use edge_engine::{Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, Toolpa
 use serde_json::{Value, json};
 
 use super::{
-    Done, File, Session, bed_of, lock,
+    Done, File, Session, bed_of, height_of, lock,
     settings::items::{self, ItemKind},
 };
 
@@ -550,6 +550,7 @@ impl Session {
         // The plates in their grid, as the reference lays them out: a
         // fifth of a bed apart, the bed taken in whole millimetres.
         let grid = bed.map(Bed::of);
+        let height = printer.and_then(height_of);
         let origin = |index: usize| match &grid {
             Some(grid) => grid.origin(index, plates.len()),
             None => (0.0, 0.0),
@@ -609,9 +610,13 @@ impl Session {
                         at[0], at[1], at[2], 1.0,
                     ],
                     "box": reach,
-                    // Reaching over the edge of its plate, which cannot be
-                    // printed until it is wholly on the plate or off it.
-                    "over": model.is_some_and(|model| model.overhangs(grid.as_ref(), copy.id())),
+                    // Reaching over the edge of its plate or higher than the
+                    // printer prints, which cannot be printed until it is
+                    // wholly on the plate or off it.
+                    "over": model.is_some_and(|model| {
+                        model.overhangs(grid.as_ref(), copy.id())
+                            || model.rises_over(height, copy.id())
+                    }),
                 }));
             }
         }

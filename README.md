@@ -38,6 +38,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-cli` | The `edge` command line |
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
+| `tools/make_ranges.py` | Reads the least and greatest value of every setting from the reference's source and writes the table `edge-config` refuses a value past its limits by; run again when the pin moves |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
 | `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a post with two shelves and a low plate under one, four parts of one object (`shelves`), a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
@@ -465,12 +466,29 @@ Working:
   `min_bead_width`; thicker walls stay as they are, and so does the first
   layer. With classic walls it brings `detect_thin_wall`. Such lines go no
   faster than `fine_detail_speed`.
-- Two warnings that stop nothing (`edge_engine`'s `Warning`), in the app
+- Warnings that stop nothing (`edge_engine`'s `Warning`), in the app
   among a print's problems and on the command line: how many thin features of
   an object got no line, or one wider than the model, and what would print
   them thinner (`edge-perimeter`'s `thin`; from 5 mm in all, as
   ThinFeatures.cpp); and on how many layers support is laid inside the object
-  it holds up (`warnings.rs`; SupportOverlapCheck.cpp).
+  it holds up (`warnings.rs`; SupportOverlapCheck.cpp). Of an object printed
+  without supports it is said when something of it starts in mid-air or
+  reaches more than 6 mm out over nothing (`edge-support`'s `need`;
+  PrintObject.cpp `is_support_necessary`). By the settings
+  alone, as Print.cpp `validate` (`plate_warnings.rs`): support enforcers
+  with supports off; acceleration, jerk or junction deviation above the
+  printer's own limits, and a jerk of 1; filaments of different diameters on
+  a prime tower; two walls on organic trees with a filled pattern; crossing
+  infill of more than three lines; "Precise wall" with an order of walls it
+  does not work with; and a filament harder than the nozzle. The
+  bed hotter than a filament softens at is not warned of yet.
+- Refused as there: a prime tower with `use_relative_e_distances` off, and
+  the layers' own G-code without, or with a wrong, `G92 E0`
+  (`refusal.rs`, `check_extrusion_reset`).
+- Post-processing scripts (`post_process`) are not run, G-code lines are not
+  numbered and no second time is given for silent mode; a note says so of a
+  project that asks for it. `machine_prepare_time` counts in the time the
+  print is said to take, not in the file's own figure, as there.
 - Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`; `edge_engine`'s
   `resin_rim`): an object's last layers are walls alone, as many as asked
   for, closed without a seam gap and with nothing between them, and the
@@ -2050,7 +2068,11 @@ Known gap: typed settings (values are text until a stage needs them).
     columns through one of two or three, keep their angle. `first_layer_acceleration_over_raft` does nothing in
     either.
 - Placement: each plate of a 3MF is moved to bed coordinates, and a bare
-  model is centred on the bed of the machine preset. Export refuses
+  model is centred on the bed of the machine preset. A project of the
+  reference's kind keeps the heights its objects stand at: what lies under
+  the bed is cut away, an object wholly under it is left out, and one that
+  hangs over it is refused unless supports hold it. Every object of any
+  other 3MF is stood on the bed. Export refuses
   toolpaths that leave the bed, and writes the file whole or not at all.
 - More than one filament, for a printer with a nozzle for each:
   - Each part's filament is read from the 3MF, and every layer is shared
@@ -3012,7 +3034,14 @@ start G-code those of the nozzle the first filament prints from. A size set
 for one nozzle in the project (`nozzle_diameter_override`,
 `crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place,
 and a layer higher than a nozzle that prints it is refused in the
-reference's words. A filament put on another tool of a toolchanger ("Print on nozzle",
+reference's words. So are, before anything is cut, a value past its
+setting's limits (of the plate, a filament or the printer, and here of an
+object, a part, a modifier or a height range too, which the reference takes
+as it is), the flow ratio 0 of a filament the plate prints, an object higher
+than the printer prints with its raft and its shrinkage counted in, and a
+line no wider than its layer is thick or more than twice as wide as the
+nozzle that prints it, supports included
+(`crates/edge-engine/src/refusal.rs`). A filament put on another tool of a toolchanger ("Print on nozzle",
 `filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
 sliced for that tool, and the G-code names it; two filaments put on one tool
 of another size than their own are refused, where the reference names each

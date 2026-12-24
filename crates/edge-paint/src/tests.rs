@@ -62,6 +62,7 @@ fn settings(top_layers: usize, bottom_layers: usize) -> PaintSettings {
         classic: false,
         run_scale: 1.0,
         depth: depth::Depth::default(),
+        bed: None,
     }
 }
 

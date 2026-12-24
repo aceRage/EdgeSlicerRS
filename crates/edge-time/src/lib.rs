@@ -78,6 +78,9 @@ pub struct Limits {
     pub tool_change_time: f64,
     pub load_time: f64,
     pub unload_time: f64,
+    /// Seconds the printer takes to get ready, which whoever states the
+    /// whole print's time adds; [`estimate`] does not.
+    pub prepare_time: f64,
     /// Klipper's `minimum_cruise_ratio` until a file sets another: its
     /// own default, a half.
     pub minimum_cruise_ratio: f64,
@@ -105,6 +108,7 @@ impl Default for Limits {
             tool_change_time: 0.0,
             load_time: 0.0,
             unload_time: 0.0,
+            prepare_time: 0.0,
             minimum_cruise_ratio: 0.5,
             elegoo: None,
             bambu: false,
@@ -155,6 +159,7 @@ impl Limits {
             tool_change_time: first("machine_tool_change_time")?,
             load_time: first("machine_load_filament_time")?,
             unload_time: first("machine_unload_filament_time")?,
+            prepare_time: first("machine_prepare_time")?,
             minimum_cruise_ratio: 0.5,
             elegoo: match settings
                 .text("printer_model")

@@ -61,12 +61,14 @@ mod order;
 pub mod orient;
 mod paint;
 mod pipeline;
+mod plate_warnings;
 mod presets;
 mod preview;
 mod priming;
 mod printable;
 pub mod pushfit;
 mod rack;
+mod refusal;
 mod regions;
 mod resin_rim;
 mod scene;
@@ -138,10 +140,11 @@ pub use nozzle_process::{
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
+pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
 pub use toolpath::{Feature, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};
-pub use warnings::{ThinKind, ThinNotice, Warning};
+pub use warnings::{Motion, ThinKind, ThinNotice, Warning};
 
 /// Anything that stops the work, said in words fit to show a person.
 pub type Failure = Box<dyn Error + Send + Sync>;

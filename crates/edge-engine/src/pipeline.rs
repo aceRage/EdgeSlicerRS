@@ -418,6 +418,13 @@ fn reinforced_layers(
 /// brim follows that (`edge_adhesion::Footing`).
 type Footprint = (usize, Vec<ExPolygon>, f64, Option<Vec<ExPolygon>>);
 
+/// Where an object with nothing on the bed is taken to be: a kilometre off,
+/// so that nothing is ever nearest to it.
+const NOWHERE: Point2 = Point2 {
+    x: 1_000_000_000_000,
+    y: 1_000_000_000_000,
+};
+
 /// The bounds of each object's first layer, for [`owner_of`].
 fn footprint_bounds(footprints: &[Footprint]) -> Vec<(Point2, Point2, Point2)> {
     footprints
@@ -437,6 +444,9 @@ fn footprint_bounds(footprints: &[Footprint]) -> Vec<(Point2, Point2, Point2)> {
             for point in points {
                 (low.x, low.y) = (low.x.min(point.x), low.y.min(point.y));
                 (high.x, high.y) = (high.x.max(point.x), high.y.max(point.y));
+            }
+            if low.x > high.x {
+                return (NOWHERE, NOWHERE, NOWHERE);
             }
             (low, high, low)
         })
@@ -540,6 +550,22 @@ pub(crate) fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> u
     (0..objects.len())
         .min_by_key(|&at| (off(at), area(&objects[at])))
         .unwrap_or(0)
+}
+
+/// The islands of each layer by the object each belongs to ([`owner_of`]).
+fn islands_by_object(
+    layers: &[&[ExPolygon]],
+    objects: &[(Point2, Point2, Point2)],
+) -> Vec<Vec<Vec<ExPolygon>>> {
+    let mut by = vec![vec![Vec::new(); layers.len()]; objects.len()];
+    for (index, layer) in layers.iter().enumerate() {
+        for island in layer.iter() {
+            if let Some(&first) = island.contour.points.first() {
+                by[owner_of(objects, first)][index].push(island.clone());
+            }
+        }
+    }
+    by
 }
 
 /// The last layer of each object: a plate is sliced as one, and a layer
@@ -1051,6 +1077,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         calibration,
         tools: put_on_tools,
         high_flow,
+        trial,
     } = job;
     let names = crate::Names::new(put_on_tools.as_deref());
     let (mut bodies, mut objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
@@ -1086,6 +1113,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .for_each(|settings| settings.retain(|(key, _)| key != "override_paint"));
     }
     let (mut min, mut max) = loaded.bounds;
+    let on_bed = loaded.on_bed;
+    crate::refusal::check_values(&settings, &own, layer_height, first_layer_height)?;
 
     // Everything is made larger by what its plastic shrinks, before anything
     // is measured or cut.
@@ -1125,6 +1154,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }) {
             (min, max) = bounds;
         }
+    }
+    // The bed: what lies under it is cut away, and what stands over it
+    // stands that much higher. What arithmetic leaves between the lowest
+    // corner and the bed is neither.
+    if on_bed && f64::from(min[2]).abs() > -crate::load::SINKING {
+        min[2] = 0.0;
     }
 
     // Nozzles of two sizes: a first layer only the larger prints on the bed
@@ -1479,7 +1514,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .iter()
         .map(|mesh| {
             mesh.bounds()
-                .map_or(0.0, |(low, high)| f64::from(high[2] - low[2]))
+                .map_or(0.0, |(_, high)| f64::from(high[2] - min[2]))
         })
         .collect();
     // A larger nozzle that takes several layers together does so object by
@@ -1496,6 +1531,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             walls: wall_filaments(&settings, &own, &bodies, &painted),
         }
     };
+    // A filament only changed to on the way prints too.
+    let changed_to = (custom_gcode.iter().flat_map(|own| &own.items))
+        .filter(|item| item.kind == edge_3mf::CustomKind::ToolChange)
+        .filter_map(|item| usize::try_from(item.extruder).ok());
+    if !trial {
+        let printing = on_plate.used.iter().copied().chain(changed_to);
+        crate::refusal::check_flow_ratios(&settings, printing, names)?;
+    }
     let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
     let nozzles = crate::nozzle_process::filament_overrides(&settings)?.unwrap_or_default();
     let support_widths = match two_nozzles {
@@ -1510,18 +1553,76 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect()
         })
         .collect();
-    let mut layering = crate::layering::settle(
-        &crate::layering::PlateLayers {
-            settings: &settings,
+    let plate_layers = crate::layering::PlateLayers {
+        settings: &settings,
+        layer_height,
+        first_layer_height,
+        heights: &object_heights,
+        nozzles: &nozzles,
+        walls: &walls_in,
+        support_widths: support_widths.unwrap_or_default(),
+    };
+    // Whether the printer is high enough, before anything is cut. A bare
+    // model is one object.
+    let bare_height = [f64::from(max[2] - min[2])];
+    let named = each_with_own(objects.len(), &own, &instance_labels);
+    if !trial {
+        crate::layering::check_heights(
+            &crate::layering::PlateLayers {
+                heights: match object_heights.is_empty() {
+                    true => &bare_height,
+                    false => &object_heights,
+                },
+                ..plate_layers
+            },
+            &own,
+            &lifts,
+            stretch.as_ref().map_or(1.0, |stretch| stretch.up),
+            |place| (named.get(place)).map_or_else(String::new, |(name, _)| name.clone()),
+        )?;
+    }
+    // The general width and the supports', each object's against the finest
+    // nozzle that prints any of it; those of its regions once it is cut.
+    let nozzle_of = |filament: usize| {
+        let nozzles = crate::nozzle_process::nozzles_of(&settings, &[filament]).ok()?;
+        nozzles.first().map(|(_, diameter)| *diameter)
+    };
+    let looked_at = if trial { 0 } else { objects.len().max(1) };
+    for place in 0..looked_at {
+        let all_own = &own;
+        let own = own.iter().find(|own| own.object == place);
+        let (theirs, height) = crate::layering::with_own(
+            &settings,
+            settings
+                .texts("nozzle_support_line_width")
+                .unwrap_or_default(),
+            own,
             layer_height,
-            first_layer_height,
-            heights: &object_heights,
-            nozzles: &nozzles,
-            walls: &walls_in,
-            support_widths: support_widths.unwrap_or_default(),
-        },
-        &own,
-    )?;
+        );
+        let mut used: Vec<usize> = (bodies.iter())
+            .filter(|body| body.object.unwrap_or(0) == place)
+            .flat_map(|body| body_filaments(&settings, all_own, body))
+            .chain(support_filaments(&settings, own))
+            .collect();
+        let whichever = has_supports(&settings, own)
+            && (theirs.integer("support_filament")?.unwrap_or(0) <= 0
+                || theirs.integer("support_interface_filament")?.unwrap_or(0) <= 0);
+        // A layer too high for a nozzle is said before its lines are.
+        crate::nozzle_set::check_height(&settings, &used, height, false)?;
+        if whichever || crate::layering::has_tower(&settings)? {
+            used.extend(&on_plate.used);
+        }
+        let sizes: Vec<(usize, f64)> = (used.into_iter())
+            .filter_map(|filament| Some((filament, nozzle_of(filament)?)))
+            .collect();
+        let coarsest = sizes.iter().map(|own| own.1).fold(0.0, f64::max);
+        let finest =
+            (sizes.into_iter()).reduce(|least, own| if own.1 < least.1 { own } else { least });
+        if let Some(finest) = finest {
+            crate::refusal::check_object(&theirs, height, finest, coarsest, nozzle_of)?;
+        }
+    }
+    let mut layering = crate::layering::settle(&plate_layers, &own)?;
     if let Some(mixed) = &mut layering.mixed {
         let painted: Vec<usize> = (painted.iter())
             .flat_map(|object| &object.facets)
@@ -2023,6 +2124,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let mut paint = edge_paint::PaintSettings {
                     top,
                     bottom,
+                    bed: on_bed.then_some(min[2].into()),
                     ..asks.paint.clone()
                 };
                 let keeps_fill = !asks.fills;
@@ -2611,6 +2713,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // No layer is higher than a nozzle that prints it.
         crate::nozzle_set::check_height(settings, &used, bed_layer_height, true)?;
         crate::nozzle_set::check_height(settings, &used, layer_height, false)?;
+        // Nor is a line narrower than it is high, or far too wide for its
+        // nozzle.
+        for key in keys.iter().filter(|_| !trial) {
+            let own = regions.own(*key).map(|region| &*region.settings);
+            let lines = regions.laid(*key).lines();
+            crate::refusal::check_region(own.unwrap_or(settings), layer_height, |feature| {
+                lines[feature as usize]
+            })?;
+        }
         // The settings of the stages worked out region by region: the
         // plate's for a filament's own region.
         let smallest_nozzle = (settings.floats("nozzle_diameter")?)
@@ -3762,6 +3873,27 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     warnings.push((object, Warning::SupportInside { name, layers, from }));
                 }
             }
+            // Without supports, whether it should have them.
+            if !support.enabled && !trial {
+                let width = support.line_width.resolve(support.nozzle_diameter);
+                let height_of = |index: usize| heights.height_of(index);
+                let split;
+                let each: Vec<Vec<&[ExPolygon]>> = if middles.len() < 2 {
+                    vec![outlines.iter().map(|layer| &layer[..]).collect()]
+                } else {
+                    split = islands_by_object(&outlines, &middles);
+                    (split.iter())
+                        .map(|layers| layers.iter().map(Vec::as_slice).collect())
+                        .collect()
+                };
+                for (at, slices) in each.iter().enumerate() {
+                    let angle = support.threshold_angle;
+                    if let Some(why) = edge_support::needed(slices, &height_of, width, angle)? {
+                        let (object, name) = named(at);
+                        warnings.push((object, Warning::NeedsSupport { name, why }));
+                    }
+                }
+            }
             warnings
         };
         let support_owner: Vec<Vec<usize>> = (support_lines_of.iter())
@@ -4797,7 +4929,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         ironing_notes,
         paint_notes,
         mut code_notes,
-        warnings,
+        mut warnings,
         times:
             [
                 slice_time,
@@ -5174,6 +5306,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_settings.several();
     }
     let tower_on = tower_settings.enabled && (tools.len() > 1 || tower_settings.idle);
+    if !trial {
+        crate::refusal::check_extrusion_reset(&settings, tower_on, print.bambu)?;
+    }
+    warnings.extend(crate::plate_warnings::of_plate(
+        &settings,
+        &each_with_own(objects.len(), &own, &instance_labels),
+        &tools,
+        tower_on,
+        names,
+    ));
     if settings.flag("ooze_prevention")? == Some(true)
         && (print.bambu || (print.single_nozzle && tower_on))
     {
@@ -5367,13 +5509,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         (meshes.iter().enumerate())
             .filter_map(|(at, mesh)| {
-                let (low, high) = mesh.bounds()?;
+                let (_, high) = mesh.bounds()?;
                 Some(edge_tower::Object {
                     hull: edge_geom::convex_hull(
                         (mesh.vertices.iter())
                             .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
                     ),
-                    top: f64::from(high[2] - low[2]) + lifts.get(at).copied().unwrap_or(0.0),
+                    top: f64::from(high[2] - min[2]) + lifts.get(at).copied().unwrap_or(0.0),
                 })
             })
             .collect()
@@ -5519,11 +5661,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             };
             let outlines: Vec<(Vec<[f64; 2]>, f64)> = (meshes.iter())
                 .filter_map(|mesh| {
-                    let (low, high) = mesh.bounds()?;
+                    let (_, high) = mesh.bounds()?;
                     let points = (mesh.vertices.iter())
                         .map(|v| [f64::from(v[0]), f64::from(v[1])])
                         .collect();
-                    Some((points, f64::from(high[2] - low[2])))
+                    Some((points, f64::from(high[2] - min[2])))
                 })
                 .collect();
             let tower = if tower_on && !by_plate_map {
@@ -5539,14 +5681,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if by_plate_map || !crate::rack::automatic(&settings) {
                     (bodies.iter())
                         .filter_map(|body| {
-                            let (low, high) = body.solid.bounds()?;
+                            let (_, high) = body.solid.bounds()?;
                             let points = (body.solid.vertices.iter())
                                 .map(|v| [f64::from(v[0]), f64::from(v[1])])
                                 .collect();
                             Some((
                                 body.filament.checked_sub(1)? as u32,
                                 points,
-                                f64::from(high[2] - low[2]),
+                                f64::from(high[2] - min[2]),
                                 body.object.unwrap_or(0),
                             ))
                         })
@@ -6557,7 +6699,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if made.on_raft {
                     return None;
                 }
-                let (low, high) = mesh.bounds()?;
+                let (_, high) = mesh.bounds()?;
                 let body = [edge_slice::Body {
                     solid: mesh,
                     negative: None,
@@ -6586,7 +6728,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         }
                         _ => None,
                     };
-                    Ok((object, first, f64::from(high[2] - low[2]), shrunk))
+                    Ok((object, first, f64::from(high[2] - min[2]), shrunk))
                 }))
             })
             .collect::<Result<_, _>>()?
@@ -9386,7 +9528,6 @@ mod tests {
             ranges: Vec::new(),
             support_paint: Vec::new(),
             layer_height_profile: None,
-            bottom: 0.0,
             solid: Mesh::default(),
         };
         let larger = [("nozzle_diameter".to_owned(), "0.6".to_owned())];

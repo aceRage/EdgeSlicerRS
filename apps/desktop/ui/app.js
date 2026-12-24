@@ -824,6 +824,7 @@ async function showSidebar() {
   state.printers = printers;
   // Where the printer is, for the print button and Device (hosts.js).
   if (typeof refreshPrintHost === 'function') refreshPrintHost();
+  refreshHeld();
   const { printer } = state.settled;
 
   // Printer: the list, the picture and the nozzles (printers.js).
@@ -1133,10 +1134,25 @@ const isSliced = (project, plate) => (project.plates.length
   : project.sliced);
 const slicingNow = () => Boolean(state.project && state.project.status.state === 'slicing');
 
+// The plates that cannot be sliced as they are, and why, by number; asked
+// for again after whatever may have changed that.
+const heldBack = (plate) => {
+  const held = state.held;
+  return (held && held.project === activeId() && held.plates[plate]) || '';
+};
+async function refreshHeld() {
+  const id = activeId();
+  const held = await call('held', { project: id }).catch(() => null);
+  if (id !== activeId()) return;
+  state.held = held;
+  showButtons();
+  window.EdgeGL.editor.refresh();
+}
+
 function showButtons() {
   const project = state.project;
   const onPlater = state.tab !== 'device';
-  const plates = sliceable(project);
+  const plates = sliceable(project).filter((plate) => !heldBack(plate));
   const busy = slicingNow();
   let can = false;
   if (project && onPlater && !busy) {
@@ -1907,7 +1923,7 @@ async function showStage({ entering = false } = {}) {
   draw();
 
   if (preview && entering && !project.sliced && !slicingNow() && !project.failed
-      && sliceable(project).includes(plateKey())) {
+      && sliceable(project).includes(plateKey()) && !heldBack(plateKey())) {
     await slice(false);
   }
 }
@@ -2390,6 +2406,7 @@ function editApplied(project) {
   Object.assign(mine, { summary: null, shown: null });
   showPlates();
   showButtons();
+  refreshHeld();
   $('empty').textContent = emptyText(project, state.tab === 'preview');
   // More or fewer filaments, or a project that is no longer empty: the
   // sidebar lists them.
@@ -2416,6 +2433,7 @@ window.EdgeGL.editor.init({
   project: () => state.project,
   tab: () => state.tab,
   settled: () => state.settled,
+  held: heldBack,
   applied: editApplied,
   plate: (id) => attempt(() => selectPlate(id)),
 });

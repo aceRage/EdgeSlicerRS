@@ -294,3 +294,39 @@ fn every_filament_option_of_the_reference_is_per_filament() {
         .collect();
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+/// Which shipped presets have a value past the limits the reference
+/// declares ([`edge_config::out_of_range`]).
+#[test]
+fn shipped_presets_are_within_their_limits() {
+    let dir = profiles_dir();
+    let vendors = Vendor::list(&dir).unwrap();
+    let (presets, mut found) = vendors
+        .par_iter()
+        .map(|name| {
+            let vendor = Vendor::open(&dir, name).unwrap();
+            let (mut presets, mut found) = (0usize, Vec::new());
+            for kind in [Kind::Machine, Kind::Process, Kind::Filament] {
+                for preset in vendor.names(kind) {
+                    let Ok(settings) = vendor.resolve(kind, preset) else {
+                        continue;
+                    };
+                    presets += 1;
+                    found.extend(settings.out_of_range().into_iter().map(|out| {
+                        format!("{name} / {preset}: {} {} {}", out.key, out.value, out.range)
+                    }));
+                }
+            }
+            (presets, found)
+        })
+        .reduce(
+            || (0, Vec::new()),
+            |(a, mut x), (b, y)| {
+                x.extend(y);
+                (a + b, x)
+            },
+        );
+    found.sort();
+    assert!(presets > 12_000, "{presets}");
+    assert!(found.is_empty(), "{}:\n{}", found.len(), found.join("\n"));
+}

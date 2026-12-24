@@ -47,6 +47,8 @@ pub(crate) struct Reference {
     pub object: u32,
     pub transform: Transform,
     pub printable: bool,
+    /// A build item's `auto_drop="0"`, where Orca 2.4.0 to 2.4.2 wrote it.
+    pub keeps_height: bool,
 }
 
 impl ModelFile {
@@ -314,6 +316,7 @@ fn reference(element: &BytesStart<'_>, part: &str, scale: f64) -> Result<Referen
         object: 0,
         transform: Transform::IDENTITY,
         printable: true,
+        keeps_height: false,
     };
     let mut object = None;
     attributes(element, part, |key, value| {
@@ -321,6 +324,7 @@ fn reference(element: &BytesStart<'_>, part: &str, scale: f64) -> Result<Referen
             "objectid" => object = Some(number(part, "objectid", value)?),
             "path" => reference.path = Some(value.to_owned()),
             "printable" => reference.printable = value != "0",
+            "auto_drop" => reference.keeps_height = value.trim() == "0",
             "transform" => reference.transform = transform(part, value, scale)?,
             _ => {}
         }

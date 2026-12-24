@@ -2690,7 +2690,6 @@ pub(crate) mod tests {
                 ranges,
                 support_paint: Vec::new(),
                 layer_height_profile: None,
-                bottom: 0.0,
                 solid: cube(15.0),
             }],
             objects: vec![cube(0.0), cube(15.0)],
@@ -2706,6 +2705,7 @@ pub(crate) mod tests {
             plate_settings: Default::default(),
             bounds: ([0.0; 3], [25.0, 10.0, 10.0]),
             placed: true,
+            on_bed: false,
             custom_gcode: None,
         };
         laid(loaded, process)
@@ -2746,6 +2746,7 @@ pub(crate) mod tests {
             plate_settings: Default::default(),
             bounds: ([0.0; 3], [25.0, 10.0, 10.0]),
             placed: true,
+            on_bed: false,
             custom_gcode: None,
         };
         laid(loaded, process)
@@ -2753,7 +2754,7 @@ pub(crate) mod tests {
 
     fn laid(loaded: Loaded, process: &str) -> Sliced {
         let printer = Settings::from_json(
-            r#"{"machine_start_gcode": "G28", "printable_area": ["-50x-50", "150x-50", "150x150", "-50x150"],
+            r#"{"machine_start_gcode": "G28", "before_layer_change_gcode": "G92 E0", "printable_area": ["-50x-50", "150x-50", "150x150", "-50x150"],
                 "nozzle_diameter": ["0.4"], "printable_height": "200"}"#,
         )
         .unwrap();
@@ -3575,7 +3576,6 @@ pub(crate) mod tests {
             ranges: Vec::new(),
             support_paint: Vec::new(),
             layer_height_profile: profile,
-            bottom: 0.0,
             solid: Mesh::default(),
         };
         let found = |plate: &str, object: OwnObject| {
@@ -4375,7 +4375,6 @@ pub(crate) mod tests {
             ranges: Vec::new(),
             support_paint: vec![(triangle, kind)],
             layer_height_profile: None,
-            bottom: 0.0,
             solid: Mesh::default(),
         };
         let wall = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0]];

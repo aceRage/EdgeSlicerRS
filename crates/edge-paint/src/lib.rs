@@ -91,6 +91,10 @@ pub struct PaintSettings {
     pub run_scale: f32,
     /// How deep paint reaches: unlimited by default.
     pub depth: depth::Depth,
+    /// The height of the bed, in mm, where a part may reach under it: a
+    /// face there shows nothing, and the cut the bed makes takes the
+    /// colour painted all round it. None where nothing is cut away.
+    pub bed: Option<f64>,
 }
 
 impl PaintSettings {
