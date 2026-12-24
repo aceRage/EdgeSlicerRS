@@ -2749,6 +2749,42 @@ fn a_contacts_loop_is_as_high_as_its_slab() {
     }
 }
 
+/// A top is ironed with as much plastic whichever nozzle lays it, and
+/// however many layers in one are under it.
+#[test]
+fn ironing_a_slab_takes_no_more_than_ironing_a_layer() {
+    let ironed = |settings: SupportSettings| SupportSettings {
+        ironing: Some(SupportIroning {
+            loops: false,
+            flow: 0.1,
+            spacing: 0.1,
+            inset: 0.0,
+            direction: 0.0,
+        }),
+        ..settings
+    };
+    let older = SupportSettings {
+        style: Style::OlderTree(crate::OlderTree::Hybrid),
+        ..tree()
+    };
+    for settings in [on(), tree(), older].map(ironed) {
+        let taken = |by: usize| {
+            let mut lines = by_nozzles(&mushroom(), &settings, &two_nozzles(by, 15));
+            for layer in &mut lines {
+                layer.retain(|line| line.role == Role::SupportIroning);
+            }
+            plastic(&lines)
+        };
+        let (large, fine) = (taken(0), taken(1));
+        assert!(fine > 0.0, "{:?}", settings.style);
+        assert!(
+            (large / fine - 1.0).abs() < 0.1,
+            "{:?}: {large} {fine}",
+            settings.style
+        );
+    }
+}
+
 #[test]
 fn a_rafts_lines_are_the_parts_own_nozzles() {
     let settings = SupportSettings {

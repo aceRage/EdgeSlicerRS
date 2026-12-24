@@ -249,7 +249,8 @@ pub(crate) fn lay(
         let close = flow.spacing + settings.top_gap();
         let angle = raft.dense_angle(0, angle);
         contact_layer(&top, settings, close, angle, &flow, &mut out[0])?;
-        crate::dense::iron(&top, above, settings, 0, &flow, &mut out[0])?;
+        let nominal = settings.flow(raft.layers[0], false)?;
+        crate::dense::iron(&top, above, settings, 0, &nominal, &mut out[0])?;
         top_line.ask(&mut out[0][from..]);
         return Ok((out, union(&top, &columns)?));
     }
@@ -346,7 +347,8 @@ pub(crate) fn lay(
             if index + 1 == count {
                 contact_layer(&area, settings, close, angle, &flow, paths)?;
                 let turn = crate::dense::in_raft(raft);
-                crate::dense::iron(&area, above, settings, turn, &flow, paths)?;
+                let nominal = settings.flow(raft.layers[index], false)?;
+                crate::dense::iron(&area, above, settings, turn, &nominal, paths)?;
             } else {
                 let role = Role::SupportInterface;
                 fill(&area, close, angle, role, &flow, Laid::Base, paths)?;

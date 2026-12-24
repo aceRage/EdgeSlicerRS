@@ -389,7 +389,8 @@ fn toolpaths(
             let tops = claims.piece(tops, over, group)?;
             let above = plan.covers.get(layer + 1).map_or(&[][..], Vec::as_slice);
             let from = ironed.len();
-            crate::dense::iron(&tops, above, own, 0, &flow, &mut ironed)?;
+            let nominal = settings.flow(job.height_of(whole), false)?;
+            crate::dense::iron(&tops, above, own, 0, &nominal, &mut ironed)?;
             own.asks_for(&mut ironed[from..]);
             line.ask(&mut ironed[from..]);
         }

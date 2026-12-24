@@ -2940,7 +2940,8 @@ stripe takes a flush (`flush_into_support`), so that each stays in its own
 filament; the reference lays all of a woven layer in the interface's where
 the body's filament is not on the layer. A
 contact's loop (`support_interface_loop_pattern`) is as high and wide as
-the slab it is laid with, and so is its ironing. Where a part has support
+the slab it is laid with. Its ironing takes as much plastic as on a single
+layer, whichever nozzle does it. Where a part has support
 settings of its own the supports of its object are in no slab either, as in
 the reference, with a note. With each nozzle laying every layer, and no filament chosen, supports are laid as
 on a plate of one size, at the first nozzle's width by the tool in hand.

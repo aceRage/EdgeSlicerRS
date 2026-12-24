@@ -160,7 +160,10 @@ pub(crate) fn lay_along(
 }
 
 /// Irons `areas`, the top of the `turn`th dense layer, by the settings
-/// `own`, but for what lies under the support's next layer, `above`.
+/// `own`, but for what lies under the support's next layer, `above`. `flow`
+/// is a dense line's of the plate's own: ironing lines are `spacing` apart
+/// whoever lays them, so that a wider or higher line would only be more
+/// plastic on the top.
 ///
 /// Not as the reference, which gives its fill the layer's number, so that
 /// on every other layer the lines are a quarter turn off the direction set.

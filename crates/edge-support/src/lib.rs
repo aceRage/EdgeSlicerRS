@@ -1459,7 +1459,7 @@ fn normal(
                 }
                 let from = ironed.len();
                 let above = covers.get(index + 1).map_or(&[][..], Vec::as_slice);
-                dense::iron(&contact, above, own, turns[index], &line.flow, &mut ironed)?;
+                dense::iron(&contact, above, own, turns[index], &nominal, &mut ironed)?;
                 own.asks_for(&mut ironed[from..]);
                 line.ask(&mut ironed[from..]);
                 if !edged {

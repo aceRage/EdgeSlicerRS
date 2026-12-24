@@ -617,7 +617,8 @@ fn toolpaths(
                     let line = job.line(Kind::Dense, layer, down, level, Some(own))?;
                     let above = covers.get(layer + 1).map_or(&[][..], Vec::as_slice);
                     let (turn, from) = (turns[layer], ironed.len());
-                    crate::dense::iron(&contacts, above, own, turn, &line.flow, &mut ironed)?;
+                    let nominal = settings.flow(job.height_of(layer), false)?;
+                    crate::dense::iron(&contacts, above, own, turn, &nominal, &mut ironed)?;
                     own.asks_for(&mut ironed[from..]);
                     line.ask(&mut ironed[from..]);
                 }
