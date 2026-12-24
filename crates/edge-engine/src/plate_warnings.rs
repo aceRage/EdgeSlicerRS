@@ -179,6 +179,61 @@ fn hardness(settings: &Settings) -> Option<f64> {
     })
 }
 
+/// The entry of filament `filament`, from 1, or the first where the list is
+/// shorter.
+fn entry(settings: &Settings, key: &str, filament: usize) -> Option<f64> {
+    let texts = match settings.unnoted(key)? {
+        Value::One(text) => std::slice::from_ref(text),
+        Value::Many(texts) => texts.as_slice(),
+    };
+    let at = filament.checked_sub(1)?;
+    texts.get(at).or(texts.first())?.trim().parse().ok()
+}
+
+/// The highest temperature the bed is told to take in a file, in whole
+/// degrees; 0 where it is told none (GCodeProcessor.cpp `process_M140`,
+/// `process_M190`).
+fn hottest_bed(gcode: &[u8]) -> i64 {
+    let told = gcode.split(|byte| *byte == b'\n').filter_map(|line| {
+        let line = line.trim_ascii_start();
+        if !line.starts_with(b"M140") && !line.starts_with(b"M190") {
+            return None;
+        }
+        let code = std::str::from_utf8(line.split(|byte| *byte == b';').next()?).ok()?;
+        let mut words = code.split_whitespace();
+        if !matches!(words.next(), Some("M140" | "M190")) {
+            return None;
+        }
+        let degrees: f64 = words
+            .find_map(|word| word.strip_prefix('S'))?
+            .parse()
+            .ok()?;
+        Some(degrees as i64)
+    });
+    told.max().unwrap_or(0)
+}
+
+/// The filaments of `used`, from 1, that soften at what the bed is heated to
+/// in the file: in a closed printer they may clog the nozzle
+/// (GCodeProcessor.cpp `update_slice_warnings`, its first).
+pub(crate) fn softened(
+    settings: &Settings,
+    used: &[usize],
+    gcode: &[u8],
+    names: crate::Names<'_>,
+) -> Option<Warning> {
+    let bed = hottest_bed(gcode);
+    let soft: Vec<usize> = (used.iter())
+        .filter(|filament| {
+            entry(settings, "temperature_vitrification", **filament)
+                .map(|degrees| degrees as i64)
+                .is_some_and(|degrees| degrees != 0 && bed != 0 && bed >= degrees)
+        })
+        .map(|filament| names.of(*filament))
+        .collect();
+    (!soft.is_empty()).then_some(Warning::Softens(soft))
+}
+
 /// What there is to say of a plate printed in the filaments `used`, from 1,
 /// with a prime tower or without: each with the object it is said of.
 pub(crate) fn of_plate(
@@ -188,14 +243,7 @@ pub(crate) fn of_plate(
     tower: bool,
     names: crate::Names<'_>,
 ) -> Vec<(usize, Warning)> {
-    let entry = |key: &str, filament: usize| -> Option<f64> {
-        let texts = match settings.unnoted(key)? {
-            Value::One(text) => std::slice::from_ref(text),
-            Value::Many(texts) => texts.as_slice(),
-        };
-        let at = filament.checked_sub(1)?;
-        texts.get(at).or(texts.first())?.trim().parse().ok()
-    };
+    let entry = |key: &str, filament: usize| entry(settings, key, filament);
     let mut found: Vec<(usize, Warning)> = Vec::new();
     for (at, (name, own)) in objects.iter().enumerate() {
         let theirs;

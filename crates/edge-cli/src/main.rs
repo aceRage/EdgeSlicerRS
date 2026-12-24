@@ -1054,6 +1054,9 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         // Written whole or not at all: a file cut short by an error must
         // never be left where it could be sent to a printer.
         let gcode = sliced.gcode(&edge_engine::timestamp())?;
+        for warning in &gcode.warnings {
+            println!("warning: {warning}");
+        }
         let summary = gcode.summary;
         let writing = Instant::now();
         fs::write(path, &gcode.text)?;

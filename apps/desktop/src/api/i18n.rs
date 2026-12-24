@@ -132,9 +132,11 @@ impl Catalog {
         }
     }
 
-    /// The translation of `msgid`, or `msgid` itself.
+    /// The translation of `msgid`, or `msgid` itself. A message id with a
+    /// plural gives its first form, as gettext does.
     pub fn tr<'a>(&'a self, msgid: &'a str) -> &'a str {
-        self.messages.get(msgid).map_or(msgid, String::as_str)
+        let first = || self.plurals.get(msgid)?.first();
+        (self.messages.get(msgid).or_else(first)).map_or(msgid, String::as_str)
     }
 
     /// The translation of `msgid` in `context` (gettext's key: the

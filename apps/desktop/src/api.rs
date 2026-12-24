@@ -2538,6 +2538,11 @@ fn summary(done: &Done, plate: Option<u32>) -> Value {
         .iter()
         .map(|remark| sentence(remark))
         .collect();
+    // The reference's window finds this out and does not show it; its remote
+    // slicing tells it. It is so of most PLA on a warm bed.
+    if let Ok(gcode) = &done.gcode {
+        remarks.extend((gcode.warnings.iter()).map(|warning| warning.said_in(&i18n::tr)));
+    }
     match &done.bed_type {
         BedType::Settled => {}
         BedType::PrinterDefault(plate) => remarks.push(format!(

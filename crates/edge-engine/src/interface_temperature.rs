@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use edge_config::{ConfigError, Settings, Value};
 
 use crate::Names;
+use crate::warnings::Warning;
 
 /// One object's wish, read from its own settings over the plate's.
 struct Asked {
@@ -21,10 +22,19 @@ struct Asked {
     matching: bool,
 }
 
+/// What came of it.
+pub(crate) struct Applied {
+    /// The filaments' own temperatures of the lists that were changed:
+    /// those the file's settings still name.
+    pub(crate) own: BTreeMap<String, String>,
+    /// Temperatures not used, and why.
+    pub(crate) notes: Vec<String>,
+    /// Those used that are not recommended for their filament.
+    pub(crate) warnings: Vec<Warning>,
+}
+
 /// Puts the temperatures asked for into `settings`, and says which are not
-/// used and why, as the reference warns of them. Given back first are the
-/// filaments' own temperatures of the lists it changed: those the file's
-/// settings still name. `objects` are the plate's
+/// used and why, as the reference warns of them. `objects` are the plate's
 /// objects by name with what each sets, `model` the filaments, from 1, that
 /// print part of a model.
 pub(crate) fn apply(
@@ -32,7 +42,7 @@ pub(crate) fn apply(
     objects: &[(String, Option<&crate::OwnObject>)],
     model: &BTreeSet<usize>,
     names: Names,
-) -> Result<(BTreeMap<String, String>, Vec<String>), ConfigError> {
+) -> Result<Applied, ConfigError> {
     let mut asked = Vec::new();
     for (name, own) in objects {
         let theirs;
@@ -95,6 +105,7 @@ pub(crate) fn apply(
         }
     }
     let mut own = BTreeMap::new();
+    let mut warnings = Vec::new();
     for (filament, temperature) in &taken {
         let bound = |key: &str| -> Result<i64, ConfigError> {
             let all = settings.texts(key).unwrap_or_default();
@@ -107,11 +118,12 @@ pub(crate) fn apply(
             bound("nozzle_temperature_range_high")?,
         );
         if low > 0 && high >= low && !(low..=high).contains(temperature) {
-            notes.push(format!(
-                "the support interface temperature {temperature} is outside the range recommended \
-                 for filament {}: {low} to {high}",
-                names.of(*filament)
-            ));
+            warnings.push(Warning::InterfaceTemperature {
+                temperature: *temperature,
+                filament: names.of(*filament),
+                low,
+                high,
+            });
         }
         for key in ["nozzle_temperature", "nozzle_temperature_initial_layer"] {
             let Some(mut all) = settings.texts(key).map(<[String]>::to_vec) else {
@@ -127,7 +139,11 @@ pub(crate) fn apply(
             settings.insert(key, Value::Many(all));
         }
     }
-    Ok((own, notes))
+    Ok(Applied {
+        own,
+        notes,
+        warnings,
+    })
 }
 
 #[cfg(test)]
@@ -153,7 +169,7 @@ mod tests {
     #[test]
     fn what_only_supports_print_gets_the_temperature_on_every_layer() {
         let mut settings = plate(r#", "support_interface_filament": "2""#);
-        let (own, notes) = apply(
+        let Applied { own, notes, .. } = apply(
             &mut settings,
             &cube(),
             &BTreeSet::from([1]),
@@ -180,7 +196,8 @@ mod tests {
         let said = |more: &str, model: &[usize]| {
             let mut settings = plate(more);
             let model = model.iter().copied().collect();
-            let (own, notes) = apply(&mut settings, &cube(), &model, Names::default()).unwrap();
+            let Applied { own, notes, .. } =
+                apply(&mut settings, &cube(), &model, Names::default()).unwrap();
             (own.is_empty(), notes)
         };
         let (kept, notes) = said("", &[1]);
@@ -190,13 +207,23 @@ mod tests {
         assert!(kept && notes[0].contains("support_filament_matching"));
         let (kept, notes) = said(r#", "support_interface_filament": "2""#, &[1, 2]);
         assert!(kept && notes[0].contains("prints part of a model"));
-        let (kept, notes) = said(r#", "support_interface_filament": "1""#, &[2]);
-        assert!(!kept && notes[0].contains("190 to 240"));
+        // Used, though it is not recommended.
+        let mut settings = plate(r#", "support_interface_filament": "1""#);
+        let model = BTreeSet::from([2]);
+        let done = apply(&mut settings, &cube(), &model, Names::default()).unwrap();
+        assert!(!done.own.is_empty() && done.notes.is_empty());
+        let warned: Vec<String> = done.warnings.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            warned,
+            [
+                "The support interface temperature 245°C is outside the recommended range of filament 1: 190-240°C."
+            ]
+        );
         // A filament on another tool is called by its own number.
         let mut settings = plate(r#", "support_interface_filament": "2""#);
         let model = BTreeSet::from([1, 2]);
         let names = Names::new(Some(&[0, 2, 1]));
-        let (_, notes) = apply(&mut settings, &cube(), &model, names).unwrap();
+        let Applied { notes, .. } = apply(&mut settings, &cube(), &model, names).unwrap();
         assert!(notes[0].contains("filament 3 also prints"), "{notes:?}");
         // Nothing to hold up, nothing to say.
         let off = r#", "support_interface_filament": "2", "enable_support": "0""#;
@@ -224,7 +251,7 @@ mod tests {
             .map(|own| (own.name.clone(), Some(own)))
             .collect();
         let mut settings = plate(r#", "support_interface_filament": "2""#);
-        let (_, notes) = apply(
+        let Applied { notes, .. } = apply(
             &mut settings,
             &objects,
             &BTreeSet::from([1]),

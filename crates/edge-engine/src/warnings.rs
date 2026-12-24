@@ -55,6 +55,22 @@ pub enum Warning {
     PreciseWall,
     /// Filaments, from 1, that wear out the nozzle fitted.
     SoftNozzle(Vec<usize>),
+    /// A line of the custom G-code `key` that reads as one of the slicer's
+    /// own.
+    Reserved {
+        key: &'static str,
+        line: String,
+    },
+    /// The support interface temperature is not one recommended for the
+    /// filament it is printed in.
+    InterfaceTemperature {
+        temperature: i64,
+        filament: usize,
+        low: i64,
+        high: i64,
+    },
+    /// Filaments, from 1, that soften at the bed's temperature or below.
+    Softens(Vec<usize>),
 }
 
 /// What of its motion a printer is asked too much of.
@@ -184,20 +200,41 @@ impl Warning {
             Self::PreciseWall => tr(
                 "The precise wall option will be ignored for outer-inner or inner-outer-inner wall sequences.",
             ),
-            Self::SoftNozzle(filaments) => {
-                let filaments: Vec<String> = filaments
-                    .iter()
-                    .map(|filament| filament.to_string())
-                    .collect();
-                format!(
-                    "{} {} {}",
-                    tr(
-                        "The filament is too hard for the current nozzle. Please use a harder nozzle or a softer filament to avoid nozzle wear.",
-                    ),
-                    tr("Filament(s):"),
-                    filaments.join(&tr(", "))
-                )
+            Self::SoftNozzle(filaments) => of_filaments(
+                "The filament is too hard for the current nozzle. Please use a harder nozzle or a softer filament to avoid nozzle wear.",
+                filaments,
+                tr,
+            ),
+            // Tab.cpp `validate_custom_gcode`, on one line.
+            Self::Reserved { key, line } => {
+                let words = tr("Following line %s contains reserved keywords.\n\
+                     Please remove it, or will beat G-code visualization and printing time estimation.");
+                let words = words.replace('\n', " ");
+                format!("{key}: {}", words.replacen("%s", &format!("\"{line}\""), 1))
             }
+            Self::InterfaceTemperature {
+                temperature,
+                filament,
+                low,
+                high,
+            } => fill(
+                &tr(
+                    "The support interface temperature %1%%2% is outside the recommended range of %3%: %4%-%5%%2%.",
+                ),
+                &[
+                    &temperature.to_string(),
+                    "°C",
+                    &format!("filament {filament}"),
+                    &low.to_string(),
+                    &high.to_string(),
+                ],
+            ),
+            // Plater.cpp `get_slice_warning_string`.
+            Self::Softens(filaments) => of_filaments(
+                "The current hot bed temperature is relatively high. The nozzle may be clogged when printing this filament in a closed enclosure. Please open the front door and/or remove the upper glass.",
+                filaments,
+                tr,
+            ),
         }
     }
 }
@@ -206,6 +243,13 @@ impl std::fmt::Display for Warning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.said_in(&|text| text.to_owned()))
     }
+}
+
+/// `text`, and the filaments it is said of.
+fn of_filaments(text: &str, filaments: &[usize], tr: &dyn Fn(&str) -> String) -> String {
+    let filaments: Vec<String> = filaments.iter().map(usize::to_string).collect();
+    let (text, label) = (tr(text), tr("Filament(s):"));
+    format!("{text} {label} {}", filaments.join(&tr(", ")))
 }
 
 /// `text` with its `%1%` and on filled in.

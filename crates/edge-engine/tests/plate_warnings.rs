@@ -56,6 +56,64 @@ fn sliced(model: &Model, set: &str) -> Result<Sliced, Failure> {
     edge_engine::slice(job, &Unwatched)
 }
 
+#[test]
+fn a_bed_as_warm_as_a_filament_softens_is_told_of() {
+    let softened = |set: &str, two| {
+        let sliced = sliced(&blocks(two), set).unwrap();
+        sliced.gcode("then").unwrap().warnings
+    };
+    let warm = |at: u32, softens: &str| {
+        format!(
+            r#"{{"curr_bed_type": "Textured PEI Plate", "textured_plate_temp": ["{at}", "{at}"],
+                "textured_plate_temp_initial_layer": ["{at}", "{at}"],
+                "temperature_vitrification": {softens}}}"#
+        )
+    };
+    let softens = r#"["60", "45"]"#;
+    assert_eq!(softened(&warm(44, softens), true), []);
+    // From the very degree on, and only what is printed.
+    assert_eq!(
+        softened(&warm(45, softens), true),
+        [Warning::Softens(vec![2])]
+    );
+    assert_eq!(softened(&warm(45, softens), false), []);
+    assert_eq!(
+        softened(&warm(60, softens), true),
+        [Warning::Softens(vec![1, 2])]
+    );
+    // Nothing known of the filament, nothing said.
+    assert_eq!(softened(&warm(60, r#"["0"]"#), true), []);
+    // By what the file says, whoever wrote it.
+    let own = r#"{"curr_bed_type": "Textured PEI Plate", "textured_plate_temp": ["40"],
+                  "textured_plate_temp_initial_layer": ["40"], "temperature_vitrification": ["60"],
+                  "machine_end_gcode": "M140 S70 ; dry the next\nM140 S0"}"#;
+    assert_eq!(softened(own, false), [Warning::Softens(vec![1])]);
+}
+
+#[test]
+fn the_slicers_own_words_in_custom_g_code_are_told_of() {
+    let one = blocks(false);
+    let reserved = |set| -> Vec<Warning> {
+        let all = warned(&one, set).into_iter();
+        all.filter(|warning| matches!(warning, Warning::Reserved { .. }))
+            .collect()
+    };
+    assert_eq!(reserved("{}"), []);
+    let said = reserved(r#"{"machine_end_gcode": "G28\n;TYPE:Custom\nM84"}"#);
+    assert_eq!(
+        said,
+        [Warning::Reserved {
+            key: "machine_end_gcode",
+            line: ";TYPE:Custom".to_owned()
+        }]
+    );
+    let words = said[0].to_string();
+    assert!(
+        words.starts_with("machine_end_gcode: Following line \";TYPE:Custom\" contains"),
+        "{words}"
+    );
+}
+
 fn warned(model: &Model, set: &str) -> Vec<Warning> {
     sliced(model, set).unwrap().warnings
 }

@@ -70,6 +70,7 @@ pub mod pushfit;
 mod rack;
 mod refusal;
 mod regions;
+mod reserved;
 mod resin_rim;
 mod scene;
 mod sequential;
