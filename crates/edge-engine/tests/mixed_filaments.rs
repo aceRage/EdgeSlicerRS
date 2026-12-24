@@ -584,3 +584,29 @@ fn a_painted_mix_is_split_as_if_the_parts_mix_were_not_there() {
         );
     }
 }
+
+#[test]
+fn layer_heights_a_mix_asks_for_are_said_to_stay() {
+    let painted = painted_block("1,2,1,50");
+    let plain = blocks(&[1.0], "1,2,1,50");
+    let said = |model: &Model, set: &str, key: &str| {
+        let (_, said) = sliced(model, set);
+        said.iter().filter(|said| said.starts_with(key)).count()
+    };
+    let step = r#"{"dithering_z_step_size": "0.1"}"#;
+    let key = "dithering_z_step_size: ";
+    assert_eq!(said(&painted, step, key), 1);
+    assert_eq!(said(&plain, step, key), 0);
+    let everywhere =
+        r#"{"dithering_z_step_size": "0.1", "dithering_step_painted_zones_only": "0"}"#;
+    assert_eq!(said(&plain, everywhere, key), 1);
+    // Split layers go before it, as in the reference.
+    let split = r#"{"dithering_z_step_size": "0.1", "dithering_local_z_mode": "1"}"#;
+    assert_eq!(said(&painted, split, key), 0);
+    let by_height = r#"{"mixed_filament_gradient_mode": "1"}"#;
+    assert_eq!(
+        said(&painted, by_height, "mixed_filament_gradient_mode: "),
+        1
+    );
+    assert_eq!(said(&plain, by_height, "mixed_filament_gradient_mode: "), 0);
+}
