@@ -499,3 +499,36 @@ fn what_keeps_layers_from_being_laid_thinner_is_said() {
         "{said:?}"
     );
 }
+
+#[test]
+fn a_thin_pass_says_how_high_it_is() {
+    let mut model = blocks(&[1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    // What each line laid is said to be, a layer at a time.
+    let heights = |set: &str| {
+        let (gcode, _) = sliced(&model, set);
+        let mut layers: Vec<Vec<f64>> = Vec::new();
+        let (mut height, mut object) = (0.0, false);
+        for line in gcode.lines() {
+            if line == ";LAYER_CHANGE" {
+                layers.push(Vec::new());
+            } else if let Some(said) = line.strip_prefix(";HEIGHT:") {
+                height = said.parse().unwrap();
+            } else if let Some(kind) = line.strip_prefix(";TYPE:") {
+                object = kind.contains("wall") || kind.contains("solid") || kind.contains("urface");
+            } else if object && line.starts_with("G1 X") && line.contains(" E0.") {
+                let own = layers.last_mut().unwrap();
+                if own.last() != Some(&height) {
+                    own.push(height);
+                }
+            }
+        }
+        layers
+    };
+    let thin = heights(WHOLE_PARTS);
+    assert_eq!(thin[0], [0.25]);
+    assert!(thin[1..].iter().all(|layer| *layer == [0.1]), "{thin:?}");
+    let whole = heights("{}");
+    assert!(whole[1..].iter().all(|layer| *layer == [0.2]), "{whole:?}");
+}
