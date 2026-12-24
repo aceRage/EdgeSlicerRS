@@ -284,8 +284,14 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
     ),
     (
         "Slicing",
-        // Preferences.cpp l.2950.
+        // Preferences.cpp l.2946 on.
         &[
+            flag(
+                ASKS_SIZE,
+                "Show options when adding a primitive",
+                "If enabled, a dialog asks for the dimensions of a primitive shape before it is added.",
+                true,
+            ),
             flag(
                 VIBRATES,
                 "Warn when infill can make the printer vibrate",
@@ -312,6 +318,10 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
         )],
     ),
 ];
+
+/// Whether a generic shape's dimensions are asked for before it is added
+/// (AppConfig.cpp).
+pub(super) const ASKS_SIZE: &str = "enable_primitive_size_dialog";
 
 /// Whether a plate may print in filaments of high and of low temperature
 /// (Plater.cpp `get_filament_temp_mixing_state`).

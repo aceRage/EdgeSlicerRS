@@ -124,6 +124,13 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
   .edit-warning { bottom: auto; top: 48px; }
 }
 
+/* ---- a generic shape's dimensions (shapes.js) ---- */
+
+#shape-dialog { width: min(340px, calc(100vw - 32px)); }
+.shape-sizes { display: flex; flex-direction: column; gap: var(--space-2); }
+.shape-size { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.shape-size .unit { width: 132px; }
+
 /* ---- a plate as a plate (plates.js) ---- */
 
 /* The plate's own tools beside the plate shown, at its far right corner,

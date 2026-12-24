@@ -1108,6 +1108,17 @@ fn parts_are_renamed_deleted_retyped_split_and_added() {
         "{said}"
     );
 
+    // Any other shape goes there too, in the size given.
+    let answer = edit(
+        &session,
+        json!({ "op": "part_add", "object": object, "kind": "support_blocker", "shape": "Disc", "size": [8, 1.5] }),
+    );
+    let disc = part_list(&answer["scene"])[2].clone();
+    assert_eq!(disc["name"], "Generic-Disc");
+    let across = numbers(&disc["box"][1]);
+    assert!((across[2] - 0.75).abs() < 1e-4, "{across:?}");
+    ask(&session, "undo", json!({}));
+
     // A part from a file of two shells: "Load Part", named after it.
     let answer = edit(
         &session,
@@ -2574,4 +2585,58 @@ fn a_plate_printed_by_object_is_checked_for_the_heads_clearance() {
         json!({ "op": "plate_settings", "plate": 1, "print_sequence": null }),
     );
     sliced(&session, project, Some(1));
+}
+
+/// The dimensions a shape is added in are asked for with those kept for it,
+/// and a shape stands on a plate as an object of its own.
+#[test]
+fn a_shape_is_added_to_a_plate_in_the_size_kept_for_it() {
+    let session = Arc::new(Session::new(None));
+    let none = session.call("primitive", &json!({ "shape": "Cone" }));
+    assert!(none.unwrap_err().contains("no printer"));
+    ask(
+        &session,
+        "project_open",
+        json!({ "path": reference("tests/mcbrim_test.3mf") }),
+    );
+    let cone = ask(&session, "primitive", json!({ "shape": "Cone" }));
+    assert_eq!(
+        cone["sizes"],
+        json!([{ "label": "Diameter", "size": 27.0 }, { "label": "Height", "size": 27.0 }])
+    );
+    assert_eq!(cone["ask"], true);
+    let refused = |args: Value| session.call("primitive_keep", &args).unwrap_err();
+    assert!(refused(json!({ "shape": "Cone", "size": [5, 0] })).contains("greater than zero"));
+    assert!(refused(json!({ "shape": "Cone", "size": [5] })).contains("greater than zero"));
+    ask(
+        &session,
+        "primitive_keep",
+        json!({ "shape": "Cone", "size": [12.5, 8] }),
+    );
+    let turned_off = json!({ "key": "enable_primitive_size_dialog", "value": "false" });
+    ask(&session, "preference_set", turned_off);
+    let cone = ask(&session, "primitive", json!({ "shape": "Cone" }));
+    assert_eq!(
+        (&cone["sizes"][0]["size"], &cone["ask"]),
+        (&json!(12.5), &json!(false))
+    );
+    // The ball's own is not touched by it.
+    let ball = ask(&session, "primitive", json!({ "shape": "Sphere" }));
+    assert_eq!(ball["sizes"][0]["size"], 27.0);
+
+    let before = ask(&session, "scene", json!({}))["objects"]
+        .as_array()
+        .unwrap()
+        .len();
+    let answer = edit(
+        &session,
+        json!({ "op": "primitive_add", "plate": 2, "shape": "Cone", "size": [12.5, 8] }),
+    );
+    assert_eq!(answer["done"], "Add Primitive");
+    let objects = answer["scene"]["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), before + 1);
+    assert_eq!(objects[before]["name"], "Cone");
+    let placings = answer["scene"]["placings"].as_array().unwrap();
+    let placed = placings.iter().find(|one| one["id"] == answer["made"][0]);
+    assert_eq!(placed.unwrap()["plate"], 2);
 }

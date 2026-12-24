@@ -31,6 +31,8 @@ use super::{
     text, whole,
 };
 
+pub(super) mod primitives;
+
 /// The calls answered here.
 pub(super) const JSON: [&str; 15] = [
     "scene_edit",
@@ -1259,6 +1261,18 @@ impl Session {
                     ));
                 }
             }
+            "primitive_add" => {
+                let size = primitives::size_of(args)?;
+                outcome.made = model
+                    .add_primitive(
+                        bed,
+                        plate(args).or(shown),
+                        needed(args, "shape")?,
+                        size.as_deref(),
+                    )
+                    .map_err(failed)?;
+                outcome.name = "Add Primitive".into();
+            }
             "clone" => {
                 outcome.made = model
                     .clone_copies(bed, &ids(args, "copies")?, plate(args))
@@ -1479,7 +1493,8 @@ impl Session {
                     (None, Some(shape)) => {
                         outcome.name = "Add primitive".into();
                         let copy = args.get("copy").and_then(Value::as_u64);
-                        model.add_generic(bed, object, copy, kind, shape)
+                        let size = primitives::size_of(args)?;
+                        model.add_generic(bed, object, copy, kind, shape, size.as_deref())
                     }
                     (None, None) => return Err("path or shape was not given".into()),
                 };

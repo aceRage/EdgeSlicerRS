@@ -617,8 +617,7 @@
       const target = this.splitTarget();
       // "Add part", "Add negative part" and the rest (GUI_Factories.cpp
       // `append_menu_items_add_volume`), for one object: from a file
-      // ("Load...") or a cube. The other shapes wait for the engine to
-      // make them.
+      // ("Load...") or a generic shape (shapes.js).
       const object = one ? data.objects[one.object] : null;
       const adding = [[t('Add part'), 'part'], [t('Add negative part'), 'negative'], [t('Add modifier'), 'modifier'], [t('Add support blocker'), 'support_blocker'], [t('Add support enforcer'), 'support_enforcer']]
         .map(([label, kind]) => [label, null, {
@@ -626,7 +625,7 @@
           items: [
             [t('Load...'), () => this.addPart(object, one, kind)],
             null,
-            [t('Cube'), () => this.commit({ op: 'part_add', object: object.id, copy: one.id, kind, shape: 'Cube' }, { part: true }), { disabled: !this.host.settled() || !this.host.settled().printer }],
+            ...window.Shapes.items((shape, size) => this.commit({ op: 'part_add', object: object.id, copy: one.id, kind, shape, size }, { part: true }), !this.hasPrinter()),
             // "Text" (`append_menu_item_add_text`), where the menu was
             // opened, for a part, a negative part and a modifier.
             ...(GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [null, [t('Text'), () => this.addText(kind, one, x, y)]] : []),
@@ -686,6 +685,12 @@
         items.push([t('Copy cut to...'), null, { title: t('Set this cut up on an object, ready to cut it the same way'), items: targets }]);
       }
       this.host.menu(x, y, items);
+    },
+
+    // A generic shape is sized by the printer's bed.
+    hasPrinter() {
+      const settled = this.host.settled();
+      return Boolean(settled && settled.printer);
     },
 
     // "Text" under "Add part" and the rest: a text added where the menu
