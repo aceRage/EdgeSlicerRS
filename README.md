@@ -1161,6 +1161,8 @@ Known gap: typed settings (values are text until a stage needs them).
   from that layer's sparse surfaces (the reference lays them again,
   `generate_sparse_infill_polylines_for_anchoring`; here they are laid
   only under layers with something to bridge, and are not printed).
+  It stays within what is filled in the filament of its solid fill, where
+  a part or a modifier has a filament of its own for that.
   Its direction is chosen by those lines: every 2 mm or so along its
   outline the nearest line votes for running square to itself, and a
   patch run out near one already made takes that one's direction; for
@@ -2806,9 +2808,8 @@ print's filaments ask (`activate_air_filtration`, with
 highest `complete_print_exhaust_fan_speed` after the end G-code, as the
 reference does (GCode.cpp `_do_export`; 2026-11-16); like the reference it
 does not ask the printer's `support_air_filtration` there, which the
-printer's own templates read. And every file has the reference's
-`;_SET_FAN_SPEED_CHANGING_LAYER` marker after each layer change. Positions
-are taken back by `extruder_offset` (0x2 on the P1 and X1). The
+printer's own templates read. A layer
+with nothing to lay is not counted among the print's. Positions are taken back by `extruder_offset` (0x2 on the P1 and X1). The
 timelapse G-code (`time_lapse_gcode`, dropped before) goes where the
 reference puts it: as the layer starts, or on a bed-slinger such as the A1
 before the first tower work of the layer, else once the first island with
@@ -3248,8 +3249,8 @@ Multi-filament printing is a first working version. Where parts of
 different filaments overlap, the higher-numbered filament has the overlap
 (the reference gives it to the later part). A plate's own settings in a
 project ("Customize current plate": its bed type, print sequence, vase
-mode, later layers' order) are laid over the project's for that plate's
-slice, as the reference lays a plate's config over the whole.
+mode, skirt's start, later layers' order) are laid over the project's for
+that plate's slice, as the reference lays a plate's config over the whole.
 
 Printing object by object (`print_sequence` "by object", the plate's own
 over the project's) prints each copy whole before the next starts

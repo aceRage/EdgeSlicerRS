@@ -3637,8 +3637,32 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             edge_infill::with_the_model(own, turned_at(at))
         };
         let hows: Vec<_> = (stages.iter().map(|stage| stage.infill.lightning_how())).collect();
+        // What each region's solid fill's filament fills, where that is not
+        // one for them all.
+        let solids: Vec<usize> = (keys.iter())
+            .map(|key| regions.features(*key).solid)
+            .collect();
+        let mut filled = std::collections::BTreeMap::new();
+        if solids.iter().any(|solid| *solid != solids[0]) {
+            for solid in &solids {
+                filled.entry(*solid).or_insert_with(|| {
+                    let mut on: Vec<Vec<ExPolygon>> = vec![Vec::new(); layers.len()];
+                    for (walls, _) in (walls_by.iter().zip(&solids)).filter(|(_, of)| *of == solid)
+                    {
+                        for (all, walls) in on.iter_mut().zip(walls) {
+                            all.extend(walls.infill.iter().cloned());
+                        }
+                    }
+                    std::sync::Arc::new(on)
+                });
+            }
+        }
+        let ground: Vec<_> = (solids.iter())
+            .filter_map(|solid| filled.get(solid).cloned())
+            .collect();
         let worth = edge_infill::worth_bridging(&anchored_by, &beneath, &over_infill)?
-            .with_lightning(hows.iter().map(Option::is_some).collect());
+            .with_lightning(hows.iter().map(Option::is_some).collect())
+            .with_ground(ground);
         let place = |point: Option<Point2>| {
             frame_of(&middles, &turned_by, point).unwrap_or(edge_infill::Frame {
                 origin: middle,

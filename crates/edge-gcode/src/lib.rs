@@ -743,11 +743,10 @@ fn pass(
     // writes nothing for a layer with no extruders (GCode.cpp
     // `process_layer`, "Nothing to extrude"; ToolOrdering.cpp gives a
     // layer extruders only for walls or fill it has): a pointed top can
-    // leave a layer whose slice is too small for any line. It still
-    // counts among the print's layers (`m_layer_count`, the zs of every
-    // object layer), and the layers after it are numbered as laid.
+    // leave a layer whose slice is too small for any line. It does not
+    // count among the print's layers either (`count_printed_layers`), so
+    // that the last layer's number is their count.
     // Printing object by object, every layer is written.
-    let total_layers = groups.len();
     if runs.is_empty() {
         let kept: Vec<bool> = (groups.iter())
             .map(|group| {
@@ -761,6 +760,7 @@ fn pass(
         let mut at = 0..;
         own.retain(|_| kept[at.next().unwrap_or(0)]);
     }
+    let total_layers = groups.len();
     // Where each filament is used for the last time, after which its tool
     // can be switched off. Object by object, never: another copy may need
     // it again, and the reference keeps every tool at its standby
@@ -1081,7 +1081,6 @@ fn pass(
         contoured: HashMap::new(),
         codes,
         layer_count: total_layers,
-        laid_layers: groups.len(),
         spiral_layer: false,
         object_layer: None,
         current_run: None,
@@ -2240,8 +2239,6 @@ struct Writer<'a> {
     /// calibration's per-layer values are spread over (GCode.cpp
     /// `m_layer_count`).
     layer_count: usize,
-    /// How many of those are written: a layer with nothing to lay is not.
-    laid_layers: usize,
     /// Whether the layer being laid is turned into a spiral
     /// (`spiral_mode`, GCode.cpp `spiral_vase_enable`): its loop is then
     /// not clipped short of its seam (`m_enable_loop_clipping`).
@@ -3004,7 +3001,7 @@ impl Writer<'_> {
         // The layers written, as the reference's processor counts them
         // in the file (GCodeProcessor.cpp, `m_layer_id`): a layer with
         // nothing to lay is not.
-        writeln!(self.out, "; total layer number: {}", self.laid_layers)?;
+        writeln!(self.out, "; total layer number: {}", self.layer_count)?;
         // A Bambu Lab printer's list of the copies it may skip, by number
         // (GCode.cpp `_do_export`, "; model label id: ").
         if self.labelling() == Some(Labelling::Bambu) {
@@ -4438,9 +4435,6 @@ impl Writer<'_> {
             self.mass_so_far();
             self.custom("layer_change_gcode", template)?;
         }
-        // Where the reference's cooling sets the layer's fan; a marker in
-        // the file, as there (GCode.cpp `process_layer`).
-        writeln!(self.out, ";_SET_FAN_SPEED_CHANGING_LAYER")?;
         // A calibration print's change at this layer, before the second
         // layer's things (GCode.cpp `process_layer`).
         if let Some(calibration) = &s.calibration {
@@ -4628,7 +4622,7 @@ impl Writer<'_> {
         // longest any region on the layer asks for.
         let last = match self.object_layer {
             Some((number, count)) => number + 1 == count,
-            None => index + 1 == self.laid_layers,
+            None => index + 1 == self.layer_count,
         };
         // One brought to the time all the layers are to take waits for that
         // instead, where it may (`even.rs`).
@@ -4676,7 +4670,7 @@ impl Writer<'_> {
         let doubled = self.spiral_layer
             && match self.object_layer {
                 Some((number, count)) => number + 1 == count,
-                None => index + 1 == self.laid_layers,
+                None => index + 1 == self.layer_count,
             };
         let start = clock::Start {
             tool: before.tool,

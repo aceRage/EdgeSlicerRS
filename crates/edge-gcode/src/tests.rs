@@ -1902,7 +1902,6 @@ fn start_gcode_leaves_the_nozzle_primed_so_the_first_move_retracts() {
         .nth(1)
         .unwrap()
         .lines()
-        .filter(|line| *line != ";_SET_FAN_SPEED_CHANGING_LAYER")
         .take(4)
         .collect();
     // Retract, cross at the height the start G-code left the nozzle at,
@@ -5703,8 +5702,8 @@ fn a_bambu_lab_printers_file_has_its_tags_settings_and_detectors() {
     let second = text.match_indices("; CHANGE_LAYER").nth(1).unwrap().0;
     assert!(at("M1003 S1") > second && at("M1003 S1") < at("; Z_HEIGHT: 0.6"));
     assert!(at("M1003 S0") < at("M981 S0 P20000") && at("M981 S0 P20000") < at("PRINT_END"));
-    // The marker where the reference sets each layer's fan.
-    assert_eq!(text.matches(";_SET_FAN_SPEED_CHANGING_LAYER").count(), 3);
+    // The reference's own marker for its cooling does not reach the file.
+    assert!(!text.contains("_SET_FAN_SPEED_CHANGING_LAYER"));
 }
 
 #[test]
@@ -6549,11 +6548,11 @@ fn the_farthest_point_prefers_the_outer_wall() {
 }
 
 #[test]
-fn a_layer_with_nothing_to_lay_is_not_written_but_still_counted() {
+fn a_layer_with_nothing_to_lay_is_neither_written_nor_counted() {
     // GCode.cpp `process_layer` writes nothing for a layer with no
     // extruders: a pointed top can leave one whose slice holds no line.
-    // It still counts among the print's layers (`m_layer_count`); the
-    // header counts the layers written.
+    // Nor does it count among the print's layers
+    // (`count_printed_layers`), whose last number is then their count.
     let loops = [wall(0.0, 0.0, 10.0, 0)];
     let [first] = one_layer(&loops, &[0..1], &[]);
     let second = Layer { z: 0.4, ..first };
@@ -6570,9 +6569,9 @@ fn a_layer_with_nothing_to_lay_is_not_written_but_still_counted() {
     let (text, _) = print(&[first, second, empty], &settings);
     assert_eq!(text.matches(";LAYER_CHANGE").count(), 2, "{text}");
     assert!(!text.contains(";Z:0.600"));
-    assert!(text.contains(";AT 1 OF 3"), "{text}");
+    assert!(text.contains(";AT 1 OF 2"), "{text}");
     assert!(text.contains("; total layer number: 2"));
-    assert!(text.contains("; total layers count = 3"));
+    assert!(text.contains("; total layers count = 2"));
 }
 
 #[test]
