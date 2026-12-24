@@ -1736,7 +1736,7 @@ Known gap: typed settings (values are text until a stage needs them).
   object on a raft counts, as there. Of 5108 projects at hand 28 were
   refused, 25 of them by the reference too, which stops at another error
   in one and arranges the last two further apart; where both have the
-  parts in one place no plate was refused here alone. Of 229 random plates
+  parts in one place no plate was refused here alone. Of 240 random plates
   of parts and rafts set close, all came out the same but one, a corner
   0.08 mm over a line. Not as the reference: any line of the tower counts,
   where it looks at the brim and a rib wall only and so passes a part that
