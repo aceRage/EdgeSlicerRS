@@ -1374,7 +1374,8 @@ Known gap: typed settings (values are text until a stage needs them).
   lines run along the top surface's own (`solid_infill_direction`, a
   quarter turn on every other layer, or `top_layer_direction` on every
   layer) turned by `ironing_angle`, or with `ironing_angle_fixed` at
-  that angle itself on every layer, and lie on a grid through the
+  that angle itself on every layer, and with the model where
+  `align_infill_direction_to_model` asks, and lie on a grid through the
   middle of their object. A filament's own `filament_ironing_flow`,
   `_spacing`, `_inset` and `_speed` are used in place of the process's
   where it sets them. Each filament irons its own share of a layer.
@@ -3697,7 +3698,9 @@ and is too narrow for two walls a side, such as lettering, has none laid
 round it. The last layer of an object is its own, not the plate's: one
 wall, fill over it by `top_bottom_infill_wall_overlap`, and the sparse
 fill left for `infill_combination` laid together, whatever stands higher
-beside it. `only_one_wall_bottom` does the same for a bottom surface above
+beside it. With a `sparse_infill_density` of 100% it is the solid fill
+inside that is laid once every few layers, thick (PrintObject.cpp
+`combine_infill`). `only_one_wall_bottom` does the same for a bottom surface above
 the first layer, and both kinds can be grown (see "Surfaces grown over
 what is beside them" below). Overhangs are measured as the reference
 measures them, at the same places (see "Walls over overhangs" below), walls

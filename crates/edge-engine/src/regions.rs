@@ -3946,6 +3946,44 @@ pub(crate) mod tests {
         );
     }
 
+    /// PrintObject.cpp `combine_infill`, `use_solid_infill`.
+    #[test]
+    fn a_solid_parts_fill_is_laid_for_two_layers_too() {
+        let cube = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]))
+        };
+        // The solid fill inside: its plastic, in mm³, by how high it is laid.
+        let laid = |combined: &str| -> [f64; 2] {
+            let process = format!(
+                r#"{{"sparse_infill_density": "100%", "layer_height": "0.2",
+                    "initial_layer_print_height": "0.2",
+                    "infill_combination": "{combined}"}}"#
+            );
+            let sliced = two_of(&cube, &[], &[], Vec::new(), Vec::new(), &process);
+            assert!(
+                !sliced
+                    .notes()
+                    .any(|note| note.contains("infill_combination"))
+            );
+            let mut by_height = [0.0; 2];
+            for path in sliced.fills_by.iter().flatten().flatten() {
+                if path.role == edge_extrusion::Role::SolidInfill {
+                    by_height[usize::from(path.flow.height > 0.3)] +=
+                        path.length_mm() * path.flow.mm3_per_mm();
+                }
+            }
+            by_height
+        };
+        let ([apart, none], [thin, thick]) = (laid("0"), laid("1"));
+        assert_eq!(none, 0.0);
+        assert!(thick > 10.0 * thin, "{thick} beside {thin}");
+        let together = thin + thick;
+        assert!(
+            (together / apart - 1.0).abs() < 0.02,
+            "{together} for {apart}"
+        );
+    }
+
     #[test]
     fn a_locked_zigzags_bands_keep_their_widths_where_two_layers_are_laid_as_one() {
         let cube = |x: f32| {

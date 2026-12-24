@@ -187,6 +187,11 @@ pub struct InfillSettings {
     /// `infill_combination_max_layer_height`): see
     /// [`crate::combine_infill`].
     pub combination: Option<f64>,
+    /// Whether what is laid so is the solid fill inside the part, all of
+    /// the inside being solid (a `sparse_infill_density` of 100%), and
+    /// then whether its pattern reaches into the walls as straight lines
+    /// joined at their ends do.
+    pub combines_solid: Option<bool>,
     /// Whether the fill keeps one direction on every layer rather than
     /// turning a quarter on each odd one: Z contouring's
     /// `zaa_dont_alternate_fill_direction`, which counts only with
@@ -477,6 +482,7 @@ impl Default for InfillSettings {
             graded: None,
             resolution: 0.01,
             combination: None,
+            combines_solid: None,
             steady_direction: false,
             sparse_turns: None,
             solid_turns: None,
@@ -1137,6 +1143,7 @@ impl InfillSettings {
         // together stays under the nozzle's bore, or under
         // `infill_combination_max_layer_height` where that is less (a
         // percentage of the bore; 0 is the bore).
+        let mut combines_solid = None;
         let combination = if flag("infill_combination", false)? {
             let nozzle = match FeatureLines::from_settings(settings)? {
                 // The finest that lays the walls or the fill inside them.
@@ -1162,14 +1169,12 @@ impl InfillSettings {
                 None => defaults.sparse_infill_density_percent,
             };
             if density >= 100.0 {
-                // There the reference lays the solid fill inside the part
-                // thick instead; not done here.
-                unsupported.push(
-                    "infill_combination at 100% sparse_infill_density: the solid fill is laid on every layer"
-                        .to_owned(),
-                );
-                None
-            } else if density > 0.0 {
+                combines_solid = Some(matches!(
+                    settings.text("internal_solid_infill_pattern"),
+                    None | Some("monotonic" | "rectilinear")
+                ));
+            }
+            if density > 0.0 {
                 Some(if most > 0.0 { most.min(nozzle) } else { nozzle })
             } else {
                 None
@@ -1292,6 +1297,7 @@ impl InfillSettings {
             },
             resolution: number("resolution", defaults.resolution)?,
             combination,
+            combines_solid,
             top_layer_direction: surface_direction("top_layer_direction")?,
             bottom_layer_direction: surface_direction("bottom_layer_direction")?,
             steady_direction: steady_direction(settings)?,
@@ -1879,14 +1885,15 @@ impl InfillSettings {
             self.line(Feature::InnerWall, layer_height)?,
             self.line(Feature::SolidInfill, layer_height)?,
         );
-        let reach = match self.pattern {
+        let reaches = self.combines_solid.unwrap_or(matches!(
+            self.pattern,
             Pattern::Lines
-            | Pattern::Grid
-            | Pattern::LateralLattice
-            | Pattern::Honeycomb
-            | Pattern::LateralHoneycomb => 1.5,
-            _ => 0.5,
-        };
+                | Pattern::Grid
+                | Pattern::LateralLattice
+                | Pattern::Honeycomb
+                | Pattern::LateralHoneycomb
+        ));
+        let reach = if reaches { 1.5 } else { 0.5 };
         let clearance = (0.5 * wall.scaled_width() as f32
             + reach as f32 * solid.scaled_width() as f32) as Coord;
         let spacing = solid.scaled_spacing() as f64;
@@ -2684,15 +2691,18 @@ mod tests {
                 .combination,
             Some(0.4)
         );
-        // Off, or no sparse fill: nothing. Solid: said.
+        // Off, or no sparse fill: nothing.
         assert_eq!(read("{}").combination, None);
         assert_eq!(
             read(r#"{"infill_combination": "1", "sparse_infill_density": "0%"}"#).combination,
             None
         );
         let solid = read(r#"{"infill_combination": "1", "sparse_infill_density": "100%"}"#);
-        assert_eq!(solid.combination, None);
-        assert!(solid.unsupported[0].starts_with("infill_combination"));
+        assert_eq!(
+            (solid.combination, solid.combines_solid),
+            (Some(0.4), Some(true))
+        );
+        assert!(solid.unsupported.is_empty());
         // A thick line keeps its width.
         let thick = read("{}").sparse_flow(0.4).unwrap();
         assert_eq!((thick.width, thick.height), (0.45, 0.4));
@@ -2707,6 +2717,18 @@ mod tests {
             gyroid.combination_clearance(0.2).unwrap().0,
             edge_geom::scaled(0.45)
         );
+        // By the solid fill's pattern where that is what is laid thick.
+        for (pattern, off) in [("monotonic", 0.9), ("monotonicline", 0.45)] {
+            let solid = read(&format!(
+                r#"{{"sparse_infill_pattern": "gyroid", "infill_combination": "1",
+                    "sparse_infill_density": "100%",
+                    "internal_solid_infill_pattern": "{pattern}"}}"#
+            ));
+            assert_eq!(
+                solid.combination_clearance(0.2).unwrap().0,
+                edge_geom::scaled(off)
+            );
+        }
     }
 
     #[test]

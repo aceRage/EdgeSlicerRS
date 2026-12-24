@@ -224,20 +224,34 @@ fn ironing_turns_with_the_solid_fill_a_template_turns() {
     assert_eq!(direction(&top, 3), 30.0);
 }
 
+/// Fill.cpp `make_ironing` with `align_infill_direction_to_model`: by how
+/// far the object is turned, a direction of its own too.
 #[test]
-fn what_ironing_does_not_follow_is_said_only_when_something_is_ironed() {
-    let asked = r#""align_infill_direction_to_model": "1""#;
-    let on = read(&format!(r#"{{"ironing_type": "top", {asked}}}"#)).unwrap();
-    assert_eq!(on.unsupported.len(), 1, "{:?}", on.unsupported);
-    assert!(on.unsupported[0].starts_with("align_infill_direction_to_model"));
-    let off = read(&format!(r#"{{"ironing_type": "no ironing", {asked}}}"#)).unwrap();
-    assert!(off.unsupported.is_empty());
-    assert!(
-        read(r#"{"ironing_type": "top"}"#)
-            .unwrap()
-            .unsupported
-            .is_empty()
-    );
+fn lines_turn_with_the_model() {
+    let areas = [block(0.0, 0.0, 20.0, 20.0)];
+    for set in ["", r#", "ironing_angle_fixed": "1""#] {
+        let own = read(&format!(
+            r#"{{"ironing_type": "top", "ironing_angle": "10"{set}}}"#
+        ))
+        .unwrap()
+        .for_filament(1, 0.2);
+        let runs = |turned: f64| {
+            let origin = |_: &ExPolygon| (Point2::from_mm(10.0, 10.0), turned);
+            let lines = iron(&areas, 0, &own, &origin, 1).unwrap();
+            let longest = (lines.iter().flat_map(|line| line.points.windows(2)))
+                .map(|pair| {
+                    (
+                        (pair[1].x - pair[0].x) as f64,
+                        (pair[1].y - pair[0].y) as f64,
+                    )
+                })
+                .max_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)))
+                .unwrap();
+            longest.1.atan2(longest.0).to_degrees().rem_euclid(180.0)
+        };
+        let further = (runs(30_f64.to_radians()) - runs(0.0)).rem_euclid(180.0);
+        assert!((further - 30.0).abs() < 0.1, "{further}");
+    }
 }
 
 #[test]
