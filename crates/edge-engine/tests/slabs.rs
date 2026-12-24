@@ -999,6 +999,75 @@ fn a_supports_thin_layers_and_chosen_filaments_go_to_a_nozzle_that_lays_them() {
     assert!(found.iter().any(|one| one.1 == 1 && !one.2));
 }
 
+/// Supports no filament is chosen for ask for none: with the walls and fill
+/// of the 0.4's object flushed into, no change is made to it for its
+/// supports' bodies alone. The 0.8 lays their lines, as wide as they were
+/// made, where it lays them so thin; the dense layers are planned for the
+/// 0.4 and stay in it.
+#[test]
+fn no_change_is_made_for_a_supports_body_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_shelves(dir.path(), 3.2);
+    let second = model.objects()[1].id();
+    let into = [("flush_into_objects".into(), Some("1".into()))];
+    model.set_object_settings(None, second, &into).unwrap();
+    for (least, lays) in [("0.16", true), ("0.24", false)] {
+        let set = format!(
+            r#"{{"enable_support": "1", "support_type": "normal(auto)",
+                "min_layer_height": ["0.08", "{least}"]}}"#
+        );
+        let found = supports_of(&sliced(&model, &set).unwrap());
+        let of = |tool: u32, dense: bool, thin: bool| -> f64 {
+            (found.iter())
+                .filter(|one| {
+                    one.0 > 0.3 && one.1 == tool && one.2 == dense && (one.3 < 0.21) == thin
+                })
+                .map(|one| one.5)
+                .sum()
+        };
+        assert_eq!(of(0, false, true) > 1.0, lays, "{found:?}");
+        assert_eq!(of(1, false, true) > 1.0, !lays, "{found:?}");
+        assert!(of(0, false, false) > 10.0 && of(1, true, true) > 1.0);
+        for one in found.iter().filter(|one| one.0 > 0.3 && one.3 < 0.21) {
+            assert!((one.4 - 0.42).abs() < 1e-6, "{one:?}");
+        }
+    }
+}
+
+/// The body's stripes in woven layers are never in the dense layers'
+/// filament, also where the walls and fill of the object they are for were
+/// flushed into: on those layers a change is made for them.
+#[test]
+fn the_stripes_of_woven_layers_take_no_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_shelves(dir.path(), 3.2);
+    let into = [("flush_into_objects".into(), Some("1".into()))];
+    for at in 0..2 {
+        let object = model.objects()[at].id();
+        model.set_object_settings(None, object, &into).unwrap();
+    }
+    let set = r#"{"enable_support": "1", "support_type": "normal(auto)",
+        "support_interface_filament": "1", "support_interface_top_layers": "4",
+        "support_interface_interlock": "1"}"#;
+    let found = supports_of(&sliced(&model, set).unwrap());
+    // The contact is on the layer that ends at 3.0 mm, and two are woven
+    // under it.
+    for woven in [2.6, 2.8] {
+        let body = |tool: u32| -> f64 {
+            (found.iter())
+                .filter(|one| (one.0 - woven).abs() < 1e-6 && one.1 == tool && !one.2)
+                .map(|one| one.5)
+                .sum()
+        };
+        assert!(
+            body(0) == 0.0 && body(1) > 1.0,
+            "{woven}: {} {}",
+            body(0),
+            body(1)
+        );
+    }
+}
+
 /// Each object stands on a raft from its own nozzle, but where a layer of
 /// it is higher than that lays: the 0.4's at most 0.28 mm.
 #[test]

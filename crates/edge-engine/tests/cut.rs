@@ -441,6 +441,68 @@ fn benchy() -> Model {
 }
 
 #[test]
+fn ordinary_models_are_closed_where_their_section_crosses_itself() {
+    // Planes at which a loop of the section crosses itself by a hair, or is
+    // a sliver turned over by one.
+    let turn = |normal: [f64; 3], at: [f64; 3]| {
+        let along = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+        let z = normal.map(|n| n / along);
+        let cross = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|k| {
+                a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3]
+            })
+        };
+        let y = if z[0].abs() < 0.6 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let x = cross(y, z);
+        let along = x.iter().map(|n| n * n).sum::<f64>().sqrt();
+        let x = x.map(|n| n / along);
+        let axes = [x, cross(z, x), z];
+        let dot = |a: [f64; 3]| (0..3).map(|k| a[k] * at[k]).sum::<f64>();
+        Transform {
+            rows: std::array::from_fn(|row| {
+                std::array::from_fn(|k| if row < 3 { axes[k][row] } else { -dot(axes[k]) })
+            }),
+        }
+    };
+    for (file, object, part, normal, at) in CROSSED {
+        let model = Model::open(&reference(&format!("resources/handy_models/{file}"))).unwrap();
+        let mesh = &model.objects()[object].shape().parts()[part].mesh;
+        let to = turn(normal, at);
+        let made = cut::cut(mesh, &to, [0.0, 0.0], &Transform::IDENTITY);
+        assert_eq!(made.open, 0, "{file} {normal:?}");
+        let halves = [&made.upper.mesh, &made.lower.mesh];
+        assert!(halves.iter().all(|half| cut::is_closed(half)), "{file}");
+        let volume: f64 = halves.iter().map(|half| half.signed_volume()).sum();
+        let whole = mesh.signed_volume();
+        assert!((volume - whole).abs() < 1e-5 * whole, "{file}: {volume}");
+    }
+}
+
+/// Model, object, part, the plane's normal and a point on it.
+type Crossed = (&'static str, usize, usize, [f64; 3], [f64; 3]);
+const CROSSED: [Crossed; 3] = [
+    (
+        "3DBenchy.3mf",
+        0,
+        0,
+        [1.0, 0.0, 0.0],
+        [-6.555_500_030_517_578, 0.0, 0.0],
+    ),
+    (
+        "3DBenchy.3mf",
+        0,
+        0,
+        [0.15295418013176276, 0.4400365040515214, -0.3988830673005148],
+        [20.805428740282174, 2.270103646424225, -2.807928843881797],
+    ),
+    ("OrcaBadge.3mf", 1, 0, [0.0, 0.0, 1.0], [0.0, 0.0, -0.5]),
+];
+
+#[test]
 fn the_benchy_cut_through_its_cabin_and_at_slants() {
     let base = benchy();
     let copy = base.objects()[0].copies()[0].id();

@@ -22,7 +22,10 @@
 //!   triangulated with no corner but those loops' own, every one of them
 //!   used, so each cap edge is a cut edge run the other way;
 //! - no triangle of no area is made: a split never puts three corners on a
-//!   line, and the cap's ears are taken only where they turn.
+//!   line, and the cap's ears are taken only where they turn. Only a cap
+//!   whose outline crosses itself by a hair, or is no wider than one, can
+//!   have triangles as thin, or turned over: it is laid all the same, since
+//!   an open half is worse (`crate::earcut`).
 //!
 //! What it does not close: where the cut opens a chain of edges that does
 //! not come round (a mesh that was open where the plane crosses it), no cap
@@ -555,6 +558,10 @@ fn cap(points: &[[f64; 3]], edges: &[(u32, u32)]) -> (Vec<[u32; 3]>, usize) {
     };
     let mut outlines: Vec<(Vec<u32>, f64, Vec<Vec<u32>>)> = Vec::new();
     let mut holes: Vec<Vec<u32>> = Vec::new();
+    // Loops with no area, and those turned the wrong way in no outline: a
+    // sliver's two sides that cross by a hair, or a shell inside out. Each
+    // is capped by itself the way it is turned, or the halves would be open.
+    let mut alone: Vec<Vec<u32>> = Vec::new();
     for ring in loops {
         let a = area(&ring);
         if a > 0.0 {
@@ -562,7 +569,7 @@ fn cap(points: &[[f64; 3]], edges: &[(u32, u32)]) -> (Vec<[u32; 3]>, usize) {
         } else if a < 0.0 {
             holes.push(ring);
         } else {
-            open += 1;
+            alone.push(ring);
         }
     }
     for hole in holes {
@@ -589,15 +596,23 @@ fn cap(points: &[[f64; 3]], edges: &[(u32, u32)]) -> (Vec<[u32; 3]>, usize) {
             .map(|(at, _)| at);
         match home {
             Some(at) => outlines[at].2.push(hole),
-            None => open += 1,
+            None => alone.push(hole),
         }
     }
     let mut triangles = Vec::new();
     for (outline, _, holes) in &outlines {
-        let before = triangles.len();
         if !crate::earcut::triangulate(outline, holes, &xy, &mut triangles) {
-            triangles.truncate(before);
             open += 1;
+        }
+    }
+    for ring in &alone {
+        let back: Vec<u32> = ring.iter().rev().copied().collect();
+        let before = triangles.len();
+        if !crate::earcut::triangulate(&back, &[], &xy, &mut triangles) {
+            open += 1;
+        }
+        for t in &mut triangles[before..] {
+            t.swap(1, 2);
         }
     }
     (triangles, open)
