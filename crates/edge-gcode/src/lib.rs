@@ -2334,6 +2334,9 @@ impl<'a> Laid<'a> {
 /// can be laid out once to see how long it takes and then again, slower.
 #[derive(Clone, Debug, Default)]
 struct State {
+    /// How much of the brim being laid is laid, where its object says so
+    /// itself (`Plate::brim_flow`).
+    brim_flow: Option<f64>,
     /// Where the nozzle is, once it has been anywhere.
     position: Option<Point2>,
     /// Where the writer last had it, in the file's coordinates, for the
@@ -5826,6 +5829,8 @@ impl Writer<'_> {
         // skirt, and from a brim, the move to whatever is printed
         // next goes straight (`disable_once`).
         let mut before = None;
+        // How far out the skirt's loop before was.
+        let mut skirt: Option<usize> = None;
         for around in loops {
             let points = &around.polygon.points;
             if points.len() < 3 {
@@ -5836,15 +5841,26 @@ impl Writer<'_> {
                 self.state.routing.straight_once |= self.state.first_layer;
             }
             before = Some(around.role);
-            // Skirt and brim start wherever is nearest.
+            // Skirt and brim start wherever is nearest, but for the first
+            // loop of a skirt on the first layer, which has been turned to
+            // start where `skirt_start_angle` says (GCode.cpp
+            // `generate_skirt`).
+            let begins = around.role == Role::Skirt
+                && self.state.first_layer
+                && skirt.is_none_or(|depth| around.depth >= depth);
+            skirt = (around.role == Role::Skirt).then_some(around.depth);
             let (edge, start) = match self.state.position {
-                Some(at) => seam::project(points, at),
-                None => (0, points[0]),
+                Some(at) if !begins => seam::project(points, at),
+                _ => (0, points[0]),
             };
+            self.state.brim_flow = (self.all.first())
+                .filter(|_| around.role == Role::Brim)
+                .and_then(|first| first.plate.brim_flow_of(around));
             let mut path = seam::open_at(points, edge, start);
             seam::clip_end(&mut path, self.settings.seam_gap);
             self.path(&path, around.role, &around.flow, false, true)?;
         }
+        self.state.brim_flow = None;
         self.state.routing.straight_once |= match before {
             Some(Role::Skirt) => self.state.first_layer,
             Some(_) => true,
@@ -5859,14 +5875,19 @@ impl Writer<'_> {
     /// supports' (GCode.cpp `extrude_support` reads `support_speed` and
     /// the rest from the object's config).
     fn support(&mut self, layer: &Layer<'_>, chosen: impl Fn(usize) -> bool) -> io::Result<()> {
-        let mut by: Vec<(Option<usize>, Vec<&ExtrusionPath>)> = Vec::new();
+        // A stretch of brim, laid with them, is its object's own way too.
+        type Way = (Option<usize>, Option<f64>);
+        let mut by: Vec<(Way, Vec<&ExtrusionPath>)> = Vec::new();
         for (at, line) in layer
             .support
             .iter()
             .enumerate()
             .filter(|(at, _)| chosen(*at))
         {
-            let own = layer.support_own.get(at).copied().flatten();
+            let brim_flow = (self.all.first())
+                .filter(|_| line.role == Role::Brim)
+                .and_then(|first| first.plate.brim_flow_at(line));
+            let own = (layer.support_own.get(at).copied().flatten(), brim_flow);
             match by.iter_mut().find(|(theirs, _)| *theirs == own) {
                 Some((_, lines)) => lines.push(line),
                 None => by.push((own, vec![line])),
@@ -5874,11 +5895,13 @@ impl Writer<'_> {
         }
         self.state.routing.kind = Kind::Support;
         let tool = self.settings;
-        for (own, lines) in by {
+        for ((own, brim_flow), lines) in by {
             if let Some(own) = own.and_then(|at| self.regions.get(at)) {
                 self.settings = own;
             }
+            self.state.brim_flow = brim_flow;
             let laid = self.lines(&lines, layer.support_islands);
+            self.state.brim_flow = None;
             self.settings = tool;
             laid?;
         }
@@ -8018,7 +8041,7 @@ impl Writer<'_> {
             Role::BottomOverSupport => s.over_support_flow,
             Role::OverSupportPerimeter => s.over_support_flow,
             Role::InternalBridge => s.internal_bridge_flow,
-            Role::Brim => s.brim_flow_ratio,
+            Role::Brim => self.state.brim_flow.unwrap_or(s.brim_flow_ratio),
             _ => 1.0,
         };
         flow.mm3_per_mm() * s.filament_flow_ratio * s.print_flow_ratio * share
@@ -8715,7 +8738,7 @@ impl Writer<'_> {
                 s.over_support_flow * sloping.as_ref().map_or(1.0, |sloping| sloping.flow)
             }
             Role::InternalBridge => s.internal_bridge_flow,
-            Role::Brim => s.brim_flow_ratio,
+            Role::Brim => self.state.brim_flow.unwrap_or(s.brim_flow_ratio),
             _ => sloping.as_ref().map_or(1.0, |sloping| sloping.flow),
         };
         // On a line contoured in height the move climbs or falls as it

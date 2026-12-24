@@ -5664,9 +5664,34 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .into(),
         );
     }
+    // The objects' places in the order the file labels their copies in.
+    let mut labelled: Vec<usize> = (0..own_brims.len()).collect();
+    if instance_labels.len() == labelled.len() {
+        labelled.sort_by_key(|at| (instance_labels[*at].object, instance_labels[*at].copy));
+    }
+    // A skirt starts where the object says that it goes round, the first of
+    // them where there are more: of a skirt round everything the first on the
+    // plate (GCode.cpp `process_layer`, `layer.object()`), or the first
+    // printed, object by object.
+    let begins_at = |copies: &[usize]| -> Option<f64> {
+        let place = |label: usize| labelled.get(label).copied();
+        let first = match (&sequence, copies) {
+            (Some(sequence), []) => sequence.first().and_then(|first| place(*first)),
+            (_, copies) => {
+                (labelled.iter().copied()).find(|place| copies.is_empty() || copies.contains(place))
+            }
+        };
+        (own_brims.get(first.unwrap_or(0))?.as_ref()).map(|own| own.skirt_start_angle)
+    };
     let skirts: Vec<Vec<ExtrusionLoop>> = (rounds.iter())
-        .map(|(_, points)| match has_skirt {
-            true => edge_adhesion::skirt(points.iter().copied(), &skirt_like, first_height),
+        .map(|(copies, points)| match has_skirt {
+            true => {
+                let like = AdhesionSettings {
+                    skirt_start_angle: begins_at(copies).unwrap_or(skirt_like.skirt_start_angle),
+                    ..skirt_like.clone()
+                };
+                edge_adhesion::skirt(points.iter().copied(), &like, first_height)
+            }
             false => Ok(Vec::new()),
         })
         .collect::<Result<_, _>>()?;
@@ -5698,6 +5723,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         objects.iter().collect()
     };
     plate_facts.labels = object_labels(&meshes, &instance_labels, &lifts, &settings)?;
+    plate_facts.brim_flow = brim_flows(&labelled, &own, &settings)?;
     plate_facts.tower_at = Some(Point2::from_mm(tower_settings.x, tower_settings.y));
     plate_facts.nozzles = nozzles;
     plate_facts.named = Some((plate + 1, plate_name));
@@ -6331,6 +6357,7 @@ fn plate_facts(
     };
     Ok(edge_gcode::Plate {
         labels: Vec::new(),
+        brim_flow: Vec::new(),
         tower_at: None,
         by_object: Vec::new(),
         nozzles: None,
@@ -6414,6 +6441,31 @@ fn object_labels(
         });
     }
     Ok(out)
+}
+
+/// How much of its brim each copy lays, by its label (`labelled`, the
+/// objects' places in the labels' order), where an object sets a
+/// `brim_flow_ratio` of its own; empty where none does.
+fn brim_flows(
+    labelled: &[usize],
+    own: &[crate::OwnObject],
+    settings: &Settings,
+) -> Result<Vec<f64>, Failure> {
+    let ratio = |settings: &Settings| -> Result<f64, Failure> {
+        Ok(settings.float("brim_flow_ratio")?.unwrap_or(1.0))
+    };
+    let plate = ratio(settings)?;
+    let flows = (labelled.iter())
+        .map(|at| {
+            (own.iter().find(|own| own.object == *at))
+                .and_then(|own| crate::regions::object_brim(settings, own))
+                .map_or(Ok(plate), |theirs| ratio(&theirs))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match flows.iter().all(|flow| *flow == plate) {
+        true => Vec::new(),
+        false => flows,
+    })
 }
 
 /// One object's first layer, as a sliced file's boxes give it.
