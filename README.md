@@ -513,6 +513,17 @@ Working:
   is resized as a whole and each filament keeps its share of it. Not
   used on a plate with colour painted on it, and a note says so: the
   reference leaves out the painted object only.
+- What the plastic shrinks as it cools (`filament_shrink` across the bed,
+  `filament_shrinkage_compensation_z` upwards): every copy is made larger
+  by as much before anything is measured or cut, about its own middle and
+  the bed, with what is painted on it, its cuts, its ranges of heights and
+  its brim ears (`crate::shrinkage`; PrintApply.cpp
+  `print_objects_from_model_object`). As in the reference it takes
+  filaments that shrink alike: where those that print do not, nothing is
+  made larger and a note says so. The reference grows a copy about its
+  object's origin, so one whose origin is off its middle moves by as much
+  of that offset, and leaves brim ears set by hand where they were
+  (Brim.cpp), beside the corners they were set for.
 - Polyholes (`hole_to_polyhole`): a round hole that runs up through
   the part is walled as a polygon of few sides with its flats on the
   circle, so the hole prints the size it is drawn (PrintObject.cpp

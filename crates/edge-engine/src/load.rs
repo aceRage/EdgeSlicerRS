@@ -832,6 +832,116 @@ impl Standing<'_> {
     }
 }
 
+impl Standing<'_> {
+    /// Makes every copy larger, across the bed about its own middle, which
+    /// stays where it is, and upwards about the bed (Geometry.cpp
+    /// `get_matrix_with_applied_shrinkage_compensation`): the models with
+    /// what is painted on them, cut out of them and set for heights of
+    /// them. `bare` is the middle of a model that is no object's.
+    pub(crate) fn stretch(self, by: crate::shrinkage::Stretch, bare: [f64; 2]) {
+        let crate::shrinkage::Stretch { across, up } = by;
+        let middles: Vec<[f64; 2]> = (self.objects.iter().enumerate())
+            .map(|(at, mesh)| match (self.middles.get(at), mesh.bounds()) {
+                (Some(middle), _) => middle.map(|units| units as f64 / 1e6),
+                (None, Some((lo, hi))) => {
+                    [0, 1].map(|c| (f64::from(lo[c]) + f64::from(hi[c])) / 2.0)
+                }
+                (None, None) => bare,
+            })
+            .collect();
+        let of = |object: Option<usize>| {
+            (object.and_then(|at| middles.get(at)).copied()).unwrap_or(bare)
+        };
+        let corner = |corner: &mut [f32; 3], middle: [f64; 2]| {
+            for c in 0..2 {
+                corner[c] = (middle[c] + (f64::from(corner[c]) - middle[c]) * across) as f32;
+            }
+            corner[2] = (f64::from(corner[2]) * up) as f32;
+        };
+        let meshes = |meshes: &mut dyn Iterator<Item = &mut Mesh>, middle: [f64; 2]| {
+            for vertex in meshes.flat_map(|mesh| &mut mesh.vertices) {
+                corner(vertex, middle);
+            }
+        };
+        let triangles = |triangles: &mut dyn Iterator<Item = &mut edge_mesh::Triangle>,
+                         middle: [f64; 2]| {
+            for vertex in triangles.flatten() {
+                corner(vertex, middle);
+            }
+        };
+        for body in self.bodies {
+            let middle = of(body.object);
+            let solids = std::iter::once(&mut body.solid).chain(body.negative.as_mut());
+            meshes(&mut { solids }, middle);
+            for cut in body.cut.iter_mut().chain(&mut body.negative_cut) {
+                cut.stretch(across, up);
+            }
+        }
+        for (at, mesh) in self.objects.iter_mut().enumerate() {
+            meshes(&mut std::iter::once(mesh), of(Some(at)));
+        }
+        for (at, mesh) in self.negatives.iter_mut().enumerate() {
+            meshes(&mut std::iter::once(mesh), of(Some(at)));
+        }
+        for (at, ears) in self.brim_ears.iter_mut().enumerate() {
+            let middle = of(Some(at)).map(|mm| mm * 1e6);
+            for ear in ears {
+                let moved =
+                    |at: i64, middle: f64| (middle + (at as f64 - middle) * across).round() as i64;
+                ear.at.x = moved(ear.at.x, middle[0]);
+                ear.at.y = moved(ear.at.y, middle[1]);
+            }
+        }
+        for (at, object) in self.parts.iter_mut().enumerate() {
+            let middle = of(Some(at));
+            meshes(&mut object.parts.iter_mut(), middle);
+            let seams = object.enforcers.iter_mut().chain(&mut object.blockers);
+            triangles(&mut { seams }, middle);
+        }
+        for object in self.own {
+            let middle = of(Some(object.object));
+            let volumes = object.volumes.iter_mut().map(|volume| &mut volume.mesh);
+            meshes(&mut volumes.chain([&mut object.solid]), middle);
+            for cut in object.volumes.iter_mut().filter_map(|own| own.cut.as_mut()) {
+                cut.stretch(across, up);
+            }
+            triangles(
+                &mut object.support_paint.iter_mut().map(|(at, _)| at),
+                middle,
+            );
+            // Heights are the model's (Slicing.cpp `generate_object_layers`,
+            // PrintApply.cpp `LayerRanges::assign`); how thick the layers
+            // are is not.
+            object.bottom *= up;
+            for range in &mut object.ranges {
+                range.min_z *= up;
+                range.max_z *= up;
+            }
+            for height in object
+                .layer_height_profile
+                .iter_mut()
+                .flat_map(|own| own.iter_mut().step_by(2))
+            {
+                *height *= up;
+            }
+        }
+        for object in self.painted {
+            let middle = of(object.object);
+            meshes(
+                &mut object.parts.iter_mut().chain(&mut object.negative),
+                middle,
+            );
+            triangles(
+                &mut object.facets.iter_mut().map(|facet| &mut facet.corners),
+                middle,
+            );
+            for cut in object.part_cuts.iter_mut().chain(&mut object.negative_cut) {
+                cut.stretch(across, up);
+            }
+        }
+    }
+}
+
 fn shift_triangles<'a>(
     triangles: impl Iterator<Item = &'a mut edge_mesh::Triangle>,
     x: f64,

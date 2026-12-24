@@ -117,9 +117,6 @@ const SILENT: &[Silent] = &[
     // Geometry.
     // PrintObjectSlice.cpp l.319.
     silent("enable_order_independent_overlap_carving", Is("0")),
-    // PrintApply.cpp l.1476: the model scaled in XY, and in Z.
-    silent("filament_shrink", Is("100%")),
-    silent("filament_shrinkage_compensation_z", Is("100%")),
     // PrintObjectSlice.cpp l.198.
     silent("slicing_mode", Is("regular")),
     // FDMHollowing.cpp.
@@ -611,7 +608,7 @@ mod tests {
         assert!(said.is_empty(), "{said:?}");
         // Turned off in other words, nothing either.
         let off = Settings::from_json(
-            r#"{"z_offset": "0.0", "filament_shrink": ["100", "100%"],
+            r#"{"z_offset": "0.0",
                 "bottom_layer_direction": "-3", "curved_tops_enabled": "false",
                 "mixed_filament_definitions": "\"\"",
                 "prime_volume_mode": "Saving"}"#,
@@ -659,7 +656,7 @@ mod tests {
     #[test]
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
-            r#"{"filament_shrink": ["100%", "98%"],
+            r#"{"slicing_mode": "even_odd",
                 "prime_volume_mode": "Fast", "stabilizer_supports": "auto",
                 "mixed_filament_definitions": "1,2 first\nline and second"}"#,
         )
@@ -668,7 +665,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                "filament_shrink \"98%\": not followed; the print is made as if it were \"100%\"",
+                "slicing_mode \"even_odd\": not followed; the print is made as if it were \"regular\"",
                 "prime_volume_mode \"Fast\": not followed; the print is made as if it were \"Default\"",
                 "mixed_filament_definitions \"1,2 first…\": not followed; the print is made as if it were \"\"",
                 "stabilizer_supports \"auto\": not followed; the print is made as if it were \"off\"",
@@ -682,7 +679,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(followed.notes_on("slow_down").count(), 0);
-        assert_eq!(followed.notes_on("filament_shrink").count(), 1);
+        assert_eq!(followed.notes_on("slicing_mode").count(), 1);
         // Looking does not count as reading: what a slice reads is how the
         // desktop app tells a setting that changes nothing.
         let reads = edge_config::Reads::default();
