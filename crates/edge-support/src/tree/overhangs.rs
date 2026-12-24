@@ -16,7 +16,7 @@ use crate::{Job, SupportError};
 
 /// SupportOverhangDetect.cpp `tree_support_extrudable`: the part of a layer
 /// at least a line wide.
-fn extrudable(slices: &[ExPolygon], width: Coord) -> Result<Polys, SupportError> {
+pub(crate) fn extrudable(slices: &[ExPolygon], width: Coord) -> Result<Polys, SupportError> {
     let wide = edge_clip::offset2(slices, -width / 2, width, Join::MITER)?;
     intersection(slices, &wide)
 }
@@ -32,7 +32,7 @@ fn size(regions: &[ExPolygon]) -> (Coord, Coord) {
 /// Whether some point lies further than `limit` from every corner of
 /// some regions. The reference measures a cantilever this way, to the
 /// nearest corner (`MultiPoint::distance_to`), not to the nearest edge.
-fn reaches_beyond(points: &[Point2], regions: &[ExPolygon], limit: f64) -> bool {
+pub(crate) fn reaches_beyond(points: &[Point2], regions: &[ExPolygon], limit: f64) -> bool {
     let corners: Vec<Point2> = regions
         .iter()
         .flat_map(ExPolygon::rings)
@@ -50,6 +50,13 @@ fn reaches_beyond(points: &[Point2], regions: &[ExPolygon], limit: f64) -> bool 
 /// For each slice of a layer, the slices of the layer below it meets and
 /// the box round where they meet.
 type Meets = Vec<Vec<(usize, [Coord; 4])>>;
+
+/// `support_threshold_angle` as trees take it, in radians
+/// (SupportOverhangDetect.cpp `tree_support_threshold_angle`).
+pub(crate) fn threshold(angle: f64) -> f64 {
+    let degrees = if angle > 1e-4 { angle + 1.0 } else { 30.0 };
+    degrees.min(89.0).to_radians()
+}
 
 /// A group of overhangs that touch from layer to layer.
 struct Cluster {
@@ -96,13 +103,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
     let ground = job.ground();
     let width = settings.line_width.resolve(settings.nozzle_diameter);
     let width_scaled = scaled(width);
-    let threshold = if settings.threshold_angle > 1e-4 {
-        settings.threshold_angle + 1.0
-    } else {
-        30.0
-    }
-    .min(89.0)
-    .to_radians();
+    let threshold = threshold(settings.threshold_angle);
     let length_well_supported = scaled(6.0);
     let sharp_tail_max_height = 16.0;
 

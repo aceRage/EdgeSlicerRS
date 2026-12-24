@@ -207,3 +207,30 @@ fn getting_ready_counts_in_the_time_said_not_in_the_file() {
     assert!((longer - plain - 600.0).abs() < 1e-6, "{plain} {longer}");
     assert_eq!(still, said);
 }
+
+#[test]
+fn an_object_that_needs_supports_and_has_none_is_said() {
+    let model = |boxes: &[[[f32; 3]; 2]]| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("part.stl");
+        let soup = boxes.iter().flat_map(|[low, high]| cuboid(*low, *high));
+        let mesh = Mesh::from_triangle_soup(soup.collect::<Vec<_>>());
+        std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+        Model::open(&path).unwrap()
+    };
+    let needs = |why| {
+        vec![Warning::NeedsSupport {
+            name: "part.stl".into(),
+            why,
+        }]
+    };
+    let post = [[130.0, 130.0, 0.0], [140.0, 140.0, 4.0]];
+    // A slab over the post, 4 mm out, then 9 mm.
+    let out = |by: f32| [[130.0, 130.0, 3.0], [140.0 + by, 140.0, 4.0]];
+    assert_eq!(warned(&model(&[post, out(4.0)]), "{}"), []);
+    let far = model(&[post, out(9.0)]);
+    assert_eq!(warned(&far, "{}"), needs(edge_support::Need::Cantilever));
+    assert_eq!(warned(&far, r#"{"enable_support": "1"}"#), []);
+    let floating = model(&[post, [[150.0, 130.0, 2.0], [155.0, 135.0, 4.0]]]);
+    assert_eq!(warned(&floating, "{}"), needs(edge_support::Need::Floating));
+}

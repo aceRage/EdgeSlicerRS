@@ -471,7 +471,10 @@ Working:
   an object got no line, or one wider than the model, and what would print
   them thinner (`edge-perimeter`'s `thin`; from 5 mm in all, as
   ThinFeatures.cpp); and on how many layers support is laid inside the object
-  it holds up (`warnings.rs`; SupportOverlapCheck.cpp). By the settings
+  it holds up (`warnings.rs`; SupportOverlapCheck.cpp). Of an object printed
+  without supports it is said when something of it starts in mid-air or
+  reaches more than 6 mm out over nothing (`edge-support`'s `need`;
+  PrintObject.cpp `is_support_necessary`). By the settings
   alone, as Print.cpp `validate` (`plate_warnings.rs`): support enforcers
   with supports off; acceleration, jerk or junction deviation above the
   printer's own limits, and a jerk of 1; filaments of different diameters on

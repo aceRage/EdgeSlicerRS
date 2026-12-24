@@ -552,6 +552,22 @@ pub(crate) fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> u
         .unwrap_or(0)
 }
 
+/// The islands of each layer by the object each belongs to ([`owner_of`]).
+fn islands_by_object(
+    layers: &[&[ExPolygon]],
+    objects: &[(Point2, Point2, Point2)],
+) -> Vec<Vec<Vec<ExPolygon>>> {
+    let mut by = vec![vec![Vec::new(); layers.len()]; objects.len()];
+    for (index, layer) in layers.iter().enumerate() {
+        for island in layer.iter() {
+            if let Some(&first) = island.contour.points.first() {
+                by[owner_of(objects, first)][index].push(island.clone());
+            }
+        }
+    }
+    by
+}
+
 /// The last layer of each object: a plate is sliced as one, and a layer
 /// that is some object's last may be an inner one of a taller object.
 struct Ends {
@@ -3855,6 +3871,27 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let (object, name) = named(at);
                     let (layers, from) = (layers.len(), top(*first));
                     warnings.push((object, Warning::SupportInside { name, layers, from }));
+                }
+            }
+            // Without supports, whether it should have them.
+            if !support.enabled && !trial {
+                let width = support.line_width.resolve(support.nozzle_diameter);
+                let height_of = |index: usize| heights.height_of(index);
+                let split;
+                let each: Vec<Vec<&[ExPolygon]>> = if middles.len() < 2 {
+                    vec![outlines.iter().map(|layer| &layer[..]).collect()]
+                } else {
+                    split = islands_by_object(&outlines, &middles);
+                    (split.iter())
+                        .map(|layers| layers.iter().map(Vec::as_slice).collect())
+                        .collect()
+                };
+                for (at, slices) in each.iter().enumerate() {
+                    let angle = support.threshold_angle;
+                    if let Some(why) = edge_support::needed(slices, &height_of, width, angle)? {
+                        let (object, name) = named(at);
+                        warnings.push((object, Warning::NeedsSupport { name, why }));
+                    }
                 }
             }
             warnings

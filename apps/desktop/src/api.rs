@@ -2916,10 +2916,15 @@ mod tests {
         let summary = ask(&session, "summary", Value::Null);
         assert_eq!(summary["layers"], 60);
         assert!(summary["gcode"]["filament_m"].as_f64().unwrap() > 0.5);
-        // Nothing is wrong with it; what the profile asks for and is not
+        // Its deck reaches far out with no supports under it, and that is
+        // all there is to say; what the profile asks for and is not
         // done is listed apart, and may be nothing: this project's one
         // such setting, loops in narrow solid areas, is followed now.
-        assert_eq!(summary["problems"], json!([]));
+        assert_eq!(
+            summary["problems"],
+            json!(["It seems object assembly has floating cantilever. \
+                 Please re-orient the object or enable support generation."])
+        );
         assert!(summary["gaps"].is_array());
         let roles = summary["roles"].as_array().unwrap();
         assert!(roles.contains(&json!("Outer wall")) && roles.contains(&json!("Bridge")));

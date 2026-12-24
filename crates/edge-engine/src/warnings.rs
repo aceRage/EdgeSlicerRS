@@ -30,6 +30,11 @@ pub enum Warning {
         layers: usize,
         from: f64,
     },
+    /// The object called `name` is printed without supports, and needs them.
+    NeedsSupport {
+        name: String,
+        why: edge_support::Need,
+    },
     /// Supports painted on, or an enforcer, with supports off.
     PaintWithoutSupports,
     /// Two walls and a filled pattern on organic trees.
@@ -144,6 +149,16 @@ impl Warning {
                     &((from * 100.0).round() / 100.0).to_string(),
                 ],
             ),
+            Self::NeedsSupport { name, why } => {
+                let why = tr(match why {
+                    edge_support::Need::Floating => "floating regions",
+                    edge_support::Need::Cantilever => "floating cantilever",
+                });
+                let words = tr(
+                    "It seems object %s has %s. Please re-orient the object or enable support generation.",
+                );
+                words.replacen("%s", name, 1).replacen("%s", &why, 1)
+            }
             Self::PaintWithoutSupports => {
                 tr("Support enforcers are used but support is not enabled. Please enable support.")
             }

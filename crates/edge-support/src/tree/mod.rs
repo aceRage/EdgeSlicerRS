@@ -26,7 +26,7 @@ mod element;
 pub(crate) mod geometry;
 mod nodes;
 pub(crate) mod older;
-mod overhangs;
+pub(crate) mod overhangs;
 mod pathing;
 pub(crate) mod paths;
 mod tips;
