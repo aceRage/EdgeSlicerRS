@@ -549,6 +549,139 @@ impl Session {
         }
     }
 
+    /// Whether a preference that is on or off is on.
+    fn preferred(&self, key: &str) -> bool {
+        super::prefs::on(&lock(&self.state).store.data.prefs, key)
+    }
+
+    /// The project's list made as long as the `nozzles` of the printer it
+    /// has just come to, each with its filament (Tab.cpp
+    /// `on_value_change("extruders_count")`); it is never made shorter.
+    /// `first`: the printer a project starts with, which is no step of its
+    /// history and no change to it.
+    ///
+    /// **Differs** from the reference, which leaves what is flushed to and
+    /// from the new ones at 280 mm³ whatever their colours: they are worked
+    /// out here as for "Add one filament".
+    pub(super) fn filament_for_each_nozzle(
+        &self,
+        id: u32,
+        nozzles: usize,
+        first: bool,
+    ) -> Result<(), String> {
+        let (choices, file, next) = {
+            let state = lock(&self.state);
+            let at = (state.index_of(id)).ok_or_else(|| format!("there is no project {id}"))?;
+            let project = &state.projects[at];
+            (
+                project.choices.clone(),
+                project.file.clone(),
+                state.next_colour,
+            )
+        };
+        let model = file
+            .as_ref()
+            .map_or_else(Model::new, |file| file.model.clone());
+        let count = model.filament_count();
+        if count >= nozzles {
+            return Ok(());
+        }
+        if !first {
+            return self
+                .filament_edit(&json!({ "project": id, "op": "add", "upto": nozzles }))
+                .map(|_| ());
+        }
+        let basis = self.flush_basis(&choices, file.as_deref(), nozzles);
+        let mut colours = model.filament_colours();
+        colours.extend(
+            (next..next + nozzles - count).map(|at| NEXT_COLOURS[at % NEXT_COLOURS.len()].into()),
+        );
+        let (matrix, vector) = model.flush_volumes();
+        let (mut matrix, vector) = edge_engine::flush::resized(&matrix, &vector, nozzles);
+        for at in count..nozzles {
+            edge_engine::flush::auto_calc(
+                &mut matrix,
+                &colours,
+                &basis.minimums,
+                &basis.support,
+                at,
+            );
+        }
+        let lists = super::printers::Lists {
+            multi: colours.clone(),
+            modes: vec!["0".into(); nozzles],
+            colours,
+            matrix,
+            vector,
+        };
+        let mut state = lock(&self.state);
+        let at = (state.index_of(id)).ok_or_else(|| format!("there is no project {id}"))?;
+        state.next_colour += nozzles - count;
+        let project = &mut state.projects[at];
+        let settled = project.choices == project.baseline;
+        project.choices.filaments = spread(&project.choices.filaments, nozzles);
+        if settled {
+            project.baseline = project.choices.clone();
+        }
+        super::printers::give(&mut state, at, lists);
+        super::printers::remember(
+            &mut state,
+            at,
+            &json!({ "filaments": true, "colours": true }),
+        );
+        Ok(())
+    }
+
+    /// After other presets were chosen for the filaments of a project that
+    /// was on `before`: what is flushed to and from each one changed,
+    /// worked out again (Plater.cpp `on_select_preset`): with the
+    /// preference for it, else only for one that is a support filament now
+    /// and was none, or the other way round. Not for another printer.
+    pub(super) fn flush_after_filaments(&self, id: u32, before: &Choices) {
+        let (choices, file) = {
+            let state = lock(&self.state);
+            let Some(at) = state.index_of(id) else { return };
+            let project = &state.projects[at];
+            (project.choices.clone(), project.file.clone())
+        };
+        let (Some(file), true) = (file, choices.machine == before.machine) else {
+            return;
+        };
+        let mut model = file.model.clone();
+        let count = model.filament_count();
+        // Volumes a slice works out from the colours are new with each.
+        if count < 2 || choices.filaments == before.filaments || model.flushing_from_colours() {
+            return;
+        }
+        let now = self.flush_basis(&choices, Some(&file), count);
+        let was = self.flush_basis(before, Some(&file), count);
+        let every = self.preferred("auto_calculate_when_filament_change");
+        let (held, chosen) = (
+            spread(&before.filaments, count),
+            spread(&choices.filaments, count),
+        );
+        let anew: Vec<usize> = (0..count)
+            .filter(|at| held.get(*at) != chosen.get(*at))
+            .filter(|at| every || now.support[*at] != was.support[*at])
+            .map(|at| at + 1)
+            .collect();
+        if anew.is_empty() || !model.flush_anew(&anew, &now) {
+            return;
+        }
+        let mut state = lock(&self.state);
+        let Some(at) = state.index_of(id) else { return };
+        let project = &mut state.projects[at];
+        if !(project.file.as_ref()).is_some_and(|held| Arc::ptr_eq(held, &file)) {
+            return;
+        }
+        project.file = Some(Arc::new(File {
+            path: file.path.clone(),
+            ..File::of(model)
+        }));
+        project.forget();
+        super::printers::remember(&mut state, at, &json!({ "colours": true }));
+    }
+
     /// The flushing volumes (n × n) and multiplier a slice works out from
     /// the colours for a project that names its filaments' colours but
     /// holds no volumes (`edge_engine::prepare`, as the reference's command
@@ -617,6 +750,9 @@ impl Session {
             .or(held);
         Ok(json!({
             "count": count,
+            // Whether they change by themselves, which the dialog says.
+            "automatic": self.preferred("auto_calculate")
+                || self.preferred("auto_calculate_when_filament_change"),
             "colours": model.filament_colours(),
             "matrix": matrix,
             "multiplier": multiplier.unwrap_or(1.0),
@@ -696,9 +832,16 @@ impl Session {
             "apply_all" => None,
             _ => self.worked_out_flushing(&choices, stage.file.as_deref(), &model),
         };
+        // How many there are once "add" is done: one more, or `upto`.
+        let upto = match args.get("upto") {
+            Some(_) => (whole(args, "upto")? as usize).max(count + 1),
+            None => count + 1,
+        };
         let basis = match op {
-            "add" => Some(self.flush_basis(&choices, stage.file.as_deref(), count + 1)),
-            "colour" => Some(self.flush_basis(&choices, stage.file.as_deref(), count)),
+            "add" => Some(self.flush_basis(&choices, stage.file.as_deref(), upto)),
+            "colour" if self.preferred("auto_calculate") => {
+                Some(self.flush_basis(&choices, stage.file.as_deref(), count))
+            }
             _ => None,
         };
         // The presets each filament has, one entry for each, when they are
@@ -719,30 +862,37 @@ impl Session {
         // What each filament's number is after this, where that changes: what
         // the process names goes with it.
         let mut moved: Option<Vec<usize>> = None;
-        let mut used_colour = false;
+        let mut used_colours = 0;
         // What the dialog sets the multiplier to is kept with the printer.
         let mut set_multiplier = None;
         let done = match op {
             "add" => {
-                let colour = match args.get("colour").and_then(Value::as_str) {
-                    Some(colour) => colour.to_owned(),
-                    None => {
-                        used_colour = true;
-                        NEXT_COLOURS[next % NEXT_COLOURS.len()].to_owned()
-                    }
-                };
                 // Only the mixed filaments have another number for it.
-                let table = model.renumbered_by_adding();
-                moved = (table.len() > count).then_some(table);
-                model
-                    .add_filament(bed.as_ref(), &colour, basis.as_ref().expect("worked out"))
-                    .map_err(|e| e.to_string())?;
+                let more = upto - count;
+                let numbers = model.renumbered_by_adding().len();
+                moved = (numbers > count).then(|| {
+                    (1..=numbers)
+                        .map(|old| if old > count { old + more } else { old })
+                        .collect()
+                });
+                for _ in 0..more {
+                    let colour = match args.get("colour").and_then(Value::as_str) {
+                        Some(colour) => colour.to_owned(),
+                        None => {
+                            used_colours += 1;
+                            NEXT_COLOURS[(next + used_colours - 1) % NEXT_COLOURS.len()].to_owned()
+                        }
+                    };
+                    model
+                        .add_filament(bed.as_ref(), &colour, basis.as_ref().expect("worked out"))
+                        .map_err(|e| e.to_string())?;
+                }
                 if let Some(last) = wanted.presets.last().cloned() {
-                    wanted.presets.push(last);
+                    wanted.presets.resize(upto, last);
                 }
                 if let Some(last) = wanted.over.get(count - 1).cloned() {
                     wanted.over.resize_with(count, BTreeMap::new);
-                    wanted.over.push(last);
+                    wanted.over.resize(upto, last);
                 }
                 "Add one filament"
             }
@@ -895,9 +1045,7 @@ impl Session {
             let at = state
                 .index_of(stage.id)
                 .ok_or_else(|| format!("there is no project {}", stage.id))?;
-            if used_colour {
-                state.next_colour += 1;
-            }
+            state.next_colour += used_colours;
             let project = &mut state.projects[at];
             let machine = machine_of(project);
             if let Some((now, _)) = &set_multiplier {

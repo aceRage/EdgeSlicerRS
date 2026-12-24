@@ -217,13 +217,7 @@ fn part_in_third(session: &Arc<Session>) -> u64 {
     );
     let scene = ask(session, "scene", json!({ "project": id }));
     let object = &scene["objects"][0]["id"];
-    for _ in 0..2 {
-        ask(
-            session,
-            "filament_edit",
-            json!({ "project": id, "op": "add" }),
-        );
-    }
+    filaments(session, id, 3);
     ask(
         session,
         "scene_edit",
@@ -287,6 +281,21 @@ fn the_g_code_is_laid_with_the_nozzle_shown() {
         tiles(&fresh, read, "own"),
         ["false", "false", "true", "false"]
     );
+}
+
+/// Its list, one for each nozzle at first, taken down to `count`.
+fn filaments(session: &Arc<Session>, id: u64, count: usize) {
+    loop {
+        let flush = ask(session, "flush_volumes", json!({ "project": id }));
+        if flush["count"] == count {
+            return;
+        }
+        ask(
+            session,
+            "filament_edit",
+            json!({ "project": id, "op": "remove_last" }),
+        );
+    }
 }
 
 fn put(session: &Arc<Session>, id: u64, filament: usize, nozzle: usize) {
@@ -399,11 +408,7 @@ fn a_filament_is_kept_on_a_side_of_an_h2d() {
     let session = session(dir.path());
     let id = new_project(&session);
     select(&session, id, H2D);
-    ask(
-        &session,
-        "filament_edit",
-        json!({ "project": id, "op": "add" }),
-    );
+    filaments(&session, id, 2);
     let now = shown(&session, id);
     assert_eq!(
         (&now["sides"], &now["automatic"]),
@@ -428,9 +433,9 @@ fn a_filament_is_kept_on_a_side_of_an_h2d() {
     assert_eq!(settled["printer"]["name"], "Bambu Lab H2D 0.6 nozzle");
     assert_eq!(shown(&session, id)["by_hand"], json!([0, 1]));
     select(&session, id, U1);
-    assert_eq!(shown(&session, id)["by_hand"], json!([0, 0]));
+    assert_eq!(shown(&session, id)["by_hand"], json!([0, 0, 0, 0]));
     select(&session, id, H2D);
-    assert_eq!(shown(&session, id)["by_hand"], json!([0, 0]));
+    assert_eq!(shown(&session, id)["by_hand"], json!([0, 0, 0, 0]));
     // One nozzle: nothing to choose.
     select(&session, id, X1C);
     let refused = session.call(

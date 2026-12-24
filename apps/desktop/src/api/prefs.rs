@@ -170,6 +170,18 @@ pub static GENERAL: [(&str, &[Pref]); 5] = [
         "Presets",
         &[
             flag(
+                "auto_calculate",
+                "Flushing volumes: Auto-calculate every time the color changed.",
+                "If enabled, auto-calculate every time the color changed.",
+                true,
+            ),
+            flag(
+                "auto_calculate_when_filament_change",
+                "Flushing volumes: Auto-calculate every time when the filament is changed.",
+                "If enabled, auto-calculate every time when filament is changed",
+                true,
+            ),
+            flag(
                 "remember_printer_config",
                 "Remember printer configuration",
                 "If enabled, Orca will remember and switch filament/process configuration for each printer automatically.",

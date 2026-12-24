@@ -1423,7 +1423,17 @@ impl Session {
             }
             "unsaved" => Ok(self.unsaved()),
             "project_set" => {
-                let answer = self.project_set(args)?;
+                let before = {
+                    let state = lock(&self.state);
+                    let project = &state.projects[state.target(args)?];
+                    (project.id, project.choices.clone())
+                };
+                let mut answer = self.project_set(args)?;
+                if args.get("filaments").is_some() && args.get("initial").is_none() {
+                    self.flush_after_filaments(before.0, &before.1);
+                    let state = lock(&self.state);
+                    answer = state.projects[state.target(args)?].detail();
+                }
                 // Another printer may not take a plate's own bed type.
                 if ["source", "vendor", "machine"]
                     .iter()

@@ -404,8 +404,13 @@ impl Lists {
                 })
                 .unwrap_or_default()
         };
+        // As many as the presets kept with them (`load_selections`).
+        let mut colours = split(&kept.filament_colors);
+        if !kept.filaments.is_empty() {
+            colours.truncate(kept.filaments.len());
+        }
         let lists = Self {
-            colours: split(&kept.filament_colors),
+            colours,
             multi: split(&kept.filament_multi_colors),
             modes: split(&kept.filament_colour_mode),
             // Damaged ones are not taken: the project keeps its own.
@@ -431,6 +436,12 @@ pub(super) fn give_remembered(state: &mut State, at: usize, machine: &str) {
     let Some(lists) = state.store.data.printers.get(machine).and_then(Lists::kept) else {
         return;
     };
+    give(state, at, lists);
+}
+
+/// These lists given to a project whose model has no settings of its own,
+/// and to one read into it later; no change to it.
+pub(super) fn give(state: &mut State, at: usize, lists: Lists) {
     let project = &mut state.projects[at];
     let was_dirty = project.dirty();
     let mut model = project
@@ -580,7 +591,13 @@ impl Session {
             (
                 project.choices.clone(),
                 saved,
-                project.filament_count(),
+                // A project's first printer brings as many as it was left
+                // with (`load_selections`).
+                (state.store.data.printers.get(machine))
+                    .filter(|_| initial)
+                    .and_then(Lists::kept)
+                    .map_or(0, |lists| lists.colours.len())
+                    .max(project.filament_count()),
                 // What was last used with this printer is gone back to
                 // only with Preferences' "Remember printer configuration"
                 // (Tab.cpp, `remember_printer_config`, on unless turned off).
@@ -600,9 +617,29 @@ impl Session {
             )
         };
         // Filaments put on nozzles by hand were for the printer it was on.
-        let other_nozzles = (self.basis(&current, file.as_deref()).ok())
-            .and_then(|basis| basis.printer().map(super::nozzles::layout))
-            .is_some_and(|layout| layout != super::nozzles::layout(&printer));
+        let layout = super::nozzles::layout(&printer);
+        let before = (self.basis(&current, file.as_deref()).ok())
+            .and_then(|basis| basis.printer().map(super::nozzles::layout));
+        let other_nozzles = (before.as_ref()).is_some_and(|before| *before != layout);
+        // A printer with more nozzles gives each its filament (Tab.cpp
+        // `extruders_count_changed`): one with another number of them, or
+        // a project's first printer when it was never used before; one that
+        // was comes with the filaments kept with it (`load_selections`).
+        // Not one that has its filaments share nozzles.
+        let nozzles = layout.0;
+        let grows = printer
+            .flag("single_extruder_multi_material")
+            .ok()
+            .flatten()
+            == Some(false)
+            && match &before {
+                Some((held, _, _)) => *held != nozzles,
+                None => !lock(&self.state).store.data.printers.contains_key(machine),
+            };
+        let grown = || match grows {
+            true => self.filament_for_each_nozzle(id, nozzles, initial),
+            false => Ok(()),
+        };
         let offered = self.offered_in(&shelf, machine, &current.inside);
         // What the project is on now: its presets, or for one sliced
         // with its own settings the presets it was saved with, by name.
@@ -725,7 +762,8 @@ impl Session {
         // A printer kept inside the project is not remembered: no other
         // project has it.
         if !selected || inside_of(&inside, edge_config::Kind::Machine, machine).is_some() {
-            return Ok(());
+            drop(state);
+            return grown();
         }
         // What the reference writes whenever its selection changes
         // (`export_selections`): the printer, and what it is used with.
@@ -774,7 +812,8 @@ impl Session {
             data.printers.insert(machine.clone(), kept);
             data.last = Some((vendor, machine));
         });
-        Ok(())
+        drop(state);
+        grown()
     }
 
     /// The sidebar's printer list: the printers added, the printer the
@@ -1423,7 +1462,8 @@ mod tests {
         assert_eq!(project["choices"]["process"], usual["usual_process"]);
         assert_eq!(
             project["choices"]["filaments"],
-            json!([usual["usual_filament"]])
+            json!(vec![usual["usual_filament"].clone(); 4]),
+            "one for each nozzle"
         );
         assert_eq!(project["choices"]["bed_type"], "Textured PEI Plate");
         let catalogue = ask(&session, "printer_catalogue", json!({}));

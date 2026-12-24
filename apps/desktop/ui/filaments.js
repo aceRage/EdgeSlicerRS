@@ -262,6 +262,8 @@ const Filaments = (() => {
     // (Orca #11778: not the most a box takes).
     const least = Math.min(...flush.minimums);
     $('flush-suggest').textContent = fmt(t('Suggestion: Flushing Volume in range [%d, %d]'), Number.isFinite(least) ? least : 0, flush.typical_max);
+    $('flush-tip').textContent = t('Orca would re-calculate your flushing volumes every time the filaments color changed. You could disable the auto-calculate in EdgeSlicer > Preferences');
+    $('flush-tip').hidden = !shown.automatic;
     $('flush-error').hidden = true;
     flushTable();
     flushFill();
