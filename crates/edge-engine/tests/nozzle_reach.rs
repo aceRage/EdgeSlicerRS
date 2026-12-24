@@ -76,6 +76,7 @@ fn sliced(model: &Model, filaments: usize, set: &str) -> Result<String, String> 
     settings.overlay(&Settings::from_json(set).unwrap());
     let overrides = Overrides {
         settings,
+        profiles: Some(reference("resources/profiles")),
         ..Overrides::default()
     };
     let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
@@ -293,4 +294,119 @@ fn supports_and_flushes_stay_within_reach() {
             assert!(across[0] >= 25.0, "{set}: {across:?}");
         }
     }
+}
+
+/// How wide the outer walls of each tool are.
+fn outer_walls(text: &str) -> Vec<(usize, String)> {
+    let (mut tool, mut outer, mut width) = (0, false, "");
+    let mut widths = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        if let Some(own) = line.strip_prefix('T')
+            && let Some(own) = own.split(' ').next().and_then(|own| own.parse().ok())
+            && own < 2
+        {
+            tool = own;
+        } else if let Some(feature) = line.strip_prefix("; FEATURE: ") {
+            outer = feature == "Outer wall";
+        } else if let Some(own) = line.strip_prefix("; LINE_WIDTH: ") {
+            width = own;
+        } else if outer && line.starts_with("G1 X") && line.contains(" E") {
+            widths.insert((tool, width.to_owned()));
+        }
+    }
+    widths.into_iter().collect()
+}
+
+/// Filament 1 on the right and filament 2 on the left of the bed: the
+/// automatic map is 2,1, and each prints with its nozzle's process, as if it
+/// were put there by hand.
+#[test]
+fn a_nozzles_own_process_goes_with_the_automatic_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let plate = blocks(
+        dir.path(),
+        &[
+            ([4.0, 150.0, 0.0], [20.0, 166.0, 1.0], 2),
+            ([330.0, 150.0, 0.0], [346.0, 166.0, 1.0], 1),
+        ],
+    );
+    for own in [
+        r#""nozzle_diameter": ["0.4", "0.6"]"#,
+        r#""nozzle_process_edits": ["T2\nouter_wall_line_width = 0.55"]"#,
+    ] {
+        let shared = sliced(&plate, 2, &format!("{{{own}}}")).unwrap();
+        assert_eq!(read(&shared).map, [2, 1]);
+        let by_hand =
+            format!(r#"{{{own}, "filament_map_mode": "Manual", "filament_map": ["2", "1"]}}"#);
+        let by_hand = sliced(&plate, 2, &by_hand).unwrap();
+        let widths = outer_walls(&shared);
+        let wide = if own.contains("0.6") { "0.62" } else { "0.55" };
+        let lays = |tool, width: &str| {
+            (widths.iter()).any(|(own, laid)| *own == tool && laid.starts_with(width))
+        };
+        // Filament 1 is on the right nozzle, whose process has the wide one.
+        assert!(lays(0, wide) && !lays(0, "0.42"), "{widths:?}");
+        assert!(lays(1, "0.42") && !lays(1, wide), "{widths:?}");
+        // The file says how the filaments were to be shared out.
+        let mode = |text: &str| -> String {
+            (text.lines())
+                .find(|line| line.starts_with("; filament_map_mode = "))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(mode(&shared), "; filament_map_mode = Auto For Flush");
+        assert!(
+            shared.replace(&mode(&shared), &mode(&by_hand)) == by_hand,
+            "{own}"
+        );
+    }
+}
+
+/// The heights of the lines of each tool but the tower's.
+fn heights(text: &str) -> std::collections::BTreeSet<(usize, String)> {
+    let (mut tool, mut tower, mut height) = (0, false, "");
+    let mut found = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        if let Some(own) = line.strip_prefix('T')
+            && let Some(own) = own.split(' ').next().and_then(|own| own.parse().ok())
+            && own < 2
+        {
+            tool = own;
+        } else if let Some(feature) = line.strip_prefix("; FEATURE: ") {
+            tower = feature.contains("ower");
+        } else if let Some(own) = line.strip_prefix("; LAYER_HEIGHT: ") {
+            height = own;
+        } else if !tower && line.starts_with("G1 X") && line.contains(" E") {
+            found.insert((tool, height.to_owned()));
+        }
+    }
+    found
+}
+
+/// On layers of 0.1 mm a 0.8 mm nozzle beside a 0.4 lays two at a time; with
+/// a process of 0.4 mm chosen for it, four, as in the reference.
+#[test]
+fn a_chosen_process_lays_its_own_layer_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let plate = blocks(
+        dir.path(),
+        &[
+            ([4.0, 150.0, 0.0], [20.0, 166.0, 4.0], 2),
+            ([330.0, 150.0, 0.0], [346.0, 166.0, 4.0], 1),
+        ],
+    );
+    let of = |chosen: &str| {
+        let set = format!(
+            r#"{{"nozzle_diameter": ["0.4", "0.8"], "layer_height": "0.1",
+                "nozzle_process_presets": ["", "{chosen}"]}}"#
+        );
+        heights(&sliced(&plate, 2, &set).unwrap())
+    };
+    let lays = |found: &std::collections::BTreeSet<(usize, String)>, height: &str| {
+        found.contains(&(0, height.to_owned()))
+    };
+    let picked = of("");
+    assert!(lays(&picked, "0.2") && !lays(&picked, "0.4"), "{picked:?}");
+    let chosen = of("0.40mm Standard @BBL H2D 0.8 nozzle");
+    assert!(lays(&chosen, "0.4"), "{chosen:?}");
 }

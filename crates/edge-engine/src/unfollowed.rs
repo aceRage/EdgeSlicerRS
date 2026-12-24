@@ -169,7 +169,6 @@ const SILENT: &[Silent] = &[
     silent("process_nozzle_line_widths", Blank),
     silent("line_width_nozzle_diameter", Blank),
     silent("print_extruder_nozzle_diameter", Blank),
-    silent("nozzle_layer_height", Blank),
     silent("nozzle_filament_tool", Blank),
     silent("filament_nozzle_variants", Blank),
     silent("tool_slot_model", Blank),

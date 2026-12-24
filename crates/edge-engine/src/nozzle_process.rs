@@ -24,8 +24,11 @@
 //!   (Bambu's per-extruder slots, `print_extruder_id`), its line widths
 //!   (per filament: `nozzle_*_line_width`) and every other region setting
 //!   (`nozzle_region_values`: walls, infill, top and bottom shells,
-//!   ironing...). Everything else (layer height, supports, tower, seams)
-//!   stays the plate's.
+//!   ironing...). Everything else (supports, tower, seams) stays the
+//!   plate's.
+//! - The layer height of a process named for a larger nozzle says how many
+//!   of the plate's layers that nozzle lays at a time
+//!   (`nozzle_process_band_size`, [`layings`]).
 //! - [`fill`] works all of that out into the settings, as the reference's
 //!   command line fills its config before slicing; [`filament_overrides`]
 //!   reads it back as what each filament's regions print with.
@@ -37,9 +40,15 @@
 //! `physical_extruder_for_filament`), as the map is settled after the walls
 //! are laid.
 //!
-//! Refused here (an error, no G-code): an automatic filament map (which
-//! nozzle a filament prints from is only settled after the walls are laid),
-//! except where rack pins settle it (`settled_by_pins`),
+//! Not so here: on an automatic map without a rack the plate is sliced twice,
+//! first with the plate's process for every nozzle ([`unsettle`]), which
+//! shares the filaments out, and then with each filament on its nozzle as
+//! if by hand (`crate::slice`), so that no nozzle prints with the other's
+//! process.
+//!
+//! Refused here (an error, no G-code): an automatic filament map with a rack
+//! (which nozzle a filament prints from is only settled after the walls are
+//! laid), except where rack pins settle it (`settled_by_pins`),
 //! line widths per nozzle set by hand (`process_nozzle_line_widths`),
 //! a nozzle no process is made for, and without the vendor profiles
 //! to pick from. A size set in the project (`nozzle_diameter_override`) is
@@ -51,9 +60,8 @@
 //! (`nozzle_process_edits`, `crate::nozzle_edits`) lies over that process,
 //! or over the plate's where the nozzle prints with it ([`of_nozzle`]).
 //! That, and a process named for a nozzle, is followed on a printer whose
-//! nozzles are all of one size too, where the filaments' nozzles are known
-//! (a toolchanger, or a map set by hand); said otherwise, and every nozzle
-//! prints with the plate's process then.
+//! nozzles are all of one size too; with a rack only on a map set by hand:
+//! said otherwise, and every nozzle prints with the plate's process then.
 //!
 //! The first layer of a plate where only the larger nozzle prints on the
 //! bed is sized for that nozzle ([`first_layer`]).
@@ -130,10 +138,18 @@ pub(crate) const WIDTH_ARRAYS: [(&str, &str); 11] = [
     ("nozzle_line_width", "line_width"),
 ];
 
+/// For each filament the layer height of the process chosen for its nozzle,
+/// where it is not the plate's; else 0 (NozzleProcess.cpp
+/// `fill_nozzle_layer_heights`).
+const OWN_LAYER_HEIGHT: &str = "nozzle_layer_height";
+
 /// Whether [`fill`] writes a setting with an entry for each filament.
 pub(crate) fn is_per_filament(key: &str) -> bool {
     WIDTH_ARRAYS.iter().any(|(array, _)| *array == key)
-        || matches!(key, "nozzle_region_values" | "nozzle_filament_process_slot")
+        || matches!(
+            key,
+            "nozzle_region_values" | "nozzle_filament_process_slot" | OWN_LAYER_HEIGHT
+        )
 }
 
 /// Region settings that are not process settings (`Preset::print_options`),
@@ -375,6 +391,47 @@ fn own_processes(settings: &Settings, nozzles: usize) -> bool {
         || NozzleEdits::of(settings).on_a_nozzle(nozzles)
 }
 
+/// Says that the settings are only there to share the filaments out over the
+/// nozzles ([`unsettle`]).
+const UNSETTLED: &str = "filament_nozzles_unsettled";
+
+/// Whether an automatic map can be worked out before the nozzles' processes
+/// are known: on two extruders without a rack of nozzles, whose sizes the
+/// grouping goes by itself.
+fn shared_out_first(settings: &Settings, extruders: usize) -> bool {
+    extruders == 2 && crate::rack::racks(settings).iter().all(Vec::is_empty)
+}
+
+/// Makes the settings those of the plate's process for every nozzle, all of
+/// the size it is made for, to share the filaments out over the nozzles with:
+/// that goes by which filaments a layer prints, what they flush and where
+/// they lie, and by nothing a nozzle's process says. The job is then made
+/// again with the filaments on their nozzles ([`take_unsettled`]).
+fn unsettle(settings: &mut Settings, nozzles: usize) {
+    let sizes: Vec<f64> = (settings.floats("nozzle_diameter").ok().flatten())
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .collect();
+    let size = size_text(reference_diameter(settings, &sizes));
+    settings.insert("nozzle_diameter", Value::Many(vec![size; nozzles]));
+    for key in [
+        "nozzle_process_presets",
+        "nozzle_process_edits",
+        "nozzle_diameter_override",
+        "process_nozzle_line_widths",
+    ] {
+        settings.remove(key);
+    }
+    settings.insert(UNSETTLED, Value::One("1".into()));
+}
+
+/// Whether the settings are only there to share the filaments out
+/// ([`unsettle`]); they no longer say so after.
+pub(crate) fn take_unsettled(settings: &mut Settings) -> bool {
+    settings.remove(UNSETTLED).is_some()
+}
+
 /// Whether each filament's nozzle is known before the walls are laid: on a
 /// toolchanger, or with the filaments mapped by hand.
 fn placed(settings: &Settings) -> bool {
@@ -409,7 +466,8 @@ fn settled_by_pins(settings: &Settings, tools: &Tools) -> Result<bool, Failure> 
 }
 
 /// Whether which nozzle a filament prints from, and so its process, is
-/// only settled after the walls are laid: refused.
+/// only settled after the walls are laid: shared out first then
+/// ([`unsettle`]), and refused with a rack.
 fn waits_for_grouping(settings: &Settings, tools: &Tools) -> Result<bool, Failure> {
     let mode = settings
         .text("filament_map_mode")
@@ -1381,7 +1439,8 @@ impl NozzleProcesses {
             }
         }
         Ok(Some(Self {
-            by_hand_only: waits_for_grouping(&settings, &tools)?,
+            by_hand_only: waits_for_grouping(&settings, &tools)?
+                && !shared_out_first(&settings, tools.extruder_sizes.len()),
             sizes: tools.extruder_sizes,
             read,
         }))
@@ -1576,11 +1635,14 @@ pub(crate) fn fill(
     // `fill_nozzle_process_slots` clears it first).
     if extruder_sizes(settings)?.is_some() {
         settings.remove("nozzle_filament_process_slot");
+        settings.remove(OWN_LAYER_HEIGHT);
     }
     let Some(tools) = mixed(settings)? else {
         let nozzles = extruder_sizes(settings)?.map_or(0, |sizes| sizes.len());
         let mut notes = Vec::new();
-        if own_processes(settings, nozzles) {
+        if own_processes(settings, nozzles) && shared_out_first(settings, nozzles) {
+            unsettle(settings, nozzles);
+        } else if own_processes(settings, nozzles) {
             notes.push(format!(
                 "nozzle_process_presets, nozzle_process_edits: with filament_map_mode \"{}\" \
                  which nozzle each filament prints from is only settled after its walls are laid, \
@@ -1619,6 +1681,10 @@ pub(crate) fn fill(
     // The filaments of a toolchanger are on tools of their own.
     let sides = crate::pipeline::groups_onto_nozzles(settings);
     if waits_for_grouping(settings, &tools)? {
+        if shared_out_first(settings, tools.extruder_sizes.len()) {
+            unsettle(settings, tools.extruder_sizes.len());
+            return Ok(Vec::new());
+        }
         return Err(refuse(&format!(
             "with filament_map_mode \"{mode}\" which nozzle each filament prints from, and so \
              the process its walls and fill are laid with, is only settled after they are laid; \
@@ -1709,6 +1775,7 @@ pub(crate) fn fill(
         }
     }
     let mut sources: Sources = vec![None; tool_count];
+    let mut heights = vec!["0".to_owned(); tool_count];
     for tool in 0..tool_count {
         let (extruder, diameter) = match tool.checked_sub(tools.extruder_sizes.len()) {
             None => (tool, tools.extruder_sizes[tool]),
@@ -1774,11 +1841,7 @@ pub(crate) fn fill(
             && let Some(plate) = settings.float("layer_height")?
             && (own - plate).abs() > EPSILON
         {
-            return Err(refuse(&format!(
-                "the process \"{name}\" named for {id} has a layer height of its own ({own} mm), \
-                 which the reference prints as that nozzle's layers merged into slabs; that is \
-                 not done"
-            )));
+            heights[tool] = size_text(own);
         }
         let changes = edits.get(&id);
         let mut process = defaults.clone();
@@ -1810,6 +1873,10 @@ pub(crate) fn fill(
         }
     }
     let filament_tools = tools.filament_tools();
+    if heights.iter().any(|height| height != "0") {
+        let own = (filament_tools.iter()).map(|tool| heights[*tool].clone());
+        settings.insert(OWN_LAYER_HEIGHT, Value::Many(own.collect()));
+    }
     if sources.iter().all(Option::is_none) {
         // No nozzle has a process of its own: the plate's widths, scaled
         // for a nozzle of another size (Print::apply's
@@ -2702,7 +2769,7 @@ pub(crate) fn layings(
     walls: &[usize],
     layer_height: f64,
 ) -> Result<Option<Vec<Laying>>, Failure> {
-    use crate::slabs::{Range, band_size, ladder_range};
+    use crate::slabs::{Range, band_of_height, band_size, ladder_range};
     let Some(tools) = mixed(settings)? else {
         return Ok(None);
     };
@@ -2716,16 +2783,27 @@ pub(crate) fn layings(
     if !finest.is_finite() {
         return Ok(None);
     }
+    let heights = settings.texts(OWN_LAYER_HEIGHT);
     let layings = (walls.iter())
         .map(|filament| {
             let nozzle = size_of(*filament);
             let (min, max) = height_range(settings, &tools, *filament);
             let limits = Range { min, max };
             let range = ladder_range(limits, nozzle, finest, layer_height);
+            // A process chosen for the larger nozzle says how high it lays.
+            let own = (heights.and_then(|heights| heights.get(filament.checked_sub(1)?)))
+                .and_then(|height| height.trim().parse::<f64>().ok())
+                .filter(|height| *height > EPSILON && nozzle > finest + EPSILON);
+            let size = match own {
+                Some(height) if layer_height > EPSILON => {
+                    band_of_height(height, layer_height, range)
+                }
+                _ => band_size(nozzle, finest, layer_height, range),
+            };
             Laying {
                 nozzle,
                 range,
-                size: band_size(nozzle, finest, layer_height, range),
+                size,
             }
         })
         .collect();
@@ -3084,16 +3162,24 @@ mod tests {
                 choices: vec![strong.into()],
             }
         );
-        // At another layer height it is neither offered nor followed.
+        // At another layer height it is not offered.
         settings.insert("layer_height", Value::One("0.2".into()));
         assert!(offers(&settings).1[1].choices.is_empty());
+        // Named all the same: its layer height sizes that nozzle's slabs.
         let mut named = settings.clone();
         named.insert("nozzle_process_presets", many(&["", strong]));
-        assert!(fill(&mut named, Some(&profiles())).is_err());
-        // Put on the nozzles while slicing: refused, and said beforehand.
+        fill(&mut named, Some(&profiles())).unwrap();
+        assert_eq!(named.texts(OWN_LAYER_HEIGHT).unwrap(), ["0", "0.24"]);
+        // Picked for its size it says nothing of the layers.
+        let mut picked = settings.clone();
+        picked.insert(OWN_LAYER_HEIGHT, many(&["0", "0.24"]));
+        fill(&mut picked, Some(&profiles())).unwrap();
+        assert!(picked.get(OWN_LAYER_HEIGHT).is_none());
+        // Put on the nozzles while slicing: shared out first.
         settings.insert("filament_map_mode", Value::One("Auto For Flush".into()));
-        assert!(offers(&settings).0);
-        assert!(fill(&mut settings, Some(&profiles())).is_err());
+        assert!(!offers(&settings).0);
+        fill(&mut settings, Some(&profiles())).unwrap();
+        assert!(take_unsettled(&mut settings));
         // Nozzles of the preset's size print with the plate's process.
         assert_eq!(NozzleProcesses::of(&h2d("0.4", ["1", "2"])).unwrap(), None);
         // A 0.4 nozzle beside 0.6 ones, at 0.2 mm.
@@ -3242,13 +3328,6 @@ mod tests {
 
     #[test]
     fn what_is_not_done_is_refused() {
-        let mut auto = h2d("0.6", ["1", "2"]);
-        auto.insert("filament_map_mode", Value::One("Auto For Flush".into()));
-        let said = fill(&mut auto, Some(&profiles())).unwrap_err().to_string();
-        assert!(
-            said.contains("set the filaments' nozzles by hand"),
-            "{said}"
-        );
         let said = fill(&mut h2d("0.6", ["1", "2"]), None)
             .unwrap_err()
             .to_string();
@@ -3346,16 +3425,29 @@ mod tests {
         }
     }
 
+    /// On an automatic map the settings are the plate's process for nozzles
+    /// of the size it is made for, to share the filaments out with.
+    #[test]
+    fn an_automatic_map_is_worked_out_with_the_plates_process() {
+        for size in ["0.4", "0.6"] {
+            let mut settings = h2d(size, ["1", "2"]);
+            settings.insert("filament_map_mode", Value::One("Auto For Flush".into()));
+            edit(&mut settings, &["T2\nwall_loops = 4"]);
+            assert!(fill(&mut settings, None).unwrap().is_empty());
+            assert!(take_unsettled(&mut settings));
+            assert!(!take_unsettled(&mut settings));
+            assert_eq!(settings.texts("nozzle_diameter").unwrap(), ["0.4", "0.4"]);
+            assert!(settings.get("nozzle_process_edits").is_none());
+            assert!(filament_overrides(&settings).unwrap().is_none());
+        }
+        let mut by_hand = h2d("0.6", ["1", "2"]);
+        fill(&mut by_hand, Some(&profiles())).unwrap();
+        assert!(!take_unsettled(&mut by_hand));
+    }
+
     /// What cannot be followed is said, and the plate's process printed.
     #[test]
     fn changes_that_are_not_followed_are_said() {
-        let mut settings = h2d("0.4", ["1", "2"]);
-        settings.insert("filament_map_mode", Value::One("Auto For Flush".into()));
-        edit(&mut settings, &["T2\nwall_loops = 4"]);
-        let notes = fill(&mut settings, None).unwrap();
-        assert!(notes[0].contains("nozzle_process_edits"), "{notes:?}");
-        assert!(filament_overrides(&settings).unwrap().is_none());
-
         let mut settings = u1(["0"; 4]);
         edit(
             &mut settings,

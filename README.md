@@ -3106,8 +3106,10 @@ one of the same layer height made for that nozzle, else by the usual one of
 the printer's preset for it. (The reference does so in its window; its
 command line refuses the layers or lines, or lays them as they are.) A
 nozzle's process is the one named for the nozzle (`nozzle_process_presets`; the
-desktop app's "Process per nozzle"), which has to be at the plate's layer
-height, else one picked for its size: by the plate's process, or by the one
+desktop app's "Process per nozzle"; one of another layer height has a larger
+nozzle lay that many of the plate's layers at a time, 0.4 mm on 0.1 mm
+layers four, where its size alone would say two), else one picked for its
+size: by the plate's process, or by the one
 a person's own process inherits. Single settings of one nozzle's process
 (`nozzle_process_edits`; the nozzle's page in the desktop app's Process
 section, `--nozzle-set T2 wall_loops=4` on the command line) lie over that,
@@ -3116,8 +3118,14 @@ what walls, shells, infill and ironing are laid by, how far bridges over
 infill are run out, Z contouring, and the width of supports in a filament of
 that nozzle chosen for them (`support_filament`; for others it is a note).
 What an object, a part, a range or a modifier sets goes before them, also
-where it is what the plate has. On a printer that shares
-its filaments out while slicing they are not used, and that is said. Two
+where it is what the plate has; a `line_width` they set is also that of
+the widths the plate leaves at 0. On a Bambu printer that shares its
+filaments out itself such a plate is sliced twice, once with the plate's
+process for every nozzle, which shares them out, and then as if they were
+put there by hand, to the same G-code. (The reference slices once, with the
+process of the nozzle of each filament's own number, whichever prints it: a
+filament on the 0.4 mm nozzle is laid 0.62 mm wide for the 0.6 beside it.)
+With a rack of nozzles this is not done, and that is said. Two
 flaws of the reference are left out: its window writes the right nozzle's
 speeds where its slice does not read them, and any change moves an H2D's
 right nozzle to the process's speeds for that nozzle, which it does not
@@ -3250,9 +3258,9 @@ first layer raised for the larger nozzle (the reference lays that tower in
 slabs too), a rotation template for the fill, printing
 object by object, spiral vase, Z contouring, ironing, counterbore bridging,
 and a first layer too thin for the larger nozzle. Refused
-there too: an automatic filament map, filaments of one rack on nozzles of
-two sizes (the H2C's firmware refuses that change; the reference only
-warns), and the rest `nozzle_process.rs` and `rack.rs` list.
+there too: an automatic filament map with a rack, filaments of one rack on
+nozzles of two sizes (the H2C's firmware refuses that change; the reference
+only warns), and the rest `nozzle_process.rs` and `rack.rs` list.
 The timelapse picture on two nozzles is taken as the reference
 takes it (`crates/edge-gcode/src/timelapse.rs`, below). The time
 estimate reads what the reference's does: `G28` as a move home, Bambu's
