@@ -2105,10 +2105,10 @@ Known gap: typed settings (values are text until a stage needs them).
     | --- | --- | --- | --- |
     | normal, lines | 737 / 734 | 783 / 783 | 760 / 757 |
     | normal, honeycomb | 863 / 859 | 912 / 912 | 889 / 886 |
-    | organic, default | 536 / 525 | 691 / 703 | 669 / 681 |
-    | organic, rectilinear | 732 / 712 | 935 / 939 | 912 / 916 |
-    | organic, grid | 732 / 713 | 932 / 940 | 909 / 917 |
-    | organic, honeycomb | 649 / 631 | 788 / 839 | 765 / 816 |
+    | organic, default | 536 / 525 | 713 / 703 | 690 / 681 |
+    | organic, rectilinear | 725 / 712 | 963 / 939 | 939 / 916 |
+    | organic, grid | 728 / 713 | 963 / 940 | 939 / 917 |
+    | organic, honeycomb | 656 / 631 | 870 / 839 | 847 / 816 |
     | slim, default | 345 / 327 | 368 / 346 | 356 / 345 |
     | slim, rectilinear | 437 / 420 | 462 / 441 | 451 / 437 |
     | slim, honeycomb | 380 / 354 | 402 / 373 | 392 / 366 |
@@ -2121,8 +2121,13 @@ Known gap: typed settings (values are text until a stage needs them).
     | hybrid, lightning | 693 / 656 | 735 / 697 | 715 / 677 |
 
     What is off with organic and slim trees is off with "default" too:
-    their branches join other neighbours. Cells wider than a branch then
-    fall within it or beside it, which is most of the honeycomb's. The
+    their branches join other neighbours, and which ones hangs on very
+    little. On the U1 the honeycomb was 6 % under the reference and is 4 %
+    over it since line widths are counted in whole nanometres (788, then
+    870 mm); branches 0.002 mm thicker or thinner move the reference's own
+    filament by up to 2 % (699 to 716 mm, the honeycomb's 836 to 848) and
+    this engine's as much (704 to 713, 854 to 871). Filled branches are
+    2 to 4 % over; why is not known. The
     lightning's branches alone are 30 % more here than there: as many at
     the top, and drawn back less on the first layers under it; those of
     sparse infill differ as well ("Infill" says why), but not all one way.
@@ -4057,7 +4062,11 @@ target/release/edge-parity held.3mf --each-choice --jobs 2 \
 share, count and angle once, at a value well off the project's (half as
 much again, or six tenths where that is more than it takes; one that is off
 is turned on), and `--settings wall_loops=4,seam_gap=30%` tries the values
-given. Both also list the commands other than moves (temperatures, pressure
+given. `tools/make_number_parts.py OUT_DIR PROJECT.3mf` writes parts that
+show the numbers no ordinary part does (`tools/number_parts.txt`: a shape,
+what is set on it, the numbers and their values), with that project's
+printer and presets; on such a part only its own numbers are tried. Both
+also list the commands other than moves (temperatures, pressure
 advance, limits) that a change brings to one slicer's file and not to the
 other's.
 
@@ -4355,8 +4364,13 @@ being split differently, not these walls. Not a port of the whole of
 
 - The walls that are not loops (lines down the middle of thin parts)
   are laid after the island's loops, whichever of walls and fill goes
-  first, and begun where they happen to begin. The reference orders
-  them among the loops (`getRegionOrder`).
+  first, and begun where they happen to begin; where the inner walls go
+  first, an inner one goes before the loops it lies against, so that it is
+  not pressed in between walls that are down. The reference orders
+  them among the loops by that rule and then by what is nearest
+  (`getRegionOrder`). On `comb` with six walls 13 of 26 such lines went
+  after the outer wall round them, on the U1, Centauri Carbon, X1C and H2D,
+  and none does now or in the reference.
 - With `inner-outer-inner` the reference first orders these walls by
   which lies against which (`reorderPerimetersByProximity`); here they
   are ordered by nesting, as the classic walls are, and then put in
