@@ -11,8 +11,6 @@
 //! - the reference irons region by region of each object; here a layer is
 //!   everything on the plate, shared out among filaments, so a filament's
 //!   share of the layer stands for the region;
-//! - `align_infill_direction_to_model` is not followed, and says so in a
-//!   note;
 //! - its dithering of ironing through an image is not here.
 //!
 //! The ironing flow calibration's ramp is [`iron_ramped`].
@@ -122,9 +120,6 @@ pub struct IroningSettings {
     pub filament_flow: Vec<Option<f64>>,
     pub filament_spacing: Vec<Option<f64>>,
     pub filament_inset: Vec<Option<f64>>,
-    /// What the settings ask of ironing that is not done, each with what
-    /// is done instead. Empty when nothing is ironed.
-    pub unsupported: Vec<String>,
 }
 
 impl Default for IroningSettings {
@@ -147,7 +142,6 @@ impl Default for IroningSettings {
             filament_flow: Vec::new(),
             filament_spacing: Vec::new(),
             filament_inset: Vec::new(),
-            unsupported: Vec::new(),
         }
     }
 }
@@ -267,15 +261,6 @@ impl IroningSettings {
                 })
             })
         };
-        let mut unsupported = Vec::new();
-        if kind != IroningType::None
-            && settings.flag("align_infill_direction_to_model")? == Some(true)
-        {
-            unsupported.push(
-                "align_infill_direction_to_model \"1\": ironing is turned by the bed's axes, not the model's"
-                    .to_owned(),
-            );
-        }
         Ok(Self {
             kind,
             pattern,
@@ -318,7 +303,6 @@ impl IroningSettings {
                 "filament_ironing_inset",
                 &number("filament_ironing_inset", 100.0, "from 0 to 100 mm"),
             )?,
-            unsupported,
         })
     }
 

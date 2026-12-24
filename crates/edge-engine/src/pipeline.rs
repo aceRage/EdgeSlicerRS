@@ -4270,8 +4270,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             bridged_by
         };
-        // Sparse fill laid once every few layers, thick, where the profile
-        // asks (`infill_combination`), after bridges over infill are laid
+        // Sparse fill, or the solid fill of a part solid throughout, laid
+        // once every few layers, thick, where the profile asks
+        // (`infill_combination`), after bridges over infill are laid
         // as the reference combines it after `bridge_over_infill`.
         let layer_heights: Vec<f64> = (0..layers.len()).map(|i| heights.height_of(i)).collect();
         // The fill of slabs, taken out of the layers in them.
@@ -4286,9 +4287,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             combined_by.push(match own.combination.filter(|_| !slabs.takes_part(slot)) {
                 Some(most) => {
                     let plan = edge_infill::combination_plan(&layer_heights, most, raft.is_none());
-                    let (clearance, least) = own.combination_clearance(layer_height)?;
+                    // Solid fill is not made denser under a top.
+                    let (kind, denser) = match own.combines_solid {
+                        Some(_) => (edge_infill::SurfaceKind::InternalSolid, &[][..]),
+                        None => (edge_infill::SurfaceKind::Sparse, reinforced.as_slice()),
+                    };
                     edge_infill::combine_infill(
                         surfaces,
+                        kind,
                         &layer_heights,
                         &plan,
                         Some(edge_infill::Endings {
@@ -4297,9 +4303,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             most,
                             on_bed: raft.is_none(),
                         }),
-                        &reinforced,
-                        clearance,
-                        least,
+                        denser,
+                        own.combination_clearance(layer_height)?,
                     )?
                 }
                 None => vec![None; surfaces.len()],
@@ -4386,15 +4391,32 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let Some(combined) = &combined_by[filament][index] else {
                         return Ok(Vec::new());
                     };
-                    let surfaces: Vec<edge_infill::Surface> = combined
-                        .areas
-                        .iter()
-                        .map(|area| edge_infill::Surface {
-                            kind: edge_infill::SurfaceKind::Sparse,
-                            area: area.clone(),
-                            angle: None,
-                        })
-                        .collect();
+                    let of_kind = |kind| -> Vec<edge_infill::Surface> {
+                        (combined.areas.iter())
+                            .map(|area| edge_infill::Surface {
+                                kind,
+                                area: area.clone(),
+                                angle: None,
+                            })
+                            .collect()
+                    };
+                    if stages[filament].infill.combines_solid.is_some() {
+                        // Solid lines lie as far apart as their height
+                        // has it.
+                        let params = params_of(filament, index, combined.thickness)
+                            .map_err(|e| e.to_string())?;
+                        return edge_infill::fill_layer(
+                            &of_kind(edge_infill::SurfaceKind::InternalSolid),
+                            &[],
+                            &[],
+                            number(index) / combined.layers,
+                            &params,
+                            &frame_on(index),
+                            &walls_by[filament][index].infill_no_overlap,
+                        )
+                        .map_err(|e| e.to_string());
+                    }
+                    let surfaces = of_kind(edge_infill::SurfaceKind::Sparse);
                     let mut paths = edge_infill::fill_within(
                         &surfaces,
                         number(index) / combined.layers,
@@ -4555,14 +4577,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // "to not contaminate the print with another material leaking from
         // the nozzle".
         // A region irons by its own settings.
-        let mut ironing_notes: Vec<String> = Vec::new();
-        for own in stages.iter().filter(|own| own.ironing.enabled()) {
-            for note in &own.ironing.unsupported {
-                if !ironing_notes.contains(note) {
-                    ironing_notes.push(note.clone());
-                }
-            }
-        }
         // The filament of each ironing line, by slot and by layer.
         let mut ironed_in: Vec<Vec<Vec<usize>>> = vec![Vec::new(); keys.len()];
         if stages.iter().any(|own| own.ironing.enabled()) {
@@ -4866,7 +4880,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             quality_notes,
             size_notes,
             laying_remarks,
-            ironing_notes,
             paint_notes,
             code_notes,
             warnings,
@@ -4928,7 +4941,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut quality_notes,
         size_notes,
         laying_remarks,
-        ironing_notes,
         paint_notes,
         mut code_notes,
         mut warnings,
@@ -6062,7 +6074,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     remarks.extend(laying_remarks);
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
-    order_notes.extend(ironing_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
     order_notes.extend(edge_config::bambu::without_counterpart(
         &settings,
@@ -7632,7 +7643,6 @@ pub(crate) struct ObjectStage {
     pub(crate) size_notes: Vec<String>,
     /// What was settled of how high parts from two nozzles are laid.
     pub(crate) laying_remarks: Vec<String>,
-    pub(crate) ironing_notes: Vec<String>,
     pub(crate) paint_notes: Vec<String>,
     pub(crate) code_notes: Vec<String>,
     /// What to look at before printing, with the object in the project

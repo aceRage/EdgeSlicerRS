@@ -1,12 +1,13 @@
 //! Sparse fill laid once every few layers, as thick as those layers
-//! together (`infill_combination`; PrintObject.cpp `combine_infill`).
+//! together (`infill_combination`; PrintObject.cpp `combine_infill`); the
+//! solid fill inside a part that is solid throughout, likewise.
 
 use edge_clip::{ClipError, Join};
 use edge_geom::{Coord, ExPolygon};
 
 use crate::{Surface, SurfaceKind};
 
-/// The sparse fill a layer lays for itself and the layers under it.
+/// The fill a layer lays for itself and the layers under it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Combined {
     /// How many layers it stands for, this one included.
@@ -72,7 +73,7 @@ impl Endings<'_> {
     }
 }
 
-/// Takes the sparse fill that every layer of a group shares out of the
+/// Takes the fill of `kind`, sparse or solid, that every layer of a group shares out of the
 /// group's layers and gives it to the group's top layer to lay, thick
 /// (PrintObject.cpp `combine_infill`). Under the top layer that area is
 /// left empty. What is shared is kept a `clearance` off the rest of each
@@ -84,23 +85,23 @@ impl Endings<'_> {
 /// a group (`endings`).
 pub fn combine_infill(
     layers: &mut [Vec<Surface>],
+    kind: SurfaceKind,
     heights: &[f64],
     plan: &[usize],
     endings: Option<Endings<'_>>,
     reinforced: &[Vec<ExPolygon>],
-    clearance: Coord,
-    least_area: f64,
+    (clearance, least_area): (Coord, f64),
 ) -> Result<Vec<Option<Combined>>, ClipError> {
-    // The sparse fill of a group: of what ends with it only, for one that
+    // That fill of a group: of what ends with it only, for one that
     // is an object's last.
     let taken = |surface: &Surface, ending: Option<usize>| {
-        surface.kind == SurfaceKind::Sparse
+        surface.kind == kind
             && ending.zip(endings).is_none_or(|(last, endings)| {
                 (surface.area.contour.points.first())
                     .is_some_and(|&point| (endings.ends)(point, last))
             })
     };
-    let sparse = |surfaces: &[Surface], ending: Option<usize>| -> Vec<ExPolygon> {
+    let of_kind = |surfaces: &[Surface], ending: Option<usize>| -> Vec<ExPolygon> {
         surfaces
             .iter()
             .filter(|surface| taken(surface, ending))
@@ -116,12 +117,12 @@ pub fn combine_infill(
     );
     for (top, count, ending) in groups {
         let group = top + 1 - count..=top;
-        let mut shared = edge_clip::union_ex(&sparse(&layers[*group.start()], ending))?;
+        let mut shared = edge_clip::union_ex(&of_kind(&layers[*group.start()], ending))?;
         for index in group.clone().skip(1) {
             if shared.is_empty() {
                 break;
             }
-            shared = edge_clip::intersection(&sparse(&layers[index], ending), &shared)?;
+            shared = edge_clip::intersection(&of_kind(&layers[index], ending), &shared)?;
         }
         let mut own = Vec::new();
         for mask in group.clone().filter_map(|index| reinforced.get(index)) {
@@ -142,13 +143,10 @@ pub fn combine_infill(
         }
         let cleared = edge_clip::offset(&shared, clearance, Join::MITER)?;
         for index in group.clone() {
-            let rest = edge_clip::difference(&sparse(&layers[index], ending), &cleared)?;
+            let rest = edge_clip::difference(&of_kind(&layers[index], ending), &cleared)?;
             let layer = &mut layers[index];
             layer.retain(|surface| !taken(surface, ending));
-            layer.extend(
-                rest.into_iter()
-                    .map(|area| Surface::new(SurfaceKind::Sparse, area)),
-            );
+            layer.extend(rest.into_iter().map(|area| Surface::new(kind, area)));
         }
         combined[top] = Some(Combined {
             layers: count,
@@ -198,8 +196,16 @@ mod tests {
         let mut layers = vec![layer(0.0), layer(0.0), layer(2.0)];
         let heights = [0.2, 0.2, 0.2];
         let clearance = edge_geom::scaled(0.5);
-        let combined =
-            combine_infill(&mut layers, &heights, &[0, 0, 2], None, &[], clearance, 0.0).unwrap();
+        let combined = combine_infill(
+            &mut layers,
+            SurfaceKind::Sparse,
+            &heights,
+            &[0, 0, 2],
+            None,
+            &[],
+            (clearance, 0.0),
+        )
+        .unwrap();
         let top = combined[2].as_ref().unwrap();
         assert_eq!((top.layers, (top.thickness * 10.0).round()), (2, 4.0));
         // Shared: from 2 to 10 mm across.
@@ -225,12 +231,12 @@ mod tests {
         let masks = [Vec::new(), vec![square(9.0, 10.0)], Vec::new()];
         let some = combine_infill(
             &mut again,
+            SurfaceKind::Sparse,
             &heights,
             &[0, 0, 2],
             None,
             &masks,
-            clearance,
-            0.0,
+            (clearance, 0.0),
         )
         .unwrap();
         let area: f64 = (some[2].as_ref().unwrap().areas.iter())
@@ -239,8 +245,16 @@ mod tests {
         assert!((area - 65.0).abs() < 1e-3, "{area}");
         // Too small a share is left alone.
         let mut again = vec![layer(0.0), layer(0.0), layer(2.0)];
-        let none =
-            combine_infill(&mut again, &heights, &[0, 0, 2], None, &[], clearance, 1e15).unwrap();
+        let none = combine_infill(
+            &mut again,
+            SurfaceKind::Sparse,
+            &heights,
+            &[0, 0, 2],
+            None,
+            &[],
+            (clearance, 1e15),
+        )
+        .unwrap();
         assert!(none.iter().all(Option::is_none));
         assert_eq!(left(&again[1]), 100.0);
     }
@@ -279,8 +293,16 @@ mod tests {
             on_bed: true,
         };
         let mut made = layers(6);
-        let combined =
-            combine_infill(&mut made, &heights, &plan, Some(endings), &[], 0, 0.0).unwrap();
+        let combined = combine_infill(
+            &mut made,
+            SurfaceKind::Sparse,
+            &heights,
+            &plan,
+            Some(endings),
+            &[],
+            (0, 0.0),
+        )
+        .unwrap();
         let groups: Vec<_> = (combined.iter().enumerate())
             .filter_map(|(top, group)| group.as_ref().map(|own| (top, own.layers, own.areas.len())))
             .collect();

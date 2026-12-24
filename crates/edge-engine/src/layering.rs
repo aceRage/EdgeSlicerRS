@@ -1296,7 +1296,6 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         .collect();
     let size_notes = notes(|stage| &stage.size_notes);
     let laying_remarks = notes(|stage| &stage.laying_remarks);
-    let ironing_notes = notes(|stage| &stage.ironing_notes);
     let paint_notes = notes(|stage| &stage.paint_notes);
     let code_notes = notes(|stage| &stage.code_notes);
     let mut object_filaments: Vec<usize> = (stages.iter())
@@ -1407,7 +1406,6 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         warnings,
         size_notes,
         laying_remarks,
-        ironing_notes,
         paint_notes,
         code_notes,
         times,
