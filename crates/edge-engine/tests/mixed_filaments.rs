@@ -158,10 +158,18 @@ fn walls_and_features_take_their_own_turns() {
 /// A block of 12 mm, 2 mm high, in filament 3 with filament 4, which is `row`,
 /// painted on its front from 0.6 mm up, which is its fourth layer.
 fn painted_block(row: &str) -> Model {
+    striped_block(row, [100.0, 112.0])
+}
+
+/// The same with paint only between two places along the front.
+fn striped_block(row: &str, stripe: [f32; 2]) -> Model {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("block0.stl");
     let low = cuboid([100.0, 100.0, 0.0], [112.0, 112.0, 0.6]);
-    let high = cuboid([100.0, 100.0, 0.6], [112.0, 112.0, 2.0]);
+    let high = [[100.0, stripe[0]], stripe, [stripe[1], 112.0]]
+        .into_iter()
+        .filter(|[from, to]| from < to)
+        .flat_map(|[from, to]| cuboid([from, 100.0, 0.6], [to, 112.0, 2.0]));
     let mesh = Mesh::from_triangle_soup(low.into_iter().chain(high));
     std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
     let mut model = Model::open(&path).unwrap();
@@ -187,7 +195,9 @@ fn painted_block(row: &str) -> Model {
     let codes: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
         .filter(|(_, corners)| {
             let at = corners.map(|corner| mesh.vertices[corner as usize]);
-            at.iter().all(|at| at[1] == front) && at.iter().any(|at| at[2] == top)
+            at.iter()
+                .all(|at| at[1] == front && (stripe[0]..=stripe[1]).contains(&at[0]))
+                && at.iter().any(|at| at[2] == top)
         })
         // Filament 4, as TriangleSelector.cpp serializes a whole triangle in it.
         .map(|(at, _)| (at as u32, "1C".to_owned()))
@@ -214,6 +224,28 @@ fn a_painted_patch_counts_from_where_it_begins() {
     // By the object's layers, unless patches are given over as they are cut.
     let apart = r#"{"mixed_filament_region_collapse": "0"}"#;
     assert_eq!(painted(apart), [0, 0, 0, 2, 1, 2, 1, 2, 1]);
+}
+
+/// A stripe in a mix too narrow for a line is the part's own on every layer,
+/// whichever filament has its turn there, and also in thinner layers.
+#[test]
+fn a_stripe_in_a_mix_narrower_than_a_line_is_the_parts_own() {
+    let laid = |model: &Model, set: &str| -> Vec<String> {
+        let (gcode, _) = sliced(model, set);
+        assert!(layers(&gcode)[0].iter().all(|layer| *layer == [3].into()));
+        (gcode.lines())
+            .filter(|line| line.starts_with("G1 X") && line.contains(" E"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let striped = striped_block("1,2,1,50", [105.0, 105.3]);
+    let mut plain = striped_block("1,2,1,50", [105.0, 105.3]);
+    let block = ids(&plain)[0];
+    let part = plain.objects()[0].shape().part_ids()[0];
+    (plain.set_paint(None, block, PaintKind::Color, &[(part, Vec::new())])).unwrap();
+    for set in ["{}", r#"{"dithering_local_z_mode": "1"}"#] {
+        assert_eq!(laid(&striped, set), laid(&plain, set), "{set}");
+    }
 }
 
 #[test]

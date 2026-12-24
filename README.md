@@ -3434,7 +3434,9 @@ Two things there are not as in the reference. Where classic walls leave a
 colour, or what is left of the part beside it, too narrow for a line of its
 nozzle, the filament beside it lays it, with a note: a stripe 0.6 mm wide in
 a filament on a 0.8 mm nozzle, or 0.3 mm on a 0.4 mm one, is an empty slot
-there, as deep as the paint goes (3 to 12 mm in a 25 mm cube). And paint carried through the shell leaves the part's own
+there, as deep as the paint goes (3 to 12 mm in a 25 mm cube). A mix is taken
+as one there, whichever filament has the layer.
+And paint carried through the shell leaves the part's own
 outer wall room to stand in: the reference leaves that of the colour's
 nozzle, and a part from the 0.8 mm nozzle with its top painted in a filament
 on the 0.4 has no outer wall for the three layers below. With `paint_infill_override` off and a bounded depth
