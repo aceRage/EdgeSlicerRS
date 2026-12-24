@@ -1772,8 +1772,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let wall_params = walls.params(layer_height, false)?;
         let asked = crate::paint::settings(
             settings,
-            &wall_params.outer,
-            &wall_params.inner,
+            (&wall_params.outer, &wall_params.inner),
+            &[],
             wall_params.arachne.is_none(),
             !painted.is_empty(),
         )?;
@@ -1833,31 +1833,40 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     None => Default::default(),
                 };
                 under.insert(from, of_first);
-                // How far its paint goes is asked of its own settings.
-                let its_own = match regions.own(from) {
-                    Some(region) => {
-                        let walls = WallSettings::from_settings(&region.settings)?;
-                        let params = walls.params(layer_height, false)?;
-                        Some(crate::paint::settings(
-                            &region.settings,
-                            &params.outer,
-                            &params.inner,
-                            params.arachne.is_none(),
-                            true,
-                        )?)
+                for (body, key) in bodies.iter().zip(&body_keys).rev() {
+                    if its(&body) {
+                        under.insert(*key, own_sparse(body));
                     }
-                    None => None,
+                }
+                // How far its paint goes is asked of its first part's
+                // settings, and of the walls of all it has.
+                let its_own = if under.keys().any(|key| regions.own(*key).is_some()) {
+                    let of = |key: usize| -> Result<_, Failure> {
+                        let theirs =
+                            (regions.own(key)).map_or(plate_settings, |region| &*region.settings);
+                        let params =
+                            WallSettings::from_settings(theirs)?.params(layer_height, false)?;
+                        Ok((theirs, params))
+                    };
+                    let (theirs, params) = of(from)?;
+                    let others = (under.keys().filter(|key| **key != from))
+                        .map(|key| of(*key).map(|(own, params)| (own, params.outer, params.inner)))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Some(crate::paint::settings(
+                        theirs,
+                        (&params.outer, &params.inner),
+                        &others,
+                        params.arachne.is_none(),
+                        true,
+                    )?)
+                } else {
+                    None
                 };
                 let asks = its_own.as_ref().unwrap_or(&asked);
                 interfaces |= asks.shells_apart;
                 for note in &asks.notes {
                     if !paint_notes.contains(note) {
                         paint_notes.push(note.clone());
-                    }
-                }
-                for (body, key) in bodies.iter().zip(&body_keys).rev() {
-                    if its(&body) {
-                        under.insert(*key, own_sparse(body));
                     }
                 }
                 let colours: std::collections::BTreeSet<usize> = (object.facets.iter())

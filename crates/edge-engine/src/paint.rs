@@ -18,30 +18,42 @@ use rayon::prelude::*;
 /// (`interlocking_beam`) is read then, and the notes are only of use
 /// then.
 ///
-/// The widths a bounded depth is worked out from are those of the walls of
-/// the object's first part.
-/// The reference takes the widest band over an object's regions (and the
-/// narrowest inner wall for the notch), which differ where a region sets
-/// its own line widths or a painted filament has a nozzle of another
-/// size.
+/// `others` are the settings and the outer and inner walls of the other
+/// regions the painted object has. The widest band and the widest outer
+/// wall any region has hold for the whole object, and the notch goes by the
+/// narrowest inner wall. What is too small to print goes by the region
+/// that asks for most; the reference takes the region made last, whichever
+/// that is (`compute_layer_color_stat`).
 pub(crate) fn settings(
     settings: &Settings,
-    outer: &Flow,
-    inner: &Flow,
+    (outer, inner): (&Flow, &Flow),
+    others: &[(&Settings, Flow, Flow)],
     classic: bool,
     painted: bool,
 ) -> Result<Asked, ConfigError> {
     let mut notes = Vec::new();
     let (top, bottom) = shells([settings])?;
-    let gaps_filled = settings
-        .floats("gap_infill_speed")?
-        .and_then(|speeds| speeds.first().copied().flatten())
-        .is_none_or(|speed| speed > 0.0);
-    let small = if gaps_filled {
-        0.25 * outer.width
-    } else {
-        0.5 * (outer.width + 0.7 * outer.spacing)
+    let regions = || {
+        std::iter::once((settings, outer, inner))
+            .chain((others.iter()).map(|(settings, outer, inner)| (*settings, outer, inner)))
     };
+    let (mut gaps_filled, mut small) = (true, 0.0_f64);
+    let mut widest = outer;
+    for (settings, outer, _) in regions() {
+        let fills = settings
+            .floats("gap_infill_speed")?
+            .and_then(|speeds| speeds.first().copied().flatten())
+            .is_none_or(|speed| speed > 0.0);
+        gaps_filled &= fills;
+        small = small.max(if fills {
+            0.25 * outer.width
+        } else {
+            0.5 * (outer.width + 0.7 * outer.spacing)
+        });
+        if outer.width > widest.width {
+            widest = outer;
+        }
+    }
 
     // How deep a colour reaches (`multi_material_segmentation_by_painting`).
     let mode_text = settings.text("paint_depth_mode").unwrap_or("unlimited");
@@ -63,15 +75,23 @@ pub(crate) fn settings(
         .flag("paint_depth_solid_interfaces")?
         .unwrap_or(true);
     let infill_override = settings.flag("paint_infill_override")?.unwrap_or(true);
-    let (outer_width, outer_spacing, inner_spacing) = (
-        outer.width as f32,
-        outer.spacing as f32,
-        inner.spacing as f32,
+    let mut band = 0.0_f32;
+    let (outer_width, wall_stack) = (
+        widest.width as f32,
+        widest.width as f32 + widest.spacing as f32,
     );
-    let mut band = depth::band_mm(mode, walls, mm, outer_width, outer_spacing, inner_spacing);
-    let wall_stack = outer_width + outer_spacing;
-    if classic {
-        band = depth::band_classic_floor_mm(band, outer_width, outer_spacing);
+    let mut inner_spacing = 0.0_f32;
+    for (_, outer, inner) in regions() {
+        let (width, spacing) = (outer.width as f32, outer.spacing as f32);
+        let inner = inner.spacing as f32;
+        let mut theirs = depth::band_mm(mode, walls, mm, width, spacing, inner);
+        if classic {
+            theirs = depth::band_classic_floor_mm(theirs, width, spacing);
+        }
+        band = band.max(theirs);
+        if inner > 0.0 && (inner_spacing <= 0.0 || inner < inner_spacing) {
+            inner_spacing = inner;
+        }
     }
     let mut interlocking = if mode == depth::Mode::Unlimited {
         0.0
@@ -93,8 +113,8 @@ pub(crate) fn settings(
         paint: PaintSettings {
             top,
             bottom,
-            wall_width: outer.scaled_width(),
-            wall_spacing: outer.scaled_spacing(),
+            wall_width: widest.scaled_width(),
+            wall_spacing: widest.scaled_spacing(),
             small: edge_geom::scaled(small),
             gaps_filled,
             classic,
@@ -609,8 +629,8 @@ mod tests {
         let inner = Flow::new(0.45, 0.1, 0.4).unwrap();
         settings(
             &Settings::from_json(json).unwrap(),
-            &outer,
-            &inner,
+            (&outer, &inner),
+            &[],
             classic,
             painted,
         )
@@ -672,6 +692,36 @@ mod tests {
         assert!((f64::from(paint.depth.wall_stack) - 0.87854).abs() < 1e-5);
         assert!((f64::from(paint.depth.min_claim_width) - 0.45).abs() < 1e-6);
         assert!(notes.is_empty(), "{notes:?}");
+        // A region of the object with wider walls takes the band and what is
+        // too small further, whichever comes first; the notch stays with the
+        // narrower inner wall.
+        let walls = |width: f64| Flow::new(width, 0.1, 0.4).unwrap();
+        let (narrow, wide) = (walls(0.45), walls(0.7));
+        let own = Settings::from_json(
+            r#"{"paint_depth_mode": "walls", "paint_depth_walls": "3",
+                "mmu_segmented_region_interlocking_depth": "9"}"#,
+        )
+        .unwrap();
+        let of = |first: &Flow, other: &Flow| {
+            settings(
+                &own,
+                (first, first),
+                &[(&own, other.clone(), other.clone())],
+                false,
+                true,
+            )
+            .unwrap()
+            .paint
+        };
+        let (paint, turned) = (of(&narrow, &wide), of(&wide, &narrow));
+        assert_eq!(paint, turned);
+        let of_wide = 3.25 * wide.spacing + 2.0 * (wide.width - wide.spacing);
+        assert!((f64::from(paint.depth.band) - of_wide).abs() < 1e-5);
+        let notch = 0.25 * narrow.spacing;
+        assert!((f64::from(paint.depth.interlocking) - notch).abs() < 1e-6);
+        assert!((f64::from(paint.depth.min_claim_width) - 0.7).abs() < 1e-6);
+        assert_eq!(paint.small, edge_geom::scaled(0.175));
+        assert_eq!(paint.wall_width, wide.scaled_width());
         // Solid interfaces are forced with a bounded depth on paint, unless
         // turned off; never with an unlimited one.
         let forced = |json: &str, painted: bool| read_all(json, false, painted).shells_apart;
