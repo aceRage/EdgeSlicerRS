@@ -600,7 +600,9 @@ Working:
   leave bare inside the walls, at the points of corners and against
   slanting walls, gets lines of whatever width fits, found as the gaps
   between walls are; with `everywhere`, solid fill inside the part
-  does too. A port of the reference's `_create_gap_fill` (FillBase.cpp).
+  does too. A surface too thin for any of the fill's lines, as the edge
+  of a slope printed without walls, gets none. A port of the
+  reference's `_create_gap_fill` (FillBase.cpp).
   On the lettered plate with walls of changing width the C++ slicer
   lays 0.09 m of it and this engine 0.10 m, where it laid none. With
   classic walls, layer by layer: a layer with a top surface has 294 mm
