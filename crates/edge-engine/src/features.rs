@@ -420,6 +420,22 @@ pub(crate) fn brim_filament(
     (asked && (1..=crate::regions::filaments_in(plate)).contains(&chosen)).then_some(chosen)
 }
 
+/// Whether a modifier with `filament` that sets `settings` names a filament
+/// to print something in (PrintObject.cpp `model_volume_sets_filament`).
+pub(crate) fn names_filament(filament: Option<usize>, settings: &[(String, String)]) -> bool {
+    const KEYS: [&str; 7] = [
+        "extruder",
+        "wall_filament",
+        "sparse_infill_filament",
+        "solid_infill_filament",
+        "top_surface_filament",
+        "bottom_surface_filament",
+        "ironing_filament",
+    ];
+    filament.is_some_and(|filament| filament > 0)
+        || (settings.iter()).any(|(key, value)| KEYS.contains(&key.as_str()) && number(value) > 0)
+}
+
 /// The setting a project from before the surfaces had filaments has not:
 /// one saved since always names it, 0 included.
 const SINCE: &str = "top_surface_filament";

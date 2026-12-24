@@ -3397,7 +3397,8 @@ Colour prints with the settings of what it is painted on: its object's,
 its part's, and those of a modifier or a height range it runs through,
 each of which gives the paint a region of its own (PrintApply.cpp, "add
 painting regions"). A modifier with "Override paint" (`override_paint`)
-keeps the paint off all it covers. What is painted on a top or bottom
+that names a filament keeps the paint off all it covers; without one it
+changes nothing. What is painted on a top or bottom
 face is carried through the shell
 layers behind it, or as many layers as `top_color_penetration_layers` and
 `bottom_color_penetration_layers` say (Bambu Lab's H2 and P2S processes

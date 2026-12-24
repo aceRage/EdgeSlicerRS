@@ -1068,16 +1068,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut own = loaded.own;
     // "Override paint" means something over colour painted alone: on an
     // object without any it would only part the walls at a modifier's
-    // outline (PrintApply.cpp `modifier_region_config`).
+    // outline (PrintApply.cpp `modifier_region_config`). And it is a
+    // modifier's that names a filament, which is what holds over the paint:
+    // one without keeps what it lies on, and a part, an object or a height
+    // range never has it (PrintObject.cpp `region_config_from_model_volume`).
     for object in &mut own {
-        if painted
-            .iter()
-            .any(|painted| painted.object == Some(object.object))
-        {
-            continue;
+        let colours = (painted.iter()).any(|painted| painted.object == Some(object.object));
+        for volume in &mut object.volumes {
+            let holds = volume.kind == edge_3mf::PartKind::Modifier
+                && crate::features::names_filament(volume.filament, &volume.settings);
+            if !(colours && holds) {
+                volume.settings.retain(|(key, _)| key != "override_paint");
+            }
         }
-        (object.volumes.iter_mut().map(|volume| &mut volume.settings))
-            .chain(object.ranges.iter_mut().map(|range| &mut range.settings))
+        (object.ranges.iter_mut().map(|range| &mut range.settings))
             .chain([&mut object.settings])
             .for_each(|settings| settings.retain(|(key, _)| key != "override_paint"));
     }
