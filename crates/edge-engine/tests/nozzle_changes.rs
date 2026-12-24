@@ -325,7 +325,8 @@ fn what_is_not_followed_for_a_nozzle_is_said() {
         &model,
         "{}",
         &[
-            "T2\nhollow_interior = 1\nwall_loops = 4",
+            "T2\nhollow_interior = 1\nhollow_shell_thickness = 2\nwall_loops = 4\n\
+             top_color_penetration_layers = 2",
             "T3\nhollow_interior = 1",
         ],
     );

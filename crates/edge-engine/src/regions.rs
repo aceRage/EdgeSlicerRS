@@ -578,6 +578,14 @@ fn region_reads() -> &'static BTreeSet<String> {
             vec![("sparse_infill_pattern", "gyroid")],
             vec![("sparse_infill_pattern", "cubic")],
             vec![("infill_combination", "1")],
+            vec![
+                ("sparse_infill_pattern", "gyroid"),
+                ("adaptive_infill_mode", "lobes"),
+            ],
+            vec![
+                ("top_surface_pattern", "concentric"),
+                ("bottom_surface_pattern", "concentric"),
+            ],
         ];
         for pattern in [
             "rectilinear",
@@ -635,8 +643,8 @@ pub(crate) fn per_region(key: &str) -> bool {
 /// in an overhang's shadow is slowed, how a wall is closed (its gap, its
 /// scarf) and the nozzle wiped off it, and the minimum layer time a layer
 /// with the region on it is paused to make up, and whether the way off an
-/// outer wall is always retracted.
-const WALLS_WRITTEN_BY_REGION: [&str; 26] = [
+/// outer wall is always retracted, and what is laid on supports.
+const WALLS_WRITTEN_BY_REGION: [&str; 28] = [
     "seam_gap",
     "seam_slope_type",
     "seam_slope_conditional",
@@ -663,6 +671,8 @@ const WALLS_WRITTEN_BY_REGION: [&str; 26] = [
     "min_layer_time_pause",
     "retract_after_outer_wall",
     "fine_detail_speed",
+    "over_support_flow",
+    "over_support_speed",
 ];
 
 /// What the stages worked out region by region read but take from the
@@ -1053,7 +1063,8 @@ impl Regions {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             let what = crate::nozzle_process::nozzle_of(plate, filament);
-            note_set(set, plate, &own, |key| scope(key) == Scope::Region, &what);
+            let applies = |key: &str| scope(key) == Scope::Region && !SAID_OTHERWISE.contains(&key);
+            note_set(set, plate, &own, applies, &what);
         }
     }
 
@@ -1187,6 +1198,16 @@ pub(crate) fn part_overrides(
     features.store(&mut overrides);
     (features.wall, overrides)
 }
+
+/// What is not said of a nozzle's own settings by itself: how deep paint
+/// goes, as paint beside them is refused
+/// (`crate::pipeline::paint_refused`), and the shell of a hollow part,
+/// which `hollow_interior` is said for.
+const SAID_OTHERWISE: [&str; 3] = [
+    "bottom_color_penetration_layers",
+    "hollow_shell_thickness",
+    "top_color_penetration_layers",
+];
 
 /// How a part is named in what is said of its settings ([`unfollowed`]).
 const PART: &str = "part ";
@@ -4055,6 +4076,22 @@ pub(crate) mod tests {
         assert_eq!(single[0], all[0]);
         for layer in 1..3 {
             assert_eq!(single[layer].as_slice(), &all[layer][2..]);
+        }
+    }
+
+    /// What acts where a region sets it is not said to be left out: also
+    /// what is read only with another setting on.
+    #[test]
+    fn what_acts_with_another_setting_on_is_followed() {
+        for key in [
+            "adaptive_infill_gradient",
+            "adaptive_infill_interior_density",
+            "bottom_surface_fill_order",
+            "over_support_flow",
+            "over_support_speed",
+            "top_surface_fill_order",
+        ] {
+            assert!(per_region(key), "{key}");
         }
     }
 
