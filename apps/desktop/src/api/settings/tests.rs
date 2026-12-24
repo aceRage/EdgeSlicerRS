@@ -450,18 +450,13 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
     );
     assert!(!listed(&last, "unread", "unsupported_wall_last"));
     assert_eq!(last["notes"].get("unsupported_wall_last"), None);
-    // Read, and not done as asked: followed with the engine's own note.
     let each = ask(
         &session,
         "process_set",
         json!({ "key": "skirt_type", "value": "perobject" }),
     );
-    assert!(
-        each["notes"]["skirt_type"][0]
-            .as_str()
-            .unwrap()
-            .contains("one skirt goes round everything")
-    );
+    assert!(!listed(&each, "unread", "skirt_type"));
+    assert_eq!(each["notes"].get("skirt_type"), None);
     // The same is said with the print: the engine's notes, and after
     // them what was set here that the slice never asked for.
     ask(&session, "slice", json!({ "project": id }));
@@ -473,11 +468,7 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
         .iter()
         .map(|gap| gap.as_str().unwrap())
         .collect();
-    assert!(
-        gaps.iter()
-            .any(|gap| gap.contains("one skirt goes round everything")),
-        "{gaps:?}"
-    );
+    assert!(!gaps.iter().any(|gap| gap.contains("skirt")), "{gaps:?}");
     assert!(
         gaps.contains(
             &"gcode_add_line_number \"1\": not read by the engine; it changes nothing in this print"

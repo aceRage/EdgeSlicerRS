@@ -17,8 +17,9 @@
 use std::ops::Range;
 
 use edge_contour::LayerProfiles;
-use edge_extrusion::{ExtrusionLoop, ExtrusionPath};
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_gcode::{CopyShares, Layer, ObjectLabel, ObjectRun};
+use edge_geom::Point2;
 
 use crate::order::Fixed;
 
@@ -48,6 +49,26 @@ pub(crate) struct Split {
 /// in any, given by its entry and its place there; None for a line that is
 /// asked to be laid in one.
 pub(crate) type Suits<'a> = &'a dyn Fn(usize, usize, usize) -> Option<bool>;
+
+/// The copy a skirt goes round, if it goes round one alone.
+fn skirt_of(copies: &[ObjectLabel], skirt: &ExtrusionLoop) -> Option<usize> {
+    if skirt.role != Role::Skirt {
+        return None;
+    }
+    let points = &skirt.polygon.points;
+    // A skirt is convex and turns to the left.
+    let within = |at: &Point2| {
+        (points.iter().zip(points.iter().cycle().skip(1))).all(|(a, b)| {
+            i128::from(b.x - a.x) * i128::from(at.y - a.y)
+                >= i128::from(b.y - a.y) * i128::from(at.x - a.x)
+        })
+    };
+    let mut inside = (0..copies.len()).filter(|copy| {
+        let hull = &copies[*copy].hull;
+        !hull.is_empty() && hull.iter().all(within)
+    });
+    inside.next().filter(|_| inside.next().is_none())
+}
 
 impl Split {
     /// Shares out `base`, the plate's entries, `layer_of` giving each
@@ -96,9 +117,9 @@ impl Split {
                 for entry in range.clone() {
                     let (layer, share) = (&base[entry], &shares[entry]);
                     for (lp, owner) in layer.around.iter().zip(&share.around) {
-                        let ours = match owner {
-                            Some(owner) => *owner == copy,
-                            // The skirt, and a brim of several copies,
+                        let ours = match owner.or_else(|| skirt_of(copies, lp)) {
+                            Some(owner) => owner == copy,
+                            // The skirt round them all, and a brim of several copies,
                             // with the first copy.
                             None => run == 0,
                         };

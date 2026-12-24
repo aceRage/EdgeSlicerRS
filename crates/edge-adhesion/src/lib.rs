@@ -2,9 +2,8 @@
 //! distance that prime the nozzle, and the brim, loops against the first
 //! layer's outline that hold it down.
 //!
-//! After the reference's `Print::_make_skirt` and Brim.cpp. Not done: a
-//! skirt per object and a skirt's least length. A setting that asks for
-//! one of these is listed in [`AdhesionSettings::unsupported`].
+//! After the reference's `Print::_make_skirt` and Brim.cpp. A setting that
+//! asks for what is not done is listed in [`AdhesionSettings::unsupported`].
 
 mod ears;
 mod nearest_wall;
@@ -94,6 +93,16 @@ pub struct AdhesionSettings {
     pub skirt_distance: f64,
     /// How many layers the skirt is printed on.
     pub skirt_height: usize,
+    /// Whether each copy on the plate has a skirt of its own, those that
+    /// would meet having one together (`skirt_type` "perobject"), rather
+    /// than one round everything.
+    pub skirt_per_object: bool,
+    /// How much filament a skirt takes at the least, in mm: it has as many
+    /// loops more as that needs (`min_skirt_length`); 0 for no such least.
+    pub min_skirt_length: f64,
+    /// How much of the filament that lays the skirt goes into a mm³ of it,
+    /// in mm (Extruder.cpp `m_e_per_mm3`).
+    pub filament_per_mm3: f64,
     /// Whether the skirt goes on to the top of the print, as a wall that
     /// keeps draughts off it (`draft_shield` "enabled").
     pub shield: bool,
@@ -140,6 +149,9 @@ impl Default for AdhesionSettings {
             skirt_loops: 1,
             skirt_distance: 2.0,
             skirt_height: 1,
+            skirt_per_object: false,
+            min_skirt_length: 0.0,
+            filament_per_mm3: per_mm3(1.75, 1.0),
             shield: false,
             skirt_start_angle: -135.0,
             single_loop_above_first: false,
@@ -213,18 +225,17 @@ impl AdhesionSettings {
                 .unwrap_or(default);
             max_speed = max_speed.max(speed);
         }
-        if settings.text("skirt_type").is_some_and(|v| v != "combined") {
-            unsupported.push("skirt_type: one skirt goes round everything".into());
-        }
-        if settings.float("min_skirt_length")?.is_some_and(|v| v > 0.0) {
-            unsupported.push("min_skirt_length: the skirt has skirt_loops loops".into());
-        }
         Ok(Self {
             skirt_loops: count("skirt_loops", defaults.skirt_loops)?,
             skirt_distance: settings
                 .float("skirt_distance")?
                 .unwrap_or(defaults.skirt_distance),
             skirt_height: count("skirt_height", defaults.skirt_height)?,
+            skirt_per_object: settings.text("skirt_type") == Some("perobject"),
+            min_skirt_length: settings
+                .float("min_skirt_length")?
+                .unwrap_or(defaults.min_skirt_length),
+            filament_per_mm3: defaults.filament_per_mm3,
             // "limited", from older projects, is no shield, as the
             // reference reads it (PrintConfig.cpp `handle_legacy`).
             shield: settings.text("draft_shield") == Some("enabled"),
@@ -271,6 +282,28 @@ impl AdhesionSettings {
                 .and_then(|nozzles| nozzles.first().copied().flatten())
                 .unwrap_or(defaults.nozzle_diameter),
             unsupported,
+        })
+    }
+
+    /// The same with the skirt laid in `filament` (from 1), for how long
+    /// `min_skirt_length` makes it.
+    ///
+    /// The reference counts by the lowest filament of the print, and goes on
+    /// to the next once that one has enough, though the first filament of the
+    /// layer lays all of the skirt (GCode.cpp
+    /// `skirt_loops_per_extruder_all_printing`).
+    pub fn skirt_in(self, settings: &Settings, filament: usize) -> Result<Self, ConfigError> {
+        let of = |key: &str, default: f64| -> Result<f64, ConfigError> {
+            Ok((settings.floats(key)?)
+                .and_then(|all| (all.get(filament.saturating_sub(1)).or(all.first())).copied()?)
+                .unwrap_or(default))
+        };
+        Ok(Self {
+            filament_per_mm3: per_mm3(
+                of("filament_diameter", 1.75)?,
+                of("filament_flow_ratio", 1.0)?,
+            ),
+            ..self
         })
     }
 
@@ -812,21 +845,24 @@ fn shared_out(
     Ok(pieces)
 }
 
-/// The skirt, outermost loop first: loops around the convex
-/// hull of everything in `outlines` and `supports` (the layers the skirt
-/// stands beside), `brim`, and `also`: the corners of anything else on the
-/// bed, such as the prime tower (Print.cpp `_make_skirt`). It is laid out
-/// for a first layer `height` mm thick; [`skirt_above`] has it on the
-/// layers over that.
-pub fn skirt(
+/// How much filament of a diameter in mm goes into a mm³ laid, in mm.
+fn per_mm3(diameter: f64, flow_ratio: f64) -> f64 {
+    let across = std::f64::consts::PI * diameter * diameter / 4.0;
+    if across > 0.0 {
+        flow_ratio / across
+    } else {
+        0.0
+    }
+}
+
+/// The corners of what a skirt goes round: the convex hull of everything
+/// in `outlines` and `supports` (the layers the skirt stands beside), and
+/// `brim`.
+pub fn occupied(
     outlines: &[&[ExPolygon]],
     brim: &[ExtrusionLoop],
     supports: &[&[ExtrusionPath]],
-    also: &[Point2],
-    settings: &AdhesionSettings,
-    height: f64,
-) -> Result<Vec<ExtrusionLoop>, AdhesionError> {
-    let flow = settings.skirt_flow(height)?;
+) -> Result<Vec<Point2>, AdhesionError> {
     // The gap is kept from the brim's edge, half a line beyond the middle
     // of its outer loop (Print.cpp l.8560: the brim's area, not its lines).
     let brim_edge = match brim.first() {
@@ -853,8 +889,21 @@ pub fn skirt(
                 .flat_map(|layer| layer.iter())
                 .flat_map(|line| &line.points),
         )
-        .chain(also)
         .copied();
+    Ok(convex_hull(points).points)
+}
+
+/// The skirt, outermost loop first: loops around the convex hull of
+/// `points`, the corners of what it goes round ([`occupied`]) and of
+/// anything else on the bed it is to take in, such as the prime tower
+/// (Print.cpp `_make_skirt`). It is laid out for a first layer `height` mm
+/// thick; [`skirt_above`] has it on the layers over that.
+pub fn skirt(
+    points: impl IntoIterator<Item = Point2>,
+    settings: &AdhesionSettings,
+    height: f64,
+) -> Result<Vec<ExtrusionLoop>, AdhesionError> {
+    let flow = settings.skirt_flow(height)?;
     let hull = convex_hull(points);
     if settings.skirt_loops == 0 || hull.points.len() < 3 {
         return Ok(Vec::new());
@@ -866,31 +915,118 @@ pub fn skirt(
     let join = Join::Round {
         tolerance: scaled(0.1),
     };
+    // From the inside out, as many as asked for and then as many as it
+    // takes to use up the least length.
+    let per_mm = flow.mm3_per_mm() * settings.filament_per_mm3;
+    let mut used = 0.0;
     let mut loops = Vec::new();
-    for index in (0..settings.skirt_loops).rev() {
+    for index in 0.. {
+        let short = used < settings.min_skirt_length && per_mm > 0.0;
+        if index >= settings.skirt_loops && !short {
+            break;
+        }
         // The innermost loop's centre is half a line beyond the gap.
         let distance = settings.skirt_distance + (index as f64 + 0.5) * flow.spacing;
         let grown = edge_clip::offset(&hull, scaled(distance), join)?;
         let grown = edge_clip::simplify(&grown, scaled(0.05))?;
         let Some(region) = grown.into_iter().next() else {
-            continue;
+            break;
         };
-        let mut polygon = region.contour;
-        if loops.is_empty() {
-            start_at_angle(&mut polygon, settings.skirt_start_angle);
-        }
+        used += region.contour.perimeter_mm() * per_mm;
         loops.push(ExtrusionLoop {
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,
-            polygon,
+            polygon: region.contour,
             role: Role::Skirt,
             is_hole: false,
             depth: index,
             flow,
         });
     }
+    loops.reverse();
+    if let Some(first) = loops.first_mut() {
+        start_at_angle(&mut first.polygon, settings.skirt_start_angle);
+    }
     Ok(loops)
+}
+
+/// Copies that have one skirt together, by their places, and the corners of
+/// all it goes round.
+pub type SkirtGroup = (Vec<usize>, Vec<Point2>);
+
+/// Which of the copies on the plate have one skirt together: `copies` are
+/// what each stands on ([`occupied`]), and `also` the corners of what else
+/// is on the bed, such as the prime tower, which gets no skirt but goes
+/// into the one that would meet it. Each comes with its copies, in their
+/// order, and everything it goes round (Print.cpp `_make_skirt`,
+/// `skirt_type` "perobject").
+pub fn skirt_groups(
+    copies: &[Vec<Point2>],
+    also: &[Vec<Point2>],
+    settings: &AdhesionSettings,
+    height: f64,
+) -> Result<Vec<SkirtGroup>, AdhesionError> {
+    let flow = settings.skirt_flow(height)?;
+    // With as many loops as the least length asks for: the reference keeps
+    // room for `skirt_loops` only, and lays the others across what stands
+    // beside.
+    let reach = |points: &[Point2]| -> Result<f64, AdhesionError> {
+        let loops = skirt(points.iter().copied(), settings, height)?.len();
+        Ok(settings.skirt_distance + loops.max(settings.skirt_loops) as f64 * flow.spacing)
+    };
+    let join = Join::Round {
+        tolerance: scaled(0.1),
+    };
+    let mut groups: Vec<SkirtGroup> = (copies.iter().enumerate())
+        .map(|(at, points)| (vec![at], points.clone()))
+        .chain(also.iter().map(|points| (Vec::new(), points.clone())))
+        .filter(|(_, points)| points.len() >= 3)
+        .collect();
+    // Until none of the skirts as put together meets another one or
+    // something it is not to be laid over.
+    loop {
+        let envelopes = (groups.iter())
+            .map(|(copies, points)| {
+                let hull = [ExPolygon {
+                    contour: convex_hull(points.iter().copied()),
+                    holes: Vec::new(),
+                }];
+                Ok(match copies.is_empty() {
+                    true => hull.to_vec(),
+                    false => edge_clip::offset(&hull, scaled(reach(points)?), join)?,
+                })
+            })
+            .collect::<Result<Vec<_>, AdhesionError>>()?;
+        let mut into: Vec<usize> = (0..groups.len()).collect();
+        for a in 0..groups.len() {
+            for b in a + 1..groups.len() {
+                if into[a] != into[b]
+                    && !edge_clip::intersection(&envelopes[a], &envelopes[b])?.is_empty()
+                {
+                    let (from, to) = (into[a].max(into[b]), into[a].min(into[b]));
+                    into.iter_mut()
+                        .filter(|at| **at == from)
+                        .for_each(|at| *at = to);
+                }
+            }
+        }
+        if into.iter().enumerate().all(|(at, to)| at == *to) {
+            break;
+        }
+        let mut merged: Vec<SkirtGroup> = vec![Default::default(); groups.len()];
+        for ((copies, points), to) in groups.into_iter().zip(into) {
+            merged[to].0.extend(copies);
+            merged[to].1.extend(points);
+        }
+        merged.retain(|(_, points)| !points.is_empty());
+        groups = merged;
+    }
+    groups.retain(|(copies, _)| !copies.is_empty());
+    for (copies, _) in &mut groups {
+        copies.sort_unstable();
+    }
+    Ok(groups)
 }
 
 /// The skirt of [`skirt`] on a layer above the first, `height` mm over the
@@ -949,6 +1085,20 @@ fn start_at_angle(polygon: &mut Polygon, degrees: f64) {
 mod tests {
     use super::*;
 
+    /// The skirt round some parts, a brim and corners.
+    fn round(
+        outlines: &[&[ExPolygon]],
+        brim: &[ExtrusionLoop],
+        also: &[Point2],
+        settings: &AdhesionSettings,
+        height: f64,
+    ) -> Result<Vec<ExtrusionLoop>, AdhesionError> {
+        let all = occupied(outlines, brim, &[])?
+            .into_iter()
+            .chain(also.iter().copied());
+        skirt(all, settings, height)
+    }
+
     fn square(x: f64, y: f64, side: f64) -> ExPolygon {
         ExPolygon {
             contour: Polygon {
@@ -958,6 +1108,76 @@ mod tests {
             },
             holes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn copies_whose_skirts_would_meet_have_one_together() {
+        let set = |min_skirt_length| AdhesionSettings {
+            skirt_loops: 2,
+            skirt_distance: 2.0,
+            min_skirt_length,
+            filament_per_mm3: per_mm3(1.75, 1.0),
+            ..settings()
+        };
+        // Two lines and 2 mm off each: under 3 mm on every side. The second
+        // is 5 mm from the first, the third 8 mm from the second.
+        let corners = |x: f64| square(x, 0.0, 10.0).contour.points;
+        let copies = [corners(0.0), corners(15.0), corners(33.0)];
+        let who = |also: &[Vec<Point2>], settings: &AdhesionSettings| -> Vec<Vec<usize>> {
+            (skirt_groups(&copies, also, settings, 0.2)
+                .unwrap()
+                .into_iter())
+            .map(|(copies, _)| copies)
+            .collect()
+        };
+        assert_eq!(who(&[], &set(0.0)), [vec![0, 1], vec![2]]);
+        // A tower between the two has them go round it together, and has no
+        // skirt of its own where it stands apart.
+        assert_eq!(who(&[corners(26.0)], &set(0.0)), [vec![0, 1, 2]]);
+        assert_eq!(who(&[corners(80.0)], &set(0.0)), [vec![0, 1], vec![2]]);
+        // Loops laid for the least length need room as well.
+        assert_eq!(who(&[], &set(60.0)), [vec![0, 1, 2]]);
+        // Each goes round what is its own.
+        let groups = skirt_groups(&copies, &[], &set(0.0), 0.2).unwrap();
+        let lone = skirt(groups[1].1.iter().copied(), &set(0.0), 0.2).unwrap();
+        assert_eq!(lone.len(), 2);
+        assert!(
+            lone.iter()
+                .flat_map(|l| &l.polygon.points)
+                .all(|p| p.x > Point2::from_mm(29.0, 0.0).x)
+        );
+    }
+
+    #[test]
+    fn a_skirt_has_loops_until_its_least_length_is_laid() {
+        let cube = [square(0.0, 0.0, 20.0)];
+        let made = |skirt_loops, min_skirt_length| {
+            let settings = AdhesionSettings {
+                skirt_loops,
+                min_skirt_length,
+                filament_per_mm3: per_mm3(1.75, 1.0),
+                ..settings()
+            };
+            round(&[&cube], &[], &[], &settings, 0.2).unwrap()
+        };
+        let used = |loops: &[ExtrusionLoop]| -> f64 {
+            // 2.405 mm³ to a mm of filament.
+            (loops.iter())
+                .map(|l| l.polygon.perimeter_mm() * l.flow.mm3_per_mm() / 2.405_28)
+                .sum()
+        };
+        let one = made(1, 0.0);
+        assert_eq!(one.len(), 1);
+        let each = used(&one);
+        assert_eq!(made(1, each * 0.9).len(), 1);
+        let more = made(1, each * 2.5);
+        assert_eq!(more.len(), 3);
+        assert!(used(&more) >= each * 2.5 && used(&more[1..]) < each * 2.5);
+        // Outermost first, and never fewer than asked for.
+        assert!(more[0].polygon.perimeter_mm() > more[2].polygon.perimeter_mm());
+        assert_eq!(made(4, each).len(), 4);
+        // None asked for is none.
+        assert!(made(0, 100.0).is_empty());
     }
 
     fn settings() -> AdhesionSettings {
@@ -986,7 +1206,7 @@ mod tests {
             skirt_loops: 2,
             ..settings()
         };
-        let loops = skirt(&[&parts], &[], &[], &[], &two, 0.2).unwrap();
+        let loops = round(&[&parts], &[], &[], &two, 0.2).unwrap();
         assert_eq!(loops.len(), 2);
         let flow = two.skirt_flow(0.2).unwrap();
         assert_eq!((flow.width, loops[0].role), (0.5, Role::Skirt));
@@ -1016,12 +1236,8 @@ mod tests {
             skirt_loops: 0,
             ..settings()
         };
-        assert!(
-            skirt(&[&parts], &[], &[], &[], &none, 0.2)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(skirt(&[&[]], &[], &[], &[], &two, 0.2).unwrap().is_empty());
+        assert!(round(&[&parts], &[], &[], &none, 0.2).unwrap().is_empty());
+        assert!(round(&[&[]], &[], &[], &two, 0.2).unwrap().is_empty());
         assert!(two.has_skirt(0) && !two.has_skirt(1) && !none.has_skirt(0));
     }
 
@@ -1097,7 +1313,7 @@ mod tests {
         assert!(brim(&on_bed, &[], &none, 0.2).unwrap().is_empty());
 
         // The skirt goes round the brim, not just the part.
-        let around = skirt(&[&part], &loops, &[], &[], &wide, 0.2).unwrap();
+        let around = round(&[&part], &loops, &[], &wide, 0.2).unwrap();
         assert!(reach(&around[0]) > furthest + 2.0);
     }
 
@@ -1512,7 +1728,7 @@ mod tests {
 
         // The skirt goes round the tower as well as the part.
         let corners: Vec<Point2> = tower[0].contour.points.clone();
-        let around = skirt(&[&part], &clear, &[], &corners, &settings, 0.2).unwrap();
+        let around = round(&[&part], &clear, &corners, &settings, 0.2).unwrap();
         let furthest = around[0]
             .polygon
             .points
@@ -1728,7 +1944,7 @@ mod tests {
             shield: true,
             ..settings()
         };
-        let first = skirt(&[&part], &[], &[], &[], &shield, 0.28).unwrap();
+        let first = round(&[&part], &[], &[], &shield, 0.28).unwrap();
         let above = skirt_above(&first, &shield, 0.12).unwrap();
         assert_eq!(above.len(), 2);
         for (low, high) in first.iter().zip(&above) {
@@ -1753,7 +1969,7 @@ mod tests {
             ..outer(4.0)
         };
         let brim = laid(&part, &[], &settings);
-        let round = skirt(&[&part], &brim, &[], &[], &settings, 0.2).unwrap();
+        let round = round(&[&part], &brim, &[], &settings, 0.2).unwrap();
         let left = |line: &ExtrusionLoop| extent(&line.polygon)[0];
         let apart = brim.iter().map(left).fold(f64::MAX, f64::min) - left(&round[0]);
         let halves = (brim[0].flow.spacing + round[0].flow.spacing) / 2.0;
