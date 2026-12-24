@@ -30,6 +30,66 @@ pub enum Warning {
         layers: usize,
         from: f64,
     },
+    /// Supports painted on, or an enforcer, with supports off.
+    PaintWithoutSupports,
+    /// Two walls and a filled pattern on organic trees.
+    TreeWalls,
+    /// Infill of the object called `name` laid many times over at every
+    /// crossing.
+    Crossing {
+        name: String,
+    },
+    /// Filaments of different diameters on one prime tower.
+    Diameters,
+    /// The setting `key` is more, or less, than the printer does well.
+    Motion {
+        of: Motion,
+        key: &'static str,
+    },
+    /// Precise walls with an order of walls they do not work with.
+    PreciseWall,
+    /// Filaments, from 1, that wear out the nozzle fitted.
+    SoftNozzle(Vec<usize>),
+}
+
+/// What of its motion a printer is asked too much of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    LowJerk,
+    Jerk,
+    Deviation,
+    Acceleration,
+    Travel,
+}
+
+impl Motion {
+    fn text(self) -> &'static str {
+        match self {
+            Self::LowJerk => {
+                "Setting the jerk speed too low could lead to artifacts on curved surfaces"
+            }
+            Self::Jerk => {
+                "The jerk setting exceeds the printer's maximum jerk (machine_max_jerk_x/machine_max_jerk_y).\n\
+                 Orca will automatically cap the jerk speed to ensure it doesn't surpass the printer's capabilities.\n\
+                 You can adjust the maximum jerk setting in your printer's configuration to get higher speeds."
+            }
+            Self::Deviation => {
+                "Junction deviation setting exceeds the printer's maximum value (machine_max_junction_deviation).\n\
+                 Orca will automatically cap the junction deviation to ensure it doesn't surpass the printer's capabilities.\n\
+                 You can adjust the machine_max_junction_deviation value in your printer's configuration to get higher limits."
+            }
+            Self::Acceleration => {
+                "The acceleration setting exceeds the printer's maximum acceleration (machine_max_acceleration_extruding).\n\
+                 Orca will automatically cap the acceleration speed to ensure it doesn't surpass the printer's capabilities.\n\
+                 You can adjust the machine_max_acceleration_extruding value in your printer's configuration to get higher speeds."
+            }
+            Self::Travel => {
+                "The travel acceleration setting exceeds the printer's maximum travel acceleration (machine_max_acceleration_travel).\n\
+                 Orca will automatically cap the travel acceleration speed to ensure it doesn't surpass the printer's capabilities.\n\
+                 You can adjust the machine_max_acceleration_travel value in your printer's configuration to get higher speeds."
+            }
+        }
+    }
 }
 
 /// What of an object is thinner than its walls can follow
@@ -84,6 +144,45 @@ impl Warning {
                     &((from * 100.0).round() / 100.0).to_string(),
                 ],
             ),
+            Self::PaintWithoutSupports => {
+                tr("Support enforcers are used but support is not enabled. Please enable support.")
+            }
+            Self::TreeWalls => tr(
+                "For Organic supports, two walls are supported only with the Hollow/Default base pattern.",
+            ),
+            Self::Crossing { name } => fill(
+                &tr(
+                    "The sparse infill of the object %1% uses the Crossing strategy with more than 3 lines. \
+                     Its lines overlap over a large area at every crossing, which can over-extrude there \
+                     and make the nozzle scrape the infill. Use the Non-crossing strategy or fewer lines.",
+                ),
+                &[name],
+            ),
+            Self::Diameters => tr(
+                "Different filament diameters may not work well when the prime tower is enabled. \
+                 It's very experimental, so please proceed with caution.",
+            ),
+            // On one line, with the setting it is about.
+            Self::Motion { of, key } => {
+                format!("{key}: {}", tr(of.text()).replace('\n', " "))
+            }
+            Self::PreciseWall => tr(
+                "The precise wall option will be ignored for outer-inner or inner-outer-inner wall sequences.",
+            ),
+            Self::SoftNozzle(filaments) => {
+                let filaments: Vec<String> = filaments
+                    .iter()
+                    .map(|filament| filament.to_string())
+                    .collect();
+                format!(
+                    "{} {} {}",
+                    tr(
+                        "The filament is too hard for the current nozzle. Please use a harder nozzle or a softer filament to avoid nozzle wear.",
+                    ),
+                    tr("Filament(s):"),
+                    filaments.join(&tr(", "))
+                )
+            }
         }
     }
 }

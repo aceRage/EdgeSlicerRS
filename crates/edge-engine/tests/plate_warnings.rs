@@ -1,0 +1,209 @@
+//! What is said of a plate that slices all the same, by its settings alone.
+
+use std::path::{Path, PathBuf};
+
+use edge_3mf::PartKind;
+use edge_config::{Kind, Settings, Vendor};
+use edge_engine::{
+    BadReset, Bed, Chosen, Failure, Model, Motion, NewPart, Overrides, Refusal, Sliced, Unwatched,
+    Warning,
+};
+use edge_mesh::{Mesh, Transform, primitives::cuboid};
+
+const U1: Bed = Bed {
+    min: [0.5, 1.0],
+    max: [270.5, 271.0],
+};
+
+fn reference(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../reference/EdgeSlicer")
+        .join(path)
+}
+
+/// Two blocks 2 mm high, the second in filament 2 where `two`.
+fn blocks(two: bool) -> Model {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block.stl");
+    let mesh = Mesh::from_triangle_soup(cuboid([130.0, 130.0, 0.0], [142.0, 142.0, 2.0]));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let more = Model::open(&path).unwrap();
+    model.import(Some(&U1), &more, None).unwrap();
+    if two {
+        let second = model.objects()[1].id();
+        model.set_filament(Some(&U1), second, 2).unwrap();
+    }
+    model
+}
+
+fn sliced(model: &Model, set: &str) -> Result<Sliced, Failure> {
+    let vendor = Vendor::open(&reference("resources/profiles"), "Snapmaker").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let chosen = Chosen {
+        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
+        process: Some(preset(
+            Kind::Process,
+            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+        )),
+        filaments: vec![preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle"); 2],
+    };
+    let overrides = Overrides {
+        settings: Settings::from_json(set).unwrap(),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)?;
+    edge_engine::slice(job, &Unwatched)
+}
+
+fn warned(model: &Model, set: &str) -> Vec<Warning> {
+    sliced(model, set).unwrap().warnings
+}
+
+#[test]
+fn motion_past_the_printers_limits_is_said_with_its_setting() {
+    let model = blocks(false);
+    assert_eq!(warned(&model, "{}"), []);
+    let motion = |of, key| vec![Warning::Motion { of, key }];
+    for (set, of, key) in [
+        (
+            r#""outer_wall_acceleration": "90000""#,
+            Motion::Acceleration,
+            "outer_wall_acceleration",
+        ),
+        // Over the outer wall's, 20000 by now.
+        (
+            r#""outer_wall_acceleration": "19000", "bridge_acceleration": "300%""#,
+            Motion::Acceleration,
+            "bridge_acceleration",
+        ),
+        (
+            r#""travel_acceleration": "90000""#,
+            Motion::Acceleration,
+            "travel_acceleration",
+        ),
+        (
+            r#""gcode_flavor": "marlin2", "before_layer_change_gcode": "G92 E0", "machine_max_acceleration_travel": ["5000"], "travel_acceleration": "9000""#,
+            Motion::Travel,
+            "travel_acceleration",
+        ),
+        (
+            r#""default_jerk": "9", "infill_jerk": "900""#,
+            Motion::Jerk,
+            "infill_jerk",
+        ),
+        (
+            r#""default_jerk": "9", "inner_wall_jerk": "1""#,
+            Motion::LowJerk,
+            "inner_wall_jerk",
+        ),
+    ] {
+        assert_eq!(
+            warned(&model, &format!("{{{set}}}")),
+            motion(of, key),
+            "{set}"
+        );
+    }
+    // Jerk that is not set is not looked at.
+    assert_eq!(
+        warned(&model, r#"{"default_jerk": "0", "infill_jerk": "900"}"#),
+        []
+    );
+}
+
+#[test]
+fn enforcers_without_supports_are_said() {
+    let mut model = blocks(false);
+    let object = model.objects()[0].id();
+    let enforcer = NewPart {
+        name: "Enforcer".into(),
+        kind: PartKind::SupportEnforcer,
+        mesh: Mesh::from_triangle_soup(cuboid([0.0; 3], [2.0; 3])),
+        transform: Transform::IDENTITY,
+    };
+    model.add_part(Some(&U1), object, enforcer).unwrap();
+    assert_eq!(warned(&model, "{}"), [Warning::PaintWithoutSupports]);
+    assert_eq!(warned(&model, r#"{"enforce_support_layers": "2"}"#), []);
+    assert_eq!(warned(&model, r#"{"enable_support": "1"}"#), []);
+}
+
+#[test]
+fn filaments_and_patterns_that_do_not_go_together_are_said() {
+    let two = blocks(true);
+    let tower = r#""enable_prime_tower": "1", "filament_diameter": ["1.75", "2.85"]"#;
+    assert_eq!(warned(&two, &format!("{{{tower}}}")), [Warning::Diameters]);
+    assert_eq!(warned(&blocks(false), &format!("{{{tower}}}")), []);
+    let hard = r#"{"required_nozzle_HRC": ["3", "60"], "nozzle_type": ["hardened_steel"]}"#;
+    assert_eq!(warned(&two, hard), [Warning::SoftNozzle(vec![2])]);
+    assert_eq!(warned(&blocks(false), hard), []);
+    let trees = |walls: &str, pattern: &str| {
+        warned(
+            &blocks(false),
+            &format!(
+                r#"{{"enable_support": "1", "support_type": "tree(auto)", "support_style": "default", "tree_support_wall_count": "{walls}", "support_base_pattern": "{pattern}"}}"#
+            ),
+        )
+    };
+    assert_eq!(trees("2", "rectilinear")[0], Warning::TreeWalls);
+    assert_eq!(trees("2", "default"), []);
+    assert_eq!(trees("1", "rectilinear"), []);
+    let infill = |lines: &str| {
+        let set = format!(
+            r#"{{"sparse_infill_strategy": "crossing", "sparse_infill_pattern": "grid", "sparse_infill_density": "30%", "fill_multiline": "{lines}"}}"#
+        );
+        warned(&blocks(false), &set).len()
+    };
+    assert_eq!((infill("4"), infill("3")), (2, 0));
+    let walls = r#"{"precise_outer_wall": "1", "wall_sequence": "outer wall/inner wall"}"#;
+    assert_eq!(warned(&two, walls), [Warning::PreciseWall]);
+}
+
+#[test]
+fn a_tower_and_layers_need_the_filaments_count_right() {
+    let refused = |two: bool, set: &str| -> Option<Refusal> {
+        let error = sliced(&blocks(two), &format!("{{{set}}}")).err()?;
+        Some(error.downcast_ref::<Refusal>().expect("a refusal").clone())
+    };
+    let reset = |key, why| Some(Refusal::Reset { key, why });
+    let counted = r#""use_relative_e_distances": "0", "before_layer_change_gcode": """#;
+    let tower = format!(r#"{counted}, "enable_prime_tower": "1""#);
+    assert_eq!(refused(true, &tower), Some(Refusal::AbsoluteTower));
+    // No tower for one filament, nor where it is off.
+    assert_eq!(refused(false, &tower), None);
+    let off = format!(r#"{counted}, "enable_prime_tower": "0""#);
+    assert_eq!(refused(true, &off), None);
+    let before = "before_layer_change_gcode";
+    let both = r#""use_relative_e_distances": "0", "before_layer_change_gcode": "G92 E0""#;
+    assert_eq!(refused(false, both), reset(before, BadReset::Counted));
+    let small = r#""before_layer_change_gcode": " g92 e0.0 ; start again""#;
+    assert_eq!(refused(false, small), reset(before, BadReset::Case));
+    let none = r#""before_layer_change_gcode": "G92 E05\nG92 X0""#;
+    assert_eq!(refused(false, none), None);
+    let marlin = format!(r#"{none}, "gcode_flavor": "marlin""#);
+    assert_eq!(refused(false, &marlin), reset(before, BadReset::Missing));
+    // As Prusa's printers are shipped.
+    let listed =
+        r#""gcode_flavor": ["marlin2"], "before_layer_change_gcode": [";\nG92 E0.0\n;[layer_z]"]"#;
+    assert_eq!(refused(false, listed), None);
+    let after = format!(r#"{marlin}, "layer_change_gcode": ";\nG92 E0""#);
+    assert_eq!(refused(false, &after), None);
+}
+
+#[test]
+fn getting_ready_counts_in_the_time_said_not_in_the_file() {
+    let timed = |set: &str| {
+        let made = (sliced(&blocks(false), set).unwrap())
+            .gcode("1970-01-01 at 00:00:01 UTC")
+            .unwrap();
+        let text = String::from_utf8(made.text).unwrap();
+        let line = (text.lines())
+            .find(|line| line.starts_with("; estimated printing time (normal mode)"))
+            .unwrap()
+            .to_owned();
+        (made.summary.seconds, line)
+    };
+    let (plain, said) = timed("{}");
+    let (longer, still) = timed(r#"{"machine_prepare_time": "600"}"#);
+    assert!((longer - plain - 600.0).abs() < 1e-6, "{plain} {longer}");
+    assert_eq!(still, said);
+}

@@ -4892,7 +4892,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         ironing_notes,
         paint_notes,
         mut code_notes,
-        warnings,
+        mut warnings,
         times:
             [
                 slice_time,
@@ -5269,6 +5269,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_settings.several();
     }
     let tower_on = tower_settings.enabled && (tools.len() > 1 || tower_settings.idle);
+    if !trial {
+        crate::refusal::check_extrusion_reset(&settings, tower_on, print.bambu)?;
+    }
+    warnings.extend(crate::plate_warnings::of_plate(
+        &settings,
+        &each_with_own(objects.len(), &own, &instance_labels),
+        &tools,
+        tower_on,
+        names,
+    ));
     if settings.flag("ooze_prevention")? == Some(true)
         && (print.bambu || (print.single_nozzle && tower_on))
     {

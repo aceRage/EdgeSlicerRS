@@ -373,7 +373,9 @@ pub struct Summary {
     /// is every move planned as the printer's firmware plans it
     /// (`edge-time`), and `timed` says which way; without one it is
     /// `seconds_at_speeds`. Heating and whatever the printer's own
-    /// macros do are not counted.
+    /// macros do are not counted, but for what the printer is set to take
+    /// to get ready (`machine_prepare_time`), which the file's own figures
+    /// leave out.
     pub seconds: f64,
     /// How long the first layer takes, in seconds, without what comes
     /// before it: what a sliced file lists as `first_layer_time`
@@ -1653,6 +1655,9 @@ fn pass(
         "; time at commanded speeds, without acceleration [s] = {:.0}",
         summary.seconds_at_speeds
     )?;
+    // Getting ready counts in the time the print is said to take, not in
+    // what the file says (GCodeProcessor.cpp `get_time`).
+    summary.seconds += limits.map_or(0.0, |limits| limits.prepare_time);
     timings.estimate = started.elapsed();
     Ok((summary, timings, writer.even.take()))
 }

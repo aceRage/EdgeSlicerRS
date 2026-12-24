@@ -101,7 +101,7 @@ pub(crate) struct PlateLayers<'a> {
 
 /// The plate's settings with an object's own laid over them: what its
 /// layers are settled by (the reference's `PrintObjectConfig`).
-fn object_settings(plate: &Settings, own: &[(String, String)]) -> Settings {
+pub(crate) fn object_settings(plate: &Settings, own: &[(String, String)]) -> Settings {
     let mut settings = plate.clone();
     for (key, value) in own {
         if scope(key) != Scope::Plate {

@@ -438,12 +438,12 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
             .contains("not followed")
     );
     // Read by no slice, and nothing for the engine to say of it.
-    let numbered = ask(
+    let noted = ask(
         &session,
         "process_set",
-        json!({ "key": "gcode_add_line_number", "value": true }),
+        json!({ "key": "notes", "value": "a word" }),
     );
-    assert!(listed(&numbered, "unread", "gcode_add_line_number"));
+    assert!(listed(&noted, "unread", "notes"));
     // Read and followed: nothing is said of it.
     let last = ask(
         &session,
@@ -473,7 +473,7 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
     assert!(!gaps.iter().any(|gap| gap.contains("skirt")), "{gaps:?}");
     assert!(
         gaps.contains(
-            &"gcode_add_line_number \"1\": not read by the engine; it changes nothing in this print"
+            &"notes \"a word\": not read by the engine; it changes nothing in this print"
         ),
         "{gaps:?}"
     );

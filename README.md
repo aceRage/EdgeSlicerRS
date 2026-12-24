@@ -466,12 +466,26 @@ Working:
   `min_bead_width`; thicker walls stay as they are, and so does the first
   layer. With classic walls it brings `detect_thin_wall`. Such lines go no
   faster than `fine_detail_speed`.
-- Two warnings that stop nothing (`edge_engine`'s `Warning`), in the app
+- Warnings that stop nothing (`edge_engine`'s `Warning`), in the app
   among a print's problems and on the command line: how many thin features of
   an object got no line, or one wider than the model, and what would print
   them thinner (`edge-perimeter`'s `thin`; from 5 mm in all, as
   ThinFeatures.cpp); and on how many layers support is laid inside the object
-  it holds up (`warnings.rs`; SupportOverlapCheck.cpp).
+  it holds up (`warnings.rs`; SupportOverlapCheck.cpp). By the settings
+  alone, as Print.cpp `validate` (`plate_warnings.rs`): support enforcers
+  with supports off; acceleration, jerk or junction deviation above the
+  printer's own limits, and a jerk of 1; filaments of different diameters on
+  a prime tower; two walls on organic trees with a filled pattern; crossing
+  infill of more than three lines; "Precise wall" with an order of walls it
+  does not work with; and a filament harder than the nozzle. The
+  bed hotter than a filament softens at is not warned of yet.
+- Refused as there: a prime tower with `use_relative_e_distances` off, and
+  the layers' own G-code without, or with a wrong, `G92 E0`
+  (`refusal.rs`, `check_extrusion_reset`).
+- Post-processing scripts (`post_process`) are not run, G-code lines are not
+  numbered and no second time is given for silent mode; a note says so of a
+  project that asks for it. `machine_prepare_time` counts in the time the
+  print is said to take, not in the file's own figure, as there.
 - Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`; `edge_engine`'s
   `resin_rim`): an object's last layers are walls alone, as many as asked
   for, closed without a seam gap and with nothing between them, and the

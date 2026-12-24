@@ -26,6 +26,12 @@ pub enum Refusal {
     Values(Vec<(Option<String>, OutOfRange)>),
     /// The flow ratio of a filament, from 1, that would lay nothing.
     FlowRatio(usize),
+    /// A prime tower where the filament is counted through, not from move
+    /// to move.
+    AbsoluteTower,
+    /// The count of filament is not started again at each layer as it has
+    /// to be, or is where it must not be.
+    Reset { key: &'static str, why: BadReset },
     /// An object the printer is not high enough for, by name.
     TooHigh { name: String, why: TooHigh },
     Line {
@@ -50,6 +56,16 @@ pub enum TooHigh {
     Object,
     /// Its last layer alone ends above.
     LastLayer,
+}
+
+/// What is wrong with the `G92 E0` of the layers' own G-code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadReset {
+    /// Not in capitals, which the firmware does not take.
+    Case,
+    Missing,
+    /// There at all, where the filament is counted through.
+    Counted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +111,26 @@ impl Refusal {
                 "The flow ratio of filament %1% must be greater than 0.",
                 &[&filament.to_string()],
             ),
+            Self::AbsoluteTower => tr(
+                "The Wipe Tower is currently only supported with the relative extruder addressing (use_relative_e_distances=1).",
+            ),
+            Self::Reset { key, why } => tr(match (why, *key == "layer_change_gcode") {
+                (BadReset::Missing, _) => {
+                    "Relative extruder addressing requires resetting the extruder position at each layer to prevent loss of floating point accuracy. Add \"G92 E0\" to layer_gcode."
+                }
+                (BadReset::Case, false) => {
+                    "\"G92 E0\" was found in before_layer_change_gcode, but the G or E are not uppercase. Please change them to the exact uppercase \"G92 E0\"."
+                }
+                (BadReset::Case, true) => {
+                    "\"G92 E0\" was found in layer_change_gcode, but the G or E are not uppercase. Please change them to the exact uppercase \"G92 E0\"."
+                }
+                (BadReset::Counted, false) => {
+                    "\"G92 E0\" was found in before_layer_change_gcode, which is incompatible with absolute extruder addressing."
+                }
+                (BadReset::Counted, true) => {
+                    "\"G92 E0\" was found in layer_change_gcode, which is incompatible with absolute extruder addressing."
+                }
+            }),
             Self::TooHigh { name, why } => match why {
                 TooHigh::Stretched => filled(
                     "While the object %1% itself fits the build volume, it exceeds the maximum build volume height because of material shrinkage compensation.",
@@ -249,6 +285,74 @@ pub(crate) fn check_flow_ratios(
         Some(filament) => Err(Refusal::FlowRatio(names.of(filament)).into()),
         None => Ok(()),
     }
+}
+
+/// Whether a line of G-code sets the count of filament to nothing, and
+/// whether in the capitals firmware takes (Print.cpp `regex_g92e0`,
+/// `regex_g92e0_correct`).
+fn resets(line: &str) -> Option<bool> {
+    let blank = |c: char| c == ' ' || c == '\t';
+    let line = line.trim_end_matches('\r').trim_start_matches(blank);
+    let g = line.chars().next().filter(|c| "gG".contains(*c))?;
+    let rest = line[1..].strip_prefix("92")?.trim_start_matches(blank);
+    let e = rest.chars().next().filter(|c| "eE".contains(*c))?;
+    let rest = &rest[1..];
+    let zeros = |text: &str| text.len() - text.trim_start_matches('0').len();
+    let end = match rest.strip_prefix('0') {
+        Some(after) => match after.strip_prefix('.') {
+            Some(more) => 2 + zeros(more),
+            None => 1,
+        },
+        None => match rest.strip_prefix('.').map(zeros) {
+            Some(more) if more > 0 => 1 + more,
+            _ => return None,
+        },
+    };
+    let after = rest[end..].trim_start_matches(blank);
+    (after.is_empty() || after.starts_with(';')).then_some(g == 'G' && e == 'E')
+}
+
+/// Refuses a prime tower with the filament counted through, and layers that
+/// do not start its count again as the firmware needs (Print.cpp l.4235,
+/// l.4728).
+pub(crate) fn check_extrusion_reset(
+    settings: &Settings,
+    tower: bool,
+    bambu: bool,
+) -> Result<(), Failure> {
+    let Some(relative) = settings.flag("use_relative_e_distances")? else {
+        return Ok(());
+    };
+    if tower && !relative {
+        return Err(Refusal::AbsoluteTower.into());
+    }
+    // Some shipped printers keep these as a list of one.
+    let one = |key: &str| settings.texts(key)?.first().map(String::as_str);
+    let found = ["before_layer_change_gcode", "layer_change_gcode"].map(|key| {
+        let text = one(key).unwrap_or_default();
+        let all: Vec<bool> = text.lines().filter_map(resets).collect();
+        (key, !all.is_empty(), all.contains(&true))
+    });
+    let refused = |key, why| Err(Refusal::Reset { key, why }.into());
+    if !relative {
+        return match found.iter().find(|(_, any, _)| *any) {
+            Some((key, ..)) => refused(key, BadReset::Counted),
+            None => Ok(()),
+        };
+    }
+    if let Some((key, ..)) = found.iter().find(|(_, any, right)| *any && !right) {
+        return refused(key, BadReset::Case);
+    }
+    let needs = matches!(one("gcode_flavor"), Some("marlin" | "marlin2"));
+    // Without a printer there is none whose firmware needs it: a model is
+    // sliced by the reference's defaults, which leave the reset out.
+    let printer = ["printer_settings_id", "printer_model"]
+        .iter()
+        .any(|key| one(key).is_some_and(|name| !name.trim().is_empty()));
+    if needs && printer && !bambu && !found.iter().any(|(.., right)| *right) {
+        return refused("before_layer_change_gcode", BadReset::Missing);
+    }
+    Ok(())
 }
 
 /// Refuses an object whose last layer ends above `limit`, the height the

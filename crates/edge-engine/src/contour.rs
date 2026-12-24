@@ -120,7 +120,7 @@ mod tests {
             custom_gcode: None,
         };
         let printer = Settings::from_json(
-            r#"{"machine_start_gcode": "G28", "printable_area": ["0x0", "200x0", "200x200", "0x200"],
+            r#"{"machine_start_gcode": "G28", "before_layer_change_gcode": "G92 E0", "printable_area": ["0x0", "200x0", "200x200", "0x200"],
                 "nozzle_diameter": ["0.4"], "printable_height": "200"}"#,
         )
         .unwrap();

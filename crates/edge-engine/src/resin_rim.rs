@@ -525,7 +525,7 @@ mod tests {
     fn slice(mesh: Mesh, more: &[(&str, &str)]) -> Result<Sliced, String> {
         let loaded: Loaded = crate::load::lone(std::path::Path::new("tray.stl"), mesh).unwrap();
         let printer = Settings::from_json(
-            r#"{"machine_start_gcode": "G28", "printable_area": ["-50x-50", "150x-50", "150x150", "-50x150"],
+            r#"{"machine_start_gcode": "G28", "before_layer_change_gcode": "G92 E0", "printable_area": ["-50x-50", "150x-50", "150x150", "-50x150"],
                 "nozzle_diameter": ["0.4"], "printable_height": "200"}"#,
         )
         .unwrap();

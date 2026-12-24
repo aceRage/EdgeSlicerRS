@@ -99,6 +99,14 @@ use Off::{Blank, Is, Unless};
 /// What the reference does with each is in the comment over it (line
 /// numbers in the pinned reference's `src/libslic3r`).
 const SILENT: &[Silent] = &[
+    // PostProcessor.cpp l.433: each line numbered once the file is made.
+    silent("gcode_add_line_number", Is("0")),
+    // GCodeProcessor.cpp l.1443: a second estimate, by the slower of a
+    // Marlin printer's two sets of limits.
+    Silent {
+        with: Some(("gcode_flavor", Is("klipper"))),
+        ..silent("silent_mode", Is("0"))
+    },
     // Speed and motion.
     // PrintMode.cpp: one of two nozzles, or both at once.
     Silent {
@@ -383,6 +391,17 @@ fn note(key: &str, value: &str, off: Off) -> String {
     )
 }
 
+/// The scripts a project would have its finished file put through
+/// (GCode/PostProcessor.cpp) are programs of its author's choosing: they
+/// are not run, and it is said.
+fn scripts_note(settings: &Settings) -> Option<String> {
+    let script = Off::Blank.first_on(settings.unnoted("post_process")?)?;
+    Some(format!(
+        "post_process \"{}\": post-processing scripts are not run; the file is as it was before them",
+        quoted(script)
+    ))
+}
+
 /// What `settings` ask for that nothing follows, for a print in
 /// `printing` filaments.
 pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
@@ -417,6 +436,7 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
             Some(note(silent.key, on, silent.off))
         })
         .chain(leveling_note(settings))
+        .chain(scripts_note(settings))
         .chain(even_notes(settings, printing))
         .collect()
 }
@@ -599,6 +619,22 @@ mod tests {
     }
 
     #[test]
+    fn what_would_happen_to_the_finished_file_is_said() {
+        let set = r#"{"post_process": ["", "/usr/bin/tidy -x"], "silent_mode": "1",
+            "gcode_add_line_number": "1", "gcode_flavor": "marlin"}"#;
+        let said = notes(&Settings::from_json(set).unwrap(), 1);
+        assert!(said.iter().any(|note| note.starts_with(
+            "post_process \"/usr/bin/tidy -x\": post-processing scripts are not run"
+        )));
+        for key in ["silent_mode", "gcode_add_line_number"] {
+            assert!(said.iter().any(|note| note.starts_with(key)), "{said:?}");
+        }
+        // Klipper has no silent mode.
+        let klipper = r#"{"silent_mode": "1", "gcode_flavor": "klipper", "post_process": ""}"#;
+        assert!(notes(&Settings::from_json(klipper).unwrap(), 1).is_empty());
+    }
+
+    #[test]
     fn the_older_tree_styles_brim_is_not_said_for_organic_trees() {
         // The reference reads them only in the older styles' generator,
         // as this engine does (measured: the same G-code for tree(auto)
@@ -778,6 +814,7 @@ mod tests {
         /// tree styles, support filaments, two-nozzle
         /// Bambu printers, adaptive bed mesh.
         pub const NOTED: &[&str] = &[
+            "post_process",
             "adaptive_bed_mesh_margin",
             "adaptive_layer_height",
             "bed_mesh_max",
@@ -856,12 +893,10 @@ mod tests {
             "fins_extrude_safe_temp",
             "first_layer_sequence_choice",
             "flashforge_serial_number",
-            "gcode_add_line_number",
             "has_filament_switcher",
             "host_type",
             "image_fill_detail",
             "image_fill_params",
-            "machine_prepare_time",
             "notes",
             "nozzle_flush_dataset",
             "nozzle_hrc",
@@ -870,7 +905,6 @@ mod tests {
             "other_layers_sequence_choice",
             "pellet_flow_coefficient",
             "pellet_modded_printer",
-            "post_process",
             "preferred_orientation",
             "preset_name",
             "preset_names",
@@ -887,7 +921,6 @@ mod tests {
             "printhost_ssl_ignore_revoke",
             "project_schema_version",
             "required_nozzle_HRC",
-            "silent_mode",
             "spaghetti_detector",
             "support_air_filtration",
             "support_cooling_filter",

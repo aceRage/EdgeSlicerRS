@@ -690,7 +690,7 @@ fn the_nozzle_is_below_the_layer_only_over_the_tower() {
                 "machine_start_gcode": "G28\nG1 Z5 F720",
                 "filament_start_gcode": ["; filament start", "; filament start"],
                 "before_layer_change_gcode": "; before the layer change",
-                "layer_change_gcode": "; layer change""#,
+                "layer_change_gcode": "; layer change\nG92 E0""#,
         ),
         // Bambu's tower on a Bambu Lab printer (on a multi-tool one it is
         // refused until nozzle grouping is planned).
