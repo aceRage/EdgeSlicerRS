@@ -9,9 +9,9 @@
 //! Refused here, where the reference would group differently from what is
 //! ported: rack hotends taken as extruders (the H3C), a rack of mixed
 //! nozzle kinds, what `crate::rack` refuses of racks set by hand and pins,
-//! a part or the prime tower where only
-//! one nozzle reaches or above a nozzle's height, and a flush matrix of a
+//! and a flush matrix of a
 //! length the grouping cannot read (see `edge_group::prepare_flush_matrices`).
+//! What lies where one nozzle does not reach is `crate::reach`'s.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -251,203 +251,12 @@ fn machine(settings: &Settings) -> Result<Machine, Failure> {
     })
 }
 
-/// Where each nozzle reaches (`extruder_printable_area`, a missing or
-/// degenerate one the whole bed) and how high it prints
-/// (`extruder_printable_height`, 0 for no limit of its own); none where the
-/// printer gives fewer than two areas.
-type Reach = (Vec<Vec<[f64; 2]>>, Vec<f64>);
-
-fn reach_areas(settings: &Settings) -> Result<Option<Reach>, Failure> {
-    let point = |text: &str| -> Option<[f64; 2]> {
-        let (x, y) = text.trim().split_once('x')?;
-        Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
-    };
-    let polygon = |text: &str| -> Vec<[f64; 2]> { text.split(',').filter_map(point).collect() };
-    let bed: Vec<[f64; 2]> = (settings.texts("printable_area").unwrap_or_default().iter())
-        .filter_map(|p| point(p))
-        .collect();
-    let mut areas: Vec<Vec<[f64; 2]>> = (settings
-        .texts("extruder_printable_area")
-        .unwrap_or_default()
-        .iter())
-    .flat_map(|text| text.split('#'))
-    .map(polygon)
-    .filter(|area| !area.is_empty())
-    .collect();
-    // One entry of two rectangles is two areas
-    // (ExtruderAreas.cpp `split_merged_extruder_areas`).
-    if areas.len() == 1 && areas[0].len() == 8 {
-        let second = areas[0].split_off(4);
-        areas.push(second);
-    }
-    if areas.len() < 2 || bed.len() < 3 {
-        return Ok(None);
-    }
-    // A missing or degenerate area is the whole bed.
-    let areas: Vec<Vec<[f64; 2]>> = (areas.into_iter())
-        .map(|area| if area.len() >= 3 { area } else { bed.clone() })
-        .collect();
-    let heights = numbers(settings, "extruder_printable_height")?;
-    let heights = (0..areas.len())
-        .map(|e| {
-            heights
-                .get(e)
-                .copied()
-                .filter(|h| h.is_finite() && *h > 0.0)
-                .unwrap_or(0.0)
-        })
-        .collect();
-    Ok(Some((areas, heights)))
-}
-
-/// Where the parts and the prime tower lie for the nozzles: the
-/// filaments each extruder cannot print (Print.cpp, before the tower,
-/// `detect_extruder_geometric_unprintables` and the tower's reach). Every
-/// set is empty when each part and the tower lie where both nozzles reach
-/// and below both nozzles' heights; anything else is refused, as working
-/// out which filaments print there is not done.
-fn geometric(
-    settings: &Settings,
-    objects: &[(Vec<[f64; 2]>, f64)],
-    tower: Option<[f64; 4]>,
-) -> Result<Vec<BTreeSet<i32>>, Failure> {
-    let extruders = numbers(settings, "nozzle_diameter")?.len();
-    let empty = vec![BTreeSet::new(); extruders];
-    let Some((areas, heights)) = reach_areas(settings)? else {
-        return Ok(empty);
-    };
-    let limit = |e: usize| heights[e];
-    let limited = areas.len() >= 2 && (1..areas.len()).any(|e| (limit(e) - limit(0)).abs() > 1e-6);
-    for (hull, top) in objects {
-        for (e, area) in areas.iter().enumerate() {
-            if !hull.iter().all(|p| inside(area, *p, 1e-6)) {
-                return Err("a part lies where only one of the two nozzles reaches: which filaments \
-                            that nozzle cannot then print is not worked out yet; no G-code was written"
-                    .into());
-            }
-            if limited && limit(e) > 0.0 && *top > limit(e) + 0.01 {
-                return Err("a part is taller than one of the two nozzles can print: which filaments \
-                            that nozzle cannot then print is not worked out yet; no G-code was written"
-                    .into());
-            }
-        }
-    }
-    if let Some([x0, y0, x1, y1]) = tower {
-        let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-        if !(areas.iter()).all(|area| corners.iter().all(|c| inside(area, *c, 0.5))) {
-            return Err(
-                "the prime tower stands where only one of the two nozzles reaches, or \
-                        near it: grouping the filaments away from that nozzle is not worked out \
-                        yet; no G-code was written"
-                    .into(),
-            );
-        }
-    }
-    Ok(empty)
-}
-
-/// Whether `p` lies in the convex polygon `area` (either winding) or
-/// within `tolerance` of it. A polygon that is not convex holds nothing.
-fn inside(area: &[[f64; 2]], p: [f64; 2], tolerance: f64) -> bool {
-    let n = area.len();
-    let twice_area: f64 = (0..n)
-        .map(|i| {
-            let (a, b) = (area[i], area[(i + 1) % n]);
-            a[0] * b[1] - b[0] * a[1]
-        })
-        .sum();
-    if n < 3 || twice_area == 0.0 {
-        return false;
-    }
-    let turning = twice_area.signum();
-    for i in 0..n {
-        let (a, b, c) = (area[i], area[(i + 1) % n], area[(i + 2) % n]);
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        // Every corner turns the way the whole does.
-        let turn = dx * (c[1] - b[1]) - dy * (c[0] - b[0]);
-        if turn * turning < 0.0 {
-            return false;
-        }
-        let length = dx.hypot(dy);
-        if length == 0.0 {
-            continue;
-        }
-        // How far p lies on the inner side of the edge.
-        let depth = (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length * turning;
-        if depth < -tolerance {
-            return false;
-        }
-    }
-    true
-}
-
-/// Refuses a part in a filament whose nozzle cannot reach it, with the
-/// reference's words (Print.cpp `extruder_reach_error`), where the map is
-/// the print's: one set by hand, and the plate's own for objects printed
-/// one after another, with what the pin rules move on it (review change
-/// R1, `crate::rack::pin_bars`). An automatic grouping keeps such filaments
-/// off the nozzle itself. `map` is each filament's extruder from 1.
-fn reach_on_map(
-    settings: &Settings,
-    map: &[i32],
-    bodies: &[(u32, Vec<[f64; 2]>, f64, usize)],
-) -> Result<(), Failure> {
-    let Some((areas, heights)) = reach_areas(settings)? else {
-        return Ok(());
-    };
-    let printable_height = settings.float("printable_height")?.unwrap_or(0.0);
-    for (filament, points, top, object) in bodies {
-        let Some(extruder) = (map.get(*filament as usize))
-            .and_then(|e| usize::try_from(e - 1).ok())
-            .filter(|e| *e < areas.len())
-        else {
-            continue;
-        };
-        let area = &areas[extruder];
-        let height = if heights[extruder] > 0.0 {
-            heights[extruder]
-        } else {
-            printable_height
-        };
-        let high = height > 0.0 && *top > height + 0.01;
-        if !high && points.iter().all(|p| inside(area, *p, 1e-6)) {
-            continue;
-        }
-        let name = if areas.len() == 2 {
-            if extruder == 0 { "left" } else { "right" }.to_owned()
-        } else {
-            format!("nozzle {}", extruder + 1)
-        };
-        let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
-        for p in area {
-            for axis in 0..2 {
-                low[axis] = low[axis].min(p[axis]);
-                high[axis] = high[axis].max(p[axis]);
-            }
-        }
-        return Err(format!(
-            "Filament {} is assigned to the {name} nozzle, but object {} is outside what that \
-             nozzle can reach (X:{:.0}-{:.0}, Y:{:.0}-{:.0}, Z:0-{:.0}). Move the object into the \
-             area the {name} nozzle reaches, or assign the filament to the other nozzle.; no \
-             G-code was written",
-            filament + 1,
-            object + 1,
-            low[0],
-            high[0],
-            low[1],
-            high[1],
-            height
-        )
-        .into());
-    }
-    Ok(())
-}
-
 /// The grouping for a plate on a printer the reference groups filaments
 /// onto two nozzles for. `layers` is each layer's filaments, from 0, in
 /// the order the layer lists them before it is put in order; `orders` the
-/// order each layer prints them in; `objects` each part's outline on the
-/// bed (its points) and height, `tower` the prime tower's box, if any.
+/// order each layer prints them in; `barred` for each extruder the
+/// filaments (from 0) that print where it does not reach
+/// (`crate::reach::Reach::barred`), `tower` the prime tower's box, if any.
 /// `by_plate_map`: the plate's own `filament_map` is taken whatever
 /// `filament_map_mode` says, as the reference groups copies printed one
 /// after another (GCode.cpp `_do_export`, ToolOrdering.cpp
@@ -457,7 +266,7 @@ fn reach_on_map(
 pub(crate) fn group(
     settings: &Settings,
     layers: Vec<Vec<u32>>,
-    objects: &[(Vec<[f64; 2]>, f64)],
+    barred: &crate::reach::Barred,
     tower: Option<[f64; 4]>,
     by_plate_map: bool,
     bodies: &[(u32, Vec<[f64; 2]>, f64, usize)],
@@ -483,6 +292,7 @@ pub(crate) fn group(
     // pinned reference, whose grouping regroups a Nozzle Manual map for
     // flush (ToolOrdering.cpp `get_recommended_filament_maps` tests
     // `fmmManual` alone) while its checks take it as binding.
+    let reach = crate::reach::Reach::of(settings)?;
     let hand = settings
         .text("filament_map_mode")
         .is_some_and(crate::rack::hand_set);
@@ -542,7 +352,15 @@ pub(crate) fn group(
             .map(|d| d as f32)
             .collect(),
         geometric: {
-            let mut sets = geometric(settings, objects, tower)?;
+            let mut sets = vec![BTreeSet::new(); machine.extruders];
+            if let Some(reach) = reach.as_ref().filter(|_| mode != Mode::Manual) {
+                for (set, lines) in sets.iter_mut().zip(&barred.lines) {
+                    set.clone_from(lines);
+                }
+                reach.refuse_out_of_all(&sets)?;
+                barred.with_brims(&mut sets);
+                reach.bar_for_tower(tower, &used, &mut sets);
+            }
             // Rules P and P2: on an automatic map, filaments barred from
             // the extruders the pins keep them off (`rack::pin_bars`).
             if mode != Mode::Manual {
@@ -598,8 +416,10 @@ pub(crate) fn group(
             map
         },
     };
-    if by_plate_map || mode == Mode::Manual {
-        reach_on_map(settings, &input.manual_map, bodies)?;
+    if let Some(reach) = &reach
+        && (by_plate_map || mode == Mode::Manual)
+    {
+        reach.on_map(&input.manual_map, bodies)?;
     }
     crate::rack::check_pins(settings, mode == Mode::Manual)?;
     let mut grouping = edge_group::group_filaments(&machine, &input)?;
@@ -614,6 +434,9 @@ pub(crate) fn group(
         }
         crate::rack::check(settings, &grouping.result)?;
         crate::rack::check_one_size(settings, &grouping.result)?;
+    }
+    if let (Some(reach), Some(grouping)) = (&reach, &grouping) {
+        reach.check_grouped(&grouping.filament_map, &used, &barred.lines, tower)?;
     }
     Ok(Grouped {
         machine,
@@ -739,24 +562,18 @@ pub(crate) fn nozzle_map(settings: &Settings, grouping: &edge_group::Grouping) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reach::Barred;
+
+    const NONE: Barred = Barred {
+        lines: Vec::new(),
+        brims: Vec::new(),
+    };
 
     #[test]
     fn diameters_are_written_short() {
         assert_eq!(diameter_text(0.4), "0.4");
         assert_eq!(diameter_text(0.25), "0.25");
         assert_eq!(diameter_text(1.0), "1");
-    }
-
-    #[test]
-    fn points_inside_a_rectangle_either_way_round() {
-        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-        let back: Vec<[f64; 2]> = square.iter().rev().copied().collect();
-        for area in [&square[..], &back[..]] {
-            assert!(inside(area, [5.0, 5.0], 0.0));
-            assert!(inside(area, [10.0, 5.0], 0.0));
-            assert!(!inside(area, [10.2, 5.0], 0.0));
-            assert!(inside(area, [10.2, 5.0], 0.5));
-        }
     }
 
     fn h2d() -> Settings {
@@ -769,23 +586,6 @@ mod tests {
                 "machine_load_filament_time": "26", "machine_unload_filament_time": "26"}"##,
         )
         .unwrap()
-    }
-
-    #[test]
-    fn parts_where_one_nozzle_reaches_are_refused() {
-        let settings = h2d();
-        let middle = vec![(vec![[100.0, 100.0], [150.0, 120.0]], 20.0)];
-        assert!(
-            geometric(&settings, &middle, Some([40.0, 220.0, 100.0, 230.0]))
-                .unwrap()
-                .iter()
-                .all(BTreeSet::is_empty)
-        );
-        let edge = vec![(vec![[10.0, 100.0], [150.0, 120.0]], 20.0)];
-        assert!(geometric(&settings, &edge, None).is_err());
-        let tall = vec![(vec![[100.0, 100.0]], 322.0)];
-        assert!(geometric(&settings, &tall, None).is_err());
-        assert!(geometric(&settings, &middle, Some([330.0, 220.0, 340.0, 230.0])).is_err());
     }
 
     #[test]
@@ -839,7 +639,7 @@ mod tests {
             "filament_volume_map",
             edge_config::Value::Many(vec!["0".into(), "0".into(), "5".into()]),
         );
-        let grouped = group(&settings, vec![vec![0, 1]; 2], &[], None, false, &[]).unwrap();
+        let grouped = group(&settings, vec![vec![0, 1]; 2], &NONE, None, false, &[]).unwrap();
         let map = nozzle_map(&settings, grouped.grouping.as_ref().unwrap());
         assert_eq!(map.extruders, [2, 1, 2]);
         assert_eq!(map.nozzles, [1, 0, 1]);
@@ -852,7 +652,7 @@ mod tests {
 
     #[test]
     fn two_filaments_on_an_h2d_go_one_to_each_nozzle() {
-        let grouped = group(&h2d(), vec![vec![0, 1]; 3], &[], None, false, &[]).unwrap();
+        let grouped = group(&h2d(), vec![vec![0, 1]; 3], &NONE, None, false, &[]).unwrap();
         // Either way round costs the same, and the first tried wins:
         // filament 1 on the right nozzle. The reference, reading the one
         // matrix as half a matrix to each nozzle, gives [1, 2]
@@ -867,13 +667,13 @@ mod tests {
         let mut settings = h2d();
         let default = edge_config::reference_defaults().get("flush_volumes_matrix");
         settings.insert("flush_volumes_matrix", default.unwrap().clone());
-        let grouped = group(&settings, vec![vec![0, 1]; 3], &[], None, false, &[]).unwrap();
+        let grouped = group(&settings, vec![vec![0, 1]; 3], &NONE, None, false, &[]).unwrap();
         assert_eq!(grouped.grouping.unwrap().filament_map, [2, 1]);
         settings.insert("filament_colour", many(&["#FFFFFF"]));
-        group(&settings, vec![vec![0]; 3], &[], None, false, &[]).unwrap();
+        group(&settings, vec![vec![0]; 3], &NONE, None, false, &[]).unwrap();
         // A project's own of the wrong size is still refused.
         settings.insert("flush_volumes_matrix", many(&["0", "1", "0"]));
-        assert!(group(&settings, vec![vec![0]; 3], &[], None, false, &[]).is_err());
+        assert!(group(&settings, vec![vec![0]; 3], &NONE, None, false, &[]).is_err());
     }
 
     fn many(values: &[&str]) -> edge_config::Value {
@@ -895,7 +695,7 @@ mod tests {
             edge_config::Value::One("Manual".into()),
         );
         rack.insert("filament_map", many(&["1", "2"]));
-        let grouped = group(&rack, vec![vec![0, 1]; 3], &[], None, false, &[]).unwrap();
+        let grouped = group(&rack, vec![vec![0, 1]; 3], &NONE, None, false, &[]).unwrap();
         assert_eq!(grouped.grouping.unwrap().result.nozzle_map(), [0, 1]);
         // Both on the right with a flush between them: the grouping puts
         // them on two of the rack's nozzles, which with the tower off are
@@ -906,18 +706,18 @@ mod tests {
             many(&["0", "199", "639", "0", "0", "199", "639", "0"]),
         );
         rack.insert("enable_prime_tower", edge_config::Value::One("0".into()));
-        let grouped = group(&rack, vec![vec![0, 1]; 3], &[], None, false, &[]).unwrap();
+        let grouped = group(&rack, vec![vec![0, 1]; 3], &NONE, None, false, &[]).unwrap();
         assert_eq!(grouped.grouping.unwrap().result.nozzle_map(), [2, 1]);
         // With the tower on too, which rams the outgoing filament first.
         let mut tower = rack.clone();
         tower.insert("enable_prime_tower", edge_config::Value::One("1".into()));
-        let grouped = group(&tower, vec![vec![0, 1]; 3], &[], None, false, &[]).unwrap();
+        let grouped = group(&tower, vec![vec![0, 1]; 3], &NONE, None, false, &[]).unwrap();
         assert_eq!(grouped.grouping.unwrap().result.nozzle_map(), [2, 1]);
         // Rack hotends taken as extruders (H3C) are refused.
         let mut h3c = h2d();
         h3c.insert("nozzle_diameter", many(&["0.4"]));
         h3c.insert("extruder_max_nozzle_count", many(&["9"]));
-        let said = group(&h3c, vec![vec![0]], &[], None, false, &[])
+        let said = group(&h3c, vec![vec![0]], &NONE, None, false, &[])
             .unwrap_err()
             .to_string();
         assert!(said.contains("H3C"), "{said}");
@@ -957,13 +757,13 @@ mod tests {
         );
         rack.insert("filament_map", many(&["2", "1", "1"]));
         rack.insert("filament_rack_nozzle_diameter", many(&["0.6", "0", "0"]));
-        let grouped = group(&rack, vec![vec![0, 1, 2]; 3], &[], None, false, &[]).unwrap();
+        let grouped = group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, false, &[]).unwrap();
         let grouping = grouped.grouping.unwrap();
         assert_eq!(grouping.result.nozzle_map(), [2, 0, 0]);
         assert_eq!(grouping.filament_map, [2, 1, 1]);
         // Both sizes on the right: refused (the reference warns).
         rack.insert("filament_map", many(&["2", "2", "1"]));
-        let said = group(&rack, vec![vec![0, 1, 2]; 3], &[], None, false, &[])
+        let said = group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, false, &[])
             .unwrap_err()
             .to_string();
         assert!(
@@ -978,21 +778,21 @@ mod tests {
             edge_config::Value::One("Auto For Flush".into()),
         );
         rack.insert("filament_map", many(&["1", "2", "1"]));
-        let grouped = group(&rack, vec![vec![0, 1, 2]; 3], &[], None, false, &[]).unwrap();
+        let grouped = group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, false, &[]).unwrap();
         let grouping = grouped.grouping.unwrap();
         assert_eq!(grouping.filament_map, [2, 1, 1]);
         assert_eq!(grouping.result.nozzle_map(), [2, 0, 0]);
         // Objects one after another: the plate's map, filament 1 put right
         // and filament 2 moved off the right to the left.
-        let grouped = group(&rack, vec![vec![0, 1, 2]; 3], &[], None, true, &[]).unwrap();
+        let grouped = group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, true, &[]).unwrap();
         assert_eq!(grouped.grouping.unwrap().filament_map, [2, 1, 1]);
         // ... where the moved map is checked for reach (review change R1):
         // filament 1, moved right (x 25-350), prints a part at x 10-50.
         let part = |x: f64| vec![[x, 100.0], [x + 40.0, 100.0], [x + 40.0, 120.0], [x, 120.0]];
         let inside = [(0, part(100.0), 20.0, 0), (1, part(10.0), 20.0, 1)];
-        group(&rack, vec![vec![0, 1, 2]; 3], &[], None, true, &inside).unwrap();
+        group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, true, &inside).unwrap();
         let outside = [(0, part(100.0), 20.0, 0), (0, part(10.0), 20.0, 1)];
-        let said = group(&rack, vec![vec![0, 1, 2]; 3], &[], None, true, &outside)
+        let said = group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, true, &outside)
             .unwrap_err()
             .to_string();
         assert!(
@@ -1012,11 +812,11 @@ mod tests {
         manual.insert("filament_map", many(&["2", "1", "1"]));
         for by_object in [true, false] {
             let layers = vec![vec![0, 1, 2]; 3];
-            let said = group(&manual, layers.clone(), &[], None, by_object, &outside)
+            let said = group(&manual, layers.clone(), &NONE, None, by_object, &outside)
                 .unwrap_err()
                 .to_string();
             assert!(said.contains("object 2 is outside"), "{said}");
-            group(&manual, layers, &[], None, by_object, &inside).unwrap();
+            group(&manual, layers, &NONE, None, by_object, &inside).unwrap();
         }
         // Nozzle Manual is a map set by hand (review change R3): grouped as
         // Manual, the pin read through it, not regrouped.
@@ -1028,7 +828,7 @@ mod tests {
         let grouped = group(
             &nozzle_manual,
             vec![vec![0, 1, 2]; 3],
-            &[],
+            &NONE,
             None,
             false,
             &[],
@@ -1039,7 +839,7 @@ mod tests {
         let said = group(
             &nozzle_manual,
             vec![vec![0, 1, 2]; 3],
-            &[],
+            &NONE,
             None,
             false,
             &[],
@@ -1053,13 +853,13 @@ mod tests {
             edge_config::Value::One("Auto For Flush".into()),
         );
         rack.insert("filament_map", many(&["1", "1", "1"]));
-        let grouped = group(&rack, vec![vec![0, 1]; 3], &[], None, false, &[]).unwrap();
+        let grouped = group(&rack, vec![vec![0, 1]; 3], &NONE, None, false, &[]).unwrap();
         let grouping = grouped.grouping.unwrap();
         assert_eq!(grouping.filament_map[0], 2);
         assert_eq!(grouping.result.nozzle_map()[0], 2);
         // A pin no extruder can take: refused (E1).
         rack.insert("filament_rack_nozzle_diameter", many(&["0.8", "0", "0"]));
-        let said = group(&rack, vec![vec![0, 1]; 3], &[], None, false, &[])
+        let said = group(&rack, vec![vec![0, 1]; 3], &NONE, None, false, &[])
             .unwrap_err()
             .to_string();
         assert!(said.contains("but no extruder has one"), "{said}");
@@ -1075,7 +875,7 @@ mod tests {
             "filament_map",
             edge_config::Value::Many(vec!["1".into(), "1".into()]),
         );
-        let grouped = group(&settings, vec![vec![0, 1]; 3], &[], None, true, &[]).unwrap();
+        let grouped = group(&settings, vec![vec![0, 1]; 3], &NONE, None, true, &[]).unwrap();
         let grouping = grouped.grouping.unwrap();
         assert_eq!(grouping.filament_map, [1, 1]);
         assert_eq!(nozzle_map(&settings, &grouping).nozzles, [0, 0]);
@@ -1090,7 +890,7 @@ mod tests {
         let layers = vec![vec![0, 1]; 3];
         for (filament, x, refused) in [(1, 10.0, true), (1, 30.0, false), (0, 10.0, false)] {
             let parts = [(filament, part(x), 20.0, 0)];
-            let grouped = group(&settings, layers.clone(), &[], None, true, &parts);
+            let grouped = group(&settings, layers.clone(), &NONE, None, true, &parts);
             assert_eq!(grouped.is_err(), refused, "filament {filament} at {x}");
         }
     }
@@ -1112,7 +912,7 @@ mod tests {
             "filament_map",
             edge_config::Value::Many(vec!["2".into(), "1".into()]),
         );
-        let grouped = group(&mixed, vec![vec![0, 1]], &[], None, false, &[]).unwrap();
+        let grouped = group(&mixed, vec![vec![0, 1]], &NONE, None, false, &[]).unwrap();
         assert_eq!(grouped.grouping.unwrap().filament_map, [2, 1]);
     }
 
