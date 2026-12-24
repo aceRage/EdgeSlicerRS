@@ -32,6 +32,7 @@ mod even;
 mod fan_mover;
 mod fans;
 mod file_vars;
+mod flow_table;
 mod flush;
 mod height;
 mod inside;
@@ -87,6 +88,7 @@ pub use contour::Contours;
 pub use edge_avoid::{Detour, Slices};
 pub use even::{ConsistentLayerTime, Evened, Wait};
 pub use fan_mover::FanTiming;
+pub use flow_table::FlowTable;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
 pub use pre_heating::PreHeating;
@@ -97,7 +99,7 @@ pub use seam_plan::{SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, mea
 pub use settings::{
     AccelerationForm, FinalPurge, Labelling, Lift, LiftOver, NozzleMap, ObjectLabel, ObjectRun,
     OverAirWidth, OverhangFan, OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse,
-    TowerInterface, WallDirection, WallOrder, gcode_template,
+    TowerInterface, WallDirection, WallOrder, gcode_template, own_speed_limit,
 };
 pub use shared_pass::Pass;
 pub use smoothing::RateSmoothing;
@@ -989,7 +991,8 @@ fn pass(
         limit: None,
         smoother: settings[first].rate_smoothing.map(|asked| {
             let area = |own: &PrintSettings| PI * (own.filament_diameter / 2.0).powi(2);
-            smoothing::Smoother::new(asked, settings.iter().map(area).collect())
+            let whose = |own: &PrintSettings| (area(own), own.fastest);
+            smoothing::Smoother::new(asked, settings.iter().map(whose).collect())
         }),
         extruding: false,
         tool_changes_before: 0,
@@ -1139,6 +1142,8 @@ fn pass(
                     .map(|own| layer_time::Limits {
                         area: PI * (own.filament_diameter / 2.0).powi(2),
                         volumetric: own.filament_max_volumetric_speed,
+                        table: own.flow_table.clone(),
+                        fastest: own.fastest,
                         slowest: own.slow_down_min_speed,
                     })
                     .collect(),
@@ -2035,6 +2040,35 @@ fn sets_command(text: &str, commands: &[&str]) -> bool {
         let code = line.split(';').next().unwrap_or_default();
         (code.split_whitespace().next())
             .is_some_and(|word| (commands.iter()).any(|command| word.eq_ignore_ascii_case(command)))
+    })
+}
+
+/// Whether a start G-code that sets no temperature may still heat the
+/// nozzle, or wait for it, unseen: by another firmware's word for it, by
+/// what is stored on the printer, or by a line that is no G, M or T command,
+/// such as `START_PRINT` (GCode.cpp `start_gcode_may_wait_for_nozzle`).
+fn may_wait_for_nozzle(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start_matches([' ', '\t', '\r']);
+        // Comments, and what is for a host program (OctoPrint's `@pause`).
+        if line.is_empty() || line.starts_with([';', '(', '%', '@']) {
+            return false;
+        }
+        let digits = line.get(1..).map_or("", |rest| {
+            &rest[..rest.bytes().take_while(u8::is_ascii_digit).count()]
+        });
+        let code: Option<u32> = digits.parse().ok();
+        match (line.as_bytes()[0].to_ascii_uppercase(), code) {
+            // Calls a macro.
+            (b'G', Some(code)) => code == 65,
+            // Waits (M6, M116, M133), runs a macro (M98, M810 to M819) or a
+            // file on the card (M32).
+            (b'M', Some(code)) => {
+                matches!(code, 6 | 32 | 98 | 116 | 133 | 810..=819)
+            }
+            (b'T', Some(_)) => false,
+            _ => true,
+        }
     })
 }
 
@@ -3100,10 +3134,10 @@ impl Writer<'_> {
                 // G-code sets none (GCode.cpp
                 // `_print_first_layer_bed_temperature`,
                 // `_print_first_layer_extruder_temperatures`); Klipper's
-                // start macro heats by itself. The reference waits for the
-                // bed only, and for the nozzle after the start G-code on a
-                // Bambu Lab printer alone, though it says "before and after
-                // start G-code": the print would set off with it cold.
+                // start macro heats by itself. The first nozzle is waited
+                // for ahead of the start G-code, which may lay a prime
+                // line, but not where that may heat it unseen; on a Bambu
+                // Lab printer it is waited for after it.
                 if !s.klipper {
                     let bed = (self.file.first_layer_bed)
                         .filter(|_| !sets_command(&started, &["M140", "M190"]));
@@ -3114,14 +3148,18 @@ impl Writer<'_> {
                         );
                     }
                     let nozzles = !sets_command(&started, self.nozzle_commands());
+                    let mut after = String::new();
                     if nozzles {
                         heat.push_str(&self.first_layer_nozzles());
+                        let wait = self.nozzle_waited_for(self.state.tool);
+                        if s.bambu {
+                            after = wait;
+                        } else if !may_wait_for_nozzle(&started) {
+                            heat.push_str(&wait);
+                        }
                     }
                     self.out.splice(before..before, heat.into_bytes());
-                    if nozzles {
-                        let wait = self.nozzle_waited_for(self.state.tool);
-                        self.out.extend_from_slice(wait.as_bytes());
-                    }
+                    self.out.extend_from_slice(after.as_bytes());
                 }
                 // Where the idle nozzle's pre-cooling starts from
                 // (GCode.cpp `_do_export`: only where it is done).
@@ -4805,11 +4843,13 @@ impl Writer<'_> {
         }
         self.clock.remember(&self.out);
         let paused = if self.evens_out {
-            let shuttled =
-                shuttles.and_then(|seconds| pause::Shuttle::read(&self.out[head..])?.wait(seconds));
-            pause::settle_by(&mut self.out, head, |_| {
-                shuttled.clone().or_else(|| waits.map(pause::wait))
-            })
+            let text = &self.out[head..];
+            let waited = match (shuttles, waits) {
+                (Some(seconds), _) => Some(pause::waited(text, true, seconds)),
+                (None, Some(seconds)) => Some(pause::waited(text, false, seconds)),
+                (None, None) => None,
+            };
+            pause::settle_by(&mut self.out, head, |_| waited.clone())
         } else {
             self.pause_target > 0.0 && pause::settle(&mut self.out, head, seconds)
         };
@@ -5459,6 +5499,7 @@ impl Writer<'_> {
         // A layer brought to one time waits over the prime tower where it
         // may, else where the pause parks.
         let even = self.even.as_ref().filter(|_| self.evens_out);
+        let cools = even.is_some() && self.tower_last;
         let over_tower = even
             .filter(|even| even.asked.wait == even::Wait::PrimeTower && current.is_none())
             .and_then(|_| sites.over_tower());
@@ -5570,6 +5611,21 @@ impl Writer<'_> {
         self.out.extend_from_slice(pause::DWELL);
         if let Some(shuttle) = shuttle {
             self.out.extend_from_slice(shuttle.said().as_bytes());
+        }
+        // The nozzle cools in the wait only where the tower's loops come
+        // between it and the part (GCode.cpp `consistent_layer_time_dip`).
+        if let Some(dip) = s.wait_dip.filter(|_| cools) {
+            let tool = self.state.tool;
+            let heat = |to, why: &str| {
+                self.heat(to, tool, false, &format!(" ; consistent layer time {why}"))
+            };
+            let dip = pause::Dip {
+                lead: dip.lead as f32,
+                least: dip.least as f32,
+                down: heat(dip.low, "dip"),
+                up: heat(dip.print, "reheat"),
+            };
+            self.out.extend_from_slice(dip.said().as_bytes());
         }
         self.out.push(b'\n');
         self.out.extend_from_slice(back.as_bytes());
@@ -6839,7 +6895,8 @@ impl Writer<'_> {
                         if !std::mem::replace(&mut ended, true) {
                             self.out.extend_from_slice(LAST_LOOP.as_bytes());
                         }
-                        self.state.last_loop = self.loop_speed(rate, flow.mm3_per_mm());
+                        self.state.last_loop =
+                            self.loop_speed(rate, flow.mm3_per_mm(), flow.height);
                     }
                 }
                 self.lay_path(run, None, role, &flow, false)?;
@@ -7020,8 +7077,10 @@ impl Writer<'_> {
         }
         self.swap_current(false)?;
         let usual = self.motion(Role::PrimeTower, &wipe.flow, self.state.first_layer);
-        let most = if s.filament_max_volumetric_speed > 0.0 {
-            s.filament_max_volumetric_speed / wipe.flow.mm3_per_mm()
+        // Not to `filament_max_print_speed`: this is purged, not printed.
+        let melts = s.melted_at(wipe.flow.height);
+        let most = if melts > 0.0 {
+            melts / wipe.flow.mm3_per_mm()
         } else {
             f64::INFINITY
         };
@@ -7522,6 +7581,7 @@ impl Writer<'_> {
                 } else {
                     own.min(melts)
                 };
+                let reference = reference.min(s.fastest);
                 let reference = self.scarf_speed(reference, reference);
                 // A step set to nothing leaves the wall at its own speed.
                 let step = |speed: FloatOrPercent| {
@@ -7581,6 +7641,10 @@ impl Writer<'_> {
                     for reading in &mut readings {
                         reading.speed = reading.speed.min(limit.speed as f32);
                     }
+                }
+                // An overhang's or a bridge's own speed may be above it.
+                for reading in &mut readings {
+                    reading.speed = reading.speed.min(s.fastest as f32);
                 }
                 // "Ignore small speed variations (under 1mm/sec)"
                 let mut varies = readings
@@ -8037,6 +8101,13 @@ impl Writer<'_> {
         let melts = match (melts, self.fine_line_speed(role, flow)) {
             (Some(melts), Some(limit)) => Some(melts.min(limit)),
             (melts, limit) => melts.or(limit),
+        };
+        // Nor what the filament is printed at at all; what primes a fresh
+        // nozzle is not printed.
+        let fastest = (role != Role::PrimeLine && s.fastest.is_finite()).then_some(s.fastest);
+        let melts = match (melts, fastest) {
+            (Some(melts), Some(fastest)) => Some(melts.min(fastest)),
+            (melts, fastest) => melts.or(fastest),
         };
         let speed = melts.map_or(wanted, |melts| wanted.min(melts));
         let speed = match s.resonance_avoidance {
@@ -8979,8 +9050,9 @@ impl Writer<'_> {
                 let scaled = contoured.as_ref().is_some_and(|c| c.speed.is_some());
                 let reach = (even::inner(role) && !motion.slowed && !scaled)
                     .then(|| {
-                        let melts = s.filament_max_volumetric_speed;
-                        even::Reach::of(own, volume / length, melts, s.slow_down_min_speed)
+                        let melts = s.melted_at(flow.height);
+                        let most = [melts, s.fastest];
+                        even::Reach::of(own, volume / length, most, s.slow_down_min_speed)
                     })
                     .flatten();
                 self.reaches.push(reach);

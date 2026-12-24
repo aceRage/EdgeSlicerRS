@@ -7,14 +7,13 @@
 //! It runs on the finished text of the layers, once they are slowed to cool,
 //! and holds a whole print (or a whole copy, object by object) until its last
 //! layer: a short layer bounds the ones beside it, and they the next, as far
-//! as it goes. Only speeds change; the fans stay as the cooling set them.
-//!
-//! Not as the reference has it, on purpose: the printer's own G-code (a tool
-//! change, a layer change) is left at the speeds it was written with, where
-//! the reference retimes what it extrudes as if it were the line before it.
+//! as it goes. Only speeds change; the fans stay as the cooling set them,
+//! and the printer's own G-code (a tool change, a layer change) is left at
+//! the speeds it was written with.
 
 use crate::LaidLayer;
 use crate::absolute::{TEMPLATE_END, TEMPLATE_START};
+use crate::flow_table::FlowTable;
 use edge_extrusion::Role;
 
 /// Which layers give way, and what of them.
@@ -61,12 +60,16 @@ impl LayerTimes {
 }
 
 /// What a filament has to say about how fast its lines may go.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Limits {
     /// The filament's cross-section in mm².
     pub area: f64,
     /// `filament_max_volumetric_speed` in mm³/s; zero for no limit.
     pub volumetric: f64,
+    /// The same by layer height (`filament_adaptive_flow_table`).
+    pub table: FlowTable,
+    /// `filament_max_print_speed` in mm/s; endless where nothing is set.
+    pub fastest: f64,
     /// `slow_down_min_speed` in mm/s; zero for none.
     pub slowest: f64,
 }
@@ -177,6 +180,8 @@ struct Line {
     speed: f64,
     /// Its share in the volume, in mm³/mm.
     section: f64,
+    /// The height it is said to be laid at, in mm.
+    height: f64,
     /// Whether its speed is there to change.
     ours: bool,
     says_speed: bool,
@@ -190,6 +195,7 @@ struct Reader {
     at: [f64; 3],
     speed: f64,
     tool: usize,
+    height: f64,
     /// Which lines of this kind may change, and whether the text is a wipe
     /// or the printer's own.
     kind: bool,
@@ -272,9 +278,9 @@ impl LayerTimer {
         });
     }
 
-    fn filament(&self, tool: usize) -> Limits {
+    fn filament(&self, tool: usize) -> &Limits {
         let first = self.filaments.first();
-        *(self.filaments.get(tool).or(first)).expect("a print has a filament")
+        (self.filaments.get(tool).or(first)).expect("a print has a filament")
     }
 
     fn reader(&self) -> Reader {
@@ -282,6 +288,7 @@ impl LayerTimer {
             at: [0.0; 3],
             speed: self.travel_speed,
             tool: self.tool,
+            height: 0.0,
             kind: true,
             wipe: false,
             template: false,
@@ -377,6 +384,10 @@ impl LayerTimer {
         if limits.volumetric > 0.0 && line.section > 0.0 {
             speed = speed.min(60.0 * limits.volumetric / line.section);
         }
+        // Neither of these slows a line laid faster than it.
+        let table = (limits.table.at(line.height).filter(|_| line.section > 0.0))
+            .map_or(f64::INFINITY, |flow| flow / line.section);
+        speed = speed.min((60.0 * limits.fastest.min(table)).max(line.speed));
         if factor < 1.0 {
             speed = speed.max(limits.slowest * 60.0);
         }
@@ -469,6 +480,7 @@ impl LayerTimer {
             length: 0.0,
             speed: reader.speed,
             section: 0.0,
+            height: reader.height,
             ours: false,
             says_speed: false,
             filament: reader.tool,
@@ -484,6 +496,10 @@ impl LayerTimer {
             let said = said.trim();
             if let Some(name) = (said.strip_prefix("TYPE:")).or(said.strip_prefix("FEATURE:")) {
                 reader.kind = self.changes(name.trim());
+            } else if let Some(height) =
+                (said.strip_prefix("HEIGHT:")).or(said.strip_prefix("LAYER_HEIGHT:"))
+            {
+                reader.height = height.trim().parse().unwrap_or(reader.height);
             } else if said.starts_with("WIPE_START") {
                 reader.wipe = true;
             } else if said.starts_with("WIPE_END") {
@@ -692,6 +708,8 @@ mod tests {
         let filament = Limits {
             area: 1.0,
             volumetric: 20.0,
+            table: FlowTable::default(),
+            fastest: f64::INFINITY,
             slowest: 10.0,
         };
         LayerTimer::new(asked(mode), vec![filament], cooling, 0, 100.0)
@@ -756,6 +774,34 @@ mod tests {
              G1 X0 Y0.5 F6000\n"
         );
         assert!((out[2].longer + 5.0).abs() < 1e-9);
+    }
+
+    /// The inner wall above goes from 100 mm/s to 200 of its own.
+    #[test]
+    fn a_line_goes_no_faster_than_its_filament_is_printed() {
+        // 0.001 mm² at 0.14 mm³/s between the rows; 0.05 of it would slow a
+        // line that is not sped up at all, and does not.
+        for (fastest, table, laid_at) in [
+            (150.0, "", 9000),
+            (f64::INFINITY, "0.1=0.1 0.3=0.18", 8400),
+            (50.0, "", 6000),
+            (f64::INFINITY, "0.2=0.05", 6000),
+        ] {
+            let mut timer = timer(LayerTimeMode::SpeedUpExcludeOuter, 2.0);
+            timer.filaments[0].fastest = fastest;
+            timer.filaments[0].table = FlowTable::read(table);
+            for (index, length) in [100.0, 100.0, 1000.0].into_iter().enumerate() {
+                let mut text = b";HEIGHT:0.2\n".to_vec();
+                text.extend(layer(length));
+                timer.hold(laid(index, false), text);
+            }
+            let text = String::from_utf8(timer.rest()[2].text.clone()).unwrap();
+            let said = text.contains(&format!("G1 X0 E1 F{laid_at}\n"));
+            assert!(
+                said || (laid_at == 6000 && text.contains("G1 X0 E1 F6000")),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -48,6 +48,10 @@ pub struct Loops {
     pub bottom: Option<(Follow, LoopOrder)>,
     /// Solid fill inside the part.
     pub solid: Option<Follow>,
+    /// Bridges over air (`bridge_pattern`), whose loops are always laid in
+    /// one order (`bridge_fill_order`): with the least travel one might be
+    /// laid in the air before those that hold it.
+    pub bridge: Option<(Follow, LoopOrder)>,
     /// The nozzle the walls are shares of, and the seam gap.
     pub with: NarrowFill,
 }
@@ -65,6 +69,66 @@ pub(crate) struct How {
     pub smooth: Option<(f64, f64)>,
     pub with: NarrowFill,
     pub part: u32,
+    /// The height of the layer, which a bridge's thread may not have.
+    pub height: f64,
+}
+
+/// How walls of changing width are fitted to an area.
+#[derive(Clone, Copy)]
+pub(crate) struct Fitted {
+    /// How far apart they are, in units, and what of that each lays.
+    pub apart: Coord,
+    pub share: f64,
+    height: f64,
+    /// The nozzle they are shares of.
+    nozzle: f64,
+}
+
+impl How {
+    /// Walls of changing width where the area is filled full; None where
+    /// loops lie apart. A bridge's are fitted at any density, as gaps
+    /// between them would be holes in it (FillConcentric.cpp and
+    /// FillSpiralInset.cpp `_fill_surface_single`).
+    pub(crate) fn fitted(&self) -> Option<Fitted> {
+        let share = match self.role {
+            Role::BridgeInfill => self.density,
+            _ if self.density > 0.9999 => 1.0,
+            _ => return None,
+        };
+        Some(Fitted {
+            apart: match share {
+                1.0 => scaled(self.spacing),
+                _ => (scaled(self.spacing) as f64 / share) as Coord,
+            },
+            share,
+            height: self.height,
+            nozzle: self.with.nozzle / share,
+        })
+    }
+}
+
+impl Fitted {
+    /// The walls of what `piece`, the lines' middles' edge, takes.
+    pub(crate) fn walls(&self, piece: &ExPolygon) -> Result<Vec<narrow::Wall>, FillError> {
+        let mut walls = Vec::new();
+        for grown in edge_clip::offset(std::slice::from_ref(piece), self.apart / 2, Join::MITER)? {
+            walls.extend(narrow::walls(
+                &grown,
+                self.apart,
+                self.height,
+                self.nozzle,
+                self.nozzle,
+            )?);
+        }
+        if self.share != 1.0 {
+            for wall in &mut walls {
+                for width in &mut wall.line.widths {
+                    *width *= self.share;
+                }
+            }
+        }
+        Ok(walls)
+    }
 }
 
 /// Fills `area` with loops, in the order they are to be laid and each from
@@ -95,21 +159,11 @@ pub(crate) fn fill(
     };
     let mut lines: Vec<ThickPolyline> = Vec::new();
     if how.follow == Follow::Spiral {
-        lines = crate::spiral_inset::wind(area, flow, how, origin)?;
-    } else if how.density > 0.9999 {
+        lines = crate::spiral_inset::wind(area, how, origin)?;
+    } else if let Some(fitted) = how.fitted() {
         for piece in edge_clip::offset(std::slice::from_ref(area), -spacing / 2, Join::MITER)? {
-            let grown = edge_clip::offset(&[piece], spacing / 2, Join::MITER)?;
             let first = lines.len();
-            let mut walls = Vec::new();
-            for piece in &grown {
-                walls.extend(narrow::walls(
-                    piece,
-                    spacing,
-                    flow.height,
-                    how.with.nozzle,
-                    how.with.nozzle,
-                )?);
-            }
+            let mut walls = fitted.walls(&piece)?;
             match how.order {
                 LoopOrder::Default => {}
                 LoopOrder::Inward => walls.sort_by_key(|wall| wall.inset),
@@ -547,8 +601,19 @@ mod tests {
         order: LoopOrder,
     ) -> Vec<ExtrusionPath> {
         let flow = Flow::new(0.45, 0.2, 0.4).unwrap();
+        in_flow(area, &flow, Role::TopSolidInfill, density, follow, order)
+    }
+
+    fn in_flow(
+        area: &ExPolygon,
+        flow: &Flow,
+        role: Role,
+        density: f64,
+        follow: Follow,
+        order: LoopOrder,
+    ) -> Vec<ExtrusionPath> {
         let how = How {
-            role: Role::TopSolidInfill,
+            role,
             follow,
             order,
             spacing: flow.spacing,
@@ -559,8 +624,46 @@ mod tests {
                 seam_gap: edge_config::FloatOrPercent::Value(0.1),
             },
             part: 3,
+            height: 0.2,
         };
-        fill(area, &flow, &how, Point2::from_mm(0.0, 0.0)).unwrap()
+        fill(area, flow, &how, Point2::from_mm(0.0, 0.0)).unwrap()
+    }
+
+    /// `bridge_pattern` at a `bridge_density` of 80%: the loops of round
+    /// threads lie that much further apart, are fitted to the area all the
+    /// same, and come in the order asked for.
+    #[test]
+    fn a_bridges_loops_are_fitted_at_any_density() {
+        let flow = Flow::new(0.45, 0.2, 0.4).unwrap().bridging(1.0, true);
+        let area = ExPolygon {
+            contour: square(0.0, 10.0),
+            holes: Vec::new(),
+        };
+        let lay = |follow, order| {
+            let role = Role::BridgeInfill;
+            in_flow(&area, &flow, role, 0.8, follow, order)
+        };
+        let loops = lay(Follow::Contour, LoopOrder::Inward);
+        // 10.1125 mm for lines 0.5625 mm apart: 18, each a little less.
+        assert_eq!(loops.len(), 9);
+        let apart = 10.1125 / 18.0;
+        for (at, path) in loops.iter().enumerate() {
+            assert!((depth(path) - (0.225 + apart * at as f64)).abs() < 0.01);
+            assert_eq!(path.flow.height, 0.4);
+            let share = path.flow.mm3_per_mm() / flow.mm3_per_mm();
+            assert!((share - apart / 0.5625).abs() < 0.01, "{share}");
+        }
+        let out = lay(Follow::Contour, LoopOrder::Outward);
+        assert!(depth(&out[0]) > 4.0 && depth(&out[8]) < 0.3);
+        // As one line, begun at the edge.
+        let wound = lay(Follow::Spiral, LoopOrder::Inward);
+        assert!(depth(&wound[0]) < 0.3);
+        let breaks = wound.windows(2);
+        assert!(
+            breaks
+                .into_iter()
+                .all(|two| two[0].points.last() == two[1].points.first())
+        );
     }
 
     /// How far the first point of a path is from the square's edge, in mm.

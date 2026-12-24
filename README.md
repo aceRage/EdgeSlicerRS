@@ -1047,11 +1047,10 @@ Working:
   nozzle goes from one to the next over the top of the pass. Bambu Lab's
   tower takes such a plate too, on one nozzle and on two (32 plates of
   the X1C, A1, H2D and H2C lay the reference's tower layer by layer,
-  the brim's lines divided otherwise on some, but for one thing done
-  otherwise on purpose: where a layer of the tower loads one filament
-  twice, for two layers of the print, the reference flushes and rams both
-  changes as the first, and here each is done for the filament and nozzle
-  it comes from).
+  the brim's lines divided otherwise on some). Where a layer of the tower
+  loads one filament twice, for two layers of the print, each change is
+  done for the filament and nozzle it comes from, as in the reference
+  since cff428bd5b.
   Not as the reference: `seam_slope_start_height` given in mm and the height a seam is placed
   at go by the step from the layer before where objects of their own
   heights share a layer. Parity (`edge-parity`, each object's layers and
@@ -1093,12 +1092,11 @@ Working:
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
   changes to it and purges for nothing (gap fill, which is in the walls'
-  filament, brings one). As the reference: an outer wall with a filament
-  of its own (`outer_wall_filament` of the process, the object or the
-  part) keeps it where the surface is painted, and so does sparse infill
-  a filament was chosen for (the process's 1 is no choice); the walls
-  behind, the solid infill and the surfaces take the paint, whatever is
-  set for them. An object's paint is weighed against its own filaments (its
+  filament, brings one). As the reference: paint goes over an outer wall with
+  a filament of its own (`outer_wall_filament` of the process, the object
+  or the part), as over the other walls, the solid infill and the surfaces;
+  only sparse infill a filament was chosen for (the process's 1 is no
+  choice) keeps its own. An object's paint is weighed against its own filaments (its
   first part's), whatever stands beside it.
   Parity (`edge-parity` on the Snapmaker U1 with its prime tower,
   reference and here, each feature's length in each filament alike): cube
@@ -1109,8 +1107,9 @@ Working:
   2602.1 and 2601.9 mm. With one wall on top surfaces, outer walls 2:
   4796.3 mm there and 4230.1 here, for the reason above.
   The cube with one side painted, all filaments the process's: outer
-  walls 3 and paint 2, 12.96 m of outer wall in 3 in both (4.44 m of it
-  went to the paint here before); walls 2 and paint 3, the 2.92 m of
+  walls 2 and paint 1, or outer walls 1, inner walls and paint 2: the paint
+  has the side's outer wall, 3.79 m, and 7.85 m stay in the outer wall's
+  filament, in both; walls 2 and paint 3, the 2.92 m of
   sparse infill behind the paint in 3 in both; walls and sparse infill 2
   and paint 3, all 12.89 m of sparse infill in 2 in both.
   A deck in filament 2 between two posts in filament 1 (`span`): every
@@ -1698,7 +1697,12 @@ Known gap: typed settings (values are text until a stage needs them).
     most the hot end melts is taken from `volumetric_speed_coefficients`
     for the line's height and width, where that is less than
     `filament_max_volumetric_speed`; coefficients that can't be used, or
-    come to nothing for a line, are left aside.
+    come to nothing for a line, are left aside. A table of the filament's
+    own (`filament_adaptive_flow_table`, the most it flows at each layer
+    height) goes before them and holds the prime tower's lines too.
+  - A filament's own fastest (`filament_max_print_speed`) holds whatever is
+    printed in it, bridges, overhangs and the first layer too, wherever a
+    speed is raised afterwards; not what is purged or rammed.
   - Height slowdown (`enable_height_slowdown`): from
     `slowdown_start_height` up the speed, acceleration and jerk of the
     part's lines and of the travel to them are held to a limit that runs
@@ -1728,13 +1732,14 @@ Known gap: typed settings (values are text until a stage needs them).
     is slowed more, or held at the bottom where that falls short.
   - The extra filament pushed on a restart (`retract_restart_extra`, less
     where negative), and after a change of filament
-    `retract_restart_extra_toolchange`, which the reference drops: the
-    ordinary retraction asked for before the next travel puts its own
-    extra in its place.
+    `retract_restart_extra_toolchange`. With 0 for the change nothing extra
+    is pushed after it, where the reference pushes the ordinary one's.
   - A start G-code that sets no temperature, on any firmware but Klipper:
-    the bed is waited for and every nozzle in use set ahead of it, as in
-    the reference, and the first filament's nozzle waited for after it,
-    which the reference does for Bambu Lab's printers only.
+    the bed is waited for, every nozzle in use set and the first
+    filament's waited for ahead of it, as in the reference: on Bambu Lab's
+    printers it is waited for after it, and not at all where the start
+    G-code may heat it unseen (a macro, `START_PRINT`, `M116`). The
+    reference waits for every other nozzle in use there too.
   - The bed is heated for the hottest filament printed on the first layer,
     of every copy's where they are printed one after another
     (`get_bed_temperature_max`; the start G-code's
@@ -3532,9 +3537,8 @@ provided stops the export with the variable's name.
   times asked of the layers agree to 0.2 s where the layers took as long
   before; the whole print goes from 4m 48s at its speeds to 3m 19s against
   3m 18s sped up, and to 5m 38s against 5m 39s slowed down. A printer's own
-  G-code is not retimed here. With absolute extrusion the reference reads
-  the filament wrongly and slows such a print to 37m 35s; here it takes as
-  long as with relative.
+  G-code is not retimed here. A print with
+  absolute extrusion takes as long as one with relative.
 - Every layer brought to one time (`consistent_layer_time` and its
   companions; `crates/edge-gcode/src/even.rs`), in prints of one filament:
   inner walls, sparse and solid fill and supports go faster or slower, the
@@ -3544,8 +3548,14 @@ provided stops the export with the variable's name.
   target is worked out from that; where that takes too long it follows the
   layers down, 2 % a layer. On a cone on the U1 all 44 layers have the
   reference's status, their times within 0.05 s of its (0.24 s with no
-  wait), and the targets worked out are the same. Two things differ. A
-  layer short of the filament's minimum by less than a wait is worth is
+  wait), and the targets worked out are the same. Three things differ.
+  How much longer the print may take
+  (`consistent_layer_time_max_time_increase`) is held against the print
+  without the setting, which the reference counts too long: `steps` at
+  most at 120 mm/s takes 10m 19s in its own print and 697 s in its count,
+  605 s here, so it keeps one target (22m 50s) where the port follows the
+  layers down (20m 24s); with a target set the two take 23m 29s and
+  23m 15s. A layer short of the filament's minimum by less than a wait is worth is
   slowed for the rest (the reference leaves one of 7.86 s where 8 are
   asked); and on the U1's last layer the tower's wall is slowed with its
   loops (the reference lays it at full speed and ends 7 s short).
@@ -3554,7 +3564,10 @@ provided stops the export with the variable's name.
   every layer, with `consistent_layer_time_tower_loops` loops inside its
   wall, slowed down to `consistent_layer_time_tower_min_speed`, and the
   last at what the outer walls take, so that the next layer starts with
-  the nozzle as it was. It ends the layer, after the wait, which is over
+  the nozzle as it was. In a long wait before those the nozzle may cool
+  (`consistent_layer_time_dip`, `consistent_layer_time_dip_min_wait`; not
+  on Bambu Lab printers): on `steps` with 60 s asked and 20 degrees, 31 of
+  42 waits there and here. It ends the layer, after the wait, which is over
   it (on the U1's own tower going to and fro). On the P2S, A1, X2D, H2D
   and U1 the tower's filament is within 0.1 % of the reference's, and
   layer times within the tolerance. Over a raft the port also fills the
@@ -3605,11 +3618,11 @@ and line its own pressure advance, by its flow and acceleration
 (`edge-gcode` `adaptive.rs`), once the layer's speeds are settled. On
 `mushroom` with flow ratios of 1 every feature is laid at the reference's
 values to 0.001; on a plate with tool changes (`mcbrim_test`) 3646 commands
-there and 3776 here. Four things are not as there: a wall's average flow
+there and 3776 here. Three things are not as there: a wall's average flow
 counts the flow ratios (0.036 for 0.035 at a ratio of 0.98), a fan command
 before a wall does not make it take the speed of the feature before,
-measurements that can't be used leave the filament its own value where the
-reference writes 0, and a vase gets it too.
+and a vase gets it too. Measurements that can't be used leave the filament
+its own value.
 Infill is not all a port yet: solid lines are joined along
 the walls in sweep order, each to its neighbour on the next row no
 further than three spacings, as the reference's rectilinear fill joins
@@ -3879,6 +3892,13 @@ process, both lay the loop round the stem on the contact layer
 as the contact's outline is this engine's own, not the reference's.
 Support interface length: reference 8.66 m with the loop, 8.73 m
 without; here 8.70 m before (setting ignored), 8.64 m now.
+
+Under a thick bridge a normal support keeps its interface here. With
+`thick_bridges` on and `independent_support_layer_height` off the
+reference cuts it back wherever the bridge's round thread hangs into the
+gap (`trim_support_layers_by_object`), which on `mushroom` leaves 0.79 m
+of interface under the whole bridge; here it is 2.68 m, as without thick
+bridges.
 
 On `mcbrim_test.3mf`, printed in up to six filaments, tools are taken in
 the reference's order on every layer of plates 1 and 2 (plate 2 sets its
@@ -4216,9 +4236,10 @@ another of the grid's directions, as on other near-square ones (below,
 under Bridges over infill). Not as
 the reference, which there does not do what its own description says: a
 range counted in shell layers after a curve (`+45/B`), a range that is no
-whole number of layers or runs past the top, a repeated step after a
-first layer of another height, and a template with nothing left to lay
-(`90!, +30*`), on which the reference never comes back. A bridge over 3D
+whole number of layers or runs past the top, and a repeated step after a
+first layer of another height. A template with nothing left to lay
+(`90!, +30*`) gives the reference's lines too (7.78 m of sparse fill on
+both sides, all else within 0.1%). A bridge over 3D
 honeycomb and crosshatch goes by the template's direction beneath it, not
 by `infill_direction`; and the narrow parts of solid fill are told from
 the wide along the lines as they are laid, where the reference takes
@@ -5122,13 +5143,11 @@ passes through (`edge_infill::flat_triangles`), whatever its outline is
 like: with one wall it often ends in a sliver that crosses itself by a
 nanometre, and until 2026-12-23 the plate was refused for that.
 
-Two things differ on purpose. Each region has cubes of its own density,
-where the reference gives all of an object's regions the mean of theirs
-(`steps` at 30% with a height range at 60%: 45% all over). And on a raft
-the lines are measured from the part's foot, as its cubes are; the
-reference measures them from the bed, so that its small cubes come out a
-raft's height too low. Set the reference's way, our lines lie 99.7% and
-99.5% on its own. Not explained: where a bridge over infill is about
+Each region has cubes of its own density (`steps` at 30% with a height
+range at 60%: 16.00 / 16.01 m), and on a raft the lines are measured from
+the part's foot, as its cubes are (on a raft of 3: 6.05 / 6.04 m); the
+reference does both since cff428bd5b. Not explained: where a bridge over
+infill is about
 square, its direction can be another of the pattern's three, as with
 tri-hexagon (`steps`, 15%: 2.99 / 2.72 m of bridge).
 
@@ -5150,9 +5169,9 @@ of the lines of `table` lay on its own; what keeps the rest off was not
 traced. The slips are not kept: where a tree cut off by a wall should
 grow from that wall, the reference measures from a value not yet set and
 often misses it; and it leaves out some points a new branch already
-holds up. Nor is it kept that all of an object's regions get the first
-one's density and angles, that on a raft each layer gets the branches of
-one further up, or that every layer counts as `layer_height` high.
+holds up. Nor is it kept that every layer counts as `layer_height` high.
+Each region has trees by its own density and angles, and on a raft each
+layer its own branches, as in the reference since cff428bd5b.
 
 Where less than everything lies together the pattern's own lines are
 in the same places, checked line by line; what differs is which wall a
@@ -5237,10 +5256,17 @@ set for bottoms, which there it does not.
 `contourconcentric`, on top and bottom surfaces and as solid fill inside,
 lays loops along the outer edge alone and stops them at the holes, as near
 as straight lines end there. The reference does not offer it for sparse fill.
+A bridge over air may be laid in such loops or in the spiral that insets
+from its edge (`bridge_pattern`), from the edge in or the middle out
+(`bridge_fill_order`), fitted to the area at any `bridge_density`. On
+`bridge`, `table` and `ledge` of `tools/make_fixture.py`, either pattern, at
+80, 100 and 120 %, thick or not, as much bridge as in the reference to
+0.01 m, at its speeds.
 
 `top_surface_global_fill` and `bottom_surface_global_fill` lay a surface in
 one sweep across its holes (FillRectilinear.cpp
-`polylines_from_global_sweep`): `monotonicline`, `rectilinear` and
+`polylines_from_global_sweep`), and `bridge_global_fill` the straight lines
+of a bridge over air: `monotonicline`, `rectilinear` and
 `alignedrectilinear` row after row, each the other way from the one before;
 `contourconcentric` from the edge in and `archimedeanchords` from the middle
 out, where no order is set. Other patterns are left as they are. As the

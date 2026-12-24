@@ -4030,8 +4030,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 });
             }
             // Branches are of the object's own layers, on a raft too.
-            // (The reference counts the raft's in when it lays them, and
-            // so lays those of a layer further up.)
             if let (Some(trees), Some(how)) = (&lightning, hows[filament]) {
                 params.lightning = Some(edge_infill::LightningLayer {
                     trees: std::sync::Arc::clone(trees),

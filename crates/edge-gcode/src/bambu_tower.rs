@@ -114,7 +114,9 @@ impl Writer<'_> {
         for line in visit.gcode.lines() {
             if line == LAST_LOOP.trim_end() {
                 let area = visit.flow * self.filament_area;
-                self.state.last_loop = self.loop_rate.and_then(|rate| self.loop_speed(rate, area));
+                let height = layer.height;
+                self.state.last_loop =
+                    (self.loop_rate).and_then(|rate| self.loop_speed(rate, area, height));
             }
             match line {
                 "[filament_end_gcode]" => {
@@ -160,14 +162,14 @@ impl Writer<'_> {
     /// The speed of the tower's last loop, whose lines are `area` across,
     /// in mm/s: as much plastic a second as the part's outer walls take,
     /// `rate`, as far as the filament melts, and at least 1 mm/s
-    /// (WipeTower.cpp `time_tower_visit`). None for the tower's own speed,
+    /// nor than the filament is printed (WipeTower.cpp `time_tower_visit`). None for the tower's own speed,
     /// where no wall says.
-    pub(crate) fn loop_speed(&self, rate: f64, area: f64) -> Option<f64> {
+    pub(crate) fn loop_speed(&self, rate: f64, area: f64, height: f64) -> Option<f64> {
         if rate <= 0.0 || area <= 0.0 {
             return None;
         }
-        let most = self.settings.filament_max_volumetric_speed;
-        let speed = (rate / area).max(1.0);
+        let most = self.settings.melted_at(height);
+        let speed = (rate / area).max(1.0).min(self.settings.fastest);
         Some(if most > 0.0 {
             speed.min(most / area)
         } else {

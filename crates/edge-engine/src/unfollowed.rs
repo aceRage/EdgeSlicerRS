@@ -113,22 +113,6 @@ const SILENT: &[Silent] = &[
         ],
         many: Many::One,
     },
-    // MinLayerTimePause.cpp: the nozzle cooled while a layer waits over the
-    // prime tower.
-    gate(
-        "consistent_layer_time_dip",
-        Is("0"),
-        &["consistent_layer_time_dip_min_wait"],
-    ),
-    // PrintConfig.hpp `ResolvedFilamentFlow`: the filament's own limit of
-    // speed, and its flow by layer height in place of Bambu Lab's formula.
-    silent("filament_max_print_speed", Is("0")),
-    with(
-        "filament_adaptive_flow_table",
-        Blank,
-        "filament_adaptive_volumetric_speed",
-        Is("0"),
-    ),
     // Extrusion.
     // Geometry.
     // PrintObjectSlice.cpp l.319.
@@ -290,9 +274,6 @@ const SILENT: &[Silent] = &[
         ],
     ),
     // Fill.
-    // Fill.cpp: the lines of the bridges on the outside.
-    gate("bridge_pattern", Is("rectilinear"), &["bridge_fill_order"]),
-    silent("bridge_global_fill", Is("0")),
     // CurvedTops.cpp: top surfaces bent to follow the model's slope.
     gate(
         "curved_tops_enabled",

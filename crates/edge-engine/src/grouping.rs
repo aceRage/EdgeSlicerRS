@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use edge_config::{Settings, reference_defaults};
 use edge_group::{
     ChangeTimes, FlushMatrix, Input, Machine, Mode, NozzleInfo, Usage, VolumeType, nozzle_list,
-    other_layers_sequences, prepare_flush_matrices,
+    other_layers_sequences, prepare_flush_matrices, whole_manual_map,
 };
 
 use edge_gcode::NozzleMap;
@@ -586,6 +586,10 @@ pub(crate) fn group(
                         *entry = free as i32 + 1;
                     }
                 }
+            }
+            if mode == Mode::Manual {
+                let master = machine.master_extruder;
+                map = whole_manual_map(map, filament_count, &used, master, machine.extruders);
             }
             // A rack pin and a side pin that ask for different nozzles.
             if by_plate_map && machine.extruders == 2 && !hand {

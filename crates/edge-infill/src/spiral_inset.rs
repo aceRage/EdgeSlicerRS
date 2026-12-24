@@ -8,12 +8,11 @@
 //! over a loop and a half wide breaks the line.
 
 use edge_clip::{ClipError, Join};
-use edge_extrusion::Flow;
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 use edge_medial::ThickPolyline;
 
+use crate::FillError;
 use crate::concentric::{How, LoopOrder, holds, nearest_corner, outside_in, rings};
-use crate::{FillError, narrow};
 
 /// One loop: its corners, each once, and the line it is laid as, which
 /// ends at the point it begins at and has the same corners.
@@ -58,7 +57,6 @@ fn evenly(
 /// `origin` is as for the loops of `concentric`.
 pub(crate) fn wind(
     area: &ExPolygon,
-    flow: &Flow,
     how: &How,
     origin: Point2,
 ) -> Result<Vec<ThickPolyline>, FillError> {
@@ -66,29 +64,27 @@ pub(crate) fn wind(
     let outward = how.order != LoopOrder::Inward;
     let mut out = Vec::new();
     for piece in edge_clip::offset(std::slice::from_ref(area), -spacing / 2, Join::MITER)? {
-        if how.density <= 0.9999 {
+        let Some(fitted) = how.fitted() else {
             let apart = spacing as f64 / how.density;
             out.extend(evenly(&piece, spacing, apart, outward, origin)?);
             continue;
-        }
+        };
         let mut closed = Vec::new();
         let mut open = Vec::new();
-        for grown in edge_clip::offset(std::slice::from_ref(&piece), spacing / 2, Join::MITER)? {
-            let nozzle = how.with.nozzle;
-            for wall in narrow::walls(&grown, spacing, flow.height, nozzle, nozzle)? {
-                if wall.closed {
-                    let mut outline = wall.line.points.clone();
-                    outline.pop();
-                    closed.push(Loop {
-                        outline: Polygon { points: outline },
-                        line: wall.line,
-                    });
-                } else {
-                    open.push(wall.line);
-                }
+        for wall in fitted.walls(&piece)? {
+            if wall.closed {
+                let mut outline = wall.line.points.clone();
+                outline.pop();
+                closed.push(Loop {
+                    outline: Polygon { points: outline },
+                    line: wall.line,
+                });
+            } else {
+                open.push(wall.line);
             }
         }
-        let spirals = chained(&nested(closed), spacing as f64, &piece, false, outward)?;
+        let apart = fitted.apart as f64;
+        let spirals = chained(&nested(closed), apart, &piece, false, outward)?;
         out.extend(with_open_walls(spirals, open, outward));
     }
     Ok(out)
@@ -457,7 +453,7 @@ mod tests {
     use super::*;
     use crate::NarrowFill;
     use crate::concentric::{Follow, fill};
-    use edge_extrusion::{ExtrusionPath, Role};
+    use edge_extrusion::{ExtrusionPath, Flow, Role};
 
     fn square(low: f64, high: f64) -> Polygon {
         Polygon {
@@ -481,6 +477,7 @@ mod tests {
                 seam_gap: edge_config::FloatOrPercent::Value(0.1),
             },
             part: 0,
+            height: 0.2,
         };
         fill(area, &flow, &how, Point2::from_mm(0.0, 0.0)).unwrap()
     }

@@ -1077,9 +1077,26 @@ impl Gauge<'_> {
                     keep[1] = !self.alike(short(1), before) || !self.alike(short(1), to.short);
                 }
                 if let (true, true, Some(a), Some(b)) = (keep[0], keep[1], &cuts[0], &cuts[1]) {
-                    // No scrap of a line between two cuts.
+                    // No scrap of a line between two cuts: the one that
+                    // matters more stays, whichever way the wall runs: one
+                    // that prints slower or cooled, of two such the one
+                    // that turns the fan on, then the slower one.
                     if a.to(b) <= spacing {
-                        keep[1] = false;
+                        let (a, b) = (a.short, b.short);
+                        let second = match (self.worse(a, 0.0), self.worse(b, 0.0)) {
+                            (true, true) => match (self.fan_on(a), self.fan_on(b)) {
+                                (true, false) => false,
+                                (false, true) => true,
+                                _ => self.speeds.held(b) < self.speeds.held(a) - 1.0,
+                            },
+                            (_, second) => second,
+                        };
+                        if second {
+                            keep[0] = false;
+                            keep[1] = !self.alike(b, from.short) || !self.alike(b, to.short);
+                        } else {
+                            keep[1] = false;
+                        }
                     }
                 }
                 for which in 0..2 {
@@ -1553,6 +1570,40 @@ mod tests {
         .readings(&path, None);
         let ends: Vec<f64> = plain.iter().map(|reading| unscaled(reading.at.x)).collect();
         assert_eq!(ends, [5.0, 10.0, 15.0]);
+    }
+
+    #[test]
+    fn of_two_cuts_too_close_the_one_that_matters_stays_whichever_way_the_wall_runs() {
+        // Along the edge of a plate and slowly away from it, 0.3 mm short
+        // of support at one end and 0.5 at the other: the cuts beside the
+        // ends are 0.9 and 0.99 mm along it, and the fan comes on between
+        // them.
+        let below = Below::new(&[square(0.0, 0.0, 10.0)], 0.6).unwrap();
+        let speeds = speeds(5.0);
+        let gauge = Gauge {
+            below: &below,
+            width: 0.4,
+            speeds: &speeds,
+            fan_at: Some(0.025),
+            shadow: 0.0,
+            inside: false,
+            curled: None,
+            height: 0.2,
+        };
+        let long = (2.09f64.powi(2) - 0.2f64.powi(2)).sqrt();
+        let mut path = [
+            Point2::from_mm(10.1, 2.0),
+            Point2::from_mm(10.3, 2.0 + long),
+        ];
+        let mut cut = || {
+            let readings = gauge.readings(&path, None);
+            assert_eq!(readings.len(), 3);
+            path.reverse();
+            readings[1].at
+        };
+        let (there, back) = (cut(), cut());
+        assert!((unscaled(there.y) - 2.0 - 0.99 * long / 2.09).abs() < 1e-3);
+        assert!((unscaled(there.y) - unscaled(back.y)).abs() < 1e-3);
     }
 
     #[test]

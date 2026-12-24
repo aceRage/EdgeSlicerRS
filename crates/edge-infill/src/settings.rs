@@ -303,6 +303,8 @@ pub struct InfillSettings {
     pub top_loops: Option<(Follow, LoopOrder)>,
     pub bottom_loops: Option<(Follow, LoopOrder)>,
     pub solid_loops: Option<Follow>,
+    /// The same of a bridge over air (`bridge_pattern`, `bridge_fill_order`).
+    pub bridge_loops: Option<(Follow, LoopOrder)>,
     /// Whether each is laid along a curve instead (`archimedeanchords`,
     /// `octagramspiral`, `hilbertcurve`), and in which order its pieces.
     pub curves: [Option<(Curve, LoopOrder)>; 3],
@@ -310,10 +312,11 @@ pub struct InfillSettings {
     /// chords first, the middle spiral last and from the inside out
     /// (`calib_flowrate_topinfill_special_order`).
     pub flow_calib_order: bool,
-    /// Whether the straight lines of a top and of a bottom surface are laid
-    /// in one sweep across the holes (`top_surface_global_fill`,
-    /// `bottom_surface_global_fill`).
-    pub across: [bool; 2],
+    /// Whether the straight lines of a top surface, a bottom surface and a
+    /// bridge over air are laid in one sweep across the holes
+    /// (`top_surface_global_fill`, `bottom_surface_global_fill`,
+    /// `bridge_global_fill`).
+    pub across: [bool; 3],
     /// Whether the lines of a top surface, a bottom surface and solid fill
     /// inside the part keep their direction from layer to layer
     /// (`alignedrectilinear`).
@@ -527,9 +530,10 @@ impl Default for InfillSettings {
             top_loops: None,
             bottom_loops: None,
             solid_loops: None,
+            bridge_loops: None,
             curves: [None; 3],
             flow_calib_order: false,
-            across: [false; 2],
+            across: [false; 3],
             steady: [false; 3],
             ensure_vertical_shells: Ensure::All(0),
             elephant_foot_density: 1.0,
@@ -1036,9 +1040,30 @@ impl InfillSettings {
                     ),
                 })
         };
+        // A bridge's loops (Fill.cpp `group_fills`).
+        let bridge_loops = match settings.text("bridge_pattern") {
+            None | Some("rectilinear") => None,
+            Some("contourconcentric") => Some(Follow::Contour),
+            Some("spiralinset") => Some(Follow::Spiral),
+            Some(other) => {
+                return Err(ConfigError::BadValue {
+                    key: "bridge_pattern".into(),
+                    found: other.into(),
+                    expected: "rectilinear, contourconcentric or spiralinset",
+                });
+            }
+        };
+        let bridge_loops = bridge_loops.map(|follow| {
+            let order = match settings.text("bridge_fill_order") {
+                Some("outward") => LoopOrder::Outward,
+                _ => LoopOrder::Inward,
+            };
+            (follow, order)
+        });
         let across = [
             across("top_surface_global_fill", "top_surface_pattern")?,
             across("bottom_surface_global_fill", "bottom_surface_pattern")?,
+            flag("bridge_global_fill", false)? && bridge_loops.is_none(),
         ];
         let order_of = |key: &str, whole: LoopOrder| match settings.text(key) {
             None | Some("default") => Ok(whole),
@@ -1396,6 +1421,7 @@ impl InfillSettings {
             top_loops,
             bottom_loops,
             solid_loops: solid_lines.loops,
+            bridge_loops,
             ensure_vertical_shells,
             elephant_foot_density,
             // Fill.cpp takes it for one where it is set to less.
@@ -1787,11 +1813,7 @@ impl InfillSettings {
     /// How far apart an octree pattern's lines lie at their closest, where
     /// the sparse fill is one (FillAdaptive.cpp `adaptive_fill_line_spacing`:
     /// the line's width over a third of the density, for three sets of
-    /// lines share it).
-    ///
-    /// The reference takes the mean of all an object's regions for the one
-    /// tree it has, so that a modifier with twice the density gets half as
-    /// much again and so does the rest; here each region has its own.
+    /// lines share it). Each region has its own.
     pub fn octree_spacing(&self) -> Option<crate::OctreeSpacing> {
         let overhangs_only = match self.pattern {
             Pattern::AdaptiveCubic => false,
@@ -2007,6 +2029,7 @@ impl InfillSettings {
                 top: self.top_loops,
                 bottom: self.bottom_loops,
                 solid: self.solid_loops,
+                bridge: self.bridge_loops,
                 with: loops,
             },
         })
@@ -2376,6 +2399,20 @@ mod tests {
             contour(r#", "top_surface_global_fill": "1", "bottom_surface_global_fill": "1""#),
             Some((Follow::Contour, LoopOrder::Inward))
         );
+        // A bridge's loops are never in the order of least travel, and its
+        // straight lines may be swept whatever the top's are.
+        let bridge = |json: &str| {
+            let laid = read(json).unwrap().params(0.2, false).unwrap();
+            (laid.loops.bridge, laid.across[2])
+        };
+        let (inward, outward) = (LoopOrder::Inward, LoopOrder::Outward);
+        let global = r#"{"bridge_global_fill": "1", "bridge_pattern": "contourconcentric"}"#;
+        let spiral = r#"{"bridge_pattern": "spiralinset", "bridge_fill_order": "outward"}"#;
+        assert_eq!(bridge("{}"), (None, false));
+        assert_eq!(bridge(r#"{"bridge_global_fill": "1"}"#), (None, true));
+        assert_eq!(bridge(global), (Some((Follow::Contour, inward)), false));
+        assert_eq!(bridge(spiral), (Some((Follow::Spiral, outward)), false));
+        assert!(read(r#"{"bridge_pattern": "gyroid"}"#).is_err());
         // Straight lines over the holes, but for `monotonic` ones, which
         // the bottom's are where nothing is set.
         for (pattern, over, steady) in [
@@ -2390,7 +2427,7 @@ mod tests {
                     "bottom_surface_global_fill": "1"}}"#
             );
             let laid = read(&set).unwrap().params(0.2, false).unwrap();
-            assert_eq!(laid.across, [over, false], "{pattern}");
+            assert_eq!(laid.across, [over, false, false], "{pattern}");
             assert_eq!(laid.steady, [steady, false, false], "{pattern}");
         }
         // Archimedean chords on a top are laid as such, in whatever order,
@@ -2424,7 +2461,7 @@ mod tests {
         )
         .unwrap();
         assert!(other.unsupported.is_empty(), "{:?}", other.unsupported);
-        assert_eq!(other.across, [false, false]);
+        assert_eq!(other.across, [false; 3]);
         assert_eq!(
             other.params(0.2, false).unwrap().curves,
             [

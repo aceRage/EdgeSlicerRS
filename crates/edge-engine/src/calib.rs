@@ -372,13 +372,22 @@ pub fn optimal_pa_speed(
     layer_height: f64,
     filament: usize,
 ) -> Result<f64, Failure> {
-    Ok(edge_gcode::calib::optimal_pa_speed(
+    let nozzle = nozzle_diameter(settings)?;
+    let speed = edge_gcode::calib::optimal_pa_speed(
         filament_number(settings, "filament_max_volumetric_speed", filament)?,
         first_number(settings, "outer_wall_speed")?.unwrap_or(0.0),
-        nozzle_diameter(settings)?,
+        nozzle,
         line_width,
         layer_height,
-    ))
+    );
+    let line_width = if line_width <= 0.0 {
+        1.125 * nozzle
+    } else {
+        line_width
+    };
+    let area = line_mm3_per_mm(line_width, layer_height);
+    let own = edge_gcode::own_speed_limit(settings, filament, area, layer_height);
+    Ok(speed.min(own.floor()))
 }
 
 /// A number as the reference's options write it: `2`, `0.4`, `120`.
@@ -1992,6 +2001,18 @@ mod tests {
                 "outer_wall_speed": ["300"]}"#,
         );
         assert_eq!(optimal_pa_speed(&s, 0.0, 0.2, 0).unwrap(), 147.0);
+        // Nor faster than the filament is printed, nor than its table has
+        // it flow: 9 / 0.081416 = 110.5.
+        for (own, speed) in [
+            (r#""filament_max_print_speed": ["80"]"#, 80.0),
+            (r#""filament_adaptive_volumetric_speed": ["1"]"#, 110.0),
+        ] {
+            let s = settings(&format!(
+                r#"{{"nozzle_diameter": ["0.4"], "filament_max_volumetric_speed": ["12"],
+                    "outer_wall_speed": ["300"], "filament_adaptive_flow_table": ["0.2=9"], {own}}}"#,
+            ));
+            assert_eq!(optimal_pa_speed(&s, 0.0, 0.2, 0).unwrap(), speed);
+        }
         // A slow outer wall is raised to 100.
         let s = settings(
             r#"{"nozzle_diameter": ["0.4"], "filament_max_volumetric_speed": ["40"],

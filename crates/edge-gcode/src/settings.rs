@@ -7,6 +7,7 @@ use edge_template::{Value, Variables};
 use crate::{
     even::{ConsistentLayerTime, Wait},
     fan_mover::FanTiming,
+    flow_table::FlowTable,
     layer_time::{LayerTimeMode, LayerTimes},
     scarf::Scarf,
     seam::Seam,
@@ -231,6 +232,12 @@ pub struct PrintSettings {
     /// held to that too (`filament_adaptive_volumetric_speed`,
     /// `volumetric_speed_coefficients`).
     pub volumetric_fit: Option<[f64; 6]>,
+    /// The filament's own table in place of that fit
+    /// (`filament_adaptive_flow_table`).
+    pub flow_table: FlowTable,
+    /// The fastest the filament is printed (`filament_max_print_speed`), in
+    /// mm/s; endless where nothing is set.
+    pub fastest: f64,
 
     pub retraction_length: f64,
     pub retraction_speed: f64,
@@ -453,6 +460,9 @@ pub struct PrintSettings {
     /// `even.rs`), where asked; not in spiral vase mode nor printing object
     /// by object.
     pub even: Option<ConsistentLayerTime>,
+    /// How far this filament's nozzle cools in a long wait of that; never on
+    /// a Bambu Lab printer, as in the reference.
+    pub wait_dip: Option<crate::even::WaitDip>,
     /// Speed of the skirt; zero for the usual speeds.
     pub skirt_speed: f64,
     /// Speeds of a support's sparse body and of its dense top.
@@ -856,6 +866,8 @@ impl Default for PrintSettings {
             first_layer_z_speed: 120.0,
             filament_max_volumetric_speed: 0.0,
             volumetric_fit: None,
+            flow_table: FlowTable::default(),
+            fastest: f64::INFINITY,
             retraction_length: 0.8,
             retraction_speed: 30.0,
             deretraction_speed: 0.0,
@@ -946,6 +958,7 @@ impl Default for PrintSettings {
             rate_smoothing: None,
             layer_times: None,
             even: None,
+            wait_dip: None,
             skirt_speed: 50.0,
             support_speed: 80.0,
             support_interface_speed: 80.0,
@@ -1060,6 +1073,27 @@ fn volumetric_fit(text: &str) -> Option<[f64; 6]> {
     fit.iter().any(|number| *number != 0.0).then_some(fit)
 }
 
+/// The fastest a filament's own settings let a line of `area` mm² go on a
+/// layer of this height, in mm/s, beside its volumetric speed: what it is
+/// printed at at most, and what its table lets it flow
+/// (`filament_max_print_speed`, `filament_adaptive_flow_table`).
+pub fn own_speed_limit(settings: &Settings, filament: usize, area: f64, height: f64) -> f64 {
+    let text = |key: &str| {
+        let texts = settings.texts(key)?;
+        texts.get(filament).or(texts.first())
+    };
+    let number = |key: &str| text(key)?.trim().parse::<f64>().ok();
+    let most = number("filament_max_print_speed").filter(|speed| *speed > 0.0);
+    let table = (text("filament_adaptive_flow_table"))
+        .filter(|_| number("filament_adaptive_volumetric_speed").is_some_and(|on| on != 0.0))
+        .and_then(|text| FlowTable::read(text).at(height))
+        .map(|flow| flow / area);
+    [most, table]
+        .into_iter()
+        .flatten()
+        .fold(f64::INFINITY, f64::min)
+}
+
 impl PrintSettings {
     /// The most the hot end can melt for a line of this height and width,
     /// in mm³/s, 0 for no limit (PrintConfig.hpp
@@ -1067,6 +1101,9 @@ impl PrintSettings {
     /// less is a bad one, and is left aside.
     pub(crate) fn most_melted(&self, flow: &Flow) -> f64 {
         let most = self.filament_max_volumetric_speed;
+        if self.flow_table.at(flow.height).is_some() {
+            return self.melted_at(flow.height);
+        }
         let Some([a, b, c, d, e, f]) = self.volumetric_fit else {
             return most;
         };
@@ -1078,6 +1115,17 @@ impl PrintSettings {
             most.min(fitted)
         } else {
             fitted
+        }
+    }
+
+    /// The same for a layer of this height as far as the filament's table
+    /// goes, which knows no widths.
+    pub(crate) fn melted_at(&self, height: f64) -> f64 {
+        let most = self.filament_max_volumetric_speed;
+        match self.flow_table.at(height) {
+            Some(table) if most > 0.0 => most.min(table),
+            Some(table) => table,
+            None => most,
         }
     }
 
@@ -1528,6 +1576,24 @@ impl PrintSettings {
         } else {
             None
         };
+        let adapts = first_text("filament_adaptive_volumetric_speed")
+            .is_some_and(|text| text.trim() != "nil")
+            && flag("filament_adaptive_volumetric_speed", false)?;
+        let wait_dip = if even.is_some() && !bambu {
+            let rate = |key: &str| -> Result<f64, ConfigError> {
+                let rates = settings.floats(key)?.unwrap_or_default();
+                Ok((rates.get(index).or(rates.last()).copied().flatten()).unwrap_or(0.0))
+            };
+            crate::even::WaitDip::of(
+                number("nozzle_temperature", defaults.nozzle_temperature)?,
+                settings.float("consistent_layer_time_dip")?.unwrap_or(0.0),
+                number("nozzle_temperature_range_low", 190.0)?,
+                (settings.float("consistent_layer_time_dip_min_wait")?).unwrap_or(30.0),
+                [rate("hotend_cooling_rate")?, rate("hotend_heating_rate")?],
+            )
+        } else {
+            None
+        };
         // PressureEqualizer.cpp, its constructor.
         // A filament's own overhang speeds in place of the process's, all
         // of them at once (PrintConfig.cpp `filament_overhang_override`).
@@ -1782,14 +1848,16 @@ impl PrintSettings {
                 "filament_max_volumetric_speed",
                 defaults.filament_max_volumetric_speed,
             )?,
-            volumetric_fit: if first_text("filament_adaptive_volumetric_speed")
-                .is_some_and(|text| text.trim() != "nil")
-                && flag("filament_adaptive_volumetric_speed", false)?
-            {
-                first_text("volumetric_speed_coefficients").and_then(|text| volumetric_fit(text))
-            } else {
-                None
-            },
+            volumetric_fit: first_text("volumetric_speed_coefficients")
+                .filter(|_| adapts)
+                .and_then(|text| volumetric_fit(text)),
+            flow_table: first_text("filament_adaptive_flow_table")
+                .filter(|_| adapts)
+                .map(|text| FlowTable::read(text))
+                .unwrap_or_default(),
+            fastest: first("filament_max_print_speed")?
+                .filter(|speed| *speed > 0.0)
+                .unwrap_or(f64::INFINITY),
             retraction_length: number("retraction_length", defaults.retraction_length)?,
             retraction_speed: number("retraction_speed", defaults.retraction_speed)?,
             deretraction_speed: number("deretraction_speed", defaults.deretraction_speed)?,
@@ -2007,6 +2075,7 @@ impl PrintSettings {
             rate_smoothing,
             layer_times,
             even,
+            wait_dip,
             skirt_speed: number("skirt_speed", defaults.skirt_speed)?,
             support_speed: number("support_speed", defaults.support_speed)?,
             support_interface_speed: number(
@@ -3319,6 +3388,9 @@ fn variables(
                 Some(limit) if limit > 0.0 => wanted.min(limit),
                 _ => wanted,
             };
+            let area = flow.mm3_per_mm();
+            let own = own_speed_limit(settings, filament, area, height) * area;
+            let volumetric = volumetric.min(own);
             variables.set("outer_wall_volumetric_speed", Value::Float(volumetric));
         }
     }
@@ -3930,6 +4002,13 @@ mod tests {
         // 100·0.04 - 10·0.25 + 5·0.1 + 0.2 + 10 - 4.
         let own = read(fit);
         assert!((own.most_melted(&line(0.5, 0.2)) - 8.2).abs() < 1e-6);
+        // Its own table goes before the fit, at whatever width.
+        let table = read(&format!(
+            r#"{fit}, "filament_adaptive_flow_table": ["0.1=4 0.3=8"]"#
+        ));
+        for width in [0.4, 0.5] {
+            assert!((table.most_melted(&line(width, 0.2)) - 6.0).abs() < 1e-6);
+        }
         // Nothing left at this width: a bad fit, which holds nothing.
         assert_eq!(own.most_melted(&line(0.05, 0.05)), 0.0);
         let both = read(&format!(r#"{fit}, "filament_max_volumetric_speed": ["6"]"#));
@@ -4060,6 +4139,21 @@ mod tests {
         // 200 mm/s of a 0.42 x 0.2 line is more than the filament melts.
         assert_eq!(expand("{outer_wall_volumetric_speed}"), "12");
         assert_eq!(expand("{overall_chamber_temperature}"), "45");
+        // Nor more than its table at this height, nor than 60 mm/s of it.
+        for (own, flow) in [
+            (r#""filament_adaptive_volumetric_speed": ["1"]"#, 9.0),
+            (r#""filament_max_print_speed": ["60"]"#, 60.0 * 0.075416),
+            (r#""filament_adaptive_volumetric_speed": ["0"]"#, 12.0),
+        ] {
+            let own = read(&format!(
+                r#"{{"outer_wall_speed": "200", "layer_height": "0.2", "nozzle_diameter": ["0.4"],
+                    "outer_wall_line_width": "0.42", "filament_max_volumetric_speed": ["12"],
+                    "filament_adaptive_flow_table": ["0.1=6 0.3=12"], {own}}}"#
+            ));
+            let said =
+                edge_template::expand("{outer_wall_volumetric_speed}", &own.variables).unwrap();
+            assert!((said.parse::<f64>().unwrap() - flow).abs() < 1e-3, "{said}");
+        }
         assert_eq!(expand("{chamber_cooling_mode}"), "0");
         // A decimal setting written as a whole number halves as a decimal
         // (the P2S start G-code's `filament_max_volumetric_speed[..]/2`); a

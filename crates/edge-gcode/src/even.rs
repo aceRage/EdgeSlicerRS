@@ -60,6 +60,45 @@ pub struct ConsistentLayerTime {
     pub tower_min_speed: f64,
 }
 
+/// How far the nozzle cools in a long wait before the prime tower's loops
+/// (`consistent_layer_time_dip`), in degrees and seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaitDip {
+    pub low: f64,
+    pub print: f64,
+    /// How long before the wait's end it is heated again.
+    pub lead: f64,
+    /// The shortest wait it is done in.
+    pub least: f64,
+}
+
+impl WaitDip {
+    /// `dip` degrees off `print`, but not below `floor`, the coolest the
+    /// filament is said to print at: a nozzle that comes back slower than
+    /// its rate says must still extrude. It waits at least `least` seconds,
+    /// and long enough to cool and heat at the printer's `rates`, in degrees
+    /// a second; none where those are not known (GCode.cpp
+    /// `consistent_layer_time_dip`).
+    pub(crate) fn of(
+        print: f64,
+        dip: f64,
+        floor: f64,
+        least: f64,
+        [cooling, heating]: [f64; 2],
+    ) -> Option<Self> {
+        let known = |rate: f64| rate.is_finite() && rate > 0.0;
+        let low = (print - dip).max(floor.max(0.0));
+        let degrees = print - low;
+        let does = dip > 0.0 && print > 0.0 && degrees > 0.0 && known(cooling) && known(heating);
+        does.then(|| Self {
+            low,
+            print,
+            lead: degrees / heating,
+            least: least.max(degrees / cooling + degrees / heating),
+        })
+    }
+}
+
 /// How far a line's speed may be moved.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Reach {
@@ -75,18 +114,18 @@ impl Reach {
     const CRAWL: f64 = 0.1;
 
     /// How far a line laid at `speed` may be moved, `volume` its
-    /// cross-section in mm² and `melts` the filament's limit in mm³/s, 0
-    /// for none. None for a line already at its slowest, which is left
+    /// cross-section in mm², `melts` the filament's limit in mm³/s, 0 for
+    /// none, and `fastest` that in mm/s. None for a line already at its slowest, which is left
     /// alone, as the cooling leaves it.
-    pub fn of(speed: f64, volume: f64, melts: f64, slowest: f64) -> Option<Self> {
+    pub fn of(speed: f64, volume: f64, [melts, fastest]: [f64; 2], slowest: f64) -> Option<Self> {
         if speed <= 0.0 || (slowest > 0.0 && speed <= slowest + 1e-3) {
             return None;
         }
         Some(Self {
             fastest: if melts > 0.0 && volume > 0.0 {
-                (melts / volume).max(speed)
+                (melts / volume).min(fastest).max(speed)
             } else {
-                f64::INFINITY
+                fastest.max(speed)
             },
             slowest: if slowest > 0.0 { slowest } else { Self::CRAWL },
         })
@@ -716,6 +755,21 @@ mod tests {
     const FREE: (f64, f64) = (0.0, 1e9);
 
     #[test]
+    fn the_nozzle_cools_no_further_than_the_filament_prints_at() {
+        let dip = |dip, floor, least, rates| WaitDip::of(220.0, dip, floor, least, rates);
+        let all = dip(20.0, 190.0, 5.0, [2.0, 4.0]).unwrap();
+        assert_eq!(
+            (all.low, all.print, all.lead, all.least),
+            (200.0, 220.0, 5.0, 15.0)
+        );
+        assert_eq!(dip(20.0, 190.0, 30.0, [2.0, 4.0]).unwrap().least, 30.0);
+        assert_eq!(dip(50.0, 190.0, 30.0, [2.0, 4.0]).unwrap().low, 190.0);
+        assert_eq!(dip(20.0, 220.0, 30.0, [2.0, 4.0]), None);
+        assert_eq!(dip(0.0, 190.0, 30.0, [2.0, 4.0]), None);
+        assert_eq!(dip(20.0, 190.0, 30.0, [2.0, 0.0]), None);
+    }
+
+    #[test]
     fn a_layer_is_brought_to_the_target_or_left_alone() {
         // Within the tolerance, it is not even timed again.
         let (settled, tries) = brought(layer(10.0, 10.0, FREE), &asked(21.5));
@@ -779,16 +833,21 @@ mod tests {
     #[test]
     fn a_line_goes_no_faster_than_it_melts_nor_slower_than_it_may() {
         // 0.1 mm³ per mm at 12 mm³/s: 120 mm/s at most, 20 at least.
-        let reach = Reach::of(100.0, 0.1, 12.0, 20.0).unwrap();
+        let reach = Reach::of(100.0, 0.1, [12.0, f64::INFINITY], 20.0).unwrap();
         assert!((reach.at(100.0, 1.1) - 110.0).abs() < 1e-9);
         assert!((reach.at(100.0, 1.5) - 120.0).abs() < 1e-9);
         assert!((reach.at(100.0, 0.5) - 50.0).abs() < 1e-9);
         assert!((reach.at(100.0, 0.1) - 20.0).abs() < 1e-9);
         // Faster than the filament melts already: kept, not slowed for it.
-        let reach = Reach::of(150.0, 0.1, 12.0, 20.0).unwrap();
+        let reach = Reach::of(150.0, 0.1, [12.0, 90.0], 20.0).unwrap();
         assert!((reach.at(150.0, 1.5) - 150.0).abs() < 1e-9);
         // At its slowest already.
-        assert_eq!(Reach::of(20.0, 0.1, 12.0, 20.0), None);
+        assert_eq!(Reach::of(20.0, 0.1, [12.0, 90.0], 20.0), None);
+        // Nor past the filament's fastest, where it melts endlessly too.
+        for melts in [12.0, 0.0] {
+            let reach = Reach::of(50.0, 0.1, [melts, 90.0], 20.0).unwrap();
+            assert_eq!(reach.at(50.0, 3.0), 90.0);
+        }
     }
 
     #[test]

@@ -599,20 +599,17 @@ fn lines_in(
     laid
 }
 
-/// PrintApply.cpp `paint_surface_filaments` and
-/// `has_explicit_sparse_infill_filament`, with the filaments named by the
+/// PrintApply.cpp `paint_surface_filaments`, with the filaments named by the
 /// process and the model given none.
 #[test]
-fn a_feature_the_process_names_a_filament_for_keeps_it_under_paint() {
-    // The outer wall stays in its own; the walls behind take the paint.
+fn paint_is_on_walls_the_process_names_a_filament_for() {
     assert_eq!(
         printed_in(
             r#"{"outer_wall_filament": "3"}"#,
             ["Outer wall", "Inner wall"]
         ),
-        [vec![3], vec![1, 2]]
+        [vec![2, 3], vec![1, 2]]
     );
-    // Walls and nothing else named: the paint is on both of them.
     assert_eq!(
         printed_in(r#"{"wall_filament": "3"}"#, ["Outer wall", "Inner wall"]),
         [vec![2, 3], vec![2, 3]]
@@ -646,10 +643,10 @@ fn a_modifier_overrides_paint_only_with_a_filament_of_its_own() {
     assert_ne!(laid("override_paint_on.3mf", &as_it_is), painted);
 }
 
-/// What is painted on an object is weighed against its own filaments, not
-/// those of whichever object the plate has first.
+/// What is painted on an object goes over its own filaments, not those of
+/// whichever object the plate has first.
 #[test]
-fn an_objects_own_outer_wall_filament_holds_under_its_paint_beside_another() {
+fn an_objects_own_outer_wall_filament_is_painted_over_beside_another() {
     let dir = tempfile::tempdir().unwrap();
     for named in [0, 1] {
         let path = boxes(
@@ -667,14 +664,14 @@ fn an_objects_own_outer_wall_filament_holds_under_its_paint_beside_another() {
         let own = [("outer_wall_filament".to_owned(), Some("3".to_owned()))];
         model.set_object_settings(None, id, &own).unwrap();
         paint_far_side(&mut model, named);
-        // Filament 1 lays the other object's; the paint is on no outer wall.
+        // Filament 1 lays the other object's; the paint is on this one's.
         assert_eq!(
             laid_in(
                 model.place(None).unwrap(),
                 "{}",
                 ["Outer wall", "Inner wall"]
             ),
-            [vec![1, 3], vec![1, 2]],
+            [vec![1, 2, 3], vec![1, 2]],
             "object {named}"
         );
         // Painted is the other one: its outer wall takes the paint.

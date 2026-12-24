@@ -179,10 +179,10 @@ pub struct FillParams {
     pub top_ordered: bool,
     pub bottom_ordered: bool,
     pub solid_ordered: bool,
-    /// Whether a top surface and a bottom one are swept row after row
-    /// across their holes (`top_surface_global_fill`,
-    /// `bottom_surface_global_fill`).
-    pub across: [bool; 2],
+    /// Whether a top surface, a bottom one and a bridge over air are swept
+    /// row after row across their holes (`top_surface_global_fill`,
+    /// `bottom_surface_global_fill`, `bridge_global_fill`).
+    pub across: [bool; 3],
     /// Whether the lines of a top surface, of a bottom surface and of
     /// solid fill inside the part keep their direction from layer to layer
     /// (`alignedrectilinear`).
@@ -984,13 +984,21 @@ pub fn fill_within(
             // `ipRectilinear` otherwise, and both join their lines), at
             // its own spacing over `bridge_density`, and is not fitted
             // to its area (`Layer::make_fills`, `params.dont_adjust`).
+            // Or in loops (`bridge_pattern`), which are.
+            SurfaceKind::Bridge if let Some((follow, order)) = params.loops.bridge => (
+                params.bridge,
+                Role::BridgeInfill,
+                params.bridge.spacing,
+                Lay::Loops(follow, order, params.bridge.spacing / params.bridge_spacing),
+                &[],
+            ),
             SurfaceKind::Bridge => (
                 params.bridge,
                 Role::BridgeInfill,
                 params.bridge.spacing,
                 Lay::Turned {
                     joined: true,
-                    order: swept(params.top_ordered, false),
+                    order: swept(params.top_ordered, params.across[2]),
                     placed: Placed::Grid,
                     density: params.bridge.spacing / params.bridge_spacing,
                 },
@@ -1589,6 +1597,11 @@ pub fn fill_within(
                     smooth: params.smooth.filter(|_| role == Role::SparseInfill),
                     with: params.loops.with,
                     part,
+                    height: if role == Role::BridgeInfill {
+                        params.solid.height
+                    } else {
+                        flow.height
+                    },
                 };
                 paths.extend(concentric::fill(&surface.area, &flow, &how, origin)?);
             }
@@ -3124,7 +3137,7 @@ mod tests {
             overhang_lean: 60f64.to_radians(),
             top_joined: false,
             curves: [None; 3],
-            across: [false; 2],
+            across: [false; 3],
             steady: [false; 3],
             flow_calib_order: false,
             bottom_joined: true,
@@ -3141,6 +3154,7 @@ mod tests {
                 top: None,
                 bottom: None,
                 solid: None,
+                bridge: None,
                 with: NarrowFill {
                     nozzle: 0.4,
                     seam_gap: edge_config::FloatOrPercent::Value(0.04),
@@ -3209,7 +3223,7 @@ mod tests {
         };
         let round = rows(&asked);
         assert!(!round.is_sorted());
-        asked.across = [true, false];
+        asked.across = [true, false, false];
         let across = rows(&asked);
         assert!(across.is_sorted());
         assert_eq!(across.len(), round.len());
@@ -3223,7 +3237,7 @@ mod tests {
             paths.iter().map(|path| path.points[0].y).is_sorted()
         };
         assert!(!rows(&asked));
-        asked.across = [false, true];
+        asked.across = [false, true, false];
         assert!(rows(&asked));
     }
 

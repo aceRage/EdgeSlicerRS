@@ -38,7 +38,7 @@ mod time;
 
 pub use group::{
     ENUM_LIMIT, FlushMatrix, Grouping, Input, Machine, Mode, Usage, group_filaments,
-    prepare_flush_matrices,
+    prepare_flush_matrices, whole_manual_map,
 };
 pub use nozzle::{GroupResult, NozzleInfo, VolumeType, nozzle_list};
 pub use order::{
