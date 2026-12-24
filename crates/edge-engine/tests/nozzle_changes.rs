@@ -501,6 +501,28 @@ fn paint_too_narrow_for_its_nozzle_is_the_parts_own() {
     assert!(laid(&fine, "Outer wall")[1].0 > 0.0);
 }
 
+/// The same with one size of nozzle, where the stripe is narrower still.
+#[test]
+fn paint_narrower_than_the_plates_line_is_the_parts_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = [0.0, 3.0, 3.3, 12.0];
+    let stripe = |corners: [[f32; 3]; 3]| {
+        corners
+            .iter()
+            .all(|[x, y, _]| *y == 0.0 && (2.9..3.4).contains(x))
+    };
+    let on = |plate: &str, paint: &dyn Fn([[f32; 3]; 3]) -> bool| {
+        laid(
+            &sized(&painted(dir.path(), 2, 1, &at, &paint), plate),
+            "Outer wall",
+        )
+    };
+    assert_eq!(on("{}", &stripe), on("{}", &|_| false));
+    // Arachne lays it, in a thinner line.
+    let arachne = r#"{"wall_generator": "arachne"}"#;
+    assert!(on(arachne, &stripe)[1].0 > 0.0);
+}
+
 /// Under a top painted in a filament on a finer nozzle the part keeps its
 /// own outer wall, slab by slab.
 #[test]
