@@ -2714,6 +2714,7 @@ pub(crate) mod tests {
             plate_settings: Default::default(),
             bounds: ([0.0; 3], [25.0, 10.0, 10.0]),
             placed: true,
+            lone: false,
             on_bed: false,
             custom_gcode: None,
         };
@@ -2755,6 +2756,7 @@ pub(crate) mod tests {
             plate_settings: Default::default(),
             bounds: ([0.0; 3], [25.0, 10.0, 10.0]),
             placed: true,
+            lone: false,
             on_bed: false,
             custom_gcode: None,
         };
