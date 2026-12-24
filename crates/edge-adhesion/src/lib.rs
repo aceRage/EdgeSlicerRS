@@ -14,7 +14,7 @@ pub use nearest_wall::{BrimPiece, Cutting, WallSamples, cut_line, share_brim};
 use edge_clip::{ClipError, Join};
 use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Flow, FlowError, LineWidths, Role};
-use edge_geom::{ExPolygon, Point2, Polygon, convex_hull, scaled, unscaled};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon, convex_hull, scaled, unscaled};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdhesionError {
@@ -1054,9 +1054,9 @@ pub fn skirt_above(
         .collect()
 }
 
-/// Turns a loop so it starts at the corner nearest the point `degrees`
-/// round from +X on the circle through its bounding box's corners
-/// (`Skirt::find_start_point`).
+/// Turns a loop so it starts where it is nearest the point `degrees` round
+/// from +X on the circle through its bounding box's corners, on a corner or
+/// between two (GCode.cpp `Skirt::find_start_point`, `extrude_loop`).
 fn start_at_angle(polygon: &mut Polygon, degrees: f64) {
     let points = &polygon.points;
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
@@ -1071,13 +1071,38 @@ fn start_at_angle(polygon: &mut Polygon, degrees: f64) {
         centre_x + radius * angle.cos(),
         centre_y + radius * angle.sin(),
     );
-    let far = |point: &Point2| {
-        let (dx, dy) = ((point.x - target.x) as f64, (point.y - target.y) as f64);
-        dx * dx + dy * dy
+    let on = |at: usize| {
+        let (a, b) = (points[at], points[(at + 1) % points.len()]);
+        let (ex, ey) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let (px, py) = ((target.x - a.x) as f64, (target.y - a.y) as f64);
+        let long = ex * ex + ey * ey;
+        let along = if long > 0.0 {
+            ((px * ex + py * ey) / long).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let nearest = Point2 {
+            x: a.x + (along * ex).round() as Coord,
+            y: a.y + (along * ey).round() as Coord,
+        };
+        let far = (px - along * ex).hypot(py - along * ey);
+        (far, nearest)
     };
-    let first = (0..points.len())
-        .min_by(|&a, &b| far(&points[a]).total_cmp(&far(&points[b])))
-        .unwrap_or(0);
+    let nearest = (0..points.len())
+        .map(|at| (on(at), at))
+        .min_by(|a, b| a.0.0.total_cmp(&b.0.0));
+    let Some(((_, start), edge)) = nearest else {
+        return;
+    };
+    let next = (edge + 1) % points.len();
+    let first = if start == points[edge] {
+        edge
+    } else if start == points[next] {
+        next
+    } else {
+        polygon.points.insert(edge + 1, start);
+        edge + 1
+    };
     polygon.points.rotate_left(first);
 }
 
@@ -1225,10 +1250,19 @@ mod tests {
             }
             assert!(line.polygon.is_ccw());
         }
-        // It starts at the corner the start angle points at: front left.
+        // It starts at the front left, where the loop is nearest the point
+        // the start angle gives on the circle round it: along the front, for
+        // it is wider than deep. Round one part that is a corner.
+        let [min_x, min_y, max_x, max_y] = extent(&loops[0].polygon);
         let start = loops[0].polygon.points[0];
+        let across = (max_x + min_x) / 2.0
+            - ((max_x - min_x) / 2.0).hypot((max_y - min_y) / 2.0) * 0.5f64.sqrt();
+        assert!((unscaled(start.x) - across).abs() < 0.01, "{start:?}");
+        assert!((unscaled(start.y) - min_y).abs() < 0.01, "{start:?}");
+        let one = round(&[&parts[..1]], &[], &[], &two, 0.2).unwrap();
+        let start = one[0].polygon.points[0];
         assert!(
-            unscaled(start.x) < 0.5 && unscaled(start.y) < 0.5,
+            unscaled(start.x) < 0.0 && unscaled(start.y) < 0.0,
             "{start:?}"
         );
 

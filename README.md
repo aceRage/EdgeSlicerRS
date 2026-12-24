@@ -833,7 +833,7 @@ Working:
     (`tree_support_lower_layer_offset`), nor its trees being left out
     with supports off.
   - An object's own brim (`brim_type`, `brim_width`, `brim_object_gap`,
-    and which corners get an ear).
+    which corners get an ear, and how much is laid, `brim_flow_ratio`).
   - What a slice reads for an object as a whole (`regions::object_wide`):
     its supports, on or off and every option of theirs the engine
     follows; its size and elephant foot compensation, closing radius,
@@ -1778,7 +1778,9 @@ Known gap: typed settings (values are text until a stage needs them).
 - Skirt and brim: skirt loops around everything, or round each object
   with `skirt_type` "perobject" (those whose skirts would meet, or a
   prime tower in the way, have one together), as many as
-  `min_skirt_length` of filament asks for if that is more, and up to the
+  `min_skirt_length` of filament asks for if that is more, begun on the
+  first layer where the `skirt_start_angle` of the object it goes round
+  says (of several, or of all, the first on the plate), and up to the
   top of the print as a wall against draughts with `draft_shield`; and a
   brim round
   each part, in its holes or both, of the width asked for or, with
@@ -3416,7 +3418,7 @@ measures them, at the same places (see "Walls over overhangs" below), walls
 and the lines of a bridge alike: a bridge line that ends half over the edge of its anchor is
 slowed there. With `slowdown_for_curled_perimeters` both are slowed as well
 over edges of the layer beneath that are expected to have curled up
-(`edge-gcode` `curled.rs`), and a wall with nothing under it goes at the last
+(`edge-gcode` `curled.rs`; for one object or part too), and a wall with nothing under it goes at the last
 overhang speed. The estimate is the reference's with two slips put right: it
 looks for bends by lengths that are off by one piece of the wall, and puts a
 curl where a wall happens to start on a corner. How far a wall curls goes

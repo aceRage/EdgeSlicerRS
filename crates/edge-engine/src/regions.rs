@@ -643,9 +643,11 @@ pub(crate) fn per_region(key: &str) -> bool {
 /// not keep two regions' fill apart ([`written_alike`]): how an inner wall
 /// in an overhang's shadow is slowed, how a wall is closed (its gap, its
 /// scarf) and the nozzle wiped off it, and the minimum layer time a layer
-/// with the region on it is paused to make up, and whether the way off an
-/// outer wall is always retracted, and what is laid on supports.
-const WALLS_WRITTEN_BY_REGION: [&str; 28] = [
+/// with the region on it is paused to make up, whether the way off an
+/// outer wall is always retracted, whether walls over ones that curl up
+/// are slowed (GCode.cpp `_extrude`, `slowdown_for_curled_perimeters`), and
+/// what is laid on supports.
+const WALLS_WRITTEN_BY_REGION: [&str; 29] = [
     "seam_gap",
     "seam_slope_type",
     "seam_slope_conditional",
@@ -674,6 +676,7 @@ const WALLS_WRITTEN_BY_REGION: [&str; 28] = [
     "fine_detail_speed",
     "over_support_flow",
     "over_support_speed",
+    "slowdown_for_curled_perimeters",
 ];
 
 /// What the stages worked out region by region read but take from the
@@ -1294,13 +1297,16 @@ pub(crate) fn note_set(
 /// whole rather than region by region: its brim, and the filament it is
 /// laid in (`crate::features::brim_filament`; Brim.cpp reads
 /// `brim_type`, `brim_width`, `brim_object_gap`, `brim_use_efc_outline` and
-/// the `brim_ears_*` from each object's config); and its resin rim, a
-/// region made for it (`crate::resin_rim`).
-const OBJECT_FOLLOWED: [&str; 13] = [
+/// the `brim_ears_*` from each object's config, GCode.cpp `_extrude`
+/// `brim_flow_ratio`); where its skirt starts (GCode.cpp
+/// `generate_object_skirt_group`); and its resin rim, a region made for it
+/// (`crate::resin_rim`).
+const OBJECT_FOLLOWED: [&str; 15] = [
     "brim_ears_detection_length",
     "brim_ears_max_angle",
     "brim_ears_outer_only",
     "brim_filament_id",
+    "brim_flow_ratio",
     "brim_type",
     "brim_width",
     "brim_object_gap",
@@ -1310,6 +1316,7 @@ const OBJECT_FOLLOWED: [&str; 13] = [
     "flush_into_support",
     "resin_rim_layers",
     "resin_rim_wall_loops",
+    "skirt_start_angle",
 ];
 
 /// What an object may set for itself that decides where it is cut
@@ -4057,6 +4064,10 @@ pub(crate) mod tests {
         assert!(layer.followed_on_object && layer.followed_on_range && !layer.followed_on_part);
         let travel = settable("travel_speed");
         assert!(!travel.on_object && !travel.on_part);
+        let curled = settable("slowdown_for_curled_perimeters");
+        assert!(curled.followed_on_object && curled.followed_on_part);
+        assert!(settable("brim_flow_ratio").followed_on_object);
+        assert!(settable("skirt_start_angle").followed_on_object);
     }
 
     /// A box from `low` to `high` as a modifier setting `settings`.

@@ -2908,6 +2908,10 @@ pub struct Plate {
     /// project's order, each one's copies in theirs). Empty for a print
     /// whose copies are not known apart.
     pub labels: Vec<ObjectLabel>,
+    /// How much of each of those copies' brim is laid (`brim_flow_ratio`),
+    /// where an object sets that for itself; otherwise empty, and
+    /// [`PrintSettings::brim_flow_ratio`] is every brim's.
+    pub brim_flow: Vec<f64>,
     /// Where the prime tower is set to stand (`wipe_tower_x`,
     /// `wipe_tower_y`), which the copies a tool prints on a layer with a
     /// tower are ordered from.

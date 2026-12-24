@@ -9498,3 +9498,48 @@ fn the_first_layer_and_bridges_over_fill_have_fan_speeds_of_their_own() {
     // Off at the end.
     assert_eq!(fans(second), [102.0, 204.0, 0.0]);
 }
+
+#[test]
+fn each_objects_brim_is_laid_with_its_own_share() {
+    let brim = |x: f64| ExtrusionLoop {
+        role: Role::Brim,
+        ..wall(x - 1.0, -1.0, 12.0, 0)
+    };
+    let around = [brim(0.0), brim(30.0)];
+    // A stretch cut out by the wall it lies nearest, laid with supports.
+    let stretch = [line((29.5, 2.0), (29.5, 8.0), Role::Brim)];
+    let layer = Layer {
+        around: &around,
+        support: &stretch,
+        ..one_layer(&[], &[], &[])[0]
+    };
+    // How much filament is fed for each mm, by the half of the bed.
+    let fed = |settings: &PrintSettings| -> [f64; 2] {
+        let (text, _) = print(&[layer], settings);
+        let (mut x, mut y) = (0.0, 0.0);
+        let mut most = [0.0f64; 2];
+        for line in moves(&text) {
+            let (to_x, to_y) = (word(line, 'X').unwrap_or(x), word(line, 'Y').unwrap_or(y));
+            let long = f64::hypot(to_x - x, to_y - y);
+            if let Some(feed) = word(line, 'E').filter(|feed| *feed > 0.0)
+                && long > 1.0
+            {
+                let half = &mut most[usize::from(to_x > 20.0)];
+                *half = half.max(feed / long);
+            }
+            (x, y) = (to_x, to_y);
+        }
+        most
+    };
+    let mut settings = basic();
+    settings.plate.labels = vec![copy_at("a", 0, 1, 0.0), copy_at("b", 1, 2, 30.0)];
+    let alike = fed(&settings);
+    assert!(
+        alike[0] > 0.0 && (alike[1] / alike[0] - 1.0).abs() < 1e-2,
+        "{alike:?}"
+    );
+    settings.plate.brim_flow = vec![1.0, 0.5];
+    let own = fed(&settings);
+    assert!((own[0] / alike[0] - 1.0).abs() < 1e-2, "{own:?}");
+    assert!((own[1] / alike[1] - 0.5).abs() < 1e-2, "{own:?}");
+}

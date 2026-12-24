@@ -258,3 +258,111 @@ fn printed_object_by_object_each_skirt_goes_with_its_object() {
     let near = blocks(dir.path(), &[60.0, 78.0]);
     assert!(slice(&near, set).is_err());
 }
+
+/// The object whose copy is nearest this x, given settings of its own.
+fn own(model: &mut Model, x: f64, key: &str, value: &str) {
+    let object = (model.objects().iter())
+        .find(|object| {
+            let copy = object.copies()[0].id();
+            let low = model.in_scene(Some(&U1), copy).unwrap().1.unwrap()[0][0];
+            (low - x).abs() < 1.0
+        })
+        .unwrap_or_else(|| panic!("nothing at {x}"))
+        .id();
+    let set = [(key.to_owned(), Some(value.to_owned()))];
+    model.set_object_settings(Some(&U1), object, &set).unwrap();
+}
+
+/// Where the first loop of each skirt on the first layer starts, in the
+/// G-code: the end of the way there.
+fn skirt_starts(sliced: &Sliced) -> Vec<(f64, f64)> {
+    let text = String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap();
+    let word = |line: &str, letter: char| {
+        (line.split_whitespace())
+            .find_map(|word| word.strip_prefix(letter))
+            .and_then(|number| number.parse::<f64>().ok())
+    };
+    let (mut at, mut found) = ((0.0, 0.0), Vec::new());
+    let (mut skirt, mut begun) = (false, false);
+    for line in text.lines() {
+        if let Some(kind) = line.strip_prefix(";TYPE:") {
+            (skirt, begun) = (kind == "Skirt", false);
+        } else if line.starts_with("G1 ") {
+            let to = (
+                word(line, 'X').unwrap_or(at.0),
+                word(line, 'Y').unwrap_or(at.1),
+            );
+            let lays = to != at && word(line, 'E').is_some_and(|feed| feed > 0.0);
+            if lays && skirt && !begun {
+                found.push(at);
+                begun = true;
+            }
+            at = to;
+        }
+    }
+    found
+}
+
+#[test]
+fn each_object_says_where_its_skirt_starts_and_how_much_its_brim_lays() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = blocks(dir.path(), &[60.0, 170.0]);
+    let set = r#"{"brim_type": "no_brim", "skirt_loops": "1", "skirt_distance": "3",
+        "skirt_height": "1", "draft_shield": "disabled", "min_skirt_length": "0",
+        "skirt_type": "perobject", "skirt_start_angle": "0", "print_sequence": "by object"}"#;
+    // Straight out in x from the middle of each, between two corners. The
+    // blocks stand in the middle of the bed, at 74.5 and 184.5 mm.
+    let plate = skirt_starts(&slice(&model, set).unwrap());
+    assert_eq!(plate.len(), 2, "{plate:?}");
+    let off = plate[0].0 - 86.5;
+    assert!((3.0..4.0).contains(&off), "{plate:?}");
+    for ((x, y), right) in plate.iter().zip([86.5, 196.5]) {
+        assert!((x - right - off).abs() < 0.01, "{plate:?}");
+        assert!((y - 136.0).abs() < 0.01, "{plate:?}");
+    }
+    // The second one's own is up in y; the first keeps the plate's.
+    own(&mut model, 184.5, "skirt_start_angle", "90");
+    let sliced = slice(&model, set).unwrap();
+    let each = skirt_starts(&sliced);
+    assert_eq!(each[0], plate[0]);
+    let (x, y) = each[1];
+    assert!((x - 190.5).abs() < 0.01, "{each:?}");
+    assert!((y - 142.0 - off).abs() < 0.01, "{each:?}");
+    assert!(!(sliced.notes()).any(|note| note.starts_with("skirt_start_angle")));
+
+    // Half the brim on the second: a quarter less in all.
+    let set = r#"{"brim_type": "outer_only", "brim_width": "4", "skirt_loops": "0"}"#;
+    let brim = |model: &Model| -> f64 {
+        let sliced = slice(model, set).unwrap();
+        assert!(
+            !sliced
+                .notes()
+                .any(|note| note.starts_with("brim_flow_ratio"))
+        );
+        let text = String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text);
+        let text = text.unwrap();
+        let mut laid = 0.0;
+        for part in text.split(";TYPE:Brim\n").skip(1) {
+            let part = part.split(";TYPE:").next().unwrap();
+            laid += (part.lines().filter(|line| line.starts_with("G1 X")))
+                .filter_map(|line| {
+                    line.split(" E")
+                        .nth(1)?
+                        .split(' ')
+                        .next()?
+                        .parse::<f64>()
+                        .ok()
+                })
+                .filter(|feed| *feed > 0.0)
+                .sum::<f64>();
+        }
+        laid
+    };
+    let whole = brim(&model);
+    own(&mut model, 184.5, "brim_flow_ratio", "0.5");
+    let less = brim(&model);
+    assert!(
+        whole > 1.0 && (less / whole - 0.75).abs() < 0.01,
+        "{less} of {whole}"
+    );
+}
