@@ -17,9 +17,12 @@ use super::gaps::{GapPoint, cut_wall_gaps};
 use super::plan::{
     Box2, Change, LayerType, Plan, PlanError, nozzle_change_width, valid_last_layer,
 };
+use super::scrape::{self, Walls};
 use super::settings::Settings;
 use super::writer::{V2, Writer, fixed, scaled};
-use edge_extrusion::tower_marks::{LAST_LOOP, PACE_END, PACE_START};
+use edge_extrusion::tower_marks::{
+    LAST_LOOP, PACE_END, PACE_START, SCRAPE_LOW, SCRAPE_TOP, SCRAPED,
+};
 
 const EPSILON: f32 = 1e-4;
 const WT_EPSILON: f32 = 1e-3;
@@ -56,6 +59,11 @@ pub struct Visit {
     /// Onto another nozzle: the outgoing filament's ramming, laid before
     /// the change (`nozzle_change_result`).
     pub nozzle_change: Option<NozzleVisit>,
+    /// The nozzle scrapes on the tower's side before the purge
+    /// (`side_scrape`): how high that goes, in place of [`SCRAPE_LOW`] and
+    /// [`SCRAPE_TOP`] in its lines. The filament is pushed on again after it,
+    /// at [`SCRAPED`].
+    pub scrape: Option<super::ScrapeHeight>,
 }
 
 /// The ramming of the filament put away before a change onto another
@@ -108,6 +116,8 @@ struct Layer<'a> {
     y_shift: f32,
     cur_block: Option<usize>,
     max_e_speed: Vec<f32>,
+    /// What a scrape on the tower's side goes by.
+    walls: Walls,
 }
 
 /// The rectangle through two corners (`generate_rectange_polygon`).
@@ -550,7 +560,7 @@ impl Layer<'_> {
             }
         }
         // The wall: a single block narrows with the layer.
-        let depth = if self.plan.blocks.len() == 1 {
+        let depth = if self.plan.blocks.len() == 1 && !self.plan.unshrunk {
             planned.depth + pw
         } else {
             self.depth()
@@ -559,6 +569,26 @@ impl Layer<'_> {
             .plan
             .align_perimeter(Box2::new(0.0, 0.0, self.width(), depth), self.y_shift);
         let mut outer = self.print_outer_wall(&mut writer, &area, feedrate, extrude_perimeter)?;
+        if extrude_perimeter {
+            self.walls.record(self.z, self.y_shift, &outer);
+            // What the scrape pushes against holds to the bed everywhere.
+            if first_layer && self.settings.side_scrape.is_some() {
+                let bands: Vec<(f32, f32)> = if self.plan.blocks.len() > 1 {
+                    (self.plan.blocks.iter())
+                        .map(|block| {
+                            let depth = block.layer_depths[self.index];
+                            (block.start_depth, block.start_depth + depth - pw)
+                        })
+                        .collect()
+                } else {
+                    fills
+                        .iter()
+                        .map(|(fill, _)| (fill.bottom, fill.top))
+                        .collect()
+                };
+                self.fill_voids(&mut writer, &outer, &bands, feedrate)?;
+            }
+        }
         let spacing = pw - self.height * (1.0 - PI / 4.0);
         let loops = self.plan.brim_loops(self.index);
         if loops > 0 && self.plan.ribs.is_some() {
@@ -587,6 +617,7 @@ impl Layer<'_> {
                 };
                 outer = next;
                 writer.polygon(&outer, feedrate, true);
+                self.walls.record(self.z, self.y_shift, &outer);
             }
         } else if loops > 0 {
             for _ in 0..loops {
@@ -602,6 +633,7 @@ impl Layer<'_> {
                     area.top - area.bottom,
                     feedrate,
                 );
+                self.walls.record(self.z, self.y_shift, &box_polygon(&area));
             }
         }
         if self.plan.ribs.is_some() && (extrude_perimeter || loops > 0) {
@@ -635,6 +667,100 @@ impl Layer<'_> {
         Ok(self.visit(writer, old_tool, true, false, 0.0, false))
     }
 
+    /// `fill_first_layer_voids`: loops, one in another, in what the first
+    /// layer's wall goes round and no purge fills.
+    fn fill_voids(
+        &self,
+        writer: &mut Writer,
+        wall: &Polygon,
+        bands: &[(f32, f32)],
+        f: f32,
+    ) -> Result<(), PlanError> {
+        let pw = self.pw();
+        let step = pw - self.height * (1.0 - PI / 4.0);
+        if step <= EPSILON {
+            return Ok(());
+        }
+        // The purges, with their lines' room about them.
+        let purged: Vec<ExPolygon> = (bands.iter())
+            .filter(|(from, to)| to - from > WT_EPSILON)
+            .map(|(from, to)| ExPolygon {
+                contour: box_polygon(&Box2 {
+                    left: pw - step,
+                    bottom: from - step,
+                    right: self.width() - pw + step,
+                    top: to + step,
+                }),
+                holes: Vec::new(),
+            })
+            .collect();
+        let inward = -edge_geom::scaled(f64::from(step));
+        let whole = ExPolygon {
+            contour: wall.clone(),
+            holes: Vec::new(),
+        };
+        let mut voids =
+            edge_clip::difference(&edge_clip::offset(&[whole], inward, Join::MITER)?, &purged)?;
+        // Less than a line is wide is but a blob.
+        let least = f64::from(step) * f64::from(step);
+        let drop_small = |regions: &mut Vec<ExPolygon>| {
+            let area = |ring: &Polygon| ring.signed_area_mm2().abs();
+            regions.retain_mut(|region| {
+                region.holes.retain(|hole| area(hole) >= least);
+                let holes: f64 = region.holes.iter().map(area).sum();
+                area(&region.contour) - holes >= least
+            });
+        };
+        drop_small(&mut voids);
+        for _ in 0..200 {
+            if voids.is_empty() {
+                break;
+            }
+            for region in &voids {
+                writer.polygon(&region.contour, f, false);
+                for hole in &region.holes {
+                    writer.polygon(hole, f, false);
+                }
+            }
+            voids = edge_clip::offset(&voids, inward, Join::MITER)?;
+            drop_small(&mut voids);
+        }
+        Ok(())
+    }
+
+    /// `toolchange_side_scrape`: down beside the tower, up a slope to its
+    /// wall, on along that and to the purge's start.
+    fn side_scrape(&mut self, writer: &mut Writer, purge: V2) -> Option<scrape::Way> {
+        let settings = self.settings.side_scrape.as_ref()?;
+        if self.is_first_layer() {
+            return None;
+        }
+        let (floor, above_base) = self.plan.scrape_floor();
+        let tower = scrape::Tower {
+            width: self.width(),
+            depth: self.depth(),
+            line: self.pw(),
+            z: self.z,
+            height: self.height,
+            y_shift: self.y_shift,
+            floor,
+            above_base,
+        };
+        let way = self.walls.scrape(settings, &tower, purge)?;
+        let f = settings.speed;
+        writer.append(";--------------------\n; CP TOOLCHANGE SIDE SCRAPE\n");
+        writer.travel(way.start, f);
+        writer.travel_to_height(way.start, SCRAPE_LOW, f);
+        writer.travel_to_height(way.at_wall, SCRAPE_TOP, f);
+        for to in &way.along {
+            writer.travel(*to, f);
+        }
+        writer.travel(purge, f);
+        writer.append(";--------------------\n");
+        writer.append(SCRAPED);
+        Some(way)
+    }
+
     /// `only_generate_out_wall`: a smooth timelapse's wall, the tower
     /// laid whole on every layer, by the filament in hand.
     fn only_wall(&mut self, paced: bool) -> Result<Visit, PlanError> {
@@ -665,6 +791,7 @@ impl Layer<'_> {
             writer.append(PACE_START).restate_feedrate();
         }
         let wall = self.print_outer_wall(&mut writer, &area, feedrate, true)?;
+        self.walls.record(self.z, self.y_shift, &wall);
         if paced {
             writer.append(PACE_END).restate_feedrate();
         }
@@ -803,6 +930,7 @@ impl Layer<'_> {
             is_contact,
             is_finish_first: is_finish,
             nozzle_change: None,
+            scrape: None,
             gcode: writer.gcode,
         }
     }
@@ -1214,6 +1342,7 @@ impl Layer<'_> {
         writer.append("[filament_start_gcode]\n");
         writer.append("G4 S0\n");
         self.current_tool = new_tool;
+        let scraped = self.side_scrape(&mut writer, initial);
         let reheats = !first_layer && !solid;
         let fed_before = writer.fed;
         let after_nozzle_change = nozzle_change
@@ -1245,7 +1374,15 @@ impl Layer<'_> {
         self.blocks[block].last_filament_change = Some(new_tool);
         writer.feedrate(self.settings.travel_speed * 60.0);
         writer.append("G4 S0\nG92 E0\n; CP TOOLCHANGE END\n;------------------\n\n\n");
+        // The nozzle is taken to where the scrape starts, which ends where
+        // the purge does.
+        let scrape_start = scraped.as_ref().map(|way| writer.rotate(way.start));
         let mut visit = self.visit(writer, old_tool, false, true, purge_volume, solid);
+        if let (Some(way), Some(start)) = (scraped, scrape_start) {
+            visit.start_pos = start;
+            visit.tool_change_start_pos = start;
+            visit.scrape = Some(way.height);
+        }
         visit.reheats_after_cooling = reheats;
         visit.nozzle_change = nozzle_change;
         Ok(visit)
@@ -1645,6 +1782,7 @@ impl Layer<'_> {
         out.initial_tool = first.initial_tool;
         out.new_tool = second.new_tool;
         out.is_contact = first.is_contact || second.is_contact;
+        out.scrape = first.scrape.or(second.scrape);
         // The nozzle change travels with whichever part carries one.
         out.nozzle_change = first
             .nozzle_change
@@ -1802,6 +1940,7 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
         y_shift: 0.0,
         cur_block: None,
         max_e_speed,
+        walls: Walls::default(),
     };
     let wall = wall_filament(plan, settings);
     // A smooth timelapse plans every layer, and a layer above the last
@@ -2581,11 +2720,78 @@ mod tests {
     }
 
     #[test]
+    fn a_scrape_goes_down_beside_a_tower_whose_wall_stays_as_deep() {
+        let one = |filaments: &str| -> (Plan, Vec<Vec<Visit>>) {
+            let s = settings(filaments);
+            // Changes for a while, a pause, and one more.
+            let mut input = layers(30);
+            for layer in &mut input[20..29] {
+                layer.changes.clear();
+            }
+            let planned = plan(&s, &input, 0).unwrap();
+            let visits = lay(&planned, &s).unwrap();
+            (planned, visits)
+        };
+        const ON: &str = r#", "prime_tower_side_scrape": "1", "prime_tower_brim_width": "1.5",
+            "wipe_tower_wall_type": "rib""#;
+        let (planned, visits) = one(ON);
+        assert!((planned.layers.iter()).all(|layer| layer.depth == planned.depth));
+        let scraped = |layer: usize| visits[layer].iter().find_map(|visit| visit.scrape);
+        // Not in the way of the brim, a loop less a layer, nor on the bed.
+        let brimmed = (0..30)
+            .rev()
+            .find(|at| planned.brim_loops(*at) > 0)
+            .unwrap();
+        assert!(brimmed > 0);
+        let floor = planned.layers[brimmed].z + 0.4;
+        for layer in 0..20 {
+            let z = planned.layers[layer].z;
+            match scraped(layer) {
+                Some(height) => {
+                    assert!(height.low >= floor - 1e-5 && height.low >= z - 1.5 - 1e-5);
+                    assert!((height.depth - (z - height.low)).abs() < 1e-5);
+                }
+                None => assert!(z <= floor + 1e-4, "layer {layer} of {z}"),
+            }
+        }
+        assert!(scraped(19).is_some() && scraped(29).is_some() && scraped(25).is_none());
+        // The nozzle is taken to where the scrape starts, outside the wall,
+        // and the filament pushed on where the purge starts.
+        let change = (visits[19].iter()).find(|v| v.is_tool_change).unwrap();
+        assert_eq!(change.start_pos, change.tool_change_start_pos);
+        let area = planned.wall_box(19);
+        let y = change.start_pos.1 - planned.rib_offset.1;
+        assert!(y > area.top + 2.1 || y < area.bottom - 2.1, "{y}");
+        let order: Vec<usize> = [
+            "[filament_start_gcode]",
+            "SIDE SCRAPE",
+            SCRAPE_LOW,
+            SCRAPE_TOP,
+            SCRAPED,
+            "TOOLCHANGE WIPE",
+        ]
+        .map(|what| change.gcode.find(what).unwrap())
+        .to_vec();
+        assert!(order.is_sorted(), "{order:?}");
+        // Its first layer is laid solid, for the push to have hold.
+        let first = |visits: &[Vec<Visit>]| -> usize {
+            (visits[0].iter())
+                .map(|v| v.gcode.matches(" E").count())
+                .sum()
+        };
+        let (plain, without) =
+            one(r#", "prime_tower_brim_width": "1.5", "wipe_tower_wall_type": "rib""#);
+        assert!(first(&visits) > first(&without));
+        assert!((plain.layers.iter()).any(|layer| layer.depth < plain.depth));
+        assert!(without.iter().flatten().all(|visit| visit.scrape.is_none()));
+    }
+
+    #[test]
     fn a_tower_for_the_photos_alone_is_its_wall_on_every_layer() {
         // One filament: nothing is purged, and what is not done yet for
         // changes, here on four nozzles, does not stand in its way.
         let s = settings(
-            r#", "timelapse_type": "1", "prime_tower_side_scrape": "1",
+            r#", "timelapse_type": "1",
                 "nozzle_diameter": ["0.4", "0.4", "0.4", "0.4"]"#,
         );
         let mut input = layers(4);

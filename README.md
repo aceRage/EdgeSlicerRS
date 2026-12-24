@@ -3096,8 +3096,8 @@ rack hotends, racks set by hand (the project's
 `extruder_rack_nozzle_override` over the printer's
 `extruder_rack_nozzle_diameter` over the machine's own) and filaments
 pinned to a rack size or slot (`crates/edge-engine/src/rack.rs`); a
-rack of mixed nozzle kinds and the H3C (rack hotends as extruders) are
-refused. On the H2D: the idle nozzle is cooled after
+rack of mixed nozzle kinds and the H3C and P3C (rack hotends as extruders)
+are refused. On the H2D: the idle nozzle is cooled after
 its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
 PreCoolingInjector, placed by the file's time); copies printed one after
@@ -3408,6 +3408,25 @@ tower. An arc that passes the point is broken there for the picture. The
 reference looks at where an arc ends only, so that a round part's is taken
 there, on its near side as often as not; before, this engine left the
 part for it, as no move ended close enough.
+
+On Bambu's tower the nozzle can scrape on the tower's side before each
+purge (`prime_tower_side_scrape` and its seven settings, on in the H3C's
+and P3C's process presets; `crates/edge-tower/src/type1/scrape.rs`,
+WipeTower.cpp `toolchange_side_scrape`): after the change it goes down
+outside the wall with the filament still pulled back, no lower than 0.4 mm
+above the last brim loop, up a slope to the wall, on along that and to
+the purge, where the filament is pushed on again. The two walls of a pair
+take turns and the starts go along them; the tower keeps its full depth on
+every layer, and its first layer is filled solid. Against the reference on
+twelve plates (X1C, H2D, H2C; ribs, a square and a round tower, both pairs
+of walls, layers left out, a contact interface, a smooth timelapse) all 398
+scrapes are the same moves to 0.001 mm and the tower takes the same
+filament. Not as the reference, on purpose: a tower whose brim is narrower
+than the scrape's reach (2.2 mm as preset) is kept that far inside the bed,
+or, on two nozzles, inside what both reach, where the reference sends the
+nozzle past the edge; and no skirt or brim is laid in that ring. The H3C
+and the P3C themselves are still refused with several filaments, for their
+rack hotends count as extruders.
 
 In a smooth timelapse the photo is taken before the nozzle wipes on the
 prime tower, which stands on every layer for it, in one filament as well

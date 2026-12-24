@@ -5484,6 +5484,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let mut tower_moved: Option<String> = None;
     let mut tower_moved_to = None;
+    // How far beside it the nozzle goes down to scrape on its side.
+    let scrape_reach = match tower_on {
+        true => edge_tower::type1::scrape_reach(&settings)?,
+        false => 0.0,
+    };
     // A tower whose saved place no longer fits it is moved onto the bed
     // as the reference's command line moves it before slicing
     // (Snapmaker_Orca.cpp, PartPlate.cpp `estimate_wipe_tower_polygon`).
@@ -5530,7 +5535,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         if let Some(moved) = edge_tower::relocate(&settings, &tower_settings, &ground, obstacles)? {
             tower_moved = Some(format!(
                 "wipe_tower_x, wipe_tower_y: the prime tower no longer fits at {:.3} x {:.3} and is \
-                 moved to {:.3} x {:.3}{}, as the reference moves it",
+                 moved to {:.3} x {:.3}{}, {}",
                 tower_settings.x,
                 tower_settings.y,
                 moved.x,
@@ -5539,6 +5544,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     ", onto an object, as no free space is left"
                 } else {
                     ""
+                },
+                if scrape_reach > 0.0 {
+                    "with room for the nozzle to scrape on its side"
+                } else {
+                    "as the reference moves it"
                 }
             ));
             tower_settings.x = moved.x;
@@ -5547,7 +5557,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     }
     // Nor may it stand on ground the printer keeps clear (Print.cpp
-    // `layered_print_cleareance_valid`).
+    // `layered_print_cleareance_valid`), nor the nozzle go down there to
+    // scrape on its side.
     if print.bed.is_some()
         && tower_on
         && settings.texts("bed_exclude_area").is_some()
@@ -5555,7 +5566,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
         && crate::excluded::meets(
             &settings,
-            size.outline((tower_settings.x, tower_settings.y), 0.0),
+            size.outline((tower_settings.x, tower_settings.y), scrape_reach),
         )?
     {
         return Err(
@@ -5598,6 +5609,27 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     } else {
         Vec::new()
     };
+    if scrape_reach > 0.0
+        && let Some(size) =
+            edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
+    {
+        let place = (tower_settings.x, tower_settings.y);
+        let one_region = |contour: Polygon| ExPolygon {
+            contour,
+            holes: Vec::new(),
+        };
+        let around = one_region(size.outline(place, scrape_reach));
+        let near: Vec<ExPolygon> = (object_outlines().into_iter())
+            .filter(|object| object.hull.points.len() >= 3)
+            .map(|object| one_region(object.hull))
+            .collect();
+        if !edge_clip::intersection(&near, &[around])?.is_empty() {
+            remarks.push(format!(
+                "Prime Tower is too close to others, and collisions may be caused: \
+                 prime_tower_side_scrape takes the nozzle down {scrape_reach:.1} mm out from it"
+            ));
+        }
+    }
     if let Some(clearance) = &clearance {
         let ground = ground_with(purge_factor);
         if let Some(size) = edge_tower::estimated_size(&settings, &tower_settings, &ground)?

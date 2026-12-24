@@ -213,7 +213,7 @@ impl Writer {
 
     /// `rotate` at an angle of 0: through the tower's middle and back, as
     /// there, then the layer's y shift and the rib offset.
-    fn rotate(&self, p: V2) -> V2 {
+    pub fn rotate(&self, p: V2) -> V2 {
         let x = p.0 - self.width / 2.0;
         let y = p.1 + (self.y_shift - self.depth / 2.0);
         let mut out = (
@@ -304,6 +304,27 @@ impl Writer {
 
     pub fn travel(&mut self, to: V2, f: f32) -> &mut Self {
         self.extrude_explicit(to, 0.0, f, true)
+    }
+
+    /// `travel_xyz`: a travel that goes up or down as well, to a height the
+    /// G-code's writer puts in for `mark`.
+    pub fn travel_to_height(&mut self, to: V2, mark: &str, f: f32) -> &mut Self {
+        let (from, rot) = (self.pos_rotated(), self.rotate(to));
+        self.gcode += "G1";
+        if (rot.0 - from.0).abs() > EPSILON {
+            self.gcode += &format!(" X{}", fixed(f64::from(rot.0), 3));
+        }
+        if (rot.1 - from.1).abs() > EPSILON {
+            self.gcode += &format!(" Y{}", fixed(f64::from(rot.1), 3));
+        }
+        self.gcode += &format!(" Z{mark}");
+        if f != 0.0 && f != self.feed {
+            let feed = self.format_f(f);
+            self.gcode += &feed;
+        }
+        self.gcode += "\n";
+        self.pos = to;
+        self
     }
 
     /// `extrude_arc`: one arc at the writer's flow.
