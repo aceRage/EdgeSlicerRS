@@ -71,6 +71,9 @@ pub enum Warning {
     },
     /// Filaments, from 1, that soften at the bed's temperature or below.
     Softens(Vec<usize>),
+    /// Sparse infill of many short turns laid at an acceleration that may
+    /// make the printer vibrate.
+    Vibrates(edge_gcode::Vibrates),
 }
 
 /// What of its motion a printer is asked too much of.
@@ -235,6 +238,24 @@ impl Warning {
                 filaments,
                 tr,
             ),
+            // InfillVibration.cpp `InfillVibrationCheck::message`.
+            Self::Vibrates(found) => {
+                let patterns: Vec<String> = (found.patterns())
+                    .map(|pattern| tr(pattern.name()))
+                    .collect();
+                fill(
+                    &tr(
+                        "%1% infill at %2% mm/s² can make the printer vibrate and get noisy. Set the sparse infill \
+                         acceleration below %3% mm/s², or use the %4% pattern.",
+                    ),
+                    &[
+                        &patterns.join(", "),
+                        &found.acceleration.to_string(),
+                        &edge_gcode::VIBRATES_FROM.to_string(),
+                        &tr("Cross Hatch"),
+                    ],
+                )
+            }
         }
     }
 }

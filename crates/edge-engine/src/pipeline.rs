@@ -8913,8 +8913,11 @@ impl Sliced {
                 })?;
         let names = crate::Names::new(self.tools.as_deref());
         let softened = crate::plate_warnings::softened(&self.settings, &self.used, &text, names);
+        let vibrates = summary.vibrates.patterns().next().is_some();
         Ok(Gcode {
-            warnings: softened.into_iter().collect(),
+            warnings: (softened.into_iter())
+                .chain(vibrates.then_some(crate::warnings::Warning::Vibrates(summary.vibrates)))
+                .collect(),
             text,
             summary,
             timings,

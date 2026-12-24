@@ -59,6 +59,7 @@ pub mod tower_cool;
 mod tower_wait;
 mod two_nozzles;
 mod unsupported;
+mod vibration;
 mod wipe;
 
 use file_vars::Keep;
@@ -395,11 +396,14 @@ pub struct Summary {
     /// (`consistent_layer_time`).
     pub evened: Option<Evened>,
     pub tool_changes: usize,
+    /// Sparse infill laid so fast that the printer may vibrate.
+    pub vibrates: Vibrates,
 }
 
 pub use cooling::AuxiliaryFan;
 pub use edge_time::Model as TimeModel;
 pub use height::HeightSlowdown;
+pub use vibration::{ShortTurns, VIBRATES_FROM, Vibrates};
 
 /// Starts a line the writer leaves for itself where a tool is changed:
 /// the tool taken up and the temperature it prints at.
@@ -8991,6 +8995,14 @@ impl Writer<'_> {
             None => jerk,
         };
         self.accelerate_and_jerk(false, motion.acceleration, jerk)?;
+        // By what is in force now, the machine's limit applied; none is
+        // known where the accelerations are the printer's own.
+        if let (Role::SparseInfill, Some(pattern)) = (role, s.short_turns)
+            && motion.acceleration > 0.0
+        {
+            let in_force = self.state.acceleration;
+            self.state.summary.vibrates.note(pattern, in_force);
+        }
         self.change_role(role).map_err(io::Error::other)?;
         if self.state.role != Some(role) {
             // Two roles may go by one name, which is then said once.

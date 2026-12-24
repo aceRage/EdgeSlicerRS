@@ -372,6 +372,9 @@ pub struct PrintSettings {
     pub small_area: Option<SmallArea>,
     /// In g/cm³, when the filament profile gives one.
     pub filament_density: Option<f64>,
+    /// The sparse infill's pattern where it is one that makes a printer
+    /// vibrate (`vibration.rs`).
+    pub short_turns: Option<crate::ShortTurns>,
     /// What a kilogram of the filament costs (`filament_cost`); 0 for not
     /// said.
     pub filament_cost: f64,
@@ -934,6 +937,7 @@ impl Default for PrintSettings {
             brim_flow_ratio: 1.0,
             small_area: None,
             filament_density: None,
+            short_turns: None,
             filament_cost: 0.0,
             prices: true,
             nozzle_temperature: 200.0,
@@ -1988,6 +1992,7 @@ impl PrintSettings {
             brim_flow_ratio: number("brim_flow_ratio", 1.0)?,
             small_area: SmallArea::read(settings)?,
             filament_density: first("filament_density")?.filter(|density| *density > 0.0),
+            short_turns: crate::ShortTurns::of(settings.text("sparse_infill_pattern")),
             filament_cost: number("filament_cost", 0.0)?,
             prices: true,
             nozzle_temperature: number("nozzle_temperature", defaults.nozzle_temperature)?,

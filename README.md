@@ -486,6 +486,10 @@ Working:
   file is written, filaments that soften at the hottest the bed is told to
   be (`Gcode::warnings`); the app has this among its notes, since it is so
   of most PLA on a warm bed and the reference's window keeps it to itself.
+  So is honeycomb, 3D honeycomb or gyroid infill laid at 10000 mm/s² or
+  more, which can make a printer vibrate (InfillVibration.cpp), by the
+  acceleration in force as it is printed; the app warns of it unless
+  "Warn when infill can make the printer vibrate" is off.
 - Refused as there: a prime tower with `use_relative_e_distances` off, and
   the layers' own G-code without, or with a wrong, `G92 E0`
   (`refusal.rs`, `check_extrusion_reset`).
