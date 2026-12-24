@@ -4006,6 +4006,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn infill_laid_for_three_layers_at_once_says_how_thick_it_is() {
+        // The heights each kind of line is said to have above the first
+        // layer, in hundredths of a mm.
+        let said = |own: &str| {
+            let cube = |x: f32| {
+                Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 20.0, 20.0, 6.0]))
+            };
+            let process = format!(
+                r#"{{"layer_height": "0.12", "initial_layer_print_height": "0.12", {own}}}"#
+            );
+            let sliced = two_of(&cube, &[], &[], Vec::new(), Vec::new(), &process);
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let mut heights = std::collections::BTreeMap::<String, Vec<i64>>::new();
+            let (mut kind, mut height, mut layers) = (String::new(), 0, 0);
+            for line in text.lines() {
+                if let Some(name) = line.strip_prefix(";TYPE:") {
+                    name.clone_into(&mut kind);
+                } else if let Some(value) = line.strip_prefix(";HEIGHT:") {
+                    height = (value.parse::<f64>().unwrap() * 100.0).round() as i64;
+                } else if line == ";LAYER_CHANGE" {
+                    layers += 1;
+                } else if layers > 1 && line.starts_with("G1 X") && line.contains(" E") {
+                    let of_kind = heights.entry(kind.clone()).or_default();
+                    if !of_kind.contains(&height) {
+                        of_kind.push(height);
+                        of_kind.sort_unstable();
+                    }
+                }
+            }
+            heights
+        };
+        let plain = said(r#""infill_combination": "0""#);
+        assert_eq!(plain["Sparse infill"], [12]);
+        let together =
+            r#""infill_combination": "1", "infill_combination_max_layer_height": "0.36""#;
+        let sparse = said(together);
+        assert!(sparse["Sparse infill"].contains(&36), "{sparse:?}");
+        for walls in ["Inner wall", "Outer wall"] {
+            assert_eq!(sparse[walls], [12], "{sparse:?}");
+        }
+        let solid = said(&format!(r#"{together}, "sparse_infill_density": "100%""#));
+        assert!(solid["Internal solid infill"].contains(&36), "{solid:?}");
+        assert_eq!(solid["Outer wall"], [12], "{solid:?}");
+    }
+
+    #[test]
     fn an_objects_last_layer_is_laid_as_such_beside_a_taller_one() {
         // 10 mm and 5 mm high: layer 24 is the last of the lower one, and an
         // inner one of the other.

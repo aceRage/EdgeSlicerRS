@@ -8238,6 +8238,23 @@ impl Sliced {
             || !self.tower_settings.combined_most.is_empty()
     }
 
+    /// Whether some lines are laid thinner or thicker than their layer while
+    /// the layers are the print's own: a mixed filament's passes, or infill
+    /// laid for several layers at once (`infill_combination`).
+    fn lays_other_heights(&self) -> bool {
+        let thicker = |(layer, paths): (usize, &Vec<ExtrusionPath>)| {
+            let height = self.height_of(layer);
+            paths.iter().any(|path| {
+                matches!(
+                    path.role,
+                    edge_extrusion::Role::SparseInfill | edge_extrusion::Role::SolidInfill
+                ) && path.flow.height > height + 1e-4
+            })
+        };
+        self.thin_passes
+            || (self.fills_by.iter()).any(|layers| layers.iter().enumerate().any(thicker))
+    }
+
     /// What the settings asked for that is not done, each with what is
     /// done instead.
     pub fn notes(&self) -> impl Iterator<Item = &String> {
@@ -8393,6 +8410,7 @@ impl Sliced {
             print.fine_detail = PrintSettings::fine_detail_of(&settled, smallest_nozzle)?;
             Ok(print)
         };
+        let line_heights = self.lays_other_heights();
         let mut prints: Vec<PrintSettings> = (0..highest)
             .map(|filament| print_of(&self.settings, filament))
             .collect::<Result<_, _>>()?;
@@ -8432,7 +8450,7 @@ impl Sliced {
             print.tower_mesh_bottom = self.tower.mesh_bottom;
             print.tower_body = self.tower.body.filter(|_| self.tower.timed);
             print.own_heights = self.states_heights();
-            print.thin_passes = self.thin_passes;
+            print.line_heights = line_heights;
             print.own_layers.clone_from(&self.own_layers);
             print.over_raft = over_raft(&|raft| raft.group == 0);
             for (key, value) in &mut print.config {
@@ -8486,7 +8504,7 @@ impl Sliced {
                     let mut print = print_of(&region.settings, filament - 1)?;
                     print.produced_at = Some(produced_at.to_owned());
                     print.own_heights = self.states_heights();
-                    print.thin_passes = self.thin_passes;
+                    print.line_heights = line_heights;
                     print.own_layers.clone_from(&self.own_layers);
                     print.over_raft = over_raft(&|raft| raft.keys.contains(key));
                     print.calibration = prints.first().and_then(|first| first.calibration.clone());
@@ -8532,7 +8550,7 @@ impl Sliced {
                             let mut print = print_of(settings, filament - 1)?;
                             print.produced_at = Some(produced_at.to_owned());
                             print.own_heights = self.states_heights();
-                            print.thin_passes = self.thin_passes;
+                            print.line_heights = line_heights;
                             print.own_layers.clone_from(&self.own_layers);
                             print.over_raft = over_raft(&|raft| raft.group == *group);
                             print.calibration =
