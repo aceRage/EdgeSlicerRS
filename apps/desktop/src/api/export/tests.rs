@@ -130,6 +130,34 @@ fn a_plate_sliced_is_exported_as_the_reference_lays_it_out() {
     assert!(
         info.contains(r##"<filament id="1" tray_info_idx="GFSL99" type="PLA" color="#F2754E""##)
     );
+    // The first layer's own time, in both places, without the start G-code
+    // the G-code's note counts too (GCodeProcessor.cpp `initial_layer_time`).
+    let listed = info
+        .split_once(r#"key="first_layer_time" value=""#)
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .and_then(|(value, _)| value.parse::<f64>().ok())
+        .unwrap();
+    let plate: Value = serde_json::from_str(text(&all, "Metadata/plate_1.json")).unwrap();
+    let of_plate = plate["first_layer_time"].as_f64().unwrap();
+    assert!((listed - of_plate).abs() < 0.01, "{listed} {of_plate}");
+    let noted: f64 = text(&all, "Metadata/plate_1.gcode")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("; estimated first layer printing time (normal mode) = ")
+        })
+        .unwrap()
+        .split_whitespace()
+        .map(|part| {
+            let (number, unit) = part.split_at(part.len() - 1);
+            let of_unit = match unit {
+                "h" => 3600.0,
+                "m" => 60.0,
+                _ => 1.0,
+            };
+            number.parse::<f64>().unwrap() * of_unit
+        })
+        .sum();
+    assert!(listed > 0.0 && listed + 1.0 < noted, "{listed} of {noted}");
     let settings = text(&all, "Metadata/model_settings.config");
     assert!(settings.contains(r#"<metadata key="gcode_file" value="Metadata/plate_1.gcode"/>"#));
     assert!(settings.contains(r#"<metadata key="pick_file" value="Metadata/pick_1.png"/>"#));

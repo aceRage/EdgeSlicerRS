@@ -34,6 +34,9 @@ pub struct Pen {
     pub deretraction_speed: f64,
     pub travel_speed: f64,
     pub z_speed: f64,
+    /// Both on the first layer.
+    pub first_layer_travel_speed: f64,
+    pub first_layer_z_speed: f64,
     /// `machine_max_jerk_x`, `_y`, `_z`, `_e`: the jerk set is held to x
     /// and y; a Bambu Lab printer is told z and e beside it.
     pub max_jerk: [f64; 4],
@@ -60,6 +63,8 @@ impl Pen {
             deretraction_speed: s.deretraction_speed,
             travel_speed: s.travel_speed,
             z_speed: s.z_speed,
+            first_layer_travel_speed: s.first_layer_travel_speed,
+            first_layer_z_speed: s.first_layer_z_speed,
             max_jerk: calibration.max_jerk,
             offset: s.extruder_offset,
             z_offset: s.z_offset,
@@ -79,6 +84,8 @@ pub(crate) struct Drawing<'a> {
     pub fed: f64,
     pub acceleration: Option<f64>,
     jerk: Option<f64>,
+    /// Whether it is on the first layer yet.
+    first_layer: bool,
 }
 
 /// How a number is drawn (calib.hpp `DrawDigitMode`).
@@ -142,6 +149,7 @@ impl<'a> Drawing<'a> {
             fed: 0.0,
             acceleration,
             jerk: None,
+            first_layer: true,
         }
     }
 
@@ -234,7 +242,11 @@ impl<'a> Drawing<'a> {
             "G1 X{:.3} Y{:.3} F{:.0}{comment}",
             self.x(to[0]),
             self.y(to[1]),
-            (self.pen.travel_speed * 60.0).round()
+            (match self.first_layer {
+                true => self.pen.first_layer_travel_speed,
+                false => self.pen.travel_speed,
+            } * 60.0)
+                .round()
         );
     }
 
@@ -243,7 +255,11 @@ impl<'a> Drawing<'a> {
         let _ = writeln!(
             self.out,
             "G1 Z{z:.3} F{:.0}{comment}",
-            (self.pen.z_speed * 60.0).round()
+            (match self.first_layer {
+                true => self.pen.first_layer_z_speed,
+                false => self.pen.z_speed,
+            } * 60.0)
+                .round()
         );
     }
 
@@ -1053,6 +1069,9 @@ pub fn pa_pattern(test: &PaPattern, pen: &Pen) -> Vec<(String, f64)> {
             layers.push((std::mem::take(&mut d.out), std::mem::take(&mut d.fed)));
             d.out
                 .push_str("; start pressure advance pattern for layer\n");
+            // The reference's writer for these takes every layer for the
+            // first (`GCodeWriter::m_is_first_layer`).
+            d.first_layer = false;
             d.travel_to_z(z, "Move to layer height");
             d.reset_e();
         }
@@ -1183,6 +1202,8 @@ mod tests {
             deretraction_speed: 0.0,
             travel_speed: 200.0,
             z_speed: 10.0,
+            first_layer_travel_speed: 200.0,
+            first_layer_z_speed: 10.0,
             max_jerk: [9.0, 9.0, 0.4, 2.5],
             offset: [0.0, 0.0],
         }

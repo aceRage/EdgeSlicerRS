@@ -94,9 +94,9 @@ pub use scarf::{Scarf, ScarfSeam};
 pub use seam::Seam;
 pub use seam_plan::{SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, measure_seams};
 pub use settings::{
-    AccelerationForm, FinalPurge, Labelling, Lift, NozzleMap, ObjectLabel, ObjectRun, OverAirWidth,
-    OverhangFan, OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse, TowerInterface,
-    WallDirection, WallOrder, gcode_template,
+    AccelerationForm, FinalPurge, Labelling, Lift, LiftOver, NozzleMap, ObjectLabel, ObjectRun,
+    OverAirWidth, OverhangFan, OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse,
+    TowerInterface, WallDirection, WallOrder, gcode_template,
 };
 pub use shared_pass::Pass;
 pub use smoothing::RateSmoothing;
@@ -357,6 +357,11 @@ pub struct Summary {
     /// `seconds_at_speeds`. Heating and whatever the printer's own
     /// macros do are not counted.
     pub seconds: f64,
+    /// How long the first layer takes, in seconds, without what comes
+    /// before it: what a sliced file lists as `first_layer_time`
+    /// (GCodeProcessor.cpp `initial_layer_time`). The G-code's own note
+    /// counts from the start of the file.
+    pub first_layer_seconds: f64,
     /// Time for every move at its commanded speed, with no acceleration.
     pub seconds_at_speeds: f64,
     /// The planner `seconds` comes from, when there is a printer profile.
@@ -1345,6 +1350,7 @@ fn pass(
         ..
     } = output;
     summary.seconds_at_speeds = summary.seconds;
+    summary.first_layer_seconds = writer.file.first_layer_seconds;
 
     // With a printer profile the file is timed as its firmware will run
     // it. `ends` is where each line ends and `elapsed` the seconds gone
@@ -1375,12 +1381,13 @@ fn pass(
     if let Some((model, elapsed, _)) = &timed {
         summary.seconds = elapsed.last().copied().unwrap_or(0.0);
         summary.timed = Some(*model);
-        // The first layer, from its start to the start of the next.
-        if let (Some(start), Some(end)) = (
-            reached.get(1).and_then(|(at, _)| gone(*at)),
-            gone(second_layer.unwrap_or(printed)),
-        ) {
-            writer.file.first_layer_seconds = end - start;
+        // The first layer, to the start of the next. The file's note has
+        // everything up to there, the start G-code too (GCodeProcessor.cpp
+        // `get_first_layer_time`; Orca #17328).
+        if let Some(end) = gone(second_layer.unwrap_or(printed)) {
+            let start = reached.get(1).and_then(|(at, _)| gone(*at));
+            writer.file.first_layer_seconds = end;
+            summary.first_layer_seconds = end - start.unwrap_or(0.0);
         }
     }
 
@@ -1525,10 +1532,10 @@ fn pass(
         }
     }
     // A Bambu Lab printer's header: the time of the print less what comes
-    // before its first layer, the whole time, and that time before the
-    // first layer, which the reference calls the first layer's
-    // (GCodeProcessor.cpp, `Estimated_Printing_Time_Placeholder` with
-    // `s_IsBBLPrinter`: `machine.time - machine.prepare_time`).
+    // before its first layer, the whole time, and the time until the first
+    // layer is down (GCodeProcessor.cpp,
+    // `Estimated_Printing_Time_Placeholder` with `s_IsBBLPrinter`:
+    // `machine.time - machine.prepare_time`).
     if let Some(at) = writer.file.estimate_at {
         let before = reached
             .get(1)
@@ -1540,7 +1547,7 @@ fn pass(
                  ; estimated first layer printing time (normal mode) = {}\n",
                 days_hours_minutes_seconds(summary.seconds - before),
                 days_hours_minutes_seconds(summary.seconds),
-                days_hours_minutes_seconds(before)
+                days_hours_minutes_seconds(writer.file.first_layer_seconds)
             ),
         ));
     }
@@ -2251,7 +2258,7 @@ struct FileInfo {
     filaments: Vec<usize>,
     /// The filament the print starts with, counting from 0.
     starts_with: usize,
-    /// How long the first layer takes, in seconds.
+    /// How long it takes until the first layer is down, in seconds.
     first_layer_seconds: f64,
     /// Line widths in mm as the file's opening lines give them, each
     /// with the name the reference gives it; only those the print has.
@@ -2501,8 +2508,9 @@ struct State {
     travel_acceleration: f64,
     /// The last layer speeds written for the fans.
     fans: fans::Running,
-    /// Whether the fan has been asked to run for an overhang or a bridge.
-    over_air: bool,
+    /// Whether the fan has been asked to run for an overhang or a bridge,
+    /// and whether that is one over sparse fill.
+    over_air: Option<bool>,
     /// Whether the path in hand is a bridge over sparse fill.
     inside: bool,
     role: Option<Role>,
@@ -2510,6 +2518,9 @@ struct State {
     /// the G-code for a change of kind goes by (GCode.cpp
     /// `m_last_extrusion_role`).
     line_role: Option<Role>,
+    /// The same but for gap fill, which does not count for where the
+    /// nozzle lifts (GCode.cpp `m_last_notgapfill_extrusion_role`).
+    surface: Option<Role>,
     /// Whether that G-code has set an acceleration, or a jerk, which the
     /// writer goes on from only up to the next path.
     forgotten: (bool, bool),
@@ -3301,6 +3312,9 @@ impl Writer<'_> {
     /// kinds it is between. The prime tower's lines are none of them, as
     /// there.
     fn change_role(&mut self, role: Role) -> Result<(), GcodeError> {
+        if !matches!(role, Role::PrimeTower | Role::PrimeLine | Role::GapFill) {
+            self.state.surface = Some(role);
+        }
         if matches!(role, Role::PrimeTower | Role::PrimeLine) || self.state.line_role == Some(role)
         {
             return Ok(());
@@ -3749,7 +3763,7 @@ impl Writer<'_> {
         // had been already, as at a layer's start (GCode.cpp `retract`,
         // `needs_lift`).
         self.state.pending_lift = None;
-        self.state.lift_due = if self.state.primed && self.lifts() {
+        self.state.lift_due = if self.state.primed && self.lifts(false) {
             self.settings.z_hop
         } else {
             0.0
@@ -4206,11 +4220,11 @@ impl Writer<'_> {
         // head up.
         let left = std::mem::take(&mut self.state.blocks.height_left);
         if left || self.state.height.is_none_or(|height| height < up - 1e-9) {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{up:.3}{feed_word}")?;
             if let Some(height) = self.state.height {
-                self.spend((up - height) / s.z_speed);
+                self.spend((up - height) / self.climb_speed());
             }
             self.state.height = Some(up);
         }
@@ -4218,7 +4232,7 @@ impl Writer<'_> {
             .state
             .position
             .map_or(f64::INFINITY, |from| distance(from, centre));
-        self.go(centre, None, s.travel_speed, length)?;
+        self.go(centre, None, self.travel_speed(), length)?;
         self.state.wipe_path.clear();
         self.state.z = up;
         // The next layer's travel goes straight from here.
@@ -4319,11 +4333,11 @@ impl Writer<'_> {
         // spiral vase mode").
         let z = layer.level() + self.z_offset;
         if s.spiral.is_some() {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
             if let Some(height) = self.state.height {
-                self.spend((z - height).abs() / s.z_speed);
+                self.spend((z - height).abs() / self.climb_speed());
             }
             self.state.height = Some(z);
             self.state.pending_lift = None;
@@ -5148,11 +5162,11 @@ impl Writer<'_> {
                     self.go(wipe.start, None, s.travel_speed, length)?;
                     let z = self.state.z;
                     if self.state.height != Some(z) {
-                        self.feed(s.z_speed);
+                        self.feed(self.climb_speed());
                         let feed_word = self.feed_word();
                         writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
                         if let Some(height) = self.state.height {
-                            self.spend((height - z).abs() / s.z_speed);
+                            self.spend((height - z).abs() / self.climb_speed());
                         }
                         self.state.height = Some(z);
                     }
@@ -5187,7 +5201,7 @@ impl Writer<'_> {
             let ironing_fan = self
                 .settings
                 .ironing_fan_speed
-                .filter(|_| index >= self.settings.close_fan_the_first_x_layers)
+                .filter(|_| self.fan_by_role(self.settings, index))
                 .map(cooling::pwm);
             let picture = traditional && !towered_layer;
             let homes = homes(layer);
@@ -5207,7 +5221,7 @@ impl Writer<'_> {
             if self.labelling().is_none() && !by_copy {
                 let around: Vec<&ExtrusionLoop> = layer.around.iter().collect();
                 self.around(&around)?;
-                self.support(layer, |_| true)?;
+                self.support(layer, ironing_fan, |_| true)?;
                 let islands: Vec<usize> = (0..layer.islands.len()).collect();
                 self.part_islands(layer, &homes, &islands, None, ironing_fan, picture)?;
                 continue;
@@ -5250,7 +5264,7 @@ impl Writer<'_> {
                     .map(|(around, _)| around)
                     .collect();
                 self.around(&own)?;
-                self.support(layer, |line| support_of[line] == copy)?;
+                self.support(layer, ironing_fan, |line| support_of[line] == copy)?;
                 let islands: Vec<usize> = (0..layer.islands.len())
                     .filter(|island| island_of[*island] == copy)
                     .collect();
@@ -5442,11 +5456,14 @@ impl Writer<'_> {
         }
         let lift = park_z > head_z + 1e-4;
         if lift {
-            there.push_str(&format!("G1 Z{park_z:.3} F{:.0}\n", feed(s.z_speed)));
+            there.push_str(&format!(
+                "G1 Z{park_z:.3} F{:.0}\n",
+                feed(self.climb_speed())
+            ));
         }
         there.push_str(&format!(
             "G1 X{x:.3} Y{y:.3} F{:.0}\n",
-            feed(s.travel_speed)
+            feed(self.travel_speed())
         ));
         let mut back = String::new();
         if let Some(length) = further {
@@ -5465,10 +5482,13 @@ impl Writer<'_> {
             "G1 X{:.3} Y{:.3} F{:.0}\n",
             self.gcode_x(at),
             self.gcode_y(at),
-            feed(s.travel_speed)
+            feed(self.travel_speed())
         ));
         if lift {
-            back.push_str(&format!("G1 Z{head_z:.3} F{:.0}\n", feed(s.z_speed)));
+            back.push_str(&format!(
+                "G1 Z{head_z:.3} F{:.0}\n",
+                feed(self.climb_speed())
+            ));
         }
         back.push_str(&unretract);
         self.out.extend_from_slice(pause::START);
@@ -5723,11 +5743,13 @@ impl Writer<'_> {
             }
         }
         let text = text?;
+        // Reckoned from where the head is, before that is forgotten.
+        self.after_timelapse(&text, z + self.z_offset, true)?;
         if !inline && timelapse::moves_the_head(&text) {
             self.state.last_place = self.place();
             self.state.position = None;
         }
-        self.after_timelapse(&text, z + self.z_offset, true)
+        Ok(())
     }
 
     /// Marks the layer's photo on two nozzles as taken in passing or
@@ -5764,10 +5786,8 @@ impl Writer<'_> {
         // Its moves count towards the layer's time for cooling, as the
         // reference's cooling counts every move of the layer after its
         // first line (CoolingBuffer.cpp `parse`).
-        let from = self
-            .state
-            .position
-            .map_or([0.0, 0.0], |at| [unscaled(at.x), unscaled(at.y)]);
+        let [x, y, _] = self.starts_at(&self.state);
+        let from = [x, y];
         // Inside a change the head is where the change's template left it,
         // over the layer, and it is put back there, not down on the layer
         // (GCode.cpp `append_tcr`, which reads that height into the writer
@@ -5809,7 +5829,7 @@ impl Writer<'_> {
     fn resume_fans(&mut self) {
         self.out.extend_from_slice(RESUME_FAN_MARK);
         self.out.push(b'\n');
-        self.state.over_air = false;
+        self.state.over_air = None;
         self.state.interface_fan = None;
     }
 
@@ -5817,14 +5837,14 @@ impl Writer<'_> {
     /// speeds those are is only known once the layer has been timed, so
     /// a marker is written for [`fans::settle`] to fill in.
     fn fan_over_air(&mut self, wanted: bool) -> io::Result<()> {
+        let wanted = wanted.then_some(self.state.inside);
         if wanted != self.state.over_air {
             self.state.over_air = wanted;
-            self.out
-                .extend_from_slice(match (wanted, self.state.inside) {
-                    (true, false) => FAN_OVER_AIR,
-                    (true, true) => FAN_OVER_FILL,
-                    (false, _) => FAN_AS_LAYER,
-                });
+            self.out.extend_from_slice(match wanted {
+                Some(false) => FAN_OVER_AIR,
+                Some(true) => FAN_OVER_FILL,
+                None => FAN_AS_LAYER,
+            });
         }
         Ok(())
     }
@@ -5873,7 +5893,12 @@ impl Writer<'_> {
     /// `is_support_layer`). An object's own support speeds are its
     /// supports' (GCode.cpp `extrude_support` reads `support_speed` and
     /// the rest from the object's config).
-    fn support(&mut self, layer: &Layer<'_>, chosen: impl Fn(usize) -> bool) -> io::Result<()> {
+    fn support(
+        &mut self,
+        layer: &Layer<'_>,
+        ironing_fan: Option<u8>,
+        chosen: impl Fn(usize) -> bool,
+    ) -> io::Result<()> {
         let mut by: Vec<(Option<usize>, Vec<&ExtrusionPath>)> = Vec::new();
         for (at, line) in layer
             .support
@@ -5893,7 +5918,13 @@ impl Writer<'_> {
             if let Some(own) = own.and_then(|at| self.regions.get(at)) {
                 self.settings = own;
             }
-            let laid = self.lines(&lines, layer.support_islands);
+            // Ironing comes last of all (GCode.cpp `process_layer`, the
+            // second `extrude_support`).
+            let (ironing, rest): (Vec<_>, Vec<_>) =
+                (lines.into_iter()).partition(|line| line.role == Role::SupportIroning);
+            let laid = self
+                .lines(&rest, layer.support_islands)
+                .and_then(|()| self.ironing(&ironing, layer.support_islands, ironing_fan));
             self.settings = tool;
             laid?;
         }
@@ -5911,8 +5942,7 @@ impl Writer<'_> {
         let s = self.settings;
         let wanted = (s.support_interface_fan_speed)
             .filter(|_| {
-                role == Some(Role::SupportInterface)
-                    && self.state.layer >= s.close_fan_the_first_x_layers
+                role == Some(Role::SupportInterface) && self.fan_by_role(s, self.state.layer)
             })
             .map(cooling::pwm);
         if wanted == self.state.interface_fan {
@@ -7002,11 +7032,11 @@ impl Writer<'_> {
         }
         self.state.pending_lift = None;
         if self.state.height != Some(z) {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
             if let Some(height) = self.state.height {
-                self.spend((height - z).abs() / s.z_speed);
+                self.spend((height - z).abs() / self.climb_speed());
             }
             self.state.height = Some(z);
         }
@@ -7479,13 +7509,48 @@ impl Writer<'_> {
 
     /// How fast the travel in hand goes across, and up and down.
     fn travel_speed(&self) -> f64 {
-        let own = self.settings.travel_speed;
+        let own = match self.state.first_layer {
+            true => self.settings.first_layer_travel_speed,
+            false => self.settings.travel_speed,
+        };
         self.limit.map_or(own, |limit| own.min(limit.speed))
     }
 
     fn climb_speed(&self) -> f64 {
-        let own = self.settings.z_speed;
+        let own = match self.state.first_layer {
+            true => self.settings.first_layer_z_speed,
+            false => self.settings.z_speed,
+        };
         self.limit.map_or(own, |limit| own.min(limit.speed))
+    }
+
+    /// How fast a spiral lift goes round, held to the travel in hand.
+    fn spiral_speed(&self) -> f64 {
+        let travel = self.travel_speed();
+        (self.settings.spiral_speed).map_or(travel, |own| {
+            self.limit.map_or(own, |limit| own.min(limit.speed))
+        })
+    }
+
+    /// `speed`, or what a move `length` mm long that climbs or sinks by
+    /// `rise` can be made at with the Z axis within its limit, in whole
+    /// mm/min and never over it (GCodeWriter.cpp `cap_speed_for_z`).
+    fn held_to_z(&self, speed: f64, length: f64, rise: f64) -> f64 {
+        match self.settings.z_limit {
+            Some(limit) if rise != 0.0 && length > 0.0 => {
+                let most = limit * length / rise.abs() * 60.0;
+                speed.min((most + 1e-6).floor() / 60.0)
+            }
+            _ => speed,
+        }
+    }
+
+    /// [`Self::held_to_z`] of a straight move between two places of the
+    /// file, as they are written: a step of 17.4 um is one of 18 um there
+    /// now and again (`xyz_travel_speed`).
+    fn climbing(&self, from: [f64; 3], to: [f64; 3], speed: f64) -> f64 {
+        let [x, y, z] = std::array::from_fn(|axis| thousandths(to[axis]) - thousandths(from[axis]));
+        self.held_to_z(speed, x.hypot(y).hypot(z), z)
     }
 
     /// The speed of what lies on support material: at 0 the outer wall's.
@@ -7759,6 +7824,7 @@ impl Writer<'_> {
                 role,
                 Role::Support
                     | Role::SupportInterface
+                    | Role::SupportIroning
                     | Role::Skirt
                     | Role::Brim
                     | Role::PrimeTower
@@ -7815,6 +7881,18 @@ impl Writer<'_> {
                 s.ironing_speed.min(s.initial_layer_infill_speed)
             }
             Role::Ironing => s.ironing_speed,
+            // The same for the tops of supports, whose own speed wins where
+            // one is set (GCode.cpp `extrude_support`).
+            Role::SupportIroning => {
+                let own = match s.support_ironing_speed > 0.0 {
+                    true => s.support_ironing_speed,
+                    false => s.ironing_speed,
+                };
+                match first_layer && s.initial_layer_infill_speed > 0.0 {
+                    true => own.min(s.initial_layer_infill_speed),
+                    false => own,
+                }
+            }
             _ if first_layer => s.initial_layer_infill_speed,
             Role::ExternalPerimeter => self.wall_speed(self.outer_wall_speed()),
             Role::Perimeter => self.wall_speed(s.inner_wall_speed),
@@ -7895,6 +7973,7 @@ impl Writer<'_> {
             | Role::Ironing
             | Role::Support
             | Role::SupportInterface
+            | Role::SupportIroning
             | Role::PrimeTower
             | Role::PrimeLine => s.default_acceleration,
         };
@@ -8400,16 +8479,17 @@ impl Writer<'_> {
             return Ok(());
         };
         let rise = top - height;
-        // A ramp or spiral climbs no faster than the Z axis can.
-        let climbing = |run: f64, rise: f64| {
-            self.travel_speed()
-                .min(self.climb_speed() * run.hypot(rise) / rise)
+        // A ramp climbs no faster than the Z axis can.
+        let slanted = |to: Point2| {
+            let from = [self.gcode_x(from), self.gcode_y(from), height];
+            let to = [self.gcode_x(to), self.gcode_y(to), top];
+            self.climbing(from, to, self.travel_speed())
         };
         if rise.abs() < 1e-9 {
             let named = height_left.then_some(top);
             self.go(to, named, self.travel_speed(), length)?;
         } else if rise < 0.0 {
-            self.go(to, Some(top), self.travel_speed(), length)?;
+            self.go(to, Some(top), slanted(to), length)?;
         } else {
             match lift {
                 Some(Lift::Spiral) if self.spiral_fits(from, to, top - z) => {
@@ -8433,10 +8513,10 @@ impl Writer<'_> {
                             x: from.x + ((to.x - from.x) as f64 * share).round() as i64,
                             y: from.y + ((to.y - from.y) as f64 * share).round() as i64,
                         };
-                        self.go(ramp, Some(top), climbing(run, rise), run)?;
+                        self.go(ramp, Some(top), slanted(ramp), run)?;
                         self.go(to, Some(top), self.travel_speed(), length - run)?;
                     } else {
-                        self.go(to, Some(top), climbing(length, rise), length)?;
+                        self.go(to, Some(top), slanted(to), length)?;
                     }
                 }
             }
@@ -8509,9 +8589,9 @@ impl Writer<'_> {
         let [x, y] = match (state.left_at, state.position) {
             (Some(at), _) => at,
             (None, Some(at)) => [self.gcode_x(at), self.gcode_y(at)],
-            (None, None) => [0.0; 2],
+            (None, None) => [state.last_place[0], state.last_place[1]],
         };
-        [x, y, state.height.unwrap_or(0.0)]
+        [x, y, state.height.unwrap_or(state.last_place[2])]
     }
 
     /// Notes where the layer's first line starts: one that begins with a
@@ -8598,10 +8678,8 @@ impl Writer<'_> {
         if s.arc_fitting {
             let (i, j) = (thousandths(-dy * radius), thousandths(dx * radius));
             let around = TAU * i.hypot(j);
-            let rise = top - height;
-            let speed = self
-                .travel_speed()
-                .min(self.climb_speed() * around.hypot(rise) / rise);
+            let rise = thousandths(top) - thousandths(height);
+            let speed = self.held_to_z(self.spiral_speed(), around.hypot(rise), rise);
             self.feed(speed);
             let feed_word = self.feed_word();
             writeln!(self.out, "G17\nG3 Z{top:.3} I{i:.3} J{j:.3} P1{feed_word}")?;
@@ -8619,25 +8697,39 @@ impl Writer<'_> {
             ((TAU / (2.0 * (1.0 - s.resolution / radius).acos())).ceil() as usize).clamp(8, 128)
         };
         let chord = 2.0 * radius * (PI / steps as f64).sin();
-        let mut below = height;
-        for step in 1..=steps {
-            let turn = TAU * step as f64 / steps as f64;
-            // Start from the centre towards the nozzle, turning to the left.
-            let (arm_x, arm_y) = (dy * radius, -dx * radius);
-            let point = if step == steps {
-                from
-            } else {
-                Point2 {
-                    x: scaled(centre_x + arm_x * turn.cos() - arm_y * turn.sin()),
-                    y: scaled(centre_y + arm_x * turn.sin() + arm_y * turn.cos()),
-                }
+        let points: Vec<(Point2, f64)> = (1..=steps)
+            .map(|step| {
+                let turn = TAU * step as f64 / steps as f64;
+                // Start from the centre towards the nozzle, turning to the left.
+                let (arm_x, arm_y) = (dy * radius, -dx * radius);
+                let point = if step == steps {
+                    from
+                } else {
+                    Point2 {
+                        x: scaled(centre_x + arm_x * turn.cos() - arm_y * turn.sin()),
+                        y: scaled(centre_y + arm_x * turn.sin() + arm_y * turn.cos()),
+                    }
+                };
+                (point, base + hop * step as f64 / steps as f64)
+            })
+            .collect();
+        // All of it at what its steepest step can be climbed at, but for the
+        // first after a layer change, which climbs the layer as well.
+        let mut below = [self.gcode_x(from), self.gcode_y(from), height];
+        let mut speeds = points.iter().map(|&(point, z)| {
+            let at = [self.gcode_x(point), self.gcode_y(point), z];
+            self.climbing(std::mem::replace(&mut below, at), at, self.spiral_speed())
+        });
+        let first = speeds.next().unwrap_or(f64::INFINITY);
+        let rest = speeds.fold(f64::INFINITY, f64::min);
+        let first_apart = height != base && first < rest;
+        for (step, (point, z)) in points.into_iter().enumerate() {
+            let speed = match step {
+                0 if first_apart => first,
+                _ if first_apart => rest,
+                _ => first.min(rest),
             };
-            let z = base + hop * step as f64 / steps as f64;
-            let speed = self
-                .travel_speed()
-                .min(self.climb_speed() * chord.hypot(z - below) / (z - below));
             self.go(point, Some(z), speed, chord)?;
-            below = z;
         }
         Ok(())
     }
@@ -9095,7 +9187,7 @@ impl Writer<'_> {
         self.state.restart_extra = s.retract_restart_extra;
         self.state.summary.retractions += 1;
 
-        if self.lifts() {
+        if self.lifts(layer_change) {
             self.state.pending_lift = Some(match s.lift {
                 // In spiral vase mode the nozzle goes straight up at once
                 // (GCodeWriter.cpp `lift`, `spiral_vase`).
@@ -9110,11 +9202,34 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Whether a retraction on this layer is followed by a lift.
-    fn lifts(&self) -> bool {
+    /// Whether kinds of line may have fan speeds of their own on this
+    /// layer: not while the filament keeps the fan off, nor on a first
+    /// layer with a speed for all of it (`cooling::Fan::by_role`).
+    fn fan_by_role(&self, s: &PrintSettings, layer: usize) -> bool {
+        layer >= s.close_fan_the_first_x_layers
+            && (layer > 0 || s.initial_layer_fan_speed.is_none())
+    }
+
+    /// Whether a retraction on this layer is followed by a lift. One made
+    /// to leave the first layer is no longer on it (GCode.cpp
+    /// `change_layer`, which counts the layer first).
+    fn lifts(&self, layer_change: bool) -> bool {
         let (s, z) = (self.settings, self.state.z);
         let below = s.retract_lift_below <= 0.0 || z <= s.retract_lift_below;
-        s.z_hop > 0.0 && z >= s.retract_lift_above && below
+        // GCode.cpp `retract`, `retract_lift_enforce`. Gap fill does not
+        // count, nor what the prime tower lays.
+        let over_top = matches!(
+            self.state.surface,
+            Some(Role::TopSolidInfill | Role::Ironing)
+        );
+        let on_first = self.state.first_layer && !layer_change;
+        let over = match s.lift_over {
+            LiftOver::All => true,
+            LiftOver::Top => over_top,
+            LiftOver::Bottom => on_first,
+            LiftOver::TopAndBottom => over_top || on_first,
+        };
+        over && s.z_hop > 0.0 && z >= s.retract_lift_above && below
     }
 
     /// Brings the nozzle down to the layer and undoes a retraction, ready
@@ -9130,15 +9245,14 @@ impl Writer<'_> {
 
     /// Straight up or down to the height the next line is laid at.
     fn lower_to_lay(&mut self) -> io::Result<()> {
-        let s = self.settings;
         // The layer's height, or the foot of a scarf seam.
         let z = self.laying_height();
         if self.state.height != Some(z) {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
             if let Some(height) = self.state.height {
-                self.spend((height - z).abs() / s.z_speed);
+                self.spend((height - z).abs() / self.climb_speed());
             }
             self.state.height = Some(z);
         }
@@ -9270,10 +9384,10 @@ impl Writer<'_> {
         }
         let height = self.head_height().unwrap_or(self.state.z);
         if clear > height + 1e-4 {
-            self.feed(s.z_speed);
+            self.feed(self.climb_speed());
             let feed_word = self.feed_word();
             writeln!(self.out, "G1 Z{clear:.3}{feed_word}")?;
-            self.spend((clear - height) / s.z_speed);
+            self.spend((clear - height) / self.climb_speed());
             self.state.height = Some(clear);
             self.state.pending_lift = None;
         }
@@ -9496,7 +9610,7 @@ fn run_ends(run: &[&ExtrusionPath]) -> [Point2; 2] {
 /// ironing is `no_sort`, Fill.cpp `make_ironing`).
 fn run_reversible(run: &[&ExtrusionPath]) -> bool {
     let [path] = run else { return false };
-    if path.role == Role::Ironing || path.keeps_way() {
+    if matches!(path.role, Role::Ironing | Role::SupportIroning) || path.keeps_way() {
         return false;
     }
     let [head, tail] = run_ends(run);
@@ -10081,7 +10195,7 @@ fn template_role(role: Option<Role>) -> &'static str {
         Some(Role::BottomOverSupport) => "BottomSurfaceOverSupport",
         Some(Role::BridgeInfill | Role::InternalBridge) => "BridgeInfill",
         Some(Role::GapFill) => "GapFill",
-        Some(Role::Ironing) => "Ironing",
+        Some(Role::Ironing | Role::SupportIroning) => "Ironing",
         Some(Role::Skirt) => "Skirt",
         Some(Role::Brim) => "Brim",
         Some(Role::Support) => "SupportMaterial",
@@ -10104,7 +10218,7 @@ pub fn role_name(role: Role) -> &'static str {
         Role::TopSolidInfill => "Top surface",
         Role::BottomSurface => "Bottom surface",
         Role::BottomOverSupport => "Bottom surface over support",
-        Role::Ironing => "Ironing",
+        Role::Ironing | Role::SupportIroning => "Ironing",
         Role::BridgeInfill => "Bridge",
         Role::InternalBridge => "Internal Bridge",
         Role::GapFill => "Gap infill",

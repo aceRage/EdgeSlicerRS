@@ -642,21 +642,22 @@ pub enum Curve {
     Octagram,
 }
 
-/// How finely a spiral is cut into chords, in mm (the reference's
-/// `resolution` setting at its default).
-const RESOLUTION: f64 = 0.01;
+/// No spiral is cut into chords finer than this, in mm: at a `resolution`
+/// of nothing at all the reference never gets to the end of one.
+const FINEST: f64 = 0.001;
 
 /// One line over the whole of `bounds`, a pitch between its turns: a
 /// Hilbert curve from the least corner, or a spiral from the middle
 /// (FillPlanePath.cpp). `bounds` are of the object, turned as the area is.
-/// `smoothing`, the factor and the G-code resolution in mm, rounds the
-/// path's corners as it is made (`generate_path`), for the patterns the
-/// reference rounds.
+/// The Archimedean one is of chords that leave the curve by `resolution`,
+/// in mm (the setting of that name). `smoothing`, the factor and the G-code
+/// resolution in mm, rounds the path's corners as it is made
+/// (`generate_path`), for the patterns the reference rounds.
 pub(crate) fn plane_path(
     curve: Curve,
     bounds: Bounds,
-    spacing: f64,
-    density: f64,
+    (spacing, density): (f64, f64),
+    resolution: f64,
     smoothing: Option<(f64, f64)>,
 ) -> Vec<Vec<Point2>> {
     let pitch = spacing * UNITS_PER_MM / density;
@@ -679,7 +680,7 @@ pub(crate) fn plane_path(
     let mut points: Vec<(f64, f64)> = Vec::new();
     match curve {
         Curve::Archimedean => {
-            let resolution = RESOLUTION * UNITS_PER_MM / pitch;
+            let resolution = (resolution.max(FINEST) * UNITS_PER_MM / pitch).min(1.0);
             let reach = (max_x as f64).hypot(max_y as f64) * 2f64.sqrt() + 1.5;
             let (mut theta, mut r) = (0.0f64, 1.0f64);
             points.extend([(0.0, 0.0), (1.0, 0.0)]);
@@ -1212,7 +1213,7 @@ mod tests {
         let pitch = 0.45e6 / 0.2;
         // Hilbert: every step one pitch along x or y, no point twice,
         // from the least corner to past the greatest.
-        let hilbert = plane_path(Curve::Hilbert, bounds(40.0), 0.45, 0.2, None);
+        let hilbert = plane_path(Curve::Hilbert, bounds(40.0), (0.45, 0.2), 0.01, None);
         assert_eq!(hilbert.len(), 1);
         let line = &hilbert[0];
         assert_eq!(line[0], Point2::from_mm(0.0, 0.0));
@@ -1231,13 +1232,13 @@ mod tests {
         let middle = Point2::from_mm(20.0, 20.0);
         let out = |p: &Point2| ((p.x - middle.x) as f64).hypot((p.y - middle.y) as f64);
         for curve in [Curve::Archimedean, Curve::Octagram] {
-            let spiral = plane_path(curve, bounds(40.0), 0.45, 0.2, None);
+            let spiral = plane_path(curve, bounds(40.0), (0.45, 0.2), 0.01, None);
             assert_eq!(spiral.len(), 1);
             assert_eq!(spiral[0][0], middle);
             let furthest = spiral[0].iter().map(out).fold(0.0, f64::max);
             assert!(furthest > 20e6 * 2f64.sqrt(), "{curve:?} stops short");
         }
-        let chords = &plane_path(Curve::Archimedean, bounds(40.0), 0.45, 0.2, None)[0];
+        let chords = &plane_path(Curve::Archimedean, bounds(40.0), (0.45, 0.2), 0.01, None)[0];
         assert!(
             chords[1..]
                 .windows(2)
@@ -1255,7 +1256,32 @@ mod tests {
                 .windows(2)
                 .all(|pair| ((pair[1] - pair[0]) / pitch - 1.0).abs() < 0.05)
         );
-        assert!(plane_path(Curve::Hilbert, bounds(40.0), 0.45, 0.0, None).is_empty());
+        assert!(plane_path(Curve::Hilbert, bounds(40.0), (0.45, 0.0), 0.01, None).is_empty());
+        // Its chords leave the curve by the `resolution` asked for, the
+        // middle of each by that much from both its ends' own radius.
+        for resolution in [0.012, 0.05] {
+            let spiral = plane_path(
+                Curve::Archimedean,
+                bounds(40.0),
+                (0.45, 0.2),
+                resolution,
+                None,
+            );
+            let sag = |pair: &[Point2]| {
+                let half = Point2 {
+                    x: (pair[0].x + pair[1].x) / 2,
+                    y: (pair[0].y + pair[1].y) / 2,
+                };
+                ((out(&pair[0]) + out(&pair[1])) / 2.0 - out(&half)) / 1e6
+            };
+            for pair in spiral[0].windows(2).skip(30) {
+                let off = sag(pair);
+                assert!(
+                    (off / resolution - 1.0).abs() < 0.05,
+                    "{off} for {resolution}"
+                );
+            }
+        }
     }
 
     #[test]

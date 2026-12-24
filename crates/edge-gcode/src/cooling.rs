@@ -232,6 +232,9 @@ pub struct Fan {
     pub full_speed_layer: usize,
     /// Keep the fan at its minimum on long layers instead of stopping it.
     pub keep_running: bool,
+    /// The first layer's own speed (`initial_layer_fan_speed`), which the
+    /// ramp then starts from; only where the fan is on from the first layer.
+    pub first_speed: Option<f64>,
 }
 
 impl Fan {
@@ -240,6 +243,9 @@ impl Fan {
     pub fn percent(&self, layer: usize, seconds: f64) -> f64 {
         if layer < self.off_layers {
             return 0.0;
+        }
+        if let Some(first) = self.first_speed.filter(|_| layer == 0) {
+            return first;
         }
         // The three times are single precision in the reference, and
         // the share is worked in it before it is widened. That is what
@@ -268,20 +274,33 @@ impl Fan {
     /// A speed in percent as the ramp up to the full-speed layer leaves
     /// it on this layer; the layer must not be one the fan is off for.
     fn ramped(&self, layer: usize, speed: f64) -> f64 {
-        if layer + 1 < self.full_speed_layer {
+        if layer + 1 >= self.full_speed_layer {
+            speed
+        } else if let Some(first) = self.first_speed {
+            // From the first layer's speed to this one, in single
+            // precision and cut off, as there.
+            let (first, speed) = (first as f32, speed as f32);
+            let share = layer as f32 / (self.full_speed_layer - 1) as f32;
+            f64::from((first + share * (speed - first) + 0.5) as i32)
+        } else {
             let factor = (layer + 1 - self.off_layers) as f64
                 / (self.full_speed_layer - self.off_layers) as f64;
             (speed * factor + 0.5).floor()
-        } else {
-            speed
         }
     }
 
     /// The speed in percent that bridges and overhangs get on this layer
     /// when the profile asks `wanted` for them; none while the fan is
-    /// kept off.
+    /// kept off, or has the first layer's own speed.
     pub fn overhang_percent(&self, layer: usize, wanted: f64) -> Option<f64> {
-        (layer >= self.off_layers).then(|| self.ramped(layer, wanted).clamp(0.0, 100.0))
+        (self.by_role(layer)).then(|| self.ramped(layer, wanted).clamp(0.0, 100.0))
+    }
+
+    /// Whether some kinds of line may have a speed of their own on this
+    /// layer: not while the fan is kept off, nor where the whole first
+    /// layer has one speed.
+    pub fn by_role(&self, layer: usize) -> bool {
+        layer >= self.off_layers && (layer > 0 || self.first_speed.is_none())
     }
 }
 
@@ -507,6 +526,7 @@ mod tests {
             off_layers: 1,
             full_speed_layer: 0,
             keep_running: true,
+            first_speed: None,
         };
         assert_eq!(fan.percent(0, 3.0), 0.0);
         assert_eq!(fan.percent(1, 3.0), 100.0);
@@ -540,6 +560,26 @@ mod tests {
         assert_eq!(ramp.percent(1, 3.0), 25.0);
         assert_eq!(ramp.percent(3, 3.0), 75.0);
         assert_eq!(ramp.percent(4, 3.0), 100.0);
+
+        // With a speed for the first layer the ramp goes from there: 30 to
+        // 100 over four layers, 30 + 70/4 + 0.5 cut off to 48.
+        let from_first = Fan {
+            off_layers: 0,
+            first_speed: Some(30.0),
+            ..ramp
+        };
+        let speeds = [0, 1, 2, 3, 4, 5].map(|layer| from_first.percent(layer, 3.0));
+        assert_eq!(speeds, [30.0, 48.0, 65.0, 83.0, 100.0, 100.0]);
+        // Down as well, and bridges with it, but not on the first layer,
+        // which has the one speed.
+        let bridges = [0, 1, 4].map(|layer| from_first.overhang_percent(layer, 10.0));
+        assert_eq!(bridges, [None, Some(25.0), Some(10.0)]);
+        // No ramp, no change past the first layer.
+        let flat = Fan {
+            full_speed_layer: 0,
+            ..from_first
+        };
+        assert_eq!([0, 1].map(|layer| flat.percent(layer, 3.0)), [30.0, 100.0]);
 
         assert_eq!((pwm(100.0), pwm(89.0), pwm(0.0)), (255, 227, 0));
         assert_eq!((auxiliary_pwm(50.0), auxiliary_pwm(100.0)), (127, 255));

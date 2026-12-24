@@ -46,7 +46,7 @@ fn line(a: (f64, f64), b: (f64, f64), role: Role, part: u32) -> ExtrusionPath {
     ExtrusionPath {
         points: vec![Point2::from_mm(a.0, a.1), Point2::from_mm(b.0, b.1)],
         role,
-        flow: if role == Role::Ironing {
+        flow: if matches!(role, Role::Ironing | Role::SupportIroning) {
             ironing_flow()
         } else {
             flow()
@@ -416,4 +416,47 @@ fn the_ironing_speed_and_fan_are_read_filament_by_filament() {
     // A speed that is no number is an error.
     let bad = Settings::from_json(r#"{"ironing_speed": ["slow"]}"#).unwrap();
     assert!(PrintSettings::for_filament(&bad, 0).is_err());
+}
+
+/// GCode.cpp `process_layer`, "Make sure ironing is the last", and
+/// `extrude_support`, `speed_for_path`.
+#[test]
+fn a_supports_top_is_ironed_last_at_its_own_speed_or_ironings() {
+    let support = [
+        line((20.0, 0.0), (30.0, 0.0), Role::Support, 0),
+        line((20.0, 6.0), (30.0, 6.0), Role::SupportIroning, 0),
+        line((20.0, 3.0), (30.0, 3.0), Role::SupportInterface, 0),
+    ];
+    let loops = [wall(0.0, 0.0, 10.0)];
+    let printed = |settings: &PrintSettings| {
+        let layers = [0.2, 0.4].map(|z| Layer {
+            support: &support,
+            ..layer(z, &loops, &[0..1], &[])
+        });
+        print(&layers, settings)
+    };
+    let text = printed(&basic());
+    let second = layer_text(&text, 1);
+    let mut named = features(second);
+    assert_eq!(named.iter().position(|name| *name == "Ironing"), Some(2));
+    named.sort_unstable();
+    assert_eq!(
+        named,
+        ["Ironing", "Outer wall", "Support", "Support interface"]
+    );
+    assert_eq!(ironing_speed(second), 17.0);
+    let own = PrintSettings {
+        support_ironing_speed: 11.0,
+        ironing_fan_speed: Some(30.0),
+        ..basic()
+    };
+    let text = printed(&own);
+    assert_eq!(ironing_speed(layer_text(&text, 1)), 11.0);
+    assert!(layer_text(&text, 1).contains("M106 S76"), "{text}");
+    // On the first layer no faster than that layer's fill.
+    let slow = PrintSettings {
+        initial_layer_infill_speed: 9.0,
+        ..own
+    };
+    assert_eq!(ironing_speed(layer_text(&printed(&slow), 0)), 9.0);
 }

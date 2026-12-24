@@ -105,11 +105,38 @@ pub(crate) fn build(
     if filled == Filled::Nothing {
         draw::hold_holes(&mut drawn, rules.line_width)?;
     }
+    let covers = match claims.settings.iter().any(|own| own.ironing.is_some()) {
+        true => (drawn.iter())
+            .map(|drawn| {
+                let dense = [&drawn.roofs, &drawn.lowest_roofs, &drawn.floors];
+                (drawn.base.iter().map(|body| body.area.clone()))
+                    .chain(dense.into_iter().flatten().cloned())
+                    .collect()
+            })
+            .collect(),
+        false => Vec::new(),
+    };
+    // Roofs and floors are counted by themselves (`roof_interface_id`), here
+    // also where only a part asks for lines that turn, not as there.
+    let mut turn = (0, 0);
+    let turns: Vec<(usize, usize)> = (drawn.iter())
+        .map(|drawn| {
+            let own = turn;
+            turn.0 += usize::from(!drawn.roofs.is_empty() || !drawn.lowest_roofs.is_empty());
+            turn.1 += usize::from(!drawn.floors.is_empty());
+            own
+        })
+        .collect();
+    let plan = Plan {
+        filled,
+        covers: &covers,
+        turns: &turns,
+    };
     let slabs = folded(job, claims, &mut drawn)?;
     let paths: Vec<Vec<ExtrusionPath>> = (drawn.par_iter().enumerate())
         .map(|(layer, drawn)| {
             let slab = slabs.as_ref().map(|slabs| &slabs[layer]);
-            toolpaths(job, claims, layer, drawn, slab, filled)
+            toolpaths(job, claims, layer, drawn, slab, &plan)
         })
         .collect::<Result<_, _>>()?;
     for (layer, paths) in lines[ground..].iter_mut().zip(paths) {
@@ -243,6 +270,16 @@ enum Filled {
     All,
 }
 
+/// What the lines of a layer are laid by that is the same for all or takes
+/// the other layers.
+struct Plan<'a> {
+    filled: Filled,
+    /// Everything on each layer, where some are ironed.
+    covers: &'a [Vec<ExPolygon>],
+    /// How many layers with roofs are under each, and with floors.
+    turns: &'a [(usize, usize)],
+}
+
 /// One layer's lines. `layer` is the part's.
 fn toolpaths(
     job: &Job<'_>,
@@ -250,8 +287,10 @@ fn toolpaths(
     layer: usize,
     drawn: &Drawn,
     slab: Option<&Slab>,
-    filled: Filled,
+    plan: &Plan<'_>,
 ) -> Result<Vec<ExtrusionPath>, SupportError> {
+    let filled = plan.filled;
+    let turns = plan.turns[layer];
     let settings = job.settings;
     let whole = layer + job.ground();
     let first = whole == 0;
@@ -292,7 +331,7 @@ fn toolpaths(
     // The part's layer a roof is under, and the one a floor is on.
     let over = (whole + 1 + gap_layers(job)).min(count - 1);
     let under = whole.saturating_sub(1 + job.gap_below);
-    let angle = settings.angle + 90.0;
+    let mut ironed = Vec::new();
     let (mut roofs, mut lowest) = (drawn.roofs.clone(), drawn.lowest_roofs.clone());
     if settings.interlock.is_some() {
         // Woven for the object as a whole: its stripes are in the object's
@@ -308,26 +347,17 @@ fn toolpaths(
     for (group, own) in claims.settings.iter().enumerate() {
         let line = job.line(Kind::Dense, whole, 0, level, Some(own))?;
         let flow = line.flow;
-        let dense = flow.spacing + own.interface_spacing;
+        let dense = flow.spacing + own.top_gap();
         let roofs = claims.piece(&roofs, over, group)?;
         let lowest = claims.piece(&lowest, over, group)?;
         let from_dense = out.len();
-        fill(
-            &roofs,
-            dense,
-            angle,
-            Role::SupportInterface,
-            &flow,
-            Laid::Base,
-            &mut out,
-        )?;
-        fill(
+        crate::dense::lay(&roofs, own, own.top_gap(), turns.0, &flow, &mut out)?;
+        crate::dense::lay(
             &claims.piece(&drawn.floors, under, group)?,
-            flow.spacing + own.bottom_interface_spacing,
-            angle,
-            Role::SupportInterface,
+            own,
+            own.bottom_interface_spacing,
+            turns.1,
             &flow,
-            Laid::Base,
             &mut out,
         )?;
         // The lowest dense layer lies on open walls: an edge first.
@@ -338,7 +368,7 @@ fn toolpaths(
             fill(
                 &offset(&area, -flow.scaled_spacing(), Join::Square)?,
                 dense,
-                angle,
+                own.dense_angle(turns.0),
                 Role::SupportInterface,
                 &flow,
                 Laid::Swept,
@@ -347,7 +377,25 @@ fn toolpaths(
         }
         own.asks_for(&mut out[from_dense..]);
         line.ask(&mut out[from_dense..]);
+        if own.ironing.is_some() && whole > 0 {
+            // A dense layer alone is the lowest and the topmost in one. The
+            // reference irons none then, as it looks for the others only.
+            let alone = own.interface_top_layers == 1;
+            let tops = if alone {
+                &drawn.lowest_roofs
+            } else {
+                &drawn.roofs
+            };
+            let tops = claims.piece(tops, over, group)?;
+            let above = plan.covers.get(layer + 1).map_or(&[][..], Vec::as_slice);
+            let from = ironed.len();
+            let nominal = settings.flow(job.height_of(whole), false)?;
+            crate::dense::iron(&tops, above, own, 0, &nominal, &mut ironed)?;
+            own.asks_for(&mut ironed[from..]);
+            line.ask(&mut ironed[from..]);
+        }
     }
+    out.extend(ironed);
     Ok(out)
 }
 

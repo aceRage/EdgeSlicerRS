@@ -101,9 +101,14 @@ fn paint_is_kept_saved_and_read_back() {
             &[(part, codes(&[(7, "4"), (8, "4")]))],
         )
         .unwrap();
-    // Supports painted are followed; fuzzy skin is noted as not.
-    let placed = model.place(None).unwrap();
-    assert_eq!(placed.unread_paint, ["fuzzy skin"]);
+    // Fuzzy skin painted goes with it to the slice.
+    let fuzzy = |model: &Model| -> usize {
+        (model.place(None).unwrap().fuzzy_painted.iter())
+            .flat_map(|object| &object.facets)
+            .filter(|facet| facet.filament == 1)
+            .count()
+    };
+    assert_eq!(fuzzy(&model), 2);
     // All of them on one triangle, in the reference's order.
     let file = dir.path().join("painted.3mf");
     model.save(&file, &Saving::None, Some(&BED)).unwrap();
@@ -137,9 +142,9 @@ fn paint_is_kept_saved_and_read_back() {
         text.contains(r#" paint_supports="4" paint_fuzzy_skin="4"/>"#),
         "{text}"
     );
-    assert_eq!(back.place(None).unwrap().unread_paint, ["fuzzy skin"]);
+    assert_eq!(fuzzy(&back), 2);
 
-    // Erased, it is gone, and so is its note.
+    // Erased, it is gone.
     model
         .set_paint(
             Some(&BED),
@@ -156,7 +161,7 @@ fn paint_is_kept_saved_and_read_back() {
             &[(part, Vec::new())],
         )
         .unwrap();
-    assert!(model.place(None).unwrap().unread_paint.is_empty());
+    assert!(model.place(None).unwrap().fuzzy_painted.is_empty());
     assert!(!model.objects()[0].shape().parts()[0].has_paint(PaintKind::Supports));
 }
 
@@ -505,24 +510,45 @@ fn printed_in(set: &str, features: [&str; 2]) -> [Vec<usize>; 2] {
 
 /// Paints the side of an object that is furthest along X in filament 2.
 fn paint_far_side(model: &mut Model, at: usize) {
+    paint_far_side_with(model, at, PaintKind::Color, "8");
+}
+
+/// Paints that side with `code` of a kind of paint.
+fn paint_far_side_with(model: &mut Model, at: usize, kind: PaintKind, code: &str) {
     let object = model.objects()[at].id();
     let shape = model.objects()[at].shape().clone();
     let mesh = &shape.parts()[0].mesh;
     let far = mesh.bounds().unwrap().1[0];
     let side: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
         .filter(|(_, corners)| (corners.iter()).all(|at| mesh.vertices[*at as usize][0] >= far))
-        .map(|(at, _)| (at as u32, "8".to_owned()))
+        .map(|(at, _)| (at as u32, code.to_owned()))
         .collect();
     assert_eq!(side.len(), 2);
     let part = shape.part_ids()[0];
     model
-        .set_paint(None, object, PaintKind::Color, &[(part, side)])
+        .set_paint(None, object, kind, &[(part, side)])
         .unwrap();
 }
 
 /// The filaments (from 1) that lay each feature named in a slice of a model
 /// on a U1 with three filaments, whose process sets `set`.
 fn laid_in(placed: edge_engine::Loaded, set: &str, features: [&str; 2]) -> [Vec<usize>; 2] {
+    let laid = lines_in(placed, set);
+    features.map(|name| {
+        let tools: std::collections::BTreeSet<usize> = (laid.keys())
+            .filter(|(feature, ..)| feature == name)
+            .map(|(_, tool, _)| *tool)
+            .collect();
+        tools.into_iter().collect()
+    })
+}
+
+/// How long each feature's lines are in a slice as [`laid_in`] makes it, in
+/// mm: by the feature, the filament (from 1) and the layer (from 0).
+fn lines_in(
+    placed: edge_engine::Loaded,
+    set: &str,
+) -> std::collections::BTreeMap<(String, usize, usize), f64> {
     use edge_config::{Kind, Settings, Vendor};
     use edge_engine::{Chosen, Overrides, Unwatched};
     let profiles =
@@ -545,23 +571,32 @@ fn laid_in(placed: edge_engine::Loaded, set: &str, features: [&str; 2]) -> [Vec<
     let job = edge_engine::prepare(placed, &chosen, &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     let gcode = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
-    let (mut tool, mut feature) = (0, "");
-    let mut laid = features.map(|_| std::collections::BTreeSet::new());
+    let (mut tool, mut feature, mut layer) = (0, "", 0);
+    let mut at = [0.0_f64; 2];
+    let mut laid = std::collections::BTreeMap::new();
     for line in gcode.lines() {
         if let Some(name) = line.strip_prefix(";TYPE:") {
             feature = name.trim();
+        } else if line == ";LAYER_CHANGE" {
+            layer += 1;
         } else if let Some(Ok(to)) = line.strip_prefix('T').map(|to| to.trim().parse::<usize>()) {
             tool = to + 1;
-        } else if line.starts_with("G1 ")
-            && line.contains(" X")
-            && line.contains(" E")
-            && !line.contains(" E-")
-            && let Some(at) = features.iter().position(|name| *name == feature)
-        {
-            laid[at].insert(tool);
+        } else if line.starts_with("G0 ") || line.starts_with("G1 ") {
+            let axis = |name: char| -> Option<f64> {
+                (line.split(' ')).find_map(|word| word.strip_prefix(name)?.parse().ok())
+            };
+            let to = [axis('X').unwrap_or(at[0]), axis('Y').unwrap_or(at[1])];
+            let long = (to[0] - at[0]).hypot(to[1] - at[1]);
+            at = to;
+            // The start G-code's own lines are of no layer.
+            if long > 0.0 && layer > 0 && axis('E').is_some_and(|e| e > 0.0) {
+                *laid
+                    .entry((feature.to_owned(), tool, layer - 1))
+                    .or_insert(0.0) += long;
+            }
         }
     }
-    laid.map(|tools| tools.into_iter().collect())
+    laid
 }
 
 /// PrintApply.cpp `paint_surface_filaments` and
@@ -709,4 +744,247 @@ fn paint_is_on_its_object_on_every_plate() {
             assert!(there, "{what} on plate {plate}");
         }
     }
+}
+
+/// Colour painted on an object prints with what the object sets: as it does
+/// with the same settings in the process (PrintApply.cpp, a painted region
+/// is made of the region it is painted over).
+#[test]
+fn paint_takes_the_settings_of_the_object_it_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "cube.stl",
+        &[([125.0, 125.0, 0.0], [12.0, 12.0, 3.0])],
+    );
+    let painted = |own: &[(&str, &str)]| {
+        let mut model = Model::open(&path).unwrap();
+        let object = model.objects()[0].id();
+        let own: Vec<_> = (own.iter())
+            .map(|(key, value)| ((*key).to_owned(), Some((*value).to_owned())))
+            .collect();
+        model.set_object_settings(None, object, &own).unwrap();
+        paint_far_side(&mut model, 0);
+        model.place(None).unwrap()
+    };
+    let set = r#"{"wall_loops": "4", "sparse_infill_density": "50%"}"#;
+    let by_object = lines_in(
+        painted(&[("wall_loops", "4"), ("sparse_infill_density", "50%")]),
+        "{}",
+    );
+    assert_eq!(by_object, lines_in(painted(&[]), set));
+    let inner = |laid: &std::collections::BTreeMap<(String, usize, usize), f64>| -> f64 {
+        (laid.iter())
+            .filter(|((feature, tool, _), _)| feature == "Inner wall" && *tool == 2)
+            .map(|(_, long)| long)
+            .sum()
+    };
+    let plain = lines_in(painted(&[]), "{}");
+    assert!(inner(&by_object) > 1.5 * inner(&plain));
+}
+
+/// PrintObject.cpp `discover_vertical_shells` goes object by object: the
+/// walls of what stands beside a painted object make no more of it solid.
+#[test]
+fn the_shell_of_a_painted_object_goes_by_its_own_walls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "two.stl",
+        &[
+            ([100.0, 125.0, 0.0], [20.0, 20.0, 4.0]),
+            ([140.0, 125.0, 0.0], [10.0, 10.0, 4.0]),
+        ],
+    );
+    // What the painted one, in filaments 1 and 2, is laid with beside one
+    // with `walls` in filament 3.
+    let beside = |walls: &str| {
+        let mut model = Model::open(&path).unwrap();
+        let both = model.objects()[0].id();
+        model.split_to_objects(None, both).unwrap();
+        let ids = [0, 1].map(|at| model.objects()[at].id());
+        for (at, (walls, filament)) in [("1", 1), (walls, 3)].into_iter().enumerate() {
+            let own = [("wall_loops".to_owned(), Some(walls.to_owned()))];
+            model.set_object_settings(None, ids[at], &own).unwrap();
+            let parts = model.objects()[at].shape().part_ids().to_vec();
+            (model.set_part_filament(None, ids[at], &parts, Some(filament))).unwrap();
+        }
+        let shape = model.objects()[0].shape().clone();
+        let mesh = &shape.parts()[0].mesh;
+        let top: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
+            .filter(|(_, corners)| (corners.iter()).all(|at| mesh.vertices[*at as usize][2] >= 4.0))
+            .map(|(at, _)| (at as u32, "8".to_owned()))
+            .collect();
+        assert_eq!(top.len(), 2);
+        let part = shape.part_ids()[0];
+        model
+            .set_paint(None, ids[0], PaintKind::Color, &[(part, top)])
+            .unwrap();
+        let mut laid = lines_in(model.place(None).unwrap(), "{}");
+        laid.retain(|(feature, tool, _), _| *tool <= 2 && feature != "Prime tower");
+        assert!(laid.keys().any(|(_, tool, _)| *tool == 2));
+        laid
+    };
+    assert_eq!(beside("1"), beside("4"));
+}
+
+/// MultiMaterialSegmentation.cpp `compute_layer_color_stat`: a colour
+/// painted on a top goes as many layers down as
+/// `top_color_penetration_layers` says, whatever the shell, and with 0 as
+/// many as the shell has.
+#[test]
+fn colour_on_a_top_goes_as_deep_as_it_is_set_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "slab.stl",
+        &[([125.0, 125.0, 0.0], [20.0, 20.0, 3.0])],
+    );
+    let layers = |own: &[(&str, &str)], set: &str| {
+        let mut model = Model::open(&path).unwrap();
+        let object = model.objects()[0].id();
+        let own: Vec<_> = (own.iter())
+            .map(|(key, value)| ((*key).to_owned(), Some((*value).to_owned())))
+            .collect();
+        model.set_object_settings(None, object, &own).unwrap();
+        let shape = model.objects()[0].shape().clone();
+        let mesh = &shape.parts()[0].mesh;
+        let top: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
+            .filter(|(_, corners)| {
+                corners
+                    .iter()
+                    .all(|at| mesh.vertices[*at as usize][2] >= 3.0)
+            })
+            .map(|(at, _)| (at as u32, "8".to_owned()))
+            .collect();
+        let part = shape.part_ids()[0];
+        model
+            .set_paint(None, object, PaintKind::Color, &[(part, top)])
+            .unwrap();
+        let found: std::collections::BTreeSet<usize> = (lines_in(model.place(None).unwrap(), set)
+            .keys())
+        .filter(|(feature, tool, _)| *tool == 2 && feature != "Prime tower")
+        .map(|(_, _, layer)| *layer)
+        .collect();
+        found.into_iter().collect::<Vec<_>>()
+    };
+    let shell = r#"{"top_shell_layers": "5", "top_shell_thickness": "0"}"#;
+    assert_eq!(layers(&[], shell), [10, 11, 12, 13, 14]);
+    let three = r#"{"top_shell_layers": "5", "top_shell_thickness": "0",
+        "top_color_penetration_layers": "3"}"#;
+    assert_eq!(layers(&[], three), [12, 13, 14]);
+    // An object's own, deeper than its shell.
+    assert_eq!(
+        layers(&[("top_color_penetration_layers", "8")], shell),
+        [7, 8, 9, 10, 11, 12, 13, 14]
+    );
+}
+
+/// PrintApply.cpp `fuzzy_skin_painted_regions`, FuzzySkin.cpp
+/// `apply_fuzzy_skin`: the outer wall is rough along the side fuzzy skin is
+/// painted on, whatever `fuzzy_skin` says but `disabled_fuzzy`, and every
+/// other line is as it was. A modifier that asks for it roughens the wall
+/// inside it and parts no walls.
+#[test]
+fn fuzzy_skin_painted_on_a_side_roughens_the_wall_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "cube.stl",
+        &[([125.0, 125.0, 0.0], [20.0, 20.0, 3.0])],
+    );
+    let plain = Model::open(&path).unwrap();
+    let mut painted = plain.clone();
+    paint_far_side_with(&mut painted, 0, PaintKind::FuzzySkin, "4");
+    let laid = |model: &Model, set: &str| {
+        let laid = lines_in(model.place(None).unwrap(), set);
+        let long = |name: &str| laid.get(&(name.to_owned(), 1, 7)).copied().unwrap_or(0.0);
+        (long("Outer wall"), long("Inner wall"))
+    };
+    let same = |a: f64, b: f64| (a - b).abs() < 0.05;
+    let (smooth, behind) = laid(&plain, "{}");
+    let (all_over, _) = laid(&plain, r#"{"fuzzy_skin": "external"}"#);
+    let (side, behind_side) = laid(&painted, "{}");
+    // One side of four.
+    let share = (side - smooth) / (all_over - smooth);
+    assert!((0.15..0.35).contains(&share), "{smooth} {side} {all_over}");
+    assert!(same(behind, behind_side), "{behind} {behind_side}");
+    let (off, _) = laid(&painted, r#"{"fuzzy_skin": "disabled_fuzzy"}"#);
+    assert!(same(off, smooth), "{off} {smooth}");
+
+    let mut modified = plain.clone();
+    let object = modified.objects()[0].id();
+    // A box over the right half of it and past its sides.
+    let (within, half) = {
+        let cube = &modified.objects()[0].shape().parts()[0];
+        let (low, high) = cube.mesh.bounds().unwrap();
+        let from = [(low[0] + high[0]) / 2.0, low[1] - 1.0, low[2]];
+        let to = [high[0] + 1.0, high[1] + 1.0, high[2]];
+        (cube.transform, Mesh::from_triangle_soup(cuboid(from, to)))
+    };
+    let part = modified
+        .add_part(
+            None,
+            object,
+            edge_engine::NewPart {
+                name: "rough".to_owned(),
+                kind: edge_engine::PartKind::Modifier,
+                mesh: half,
+                transform: within,
+            },
+        )
+        .unwrap();
+    modified
+        .set_part_settings(
+            None,
+            object,
+            part,
+            &[("fuzzy_skin".to_owned(), Some("external".to_owned()))],
+        )
+        .unwrap();
+    let (some, behind_some) = laid(&modified, "{}");
+    assert!(some > smooth + 0.2, "{some} {smooth}");
+    assert!(some < all_over, "{some} {all_over}");
+    assert!(same(behind, behind_some), "{behind} {behind_some}");
+}
+
+/// MultiMaterialSegmentation.cpp `multi_material_segmentation_by_painting`:
+/// a depth counted in walls goes by the widest walls any region of the
+/// object has, also where that region is not: here a height range above.
+#[test]
+fn a_depth_in_walls_goes_by_the_widest_walls_of_the_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "cube.stl",
+        &[([125.0, 125.0, 0.0], [16.0, 16.0, 3.0])],
+    );
+    let set = r#"{"paint_depth_mode": "walls", "paint_depth_walls": "3"}"#;
+    let painted = |ranges: &[edge_engine::LayerRange]| -> f64 {
+        let mut model = Model::open(&path).unwrap();
+        let object = model.objects()[0].id();
+        model
+            .set_height_ranges(None, object, ranges.to_vec())
+            .unwrap();
+        paint_far_side(&mut model, 0);
+        (lines_in(model.place(None).unwrap(), set).iter())
+            .filter(|((feature, tool, layer), _)| {
+                *tool == 2 && (6..9).contains(layer) && feature != "Prime tower"
+            })
+            .map(|(_, long)| long)
+            .sum()
+    };
+    let wide = [
+        ("outer_wall_line_width", "0.6"),
+        ("inner_wall_line_width", "0.7"),
+    ];
+    let above = edge_engine::LayerRange {
+        min_z: 2.6,
+        max_z: 3.0,
+        settings: (wide.iter())
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect(),
+    };
+    let (plain, by_widest) = (painted(&[]), painted(&[above]));
+    assert!(by_widest > 1.2 * plain, "{by_widest} {plain}");
 }

@@ -263,7 +263,7 @@ fn object_of(
         && tree
         && matches!(
             settings.text("support_style"),
-            None | Some("default") | Some("tree_organic")
+            None | Some("default") | Some("organic")
         );
     Ok(Object {
         params,
@@ -898,12 +898,12 @@ pub(crate) fn slice_groups(
     layering: &Layering,
     bodies: &[edge_3mf::Body],
     own: &[crate::OwnObject],
-    painted: &[edge_3mf::Painted],
+    painted: [&[edge_3mf::Painted]; 2],
     objects: &[edge_mesh::Mesh],
     mut stage: impl FnMut(
         usize,
         &[edge_3mf::Body],
-        &[edge_3mf::Painted],
+        [&[edge_3mf::Painted]; 2],
         &[edge_mesh::Mesh],
         &[usize],
     ) -> Result<ObjectStage, Failure>,
@@ -919,14 +919,19 @@ pub(crate) fn slice_groups(
                 )
             })
     };
-    let mut painted_group = Vec::with_capacity(painted.len());
-    for object in painted {
+    let group_of_painted = |object: &edge_3mf::Painted| -> Result<usize, Failure> {
         let own = bounds_of(&mut object.parts.iter());
         let place = objects
             .iter()
             .position(|mesh| own.is_some() && mesh.bounds() == own)
-            .ok_or("colour painted on an object that cannot be told among objects of their own layer heights: not done")?;
-        painted_group.push(layering.group_of.get(place).copied().unwrap_or(0));
+            .ok_or("paint on an object that cannot be told among objects of their own layer heights: not done")?;
+        Ok(layering.group_of.get(place).copied().unwrap_or(0))
+    };
+    let mut painted_group = [Vec::new(), Vec::new()];
+    for (groups, painted) in painted_group.iter_mut().zip(painted) {
+        for object in painted {
+            groups.push(group_of_painted(object)?);
+        }
     }
     let mut stages: Vec<ObjectStage> = Vec::new();
     for group in 0..=layering.groups.len() {
@@ -937,17 +942,25 @@ pub(crate) fn slice_groups(
         if mine.is_empty() {
             continue;
         }
-        let mine_painted: Vec<edge_3mf::Painted> = (painted.iter().zip(&painted_group))
-            .filter(|(_, at)| **at == group)
-            .map(|(object, _)| object.clone())
-            .collect();
+        let mine_painted: [Vec<edge_3mf::Painted>; 2] = std::array::from_fn(|kind| {
+            (painted[kind].iter().zip(&painted_group[kind]))
+                .filter(|(_, at)| **at == group)
+                .map(|(object, _)| object.clone())
+                .collect()
+        });
         let places: Vec<usize> = (0..objects.len())
             .filter(|place| layering.group_of.get(*place).copied().unwrap_or(0) == group)
             .collect();
         let mine_objects: Vec<edge_mesh::Mesh> = (places.iter())
             .map(|place| objects[*place].clone())
             .collect();
-        let mut made = stage(group, &mine, &mine_painted, &mine_objects, &places)?;
+        let mut made = stage(
+            group,
+            &mine,
+            [&mine_painted[0], &mine_painted[1]],
+            &mine_objects,
+            &places,
+        )?;
         // Which group each support line is laid by, and each object's
         // first layer is made up for.
         made.support_group = (made.supports.iter())
@@ -1238,6 +1251,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     };
     let quality_notes = notes(|stage| &stage.quality_notes);
     let size_notes = notes(|stage| &stage.size_notes);
+    let laying_remarks = notes(|stage| &stage.laying_remarks);
     let ironing_notes = notes(|stage| &stage.ironing_notes);
     let paint_notes = notes(|stage| &stage.paint_notes);
     let code_notes = notes(|stage| &stage.code_notes);
@@ -1342,6 +1356,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         object_filaments,
         quality_notes,
         size_notes,
+        laying_remarks,
         ironing_notes,
         paint_notes,
         code_notes,

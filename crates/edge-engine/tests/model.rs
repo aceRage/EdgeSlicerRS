@@ -69,7 +69,6 @@ fn same(a: &Loaded, b: &Loaded) {
         assert_eq!(bits(one), bits(other));
     }
     assert_eq!(a.settings.is_some(), b.settings.is_some());
-    assert_eq!(a.unread_paint, b.unread_paint);
     assert_eq!(a.plate, b.plate);
     assert_eq!(a.first_layer_sequence, b.first_layer_sequence);
     assert_eq!(a.bounds, b.bounds);

@@ -45,6 +45,7 @@ mod model;
 mod names;
 mod neighbours;
 mod nozzle_edits;
+mod nozzle_features;
 mod nozzle_process;
 mod nozzle_set;
 mod octrees;

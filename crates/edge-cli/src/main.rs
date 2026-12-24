@@ -928,6 +928,15 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
             dense.map(ExtrusionPath::length_mm).sum::<f64>() / 1e3,
             lines().map(ExtrusionPath::volume_mm3).sum::<f64>() / 1e3,
         );
+        let ironing = || lines().filter(|line| line.role == Role::SupportIroning);
+        if ironing().next().is_some() {
+            println!(
+                "tops of supports ironed with {} line(s), {:.2} m, {:.3} cm³",
+                ironing().count(),
+                ironing().map(ExtrusionPath::length_mm).sum::<f64>() / 1e3,
+                ironing().map(ExtrusionPath::volume_mm3).sum::<f64>() / 1e3,
+            );
+        }
     }
     let skirt_loops = sliced.skirt_loops;
     if let Some(first) = sliced.around.first().filter(|first| !first.is_empty()) {
@@ -1108,6 +1117,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
                 sliced: &sliced,
                 gcode: &gcode.text,
                 seconds: summary.seconds,
+                first_layer_seconds: summary.first_layer_seconds,
                 // The model's id from the vendor's files, where profiles
                 // are given (`--profiles` or EDGE_PROFILES).
                 printer_model_id: args.profiles.profiles.as_ref().and_then(|dir| {

@@ -18,44 +18,42 @@ use rayon::prelude::*;
 /// (`interlocking_beam`) is read then, and the notes are only of use
 /// then.
 ///
-/// Besides, whether each filament's share is to be a shell of its own
-/// (`PrintObject::has_bounded_paint_depth` with
-/// `paint_depth_solid_interfaces`): so with a bounded depth on a painted
-/// plate, unless the setting is off.
-///
-/// The widths a bounded depth is worked out from are the plate's walls.
-/// The reference takes the widest band over an object's regions (and the
-/// narrowest inner wall for the notch), which differ where a region sets
-/// its own line widths or a painted filament has a nozzle of another
-/// size; here every region has the plate's.
+/// `others` are the settings and the outer and inner walls of the other
+/// regions the painted object has. The widest band and the widest outer
+/// wall any region has hold for the whole object, and the notch goes by the
+/// narrowest inner wall. What is too small to print goes by the region
+/// that asks for most; the reference takes the region made last, whichever
+/// that is (`compute_layer_color_stat`).
 pub(crate) fn settings(
     settings: &Settings,
-    outer: &Flow,
-    inner: &Flow,
+    (outer, inner): (&Flow, &Flow),
+    others: &[(&Settings, Flow, Flow)],
     classic: bool,
     painted: bool,
-) -> Result<(PaintSettings, bool, Vec<String>), ConfigError> {
+) -> Result<Asked, ConfigError> {
     let mut notes = Vec::new();
-    // The shells behind a top and above a bottom face: a count and a
-    // thickness, the larger taken face by face over the layers as they
-    // lie (`compute_layer_color_stat`, `effective_shell_layers_by_thickness`).
-    let shell = |count_key: &str, key: &str, default: i64| -> Result<Shell, ConfigError> {
-        Ok(Shell {
-            layers: settings.integer(count_key)?.unwrap_or(default).max(0) as usize,
-            thickness: settings.float(key)?.unwrap_or(0.0),
-        })
+    let (top, bottom) = shells([settings])?;
+    let regions = || {
+        std::iter::once((settings, outer, inner))
+            .chain((others.iter()).map(|(settings, outer, inner)| (*settings, outer, inner)))
     };
-    let top = shell("top_shell_layers", "top_shell_thickness", 4)?;
-    let bottom = shell("bottom_shell_layers", "bottom_shell_thickness", 3)?;
-    let gaps_filled = settings
-        .floats("gap_infill_speed")?
-        .and_then(|speeds| speeds.first().copied().flatten())
-        .is_none_or(|speed| speed > 0.0);
-    let small = if gaps_filled {
-        0.25 * outer.width
-    } else {
-        0.5 * (outer.width + 0.7 * outer.spacing)
-    };
+    let (mut gaps_filled, mut small) = (true, 0.0_f64);
+    let mut widest = outer;
+    for (settings, outer, _) in regions() {
+        let fills = settings
+            .floats("gap_infill_speed")?
+            .and_then(|speeds| speeds.first().copied().flatten())
+            .is_none_or(|speed| speed > 0.0);
+        gaps_filled &= fills;
+        small = small.max(if fills {
+            0.25 * outer.width
+        } else {
+            0.5 * (outer.width + 0.7 * outer.spacing)
+        });
+        if outer.width > widest.width {
+            widest = outer;
+        }
+    }
 
     // How deep a colour reaches (`multi_material_segmentation_by_painting`).
     let mode_text = settings.text("paint_depth_mode").unwrap_or("unlimited");
@@ -77,15 +75,23 @@ pub(crate) fn settings(
         .flag("paint_depth_solid_interfaces")?
         .unwrap_or(true);
     let infill_override = settings.flag("paint_infill_override")?.unwrap_or(true);
-    let (outer_width, outer_spacing, inner_spacing) = (
-        outer.width as f32,
-        outer.spacing as f32,
-        inner.spacing as f32,
+    let mut band = 0.0_f32;
+    let (outer_width, wall_stack) = (
+        widest.width as f32,
+        widest.width as f32 + widest.spacing as f32,
     );
-    let mut band = depth::band_mm(mode, walls, mm, outer_width, outer_spacing, inner_spacing);
-    let wall_stack = outer_width + outer_spacing;
-    if classic {
-        band = depth::band_classic_floor_mm(band, outer_width, outer_spacing);
+    let mut inner_spacing = 0.0_f32;
+    for (_, outer, inner) in regions() {
+        let (width, spacing) = (outer.width as f32, outer.spacing as f32);
+        let inner = inner.spacing as f32;
+        let mut theirs = depth::band_mm(mode, walls, mm, width, spacing, inner);
+        if classic {
+            theirs = depth::band_classic_floor_mm(theirs, width, spacing);
+        }
+        band = band.max(theirs);
+        if inner > 0.0 && (inner_spacing <= 0.0 || inner < inner_spacing) {
+            inner_spacing = inner;
+        }
     }
     let mut interlocking = if mode == depth::Mode::Unlimited {
         0.0
@@ -103,30 +109,12 @@ pub(crate) fn settings(
                 .to_owned(),
         );
     }
-    if painted && bounded && !infill_override {
-        notes.push(
-            "paint_infill_override \"0\": sparse infill within a bounded paint depth is printed in the painted filament, as with \"1\""
-                .to_owned(),
-        );
-    }
-    if painted {
-        for key in [
-            "top_color_penetration_layers",
-            "bottom_color_penetration_layers",
-        ] {
-            if settings.integer(key)?.is_some_and(|layers| layers > 0) {
-                notes.push(format!(
-                    "{key}: paint on a face goes through the shell layers behind it"
-                ));
-            }
-        }
-    }
-    Ok((
-        PaintSettings {
+    Ok(Asked {
+        paint: PaintSettings {
             top,
             bottom,
-            wall_width: outer.scaled_width(),
-            wall_spacing: outer.scaled_spacing(),
+            wall_width: widest.scaled_width(),
+            wall_spacing: widest.scaled_spacing(),
             small: edge_geom::scaled(small),
             gaps_filled,
             classic,
@@ -141,9 +129,76 @@ pub(crate) fn settings(
                 beam,
             },
         },
-        painted && bounded && solid_interfaces,
+        shells_apart: painted && bounded && solid_interfaces,
+        fills: infill_override || !bounded,
         notes,
-    ))
+    })
+}
+
+/// What an object's settings ask of the colours painted on it.
+pub(crate) struct Asked {
+    pub(crate) paint: PaintSettings,
+    /// Whether each filament's share is to be a shell of its own
+    /// (`PrintObject::has_bounded_paint_depth` with
+    /// `paint_depth_solid_interfaces`): so with a bounded depth, unless the
+    /// setting is off.
+    pub(crate) shells_apart: bool,
+    /// Whether paint colours the sparse infill behind it: always with an
+    /// unlimited depth, and else unless `paint_infill_override` is off
+    /// (PrintApply.cpp `paint_sparse_infill`).
+    pub(crate) fills: bool,
+    pub(crate) notes: Vec<String>,
+}
+
+/// The shells behind a top and above a bottom face that paint is carried
+/// through on an object with `regions`: a count and a thickness, the larger
+/// taken face by face over the layers as they lie
+/// (`compute_layer_color_stat`, `effective_shell_layers_by_thickness`), or
+/// the layers asked for with `top_color_penetration_layers` and
+/// `bottom_color_penetration_layers`. The most any region asks for holds
+/// for the whole object; the reference takes the most of the regions that
+/// have something on the layer.
+pub(crate) fn shells<'a>(
+    regions: impl IntoIterator<Item = &'a Settings>,
+) -> Result<(Shell, Shell), ConfigError> {
+    let (mut top, mut bottom) = (Shell::default(), Shell::default());
+    for settings in regions {
+        let lay = |most: &mut Shell, keys: [&str; 3], default: i64| -> Result<(), ConfigError> {
+            let [through, layers, thickness] = keys;
+            let through = settings.integer(through)?.unwrap_or(0);
+            if through > 0 {
+                most.penetration = most.penetration.max(through as usize);
+                return Ok(());
+            }
+            let layers = settings.integer(layers)?.unwrap_or(default).max(0);
+            let thick = settings.float(thickness)?.unwrap_or(0.0);
+            // No thickness makes a shell of a region that has none.
+            if layers > 0 {
+                most.layers = most.layers.max(layers as usize);
+                most.thickness = most.thickness.max(thick);
+            }
+            Ok(())
+        };
+        lay(
+            &mut top,
+            [
+                "top_color_penetration_layers",
+                "top_shell_layers",
+                "top_shell_thickness",
+            ],
+            4,
+        )?;
+        lay(
+            &mut bottom,
+            [
+                "bottom_color_penetration_layers",
+                "bottom_shell_layers",
+                "bottom_shell_thickness",
+            ],
+            3,
+        )?;
+    }
+    Ok((top, bottom))
 }
 
 /// A project saved before paint depth was a mode of its own kept it as
@@ -317,6 +372,10 @@ const PAINT_OPENING: edge_geom::Coord = 500;
 /// Ten times the reference's `EPSILON`, in scaled units.
 const PAINT_MERGE: edge_geom::Coord = 1_000;
 
+/// The region each colour goes to from each region it is painted over, by
+/// the two; a pair that is missing goes to the colour's filament's own.
+pub(crate) type Becomes = BTreeMap<(usize, usize), usize>;
+
 /// Gives the painted areas of a layer to the filaments they are painted
 /// for, and takes them from whichever had them: `painted` holds each
 /// painted object's areas in turn. A layer that was all one filament's,
@@ -328,12 +387,12 @@ const PAINT_MERGE: edge_geom::Coord = 1_000;
 /// `apply_mm_segmentation`). Painted areas are cut to the layer, whose
 /// parts are each closed by themselves (`edge_slice`), so a crack between
 /// two parts stays a crack when paint makes both sides one filament, and
-/// is walled round, as in the reference. A colour goes to the region that
-/// the map beside its object's areas has for it, or else to its filament's
-/// own.
+/// is walled round, as in the reference. A colour goes, from each region it
+/// is painted over, to the region the map beside its object's areas has for
+/// the two, or else to its filament's own.
 pub(crate) fn apply(
     layer: &mut LayerRegions,
-    painted: &[(&[Share], &BTreeMap<usize, usize>)],
+    painted: &[(&[Share], &Becomes)],
     base: usize,
 ) -> Result<(), ClipError> {
     let regions = layer.regions.clone();
@@ -342,26 +401,53 @@ pub(crate) fn apply(
             *shares = vec![(base, regions.clone())];
         }
         let mut by_filament: BTreeMap<usize, Vec<ExPolygon>> = shares.drain(..).collect();
+        let had = by_filament.clone();
         // What each filament keeps of what it had, and what it is given.
         let mut given: BTreeMap<usize, Vec<ExPolygon>> = BTreeMap::new();
         let shared = (painted.iter())
             .flat_map(|(shares, becomes)| shares.iter().map(move |share| (share, *becomes)));
         for ((colour, area), becomes) in shared {
             let colour = usize::from(*colour);
-            let colour = becomes.get(&colour).copied().unwrap_or(colour);
             let area = edge_clip::intersection(area, &regions)?;
             if area.is_empty() {
                 continue;
             }
-            for (_, own) in by_filament.iter_mut().filter(|(is, _)| **is != colour) {
+            // Where each region it is painted over sends it. One place for
+            // all, as nearly always, takes the area whole.
+            let mut goes: BTreeMap<usize, Vec<ExPolygon>> = BTreeMap::new();
+            let mut stays = false;
+            for (under, had) in &had {
+                let to = becomes.get(&(*under, colour)).copied();
+                // What the paint does not change is left alone.
+                if to == Some(*under) {
+                    stays = true;
+                    continue;
+                }
+                let to = to.unwrap_or(colour);
+                let own = edge_clip::intersection(&area, had)?;
+                if !own.is_empty() {
+                    goes.entry(to).or_default().extend(own);
+                }
+            }
+            let goes = match goes.len() {
+                0 => continue,
+                1 if !stays => goes.into_keys().map(|to| (to, area.clone())).collect(),
+                _ => goes,
+            };
+            let whole = (goes.len() == 1)
+                .then(|| goes.keys().next().copied())
+                .flatten();
+            for (_, own) in given.iter_mut().filter(|(is, _)| Some(**is) != whole) {
                 *own = edge_clip::difference(own, &area)?;
             }
-            for (_, own) in given.iter_mut().filter(|(is, _)| **is != colour) {
-                *own = edge_clip::difference(own, &area)?;
+            for (to, area) in goes {
+                for (_, own) in by_filament.iter_mut().filter(|(is, _)| **is != to) {
+                    *own = edge_clip::difference(own, &area)?;
+                }
+                let own = given.entry(to).or_default();
+                own.extend(area);
+                *own = edge_clip::union_ex(own)?;
             }
-            let own = given.entry(colour).or_default();
-            own.extend(area);
-            *own = edge_clip::union_ex(own)?;
         }
         // What is left of a filament's own once paint is taken out of it
         // is opened by 5 `EPSILON`, as the reference filters it: the
@@ -534,25 +620,21 @@ mod tests {
     }
 
     fn read(json: &str, classic: bool, painted: bool) -> (PaintSettings, Vec<String>) {
-        let (paint, _, notes) = read_all(json, classic, painted).unwrap();
-        (paint, notes)
+        let asked = read_all(json, classic, painted);
+        (asked.paint, asked.notes)
     }
 
-    fn read_all(
-        json: &str,
-        classic: bool,
-        painted: bool,
-    ) -> Option<(PaintSettings, bool, Vec<String>)> {
+    fn read_all(json: &str, classic: bool, painted: bool) -> Asked {
         let outer = Flow::new(0.45, 0.1, 0.4).unwrap();
         let inner = Flow::new(0.45, 0.1, 0.4).unwrap();
         settings(
             &Settings::from_json(json).unwrap(),
-            &outer,
-            &inner,
+            (&outer, &inner),
+            &[],
             classic,
             painted,
         )
-        .ok()
+        .unwrap()
     }
 
     #[test]
@@ -564,7 +646,7 @@ mod tests {
             true,
         );
         assert_eq!((paint.top.layers, paint.top.thickness), (5, 1.4));
-        assert_eq!((paint.bottom.layers, paint.bottom.thickness), (0, 1.0));
+        assert_eq!((paint.bottom.layers, paint.bottom.thickness), (0, 0.0));
         assert_eq!(paint.small, edge_geom::scaled(0.1125));
         assert!(paint.gaps_filled);
         assert!(!paint.depth.bounded());
@@ -610,9 +692,33 @@ mod tests {
         assert!((f64::from(paint.depth.wall_stack) - 0.87854).abs() < 1e-5);
         assert!((f64::from(paint.depth.min_claim_width) - 0.45).abs() < 1e-6);
         assert!(notes.is_empty(), "{notes:?}");
+        // A region of the object with wider walls takes the band and what is
+        // too small further, whichever comes first; the notch stays with the
+        // narrower inner wall.
+        let walls = |width: f64| Flow::new(width, 0.1, 0.4).unwrap();
+        let (narrow, wide) = (walls(0.45), walls(0.7));
+        let own = Settings::from_json(
+            r#"{"paint_depth_mode": "walls", "paint_depth_walls": "3",
+                "mmu_segmented_region_interlocking_depth": "9"}"#,
+        )
+        .unwrap();
+        let of = |first: &Flow, other: &Flow| {
+            settings(&own, (first, first), &[(&own, *other, *other)], false, true)
+                .unwrap()
+                .paint
+        };
+        let (paint, turned) = (of(&narrow, &wide), of(&wide, &narrow));
+        assert_eq!(paint, turned);
+        let of_wide = 3.25 * wide.spacing + 2.0 * (wide.width - wide.spacing);
+        assert!((f64::from(paint.depth.band) - of_wide).abs() < 1e-5);
+        let notch = 0.25 * narrow.spacing;
+        assert!((f64::from(paint.depth.interlocking) - notch).abs() < 1e-6);
+        assert!((f64::from(paint.depth.min_claim_width) - 0.7).abs() < 1e-6);
+        assert_eq!(paint.small, edge_geom::scaled(0.175));
+        assert_eq!(paint.wall_width, wide.scaled_width());
         // Solid interfaces are forced with a bounded depth on paint, unless
         // turned off; never with an unlimited one.
-        let forced = |json: &str, painted: bool| read_all(json, false, painted).unwrap().1;
+        let forced = |json: &str, painted: bool| read_all(json, false, painted).shells_apart;
         assert!(forced(r#"{"paint_depth_mode": "walls"}"#, true));
         assert!(!forced(r#"{"paint_depth_mode": "walls"}"#, false));
         assert!(!forced(
@@ -640,8 +746,42 @@ mod tests {
         );
         assert_eq!(paint.depth.band, 3.0);
         assert_eq!(paint.depth.interlocking, 0.5);
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].starts_with("paint_infill_override"));
+        assert!(notes.is_empty(), "{notes:?}");
+        // The fill behind the paint follows it, but where that is turned
+        // off with a depth.
+        let fills = |json: &str| read_all(json, false, true).fills;
+        assert!(fills(r#"{}"#));
+        assert!(fills(r#"{"paint_infill_override": "0"}"#));
+        assert!(fills(r#"{"paint_depth_mode": "walls"}"#));
+        assert!(!fills(
+            r#"{"paint_depth_mode": "walls", "paint_infill_override": "0"}"#
+        ));
+    }
+
+    #[test]
+    fn paint_goes_through_the_most_layers_a_region_asks_for() {
+        let of = |regions: &[&str]| {
+            let regions: Vec<Settings> = (regions.iter())
+                .map(|json| Settings::from_json(json).unwrap())
+                .collect();
+            shells(&regions).unwrap()
+        };
+        let shell = |layers, thickness, penetration| Shell {
+            layers,
+            thickness,
+            penetration,
+        };
+        let five = r#"{"top_shell_layers": "5", "top_shell_thickness": "0.8",
+            "bottom_shell_layers": "0", "bottom_shell_thickness": "2"}"#;
+        assert_eq!(of(&[five]), (shell(5, 0.8, 0), shell(0, 0.0, 0)));
+        // Layers of its own stand in the shell's place, more or fewer, and
+        // where there is no shell.
+        let own = r#"{"top_shell_layers": "5", "top_shell_thickness": "0.8",
+            "top_color_penetration_layers": "3", "bottom_shell_layers": "0",
+            "bottom_color_penetration_layers": "2"}"#;
+        assert_eq!(of(&[own]), (shell(0, 0.0, 3), shell(0, 0.0, 2)));
+        // Beside a region that has none, its shell counts too.
+        assert_eq!(of(&[five, own]), (shell(5, 0.8, 3), shell(0, 0.0, 2)));
     }
 
     #[test]
@@ -664,5 +804,43 @@ mod tests {
         .unwrap();
         migrate_legacy_depth(&mut set);
         assert_eq!(set.text("paint_depth_mode"), Some("walls"));
+    }
+
+    #[test]
+    fn a_colour_goes_where_each_region_under_it_sends_it() {
+        // Three regions side by side, all under one strip of colour 2: the
+        // first gives it to a region of its own, the second overrides it,
+        // the third has nothing to say.
+        let layer = || LayerRegions {
+            z: 0.1,
+            regions: block(0.0, 9.0),
+            by_filament: vec![
+                (1, block(6.0, 9.0)),
+                (70, block(0.0, 3.0)),
+                (71, block(3.0, 6.0)),
+            ],
+            cut_by_filament: Vec::new(),
+            open_chains: 0,
+        };
+        let becomes = Becomes::from([((70, 2), 80), ((71, 2), 71)]);
+        let paint = [(2_u8, block(0.0, 9.0))];
+        let mut painted = layer();
+        apply(&mut painted, &[(&paint, &becomes)], 1).unwrap();
+        let by: Vec<usize> = painted.by_filament.iter().map(|(key, _)| *key).collect();
+        assert_eq!(by, [2, 71, 80]);
+        let area = |of: usize| -> f64 {
+            (painted.by_filament.iter())
+                .filter(|(key, _)| *key == of)
+                .flat_map(|(_, own)| own.iter().map(ExPolygon::area_mm2))
+                .sum()
+        };
+        let whole: f64 = block(0.0, 3.0).iter().map(ExPolygon::area_mm2).sum();
+        for key in by {
+            assert!(
+                (area(key) - whole).abs() < 1e-3 * whole,
+                "{key}: {}",
+                area(key)
+            );
+        }
     }
 }

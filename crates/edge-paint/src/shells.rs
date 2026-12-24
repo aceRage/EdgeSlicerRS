@@ -249,7 +249,8 @@ pub(crate) fn faces(
     let none = || vec![vec![Vec::new(); colours]; count];
     let depth = &settings.depth;
     let bounded = depth.bounded();
-    if settings.top.layers == 0 && settings.bottom.layers == 0 {
+    let claims = |shell: crate::Shell| shell.layers > 0 || shell.penetration > 0;
+    if !claims(settings.top) && !claims(settings.bottom) {
         return Ok(Faces {
             claims: none(),
             legacy: bounded.then(none),
@@ -282,7 +283,7 @@ pub(crate) fn faces(
     let mut carried = [none(), none()];
     for up in [true, false] {
         let shell = if up { settings.top } else { settings.bottom };
-        if shell.layers == 0 {
+        if !claims(shell) {
             continue;
         }
         let shown = shown(outlines, planes, facets, colours, up)?;
@@ -307,11 +308,15 @@ pub(crate) fn faces(
                         let shell_layers =
                             shell_layers(z, layer, up, shell.layers, shell.thickness);
                         let deep = normal && colour > 0;
-                        let descent = if deep {
+                        let descent = if deep && shell.layers > 0 {
                             shell_layers.max(shell_layers_of(z, layer, up, depth.normal))
                         } else {
                             shell_layers
-                        };
+                        }
+                        .max(shell.penetration);
+                        // Colour carried through a number of layers of its
+                        // own is all shell (`compute_layer_color_stat`).
+                        let shell_layers = shell_layers.max(shell.penetration);
                         // The layer next to the face, beyond it, grown by a
                         // wall stack.
                         let beyond = if up {

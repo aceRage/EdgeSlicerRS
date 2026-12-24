@@ -44,10 +44,12 @@ fn settings(top_layers: usize, bottom_layers: usize) -> PaintSettings {
         top: Shell {
             layers: top_layers,
             thickness: 0.0,
+            penetration: 0,
         },
         bottom: Shell {
             layers: bottom_layers,
             thickness: 0.0,
+            penetration: 0,
         },
         wall_width: scaled(0.5),
         wall_spacing: scaled(0.5),
@@ -189,4 +191,31 @@ fn a_face_wins_over_the_sides_on_the_layers_it_reaches() {
     assert_eq!(painted[1], [(1, 36.0)]);
     // Between the two the sides have everything.
     assert_eq!(painted[4], [(1, 100.0)]);
+}
+
+/// What fuzzy skin painted on covers (`fuzzy_skin_segmentation_by_painting`):
+/// the sides alone, as deep as it is told.
+#[test]
+fn paint_on_the_sides_alone_is_a_band_along_them() {
+    let (outlines, planes) = layers();
+    let outlines: Vec<&[ExPolygon]> = outlines.iter().map(Vec::as_slice).collect();
+    let on = |painted: usize| {
+        let facets = block([0.0; 3], [10.0, 10.0, 2.0], |side| {
+            u8::from(side == painted)
+        });
+        segment_sides(&outlines, &planes, &facets, 0.5).unwrap()
+    };
+    let one = on(1);
+    assert_eq!(one.len(), 10);
+    for layer in &one {
+        // A trapezium along the side: at each end the corner is halved
+        // between it and the side beside it.
+        let area: f64 = layer.iter().map(ExPolygon::area_mm2).sum();
+        assert!((area - (10.0 * 0.5 - 0.5 * 0.5)).abs() < 0.02, "{area}");
+        let near = (layer.iter().flat_map(|piece| &piece.contour.points))
+            .all(|at| edge_geom::unscaled(at.x) > 9.499);
+        assert!(near);
+    }
+    // A top painted is no side.
+    assert!(on(5).iter().all(Vec::is_empty));
 }

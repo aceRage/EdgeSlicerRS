@@ -19,6 +19,9 @@ pub(crate) struct Speeds {
     pub(crate) layer: u8,
     /// For bridges and overhangs, where that is more than the layer's.
     pub(crate) over_air: Option<u8>,
+    /// For bridges over sparse fill: their own (`internal_bridge_fan_speed`),
+    /// more than the layer's or less, or else what bridges get.
+    pub(crate) over_fill: Option<u8>,
     /// Each auxiliary fan's `P` and speed.
     pub(crate) auxiliary: Vec<(u8, u8)>,
     /// How many seconds ahead of an overhang its speed is set.
@@ -40,15 +43,22 @@ impl Speeds {
             off_layers: s.close_fan_the_first_x_layers,
             full_speed_layer: s.full_fan_speed_layer,
             keep_running: s.reduce_fan_stop_start_freq,
+            first_speed: s.initial_layer_fan_speed,
         };
         let speed = cooling::pwm(fan.percent(layer, seconds));
+        // CoolingBuffer.cpp `overhang_fan_control`.
+        let over_air = (s.overhang_fan)
+            .and_then(|wanted| fan.overhang_percent(layer, wanted.speed))
+            .map(cooling::pwm)
+            .filter(|over_air| *over_air > speed);
         Self {
             layer: speed,
-            // CoolingBuffer.cpp `overhang_fan_control`.
-            over_air: (s.overhang_fan)
-                .and_then(|wanted| fan.overhang_percent(layer, wanted.speed))
-                .map(cooling::pwm)
-                .filter(|over_air| *over_air > speed),
+            over_air,
+            // `internal_bridge_fan_control`: as it is, off the ramp.
+            over_fill: match s.internal_bridge_fan_speed {
+                Some(own) => fan.by_role(layer).then(|| cooling::pwm(own)),
+                None => over_air,
+            },
             auxiliary: (s.auxiliary_fans.iter())
                 .map(|fan| (fan.index, cooling::auxiliary_pwm(fan.percent(layer))))
                 .collect(),
@@ -59,7 +69,7 @@ impl Speeds {
     }
 }
 
-/// The layer speeds last written, none for a fan whose speed is not known.
+/// The speeds last written, none for a fan whose speed is not known.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Running {
     part: Option<u8>,
@@ -96,6 +106,17 @@ fn tells_the_fan(line: &[u8]) -> bool {
         || line.starts_with(RESUME_FAN_MARK)
 }
 
+/// Whether a line of G-code lays plastic on its way.
+fn lays(line: &[u8]) -> bool {
+    let words = || line.split(|byte| byte.is_ascii_whitespace());
+    let moves = matches!(words().next(), Some(b"G0" | b"G1" | b"G2" | b"G3"));
+    moves
+        && words().any(|word| matches!(word.first(), Some(b'X' | b'Y')))
+        && words().any(|word| {
+            (word.strip_prefix(b"E")).is_some_and(|by| !by.is_empty() && !by.starts_with(b"-"))
+        })
+}
+
 fn part(out: &mut Vec<u8>, speed: u8, floor: u8) {
     let speed = cooling::floored(speed, floor);
     out.extend_from_slice(format!("M106 S{speed}\n").as_bytes());
@@ -127,11 +148,13 @@ fn raised_early(
 ) -> Vec<usize> {
     let mut found = Vec::new();
     let (mut tool, mut early) = (tools.first, speeds(tools.first).early);
+    // Not while a bridge over fill has the fan (`role_fan_active`).
+    let mut over_fill = false;
     // Since when nothing told the fan, and the time to each line since.
     let mut since = 0;
     let mut elapsed = vec![0.0];
     for (index, line) in lines.iter().enumerate() {
-        if *line == FAN_OVER_AIR && early > 0.0 {
+        if *line == FAN_OVER_AIR && early > 0.0 && !over_fill {
             let now = elapsed[index - since];
             let ahead = elapsed.partition_point(|at| now - at > early);
             if since + ahead < index {
@@ -145,6 +168,7 @@ fn raised_early(
         }
         if taken_up.is_some() || tells_the_fan(line) {
             since = index + 1;
+            over_fill = *line == FAN_OVER_FILL;
             elapsed.clear();
             elapsed.push(0.0);
         } else {
@@ -158,6 +182,8 @@ fn raised_early(
 /// Writes the fan commands of a layer's text: ahead of it and of a change
 /// of filament what is new, after a change everything again, as its G-code
 /// may have touched the fans, and in between where the writer left a mark.
+/// What is over air at the end of the layer leaves the fan where it is: the
+/// next layer says its own speed.
 /// `times` are the seconds each line takes, needed for the early start.
 pub(crate) fn settle(
     text: &[u8],
@@ -174,13 +200,15 @@ pub(crate) fn settle(
     }
     .into_iter()
     .peekable();
+    // The reference goes back to the layer's speed at the next line laid
+    // (GCode.cpp `_extrude`), and after the last there is none.
+    let last_laid = lines.iter().rposition(|line| lays(line));
     let mut out = Vec::with_capacity(text.len() + 256);
     let mut tool = tools.first;
     let mut now = speeds(tool);
-    let mut change = |out: &mut Vec<u8>, now: &Speeds| {
-        if running.part != Some(now.layer) {
+    let mut change = |out: &mut Vec<u8>, now: &Speeds, told: Option<u8>| {
+        if told != Some(now.layer) {
             part(out, now.layer, now.floor);
-            running.part = Some(now.layer);
         }
         for fan in &now.auxiliary {
             if !running.auxiliary.contains(fan) {
@@ -189,7 +217,10 @@ pub(crate) fn settle(
         }
         running.auxiliary.clone_from(&now.auxiliary);
     };
-    change(&mut out, &now);
+    let before = running.part;
+    change(&mut out, &now, before);
+    // What the fan was last told of these.
+    let mut told = now.layer;
     // Raised for an overhang that has not begun yet.
     let mut waiting = false;
     for (index, line) in lines.iter().enumerate() {
@@ -197,17 +228,23 @@ pub(crate) fn settle(
             && let Some(speed) = now.over_air
         {
             part(&mut out, speed, now.floor);
+            told = speed;
             waiting = true;
         }
-        if *line == FAN_OVER_AIR || *line == FAN_OVER_FILL {
-            if let Some(speed) = now.over_air.filter(|_| !waiting) {
+        if *line == FAN_OVER_AIR || *line == FAN_OVER_FILL || *line == FAN_AS_LAYER {
+            let own = match *line {
+                FAN_OVER_AIR => now.over_air,
+                FAN_OVER_FILL => now.over_fill,
+                _ => None,
+            };
+            let speed = own.unwrap_or(now.layer);
+            // Said only where it is another (Orca #15158).
+            let left_on = *line == FAN_AS_LAYER && last_laid.is_none_or(|last| last < index);
+            if speed != told && !left_on {
                 part(&mut out, speed, now.floor);
+                told = speed;
             }
             waiting = false;
-        } else if *line == FAN_AS_LAYER {
-            if now.over_air.is_some() {
-                part(&mut out, now.layer, now.floor);
-            }
         } else if let Some(marked) = line.strip_prefix(FAN_IRONING) {
             // Nothing where ironing's speed is the layer's.
             let marked = String::from_utf8_lossy(marked);
@@ -222,12 +259,14 @@ pub(crate) fn settle(
                 auxiliary(&mut out, *fan);
             }
             part(&mut out, now.layer, now.floor);
+            told = now.layer;
         } else {
             let taken_up = tools.taken_up(line).filter(|taken| *taken != tool);
             if let Some(taken) = taken_up {
                 tool = taken;
                 now = speeds(tool);
-                change(&mut out, &now);
+                change(&mut out, &now, Some(told));
+                told = now.layer;
             }
             out.extend_from_slice(line);
             if taken_up.is_some() {
@@ -243,6 +282,7 @@ pub(crate) fn settle(
             }
         }
     }
+    running.part = Some(told);
     out
 }
 
@@ -264,6 +304,7 @@ mod tests {
             Speeds {
                 layer: 100,
                 over_air: Some(255),
+                over_fill: Some(255),
                 auxiliary: vec![(2, 50), (10, 60)],
                 early: 2.0,
                 floor: 0,
@@ -272,6 +313,7 @@ mod tests {
             Speeds {
                 layer: 30,
                 over_air: None,
+                over_fill: Some(20),
                 auxiliary: vec![(2, 50), (10, 0)],
                 early: 0.0,
                 floor: 0,
@@ -331,6 +373,7 @@ mod tests {
         let speeds = |tool: usize| Speeds {
             layer: [255, 89, 0][tool],
             over_air: None,
+            over_fill: None,
             auxiliary: Vec::new(),
             early: 0.0,
             floor: 0,
@@ -361,9 +404,9 @@ mod tests {
             part: Some(100),
             auxiliary: vec![(2, 50), (10, 60)],
         };
-        let text = "G1 X1\nG1 X2\nG1 X3\nM624 A\nG1 X4\n;_FAN_OVER_AIR_ON\nG1 X5\n\
-            ;_FAN_OVER_AIR_OFF\nG1 X6\n;_FAN_OVER_AIR_ON\nG1 X7\n\
-            ;_FAN_OVER_AIR_OFF\nG1 X8\n;_FAN_OVER_FILL_ON\nG1 X9\n";
+        let text = "G1 X1 E1\nG1 X2 E1\nG1 X3 E1\nM624 A\nG1 X4 E1\n;_FAN_OVER_AIR_ON\nG1 X5 E1\n\
+            ;_FAN_OVER_AIR_OFF\nG1 X6 E1\n;_FAN_OVER_AIR_ON\nG1 X7 E1\n\
+            ;_FAN_OVER_AIR_OFF\nG1 X8 E1\n;_FAN_OVER_FILL_ON\nG1 X9 E1\n";
         // 1.5 s to go at X4, 2 at X3's start, 3 at X2's.
         let times = [
             5.0, 1.0, 0.5, 0.0, 1.5, 0.0, 5.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0,
@@ -371,26 +414,69 @@ mod tests {
         assert_eq!(
             settled(text, &times, &mut running),
             [
-                "G1 X1",
-                "G1 X2",
+                "G1 X1 E1",
+                "G1 X2 E1",
                 "M106 S255",
-                "G1 X3",
+                "G1 X3 E1",
                 // Again after the start of an object that may be skipped.
                 "M624 A",
                 "M106 S255",
-                "G1 X4",
-                "G1 X5",
+                "G1 X4 E1",
+                "G1 X5 E1",
                 "M106 S100",
                 // No earlier than the end of the one before.
                 "M106 S255",
-                "G1 X6",
-                "G1 X7",
+                "G1 X6 E1",
+                "G1 X7 E1",
                 // Not ahead of a bridge over fill.
                 "M106 S100",
-                "G1 X8",
+                "G1 X8 E1",
                 "M106 S255",
-                "G1 X9",
+                "G1 X9 E1",
             ]
+        );
+    }
+
+    /// CoolingBuffer.cpp `internal_bridge_fan_control`: a speed of its own
+    /// for bridges over sparse fill holds whether it is more than the
+    /// layer's or less, and is not said again where it is the same.
+    #[test]
+    fn bridges_over_fill_have_their_own_speed() {
+        let mut running = Running {
+            part: Some(30),
+            auxiliary: vec![(2, 50), (10, 0)],
+        };
+        let tools = Tools {
+            first: 1,
+            count: 2,
+            prefix: "T",
+        };
+        let text = b";_FAN_OVER_FILL_ON\nG1 X1 E1\n;_FAN_OVER_AIR_ON\nG1 X2 E1\n\
+            ;_FAN_OVER_FILL_ON\nG1 X3 E1\n;_FAN_OVER_AIR_OFF\nG1 X4 E1\n";
+        let out = settle(text, &[], tools, &mut running, &speeds);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            // Over air this filament has the layer's.
+            "M106 S20\nG1 X1 E1\nM106 S30\nG1 X2 E1\nM106 S20\nG1 X3 E1\nM106 S30\nG1 X4 E1\n"
+        );
+    }
+
+    /// GCode.cpp `_extrude` ends what is over air at the next line laid, so
+    /// at the end of a layer nothing does: the next one says its own speed.
+    #[test]
+    fn a_layer_that_ends_over_air_leaves_the_fan_on() {
+        let mut running = Running {
+            part: Some(100),
+            auxiliary: vec![(2, 50), (10, 60)],
+        };
+        let text = ";_FAN_OVER_AIR_ON\nG1 X1 E1\n;_FAN_OVER_AIR_OFF\nG1 X2 F600\nG1 X3 E-1\n";
+        assert_eq!(
+            settled(text, &[], &mut running),
+            ["M106 S255", "G1 X1 E1", "G1 X2 F600", "G1 X3 E-1"]
+        );
+        assert_eq!(
+            settled("G1 X4 E1\n", &[], &mut running),
+            ["M106 S100", "G1 X4 E1"]
         );
     }
 }

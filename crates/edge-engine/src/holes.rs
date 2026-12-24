@@ -558,13 +558,14 @@ mod tests {
             r#"{"circle_compensation_manual_offset": "x"}"#,
             r#"{"circle_compensation_manual_offset": ["0.1", "0.2"]}"#,
             r#"{"circle_compensation_speed": ["-1"]}"#,
-            r#"{"counter_coef_2": ["nil"]}"#,
             r#"{"hole_coef_3": ["0.2", "much"]}"#,
             r#"{"diameter_limit": ["wide"]}"#,
             r#"{"nozzle_diameter": ["0.4", "0"]}"#,
         ] {
             assert!(read(json).is_err(), "{json}");
         }
+        // A file's "nil" with nothing beside it leaves the default.
+        assert!(read(r#"{"counter_coef_2": ["nil"]}"#).is_ok());
         // Whether or not the option they go with is on.
         assert!(read(r#"{"hole_to_polyhole": "0", "hole_to_polyhole_max_edges": "2"}"#).is_err());
         // Three sides are allowed.

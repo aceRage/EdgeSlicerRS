@@ -401,16 +401,6 @@ impl Settings {
         let first_of = |key: &str, default: f64| -> Result<f64, ConfigError> {
             Ok(list(key)?.first().copied().flatten().unwrap_or(default))
         };
-        // Bambu Studio names some of the tower's settings its own way; its
-        // project is read under those names, which the reference takes over
-        // ours as it loads it (Format/BambuKeyAliases.cpp).
-        let alias = |ours: &'static str, theirs: &'static str| -> &'static str {
-            if config.text(theirs).is_some() {
-                theirs
-            } else {
-                ours
-            }
-        };
         let mut notes = Vec::new();
 
         let nozzles: Vec<Option<f64>> = list("nozzle_diameter")?;
@@ -426,20 +416,11 @@ impl Settings {
             None => 1.5,
         } as f32;
         let wall_gap = flag("wipe_tower_wall_gap", true)?;
-        let wall = match config.text(alias("wipe_tower_wall_type", "prime_tower_rib_wall")) {
-            Some("rib" | "1") => Wall::Ribs {
-                width: number(alias("wipe_tower_rib_width", "prime_tower_rib_width"), 8.0)? as f32,
-                extra: number(
-                    alias(
-                        "wipe_tower_extra_rib_length",
-                        "prime_tower_extra_rib_length",
-                    ),
-                    0.0,
-                )? as f32,
-                fillet: flag(
-                    alias("wipe_tower_fillet_wall", "prime_tower_fillet_wall"),
-                    true,
-                )?,
+        let wall = match config.text("wipe_tower_wall_type") {
+            Some("rib") => Wall::Ribs {
+                width: number("wipe_tower_rib_width", 8.0)? as f32,
+                extra: number("wipe_tower_extra_rib_length", 0.0)? as f32,
+                fillet: flag("wipe_tower_fillet_wall", true)?,
             },
             _ => Wall::Box,
         };
@@ -745,17 +726,10 @@ impl Settings {
             ironing_speed: number("prime_tower_ironing_speed", 10.0)? as f32 * 60.0,
             wall_gap,
             wall,
-            max_speed: number(
-                alias("wipe_tower_max_purge_speed", "prime_tower_max_speed"),
-                90.0,
-            )? as f32
-                * 60.0,
+            max_speed: number("wipe_tower_max_purge_speed", 90.0)? as f32 * 60.0,
             first_layer_speed,
             travel_speed: first_of("travel_speed", 120.0)? as f32,
-            first_layer_flow_ratio: number(
-                alias("bottom_solid_infill_flow_ratio", "initial_layer_flow_ratio"),
-                1.0,
-            )? as f32,
+            first_layer_flow_ratio: number("bottom_solid_infill_flow_ratio", 1.0)? as f32,
             prime_volume,
             prime_volume_mode,
             flush_multiplier: first_of("flush_multiplier", 1.0)? as f32,

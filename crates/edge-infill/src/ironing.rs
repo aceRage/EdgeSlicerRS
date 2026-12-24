@@ -186,9 +186,7 @@ impl IroningSettings {
         };
         let pattern = match settings.text("ironing_pattern") {
             None => defaults.pattern,
-            // "zig-zag" is how other slicers' files spell it
-            // (PrintConfig.cpp `handle_legacy`).
-            Some("rectilinear" | "zig-zag") => IroningPattern::Rectilinear,
+            Some("rectilinear") => IroningPattern::Rectilinear,
             Some("concentric") => IroningPattern::Concentric,
             Some(other) => {
                 return Err(ConfigError::BadValue {
@@ -811,7 +809,7 @@ pub fn iron_ramped(
 ///
 /// The lines lie on a grid through `origin`, half a spacing off it, as
 /// the reference aligns fill it does not fit to its area.
-fn rectilinear(
+pub(crate) fn rectilinear(
     area: &ExPolygon,
     spacing: f64,
     angle: f64,

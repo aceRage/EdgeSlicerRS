@@ -401,11 +401,7 @@ fn prepare_at(
         .unwrap_or(1);
     let mut remarks: Vec<String> = replaced.into_iter().map(str::to_owned).collect();
     remarks.extend(missing.unwrap_or_default());
-    for kind in &loaded.unread_paint {
-        remarks.push(format!(
-            "the project has {kind} painted on it, which is not followed: the settings alone decide"
-        ));
-    }
+    remarks.extend(loaded.unread.iter().cloned());
     if loaded.precise_seams {
         remarks.push(
             "the project has Precise Seam parts, which are not followed: their seams are placed as any other's, by seam_position"
@@ -668,6 +664,8 @@ fn prepare_at(
     // by default, so a model sliced with named presets comes out as the
     // same model in a project would.
     if settings.get("machine_start_gcode").is_some() {
+        // Before the table, which has one filament's colour.
+        edge_config::filaments::fill_colours(&mut settings);
         let mut complete = edge_config::reference_defaults().clone();
         complete.overlay(&settings);
         settings = complete;

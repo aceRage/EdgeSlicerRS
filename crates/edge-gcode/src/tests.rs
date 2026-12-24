@@ -2376,7 +2376,8 @@ fn a_ramped_lift_climbs_along_the_start_of_the_travel() {
 
     // The Z axis sets the pace when it is the slower one.
     let slow_z = PrintSettings {
-        z_speed: 2.0,
+        z_limit: Some(2.0),
+        first_layer_z_speed: 2.0,
         ..settings
     };
     let (text, _) = print(&one_layer(&far, &[0..1, 1..2], &[]), &slow_z);
@@ -2445,6 +2446,55 @@ fn a_spiral_lift_turns_once_and_needs_to_know_the_bed() {
         .nth(1)
         .unwrap();
     assert!(ramp.ends_with("Z0.800 F7200"), "{ramp}");
+}
+
+/// GCodeWriter.cpp `_spiral_travel_to_z`, `xyz_travel_speed`: the limit of
+/// the Z axis holds for the steps as they are written, of 17 and 18 um,
+/// and the turn keeps one speed.
+#[test]
+fn a_spiral_lift_keeps_within_the_z_axis_as_written() {
+    let far = [wall(0.0, 0.0, 10.0, 0), wall(50.0, 0.0, 10.0, 0)];
+    let settings = PrintSettings {
+        lift: Lift::Spiral,
+        bed: Some([-20.0, -20.0, 100.0, 100.0]),
+        travel_speed: 500.0,
+        first_layer_travel_speed: 500.0,
+        z_limit: Some(20.0),
+        ..basic()
+    };
+    let turn = |settings: &PrintSettings| -> Vec<[f64; 4]> {
+        let (text, _) = print(&one_layer(&far, &[0..1, 1..2], &[]), settings);
+        let mut feed = 0.0;
+        (from(&text, "G1 E-", 200)[1..].iter())
+            .take_while(|line| !line.starts_with("G1 X50.000"))
+            .map(|line| {
+                feed = word(line, 'F').unwrap_or(feed);
+                let [x, y, z] = ['X', 'Y', 'Z'].map(|axis| word(line, axis).unwrap());
+                [x, y, z, feed]
+            })
+            .collect()
+    };
+    let steps = turn(&settings);
+    let mut last = [0.0, 0.0, 0.2];
+    let mut most = f64::INFINITY;
+    for step in &steps {
+        let by = [0, 1, 2].map(|axis| step[axis] - last[axis]);
+        let length = by[0].hypot(by[1]).hypot(by[2]);
+        most = most.min(20.0 * length / by[2] * 60.0);
+        last = [step[0], step[1], step[2]];
+    }
+    assert!(most < 500.0 * 60.0, "{most}");
+    let feeds: Vec<f64> = steps.iter().map(|step| step[3]).collect();
+    assert!(
+        feeds.iter().all(|feed| *feed <= most && *feed > most - 2.0),
+        "{most} {feeds:?}"
+    );
+    // At `travel_speed_z` where that is less than the axis allows.
+    let slow = PrintSettings {
+        spiral_speed: Some(12.0),
+        ..settings
+    };
+    assert!(turn(&slow).iter().all(|step| step[3] == 720.0));
 }
 
 #[test]
@@ -5566,6 +5616,59 @@ fn bambu(templates: &[(&str, &str)]) -> PrintSettings {
     }
 }
 
+/// The note of the first layer's time counts from the start of the file to
+/// the second layer, the start G-code included (GCodeProcessor.cpp
+/// `get_first_layer_time`; Orca #17328), on every printer; the summary has
+/// the layer alone, for a sliced file's `first_layer_time`.
+#[test]
+fn the_first_layers_time_is_noted_with_the_start_before_it() {
+    let note = |text: &str| {
+        text.lines()
+            .find_map(|line| {
+                line.strip_prefix("; estimated first layer printing time (normal mode) = ")
+            })
+            .unwrap()
+            .to_owned()
+    };
+    for bambu_lab in [false, true] {
+        let with = |start: &str| {
+            let templates = [("start", start), ("end", "PRINT_END")];
+            let settings = PrintSettings {
+                limits: Some(edge_time::Limits {
+                    max_speed: [500.0, 500.0, 20.0, 30.0],
+                    max_acceleration: [500.0; 4],
+                    max_extruding: 500.0,
+                    max_travel: 500.0,
+                    jerk: [9.0, 9.0, 3.0, 3.0],
+                    ..edge_time::Limits::default()
+                }),
+                ..if bambu_lab {
+                    bambu(&templates)
+                } else {
+                    profile(&templates)
+                }
+            };
+            printed_with_summary(3, &settings)
+        };
+        let (text, waited) = with("G4 S600");
+        let (_, plain) = with("G4 S0");
+        // The layer alone: neither the ten minutes before it nor the
+        // layers after it.
+        let layer = plain.first_layer_seconds;
+        assert!(layer > 1.0 && layer < 0.5 * plain.seconds, "{layer}");
+        assert!((waited.first_layer_seconds - layer).abs() < 0.01);
+        // The note: both, but not the layers after it.
+        let whole = 600.0 + layer;
+        assert!(note(&text).starts_with("10m "), "{}", note(&text));
+        let noted: f64 = 600.0
+            + note(&text)[4..]
+                .trim_end_matches('s')
+                .parse::<f64>()
+                .unwrap();
+        assert!((noted - whole).abs() < 1.5, "{noted} against {whole}");
+    }
+}
+
 #[test]
 fn a_bambu_lab_printers_file_has_its_tags_settings_and_detectors() {
     let settings = bambu(&[("start", "PRINT_START"), ("end", "PRINT_END")]);
@@ -5580,7 +5683,6 @@ fn a_bambu_lab_printers_file_has_its_tags_settings_and_detectors() {
         header[2].starts_with("; model printing time: "),
         "{header:?}"
     );
-    assert!(header[3].starts_with("; estimated first layer printing time (normal mode) = "));
     let config = text.find("; CONFIG_BLOCK_START").unwrap();
     assert!(config < text.find("; EXECUTABLE_BLOCK_START").unwrap());
     assert!(!text.contains("; estimated printing time (normal mode)"));
@@ -7678,6 +7780,41 @@ fn two_nozzles_take_a_photo_a_layer() {
     assert!(photos[1].0 > next_layer);
 }
 
+/// A photo whose template parks the head without saying where leaves the
+/// nozzle to be timed from where it was, as the reference's cooling reads
+/// it from the moves in the file (CoolingBuffer.cpp `m_current_pos`): the
+/// way back in from the corner of the bed is no time a layer cools in.
+#[test]
+fn a_layer_after_a_photo_is_slowed_as_one_without() {
+    // A closed wall is begun at the same place either way.
+    let loops = [wall(200.0, 200.0, 10.0, 0)];
+    let plan: Vec<Layer<'_>> = (1..=3)
+        .map(|index| Layer {
+            z: 0.2 * f64::from(index),
+            ..one_layer(&loops, &[0..1], &[])[0]
+        })
+        .collect();
+    let speeds = |template: &str| {
+        let mut settings = photographed(false);
+        for s in &mut settings {
+            s.time_lapse = Some((template.into(), Timelapse::TwoNozzles));
+            s.slow_down_for_layer_cooling = true;
+            s.slow_down_layer_time = 4.0;
+            s.slow_down_min_speed = 1.0;
+        }
+        let mut out = Vec::new();
+        write_tools(&mut out, &plan, &settings).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        (text.lines())
+            .filter(|line| word(line, 'X').is_some() && word(line, 'E') > Some(0.0))
+            .filter_map(|line| word(line, 'F'))
+            .collect::<Vec<_>>()
+    };
+    let still = speeds("M971 S11");
+    assert!(still.len() == 3 && still[1] < 1200.0, "{still:?}");
+    assert_eq!(speeds("M9711 M0 E1 S11"), still);
+}
+
 /// With a farthest-point timelapse: the photo nozzle printing the point
 /// farthest from the camera takes the photo there in passing, the head
 /// left where it is; where the other nozzle prints it, the photo is
@@ -9252,4 +9389,112 @@ fn a_bambu_printer_is_told_the_filament_changes_left() {
     ] {
         assert!(told(&other).is_empty());
     }
+}
+
+/// The kinds of lines `lifted` and the speeds are told on: a line, a long
+/// way off another, on each of two layers.
+fn two_layers<'a>(first: &'a [ExtrusionPath], second: &'a [ExtrusionPath]) -> [Layer<'a>; 2] {
+    let [bottom] = one_layer(&[], &[], first);
+    let [top] = one_layer(&[], &[], second);
+    [bottom, Layer { z: 0.4, ..top }]
+}
+
+/// GCode.cpp `retract`, `retract_lift_enforce`: off a top surface alone, on
+/// the first layer alone, or both; gap fill after a top surface does not
+/// change where the nozzle has been.
+#[test]
+fn the_nozzle_lifts_after_the_surfaces_asked_for() {
+    let of = |role: Role| {
+        [
+            line((0.0, 0.0), (20.0, 0.0), role),
+            line((60.0, 0.0), (80.0, 0.0), role),
+        ]
+    };
+    let over_a_gap = [
+        line((0.0, 0.0), (20.0, 0.0), Role::TopSolidInfill),
+        line((20.0, 0.5), (0.0, 0.5), Role::GapFill),
+        line((60.0, 0.0), (80.0, 0.0), Role::GapFill),
+    ];
+    let lifted = |over: LiftOver, second: &[ExtrusionPath]| {
+        let settings = PrintSettings {
+            lift_over: over,
+            ..basic()
+        };
+        let first = of(Role::BottomSurface);
+        let (text, _) = print(&two_layers(&first, second), &settings);
+        let (first, second) = text.split_once(";Z:0.400").unwrap();
+        [first.contains(" Z0.600"), second.contains(" Z0.800")]
+    };
+    let (fill, top) = (of(Role::SparseInfill), of(Role::TopSolidInfill));
+    let ironed = of(Role::Ironing);
+    assert_eq!(lifted(LiftOver::All, &fill), [true, true]);
+    assert_eq!(lifted(LiftOver::Bottom, &top), [true, false]);
+    assert_eq!(lifted(LiftOver::Top, &fill), [false, false]);
+    assert_eq!(lifted(LiftOver::Top, &top), [false, true]);
+    assert_eq!(lifted(LiftOver::Top, &ironed), [false, true]);
+    assert_eq!(lifted(LiftOver::Top, &over_a_gap), [false, true]);
+    assert_eq!(lifted(LiftOver::TopAndBottom, &fill), [true, false]);
+    assert_eq!(lifted(LiftOver::TopAndBottom, &top), [true, true]);
+}
+
+/// GCodeWriter.cpp `active_travel_speed` and `z_travel_speed`: across, up
+/// and down at the first layer's speeds, and at the usual ones above it.
+#[test]
+fn the_first_layer_is_travelled_at_its_own_speed() {
+    let settings = PrintSettings {
+        travel_speed: 200.0,
+        z_speed: 20.0,
+        first_layer_travel_speed: 100.0,
+        first_layer_z_speed: 10.0,
+        ..basic()
+    };
+    let lines = [
+        line((0.0, 0.0), (20.0, 0.0), Role::SolidInfill),
+        line((60.0, 0.0), (80.0, 0.0), Role::SolidInfill),
+    ];
+    let (text, _) = print(&two_layers(&lines, &lines), &settings);
+    let (first, second) = text.split_once(";Z:0.400").unwrap();
+    for (layer, up, across) in [
+        (first, "G1 Z0.600 F600", "G1 X60.000 Y0.000 F6000"),
+        // From the end the first layer came to.
+        (second, "G1 Z0.800 F1200", "G1 X20.000 Y0.000 F12000"),
+    ] {
+        assert!(layer.contains(up), "{layer}");
+        assert!(layer.contains(across), "{layer}");
+    }
+}
+
+/// CoolingBuffer.cpp, `initial_layer_fan_speed` and
+/// `internal_bridge_fan_speed`: one speed for all of the first layer, and
+/// bridges over fill at their own, below the layer's too.
+#[test]
+fn the_first_layer_and_bridges_over_fill_have_fan_speeds_of_their_own() {
+    let settings = PrintSettings {
+        close_fan_the_first_x_layers: 0,
+        full_fan_speed_layer: 0,
+        fan_min_speed: 80.0,
+        fan_max_speed: 80.0,
+        reduce_fan_stop_start_freq: true,
+        initial_layer_fan_speed: Some(20.0),
+        internal_bridge_fan_speed: Some(40.0),
+        ironing_fan_speed: Some(60.0),
+        ..basic()
+    };
+    let fill = [
+        line((0.0, 0.0), (10.0, 0.0), Role::Ironing),
+        line((10.0, 1.0), (0.0, 1.0), Role::InternalBridge),
+        line((0.0, 2.0), (10.0, 2.0), Role::SolidInfill),
+    ];
+    let (text, _) = print(&two_layers(&fill, &fill[1..]), &settings);
+    let (first, second) = text.split_once(";Z:0.400").unwrap();
+    let fans = |text: &str| -> Vec<f64> {
+        (text.lines())
+            .filter(|line| line.starts_with("M106 S"))
+            .filter_map(|line| word(line, 'S'))
+            .collect()
+    };
+    // 20 % all along; then 80 %, 40 % for the bridge and 80 % again.
+    assert_eq!(fans(first), [51.0, 204.0]);
+    // Off at the end.
+    assert_eq!(fans(second), [102.0, 204.0, 0.0]);
 }

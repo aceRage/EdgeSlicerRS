@@ -833,18 +833,11 @@ mod tests {
             "machine_switch_extruder_time",
             "master_extruder_id",
             "nozzle_temperature_range_high",
-            "override_paint",
             "physical_extruder_map",
             "retraction_distances_when_ec",
             // Whether the printer has the "Fast" of prime_volume_mode.
             "support_fast_purge_mode",
             "support_group",
-            "support_ironing_direction",
-            "support_ironing_flow",
-            "support_ironing_inset",
-            "support_ironing_pattern",
-            "support_ironing_spacing",
-            "support_ironing_speed",
             // WipeTower2.cpp: with enable_pre_heating and
             // filament_pre_cooling_temperature.
             "tower_precool_max_time",

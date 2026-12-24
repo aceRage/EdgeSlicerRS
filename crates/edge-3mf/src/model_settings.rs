@@ -52,6 +52,11 @@ impl<T: Default> ByComponent<T> {
         &mut self.0.last_mut().expect("there is one").1
     }
 
+    /// Every part, in the order the file has them.
+    pub fn all_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.0.iter_mut().map(|(_, part)| part)
+    }
+
     /// The component at `index`: what stands in its place where that is
     /// under its id, or else the first that is (bbs_3mf.cpp
     /// `_generate_volumes_new`).

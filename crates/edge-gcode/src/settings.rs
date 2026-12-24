@@ -29,6 +29,19 @@ pub enum Lift {
     Auto,
 }
 
+/// After which surfaces a retraction lifts the nozzle
+/// (`retract_lift_enforce`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LiftOver {
+    #[default]
+    All,
+    /// Where the last line was a top surface's, or ironing.
+    Top,
+    /// On the first layer.
+    Bottom,
+    TopAndBottom,
+}
+
 /// Which wall of an island is printed first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WallOrder {
@@ -84,9 +97,20 @@ pub struct PrintSettings {
     /// Ironing lines: the process's speed, or the filament's own where
     /// it sets one (`ironing_speed`, `filament_ironing_speed`).
     pub ironing_speed: f64,
+    /// The same for the tops of supports (`support_ironing_speed`); 0 for
+    /// the ironing's own.
+    pub support_ironing_speed: f64,
     /// The part fan while ironing, in percent; none when ironing gets
     /// the layer's (`ironing_fan_speed` below zero).
     pub ironing_fan_speed: Option<f64>,
+    /// The part fan on bridges over sparse infill, in percent; none when
+    /// they get what other bridges do (`internal_bridge_fan_speed` below
+    /// zero).
+    pub internal_bridge_fan_speed: Option<f64>,
+    /// The part fan on all of the first layer, in percent, which a ramp
+    /// goes on from; none without one, or where the fan is kept off then
+    /// (`initial_layer_fan_speed`, `close_fan_the_first_x_layers`).
+    pub initial_layer_fan_speed: Option<f64>,
     /// The part fan while support interfaces are laid, in percent; none
     /// when they get the layer's (`support_material_interface_fan_speed`
     /// below zero).
@@ -190,6 +214,16 @@ pub struct PrintSettings {
     /// Speed of moves that only change height: `travel_speed_z` or else the
     /// travel speed, held to the machine's Z limit.
     pub z_speed: f64,
+    /// `travel_speed_z`: how fast a spiral lift goes round, where the Z axis
+    /// can climb with it; none for as fast as a travel.
+    pub spiral_speed: Option<f64>,
+    /// The fastest the Z axis may go (`machine_max_speed_z`); none for no
+    /// limit.
+    pub z_limit: Option<f64>,
+    /// Both on the first layer (`initial_layer_travel_speed`, a speed or a
+    /// share of `travel_speed`).
+    pub first_layer_travel_speed: f64,
+    pub first_layer_z_speed: f64,
     /// Most plastic the hot end can melt, in mm³/s; zero for no limit.
     pub filament_max_volumetric_speed: f64,
     /// The same as fitted to a line's height `h` and width `w`, in mm:
@@ -221,6 +255,8 @@ pub struct PrintSettings {
     /// The nozzle is only lifted between these heights; zero for no limit.
     pub retract_lift_above: f64,
     pub retract_lift_below: f64,
+    /// After which surfaces it is lifted at all (`retract_lift_enforce`).
+    pub lift_over: LiftOver,
     pub retract_when_changing_layer: bool,
     /// After retracting, drag the nozzle back over what it just printed.
     pub wipe: bool,
@@ -758,7 +794,10 @@ impl Default for PrintSettings {
             internal_solid_infill_speed: 100.0,
             top_surface_speed: 100.0,
             ironing_speed: 20.0,
+            support_ironing_speed: 0.0,
             ironing_fan_speed: None,
+            internal_bridge_fan_speed: None,
+            initial_layer_fan_speed: None,
             support_interface_fan_speed: None,
             bridge_speed: 25.0,
             gap_infill_speed: 30.0,
@@ -796,6 +835,10 @@ impl Default for PrintSettings {
             own_layers: Vec::new(),
             travel_speed: 120.0,
             z_speed: 120.0,
+            spiral_speed: None,
+            z_limit: None,
+            first_layer_travel_speed: 120.0,
+            first_layer_z_speed: 120.0,
             filament_max_volumetric_speed: 0.0,
             volumetric_fit: None,
             retraction_length: 0.8,
@@ -810,6 +853,7 @@ impl Default for PrintSettings {
             travel_slope: 3.0,
             retract_lift_above: 0.0,
             retract_lift_below: 0.0,
+            lift_over: LiftOver::All,
             retract_when_changing_layer: false,
             wipe: false,
             wipe_distance: 1.0,
@@ -1162,13 +1206,18 @@ impl PrintSettings {
                 Seam::Aligned
             }),
         };
-        if let Some(value) = first_text("retract_lift_enforce")
-            && value != "All Surfaces"
-        {
-            unsupported.push(format!(
-                "retract_lift_enforce \"{value}\": the nozzle lifts over every surface"
-            ));
-        }
+        let lift_over = match first_text("retract_lift_enforce").map(String::as_str) {
+            None | Some("All Surfaces") => LiftOver::All,
+            Some("Top Only") => LiftOver::Top,
+            Some("Bottom Only") => LiftOver::Bottom,
+            Some("Top and Bottom") => LiftOver::TopAndBottom,
+            Some(other) => {
+                unsupported.push(format!(
+                    "retract_lift_enforce \"{other}\": the nozzle lifts over every surface"
+                ));
+                LiftOver::All
+            }
+        };
         if settings.flag("exclude_object")?.unwrap_or(false) && labelling(settings)?.is_none() {
             unsupported.push(format!(
                 "exclude_object: the firmware (gcode_flavor \"{}\") has no command for it, so objects are not labelled for cancelling",
@@ -1176,17 +1225,6 @@ impl PrintSettings {
             ));
         }
         let scarf = Scarf::read(settings, &mut unsupported)?;
-        if first("internal_bridge_fan_speed")?.is_some_and(|speed| speed >= 0.0) {
-            unsupported.push(
-                "internal_bridge_fan_speed: bridges over infill get the overhang fan speed".into(),
-            );
-        }
-        if first("initial_layer_fan_speed")?.is_some_and(|speed| speed >= 0.0) {
-            unsupported.push(
-                "initial_layer_fan_speed: the first layers follow close_fan_the_first_x_layers"
-                    .into(),
-            );
-        }
         // A share written as a percentage, such as "100%".
         let share = |key: &str, default: f64| -> Result<f64, ConfigError> {
             match first_text(key) {
@@ -1260,18 +1298,29 @@ impl PrintSettings {
             Some(size) => size,
             None => number("nozzle_diameter", defaults.nozzle_diameter)?,
         };
+        let close_fan = number(
+            "close_fan_the_first_x_layers",
+            defaults.close_fan_the_first_x_layers as f64,
+        )?
+        .max(0.0) as usize;
         let travel_speed = number("travel_speed", defaults.travel_speed)?;
         // The first layer's travel speed, a speed or a share of
-        // `travel_speed` (GCodeWriter.cpp `active_travel_speed`), is not
-        // followed yet: said where it differs from the speed used.
+        // `travel_speed` (GCodeWriter.cpp `active_travel_speed`); nothing is
+        // no speed at all.
         let first_travel =
             listed_share("initial_layer_travel_speed", FloatOrPercent::Percent(100.0))?
                 .resolve(travel_speed);
-        if (first_travel - travel_speed).abs() > 1e-6 {
-            unsupported.push(format!(
-                "initial_layer_travel_speed: the first layer travels at travel_speed ({travel_speed} mm/s), not {first_travel} mm/s"
-            ));
-        }
+        let first_travel = if first_travel > 0.0 {
+            first_travel
+        } else {
+            travel_speed
+        };
+        // Moves up and down go as fast as the others where they have no
+        // speed of their own (`z_travel_speed`).
+        let z_wanted = first("travel_speed_z")?.filter(|speed| *speed > 0.0);
+        let z_limit = limit("machine_max_speed_z")?.filter(|limit| *limit > 0.0);
+        let z_speed =
+            |travel: f64| (z_wanted.unwrap_or(travel)).min(z_limit.unwrap_or(f64::INFINITY));
         // The bed is the box around the corners of `printable_area`, each "XxY".
         let bed = settings.texts("printable_area").and_then(|corners| {
             let mut extent: Option<[f64; 4]> = None;
@@ -1576,7 +1625,12 @@ impl PrintSettings {
                 Some(own) => own,
                 None => number("ironing_speed", defaults.ironing_speed)?,
             },
+            support_ironing_speed: number("support_ironing_speed", defaults.support_ironing_speed)?,
             ironing_fan_speed: first("ironing_fan_speed")?.filter(|speed| *speed >= 0.0),
+            internal_bridge_fan_speed: first("internal_bridge_fan_speed")?
+                .filter(|speed| *speed >= 0.0),
+            initial_layer_fan_speed: first("initial_layer_fan_speed")?
+                .filter(|speed| *speed >= 0.0 && close_fan == 0),
             support_interface_fan_speed: first("support_material_interface_fan_speed")?
                 .filter(|speed| *speed >= 0.0),
             bridge_speed: match overhangs.as_ref().map(|own| own.bridge) {
@@ -1663,7 +1717,10 @@ impl PrintSettings {
             },
             bridge_flow: number("bridge_flow", defaults.bridge_flow)?,
             thick_bridges: flag("thick_bridges", defaults.thick_bridges)?,
-            bridge_line_width: edge_extrusion::bridge_line_width(settings)?,
+            bridge_line_width: edge_extrusion::bridge_line_width(
+                settings,
+                edge_extrusion::Feature::InnerWall,
+            )?,
             over_air: OverAirWidth::from_settings(settings)?,
             bridge_acceleration: listed_share("bridge_acceleration", defaults.bridge_acceleration)?,
             internal_bridge_speed: listed_share(
@@ -1692,16 +1749,11 @@ impl PrintSettings {
                 defaults.initial_layer_infill_speed,
             )?,
             travel_speed,
-            z_speed: {
-                let travel = travel_speed;
-                let wanted = first("travel_speed_z")?
-                    .filter(|speed| *speed > 0.0)
-                    .unwrap_or(travel);
-                match limit("machine_max_speed_z")?.filter(|limit| *limit > 0.0) {
-                    Some(limit) => wanted.min(limit),
-                    None => wanted,
-                }
-            },
+            spiral_speed: first("travel_speed_z")?.filter(|speed| *speed > 0.0),
+            z_limit: limit("machine_max_speed_z")?.filter(|limit| *limit > 0.0),
+            z_speed: z_speed(travel_speed),
+            first_layer_travel_speed: first_travel,
+            first_layer_z_speed: z_speed(first_travel),
             filament_max_volumetric_speed: number(
                 "filament_max_volumetric_speed",
                 defaults.filament_max_volumetric_speed,
@@ -1730,6 +1782,7 @@ impl PrintSettings {
             travel_slope: number("travel_slope", defaults.travel_slope)?,
             retract_lift_above: number("retract_lift_above", 0.0)?,
             retract_lift_below: number("retract_lift_below", 0.0)?,
+            lift_over,
             retract_when_changing_layer: flag(
                 "retract_when_changing_layer",
                 defaults.retract_when_changing_layer,
@@ -3555,35 +3608,48 @@ mod tests {
         assert_eq!([0, 1, 2, 3].map(read), [None, Some(0), Some(1), None]);
     }
 
-    /// The first layer's travel speed is not followed; where it differs
-    /// from the travel speed, as a speed or a share of it, that is said.
+    /// The first layer's travel speed, a speed or a share of the travel
+    /// speed, and the moves up and down that go by it unless they have a
+    /// speed of their own (GCodeWriter.cpp `active_travel_speed`,
+    /// `z_travel_speed`).
     #[test]
-    fn a_first_layer_travel_speed_not_followed_is_said() {
-        let notes = |json: &str| {
-            PrintSettings::from_settings(&Settings::from_json(json).unwrap())
-                .unwrap()
-                .unsupported
-                .into_iter()
-                .filter(|note| note.starts_with("initial_layer_travel_speed"))
-                .count()
+    fn the_first_layer_travels_at_its_own_speed() {
+        let read = |own: &str| {
+            let json = format!(r#"{{"travel_speed": ["300"]{own}}}"#);
+            let s = PrintSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap();
+            assert!(!(s.unsupported.iter()).any(|note| note.starts_with("initial_layer_travel")));
+            assert_eq!(s.travel_speed, 300.0);
+            [s.first_layer_travel_speed, s.first_layer_z_speed, s.z_speed]
         };
-        assert_eq!(notes(r#"{"travel_speed": ["300"]}"#), 0);
-        assert_eq!(
-            notes(r#"{"travel_speed": ["300"], "initial_layer_travel_speed": ["100%"]}"#),
-            0
-        );
-        assert_eq!(
-            notes(r#"{"travel_speed": ["300"], "initial_layer_travel_speed": ["300"]}"#),
-            0
-        );
-        assert_eq!(
-            notes(r#"{"travel_speed": ["300"], "initial_layer_travel_speed": ["50%"]}"#),
-            1
-        );
-        assert_eq!(
-            notes(r#"{"travel_speed": ["300"], "initial_layer_travel_speed": ["150"]}"#),
-            1
-        );
+        assert_eq!(read(""), [300.0; 3]);
+        let half = r#", "initial_layer_travel_speed": ["50%"]"#;
+        assert_eq!(read(half), [150.0, 150.0, 300.0]);
+        let set = r#", "initial_layer_travel_speed": ["120"], "travel_speed_z": "20""#;
+        assert_eq!(read(set), [120.0, 20.0, 20.0]);
+        let held = r#", "initial_layer_travel_speed": ["120"], "machine_max_speed_z": ["200"]"#;
+        assert_eq!(read(held), [120.0, 120.0, 200.0]);
+        // Nothing is no speed.
+        let none = r#", "initial_layer_travel_speed": ["0"]"#;
+        assert_eq!(read(none), [300.0; 3]);
+    }
+
+    /// CoolingBuffer.cpp `has_initial_layer_override`: only where the fan
+    /// is on from the first layer.
+    #[test]
+    fn a_first_layer_fan_speed_counts_where_the_fan_is_not_kept_off() {
+        let read = |first: &str, off: &str, fill: &str| {
+            let json = format!(
+                r#"{{"initial_layer_fan_speed": ["{first}"], "internal_bridge_fan_speed": ["{fill}"],
+                    "close_fan_the_first_x_layers": ["{off}"]}}"#
+            );
+            let s = PrintSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap();
+            assert!(!(s.unsupported.iter()).any(|note| note.contains("fan_speed")));
+            (s.initial_layer_fan_speed, s.internal_bridge_fan_speed)
+        };
+        assert_eq!(read("30", "0", "-1"), (Some(30.0), None));
+        assert_eq!(read("0", "0", "0"), (Some(0.0), Some(0.0)));
+        assert_eq!(read("30", "1", "70"), (None, Some(70.0)));
+        assert_eq!(read("-1", "0", "70"), (None, Some(70.0)));
     }
 
     /// A filament's option that only its default gives is still a list,
@@ -3769,7 +3835,8 @@ mod tests {
         let own = read(
             r#"{"travel_speed": "200", "travel_speed_z": "8", "machine_max_speed_z": ["20"]}"#,
         );
-        assert_eq!(own.z_speed, 8.0);
+        assert_eq!((own.z_speed, own.spiral_speed), (8.0, Some(8.0)));
+        assert_eq!(own.z_limit, Some(20.0));
         assert_eq!(read(r#"{"travel_speed": "200"}"#).z_speed, 200.0);
     }
 
@@ -4046,7 +4113,7 @@ mod tests {
                     "0.20 Standard @Snapmaker U1 (0.4 nozzle)"
                 ),
                 ("printable_area", "0x0,270x0,270x270,0x270"),
-                ("retraction_length", "0.8,nil"),
+                ("retraction_length", "0.8,0.8"),
                 ("z_hop_types", "Auto Lift,Auto Lift"),
             ]
         );
@@ -4220,15 +4287,15 @@ mod tests {
                 s.retract_length_toolchange,
             ];
             let flags = (s.lift, s.wipe, s.retract_when_changing_layer);
-            let noted = (s.unsupported.iter()).any(|note| note.starts_with("retract_lift_enforce"));
-            (lengths, flags, noted)
+            assert!(!(s.unsupported.iter()).any(|note| note.starts_with("retract_lift")));
+            (lengths, flags, s.lift_over)
         };
         assert_eq!(
             read(0),
             (
                 [0.8, 0.4, 0.7, 0.0, 0.0, 269.0, 3.0, 10.0],
                 (Lift::Auto, true, true),
-                false
+                LiftOver::All
             )
         );
         assert_eq!(
@@ -4236,7 +4303,7 @@ mod tests {
             (
                 [1.5, 0.2, 0.0, 0.2, 1.0, 5.0, 7.0, 4.0],
                 (Lift::Normal, false, false),
-                true
+                LiftOver::Top
             )
         );
         // Templates are still given every filament's.

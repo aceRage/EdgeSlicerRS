@@ -39,7 +39,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
-| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a post with two shelves and a low plate under one, four parts of one object (`shelves`), a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -505,14 +505,21 @@ Working:
   `fuzzy_skin_persistence` and the ripple settings; not on the first
   layer unless `fuzzy_skin_first_layer`; kept off walls with nothing
   near beneath them, and off every wall over air with
-  `fuzzy_skin_skip_overhangs`.
+  `fuzzy_skin_skip_overhangs`. Fuzzy skin painted on
+  (`paint_fuzzy_skin`) roughens the outer walls, and those of holes,
+  where they lie in a band one outer wall wide along the painted sides,
+  whatever `fuzzy_skin` says but `disabled_fuzzy`. Regions that differ in
+  fuzzy skin alone, a modifier's or a painted one's, have one set of
+  walls laid round them, and each piece is fuzzed by its own region's
+  settings. An object with fuzzy skin painted on has no XY size
+  compensation, as in the reference (a note says so).
 - XY size compensation (`xy_contour_compensation`, `xy_hole_compensation`):
   outlines are moved out and holes made larger by what is set, or in
   and smaller, growing first and shrinking after, as the reference does
   it (`_shrink_contour_holes`). On a layer in several filaments the layer
   is resized as a whole and each filament keeps its share of it. Not
-  used on a plate with colour painted on it, and a note says so: the
-  reference leaves out the painted object only.
+  used on an object with colour painted on it, and a note says so, as in
+  the reference; the others on its plate are resized.
 - Polyholes (`hole_to_polyhole`): a round hole that runs up through
   the part is walled as a polygon of few sides with its flats on the
   circle, so the hole prints the size it is drawn (PrintObject.cpp
@@ -792,13 +799,14 @@ Working:
   laid over an object's holes read their settings from the region; the
   G-code writer lays a region's walls and fill at its own speeds,
   accelerations, flow and wall order (`edge_gcode::Layer::region`).
-  Regions whose walls are alike (`is_perimeter_compatible`'s keys, and
-  fuzzy skin, below) have one set laid round all of them, by the
-  settings of the densest, each keeping its own part of the area inside;
+  Regions whose walls are alike (`is_perimeter_compatible`'s keys) have
+  one set laid round all of them, by the settings of the densest, each
+  keeping its own part of the area inside and its own fuzzy skin;
   regions in one filament whose fill is laid alike and at the same
-  speeds on a layer are filled as one. The single set of walls that
-  tells walls between regions from the shell is as deep as the deepest
-  walls on each layer (`discover_vertical_shells`). Tool order is
+  speeds on a layer are filled as one where they meet, and each object's
+  fill after its own walls. The single set of walls that tells walls
+  between regions from the shell is as deep as the deepest walls of the
+  object on each layer (`discover_vertical_shells`). Tool order is
   worked out for tools, each printing its regions in turn.
   - Modifiers take what of their own object's parts lies inside them on
     each layer, every region they meet becoming one with the modifier's
@@ -864,15 +872,21 @@ Working:
     supports and trees of every style.
   - A part's own dense layers of support (EdgeSlicer's support groups,
     PrintObject.cpp `support_groups`): how many above and below, their
-    spacing, their loop and their filament. The supports are built once for
+    spacing, pattern, loop and filament, and whether and how their tops are
+    ironed. The supports are built once for
     the object, and each spot of their dense layers goes by the part it
     holds up or stands on (`edge_support::PartGroup`). A part that asks for
     no gap over its supports has all of its object's touch, as there. What
     lies on supports without a gap is laid as a bottom and not as a bridge
     (`detect_surfaces_type`). Not as
     the reference: a part's loop is followed, which it leaves at the
-    object's, and a tree's dense layers are laid once where only one of two
-    parts has some at that height, which it lays twice.
+    object's; a tree's dense layers are laid once where only one of two
+    parts has some at that height, which it lays twice; and a part's
+    interlaced lines turn from layer to layer in the older tree styles too,
+    where there they only do if the object's are interlaced. What of a part
+    lies on supports has its own flow and speed (`over_support_surfaces`).
+    Threshold angle, style and a gap other than 0 stay the object's, as
+    there, with a note.
   - An object's own seams (`seam_position`, `seam_prefer_part_joints`,
     `staggered_inner_seams`; SeamPlacer.cpp `init`).
   - `edge_engine::settable(key)` says whether the reference reads a
@@ -901,20 +915,15 @@ Working:
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
-  | dense layers of supports: how many, spacing, loop, filament | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
+  | dense layers of supports: how many, spacing, pattern, loop, filament, ironing with its flow, spacing and pattern | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
   | gap over supports, threshold angle, style | yes | noted (the object's, as the reference; a gap of 0 is followed) | noted (`support_group`) | ignored |
 
   Not as the reference, each marked in the code: where parts of one
   object with settings of their own overlap, the region with the
   higher key keeps the overlap, where the reference gives it to the
-  part later in the object's list; a region keeps one set of fuzzy skin
-  settings, so regions that differ only in fuzzy skin get walls of their
-  own where the reference lays one set and fuzzes each piece by its
-  region; painted triangles that stand upright, which the reference
+  part later in the object's list; painted triangles that stand upright, which the reference
   hands tree supports as points to grow a tip from, are not followed
-  (a note says so);
-  colour painted on an object with settings of its own prints with the
-  plate's settings (a note says so). An object is cut for Z contouring
+  (a note says so). An object is cut for Z contouring
   where the lowest `zaa_min_z` of its contoured regions asks
   (PrintObjectSlice.cpp `compute_slice_z`); not as the reference, one with
   a variable layer height profile, which neither contours, is then cut
@@ -1000,8 +1009,19 @@ Working:
   filament that prints the object, a line of brim being the object's whose
   outline it lies along: one may stand in another's hole. Printing object
   by object, a brim
-  filament is noted and not followed. Features in filaments of two nozzle
-  sizes are refused: their line widths are not worked out per nozzle yet.
+  filament is noted and not followed. Features may print from nozzles of
+  two sizes, 0.4 mm walls round 0.8 mm sparse fill
+  (`crates/edge-engine/src/nozzle_features.rs`): each line as wide as its
+  own nozzle's process has it, each setting from the nozzle that prints
+  what it is about, every layer at the plate's height. On 130 plates of
+  the U1 and the H2D each tool's plastic is within 0.2 % of the
+  reference's, the uncovered band between walls and fill the same. Not as
+  the reference there: where the sparse fill's process makes the part
+  solid, its solid layers go with it only if that process is the one
+  followed (the reference asks the plate's density first, and then lays
+  them from the walls' nozzle with the other's shells and bridges); and a
+  wall over air has its own nozzle's `bridge_line_width`, not the solid
+  fill's.
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
   changes to it and purges for nothing (gap fill, which is in the walls'
@@ -1068,7 +1088,7 @@ Known gap: typed settings (values are text until a stage needs them).
   each on into the next (`spiralinset`, below), or pieces of one curve
   (`archimedeanchords`, `octagramspiral`, `hilbertcurve`; FillPlanePath.cpp),
   as `undertop_surface_pattern` does: a spiral about the middle of the
-  surface's own bounds, a Hilbert curve from their corner, a quarter turn on
+  surface's own bounds, in chords that leave it by `resolution`, a Hilbert curve from their corner, a quarter turn on
   from `solid_infill_direction` on every layer, cut to the surface, its
   pieces in the order of `top_surface_fill_order` or
   `bottom_surface_fill_order` (a Hilbert curve has none) and joined along the
@@ -1103,7 +1123,8 @@ Known gap: typed settings (values are text until a stage needs them).
   differently (nine layers of the benchy, bridges over them included).
   Lines in one direction
   (`rectilinear`, `zig-zag`, `line`) are one zigzag that turns half a
-  spacing inside the wall. The first solid layer over sparse
+  spacing inside the wall, or each a line of its own where
+  `infill_anchor_max` is under 0.05 mm (`dont_connect`). The first solid layer over sparse
   fill is laid as an internal bridge: round threads across the lines
   beneath, at `internal_bridge_speed`. What it lies over is taken from
   the whole layer beneath, whatever the filament, so a colour that
@@ -1171,7 +1192,7 @@ Known gap: typed settings (values are text until a stage needs them).
   the thickness takes in layers of the layer height, which is not the
   shell's depth where the first layer or the last five are of another
   height. Fill over air takes `bridge_flow`
-  and `bridge_density`, and runs along the edges it has nothing beside,
+  and `bridge_density` (10 to 125%, as `internal_bridge_density`), and runs along the edges it has nothing beside,
   so its lines go from one support to the other. A bridge's lines,
   over air or over infill, are laid as the reference lays them
   (Fill.cpp `group_fills` and `Layer::make_fills`, FillRectilinear.cpp
@@ -1559,8 +1580,11 @@ Known gap: typed settings (values are text until a stage needs them).
     tree; here every point is looked at and of two equally near the
     earlier wins, so equal hops can be taken in a different order.
   - Travel: retraction with wipe, and straight, ramped or spiral lifts
-    (`z_hop_types`), at feedrates the Z axis can follow. With
-    `reduce_infill_retraction_mode` a move to a fill line goes unretracted
+    (`z_hop_types`), at feedrates the Z axis can follow (a slanted move
+    is held to `machine_max_speed_z`, worked out from the coordinates as
+    written, and every step of a spiral has the one speed), after every
+    line or only off top surfaces, on the first layer or both
+    (`retract_lift_enforce`). With `reduce_infill_retraction_mode` a move to a fill line goes unretracted
     when it stays inside one piece of the layer that is neither a top
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
@@ -1691,7 +1715,19 @@ Known gap: typed settings (values are text until a stage needs them).
     nowhere else; a line goes at the slower of its two ends, and a
     speed within 1 mm/s of the last one written is not written.
     Bridges, overhang walls and stretches past `overhang_fan_threshold`
-    get `overhang_fan_speed` where that is more than the layer's fan.
+    get `overhang_fan_speed` where that is more than the layer's fan;
+    a layer that ends on one leaves the fan as it is for the next to set;
+    bridges over sparse infill get `internal_bridge_fan_speed` where it is
+    set, more or less than the layer's. From an overhang straight to such a
+    bridge the fan is told once (the reference sets it back to the layer's
+    speed for a line of G-code between).
+  - The first layer: with `initial_layer_fan_speed`, and the fan kept off
+    for no layers, the part fan has that one speed for all of it, and the
+    ramp to `full_fan_speed_layer` goes from there. Travel on it goes at
+    `initial_layer_travel_speed`, up and down as well where
+    `travel_speed_z` is not set. In a pressure advance pattern the layers
+    above the first travel at `travel_speed` (the reference takes them all
+    for the first).
   - Arcs (`enable_arc_fitting`): the stretches of a path that lie on a
     circle are written as one `G2` or `G3` each, with the reference's
     fitter (ArcFitter.cpp, Circle.cpp): walls, fill of every kind and
@@ -1775,6 +1811,18 @@ Known gap: typed settings (values are text until a stage needs them).
   - The lines of columns and dense layers are joined along the region's
     edge as the reference's support pattern joins them (FillBase.cpp
     `connect_base_support`, `crates/edge-infill/src/support_base.rs`).
+  - Dense layers in every pattern of `support_interface_pattern`
+    (`crates/edge-support/src/dense.rs`): straight lines, askew over a snug
+    support where asked for by name; interlaced ones, across those of the
+    dense layer beneath; a grid; loops, which are also what `auto` lays
+    where the part rests on them without a gap; and spirals. A
+    `support_top_z_distance` of 0 leaves no gap under a dense foot either.
+    With `support_ironing` the tops are solid and gone over again, the last
+    thing on their layer, with the flow, spacing, pattern, inset, direction
+    and speed set for it. Not as the reference: every top is ironed the way
+    `support_ironing_direction` says, which there is a quarter turn off on
+    every other layer, and the older tree styles lay the dense layers under
+    ironing solid too, which its comment promises and its code does not do.
   - Tree (`tree(auto)`, which the U1 profiles use): a port of the
     reference's organic trees (TreeSupport3D.cpp, TreeModelVolumes.cpp),
     what `tree(auto)` with the default style builds. A tip thinner than
@@ -1819,7 +1867,9 @@ Known gap: typed settings (values are text until a stage needs them).
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
     A solid first layer, open base layers and dense layers under the
     object, each crossing the one below, then `raft_contact_distance` of
-    air. The object's first layer is as thick as the others and prints at
+    air. Where the supports would be organic trees, on or off, the open
+    layers are outlined whatever `tree_support_wall_count` says. The
+    object's first layer is as thick as the others and prints at
     the first layer's speeds; it has no elephant foot and no brim. Normal
     supports stand on the raft, trees go through it. Every layer has its
     own height here: the reference lays the columns beside the raft's gap
@@ -1953,6 +2003,23 @@ Known gap: typed settings (values are text until a stage needs them).
     filaments are shared out while slicing, each takes the flow of the
     nozzle the grouping puts it on, as in the reference: the same G-code as
     with that map set by hand (`crates/edge-engine/src/by_flow.rs`).
+  - Settings under Bambu Studio's names and values, or those of an older
+    version, are read as ours wherever they stand: a project, the presets
+    inside it, an object, a part or a height range, and a preset, as the
+    reference reads them whatever program the file names (PrintConfig.cpp
+    `handle_legacy`, Format/BambuKeyAliases.cpp, BambuConfigCompat.cpp;
+    `crates/edge-config/src/legacy.rs`). Our name wins where a file has
+    both. "nil", which Bambu Studio writes for a nozzle a setting does not
+    apply to, takes a value of the same list or, on an object, the
+    project's. A value or a setting Bambu Studio alone has is named in a
+    note, and goes back into the file "Export Bambu 3MF" writes. On the
+    reference's own Bambu projects (A1, H2D, A1 mini) no setting differs
+    any more for its name or its value's spelling, but `thumbnails`, listed
+    without the picture's format. Not as the reference: it falls back to
+    the option's default for a value it does not know, where the system
+    preset's is used here if one is chosen; `sub_top_surface_pattern`,
+    which is `undertop_surface_pattern` here, is only noted, as the
+    reference does not read it either.
   - The lists Bambu Studio packs by filament and kind of nozzle
     (`filament_self_index`, `filament_extruder_variant`; some 45 settings,
     the volumetric speed, temperatures and flow ratio among them) are read
@@ -1982,6 +2049,13 @@ Known gap: typed settings (values are text until a stage needs them).
     the colours (`edge_engine::flush`, FlushVolCalc.cpp). Whether there is
     a prime tower is the process's `enable_prime_tower`, as there: the
     reference turns nothing on when a second filament arrives.
+    A project saved from presets lists every filament option once to each
+    filament, with a colour to each, as the reference's app does
+    (`edge_config::filaments::list_each`, PresetBundle.cpp
+    `full_fff_config`): the reference finds a project's filaments by its
+    colours, and one with a single colour it prints with the first
+    filament alone. A file short of colours has the first again for the
+    rest, in what is sliced and in what is saved.
   - What asks for a filament the project does not have prints as in the
     reference, with a note that names it and the number (bbs_3mf.cpp as a
     project is read, PrintObject.cpp `clamp_exturder_to_default`,
@@ -2077,6 +2151,9 @@ Known gap: typed settings (values are text until a stage needs them).
     reference gives a layer that needs no filament the last of the layer
     under it before that one's order is settled, here the one in hand lays
     it. Copies of an object that takes flushes were not compared.
+    Outer walls with a filament of their own (`outer_wall_filament`) keep it
+    on a layer that takes a flush; the reference lays them with the inner
+    walls' there, from a 0.4 mm nozzle as wide as the 0.8 mm one's.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to
@@ -2106,11 +2183,7 @@ Known gap: typed settings (values are text until a stage needs them).
     force, `G4 S0` when the new filament is in and when the block is
     done, no acceleration and no temperature of its own (the change
     G-code's, and its "reheat before wipe"), the filament changed where
-    the nozzle is and the tower reached after. Bambu Studio's names
-    (`prime_tower_rib_wall`, `prime_tower_rib_width`,
-    `prime_tower_extra_rib_length`, `prime_tower_fillet_wall`,
-    `prime_tower_max_speed`) are read for it, as the reference reads
-    them from a Bambu project. In a smooth timelapse it stands on every
+    the nozzle is and the tower reached after. In a smooth timelapse it stands on every
     layer, for a print in one filament too (below). Not done, each said
     in a note where set: sparse layers combined into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
     the tower's own
@@ -2796,8 +2869,9 @@ nozzle does not print on, brim or skirt object by object, and
 A filament pinned to a rack nozzle of another size prints the same way,
 with a process of that size (the reference's size tools, "T2:0.6").
 Where the larger nozzle takes several layers at a time (0.4 + 0.8 mm at
-0.2 mm layers: 0.4 mm slabs beside the finer nozzle's layers), objects
-that print from one nozzle each are laid that way
+0.2 mm layers: 0.4 mm slabs beside the finer nozzle's layers), objects,
+and parts, modifiers and height ranges of one object, are laid that way
+each by its own nozzle
 (`crates/edge-engine/src/slabs.rs`, a port of AdaptiveLayerMerge.cpp): the
 first layer as it is, then slabs as high as the nozzles' sizes and the
 extruder's limits allow, a slab's walls and fill laid once at its whole
@@ -2870,10 +2944,25 @@ stripe takes a flush (`flush_into_support`), so that each stays in its own
 filament; the reference lays all of a woven layer in the interface's where
 the body's filament is not on the layer. A
 contact's loop (`support_interface_loop_pattern`) is as high and wide as
-the slab it is laid with. With each nozzle laying every layer, and no filament chosen, supports are laid as
+the slab it is laid with. Its ironing takes as much plastic as on a single
+layer, whichever nozzle does it. Where a part has support
+settings of its own the supports of its object are in no slab either, as in
+the reference, with a note. With each nozzle laying every layer, and no filament chosen, supports are laid as
 on a plate of one size, at the first nozzle's width by the tool in hand.
+On 144 plates of the U1 and the H2D with parts from both nozzles in one
+object (side by side, one on or in the other, modifiers, height ranges) the
+heights and the tool changes are the reference's, and on 126 each tool's
+plastic (0.4 %); the rest differ by the bridges, rafts and tower layers told of
+here, or have lightning fill (2 %). Not as the reference: a part whose
+own features print from both nozzles is laid no higher at a time than each of
+them can, which is layer by layer at 0.2 mm, and that is said. The reference
+goes by the nozzle of the walls inside the outer alone, and with those from the
+0.8 mm nozzle has the 0.4 lay an outer wall 0.4 mm high (with the larger
+nozzle's `max_layer_height` set to the finer's it does as this does, and the
+plastic is the same). Nor does the larger nozzle, where it prints an object's
+first region, say which bridges over sparse fill the finer one leaves out.
 Refused by name with such slabs, until they are
-done: an object printed from both nozzles, a prime tower on a
+done: a prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
 slabs too), a rotation template for the fill, printing
 object by object, spiral vase, Z contouring, ironing, counterbore bridging,
@@ -3147,8 +3236,15 @@ runs given to the colours about them (`colorize_contours`,
 `filter_colorized_polygon`), and the layer is divided along the edges
 of the Voronoi diagram of those lines that part two colours, traced
 through the reference's graph (`MMU_Graph`, `extract_colored_segments`).
-What is painted on a top or bottom face is carried through the shell
-layers behind it, in by a wall and a space, where it wins over what the
+Colour prints with the settings of what it is painted on: its object's,
+its part's, and those of a modifier or a height range it runs through,
+each of which gives the paint a region of its own (PrintApply.cpp, "add
+painting regions"). A modifier with "Override paint" (`override_paint`)
+keeps the paint off all it covers. What is painted on a top or bottom
+face is carried through the shell
+layers behind it, or as many layers as `top_color_penetration_layers` and
+`bottom_color_penetration_layers` say (Bambu Lab's H2 and P2S processes
+set them), in by a wall and a space, where it wins over what the
 sides say; with classic walls, islands of paint on a face too narrow for
 a wall's first loop are dropped. How deep a colour reaches follows
 `paint_depth_mode` (`edge_paint::depth`): unlimited, the default, takes
@@ -3162,8 +3258,11 @@ claims too narrow to print go to the colour beside them. Where one
 colour meets another above or below, each gets a solid skin of its own
 (`paint_depth_solid_interfaces`, as `interface_shells`, which is
 followed too); the reference does that for the painted object, here it
-is done for the whole plate. The band is worked out from the plate's
-walls, where the reference takes the widest over an object's regions.
+is done for the whole plate. The band is worked out from the widest
+walls any region of the object has, the notch from the narrowest inner
+ones; an area of paint too small to print is one too small for the
+widest, where the reference asks the region it made last. With `paint_infill_override` off and a bounded depth
+the sparse infill keeps the part's filament.
 An old project's `mmu_segmented_region_max_width` is read as a depth in
 millimetres. Two parts of an object rarely meet exactly: their meshes
 follow the same curve with different corners, and cracks a few
@@ -3171,20 +3270,19 @@ micrometres wide are left between them. This engine closes those
 cracks when it slices. The reference does not, so where paint makes
 both sides of a crack one filament it
 lays walls round the crack, a slit of two loops in the middle of a
-solid area. That is not copied. Beam interlocking (`interlocking_beam`),
-`paint_infill_override` off and `top_color_penetration_layers` are noted
-and not followed. Seams
+solid area. That is not copied; nor is the hair of solid infill it lays
+beside paint where another height of the object has more walls. Beam interlocking
+(`interlocking_beam`) is noted and not followed. Seams
 painted on or off are followed (G-code, Seams, below), and so are
-supports painted on or off (Regions, below). Painted fuzzy skin is not
-read; a project that has it painted on says so when it is sliced. Paint
+supports painted on or off (Regions, below) and fuzzy skin painted on
+(Walls, below). Paint
 is read through one reader of the codes (`edge_mesh::selector::code`),
 and paint made with the desktop app's painting tools goes into the model
 (`Model::set_paint`) and is saved as the reference saves it.
 
 Not done in G-code: seams put by Precise Seam parts (read as helpers,
-not printed, with a note), a fan speed of its own for bridges over
-infill, preview pictures in the file (thumbnails). A setting that asks
-for one of these is listed as a
+not printed, with a note), preview pictures in the file (thumbnails). A
+setting that asks for one of these is listed as a
 note when the file is written. A template that needs a variable not
 provided stops the export with the variable's name.
 
@@ -3315,9 +3413,7 @@ supports but under blockers, only in enforcers with manual ones, and not
 where the supports leave out a short bridge. On `mushroom` 1953 mm of fill
 and 233 mm of wall are named so in both, at the same speeds, and on
 `capblocker` and `capenforcer` (half the cap) 962 and 116 mm, and 976 and
-117 mm, in both. With no gap over the supports
-(`support_top_z_distance` 0) the reference lays all undersides on automatic
-supports as plain bottoms, and here they are still bridges.
+117 mm, in both.
 With `adaptive_pressure_advance` the filament's measurements give each wall
 and line its own pressure advance, by its flow and acceleration
 (`edge-gcode` `adaptive.rs`), once the layer's speeds are settled. On
@@ -4763,9 +4859,7 @@ it as the first ironing line begins and as the next line of another
 kind does; the file has no `;HEIGHT:` comment under `;TYPE:Ironing`
 (this engine writes a layer's height once, at its start); where the
 loops of a `concentric` area fall into several nests each is taken
-nearest first;
-ironing the dense top of a support (`support_ironing`) is noted by the
-supports and not done; and the reference's dithering of ironing
+nearest first; and the reference's dithering of ironing
 through an image is not here. The ironing flow calibration's ramp is
 `iron_ramped`.
 
@@ -5365,6 +5459,32 @@ From the 0.8 mm nozzle the reference lays 0.42 mm lines where a layer is in
 no slab, and its loops in slabs too; here they are 0.82 mm, with the same
 gap between them. Where a stripe's edge is narrower than such a line, as on
 the tips of slim trees, it stays empty (41 mm for 59 on one layer).
+
+One part's dense layers laid its own way, 2026-12-23, the same way:
+`shelves`, four parts of one object, a post with a shelf on either side,
+the right one 2 mm higher and over a low plate (mm of filament under the
+left / the right shelf; the bodies and what is not set within 0.5%, with
+organic trees within 3.4%):
+
+| Set on one part | Normal, ref / now | `tree_hybrid`, ref / now | Organic, ref / now |
+| --- | --- | --- | --- |
+| left, `concentric` | 66.2 / 66.2 | 59.7 / 59.7 | 83.3 / 55.6 |
+| left, `rectilinear_interlaced` | 66.5 / 66.5 | 61.1 / 61.1 | 84.5 / 56.3 |
+| left, `grid` | 67.6 / 67.6 | 60.4 / 60.3 | 84.2 / 56.1 |
+| right, ironed: dense | 208.2 / 208.1 | 73.7 / 145.8 | 138.3 / 136.6 |
+| right, ironed: ironing | 31.0 / 31.0 | 27.9 / 27.9 | 26.2 / 26.2 |
+
+The X1 Carbon's and the Centauri Carbon's normal supports are within 0.1%
+so. The third less under the left shelf's organic trees is what the
+reference lays twice in one place, and the twice as much under an ironed
+`tree_hybrid` is that its top is solid here. Each of these settings alone
+(105 slices on the three printers) and 36 random sets of two to five of
+them, all tree styles among them, show four other differences over 5%: the
+body of organic trees (up to 12%); 13.6 mm for 15.4 under an organic
+tree's foot; an older tree with a single dense layer is ironed here and is
+not there; and a part without dense layers gets none here where the object
+has `support_interface_loop_pattern`, and the loop alone there. Ironing's speed, fan and line
+width are the reference's.
 
 Normal supports called for by paint are dense at the top wherever the
 overhang goes more than 0.6 of a line past the layer below, as any are.
@@ -6540,6 +6660,54 @@ What is left:
   as the reference plans it and 40 m 50 s as Klipper does (the
   reference's file 38 m 43 s and 39 m 51 s), so its file says 40 m 50 s
   where the reference's says 38 m 43 s.
+
+### Loads, changes and the header's figures (2026-12-23)
+
+The reference's own files, timed here, against the time it wrote in
+them, and the files of this engine beside them. 20 mm cubes from the
+shipped presets, one filament, the same on the second filament, and two
+cubes in two filaments with a tower; "motion" is the two files under one
+estimator:
+
+| | reference, first / second filament | here, either | two filaments: reference / here | motion of the two |
+| --- | --- | --- | --- | --- |
+| A1 | 11m 15s / 11m 53s | 11m 41s / 11m 54s | 1h 24m 42s / 1h 25m 36s | -0.5 s |
+| A1 mini | 10m 39s / 11m 22s | 11m 08s / 11m 24s | 1h 30m 41s / 1h 31m 43s | -0.5 s |
+| X1 Carbon | 10m 38s / 11m 21s | 11m 09s / 11m 24s | 1h 24m 40s / 1h 25m 45s | -1.5 s |
+| P1S | 9m 32s / 10m 15s | 10m 03s / 10m 17s | 1h 23m 33s / 1h 24m 39s | -1.4 s |
+| H2D | 8m 35s / 9m 01s | 9m 01s / 9m 01s | 56m 51s / 57m 42s | -1.3 s |
+| U1 | 3m 54s / 3m 55s | 3m 55s / 3m 55s | 18m 23s / 18m 27s | +3.5 s |
+
+(The U1's are by the reference's estimator; its files say what Klipper's
+plan takes.) So the machines do the same, and what differs is counting:
+
+- The first filament picked is loaded, whichever it is, and that is no
+  change (`process_T`, `first_selection`). Before, a print that started
+  on any filament but the first counted a whole change here: 29 s too
+  much on the A1, 34 on the A1 mini, 28 on the X1 and P1, 26 on the H2D,
+  5 on the U1.
+- Not as the reference: it starts out with filament 1 picked, so a print
+  that starts on it is given no load, and its first change no unloading.
+  The same A1 cube is 25 s longer on filament 2 than on filament 1 for
+  that alone (the rest of the 38 s is the flush its start then has).
+- Not as the reference: `M221 S`, with which the start G-code of the X1,
+  P1 and A1 mini saves the soft endstops, is read there as a flow of 0 %,
+  and the extruder has no limits from there on: 12 s of 11 minutes on a
+  pressure advance pattern, 9 s of 85 minutes on the X1's two cubes.
+- `; estimated first layer printing time` counts from the start of the
+  file to the second layer, on every printer (Orca #17328); before, a
+  Bambu Lab file had the time before the first layer there, and other
+  files the layer alone. A sliced file's `first_layer_time` is the layer
+  alone; before, on a Bambu Lab printer, it was the time before it. On
+  the X1 Carbon and P1S the reference's note leaves out the 260 s of bed
+  levelling (2m 50s of 7m 43s).
+- A Bambu Studio project with values for Standard and High Flow nozzles
+  is read there by the filament's number, so that filament 2 is flushed at
+  filament 1's High Flow rate: 19 s over seven changes on an H2D.
+
+What is left of the motion: walls slowed to cool are 1 to 6 % slower here
+(above), the tower has a lift more at some changes on the U1 and fewer on
+the others, and sparse infill is gone round in another order (1 to 2 s).
 
 ## Licence
 

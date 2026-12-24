@@ -22,6 +22,37 @@ struct Loop {
     line: ThickPolyline,
 }
 
+/// Winds through `area` in lines of one width, `spacing` wide, `apart`
+/// between their middles, from the middle out: how the dense layers of
+/// supports are wound at any density (`dont_adjust`).
+pub(crate) fn wind_evenly(
+    area: &ExPolygon,
+    spacing: Coord,
+    apart: f64,
+    origin: Point2,
+) -> Result<Vec<ThickPolyline>, FillError> {
+    let mut out = Vec::new();
+    for piece in edge_clip::offset(std::slice::from_ref(area), -spacing / 2, Join::MITER)? {
+        out.extend(evenly(&piece, spacing, apart, true, origin)?);
+    }
+    Ok(out)
+}
+
+fn evenly(
+    piece: &ExPolygon,
+    spacing: Coord,
+    apart: f64,
+    outward: bool,
+    origin: Point2,
+) -> Result<Vec<ThickPolyline>, FillError> {
+    let apart = apart as Coord;
+    let rings = rings(piece, spacing, apart)?;
+    let loops: Vec<Loop> = (outside_in(&rings, origin).into_iter())
+        .map(|at| Loop::even(&rings[at], spacing as f64))
+        .collect();
+    Ok(chained(&loops, apart as f64, piece, true, outward)?)
+}
+
 /// Winds through `area`, whose lines lie half a line inside it. The lines
 /// come in the order they are to be laid, each from its first point.
 /// `origin` is as for the loops of `concentric`.
@@ -36,12 +67,8 @@ pub(crate) fn wind(
     let mut out = Vec::new();
     for piece in edge_clip::offset(std::slice::from_ref(area), -spacing / 2, Join::MITER)? {
         if how.density <= 0.9999 {
-            let apart = (spacing as f64 / how.density) as Coord;
-            let rings = rings(&piece, spacing, apart)?;
-            let loops: Vec<Loop> = (outside_in(&rings, origin).into_iter())
-                .map(|at| Loop::even(&rings[at], spacing as f64))
-                .collect();
-            out.extend(chained(&loops, apart as f64, &piece, true, outward)?);
+            let apart = spacing as f64 / how.density;
+            out.extend(evenly(&piece, spacing, apart, outward, origin)?);
             continue;
         }
         let mut closed = Vec::new();
@@ -451,7 +478,7 @@ mod tests {
             smooth: None,
             with: NarrowFill {
                 nozzle: 0.4,
-                seam_gap: 0.1,
+                seam_gap: edge_config::FloatOrPercent::Value(0.1),
             },
             part: 0,
         };

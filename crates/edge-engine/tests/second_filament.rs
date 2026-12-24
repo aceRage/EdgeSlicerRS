@@ -235,13 +235,17 @@ fn on(key: &str) -> &'static str {
             r#"{"enable_pressure_advance": ["1", "1"], "adaptive_pressure_advance": ["1", "1"],
                 "adaptive_pressure_advance_model": ["0.04,3,1000\n0.02,9,1000\n0.05,3,5000\n0.03,9,5000", "0.04,3,1000\n0.02,9,1000\n0.05,3,5000\n0.03,9,5000"]}"#
         }
+        // Only where the fan is not kept off the first layer.
+        "initial_layer_fan_speed" => {
+            r#"{"close_fan_the_first_x_layers": ["0", "0"], "full_fan_speed_layer": ["0", "0"],
+                "fan_min_speed": ["20", "20"], "fan_max_speed": ["60", "60"]}"#
+        }
         // The part's fan neither off nor at its most, layers too short for
         // it, and the other fans there.
         "overhang_fan_speed"
         | "overhang_fan_threshold"
         | "enable_overhang_bridge_fan"
         | "internal_bridge_fan_speed"
-        | "initial_layer_fan_speed"
         | "support_material_interface_fan_speed"
         | "pre_start_fan_time"
         | "fan_cooling_layer_time"

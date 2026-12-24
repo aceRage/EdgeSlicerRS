@@ -37,10 +37,14 @@ pub struct Loaded {
     pub bodies: Vec<Body>,
     /// The objects with colours painted on them, each by itself.
     pub painted: Vec<Painted>,
+    /// The objects with fuzzy skin painted on them, each by itself: a facet
+    /// is of filament 1 where it is painted.
+    pub fuzzy_painted: Vec<Painted>,
     /// For a project, the settings it was saved with.
     pub settings: Option<Settings>,
-    /// For a project, what is painted on its models that is not read.
-    pub unread_paint: Vec<&'static str>,
+    /// For a project, what its objects' own settings of Bambu Studio's say
+    /// that is not read here, a sentence each.
+    pub unread: Vec<String>,
     /// Whether anything to slice has a Precise Seam part, which is not
     /// followed.
     pub precise_seams: bool,
@@ -177,6 +181,51 @@ fn sets_own(object: &edge_3mf::Object) -> bool {
         || object.layer_height_profile().is_some()
 }
 
+/// What the objects on a plate, their parts and height ranges set in Bambu
+/// Studio's own way that has no counterpart here, each said once.
+fn unread_on_objects(project: &Project, plate: Option<usize>) -> Vec<String> {
+    let mut on: Vec<((String, String), Vec<String>)> = Vec::new();
+    for (object, _) in project.printed(plate) {
+        let name = object.name.as_deref().unwrap_or_default();
+        let kept = object.kept.as_deref();
+        let mut set = |unread: Vec<(String, String)>, place: String| {
+            for (key, value) in unread {
+                let key = edge_config::unread(&key).unwrap_or(&key).to_owned();
+                let said = (key, value);
+                match on.iter_mut().find(|(other, _)| *other == said) {
+                    Some((_, places)) if places.contains(&place) => {}
+                    Some((_, places)) => places.push(place.clone()),
+                    None => on.push((said, vec![place.clone()])),
+                }
+            }
+        };
+        if let Some(kept) = kept {
+            set(kept.unread(), format!("object \"{name}\""));
+            for mut range in kept.ranges_with_unread() {
+                (range.settings).retain(|(key, _)| edge_config::unread(key).is_some());
+                set(
+                    range.settings,
+                    format!("a height range of object \"{name}\""),
+                );
+            }
+        }
+        for part in &object.parts {
+            if let Some(kept) = part.kept.as_deref() {
+                let part = part.name.as_deref().unwrap_or_default();
+                set(
+                    kept.unread(),
+                    format!("part \"{part}\" of object \"{name}\""),
+                );
+            }
+        }
+    }
+    (on.into_iter())
+        .map(|((key, value), places)| {
+            edge_config::bambu::not_read(&key, &value, Some(&places.join(", ")))
+        })
+        .collect()
+}
+
 /// The objects on a plate that set something for themselves, and a body
 /// for each of their printed parts.
 fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<Body>) {
@@ -250,7 +299,7 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
                 kind: part.kind,
                 name: part.name.clone().unwrap_or_default(),
                 filament,
-                settings: edge_config::renamed(part.settings()),
+                settings: part.settings(),
                 mesh,
                 cut,
             });
@@ -271,7 +320,7 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
             object: place - 1,
             name: object.name.clone().unwrap_or_default(),
             filament: object.filament,
-            settings: edge_config::renamed(object.settings()),
+            settings: object.settings(),
             volumes,
             support_paint,
             layer_height_profile: object.layer_height_profile(),
@@ -281,7 +330,7 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
                 .map(|range| edge_3mf::LayerRange {
                     min_z: range.min_z + bottom,
                     max_z: range.max_z + bottom,
-                    settings: edge_config::renamed(range.settings),
+                    settings: range.settings,
                 })
                 .collect(),
         });
@@ -387,7 +436,13 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
         });
     }
 
-    let project = Project::open(path).map_err(|e| named(&e))?;
+    let mut project = Project::open(path).map_err(|e| named(&e))?;
+    // One saved here before each filament was given its colour.
+    if let Some(settings) = &mut project.settings
+        && settings.get("filament_colour").is_some()
+    {
+        edge_config::filaments::fill_colours(settings);
+    }
     let plate = plate_of(path, &project, plate)?;
     Ok(Opened {
         path: path.to_owned(),
@@ -543,8 +598,9 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
     Ok(Loaded {
         bodies,
         painted: Vec::new(),
+        fuzzy_painted: Vec::new(),
         settings: None,
-        unread_paint: Vec::new(),
+        unread: Vec::new(),
         precise_seams: false,
         objects: Vec::new(),
         middles: Vec::new(),
@@ -592,6 +648,7 @@ pub(crate) fn placed(
     let (mut own, own_bodies) = own_objects(project, plate);
     bodies.extend(own_bodies);
     let mut painted = project.painted(plate);
+    let mut fuzzy_painted = project.fuzzy_painted(plate);
     let mut objects = project.instance_meshes(plate);
     let mut middles = project.instance_middles(plate);
     let mut negatives = project.instance_negatives(plate);
@@ -628,6 +685,7 @@ pub(crate) fn placed(
         Standing {
             bodies: &mut bodies,
             painted: &mut painted,
+            fuzzy_painted: &mut fuzzy_painted,
             objects: &mut objects,
             middles: &mut middles,
             negatives: &mut negatives,
@@ -641,8 +699,9 @@ pub(crate) fn placed(
     Ok(Loaded {
         bodies,
         painted,
+        fuzzy_painted,
         settings,
-        unread_paint: project.unread_paint.clone(),
+        unread: unread_on_objects(project, plate),
         precise_seams: project.has_precise_seams(plate),
         objects,
         middles,
@@ -780,6 +839,7 @@ pub(crate) fn shift(bodies: &mut [Body], x: f64, y: f64) {
 pub(crate) struct Standing<'a> {
     pub bodies: &'a mut [Body],
     pub painted: &'a mut [Painted],
+    pub fuzzy_painted: &'a mut [Painted],
     pub objects: &'a mut [Mesh],
     pub middles: &'a mut [[i64; 2]],
     pub negatives: &'a mut [Mesh],
@@ -800,7 +860,7 @@ impl Standing<'_> {
         let volumes = (self.own.iter_mut())
             .flat_map(|object| &mut object.volumes)
             .filter_map(|volume| volume.cut.as_mut());
-        let coloured = (self.painted.iter_mut())
+        let coloured = (self.painted.iter_mut().chain(self.fuzzy_painted.iter_mut()))
             .flat_map(|object| object.part_cuts.iter_mut().chain(&mut object.negative_cut));
         for at in (volumes.chain(coloured).map(|cut| &mut cut.shift)).chain(self.middles) {
             at[0] += by[0];
@@ -824,7 +884,7 @@ impl Standing<'_> {
             shift_meshes(volumes.chain([&mut object.solid]), x, y);
             shift_triangles(object.support_paint.iter_mut().map(|(at, _)| at), x, y);
         }
-        for object in self.painted {
+        for object in self.painted.iter_mut().chain(self.fuzzy_painted) {
             shift_meshes(object.parts.iter_mut().chain(&mut object.negative), x, y);
             let facets = object.facets.iter_mut().map(|facet| &mut facet.corners);
             shift_triangles(facets, x, y);
@@ -963,7 +1023,6 @@ mod tests {
                 ],
             }],
             settings: None,
-            unread_paint: Vec::new(),
         };
         let loaded = placed(
             Path::new("cut.3mf"),

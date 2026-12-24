@@ -292,7 +292,7 @@ pub(crate) fn plan(
             let objects = if dense[copy] > count { 1 } else { dense[copy] };
             // What a nozzle was planned for is no part's choice.
             let planned = leans.get(layer).is_some_and(|lines| lines[line].is_some());
-            if path.role == Role::SupportInterface && asked != 0 && asked != objects && !planned {
+            if path.role != Role::Support && asked != 0 && asked != objects && !planned {
                 parts_own[alike[copy]] = true;
             }
         }

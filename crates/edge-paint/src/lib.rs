@@ -43,6 +43,11 @@ pub struct Shell {
     pub layers: usize,
     /// In mm.
     pub thickness: f64,
+    /// Where set, how many layers a face's colour is carried through, its
+    /// own among them, in place of the shell and of a bounded depth
+    /// (`top_color_penetration_layers`, `bottom_color_penetration_layers`);
+    /// with a shell as well, the larger of the two.
+    pub penetration: usize,
 }
 
 /// What sharing a painted part out needs to know of how it is printed.
@@ -214,6 +219,36 @@ pub fn segment(
                 .filter(|(_, own)| !own.is_empty())
                 .map(|(colour, own)| (colour as u8, own))
                 .collect())
+        })
+        .collect()
+}
+
+/// Each layer's share of one kind of paint that is on the sides alone and
+/// `band` deep, in mm: what fuzzy skin painted on covers, which only the
+/// outer wall has (`fuzzy_skin_segmentation_by_painting`). A part too thin
+/// to keep a core of its own inside the band has none of it kept back.
+/// `facets` are of filament 1 where they are painted.
+pub fn segment_sides(
+    outlines: &[&[ExPolygon]],
+    planes: &[f64],
+    facets: &[Facet],
+    band: f32,
+) -> Result<Vec<Vec<ExPolygon>>, PaintError> {
+    assert_eq!(outlines.len(), planes.len(), "one plane per layer");
+    // The band is as narrow as a claim may be, so it is never tried
+    // narrower.
+    let depth = depth::Depth {
+        band,
+        min_claim_width: band,
+        ..depth::Depth::default()
+    };
+    (outlines.par_iter())
+        .zip(&side::cuts(facets, planes))
+        .enumerate()
+        .map(|(layer, (outline, cuts))| {
+            let mut shares = side::share(layer, outline, cuts, 2, 1.0)?;
+            depth::cut(layer, outline, &mut shares, &depth)?;
+            Ok(shares.swap_remove(1))
         })
         .collect()
 }

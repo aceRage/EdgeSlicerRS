@@ -3,7 +3,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::ConfigError;
+use crate::{
+    ConfigError,
+    legacy::{self, Source},
+};
 
 /// A setting exactly as the reference slicer serialises it: every value is
 /// text, either alone or as a list with one entry per extruder or filament.
@@ -72,31 +75,6 @@ impl Reads {
     }
 }
 
-/// `rotate_solid_infill_direction` as the template it became.
-fn quarter_turns(switch: &str) -> &str {
-    match switch {
-        "1" => "0,90",
-        other => other,
-    }
-}
-
-/// What an object, a part or a height range sets, as pairs of key and
-/// value, with the settings that go by another name today under that one
-/// (`handle_legacy`, which the reference puts every setting it reads
-/// through). One set under both names keeps the new one's value.
-pub fn renamed(pairs: Vec<(String, String)>) -> Vec<(String, String)> {
-    const OLD: &str = "rotate_solid_infill_direction";
-    const NEW: &str = "solid_infill_rotate_template";
-    let both = pairs.iter().any(|(key, _)| key == NEW);
-    (pairs.into_iter())
-        .filter(|(key, _)| !(both && key == OLD))
-        .map(|(key, value)| match key.as_str() {
-            OLD => (NEW.to_owned(), quarter_turns(&value).to_owned()),
-            _ => (key, value),
-        })
-        .collect()
-}
-
 impl Settings {
     /// From here on every setting asked for by name is noted in `reads`,
     /// in these settings and in every copy made of them afterwards.
@@ -114,7 +92,20 @@ impl Settings {
 
     /// Parses a JSON object of strings and string lists. Numbers and booleans
     /// are accepted and kept as their text; nested structures are rejected.
+    /// Settings under the names and values of Bambu Studio or of an older
+    /// version are read as today's ([`crate::renamed`] does the same for an
+    /// object's own).
     pub fn from_json(text: &str) -> Result<Self, String> {
+        Self::read_json(text, Source::File)
+    }
+
+    /// A preset that comes with the reference, whose files the reference
+    /// reads a little otherwise (`SystemPresetTowerKeysScope`).
+    pub(crate) fn from_shipped_json(text: &str) -> Result<Self, String> {
+        Self::read_json(text, Source::Shipped)
+    }
+
+    fn read_json(text: &str, source: Source) -> Result<Self, String> {
         let json: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let serde_json::Value::Object(object) = json else {
             return Err("top level is not an object".into());
@@ -134,54 +125,9 @@ impl Settings {
                     Value::One(scalar(other).ok_or_else(|| format!("{key} is not text or a list"))?)
                 }
             };
-            // An old profile's value written as a percentage, where the
-            // setting now takes a number: the reference drops it, so the
-            // value comes from the preset inherited or the default
-            // (PrintConfig.cpp `handle_legacy`, "this is old profile in
-            // which value is expressed as percentage").
-            let percent = match &value {
-                Value::One(text) => text.contains('%'),
-                Value::Many(items) => items.iter().any(|item| item.contains('%')),
-            };
-            if percent && LEGACY_PERCENT.contains(&key.as_str()) {
-                continue;
-            }
             settings.insert(key, value);
         }
-        // The switch became a choice of three (`handle_legacy`): on is
-        // "Enabled", so an old project prints as it did.
-        if let Some(old) = settings.remove("reduce_infill_retraction")
-            && !settings.contains_key("reduce_infill_retraction_mode")
-        {
-            let one = match &old {
-                Value::One(text) => text.as_str(),
-                Value::Many(items) => items.first().map_or("", String::as_str),
-            };
-            let mode = match one.to_ascii_lowercase().as_str() {
-                "1" | "true" => "Enabled",
-                "0" | "false" => "Disabled",
-                _ => one,
-            };
-            settings.insert(
-                "reduce_infill_retraction_mode".to_owned(),
-                Value::One(mode.to_owned()),
-            );
-        }
-        // A switch that became a template (`handle_legacy`): on is a quarter
-        // turn every layer, off none, both from the x axis.
-        if let Some(old) = settings.remove("rotate_solid_infill_direction")
-            && !settings.contains_key("solid_infill_rotate_template")
-        {
-            let one = match &old {
-                Value::One(text) => text.as_str(),
-                Value::Many(items) => items.first().map_or("", String::as_str),
-            };
-            settings.insert(
-                "solid_infill_rotate_template".to_owned(),
-                Value::One(quarter_turns(one).to_owned()),
-            );
-        }
-        Ok(Self(settings, None))
+        Ok(Self(legacy::read_all(settings, source), None))
     }
 
     pub fn to_json(&self) -> String {
@@ -211,7 +157,32 @@ impl Settings {
     }
 
     pub fn insert(&mut self, key: impl Into<String>, value: Value) -> Option<Value> {
-        self.0.insert(key.into(), value)
+        let key = key.into();
+        self.set_since(&key);
+        self.0.insert(key, value)
+    }
+
+    /// What was not read of a file under one of Bambu Studio's names
+    /// ([`crate::legacy`]) is of no account once `key`, which it stands
+    /// for, is set.
+    fn set_since(&mut self, key: &str) {
+        if legacy::unread(key).is_some() {
+            return;
+        }
+        let gone: Vec<String> = (self.unread())
+            .filter(|unread| legacy::stands_for(unread) == key)
+            .map(str::to_owned)
+            .collect();
+        for unread in gone {
+            self.0.remove(&unread);
+        }
+    }
+
+    /// The keys of what was not read.
+    fn unread(&self) -> impl Iterator<Item = &str> {
+        (self.0.range(legacy::UNREAD.to_owned()..))
+            .map(|(key, _)| key.as_str())
+            .take_while(|key| key.starts_with(legacy::UNREAD))
     }
 
     pub fn remove(&mut self, key: &str) -> Option<Value> {
@@ -232,8 +203,11 @@ impl Settings {
 
     /// Copies every setting this one lacks from `parent`, except `skip` keys.
     pub fn inherit(&mut self, parent: &Settings, skip: impl Fn(&str) -> bool) {
+        let set: Vec<&str> = (parent.unread())
+            .filter(|unread| self.0.contains_key(legacy::stands_for(unread)))
+            .collect();
         for (key, value) in &parent.0 {
-            if !skip(key) && !self.0.contains_key(key) {
+            if !skip(key) && !self.0.contains_key(key) && !set.contains(&key.as_str()) {
                 self.0.insert(key.clone(), value.clone());
             }
         }
@@ -241,6 +215,9 @@ impl Settings {
 
     /// Takes every setting from `other`, replacing those already present.
     pub fn overlay(&mut self, other: &Settings) {
+        if self.unread().next().is_some() {
+            other.0.keys().for_each(|key| self.set_since(key));
+        }
         for (key, value) in &other.0 {
             self.0.insert(key.clone(), value.clone());
         }
@@ -353,7 +330,7 @@ fn scalar(value: serde_json::Value) -> Option<String> {
 }
 
 /// Settings `handle_legacy` drops when their value holds a `%`.
-const LEGACY_PERCENT: [&str; 7] = [
+pub(crate) const LEGACY_PERCENT: [&str; 7] = [
     "initial_layer_print_height",
     "initial_layer_speed",
     "internal_solid_infill_speed",
@@ -576,11 +553,11 @@ mod tests {
         let new = pair("solid_infill_rotate_template", "0,90");
         let other = pair("wall_loops", "3");
         assert_eq!(
-            renamed(vec![old.clone(), other.clone()]),
+            legacy::renamed(vec![old.clone(), other.clone()]).0,
             [new, other.clone()]
         );
         let set = pair("solid_infill_rotate_template", "+30");
-        assert_eq!(renamed(vec![set.clone(), old]), [set]);
+        assert_eq!(legacy::renamed(vec![set.clone(), old]).0, [set]);
     }
 
     /// The reference's three ways with a "%" after a number.

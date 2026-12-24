@@ -23,6 +23,9 @@ pub struct PlateSlice<'a> {
     pub gcode: &'a [u8],
     /// How long it prints, in seconds, as the G-code says.
     pub seconds: f64,
+    /// How long its first layer takes, in seconds, without the start
+    /// G-code (`Summary::first_layer_seconds`).
+    pub first_layer_seconds: f64,
     /// The printer model's id in its vendor's files ("N1" for the Bambu
     /// Lab A1 mini; `Library::model_id`), which a Bambu printer and Bambu
     /// Connect match the file by: `printer_model_id` (Plater.cpp
@@ -83,33 +86,14 @@ fn bed_name(bed: &str) -> &'static str {
 }
 
 /// What the G-code's notes say of a print: each filament's length in mm
-/// and weight in grams, by number from 1; the whole weight; how long the
-/// first layer takes; whether supports print on the tower.
+/// and weight in grams, by number from 1; the whole weight; whether
+/// supports print on the tower.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Notes {
     used_mm: Vec<f64>,
     used_g: Vec<f64>,
     total_g: Option<f64>,
-    first_layer_seconds: f64,
     support_on_tower: bool,
-}
-
-/// "1d 2h 3m 4s" in seconds.
-fn duration(text: &str) -> Option<f64> {
-    let mut seconds = 0.0;
-    for part in text.split_whitespace() {
-        let (number, unit) = part.split_at(part.len().checked_sub(1)?);
-        let number: f64 = number.parse().ok()?;
-        seconds += number
-            * match unit {
-                "d" => 86_400.0,
-                "h" => 3_600.0,
-                "m" => 60.0,
-                "s" => 1.0,
-                _ => return None,
-            };
-    }
-    Some(seconds)
 }
 
 fn notes(gcode: &[u8]) -> Notes {
@@ -133,10 +117,6 @@ fn notes(gcode: &[u8]) -> Notes {
             notes.used_g = numbers(rest);
         } else if let Some(rest) = line.strip_prefix("total filament used [g] = ") {
             notes.total_g = rest.trim().parse().ok();
-        } else if let Some(rest) =
-            line.strip_prefix("estimated first layer printing time (normal mode) = ")
-        {
-            notes.first_layer_seconds = duration(rest).unwrap_or(0.0);
         } else if let Some(rest) = line.strip_prefix("support_material_on_wipe_tower: ") {
             notes.support_on_tower = rest.trim() == "1";
         }
@@ -306,7 +286,7 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
             .total_g
             .or_else(|| Some(notes.used_g.iter().sum()))
             .filter(|grams| *grams != 0.0),
-        first_layer_time: notes.first_layer_seconds,
+        first_layer_time: slice.first_layer_seconds,
         support_used: slice.sliced.support_used,
         // A Bambu Lab printer's copies are always labelled for skipping
         // (`M624`/`M625`), and the reference says so here
@@ -389,7 +369,7 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
                 .copied()
                 .unwrap_or(diameters[0]) as f32,
             bed_type: bed_name(&first("curr_bed_type")).to_owned(),
-            first_layer_time: notes.first_layer_seconds as f32,
+            first_layer_time: slice.first_layer_seconds as f32,
             objects,
         }
     });
@@ -546,12 +526,11 @@ mod tests {
 
     #[test]
     fn the_gcode_notes_are_read() {
-        let gcode = b"; HEADER_BLOCK_START\n; support_material_on_wipe_tower: 1\n; HEADER_BLOCK_END\nG1 X1\n; filament used [mm] = 0.00, 667.41\n; filament used [g] = 0.00, 2.20\n; total filament used [g] = 2.20\n; estimated first layer printing time (normal mode) = 1h 11m 13s\n";
+        let gcode = b"; HEADER_BLOCK_START\n; support_material_on_wipe_tower: 1\n; HEADER_BLOCK_END\nG1 X1\n; filament used [mm] = 0.00, 667.41\n; filament used [g] = 0.00, 2.20\n; total filament used [g] = 2.20\n";
         let read = notes(gcode);
         assert_eq!(read.used_mm, [0.0, 667.41]);
         assert_eq!(read.used_g, [0.0, 2.2]);
         assert_eq!(read.total_g, Some(2.2));
-        assert_eq!(read.first_layer_seconds, 3600.0 + 673.0);
         assert!(read.support_on_tower);
     }
 }

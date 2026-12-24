@@ -9,9 +9,13 @@ use edge_geom::{Coord, ExPolygon, Point2, Polygon, UNITS_PER_MM, scaled};
 
 mod bridge_width;
 mod chain;
+mod feature_lines;
 
 pub use bridge_width::{bridge_line_width, check_bridge_line_width};
 pub use chain::chain;
+pub use feature_lines::{
+    Feature, FeatureLines, FeatureTexts, KEYS as FEATURE_LINE_KEYS, set_feature_lines,
+};
 
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum FlowError {
@@ -219,6 +223,8 @@ pub enum Role {
     Support,
     /// The dense top of a support, which the part rests on.
     SupportInterface,
+    /// Such a top gone over again to smooth it (`support_ironing`).
+    SupportIroning,
     /// The prime tower: where a nozzle just brought into use is primed.
     PrimeTower,
     /// The first line a fresh nozzle lays on the tower, put down slowly.

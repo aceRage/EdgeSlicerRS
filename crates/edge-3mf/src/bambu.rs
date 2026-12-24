@@ -97,7 +97,10 @@ fn converted_entries(
         match entry {
             Entry::Meta { key, .. } if OWN_KEYS.contains(&key.as_str()) => {}
             // An object's module name is metadata, not a setting.
-            Entry::Meta { key, value } if kept::is_setting(key) && key != "module" => {
+            Entry::Meta { key, value }
+                if (kept::is_setting(key) || edge_config::unread(key).is_some())
+                    && key != "module" =>
+            {
                 first.get_or_insert(out.len());
                 let bare = match key.strip_prefix(kept::PRECISE_SEAM_PREFIX) {
                     Some(bare) => {
@@ -143,7 +146,7 @@ fn converted_project(project: &Project, ctx: &Context, report: &mut Report) -> P
         if let Some(own) = object.kept.as_deref() {
             let mut own = own.clone();
             own.entries = converted_entries(&own.entries, ctx, report, &format!("object {name}"));
-            let ranges = own.layer_ranges();
+            let ranges = own.ranges_with_unread();
             if !ranges.is_empty() {
                 let ranges: Vec<_> = ranges
                     .into_iter()

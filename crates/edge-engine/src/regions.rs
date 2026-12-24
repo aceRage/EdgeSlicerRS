@@ -632,6 +632,7 @@ pub(crate) fn per_region(key: &str) -> bool {
     (region_reads().contains(key)
         || WRITTEN_BY_REGION.contains(&key)
         || WALLS_WRITTEN_BY_REGION.contains(&key)
+        || LANDED_BY_REGION.contains(&key)
         || SHAPED_BY_REGION.contains(&key)
         || CONTOURED_BY_REGION.contains(&key)
         || crate::features::KEYS.contains(&key))
@@ -688,13 +689,18 @@ const PLATE_WIDE: [&str; 4] = [
 
 /// What is done to a region's outline and lines by its own settings
 /// outside the stages above: its round holes made polyholes
-/// (`crate::holes`), its overhangs made printable (`crate::printable`).
-const SHAPED_BY_REGION: [&str; 5] = [
+/// (`crate::holes`), its overhangs made printable (`crate::printable`),
+/// how many layers colour painted on its faces goes through
+/// (`crate::paint::shells`), and whether it takes any.
+const SHAPED_BY_REGION: [&str; 8] = [
+    "bottom_color_penetration_layers",
     "hole_to_polyhole",
     "hole_to_polyhole_max_edges",
     "hole_to_polyhole_threshold",
     "hole_to_polyhole_twisted",
     "make_overhang_printable",
+    "override_paint",
+    "top_color_penetration_layers",
 ];
 
 /// What a region is contoured in height by (`crate::contour`), beside
@@ -704,6 +710,14 @@ const CONTOURED_BY_REGION: [&str; 4] = [
     "zaa_min_z",
     "zaa_minimize_perimeter_height",
     "zaa_speed_scaling",
+];
+
+/// What the writer lays what of a region lies on supports by: it keeps
+/// two regions' fill apart where there is any ([`landed_alike`]).
+const LANDED_BY_REGION: [&str; 3] = [
+    "over_support_surfaces",
+    "over_support_flow",
+    "over_support_speed",
 ];
 
 /// What the G-code writer reads from a region's own settings as it lays
@@ -904,6 +918,7 @@ pub(crate) fn lay_over(
 impl Regions {
     /// The key of the region printed in `filament` with `overrides` over
     /// the plate's settings: the filament itself when there are none.
+    #[cfg(test)]
     pub(crate) fn key(
         &mut self,
         plate: &Settings,
@@ -923,12 +938,13 @@ impl Regions {
         object: Option<usize>,
     ) -> usize {
         let home = object.filter(|_| self.apart);
-        let nozzle = filament
-            .checked_sub(1)
-            .and_then(|index| self.nozzle.get(index))
-            .filter(|nozzle| !nozzle.is_empty());
-        let overrides = &*self.told(plate, nozzle, overrides);
-        if overrides.is_empty() && nozzle.is_none() && home.is_none() {
+        let features = Features::of(filament, overrides);
+        let nozzle = match self.nozzle.is_empty() {
+            true => Default::default(),
+            false => crate::nozzle_features::of_region(&self.nozzle, plate, &features, overrides),
+        };
+        let overrides = &*self.told(plate, &features, &nozzle, overrides);
+        if overrides.is_empty() && nozzle.is_empty() && home.is_none() {
             return filament;
         }
         if let Some(at) = (self.own.iter()).position(|region| {
@@ -939,7 +955,10 @@ impl Regions {
         }) {
             return BASE + at;
         }
-        let settings = laid_over(plate, nozzle.into_iter().flatten().chain(overrides));
+        let mut settings = laid_over(plate, nozzle.settings.iter().chain(overrides));
+        if let Some(lines) = &nozzle.lines {
+            edge_extrusion::set_feature_lines(&mut settings, lines);
+        }
         self.own.push(Region {
             filament,
             overrides: overrides.clone(),
@@ -1014,16 +1033,18 @@ impl Regions {
     }
 
     /// `overrides` without what is the plate's value and nothing of the
-    /// filament's nozzle's: parts that print alike share a region.
+    /// nozzle's that prints what it is about: parts that print alike share a
+    /// region.
     fn told<'a>(
         &self,
         plate: &Settings,
-        nozzle: Option<&BTreeMap<String, String>>,
+        features: &Features,
+        nozzle: &crate::nozzle_features::Own,
         overrides: &'a BTreeMap<String, String>,
     ) -> Cow<'a, BTreeMap<String, String>> {
         let nothing = |key: &str, value: &str| {
             !crate::features::KEYS.contains(&key)
-                && !nozzle.is_some_and(|nozzle| nozzle.contains_key(key))
+                && !nozzle.has(&self.nozzle, features, key)
                 && plate_text(plate, key).is_some_and(|own| same_value(&own, value))
         };
         if !self.by_nozzle() || !overrides.iter().any(|(key, value)| nothing(key, value)) {
@@ -1104,6 +1125,41 @@ impl Regions {
         made
     }
 
+    /// The region that what is painted in `colour` over region `key` is
+    /// printed as: the same settings, in the paint's filament but for what
+    /// keeps its own (`crate::features::Features::painted`). A region that
+    /// overrides the paint (`override_paint`, "Override paint" on a
+    /// modifier) keeps all that is its own (PrintApply.cpp
+    /// `paint_targets_parent_region`).
+    pub(crate) fn painted(
+        &mut self,
+        key: usize,
+        plate: &Settings,
+        colour: usize,
+        own_sparse: bool,
+    ) -> usize {
+        let settings = self.own(key).map_or(plate, |region| &region.settings);
+        if settings.flag("override_paint").ok().flatten() == Some(true) {
+            return key;
+        }
+        let mut overrides = self.overrides(key);
+        let features = self.features(key).painted(colour, own_sparse);
+        features.store(&mut overrides);
+        let home = self.home(key);
+        let made = self.key_in(plate, colour, &overrides, home);
+        if let Some(homes) = self.homes.get(&key).cloned() {
+            self.homes.entry(made).or_default().extend(homes);
+        }
+        made
+    }
+
+    /// The regions something of `object` (its place on the plate) is in.
+    pub(crate) fn met_by(&self, object: usize) -> impl Iterator<Item = usize> + '_ {
+        (self.homes.iter())
+            .filter(move |(_, homes)| homes.contains(&Some(object)))
+            .map(|(key, _)| *key)
+    }
+
     /// Sets down that `object` (its place on the plate; none for what is
     /// no object's) has something in region `key`.
     pub(crate) fn met(&mut self, key: usize, object: Option<usize>) {
@@ -1119,13 +1175,6 @@ impl Regions {
             (Some(a), Some(b)) => !a.is_disjoint(b),
             _ => true,
         }
-    }
-
-    /// Whether any region has settings of its own besides its features'
-    /// filaments.
-    pub(crate) fn any_settings(&self) -> bool {
-        (self.own.iter().flat_map(|own| own.overrides.keys()))
-            .any(|key| !crate::features::KEYS.contains(&key.as_str()))
     }
 
     /// Whether any region has settings of its own.
@@ -1278,7 +1327,14 @@ const LAYERING_FOLLOWED: [&str; 2] = ["layer_height", "precise_z_height"];
 /// PrintObject.cpp), and how fast its supports are laid as they are
 /// written (GCode.cpp `extrude_support`). The settings its supports are
 /// made by come with them ([`support_keys`]).
-const OBJECT_WIDE: [&str; 24] = [
+const OBJECT_WIDE: [&str; 31] = [
+    // How deep the colours painted on it go (`crate::paint`).
+    "mmu_segmented_region_interlocking_depth",
+    "paint_depth_mm",
+    "paint_depth_mode",
+    "paint_depth_solid_interfaces",
+    "paint_depth_walls",
+    "paint_infill_override",
     "circle_compensation_manual_offset",
     // What a support line is laid with, beside its speeds.
     "default_acceleration",
@@ -1302,6 +1358,7 @@ const OBJECT_WIDE: [&str; 24] = [
     "small_support_perimeter_speed",
     "small_support_perimeter_threshold",
     "support_interface_speed",
+    "support_ironing_speed",
     "support_speed",
     "xy_contour_compensation",
     "xy_hole_compensation",
@@ -1309,25 +1366,25 @@ const OBJECT_WIDE: [&str; 24] = [
 
 /// What a part may set of its supports that is followed for the dense
 /// layers that hold it up or stand on it ([`support_groups`]).
-const PART_SUPPORT_FOLLOWED: [&str; 6] = [
+const PART_SUPPORT_FOLLOWED: [&str; 11] = [
     "support_bottom_interface_spacing",
     "support_interface_bottom_layers",
     "support_interface_filament",
     "support_interface_loop_pattern",
+    "support_interface_pattern",
     "support_interface_spacing",
     "support_interface_top_layers",
-];
-
-/// The rest of what the reference has a part set of its supports
-/// (PrintConfig.cpp `part_support_keys`; `over_support_surfaces` and its
-/// like are followed region by region): object-wide there too, but for the
-/// pattern and the ironing, which are not done here at all.
-const PART_SUPPORT_OTHER: [&str; 8] = [
-    "support_interface_pattern",
     "support_ironing",
     "support_ironing_flow",
     "support_ironing_pattern",
     "support_ironing_spacing",
+];
+
+/// The rest of what the reference has a part set of its supports
+/// (PrintConfig.cpp `part_support_keys`; `over_support_surfaces` and its
+/// like are followed region by region): object-wide there too, which keeps
+/// them with the part and says so.
+const PART_SUPPORT_OTHER: [&str; 3] = [
     "support_style",
     "support_threshold_angle",
     "support_top_z_distance",
@@ -1392,6 +1449,8 @@ fn support_keys() -> &'static BTreeSet<String> {
             settings.insert("enable_support", Value::One("1".to_owned()));
             settings.insert("support_type", Value::One(kind.to_owned()));
             settings.insert("support_style", Value::One(style.to_owned()));
+            // How they are ironed is read only where they are.
+            settings.insert("support_ironing", Value::One("1".to_owned()));
             settings
         };
         // The older tree styles have branch settings of their own.
@@ -1412,8 +1471,6 @@ fn support_keys() -> &'static BTreeSet<String> {
             ("enforce_support_layers", "3"),
             ("independent_support_layer_height", "1"),
             ("support_base_pattern", "honeycomb"),
-            ("support_interface_pattern", "concentric"),
-            ("support_ironing", "1"),
         ];
         let not_done = |key: &str| {
             (asked.iter().filter(|(own, _)| *own == key)).any(|(key, value)| {
@@ -1683,6 +1740,13 @@ pub(crate) fn written_alike(a: &Settings, b: &Settings) -> bool {
     all_alike(&WRITTEN_BY_REGION, a, b) && all_alike(contouring, a, b)
 }
 
+/// Whether what of two regions lies on supports is written alike: asked
+/// where some does, as other fill is laid together all the same (Fill.cpp
+/// `group_fills`, `SurfaceFillParams::over_support_flow`).
+pub(crate) fn landed_alike(a: &Settings, b: &Settings) -> bool {
+    all_alike(&LANDED_BY_REGION, a, b)
+}
+
 /// Whether two regions' settings agree in all of `keys`.
 fn all_alike(keys: &[&str], a: &Settings, b: &Settings) -> bool {
     keys.iter()
@@ -1693,13 +1757,10 @@ fn all_alike(keys: &[&str], a: &Settings, b: &Settings) -> bool {
 }
 
 /// What decides whether two regions' walls are alike enough to be laid
-/// round both at once (Layer.cpp `Layer::is_perimeter_compatible`), with
-/// fuzzy skin: the reference merges regions that differ only in fuzzy
-/// skin and then fuzzes each piece of the walls by its own region's
-/// settings (PerimeterGenerator.cpp); walls here are fuzzed by one set of
-/// settings, so regions that differ in it keep walls of their own. The
-/// filaments of the walls are among it too ([`wall_groups`]).
-const PERIMETER_KEYS: [&str; 53] = [
+/// round both at once (Layer.cpp `Layer::is_perimeter_compatible`). The
+/// filaments of the walls are among it too ([`wall_groups`]). Fuzzy skin
+/// is not: each piece of the walls is fuzzed by its own region's.
+const PERIMETER_KEYS: [&str; 43] = [
     "wall_loops",
     "wall_sequence",
     "is_infill_first",
@@ -1743,16 +1804,6 @@ const PERIMETER_KEYS: [&str; 53] = [
     "seam_slope_min_length",
     "seam_slope_steps",
     "seam_slope_inner_walls",
-    "fuzzy_skin",
-    "fuzzy_skin_thickness",
-    "fuzzy_skin_point_distance",
-    "fuzzy_skin_first_layer",
-    "fuzzy_skin_noise_type",
-    "fuzzy_skin_mode",
-    "fuzzy_skin_scale",
-    "fuzzy_skin_octaves",
-    "fuzzy_skin_persistence",
-    "fuzzy_skin_ripples_per_layer",
 ];
 
 /// What an object sets of its walls that the reference has no need to
@@ -1828,6 +1879,76 @@ pub(crate) fn wall_groups(
         groups.push(leader.unwrap_or(slot));
     }
     groups
+}
+
+/// Of several regions' surfaces on a layer, those region `own` lays the
+/// fill of, by region. Those that meet, also by way of others, are filled
+/// together, by the region that `laid_by` names for the first region with a
+/// part in it. The regions of an object meet along their edges, those of two
+/// objects never.
+pub(crate) fn fills_that_meet(
+    regions: &[&[edge_infill::Surface]],
+    laid_by: &[usize],
+    own: usize,
+) -> Result<Vec<Vec<edge_infill::Surface>>, edge_clip::ClipError> {
+    let all: Vec<(usize, &edge_infill::Surface)> = (regions.iter().enumerate())
+        .flat_map(|(region, surfaces)| surfaces.iter().map(move |surface| (region, surface)))
+        .collect();
+    let bounds: Vec<_> = (all.iter())
+        .map(|(_, surface)| {
+            let points = &surface.area.contour.points;
+            points.iter().fold(
+                (i64::MAX, i64::MAX, i64::MIN, i64::MIN),
+                |(left, front, right, back), at| {
+                    let (x, y) = (at.x, at.y);
+                    (left.min(x), front.min(y), right.max(x), back.max(y))
+                },
+            )
+        })
+        .collect();
+    // Wider than the seam `merge_surfaces` closes.
+    let near = 2 * crate::neighbours::SAFETY;
+    let mut first: Vec<usize> = (0..all.len()).collect();
+    let root = |first: &[usize], mut at: usize| {
+        while first[at] != at {
+            at = first[at];
+        }
+        at
+    };
+    for a in 0..all.len() {
+        for b in a + 1..all.len() {
+            let (one, two) = (bounds[a], bounds[b]);
+            if all[a].0 == all[b].0
+                || one.0 > two.2 + near
+                || two.0 > one.2 + near
+                || one.1 > two.3 + near
+                || two.1 > one.3 + near
+            {
+                continue;
+            }
+            let (low, high) = (root(&first, a), root(&first, b));
+            if low == high {
+                continue;
+            }
+            let grown = edge_clip::offset(
+                std::slice::from_ref(&all[a].1.area),
+                near,
+                edge_clip::Join::MITER,
+            )?;
+            if !edge_clip::intersection(&grown, std::slice::from_ref(&all[b].1.area))?.is_empty() {
+                first[low.max(high)] = low.min(high);
+            }
+        }
+    }
+    let mut mine = vec![Vec::new(); regions.len()];
+    for (at, (region, surface)) in all.iter().enumerate() {
+        // The surfaces are listed by region, so that the first of those
+        // that meet is of the first region.
+        if laid_by[all[root(&first, at)].0] == own {
+            mine[*region].push((*surface).clone());
+        }
+    }
+    Ok(mine)
 }
 
 /// The surfaces of several regions filled as one: those of a kind and a
@@ -2445,8 +2566,9 @@ pub(crate) mod tests {
                 },
             ],
             painted: Vec::new(),
+            fuzzy_painted: Vec::new(),
             settings: None,
-            unread_paint: Vec::new(),
+            unread: Vec::new(),
             precise_seams: false,
             own: vec![OwnObject {
                 object: 1,
@@ -2495,8 +2617,9 @@ pub(crate) mod tests {
         let loaded = Loaded {
             bodies: vec![body(0.0, 0), body(15.0, 1)],
             painted: Vec::new(),
+            fuzzy_painted: Vec::new(),
             settings: None,
-            unread_paint: Vec::new(),
+            unread: Vec::new(),
             precise_seams: false,
             own: Vec::new(),
             objects: vec![cube(0.0), cube(15.0)],
@@ -2561,6 +2684,51 @@ pub(crate) mod tests {
 
     const FOUR: &str = r#"{"filament_diameter": ["1.75", "1.75", "1.75", "1.75"],
         "wall_loops": "2", "only_one_wall_top": "0", "detect_thin_wall": "0"}"#;
+
+    /// Surfaces of several regions are filled together where they meet, by
+    /// the first region with a part in it, and else by their own.
+    #[test]
+    fn surfaces_that_meet_are_filled_by_the_first_of_their_regions() {
+        let square = |x: f64| edge_infill::Surface {
+            kind: edge_infill::SurfaceKind::Sparse,
+            area: edge_geom::ExPolygon {
+                contour: edge_geom::Polygon {
+                    points: [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)]
+                        .map(|(left, y)| edge_geom::Point2::from_mm(x + left, y))
+                        .to_vec(),
+                },
+                holes: Vec::new(),
+            },
+            angle: None,
+        };
+        let regions = [
+            vec![square(0.0), square(100.0)],
+            vec![square(5.0), square(50.0)],
+            vec![square(10.0), square(55.0), square(200.0)],
+        ];
+        let regions: Vec<&[edge_infill::Surface]> = regions.iter().map(Vec::as_slice).collect();
+        let mine = |laid_by: [usize; 3], own: usize| -> Vec<Vec<f64>> {
+            (fills_that_meet(&regions, &laid_by, own).unwrap().iter())
+                .map(|surfaces| {
+                    (surfaces.iter())
+                        .map(|surface| edge_geom::unscaled(surface.area.contour.points[0].x))
+                        .collect()
+                })
+                .collect()
+        };
+        let apart = [0, 1, 2];
+        assert_eq!(mine(apart, 0), [vec![0.0, 100.0], vec![5.0], vec![10.0]]);
+        assert_eq!(mine(apart, 1), [vec![], vec![50.0], vec![55.0]]);
+        assert_eq!(mine(apart, 2), [vec![], vec![], vec![200.0]]);
+        // The third's walls are laid with the first's.
+        let walled = [0, 1, 0];
+        assert_eq!(
+            mine(walled, 0),
+            [vec![0.0, 100.0], vec![5.0], vec![10.0, 200.0]]
+        );
+        assert_eq!(mine(walled, 1), [vec![], vec![50.0], vec![55.0]]);
+        assert!(mine(walled, 2).iter().all(Vec::is_empty));
+    }
 
     #[test]
     fn features_of_an_object_print_in_filaments_of_their_own() {
@@ -2988,6 +3156,97 @@ pub(crate) mod tests {
         assert!(settable("support_threshold_angle").on_part);
         assert!(!settable("support_threshold_angle").followed_on_part);
         assert!(!settable("enable_support").on_part);
+    }
+
+    /// PrintConfig.cpp `part_support_keys`: the pattern and the ironing of
+    /// what holds a part up are its own.
+    #[test]
+    fn a_part_has_its_supports_ironed_and_laid_its_own_way() {
+        let sliced =
+            |part: &[(&str, &str)]| two_of(&table, &[], part, Vec::new(), Vec::new(), HELD);
+        let of = |sliced: &Sliced, role: edge_extrusion::Role, low: f64, high: f64| -> f64 {
+            (sliced.supports.iter().flatten())
+                .filter(|line| {
+                    let x = edge_geom::unscaled(line.points[0].x);
+                    line.role == role && x >= low && x <= high
+                })
+                .map(edge_extrusion::ExtrusionPath::length_mm)
+                .sum()
+        };
+        use edge_extrusion::Role::{SupportInterface, SupportIroning};
+        let plain = sliced(&[]);
+        assert_eq!(of(&plain, SupportIroning, -5.0, 30.0), 0.0);
+        let ironed = sliced(&[
+            ("support_ironing", "1"),
+            ("support_ironing_spacing", "0.2"),
+            ("support_ironing_flow", "20%"),
+        ]);
+        assert_eq!(ironed.gaps(), plain.gaps());
+        assert_eq!(of(&ironed, SupportIroning, -5.0, 13.0), 0.0);
+        assert!(of(&ironed, SupportIroning, 13.0, 30.0) > 100.0);
+        // Solid where it is ironed, and as it was elsewhere.
+        assert_eq!(
+            of(&ironed, SupportInterface, -5.0, 13.0),
+            of(&plain, SupportInterface, -5.0, 13.0)
+        );
+        assert!(
+            of(&ironed, SupportInterface, 13.0, 30.0)
+                > 1.5 * of(&plain, SupportInterface, 13.0, 30.0)
+        );
+        // Half as far apart, twice as long.
+        let close = sliced(&[
+            ("support_ironing", "1"),
+            ("support_ironing_spacing", "0.1"),
+            ("support_ironing_pattern", "concentric"),
+        ]);
+        let ratio =
+            of(&close, SupportIroning, 13.0, 30.0) / of(&ironed, SupportIroning, 13.0, 30.0);
+        assert!((ratio - 2.0).abs() < 0.1, "{ratio}");
+        let grid = sliced(&[("support_interface_pattern", "grid")]);
+        assert_eq!(grid.gaps(), plain.gaps());
+        assert_ne!(
+            of(&grid, SupportInterface, 13.0, 30.0),
+            of(&plain, SupportInterface, 13.0, 30.0)
+        );
+        // What of it lies on them has a speed of its own as well, in fill
+        // and walls: 33 mm/s.
+        let over = sliced(&[("over_support_surfaces", "1"), ("over_support_speed", "33")]);
+        assert_eq!(over.gaps(), plain.gaps());
+        let text = String::from_utf8(over.gcode("").unwrap().text).unwrap();
+        let (mut role, mut speed) = ("", "");
+        let mut speeds = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for line in text.lines() {
+            role = line.strip_prefix(";TYPE:").unwrap_or(role);
+            if line.starts_with("G1 ") {
+                speed = (line.split(' ').find_map(|word| word.strip_prefix('F'))).unwrap_or(speed);
+                if line.contains(" X") && line.contains(" E") {
+                    speeds.entry(role).or_default().insert(speed);
+                }
+            }
+        }
+        assert_eq!(
+            speeds["Bottom surface over support"],
+            BTreeSet::from(["1980"])
+        );
+        // Where nothing lies on supports they keep no fill apart, only walls
+        // (the baseline `twopart_groups_oversupport`).
+        let [mut own, other] = [Settings::default(), Settings::default()];
+        own.insert("over_support_flow", Value::One("0.9".to_owned()));
+        assert!(written_alike(&own, &other) && !landed_alike(&own, &other));
+        assert!(!all_alike(&PERIMETER_KEYS, &own, &other));
+        for key in (PART_SUPPORT_FOLLOWED.into_iter()).chain([
+            "over_support_surfaces",
+            "over_support_flow",
+            "over_support_speed",
+        ]) {
+            assert!(settable(key).followed_on_part, "{key}");
+        }
+        // Of those the plate's and an object's, a part has the first four.
+        for key in ["inset", "speed", "direction"] {
+            let key = format!("support_ironing_{key}");
+            assert!(settable(&key).followed_on_object, "{key}");
+            assert!(!settable(&key).on_part, "{key}");
+        }
     }
 
     #[test]

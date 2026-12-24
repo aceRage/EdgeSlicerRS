@@ -108,6 +108,7 @@ pub fn project_settings(settled: &Settings, changed: &Changed) -> Settings {
         };
         settings.insert(key, value);
     }
+    edge_config::filaments::list_each(&mut settings);
     // The lists the reference writes only when one of their entries says
     // something (PresetBundle.cpp `add_if_some_non_empty`).
     for key in [
@@ -345,7 +346,6 @@ impl Model {
             objects,
             plates,
             settings: settings.cloned(),
-            unread_paint: model.unread_paint.clone(),
             custom_gcode: model.custom_gcode_by_plate(),
             kept: model.kept.clone(),
         }
@@ -405,10 +405,18 @@ impl Model {
                     .as_ref()
                     .and_then(|kept| kept.settings_text())
                     .ok_or("the project has no settings of its own to save")?;
-                (
-                    Some(edge_3mf::own_settings_text(text)?),
-                    self.settings.as_deref().cloned(),
-                )
+                let settings = self.settings.as_deref().cloned();
+                let short = Settings::from_json(text).is_ok_and(|mut own| {
+                    own.get("filament_colour").is_some()
+                        && edge_config::filaments::fill_colours(&mut own)
+                });
+                // Short of colours, which it was given as it was opened: as
+                // it was, the reference would lose filaments of it.
+                let text = match &settings {
+                    Some(settings) if short => edge_3mf::settings_text(settings),
+                    _ => edge_3mf::own_settings_text(text)?,
+                };
+                (Some(text), settings)
             }
             Saving::Settings { settings, .. } => (
                 Some(edge_3mf::settings_text(settings)),
@@ -469,7 +477,14 @@ impl Model {
         saving: &Saving,
         bed: Option<&Bed>,
     ) -> Result<(Saved, edge_config::bambu::Report), Failure> {
-        let (text, settings) = self.saving_text(saving)?;
+        let (mut text, mut settings) = self.saving_text(saving)?;
+        // What only Bambu Studio has goes back as its project had it.
+        if let (Saving::Settings { .. }, Some(settings), Some(opened)) =
+            (saving, &mut settings, self.settings.as_deref())
+        {
+            edge_config::bambu::carry(opened, settings);
+            text = Some(edge_3mf::settings_text(settings));
+        }
         let own_bed = settings.as_ref().and_then(|settings| {
             edge_gcode::PrintSettings::from_settings(settings)
                 .ok()?

@@ -168,12 +168,6 @@ pub fn differences(a: &Project, b: &Project) -> Vec<String> {
     if open(a) != open(b) {
         differ("settings".into());
     }
-    if a.unread_paint != b.unread_paint {
-        differ(format!(
-            "paint not read: {:?} then {:?}",
-            a.unread_paint, b.unread_paint
-        ));
-    }
     found
 }
 

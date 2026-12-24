@@ -25,12 +25,6 @@ use crate::{Failure, flush};
 /// `MAXIMUM_EXTRUDER_NUMBER`, `MAXIMUM_FILAMENT_NUMBER`).
 pub const MAX_FILAMENTS: usize = 64;
 
-/// A first filament's colour when the settings give none (PrintConfig.cpp
-/// `filament_colour`'s default), and any other's (PresetBundle.cpp
-/// `update_multi_material_filament_presets`, `resize(n, "#26A69A")`).
-const FIRST_COLOUR: &str = "#F2754E";
-const OTHER_COLOUR: &str = "#26A69A";
-
 /// What working out flushing volumes from colours needs to know of each
 /// filament after the edit, from the settings a slice would read: the
 /// least each flushes ([`flush::min_flush_volumes`]) and whether it is a
@@ -124,8 +118,8 @@ impl Model {
         (0..count)
             .map(|at| match held.get(at) {
                 Some(colour) if !colour.trim().is_empty() => colour.clone(),
-                _ if at == 0 => FIRST_COLOUR.to_owned(),
-                _ => OTHER_COLOUR.to_owned(),
+                _ if at == 0 => lists::FIRST_COLOUR.to_owned(),
+                _ => lists::OTHER_COLOUR.to_owned(),
             })
             .collect()
     }
