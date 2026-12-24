@@ -3893,6 +3893,13 @@ as the contact's outline is this engine's own, not the reference's.
 Support interface length: reference 8.66 m with the loop, 8.73 m
 without; here 8.70 m before (setting ignored), 8.64 m now.
 
+Under a thick bridge a normal support keeps its interface here. With
+`thick_bridges` on and `independent_support_layer_height` off the
+reference cuts it back wherever the bridge's round thread hangs into the
+gap (`trim_support_layers_by_object`), which on `mushroom` leaves 0.79 m
+of interface under the whole bridge; here it is 2.68 m, as without thick
+bridges.
+
 On `mcbrim_test.3mf`, printed in up to six filaments, tools are taken in
 the reference's order on every layer of plates 1 and 2 (plate 2 sets its
 own order on the first layer), and on every layer but the first of
