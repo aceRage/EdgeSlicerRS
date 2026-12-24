@@ -3035,14 +3035,19 @@ H2D's left and right edges, of one to four filaments and 322 mm high, the
 maps are the reference's and each filament's plastic, kind of line by kind
 of line, is within 0.1 mm of filament a part. On purpose not as there:
 supports, brims and skirts count too, which the reference writes where the
-nozzle cannot go (on a roof at the left edge 213 support moves of the right
-nozzle left of its 25 mm); a support laid in any filament goes to one whose
-nozzle reaches it; nothing is flushed into what one nozzle does not reach; an
-object wider than either nozzle's reach is printed where each filament's own
-lines fit one, where the reference goes by the whole object and refuses it.
-The finished plan is looked through once more, and refused if a line lies
-where its nozzle does not go, such as a skirt round parts at both edges. A
-flush matrix to each nozzle (2 × n × n) is read
+nozzle cannot go (on a roof at the left edge 213 support moves of the
+right nozzle left of its 25 mm); a support laid in any filament goes to
+one whose nozzle reaches it; nothing is flushed into what one nozzle does
+not reach; an object wider than either nozzle's reach is printed where
+each filament's own lines fit one, where the reference goes by the whole
+object and refuses it. The finished plan is looked through once more, and
+refused if a line lies where its nozzle does not go, such as a skirt round
+parts at both edges. Fourteen filaments and more on two nozzles are
+searched by k-medoids as there (`crates/edge-group/src/kmedoids.rs`),
+always through all thirty starts where the reference stops after three
+seconds, so that a plate comes out alike on every computer; on five plates
+of 14 to 16 filaments the map is the reference's. A flush matrix to each
+nozzle (2 × n × n) is read
 per nozzle everywhere, and a matrix whose diagonal is not nought, as one
 saved out of place by an earlier EdgeSlicer, is reported on the
 command line, with the advice to have the flushing volumes worked out
