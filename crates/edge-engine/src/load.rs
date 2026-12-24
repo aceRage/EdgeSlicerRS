@@ -387,7 +387,13 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
         });
     }
 
-    let project = Project::open(path).map_err(|e| named(&e))?;
+    let mut project = Project::open(path).map_err(|e| named(&e))?;
+    // One saved here before each filament was given its colour.
+    if let Some(settings) = &mut project.settings
+        && settings.get("filament_colour").is_some()
+    {
+        edge_config::filaments::fill_colours(settings);
+    }
     let plate = plate_of(path, &project, plate)?;
     Ok(Opened {
         path: path.to_owned(),
