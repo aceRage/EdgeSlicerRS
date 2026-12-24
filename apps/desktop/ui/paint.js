@@ -25,6 +25,12 @@
   // (GLGizmoSeam.cpp `auto_paint_modes`).
   const STRIP = { min: 0.2, max: 5, step: 0.05 };
   const SEAM_MODES = [['aligned', t('Aligned')], ['aligned_back', t('Aligned back')], ['aligned_front', t('Aligned front')], ['left', t('Aligned left')], ['right', t('Aligned right')]];
+  // "Spread": how fast each stop grows, in pixels a second, the ring where
+  // it starts, in pixels, and how long it takes to come up to speed
+  // (GLGizmoPainterBase.cpp `spread_speed_px_per_s`, SpreadSeedRingPx,
+  // SpreadEaseIn).
+  const SPREAD = { speeds: [30, 60, 120, 240, 480], ring: 6, ease: 0.15, farthest: 1000 };
+  const SPREAD_STOPS = [t('Slowest'), t('Slower'), t('Normal'), t('Faster'), t('Fastest')];
   const THRESHOLD_ANGLE = { min: 0, max: 90, step: 1 };
   const THRESHOLD_OVERLAP = { min: 0, max: 100, step: 1 };
   // TriangleSelectorGUI::enforcers_color, blockers_color; GLVolume::NEUTRAL_COLOR;
@@ -46,6 +52,7 @@
     height: 'M1.5,5.5h13M1.5,10.5h13M8,1.5v4M8,10.5v4M6,3.5l2-2l2,2M6,12.5l2,2l2-2',
     fill: 'M3,7.5l5-5l5,5l-5,5ZM13.5,10.5c0,1.5-1,2.5-1,2.5s-1-1-1-2.5l1-1.5Z',
     gap: 'M1.5,1.5h13v13h-13ZM6,6h4v4h-4Z',
+    spread: 'M8,6.5a1.5,1.5,0,1,0,0.01,0ZM8,3.6a4.4,4.4,0,1,0,0.01,0M8,1a7,7,0,1,0,0.01,0',
   };
 
   // What each tool offers (each gizmo's `on_render_input_window`), its
@@ -82,7 +89,7 @@
     },
     color: {
       name: t('Color Painting'), size: t('Pen size'), shape: t('Tool type'),
-      tools: ['circle', 'sphere', 'triangle', 'height', 'fill', 'gap'],
+      tools: ['circle', 'sphere', 'triangle', 'height', 'fill', 'spread', 'gap'],
       keys: { c: 'circle', s: 'sphere', t: 'triangle', h: 'height', f: 'fill', g: 'gap' },
       left: null, right: null,
       // The filament's number in the step's name: the reference formats
@@ -92,7 +99,10 @@
     },
   };
   // The tools' own names (their tooltips in the reference).
-  const TOOL_NAMES = { circle: t('Circle'), sphere: t('Sphere'), triangle: t('Triangle'), height: t('Height Range'), fill: t('Fill'), gap: t('Gap Fill') };
+  const TOOL_NAMES = { circle: t('Circle'), sphere: t('Sphere'), triangle: t('Triangle'), height: t('Height Range'), fill: t('Fill'), spread: t('Spread'), gap: t('Gap Fill') };
+  const TOOL_TIPS = { spread: t('Spread: press and hold on the model. The colour grows over the surface from that point until you let go, and stops at edges sharper than the angle limit. Shift erases; Esc while holding cancels.') };
+  // What the buttons do while "Spread" is chosen.
+  const SPREAD_ROWS = [[t('Hold left mouse button'), t('Spread')], [t('Shift+') + t('Left mouse button'), t('Erase')], [t('Esc'), t('Cancel the spread')], [t('Ctrl+') + t('Mouse wheel'), t('Smart fill angle')], [t('Alt+') + t('Mouse wheel'), t('Section view')]];
 
   const paint = {
     host: null,
@@ -388,7 +398,7 @@
       const tool = this.toolOf();
       const bytes = await this.host.bytes('paint_event', {
         ...this.view(), tool, radius: s.radius, height: s.height,
-        angle: open.kind === 'color' && tool === 'bucket' && !s.edge ? -1 : s.angle,
+        angle: open.kind === 'color' && ['bucket', 'spread'].includes(tool) && !s.edge ? -1 : s.angle,
         highlight: open.kind === 'supports' && s.overhangs ? this.heldUnder() : 0,
         ...args,
       });
@@ -508,10 +518,95 @@
       if (!this.over(x, y)) return false;
       this.stroke = { state, right, name: kind.step(erase, right, s.filament), from: [x, y], first: [x, y], painted: false };
       this.placeCursor();
+      if (s.tool === 'spread') { this.spread(this.stroke, x, y); return true; }
       this.queue(() => this.send({ op: 'paint', rays: [this.rayAt(x, y)], state }).then((answer) => {
         if (this.stroke && answer && answer.hit) this.stroke.painted = true;
       }));
       return true;
+    },
+
+    // How many millimetres a pixel is where a point of the world is seen
+    // (`world_mm_per_pixel`).
+    pixelAt(point, x, y) {
+      const [a, b] = [this.stage.camera.ray(x, y), this.stage.camera.ray(x + 1, y)];
+      const at = ({ origin, direction }) => {
+        const far = M.dot(M.sub(point, origin), direction) / M.dot(direction, direction);
+        return origin.map((value, axis) => value + far * direction[axis]);
+      };
+      return M.length(M.sub(at(a), at(b)));
+    },
+
+    // "Spread" pressed at (x, y): the paint grows from there for as long as
+    // the button is held (`spread_press`, `spread_tick`). How fast, and how
+    // finely it is cut, is settled by the zoom at the press; how far, by the
+    // clock, so that a slow answer makes a longer step and not a slower
+    // spread.
+    spread(stroke, x, y) {
+      const kept = this.spreadSettings();
+      const held = { radius: 0, done: false, seed: null, farthest: kept.farthest };
+      stroke.spread = held;
+      const alive = () => this.stroke === stroke && !held.done;
+      const reach = () => {
+        const since = (performance.now() - held.started) / 1000;
+        const grown = since < SPREAD.ease ? 0.5 * since * since / SPREAD.ease : since - 0.5 * SPREAD.ease;
+        const radius = held.ring + held.speed * grown;
+        return held.farthest > 0 ? Math.min(radius, held.farthest) : radius;
+      };
+      const take = (answer, radius) => {
+        const spread = answer && answer.spread;
+        if (!spread) { held.done = true; return; }
+        stroke.painted = true;
+        held.radius = spread.radius;
+        held.done = spread.done || (held.farthest > 0 && radius >= held.farthest);
+        this.placeCursor();
+      };
+      const tick = () => {
+        if (!alive()) return;
+        this.queue(async () => {
+          if (!alive()) return;
+          const radius = reach();
+          const from = performance.now();
+          take(await this.send({ op: 'spread_grow', radius }), radius);
+          if (alive()) setTimeout(tick, Math.min(100, Math.max(16, 1.5 * (performance.now() - from))));
+        });
+      };
+      this.queue(async () => {
+        const ray = this.rayAt(x, y);
+        const found = await this.send({ op: 'hover', ray });
+        if (!found || !found.hit || stroke.cancelled) return;
+        held.seed = found.hit.point;
+        const pixel = this.pixelAt(held.seed, x, y);
+        held.ring = SPREAD.ring * pixel;
+        held.speed = SPREAD.speeds[kept.speed] * pixel;
+        held.started = performance.now();
+        const radius = reach();
+        take(await this.send({ op: 'spread', ray, state: stroke.state, radius, edge: pixel, from_seed: this.settings('color').edge && kept.fromSeed, keep: kept.keep }), radius);
+        tick();
+      });
+    },
+
+    // Escape while it is held: the paint as it was before the press, and no
+    // step of the history (`on_spread_escape`). True when one was held.
+    cancelSpread() {
+      const stroke = this.stroke;
+      if (!stroke || !stroke.spread) return false;
+      stroke.cancelled = true;
+      this.stroke = null;
+      this.queue(() => this.send({ op: 'spread_cancel' }).then(() => this.placeCursor()));
+      return true;
+    },
+
+    // What "Spread" is set to, kept from one start of the app to the next
+    // (`load_spread_settings`).
+    spreadSettings() {
+      const speed = parseInt(Prefs.get('spread_paint_speed'), 10);
+      const farthest = parseFloat(Prefs.get('spread_paint_max_radius'));
+      return {
+        speed: Number.isFinite(speed) ? Math.min(SPREAD.speeds.length - 1, Math.max(0, speed)) : 2,
+        farthest: Number.isFinite(farthest) ? Math.min(SPREAD.farthest, Math.max(0, farthest)) : 0,
+        fromSeed: Prefs.get('spread_paint_relative_to_seed') === 'true',
+        keep: Prefs.get('spread_paint_keep_existing') === 'true',
+      };
     },
 
     // Whether the object painted is under a pixel of the view.
@@ -534,6 +629,8 @@
     drag(x, y) {
       const stroke = this.stroke;
       if (!stroke || !this.open) return;
+      // A spread stays where it began.
+      if (stroke.spread) { this.pointer = [x, y]; this.placeCursor(); return; }
       const s = this.settings(this.open.kind);
       if (['circle', 'sphere', 'triangle', 'height'].includes(s.tool)) {
         if (s.vertical) x = stroke.first[0];
@@ -562,6 +659,7 @@
       const stroke = this.stroke;
       if (!stroke) return;
       this.stroke = null;
+      this.placeCursor();
       this.queue(() => this.send({ op: 'commit', name: stroke.name, state: stroke.state }).then(() => this.panel()));
     },
 
@@ -574,6 +672,8 @@
       if (!open || !open.ready) return false;
       const up = event.deltaY < 0;
       const s = this.settings(open.kind);
+      // While a spread is held the wheel is the view's.
+      if (this.stroke && this.stroke.spread) return false;
       if (event.ctrlKey || event.metaKey) {
         const step = (limits, key) => { s[key] = Math.round(Math.min(limits.max, Math.max(limits.min, s[key] + (up ? limits.step : -limits.step))) * 100) / 100; };
         if (s.tool === 'height') step(HEIGHT, 'height');
@@ -581,6 +681,8 @@
         else if (s.tool === 'fill') {
           step(ANGLE, 'angle');
           if (this.pointer) this.queue(() => this.send({ op: 'hover', ray: this.rayAt(...this.pointer), force: true }));
+        } else if (s.tool === 'spread') {
+          if (s.edge) step(ANGLE, 'angle');
         } else if (s.tool === 'gap') {
           step(GAP, 'gap');
           this.gapChanged();
@@ -716,7 +818,7 @@
       const tools = el('div', { className: 'paint-tools', role: 'radiogroup' });
       tools.setAttribute('aria-label', kind.shape);
       for (const tool of kind.tools) {
-        const button = el('button', { type: 'button', className: 'icon tool', title: TOOL_NAMES[tool] });
+        const button = el('button', { type: 'button', className: 'icon tool', title: TOOL_TIPS[tool] || TOOL_NAMES[tool] });
         button.setAttribute('aria-label', TOOL_NAMES[tool]);
         button.setAttribute('aria-pressed', String(s.tool === tool));
         button.append(svg(ICON[tool === 'fill' ? 'fill' : tool]));
@@ -734,6 +836,8 @@
       } else if (s.tool === 'fill') {
         if (open.kind === 'color') rows.push(check(t('Edge detection'), 'edge', () => this.panel()));
         if (open.kind !== 'color' || s.edge) rows.push(field(t('Smart fill angle'), ANGLE, 'angle', '°', () => this.queue(() => this.send({ op: 'unmark' }))));
+      } else if (s.tool === 'spread') {
+        rows.push(...this.spreadRows(field, check));
       } else if (s.tool === 'gap') {
         rows.push(field(t('Gap area'), GAP, 'gap', 'mm²', () => this.gapChanged()));
       }
@@ -764,7 +868,7 @@
       // "Vertical" and "Horizontal" hold a drag to a line: the colour
       // gizmo's for every tool, the support gizmo's for its brushes, the
       // seam gizmo's "Vertical" alone.
-      if (open.kind === 'color' || (open.kind === 'supports' && ['circle', 'sphere'].includes(s.tool))) {
+      if ((open.kind === 'color' && s.tool !== 'spread') || (open.kind === 'supports' && ['circle', 'sphere'].includes(s.tool))) {
         rows.push(el('div', { className: 'paint-checks' },
           check(t('Vertical'), 'vertical', () => { if (s.vertical) s.horizontal = false; this.panel(); }),
           check(t('Horizontal'), 'horizontal', () => { if (s.horizontal) s.vertical = false; this.panel(); })));
@@ -785,7 +889,7 @@
       if (open.kind === 'seam') rows.push(this.autoSection(field, check));
       // What the buttons and keys do (`show_tooltip_information`).
       const help = el('div', { className: 'paint-help' });
-      for (const [keys, what] of kind.rows) help.append(el('span', { className: 'paint-key', textContent: keys }), el('span', { textContent: what }));
+      for (const [keys, what] of s.tool === 'spread' ? SPREAD_ROWS : kind.rows) help.append(el('span', { className: 'paint-key', textContent: keys }), el('span', { textContent: what }));
       rows.push(help);
       const foot = el('div', { className: 'paint-foot' });
       if (s.tool === 'gap') {
@@ -811,6 +915,50 @@
         const again = [...node.querySelectorAll('[aria-label]')].find((one) => one.getAttribute('aria-label') === focused);
         if (again) again.focus();
       }
+    },
+
+    // "Spread"'s fields (GLGizmoMmuSegmentation.cpp, the SpreadPaintIcon
+    // branch of `on_render_input_window`).
+    spreadRows(field, check) {
+      const { el } = this.host;
+      const s = this.settings('color');
+      const kept = this.spreadSettings();
+      const set = (key, value) => { Prefs.set(key, String(value)).catch((error) => this.host.say(error.message, true)); };
+      const row = (label, control, title = '') => el('div', { className: 'paint-row', title }, el('span', { className: 'edit-label', textContent: label }), control);
+      const box = (label, on, key, title) => {
+        const input = el('input', { type: 'checkbox', checked: on });
+        input.addEventListener('change', () => set(key, input.checked));
+        return el('label', { className: 'edit-check', title }, input, ` ${label}`);
+      };
+      const speed = el('input', { type: 'range', min: '0', max: String(SPREAD_STOPS.length - 1), step: '1', value: String(kept.speed) });
+      speed.setAttribute('aria-label', t('Spread speed'));
+      const stop = el('span', { className: 'paint-stop' });
+      const say = () => {
+        stop.textContent = SPREAD_STOPS[Number(speed.value)];
+        speed.setAttribute('aria-valuetext', stop.textContent);
+      };
+      say();
+      speed.addEventListener('input', say);
+      speed.addEventListener('change', () => set('spread_paint_speed', speed.value));
+      // Nothing in the field, or 0, is no limit.
+      const farthest = el('input', { type: 'number', min: '0', max: String(SPREAD.farthest), step: '0.1', value: kept.farthest ? String(kept.farthest) : '', placeholder: t('Unlimited') });
+      farthest.setAttribute('aria-label', t('Max radius'));
+      farthest.addEventListener('change', () => {
+        const value = Math.min(SPREAD.farthest, Math.max(0, Number(farthest.value) || 0));
+        farthest.value = value ? String(value) : '';
+        set('spread_paint_max_radius', value);
+      });
+      const rows = [
+        row(t('Spread speed'), el('span', { className: 'paint-slide' }, speed, stop)),
+        row(t('Max radius'), el('span', { className: 'unit paint-far' }, farthest, ` ${t('mm')}`), t('How far the colour can spread from where you pressed, measured over the surface. 0 means no limit.')),
+        check(t('Edge detection'), 'edge', () => this.panel()),
+      ];
+      if (s.edge) {
+        rows.push(field(t('Smart fill angle'), ANGLE, 'angle', '°'),
+          box(t('Relative to seed'), kept.fromSeed, 'spread_paint_relative_to_seed', t('Measure the angle limit against the face you pressed on instead of against each neighbouring face, so the colour stays on surfaces that face about the same way.')));
+      }
+      rows.push(box(t('Keep existing paint'), kept.keep, 'spread_paint_keep_existing', t('Only paint unpainted areas and leave other colours as they are. Faces painted completely in another colour stop the spread; a painted line thinner than one mesh triangle does not.')));
+      return rows;
     },
 
     // "Auto-paint seam" (GLGizmoSeam.cpp `render_auto_paint_section`).
@@ -958,6 +1106,13 @@
         r.drawMesh(this.sphere(), frame, M.chain(M.translation(...this.hit.point), M.scaling(s.radius, s.radius, s.radius)), { tint: colour });
         r.blend(false);
       }
+      // How far a spread may go, from where it began.
+      const held = this.stroke && this.stroke.spread;
+      if (held && held.seed && held.farthest > 0) {
+        r.blend(true);
+        r.drawMesh(this.sphere(), frame, M.chain(M.translation(...held.seed), M.scaling(held.farthest, held.farthest, held.farthest)), { tint: [0, 0, 0, 0.12] });
+        r.blend(false);
+      }
       if (s.tool === 'height' && this.shapes && this.shapes.band) {
         r.drawLines(this.shapes.band, M.multiply(frame.projection, frame.view), [1, 1, 1, 1], 1.5);
       }
@@ -978,11 +1133,16 @@
       const node = this.cursorNode();
       const open = this.open;
       const s = open ? this.settings(open.kind) : null;
-      if (!open || !this.pointer || s.tool !== 'circle' || (!this.hit && !this.stroke)) {
+      const held = this.stroke && this.stroke.spread;
+      // Held, "Spread" says how far it is beside the pointer
+      // (`render_spread_label`); before that a ring shows where it starts.
+      node.classList.toggle('held', Boolean(held));
+      node.textContent = held ? `${held.radius.toFixed(1)} ${t('mm')}` : '';
+      if (!open || !this.pointer || !['circle', 'spread'].includes(s.tool) || (!this.hit && !this.stroke)) {
         node.hidden = true;
         return;
       }
-      const radius = s.radius * this.stage.camera.zoom;
+      const radius = s.tool === 'spread' ? SPREAD.ring : s.radius * this.stage.camera.zoom;
       const box = this.stage.canvas.getBoundingClientRect();
       const stage = this.host.stageNode.getBoundingClientRect();
       node.hidden = false;

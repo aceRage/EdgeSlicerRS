@@ -59,3 +59,9 @@
 .paint-auto h4 { margin: 0; font-size: var(--size-label); font-weight: 600; color: var(--text-1); }
 .paint-auto .paint-checks { flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
 .paint-auto select { min-width: 0; }
+
+/* "Spread": its fields, and how far it is while it is held. */
+.paint-stop { overflow: hidden; color: var(--text-2); font-size: var(--size-small); text-overflow: ellipsis; white-space: nowrap; }
+.paint-far { height: var(--control-s); min-width: 0; }
+.paint-far input { width: 100%; min-width: 0; font-size: var(--size-small); }
+.paint-cursor.held { width: auto !important; height: auto !important; margin: 24px 0 0 24px; padding: 2px 5px; border: 0; border-radius: var(--radius-m); background: rgba(0, 0, 0, 0.67); box-shadow: none; color: #fff; font: var(--size-small) var(--font-mono); white-space: nowrap; }

@@ -38,7 +38,10 @@ use std::{
 use edge_engine::{
     Mesh, PaintKind, PartKind, Shape,
     raycast::Tree,
-    selector::{Affine, Clip, Cursor, Selector, Shape as Brush, Topology},
+    selector::{
+        Affine, Clip, Cursor, Selector, Shape as Brush, Topology,
+        spread::{Params, Spread},
+    },
 };
 use serde_json::{Value, json};
 
@@ -107,6 +110,27 @@ pub(super) struct Painter {
     /// The gap fill's area while that tool is chosen, whose preview colours
     /// the pieces it would fill.
     gap: Option<f32>,
+    /// "Spread" while it is held.
+    spread: Option<Held>,
+}
+
+/// A press of "Spread" (`SpreadPress`): the part it grows on, and that
+/// part's paint from before, for Esc.
+struct Held {
+    part: usize,
+    spread: Spread,
+    before: Selector,
+}
+
+impl Held {
+    /// Grows it to a radius (mm) and says how far it is, and whether
+    /// nothing is left to reach.
+    fn grow(&mut self, selector: &mut Selector, radius: f64) -> Value {
+        self.spread.grow(selector, radius as f32);
+        let done = self.spread.done();
+        let reached = f64::from(self.spread.reached());
+        json!({ "radius": if done { radius.min(reached) } else { radius }, "done": done })
+    }
 }
 
 fn kind_of(name: &str) -> Result<PaintKind, String> {
@@ -497,6 +521,7 @@ impl Session {
             parts,
             fill_part: None,
             gap: None,
+            spread: None,
         };
         let auto = match kind {
             PaintKind::Seam => self.seam_auto_start(stage.id, object)?,
@@ -553,6 +578,13 @@ impl Session {
     ///   `triangle`, `height`), `radius` or `height` (mm), `angle` (smart
     ///   fill's, degrees), `highlight` (degrees; 0 for none): paints
     ///   (`LeftDown`, `RightDown`, `Dragging`).
+    /// - `spread`, `ray`, `state`, `angle` (below zero: over every edge),
+    ///   `from_seed`, `keep`, `edge` (the shortest side cut, mm), `radius`:
+    ///   "Spread" pressed there; `spread_grow`, `radius`: held on
+    ///   (`spread_press`, `spread_tick`). Answers `spread: { radius, done }`,
+    ///   null where the press missed or nothing is held. `spread_cancel`:
+    ///   the paint as it was before (`on_spread_escape`). Any other event
+    ///   ends the press, its paint staying.
     /// - `commit`, `name`: puts the paint into the model as one step of the
     ///   undo history named `name` (`LeftUp`, `RightUp`); with `all`,
     ///   every block is sent again.
@@ -591,7 +623,12 @@ impl Session {
                 self.painted_parts(&file.model, object, painter.kind, painter.max_state);
             painter.shape = object.shape().clone();
             painter.fill_part = None;
+            painter.spread = None;
             all = true;
+        }
+        // Nothing else may touch the paint a spread grows on.
+        if !matches!(op, "spread_grow" | "spread_cancel") {
+            painter.spread = None;
         }
         let matrix = affine_of(args.get("matrix"), "matrix")?;
         let worlds = painter.worlds(&matrix);
@@ -825,6 +862,53 @@ impl Session {
                 }
                 if painter.gap.is_some() {
                     gaps_changed = true;
+                }
+            }
+            "spread" => {
+                let state = u8::try_from(whole(args, "state")?).map_err(|_| "state is too high")?;
+                if state > painter.max_state {
+                    return Err(format!("state {state} is not one this tool paints"));
+                }
+                let flag = |key: &str| args.get(key).and_then(Value::as_bool) == Some(true);
+                let (origin, direction) = ray(args.get("ray").ok_or("ray was not given")?)?;
+                answer["spread"] = Value::Null;
+                if let Some(met) = painter.cast(&worlds, origin, direction, clip) {
+                    hit_json = hit_value(painter, &met);
+                    let world = worlds[met.part];
+                    let selector = &mut painter.parts[met.part].selector;
+                    let params = Params {
+                        hit: to32(met.point),
+                        facet: met.facet,
+                        world,
+                        clip: clip_in(clip, &world),
+                        state,
+                        angle_deg: angle,
+                        from_seed: flag("from_seed"),
+                        highlight_deg: highlight,
+                        keep: flag("keep"),
+                        // Never finer than a brush's.
+                        edge_limit: number("edge", 0.05).max(0.05) as f32,
+                    };
+                    let mut held = Held {
+                        part: met.part,
+                        before: selector.clone(),
+                        spread: Spread::new(selector, params),
+                    };
+                    answer["spread"] = held.grow(selector, number("radius", 0.0));
+                    painter.spread = Some(held);
+                }
+            }
+            "spread_grow" => {
+                answer["spread"] = Value::Null;
+                if let Some(held) = &mut painter.spread {
+                    let selector = &mut painter.parts[held.part].selector;
+                    answer["spread"] = held.grow(selector, number("radius", 0.0));
+                }
+            }
+            "spread_cancel" => {
+                if let Some(held) = painter.spread.take() {
+                    painter.parts[held.part].selector = held.before;
+                    all = true;
                 }
             }
             "unmark" => {

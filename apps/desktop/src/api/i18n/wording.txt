@@ -836,6 +836,23 @@ from a background slice of the walls	GUI/Gizmos/GLGizmoSeam.cpp:611
 Auto-paint seam painted %1% seams (%2%).	GUI/Gizmos/GLGizmoSeam.cpp:614
 Auto-paint seam failed: %1%	GUI/Jobs/SeamAutoPaintJob.cpp:292
 The object has nothing to print.	GUI/Jobs/SeamAutoPaintJob.cpp:215
+# "Spread" in "Color Painting" (ui/paint.js).
+Spread	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:238
+Spread: press and hold on the model. The colour grows over the surface from that point until you let go, and stops at edges sharper than the angle limit. Shift erases; Esc while holding cancels.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:239
+Cancel the spread	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:245
+Hold left mouse button	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:242
+Faster	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:966
+Fastest	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:966
+Slower	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:966
+Slowest	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:966
+Spread speed	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:246
+Unlimited	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:250
+Max radius	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:247
+How far the colour can spread from where you pressed, measured over the surface. 0 means no limit.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:248
+Measure the angle limit against the face you pressed on instead of against each neighbouring face, so the colour stays on surfaces that face about the same way.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:252
+Relative to seed	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:251
+Keep existing paint	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:254
+Only paint unpainted areas and leave other colours as they are. Faces painted completely in another colour stop the spread; a painted line thinner than one mesh triangle does not.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:255
 
 [own]
 # This app's own words on the static page, with no counterpart in the
