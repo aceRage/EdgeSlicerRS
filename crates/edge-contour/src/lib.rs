@@ -74,13 +74,6 @@ fn on(settings: &Settings, key: &str) -> Result<bool, ConfigError> {
     Ok(settings.flag(key)?.unwrap_or(false))
 }
 
-/// Whether any filament has `key` on: a filament's own setting is a list.
-fn any_on(settings: &Settings, key: &str) -> bool {
-    settings
-        .texts(key)
-        .is_some_and(|values| values.iter().any(|value| value == "1" || value == "true"))
-}
-
 impl ZaaSettings {
     /// Z contouring as `settings` ask for it (PrintObject.cpp
     /// `need_z_contouring` for when it is not done).
@@ -137,15 +130,6 @@ impl ZaaSettings {
                  the seam gap and no scarf; the reference lays the scarf's stretch flat along the \
                  contour at full flow, twice over"
             ));
-        }
-        if zaa.speed_scaling && any_on(settings, "slow_down_for_layer_cooling") {
-            asked.notes.push(
-                "zaa_speed_scaling \"1\": where a layer is slowed down to cool, a contoured move \
-                 slowed for its height is held to the layer's speed cap like any other line; the \
-                 reference slows such moves in proportion, keeping their speeds in step with their \
-                 heights"
-                    .to_owned(),
-            );
         }
         asked.zaa = Some(zaa);
         Ok(asked)

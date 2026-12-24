@@ -153,11 +153,9 @@ fn settings_say_what_is_left_out() {
     let vase = read(r#"{"zaa_enabled": "1", "spiral_mode": "1"}"#);
     assert_eq!(vase.zaa, None);
     assert_eq!(vase.notes.len(), 1);
-    let scarfed = read(
-        r#"{"zaa_enabled": "1", "seam_slope_type": "all", "slow_down_for_layer_cooling": ["1"]}"#,
-    );
+    let scarfed = read(r#"{"zaa_enabled": "1", "seam_slope_type": "all"}"#);
     assert!(scarfed.zaa.is_some());
-    assert_eq!(scarfed.notes.len(), 2, "{:?}", scarfed.notes);
+    assert_eq!(scarfed.notes.len(), 1, "{:?}", scarfed.notes);
     assert!(
         ZaaSettings::read(
             &Settings::from_json(r#"{"zaa_enabled": "1", "zaa_min_z": "-1"}"#).unwrap()
