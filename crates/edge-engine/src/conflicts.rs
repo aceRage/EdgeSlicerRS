@@ -87,7 +87,7 @@ pub(crate) struct Cutting {
     pub(crate) places: Vec<usize>,
     /// Where each layer is cut, those of a raft left out.
     pub(crate) planes: Vec<f64>,
-    pub(crate) closing_radius: Coord,
+    pub(crate) making: edge_slice::Making,
     pub(crate) simplify: Coord,
     /// `slice_regions_by_object`'s, by body of the group.
     pub(crate) largest_from: Vec<Option<usize>>,
@@ -304,7 +304,7 @@ pub(crate) fn outlines(
         &own,
         &vec![Some(0); own.len()],
         &how.planes,
-        how.closing_radius,
+        how.making,
         &largest,
         how.simplify,
     )?;

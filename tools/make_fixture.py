@@ -100,6 +100,11 @@ tube, two posts with a deck across them, a fin 0.7 mm thick, a round post
 that widens as it rises and a low block, so holes, a bridge, a thin wall, an
 overhang and top surfaces at four heights.
 
+nested is for slicing_mode: one shell 40 mm by 30 with others through it from
+bottom to top, a square post wound as the block is (solid, but a hole by
+even-odd), a square hole (filled by close_holes), and a round post half in
+its side; the second part of the same object is a tube on its own.
+
 finetext is for parts thinner than a wall (fine_detail, detect_thin_wall): a
 plate 1 mm thick with, 2 mm tall on it, eleven fins 0.08 to 0.8 mm thick, a
 wedge 20 mm long that tapers from 1.2 mm to 0.04, a round tube with a wall
@@ -112,6 +117,14 @@ def box(x0, y0, z0, dx, dy, dz):
          (x0, y0, z0 + dz), (x0 + dx, y0, z0 + dz), (x0 + dx, y0 + dy, z0 + dz), (x0, y0 + dy, z0 + dz)]
     t = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
          (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+    return v, t
+
+def together(*solids, inside_out=()):
+    """Several closed shells as one mesh, those numbered in inside_out turned."""
+    v, t = [], []
+    for at, (corners, faces) in enumerate(solids):
+        t += [tuple(len(v) + i for i in (face[::-1] if at in inside_out else face)) for face in faces]
+        v += corners
     return v, t
 
 def circle(cx, cy, r, n, start=0.0, sweep=2 * math.pi, closed=True):
@@ -241,6 +254,9 @@ MESHES = {
                 box(135, 118, 1.6, 5, 12, 4), box(150, 118, 1.6, 5, 12, 4), box(135, 118, 5.6, 20, 12, 1.4),
                 box(117, 138, 1.6, 0.7, 12, 4), frustum(128, 144, 3.5, 6.5, 64, 1.6, 5),
                 box(140, 136, 1.6, 12, 14, 2)],
+    "nested": [together(box(115, 116, 0, 40, 30, 6), box(119, 120, 0, 9, 9, 6), box(134, 120, 0, 8, 8, 6),
+                        prism(circle(155, 136, 5, 64), 0, 6), inside_out=(2,)),
+               prism(circle(170, 126, 7, 64), 0, 6, circle(170, 126, 3, 64))],
     "abutting": [frustum(120.5, 136, 14, 6, 64, 0, 8), box(126.5, 128, 0, 24, 16, 6)],
 }
 

@@ -131,8 +131,6 @@ const SILENT: &[Silent] = &[
     // Geometry.
     // PrintObjectSlice.cpp l.319.
     silent("enable_order_independent_overlap_carving", Is("0")),
-    // PrintObjectSlice.cpp l.198.
-    silent("slicing_mode", Is("regular")),
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
     // Tool changes.
@@ -655,7 +653,7 @@ mod tests {
     #[test]
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
-            r#"{"slicing_mode": "even_odd",
+            r#"{"hollow_interior": "1",
                 "prime_volume_mode": "Fast", "support_fast_purge_mode": "1",
                 "nozzle_diameter": ["0.4", "0.4"], "stabilizer_supports": "auto first\nline and second"}"#,
         )
@@ -664,7 +662,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                "slicing_mode \"even_odd\": not followed; the print is made as if it were \"regular\"",
+                "hollow_interior \"1\": not followed; the print is made as if it were \"0\"",
                 "prime_volume_mode \"Fast\": not followed; the print is made as if it were \"Default\"",
                 "stabilizer_supports \"auto first…\": not followed; the print is made as if it were \"off\"",
             ]
@@ -677,7 +675,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(followed.notes_on("slow_down").count(), 0);
-        assert_eq!(followed.notes_on("slicing_mode").count(), 1);
+        assert_eq!(followed.notes_on("hollow_interior").count(), 1);
         // Looking does not count as reading: what a slice reads is how the
         // desktop app tells a setting that changes nothing.
         let reads = edge_config::Reads::default();
