@@ -247,7 +247,8 @@ impl Group<'_> {
         };
         let mut found = Vec::new();
         for at in all {
-            let supported = (0..self.under + own).any(|layer| held(at, layer).is_some());
+            // The raft's own layers are no supports beside the object.
+            let supported = (self.under..self.under + own).any(|layer| held(at, layer).is_some());
             let mut gaps = Vec::new();
             let mut first = None;
             let mut last: Option<(f64, bool)> = None;

@@ -226,4 +226,11 @@ fn a_raft_may_leave_whole_layers_open() {
         let more = format!(r#"{{"raft_layers": "2", "raft_contact_distance": "{distance}"}}"#);
         assert_eq!(gaps(sliced(&low, false, &more)), [], "{distance}");
     }
+    // One higher up is a gap all the same.
+    let two = [
+        low[0].clone(),
+        block([100.0, 100.0, 2.2], [112.0, 112.0, 4.0]),
+    ];
+    let more = r#"{"raft_layers": "2", "support_top_z_distance": "0", "support_bottom_z_distance": "0.2"}"#;
+    assert_eq!(gaps(sliced(&two, false, more)).len(), 1);
 }
