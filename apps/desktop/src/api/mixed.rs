@@ -67,7 +67,7 @@ fn way(row: &Row) -> Option<&'static str> {
         None
     } else if !row.pattern.is_empty() {
         Some("cycle")
-    } else if row.ids.len() >= 3 && row.turns != Turns::Pair {
+    } else if row.takes_several() {
         None
     } else if row.gradient {
         Some("gradient")

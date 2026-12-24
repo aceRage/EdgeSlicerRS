@@ -43,7 +43,7 @@ pub use save::{Changed, Saved, Saving, own_settings, project_settings};
 mod plates;
 
 #[path = "filaments.rs"]
-mod filaments;
+pub(crate) mod filaments;
 
 #[path = "filament_nozzles.rs"]
 pub(crate) mod filament_nozzles;

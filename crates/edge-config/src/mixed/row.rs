@@ -475,7 +475,7 @@ impl Row {
             (self.pattern.iter().flatten())
                 .map(|token| self.token(token, loaded).unwrap_or(self.a))
                 .collect()
-        } else if self.turns != Turns::Pair && self.ids.len() >= 3 {
+        } else if self.takes_several() {
             self.ids.iter().copied().collect()
         } else {
             BTreeSet::from([self.a, self.b])

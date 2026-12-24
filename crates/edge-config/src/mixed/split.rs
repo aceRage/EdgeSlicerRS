@@ -4,7 +4,7 @@
 //! the mix says, between the least and the most the project allows. A filament
 //! may come more than once in a layer.
 
-use super::{Mixed, Pass, Row, Turns, common};
+use super::{Mixed, Pass, Row, common};
 
 const EPSILON: f64 = 1e-4;
 
@@ -143,9 +143,6 @@ impl Row {
     /// (`build_local_z_pair_cycle_for_row`). Of four or more the first two and
     /// the next two do; the others are not laid, as in the reference.
     fn pairs(&self) -> Vec<Pair> {
-        if self.turns == Turns::Pair {
-            return Vec::new();
-        }
         let weights = self.weights_of_ids();
         let which: &[(usize, usize)] = match self.ids.len() {
             0..=2 => return Vec::new(),

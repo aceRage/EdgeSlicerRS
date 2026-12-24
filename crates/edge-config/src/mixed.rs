@@ -303,7 +303,7 @@ impl Mixed {
                 .token(all[place.layer % all.len()], self.loaded)
                 .unwrap_or(row.a);
         }
-        if row.turns != Turns::Pair && row.ids.len() >= 3 {
+        if row.takes_several() {
             let turns = in_turns(&row.ids, &row.weights);
             return turns[place.layer % turns.len()];
         }
@@ -341,7 +341,7 @@ impl Mixed {
     /// Layers thicker than a turn step over whole turns of one of the two.
     pub fn second_by_height(&self, number: usize, places: &[Place]) -> Option<(f64, f64)> {
         let row = self.row(number)?;
-        let pair = row.turns == Turns::Pair || row.ids.len() < 3;
+        let pair = !row.takes_several();
         if !(self.by_height && row.custom && pair && row.pattern.is_empty())
             || row.goes_by_height()
             || places.is_empty()

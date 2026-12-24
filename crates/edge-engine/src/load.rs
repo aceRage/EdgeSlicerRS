@@ -391,7 +391,9 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
         });
     }
 
-    let project = Project::open(path).map_err(|e| named(&e))?;
+    let mut project = Project::open(path).map_err(|e| named(&e))?;
+    crate::bambu_mixes::take_in(&mut project)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     let plate = plate_of(path, &project, plate)?;
     Ok(Opened {
         path: path.to_owned(),

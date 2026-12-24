@@ -598,52 +598,8 @@ impl Model {
             if let Some(kept) = &object.kept {
                 object.kept = Some(Arc::new(kept.with_filaments(map)));
             }
-            let parts: Vec<_> = object
-                .shape
-                .parts
-                .iter()
-                .map(|part| {
-                    let mut part = part.clone();
-                    part.own_filament = part.own_filament.map(map).filter(|filament| *filament > 0);
-                    part.filament = part.own_filament.unwrap_or(default);
-                    if let Some(paint) = &part.paint
-                        && paint.iter().any(|facet| {
-                            facet.filament > 0
-                                && map(usize::from(facet.filament)) != usize::from(facet.filament)
-                        })
-                    {
-                        part.paint = Some(Arc::new(
-                            paint
-                                .iter()
-                                .map(|facet| {
-                                    let mut facet = *facet;
-                                    if facet.filament > 0 {
-                                        facet.filament =
-                                            u8::try_from(map(usize::from(facet.filament)))
-                                                .unwrap_or(0);
-                                    }
-                                    facet
-                                })
-                                .collect(),
-                        ));
-                    }
-                    // Nothing painted left is no paint, as a file without
-                    // it reads.
-                    if part
-                        .paint
-                        .as_ref()
-                        .is_some_and(|paint| paint.iter().all(|facet| facet.filament == 0))
-                    {
-                        part.paint = None;
-                    }
-                    if let Some(kept) = &part.kept {
-                        let renumbered = kept.with_filaments(map);
-                        if renumbered != **kept {
-                            part.kept = Some(Arc::new(renumbered));
-                        }
-                    }
-                    part
-                })
+            let parts: Vec<_> = (object.shape.parts.iter())
+                .map(|part| renumbered_part(part, default, map))
                 .collect();
             let same = parts.iter().zip(&object.shape.parts).all(|(now, was)| {
                 now.filament == was.filament
@@ -710,6 +666,53 @@ impl Model {
     }
 }
 
+/// A part with every filament it names renumbered by `map` (old number from 1
+/// to new, 0 for none); `default` is its object's.
+pub(crate) fn renumbered_part(
+    part: &edge_3mf::Part,
+    default: usize,
+    map: &dyn Fn(usize) -> usize,
+) -> edge_3mf::Part {
+    let mut part = part.clone();
+    part.own_filament = part.own_filament.map(map).filter(|filament| *filament > 0);
+    part.filament = part.own_filament.unwrap_or(default);
+    if let Some(paint) = &part.paint
+        && paint.iter().any(|facet| {
+            facet.filament > 0 && map(usize::from(facet.filament)) != usize::from(facet.filament)
+        })
+    {
+        part.paint = Some(Arc::new(
+            paint
+                .iter()
+                .map(|facet| {
+                    let mut facet = *facet;
+                    if facet.filament > 0 {
+                        facet.filament =
+                            u8::try_from(map(usize::from(facet.filament))).unwrap_or(0);
+                    }
+                    facet
+                })
+                .collect(),
+        ));
+    }
+    // Nothing painted left is no paint, as a file without
+    // it reads.
+    if part
+        .paint
+        .as_ref()
+        .is_some_and(|paint| paint.iter().all(|facet| facet.filament == 0))
+    {
+        part.paint = None;
+    }
+    if let Some(kept) = &part.kept {
+        let renumbered = kept.with_filaments(map);
+        if renumbered != **kept {
+            part.kept = Some(Arc::new(renumbered));
+        }
+    }
+    part
+}
+
 /// A plate's filament changes at layers after a filament is taken away
 /// (Plater.cpp `on_filaments_delete`, "update customize gcode"): one to
 /// it is taken out, or, merged, goes to the filament it was merged into;
@@ -721,7 +724,7 @@ impl Model {
 /// filament gone only, leaves the others in the unspecified tail
 /// `std::remove_if` leaves, and then numbers that first one down once more
 /// (Plater.cpp l.28187–28198); not followed.
-fn renumber_changes(info: &mut edge_3mf::CustomGcode, map: &dyn Fn(usize) -> usize) {
+pub(crate) fn renumber_changes(info: &mut edge_3mf::CustomGcode, map: &dyn Fn(usize) -> usize) {
     info.items.retain_mut(|item| {
         if item.kind != CustomKind::ToolChange || item.extruder <= 0 {
             return true;

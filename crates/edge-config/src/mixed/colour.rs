@@ -3,7 +3,7 @@
 //! `compute_mixed_filament_display_color`, with split layers and component bias
 //! left out as they are in the print).
 
-use super::{Mixed, Row, Turns, in_turns, pigment};
+use super::{Mixed, Row, in_turns, pigment};
 
 /// How many layers of a pattern with a group for each wall are counted.
 const LAYERS: usize = 48;
@@ -54,7 +54,7 @@ impl Mixed {
                     .collect();
             }
         }
-        if row.turns != Turns::Pair && row.ids.len() >= 3 {
+        if row.takes_several() {
             return in_turns(&row.ids, &row.weights);
         }
         let of_b = row.mix_b.clamp(0, 100);

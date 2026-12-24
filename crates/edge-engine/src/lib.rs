@@ -12,6 +12,7 @@
 //! work has got and may stop it.
 
 mod arrange_to_slice;
+mod bambu_mixes;
 mod bambu_tower;
 mod brim_ground;
 mod brim_widths;

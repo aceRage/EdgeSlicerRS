@@ -115,8 +115,15 @@ fn a_pattern_takes_turns_by_wall() {
 fn three_or_more_take_turns_by_weight() {
     let mixed = over("1,2,1,1,50,0,g123,w50/25/25,m0", 3);
     assert_eq!(layers(&mixed, 4, 5), [1, 2, 3, 1, 1]);
-    // The pair alone in the mode that is only a pair.
-    assert_eq!(layers(&over("1,2,1,1,50,0,g123,m2", 3), 4, 3), [1, 2, 1]);
+    // All of them where the row says "simple" too, which the reference takes for
+    // the pair alone: it writes that only for a mix of three of Bambu Studio's.
+    let mixed = over("1,2,1,1,50,0,g123,w50/30/20,m2", 3);
+    assert_eq!(
+        layers(&mixed, 4, 5),
+        layers(&over("1,2,1,1,50,0,g123,w50/30/20,m0", 3), 4, 5)
+    );
+    assert_eq!(mixed.shares(4, None), [(1, 0.5), (2, 0.3), (3, 0.2)]);
+    assert!(mixed.text().contains("m2"));
     assert_eq!(layers(&over("1,2,1,1,50,0,g123,m0", 3), 4, 4), [1, 2, 3, 1]);
     // Never more than 48 layers a turn: 97, 2 and 1 become 47, 1 and 1, less one.
     let long = in_turns(&[1, 2, 3], &[97, 2, 1]);
@@ -199,7 +206,7 @@ fn made_of_names_only_what_is_laid() {
     assert_eq!(over("1,2,1,1,50,0,13", 3).made_of(4), [1, 3]);
     assert_eq!(over("1,2,1,1,50,0,1[10]", 10).made_of(11), [1, 10]);
     assert_eq!(over("1,2,1,1,50,0,g134,m0", 4).made_of(5), [1, 3, 4]);
-    assert_eq!(over("1,2,1,1,50,0,g134,m2", 4).made_of(5), [1, 2]);
+    assert_eq!(over("1,2,1,1,50,0,g134,m2", 4).made_of(5), [1, 3, 4]);
     assert_eq!(over("1,2,1,50", 2).made_of(1), [1]);
 }
 

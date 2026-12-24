@@ -120,9 +120,13 @@ impl Row {
         self.pattern.is_empty() && self.turns != super::Turns::Picture
     }
 
-    /// Whether it is made of three or more by their weights.
-    fn takes_several(&self) -> bool {
-        self.turns != super::Turns::Pair && self.ids.len() >= 3
+    /// Whether it is made of three or more by their weights. The reference
+    /// keeps to the first two of them where the row says "simple" (`m2`), but
+    /// for Ratio layers (`mixed_ratio_components`); the only rows of three that
+    /// say so are those it makes of Bambu Studio's, whose third filament it
+    /// then never lays.
+    pub fn takes_several(&self) -> bool {
+        self.ids.len() >= 3
     }
 }
 
