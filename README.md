@@ -3418,7 +3418,18 @@ followed too); the reference does that for the painted object, here it
 is done for the whole plate. The band is worked out from the widest
 walls any region of the object has, the notch from the narrowest inner
 ones; an area of paint too small to print is one too small for the
-widest, where the reference asks the region it made last. With `paint_infill_override` off and a bounded depth
+widest, where the reference asks the region it made last. A colour prints with the
+settings of its own nozzle (another size, or changes of its own): its lines,
+walls and shells, and on a larger nozzle its slabs, are that nozzle's.
+Two things there are not as in the reference. Where classic walls leave a
+colour, or what is left of the part beside it, too narrow for a line of its
+nozzle, the filament beside it lays it, with a note: a stripe 0.6 mm wide in
+a filament on a 0.8 mm nozzle is a slot up to 7 mm deep there (on a plate of
+one size, too, where a stripe is narrower than a line; that is left as it is
+here). And paint carried through the shell leaves the part's own
+outer wall room to stand in: the reference leaves that of the colour's
+nozzle, and a part from the 0.8 mm nozzle with its top painted in a filament
+on the 0.4 has no outer wall for the three layers below. With `paint_infill_override` off and a bounded depth
 the sparse infill keeps the part's filament.
 An old project's `mmu_segmented_region_max_width` is read as a depth in
 millimetres. Two parts of an object rarely meet exactly: their meshes

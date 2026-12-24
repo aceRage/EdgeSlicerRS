@@ -184,7 +184,7 @@ pub fn inside_walls_by_layer(
 }
 
 /// A layer's top faces and its bottom faces.
-pub(crate) type Faces = (Vec<ExPolygon>, Vec<ExPolygon>);
+pub type Faces = (Vec<ExPolygon>, Vec<ExPolygon>);
 
 /// Where each layer's cross-section has nothing above it, and nothing
 /// below it (PrintObject::detect_surfaces_type). With no shell layers of
@@ -473,10 +473,43 @@ pub fn classify(
     heights: &[f64],
     shells: &Shells,
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
-    classify_over(slices, outlines, infill, inside, heights, shells, None)
+    classify_over(slices, outlines, infill, inside, heights, shells, None, &[])
 }
 
-/// [`classify`], with what lies on support material laid as a bottom.
+/// A region's faces as they make a shell with [`Ensure::All`], for the
+/// other regions of its object (`cache_top_botom_regions` in
+/// `discover_vertical_shells`, PrintObject.cpp, which gathers them over
+/// all regions unless each is a shell of its own).
+pub fn shell_faces(
+    slices: &[&[ExPolygon]],
+    outlines: &[&[ExPolygon]],
+    shells: &Shells,
+    over: Option<&OverSupport<'_>>,
+) -> Result<Vec<Faces>, ClipError> {
+    let spacing = match shells.ensure {
+        Ensure::All(spacing) => spacing,
+        _ => shells.solid_width,
+    };
+    grown_for_shell(&faces_over(slices, outlines, shells, over)?.0, spacing)
+}
+
+/// Each layer's faces grown by a twentieth of a solid line's spacing.
+fn grown_for_shell(faces: &[Faces], spacing: Coord) -> Result<Vec<Faces>, ClipError> {
+    let by = (0.05 * spacing as f64) as Coord;
+    let grown = |face: &[ExPolygon]| {
+        if face.is_empty() {
+            Ok(Vec::new())
+        } else {
+            edge_clip::offset(face, by, Join::MITER)
+        }
+    };
+    (faces.par_iter())
+        .map(|(top, bottom)| Ok((grown(top)?, grown(bottom)?)))
+        .collect()
+}
+
+/// [`classify`], with what lies on support material laid as a bottom, and
+/// `beside` the faces of the object's other regions ([`shell_faces`]).
 #[allow(clippy::too_many_arguments)]
 pub fn classify_over(
     slices: &[&[ExPolygon]],
@@ -486,6 +519,7 @@ pub fn classify_over(
     heights: &[f64],
     shells: &Shells,
     over: Option<&OverSupport<'_>>,
+    beside: &[&[Faces]],
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
     assert_eq!(slices.len(), infill.len(), "one infill area per layer");
     assert_eq!(slices.len(), heights.len(), "one height per layer");
@@ -507,22 +541,7 @@ pub fn classify_over(
     // `discover_vertical_shells`, PrintObject.cpp): a shell is then
     // opened as a whole and not as so many strips each too narrow to keep.
     let grown_faces: Vec<Faces> = match ensured {
-        Some(spacing) => {
-            let by = (0.05 * spacing as f64) as Coord;
-            faces
-                .par_iter()
-                .map(|(top, bottom)| {
-                    let grown = |face: &[ExPolygon]| {
-                        if face.is_empty() {
-                            Ok(Vec::new())
-                        } else {
-                            edge_clip::offset(face, by, Join::MITER)
-                        }
-                    };
-                    Ok((grown(top)?, grown(bottom)?))
-                })
-                .collect::<Result<_, ClipError>>()?
-        }
+        Some(spacing) => grown_for_shell(&faces, spacing)?,
         None => Vec::new(),
     };
     let reach = Reach::new(
@@ -610,6 +629,14 @@ pub fn classify_over(
                 let of = (above.clone().flat_map(|other| &grown_faces[other].0))
                     .chain(below.clone().flat_map(|other| &grown_faces[other].1));
                 shell.extend(of.cloned());
+                // The faces of the object's other regions make a shell of
+                // this one as well: what is under a cap in another
+                // filament holds the cap.
+                for others in beside {
+                    let of = (above.clone().flat_map(|other| &others[other].0))
+                        .chain(below.clone().flat_map(|other| &others[other].1));
+                    shell.extend(of.cloned());
+                }
                 let (top, bottom) = &grown_faces[layer];
                 let mut held = |face: &[ExPolygon], next: usize| -> Result<(), ClipError> {
                     if !face.is_empty() {
@@ -1638,7 +1665,16 @@ mod tests {
                 walls: scaled(walls),
             };
             let flat = flat(slices.len());
-            let found = classify_over(&slices, &slices, &slices, &[], &flat, &asked, Some(&over));
+            let found = classify_over(
+                &slices,
+                &slices,
+                &slices,
+                &[],
+                &flat,
+                &asked,
+                Some(&over),
+                &[],
+            );
             let of = |layer: &[Surface], kind| -> f64 {
                 (layer.iter().filter(|surface| surface.kind == kind))
                     .map(|surface| surface.area.area_mm2())
@@ -2734,6 +2770,7 @@ mod tests {
                 &flat(slices.len()),
                 &shells,
                 Some(&over),
+                &[],
             )
             .unwrap();
             let of = |kind| -> f64 {
@@ -2797,6 +2834,51 @@ mod tests {
         let found = classify(&slices, &outlines, &slices, &[], &flat(4), &own).unwrap();
         assert!(found[2].iter().any(|s| s.kind == SurfaceKind::Bottom));
         assert!(found[2].iter().all(|s| s.kind != SurfaceKind::Bridge));
+    }
+
+    #[test]
+    fn what_is_under_a_cap_in_another_filament_is_its_shell() {
+        // A 10 mm block eight layers tall whose upper two are another
+        // filament's.
+        let whole = vec![block(0.0, 0.0, 10.0, 10.0); 8];
+        let part = |of: std::ops::Range<usize>| -> Vec<Vec<ExPolygon>> {
+            (0..8)
+                .map(|layer| match of.contains(&layer) {
+                    true => whole[layer].clone(),
+                    false => Vec::new(),
+                })
+                .collect()
+        };
+        let (lower, cap) = (part(0..6), part(6..8));
+        let asked = Shells {
+            ensure: Ensure::All(scaled(0.4)),
+            ..shells(4, 2)
+        };
+        fn borrow(layers: &[Vec<ExPolygon>]) -> Vec<&[ExPolygon]> {
+            layers.iter().map(Vec::as_slice).collect()
+        }
+        let (slices, outlines, over) = (borrow(&lower), borrow(&whole), borrow(&cap));
+        let cap = shell_faces(&over, &outlines, &asked, None).unwrap();
+        let solid = |beside: &[&[Faces]]| -> Vec<usize> {
+            let found = classify_over(
+                &slices,
+                &outlines,
+                &slices,
+                &whole,
+                &flat(8),
+                &asked,
+                None,
+                beside,
+            )
+            .unwrap();
+            (0..8)
+                .filter(|layer| found[*layer].iter().any(|own| own.kind == InternalSolid))
+                .collect()
+        };
+        // Four layers with the top itself: the cap's two and two below it.
+        assert_eq!(solid(&[&cap]), [1, 4, 5]);
+        // The lower filament has no top of its own.
+        assert_eq!(solid(&[]), [1]);
     }
 
     #[test]
