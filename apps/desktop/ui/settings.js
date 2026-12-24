@@ -510,6 +510,7 @@ function showGroupHead(book, group) {
 function buildSettingsPage(book, page) {
   const options = book.data.options;
   const node = el('div', { className: 'process-page' });
+  if (book === processPages && page.title === 'Support') node.append(SupportSets.row());
   const groups = page.groups.map((group) => {
     const body = el('div', { className: 'opt-group', id: `${book.prefix}-group-${groupSerial += 1}` });
     const head = el('h3');
@@ -591,6 +592,7 @@ function showSettingsPage(book) {
     showGroupHead(book, group);
   }
   $(`${prefix}-none`).hidden = shown !== 0;
+  if (book === processPages && page.title === 'Support') SupportSets.show(Boolean(shownTool()));
   // Put in only when it is another page's turn: taking a page out and in
   // again would take the keys from the field they are in.
   if (built.node.parentNode !== $(`${prefix}-page`)) $(`${prefix}-page`).replaceChildren(built.node);
@@ -1011,7 +1013,12 @@ async function putSettings(book, args) {
   const answer = await answered((answers) => (book.kind === 'process'
     ? call('process_set', { project: project.id, ...args, answers })
     : call('settings_set', { project: project.id, ...askFor(book), ...args })));
-  if (!answer) return;
+  if (answer) await settingsPut(book, answer, asked);
+}
+
+// Shows what came of a change to the settings: the pages, the lists'
+// marks, the bed.
+async function settingsPut(book, answer, asked) {
   if (takeAnswer(book, answer, asked)) {
     showSettingsPage(book);
     showSettingsSearch(book);
@@ -1019,7 +1026,7 @@ async function putSettings(book, args) {
   }
   // Before the project is read: it may take a nozzle's process off.
   await refreshNozzleProcesses();
-  state.project = await call('project', { project: project.id });
+  state.project = await call('project', { project: state.project.id });
   refreshHeld();
   // The lists' "* " follows what is now set over each preset.
   Presets.refreshMarks();

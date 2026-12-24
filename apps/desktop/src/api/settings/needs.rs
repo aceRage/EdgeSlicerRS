@@ -26,7 +26,7 @@
 //! - the question about turning a fill ends once with "Are you sure you
 //!   want to enable this option?", not twice.
 //!
-//! Left out: what "Subdivide Mixing Layers" sets (mixed filaments), and
+//! Left out:
 //! the layer height limits of a rack's nozzle and of the nozzles a plate
 //! prints with where their sizes differ: the limits of all of them hold.
 
@@ -69,6 +69,26 @@ impl Question {
     }
 }
 
+/// Said when both are on (Plater.cpp `notify_vhl_dithering_conflict`).
+fn subdivided_and_variable() -> String {
+    tr("Cannot enable both Variable Layer Height and Subdivide Mix Layer.")
+}
+
+/// What "Variable layer height" says when it is opened while mixed layers
+/// are subdivided; nothing otherwise.
+pub(super) fn variable_heights_notice(settled: &Settings) -> Option<String> {
+    Config(settled)
+        .on("dithering_local_z_mode")
+        .then(subdivided_and_variable)
+}
+
+/// Whether an object of the model has layers of its own heights.
+pub(super) fn adaptive(file: Option<&crate::api::File>) -> bool {
+    file.is_some_and(|file| {
+        (file.model.objects().iter()).any(|object| object.layer_height_profile().is_some())
+    })
+}
+
 /// An interface filament and the print's: a pair the top Z distance was
 /// kept for (`TopZZeroPromptMemory`), not asked about again.
 pub(crate) type Pair = (i64, i64);
@@ -84,6 +104,9 @@ pub(super) struct Edit<'a> {
     /// The support style the preset itself stores, which is left alone.
     pub preset_style: Option<String>,
     pub declined: &'a BTreeSet<Pair>,
+    /// Whether an object has layers of its own heights ("Variable layer
+    /// height").
+    pub adaptive: bool,
 }
 
 /// What becomes of an edit once every question is answered.
@@ -326,7 +349,31 @@ impl Pass<'_> {
                     self.set("sparse_infill_rotate_template", "");
                 }
             }
-            "layer_height" | "initial_layer_print_height" => self.layer_height()?,
+            "layer_height" | "initial_layer_print_height" => {
+                self.layer_height()?;
+                self.subdivided_layer_height()?;
+            }
+            // The two settings under "Subdivide Mixing Layers" go with it.
+            "dithering_local_z_mode" if self.edit.scope == Scope::Global => {
+                let on = self.on("dithering_local_z_mode");
+                if on {
+                    self.set("dithering_local_z_infill", "1");
+                } else {
+                    self.set("dithering_local_z_whole_objects", "0");
+                    self.set("dithering_local_z_infill", "0");
+                }
+                if on && self.number("layer_height") <= 0.1 + EPSILON {
+                    self.tell(
+                        &tr("Configuration Conflict"),
+                        tr(
+                            "The current layer height is 0.1 mm or below. Enabling Subdivide Mixing Layers may cause the subdivided layer height to fall outside the printer's supported range. This could affect print quality.",
+                        ),
+                    )?;
+                }
+                if on && self.edit.adaptive {
+                    self.tell(&warning, subdivided_and_variable())?;
+                }
+            }
             // Orca turns overhang walls on with supports, unasked.
             "enable_support" if self.edit.scope == Scope::Global && self.on("enable_support") => {
                 self.set("detect_overhang_wall", "1");
@@ -532,6 +579,37 @@ impl Pass<'_> {
             tr("Ignore"),
         )? {
             self.set(key, &short(to));
+        }
+        Ok(())
+    }
+
+    /// The notice about a thin layer that is subdivided, where its height
+    /// is within the printer's limits (Tab.cpp, after `check_layer_height`).
+    fn subdivided_layer_height(&mut self) -> Asked {
+        let height = self.number("layer_height");
+        let within = |key: &str, limit: fn(f64, f64) -> f64, ok: fn(f64, f64) -> bool| {
+            (self.edit.settled.texts(key).unwrap_or_default().iter())
+                .filter_map(|text| text.trim().parse::<f64>().ok())
+                .reduce(limit)
+                .is_none_or(|limit| limit <= EPSILON || ok(height, limit))
+        };
+        let within = within("min_layer_height", f64::min, |height, least| {
+            height >= least - EPSILON
+        }) && within("max_layer_height", f64::max, |height, most| {
+            height <= most + EPSILON
+        });
+        if self.edit.key == "layer_height"
+            && self.edit.scope == Scope::Global
+            && within
+            && self.on("dithering_local_z_mode")
+            && height <= 0.1 + EPSILON
+        {
+            self.tell(
+                &tr("Configuration Conflict"),
+                tr(
+                    "Subdivide Mixing Layers is enabled. At a layer height of 0.1 mm or below, the subdivided layer height may fall outside the printer's supported range. This could affect print quality.",
+                ),
+            )?;
         }
         Ok(())
     }

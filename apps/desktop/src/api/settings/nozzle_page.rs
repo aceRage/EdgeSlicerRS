@@ -274,6 +274,7 @@ impl Session {
                             filaments,
                             preset_style,
                             declined: &declined,
+                            adaptive: needs::adaptive(file.as_deref()),
                         };
                         match needs::settle(edit, &answers) {
                             Ok(outcome) => {

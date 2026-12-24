@@ -361,6 +361,7 @@ impl Session {
             filaments,
             preset_style: parent.text("support_style").map(str::to_owned),
             declined: &declined,
+            adaptive: false,
         };
         match needs::settle(edit, &answers) {
             Err(question) => Ok(json!({ "question": question.json(key) })),
@@ -411,6 +412,8 @@ impl Session {
             "own_profile": layers.own_profile,
             "layers": layers.layers,
             "ranges": layers.ranges,
+            // Said once as the tool is opened (`on_action_layersediting`).
+            "notice": needs::variable_heights_notice(&global),
         }))
     }
 

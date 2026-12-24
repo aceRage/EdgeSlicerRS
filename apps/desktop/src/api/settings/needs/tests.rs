@@ -12,6 +12,7 @@ fn edit<'a>(json: &str, key: &'a str, declined: &'a BTreeSet<Pair>) -> Edit<'a> 
         filaments: 2,
         preset_style: None,
         declined,
+        adaptive: false,
     }
 }
 
@@ -287,4 +288,48 @@ fn an_interlock_has_the_layers_it_weaves_or_is_off() {
         changes(both, key, &[false]),
         ["support_interface_interlock=0"]
     );
+}
+
+/// Tab.cpp, `dithering_local_z_mode`: its two settings go on and off with
+/// it, thin layers and layers of varying heights are spoken of.
+#[test]
+fn subdividing_mixed_layers_brings_its_settings_and_its_notices() {
+    let key = "dithering_local_z_mode";
+    assert_eq!(
+        changes(
+            r#"{"dithering_local_z_mode":"1","dithering_local_z_infill":"0","layer_height":"0.2"}"#,
+            key,
+            &[]
+        ),
+        ["dithering_local_z_infill=1"]
+    );
+    assert_eq!(
+        changes(
+            r#"{"dithering_local_z_mode":"0","dithering_local_z_infill":"1","dithering_local_z_whole_objects":"1"}"#,
+            key,
+            &[]
+        ),
+        [
+            "dithering_local_z_infill=0",
+            "dithering_local_z_whole_objects=0"
+        ]
+    );
+    let thin = r#"{"dithering_local_z_mode":"1","layer_height":"0.1"}"#;
+    assert!(asked(thin, key, &[]).starts_with("The current layer height is 0.1 mm or below."));
+    assert_eq!(changes(thin, key, &[true]).len(), 1);
+    let none = BTreeSet::new();
+    let both = Edit {
+        adaptive: true,
+        ..edit(thin, key, &none)
+    };
+    assert_eq!(
+        settle(both, &[true]).unwrap_err().text,
+        subdivided_and_variable()
+    );
+    // The height set later, with it on: said too, but not twice for one
+    // that is outside the printer's limits.
+    let on = r#"{"dithering_local_z_mode":"1","layer_height":"0.1","min_layer_height":["0.08"],"max_layer_height":["0.3"]}"#;
+    assert!(asked(on, "layer_height", &[]).starts_with("Subdivide Mixing Layers is enabled."));
+    let outside = r#"{"dithering_local_z_mode":"1","layer_height":"0.05","min_layer_height":["0.08"],"max_layer_height":["0.3"]}"#;
+    assert!(settled(outside, "layer_height", &[false]).is_ok());
 }

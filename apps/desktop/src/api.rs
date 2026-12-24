@@ -1497,6 +1497,9 @@ impl Session {
             name if settings::flow_curves::JSON.contains(&name) => {
                 self.flow_curves_json(name, args)
             }
+            name if settings::support_sets::JSON.contains(&name) => {
+                self.support_sets_json(name, args)
+            }
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),

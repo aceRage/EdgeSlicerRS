@@ -371,6 +371,21 @@ button.opt-reset svg { width: 13px; height: 13px; fill: none; stroke: currentCol
 .printer-head > button.tool { margin-right: var(--space-1); }
 .printer-head > button.tool + button.tool { margin-left: calc(-1 * var(--space-1)); }
 
+/* ---- support sets (support-sets.js) ---- */
+.set-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.set-row > .lb { flex: 1; min-width: 0; }
+.set-row > button { flex: none; }
+.set-row > .lb + button { margin: 0 2px; }
+.set-note { margin: 2px 0 0; color: var(--text-3); font-size: var(--size-label); overflow-wrap: anywhere; }
+.set-note.warns { color: var(--warn); }
+.set-note[hidden], .support-set[hidden] { display: none; }
+.support-set.process-page { gap: 3px; }
+.set-dialog { width: min(440px, calc(100vw - 32px)); }
+.set-dialog > .process-page { margin: var(--space-3) 0; }
+.set-dialog .process-page > h3:first-child { margin-top: 0; }
+.set-dialog .opt { grid-template-columns: minmax(0, 1fr) 200px; }
+.set-dialog .opt:has(.opt-field > .lb) { grid-template-columns: minmax(0, 1fr) 200px; }
+
 /* ---- the settings with an editor of their own (flow-curves.js) ---- */
 
 /* "Max flow by layer height": rows of three fields. */

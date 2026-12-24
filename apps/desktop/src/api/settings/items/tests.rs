@@ -549,6 +549,22 @@ fn the_variable_layer_height_tool_edits_an_objects_profile_one_step_each() {
     let adaptive = layers(&session, project, &object);
     assert_eq!(adaptive["own_profile"], true);
     assert_ne!(count(&adaptive), plain_count);
+    // Beside "Subdivide Mixing Layers" both sides say that the two do not
+    // go together.
+    let split = json!({ "project": project, "key": "dithering_local_z_mode", "value": "1" });
+    let both = "Cannot enable both Variable Layer Height and Subdivide Mix Layer.";
+    let asked = ask(&session, "process_set", split.clone());
+    assert_eq!(asked["question"]["text"], both);
+    assert_eq!(adaptive["notice"], Value::Null);
+    let mut told = split.clone();
+    told["answers"] = json!(["yes"]);
+    ask(&session, "process_set", told);
+    assert_eq!(layers(&session, project, &object)["notice"], both);
+    ask(
+        &session,
+        "process_set",
+        json!({ "project": project, "reset": true }),
+    );
     // "Smooth" with its radius and "Keep min".
     let answer = edit(
         &session,

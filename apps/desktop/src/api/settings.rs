@@ -44,6 +44,7 @@ mod needs;
 mod nozzle_page;
 mod printer_rules;
 mod rules;
+pub(super) mod support_sets;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1024,6 +1025,7 @@ impl Session {
                                 filaments,
                                 preset_style,
                                 declined: &declined,
+                                adaptive: needs::adaptive(file.as_deref()),
                             };
                             match needs::settle(edit, &answers) {
                                 Ok(outcome) => {
