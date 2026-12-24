@@ -2272,7 +2272,7 @@ pub(crate) fn filament_overrides(
                 let differs = settings
                     .get(key)
                     .is_none_or(|plate| !same_text(&joined(plate), value));
-                if differs {
+                if differs && !crate::spiral::forces(settings, key)? {
                     own.insert(key.to_owned(), value.to_owned());
                 }
             }

@@ -3346,7 +3346,7 @@ first region, say which bridges over sparse fill the finer one leaves out.
 Refused by name with such slabs, until they are
 done: a prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
-slabs too), a rotation template for the fill, spiral vase, Z contouring, ironing, counterbore bridging,
+slabs too), a rotation template for the fill, Z contouring, ironing, counterbore bridging,
 and a first layer too thin for the larger nozzle. Refused
 there too: an automatic filament map with a rack, filaments of one rack on
 nozzles of two sizes (the H2C's firmware refuses that change; the reference
@@ -3604,14 +3604,19 @@ speeds, fans and the second layer's temperatures go by each copy's own.
 A skirt round everything goes with the first copy, one round each copy
 with that copy and needs room between them (Print.cpp
 `object_skirt_offset`); each brim with its own. Vase mode
-prints several copies this way, each a vase. Several copies have no prime
+prints several copies this way, each a vase, in a filament of its own if it
+has one, with settings and layer heights of its own too. From nozzles of two
+sizes each rises by what its nozzle lays, by 0.4 mm a turn in the slabs of a
+0.8 mm nozzle; the reference takes the walls, tops and fill of the second
+nozzle's own process there and prints a filled block, which its warning
+says. Several copies have no prime
 tower: the setting is turned off for the plate, as the reference turns it
 off (PrintConfig.cpp `normalize_fdm_2`, for copies of one object too since
 aceRage/EdgeSlicer#1075). Refused with it: smooth
 timelapse, calibration prints and copies whose own skirts would meet; G-code set at layers is
 left out with a note, as the reference leaves it out. Compared with the
 reference on two objects and three copies on a U1, a tall and a short
-object (the reference's order), two objects in two filaments, two vases,
+object (the reference's order), two objects in two filaments, vases in one filament and in two,
 and on an Ender-3 V3 SE: the same objects in the same order, the same
 layers, filament within 0.4%; the travel within objects is short here by
 what it is short by printing layer by layer. On the first layer two tools whose smallest pieces are the

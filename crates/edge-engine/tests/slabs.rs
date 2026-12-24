@@ -1149,6 +1149,62 @@ fn a_brim_by_the_nearest_wall_is_as_wide_as_each_nozzle_lays() {
     assert!((brims[0] / brims[1] - 1.0).abs() < 0.12, "{brims:?}");
 }
 
+/// Object by object each copy is a vase of its own, one from either nozzle:
+/// one wall that rises all the way round, 0.2 mm a turn from the 0.4 and
+/// 0.4 mm in the 0.8's slabs. The reference takes walls and fill of the
+/// 0.8's own process, so that its vase is a filled block.
+#[test]
+fn a_vase_from_each_nozzle_rises_by_what_that_nozzle_lays() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = blocks(dir.path(), [60.0, 230.0], [6.0, 6.0], true);
+    let set = r#"{"spiral_mode": "1", "print_sequence": "by object",
+        "skirt_loops": "0", "brim_type": "no_brim"}"#;
+    let text = sliced(&model, set).unwrap();
+    for feature in ["Inner wall", "Sparse infill"] {
+        assert!(
+            !text.contains(&format!("; FEATURE: {feature}")),
+            "{feature}"
+        );
+    }
+    // Where each tool's outer walls lie, move by move.
+    let (mut tool, mut wall, mut z) = (0, false, 0.0);
+    let mut at: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    for line in text.lines() {
+        if let Some(feature) = line.strip_prefix("; FEATURE: ") {
+            wall = feature.trim() == "Outer wall";
+        } else if let Some(rest) = line.strip_prefix('T')
+            && let Some(Ok(next)) = rest.split_whitespace().next().map(str::parse::<usize>)
+            && next < 2
+        {
+            tool = next;
+        } else if line.starts_with("G1 ") {
+            let word = |axis| {
+                (line.split_whitespace())
+                    .find_map(|word| word.strip_prefix(axis)?.parse::<f64>().ok())
+            };
+            z = word('Z').unwrap_or(z);
+            if wall && word('X').is_some() && word('E').is_some_and(|fed| fed > 0.0) {
+                at[tool].push(z);
+            }
+        }
+    }
+    for (tool, rise) in [(0, 0.4), (1, 0.2)] {
+        let at = &at[tool];
+        assert!((at.last().unwrap() - 6.0).abs() < 1e-6, "{tool}: {at:?}");
+        // Above the bottom no side goes up by more than its share, a
+        // quarter of the turn and what a corner's rounding takes.
+        let steps: Vec<f64> = (at.windows(2).filter(|pair| pair[0] > 1.0))
+            .map(|pair| pair[1] - pair[0])
+            .collect();
+        let most = steps.iter().copied().fold(0.0, f64::max);
+        assert!(steps.iter().all(|step| *step >= 0.0), "{tool}");
+        assert!(
+            (0.2..=0.26).contains(&(most / rise)),
+            "{tool}: {most} of {rise}"
+        );
+    }
+}
+
 /// What supports there are on each layer: the tool, whether they are dense,
 /// how high and wide the lines are, and the filament fed, in mm.
 fn supports_of(text: &str) -> Vec<(f64, u32, bool, f64, f64, f64)> {

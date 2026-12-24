@@ -1280,42 +1280,18 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let vase = crate::spiral::on(&settings)?;
     if vase {
         let copies = instance_labels.len().max(objects.len()).max(1);
-        let materials = object_filaments(&settings, &own, &bodies, &painted);
-        crate::spiral::refuse(&settings, copies, materials.len())?;
-        // Several copies, printed object by object, are each a vase:
-        // each is cut to its own largest outline above its bottom, so
-        // each is a body of its own (in the one filament the refusal
-        // above leaves).
-        if copies > 1 && objects.len() == copies {
-            if !own.is_empty() {
-                return Err(
-                    "spiral vase mode with several copies printed object by object, one of them \
-                     setting something for itself: not done yet; no G-code was written"
-                        .into(),
-                );
-            }
-            let filament = materials.first().copied().unwrap_or(1);
-            let cuts = object_cuts(&bodies, objects.len());
-            bodies = (objects.iter().enumerate())
-                .zip(negatives.iter().map(Some).chain(std::iter::repeat(None)))
-                .zip(cuts)
-                .map(|(((at, solid), negative), cut)| Body {
-                    solid: solid.clone(),
-                    negative: negative.filter(|mesh| !mesh.triangles.is_empty()).cloned(),
-                    filament,
-                    given: true,
-                    of_object: None,
-                    part: None,
-                    object: Some(at),
-                    negative_cut: cut.as_ref().and_then(|_| {
-                        (bodies.iter())
-                            .find(|body| body.object == Some(at))
-                            .and_then(|body| body.negative_cut.clone())
-                    }),
-                    cut,
-                })
-                .collect();
-        }
+        // Counted object by object: printed by object, each copy is a vase
+        // of its own and may have a filament of its own.
+        let materials = (0..objects.len().max(1))
+            .map(|at| {
+                let its = |object: Option<usize>| object.is_none_or(|object| object == at);
+                let bodies = bodies.iter().filter(|body| its(body.object));
+                let painted = painted.iter().filter(|painted| its(painted.object));
+                object_filaments(&settings, &own, bodies, painted).len()
+            })
+            .max()
+            .unwrap_or(1);
+        crate::spiral::refuse(&settings, copies, materials)?;
     }
     let on_plate = || {
         let mut used: Vec<usize> = (printing(&settings, &own, &bodies, &painted).iter())
@@ -1711,7 +1687,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // A tower the objects' own filaments are sure to give; what supports in
     // another may, once they are there (below).
     if let Some(refused) = layering.tower_refused {
-        let filaments = object_filaments(&settings, &own, &bodies, &painted).len();
+        let filaments = object_filaments(&settings, &own, bodies.iter(), painted.iter()).len();
         if crate::layering::tower_is_certain(&settings, filaments)? {
             return Err(refused.into());
         }
@@ -2742,7 +2718,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     on("enable_prime_tower") && raised_first_layer,
                     "a prime tower on a first layer raised for that nozzle",
                 ),
-                (vase, "spiral vase mode"),
                 (zaa.zaa.is_some(), "Z contouring"),
                 (!rims.is_empty(), "a resin rim"),
             ] {
@@ -9595,17 +9570,17 @@ fn walls_of<'a>(
 /// The filaments, from 1, that the plate's objects print in, colours
 /// painted on them among them, but not their supports' (Print.cpp
 /// `object_extruders`).
-fn object_filaments(
+fn object_filaments<'a>(
     plate: &Settings,
     own: &[crate::OwnObject],
-    bodies: &[Body],
-    painted: &[edge_3mf::Painted],
+    bodies: impl Iterator<Item = &'a Body>,
+    painted: impl Iterator<Item = &'a edge_3mf::Painted>,
 ) -> Vec<usize> {
-    let mut all: Vec<usize> = (bodies.iter())
+    let mut all: Vec<usize> = bodies
         .flat_map(|body| body_filaments(plate, own, body))
         .collect();
     all.extend(
-        (painted.iter())
+        painted
             .flat_map(|object| &object.facets)
             .map(|facet| usize::from(facet.filament))
             .filter(|filament| *filament > 0),

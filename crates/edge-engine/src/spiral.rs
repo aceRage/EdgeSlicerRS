@@ -7,6 +7,21 @@ use edge_config::{ConfigError, Settings, Value};
 
 use crate::Failure;
 
+/// What vase mode forces of what an object may set for itself.
+const FORCED: [(&str, &str); 4] = [
+    ("wall_loops", "1"),
+    ("alternate_extra_wall", "0"),
+    ("top_shell_layers", "0"),
+    ("sparse_infill_density", "0%"),
+];
+
+/// Whether what a nozzle's own process says of `key` gives way to vase mode.
+/// The reference lays that process's walls and fill all the same, so that a
+/// vase from the other nozzle of a pair is a filled block.
+pub(crate) fn forces(settings: &Settings, key: &str) -> Result<bool, ConfigError> {
+    Ok(FORCED.iter().any(|(forced, _)| *forced == key) && on(settings)?)
+}
+
 /// Whether `settings` ask for vase mode.
 pub(crate) fn on(settings: &Settings) -> Result<bool, ConfigError> {
     Ok(settings.flag("spiral_mode")? == Some(true))
@@ -34,12 +49,7 @@ pub(crate) fn normalize(settings: &mut Settings) -> Result<(), ConfigError> {
             settings.insert(key, Value::Many(vec!["0".to_owned()]));
         }
     }
-    for (key, value) in [
-        ("wall_loops", "1"),
-        ("alternate_extra_wall", "0"),
-        ("top_shell_layers", "0"),
-        ("sparse_infill_density", "0%"),
-    ] {
+    for (key, value) in FORCED {
         settings.insert(key, Value::One(value.to_owned()));
     }
     Ok(())
@@ -50,7 +60,7 @@ pub(crate) fn normalize(settings: &mut Settings) -> Result<(), ConfigError> {
 /// `validate`, `under_cli`: support, which the GUI's dialog turns off),
 /// and the plate as `Print::validate` checks it. `copies` is how many
 /// objects and copies are on the plate, `materials` how many filaments
-/// the object prints in, colours painted on it among them.
+/// one object prints in at most, colours painted on it among them.
 pub(crate) fn refuse(settings: &Settings, copies: usize, materials: usize) -> Result<(), Failure> {
     if !on(settings)? {
         return Ok(());
@@ -80,17 +90,7 @@ pub(crate) fn refuse(settings: &Settings, copies: usize, materials: usize) -> Re
     ) {
         return Err("Spiral vase mode can't be used with side stabilizers. Turn the stabilizers off or spiral vase mode off.".into());
     }
-    // "Orca #17143": refused for the filaments the object prints in.
-    // Printed object by object, each copy is a vase of its own and may
-    // print in a filament of its own; the filaments are counted here for
-    // the plate as a whole, not copy by copy.
-    if materials > 1 && copies > 1 {
-        return Err(
-            "spiral vase mode with copies printed object by object in more than one filament: \
-             the filaments are not yet told apart copy by copy; no G-code was written"
-                .into(),
-        );
-    }
+    // "Orca #17143": refused for the filaments one object prints in.
     if materials > 1 {
         return Err(
             "The spiral vase mode does not work when an object contains more than one materials."
@@ -265,7 +265,8 @@ mod tests {
             .unwrap(),
             "Please select \"By object\" print sequence to print multiple objects in spiral vase mode."
         );
-        // Printed object by object, several copies are each a vase.
+        // Printed object by object, several copies are each a vase, in
+        // the filaments of their own that are not counted together.
         assert_eq!(
             said(
                 r#"{"spiral_mode": "1", "print_sequence": "by object"}"#,
@@ -273,15 +274,6 @@ mod tests {
                 1
             ),
             None
-        );
-        assert!(
-            said(
-                r#"{"spiral_mode": "1", "print_sequence": "by object"}"#,
-                2,
-                2
-            )
-            .unwrap()
-            .contains("not yet told apart")
         );
         assert_eq!(
             said(r#"{"spiral_mode": "1"}"#, 1, 2).unwrap(),
