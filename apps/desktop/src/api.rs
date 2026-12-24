@@ -315,6 +315,8 @@ impl Choices {
 
 /// A finished slice, and its G-code or why there is none.
 struct Done {
+    /// This slice's own number (`crossing`).
+    number: u64,
     sliced: Sliced,
     gcode: Result<Gcode, String>,
     model: PathBuf,
@@ -464,6 +466,7 @@ fn bed_of(settings: &Settings) -> Option<[f64; 4]> {
     extent
 }
 
+mod crossing;
 pub mod i18n;
 mod print_host;
 mod printers;
@@ -1067,6 +1070,7 @@ fn slice_plate(
         }
     }
     Ok(Done {
+        number: crossing::next_slice(),
         sliced,
         gcode,
         model: file.named(),
@@ -1230,7 +1234,11 @@ impl Session {
     }
 
     fn answer(self: &Arc<Self>, name: &str, args: &Value) -> Result<Value, String> {
+        if let Some(crossing) = self.crossing_first(name, args) {
+            return Ok(json!({ "crossing": crossing }));
+        }
         match name {
+            "crossing" => Ok(self.crossing(args).unwrap_or_default()),
             "startup" => Ok(json!({ "model": self.startup.as_deref().map(shown) })),
             "language" => self.language(args),
             "language_set" => self.language_set(args),

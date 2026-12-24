@@ -976,3 +976,8 @@ the paint in it is removed
 will go back to "Default"
 will go by the process again
 will be removed
+# Asked before a plate whose paths cross is printed or exported
+# (src/api/crossing.rs); the C++ application does not ask.
+Paths cross on this plate
+Layer %d, %.2lf mm up
+The nozzle may hit what is already printed. Move them apart and slice again, or press OK to go on all the same.

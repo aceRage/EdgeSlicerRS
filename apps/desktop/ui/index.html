@@ -495,6 +495,20 @@
   </form>
 </dialog>
 
+<!-- A plate whose paths cross, before it is printed or written: which
+     objects, and where. Cancel is the default. -->
+<dialog id="crossing">
+  <form method="dialog">
+    <h2 id="crossing-title"></h2>
+    <dl id="crossing-plates" class="uses"></dl>
+    <p id="crossing-text"></p>
+    <div class="row end">
+      <button type="submit" value="ok" id="crossing-ok"></button>
+      <button type="submit" value="cancel" class="primary" id="crossing-cancel" autofocus></button>
+    </div>
+  </form>
+</dialog>
+
 <!-- Deleting a filament that is used: where, and what prints there then. -->
 <dialog id="filament-gone">
   <form method="dialog">

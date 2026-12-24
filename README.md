@@ -1739,7 +1739,10 @@ Known gap: typed settings (values are text until a stage needs them).
   that reach into another object. The command line writes nothing then and
   names both and the lowest layer, unless told `--no-check`; the desktop
   app slices the plate and shows it among what is wrong with the print, as
-  the C++ application does. Skirts, brims and two objects' supports among
+  the C++ application does. Not as there, on purpose: before such a plate
+  is printed, or its G-code or sliced 3MF written, the app asks (OK or
+  Cancel, Cancel the default), as the nozzle may hit what is already
+  printed. Skirts, brims and two objects' supports among
   themselves do not count. The reference compares lines; here overlapping
   objects are united before lines are laid, so what is compared is where
   their outermost lines would run. A raft that reaches under another

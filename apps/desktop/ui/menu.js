@@ -28,7 +28,7 @@
 
 /* global Prefs, call, pick, attempt, say, inform, confirmBox, state, activeId, newProject, openProject,
    selectProject, cycleProject, fit, stage3d, saveProject, saveBeforeQuitting, openPrinterSelection,
-   tauri, $, el, t, fmt, I18n, exportGcode, listbox */
+   tauri, $, el, t, fmt, I18n, exportGcode, listbox, callOut, crossingAsked */
 
 const Menu = (() => {
   // The last answer of `menu`, and what it was asked with.
@@ -144,11 +144,13 @@ const Menu = (() => {
   // A file that is there is asked about first, in the reference's words,
   // unless the window's save dialog asked already.
   async function written(call_, args) {
-    let answer = await call(call_, { ...args, replace: Boolean(tauri) });
-    if (answer.exists) {
+    const all = { ...args, replace: Boolean(tauri) };
+    let answer = await callOut(call_, all);
+    if (answer && answer.exists) {
       const sure = await confirmBox(t('Confirm Save As'), fmt(t('The file %s already exists\nDo you want to replace it?'), answer.path), t('Yes'), t('No'));
       if (!sure) return null;
-      answer = await call(call_, { ...args, replace: true });
+      all.replace = true;
+      answer = await callOut(call_, all);
     }
     return answer;
   }
@@ -160,10 +162,12 @@ const Menu = (() => {
   async function exportSliced(all) {
     const project = activeId();
     const { suggested } = await call('export_sliced', { project, all, suggest: true });
+    const crossing = await crossingAsked({ project, all });
+    if (crossing === null) return;
     const path = await pick('gcode3mf', suggested);
     if (!path) return;
     const pictures = await slicedPictures(project, all);
-    const answer = await written('export_sliced', { project, all, path, pictures });
+    const answer = await written('export_sliced', { project, all, path, pictures, crossing });
     if (!answer) return;
     say(`Saved ${answer.path} (${(answer.bytes / 1e6).toFixed(2)} MB).`);
   }
@@ -194,10 +198,13 @@ const Menu = (() => {
   async function sendToBambuConnect(all) {
     const title = t('Send to Bambu Connect');
     const project = activeId();
+    const crossing = await crossingAsked({ project, all });
+    if (crossing === null) return;
     let answer;
     try {
       const pictures = await slicedPictures(project, all).catch(() => ({}));
-      answer = await call('bambu_connect_send', { project, all, pictures });
+      answer = await callOut('bambu_connect_send', { project, all, pictures, crossing });
+      if (!answer) return;
     } catch (error) {
       await inform(title, error.message);
       return;
