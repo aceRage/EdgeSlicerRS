@@ -2132,11 +2132,13 @@ Known gap: typed settings (values are text until a stage needs them).
     the ways between them the travel acceleration (WipeTower.cpp
     `acceleration_for`); the first line after a change too, which the
     reference lays at the travel acceleration, its tower not seeing what
-    the change G-code set. Not done, each said in a note where set:
-    sparse layers combined into one
-    (`wipe_tower_sparse_layers_combination`; the Type2 tower does) and
-    tower interfaces (`wipe_tower_interface_*`,
-    `enable_tower_interface_features`). A
+    the change G-code set. With `flush_into_prime_tower` (X1, P1, A1, H2S)
+    what each change flushes, less what went into the print, is purged on
+    the tower over what it primes, and the change G-code flushes only what
+    the tower could not take; the A1's and H2S's firmware flushes by the
+    volumes in the file as well, so they are written as zeros there and kept
+    beside them. Not done, each said in a note where set: tower interfaces
+    (`wipe_tower_interface_*`, `enable_tower_interface_features`). A
     plain (rectangle) wall is laid at the tower's wall speed, as the
     reference does at the pin (WipeTower.cpp `print_outer_wall`;
     before it, it wrote the wall with no speed, at whatever the change
@@ -2483,10 +2485,17 @@ nozzle 2 mm further on than the next copy takes it for, and with lengths of
 2 and 3 mm four of the skips of three blocks leave one 1 to 3 mm off. The
 cost is a change or more that a skipped copy still makes.
 
+**Every filament loaded on the first layer** (`preload_all_filaments`, off in
+the shipped profiles): on the printers that group filaments onto nozzles (H2S,
+P2S, H2D, H2C, X2D) those the first layer does not print are purged into the
+tower ahead of its own, extruder by extruder (ToolOrdering.cpp
+`apply_preload_all_filaments`).
+
 **A prime tower with its sparse layers combined**
 (`wipe_tower_sparse_layers_combination`, off in the shipped profiles): on
-the Type2 tower a run of layers without a tool change is laid by the last of
-them, as high as the run, up to the `max_layer_height` of the nozzle in hand;
+the Type2 tower and Bambu Lab's a run of layers without a tool change is laid
+by the last of them, as high as the run, up to the `max_layer_height` of the
+nozzle in hand;
 the tower's first layer and those with a change stay as they are, and each
 line's height is said (`;HEIGHT:`). Not with a smooth timelapse, nor where
 sparse layers are left out, as there. On six plates of 79 and 98 layers (U1

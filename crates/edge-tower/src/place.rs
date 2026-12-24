@@ -171,7 +171,13 @@ fn footprint(
                 } else {
                     own as f32
                 };
-                grown(own)
+                // With the flush in the tower as well, the largest into
+                // the filament from another of these.
+                let flushed = (ground.filaments.iter())
+                    .filter(|from| tower.flush_into_tower && *from != filament)
+                    .filter_map(|from| tower.flushed_on(*from, *filament, 0))
+                    .fold(0.0, f32::max);
+                grown(own + flushed)
             })
             .collect();
         // Each filament's block: its own category, or for 0 the one Bambu's

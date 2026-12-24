@@ -35,8 +35,7 @@ pub struct Grouped {
     /// Each layer's filaments, from 0, in the order the layer prints them;
     /// with `preload_all_filaments`, the first layer loads every other
     /// filament ahead of its own (ToolOrdering.cpp
-    /// `apply_preload_all_filaments`), which the slice itself does not do
-    /// yet (it says so in its notes).
+    /// `apply_preload_all_filaments`), as the slice does.
     pub orders: Vec<Vec<u32>>,
 }
 

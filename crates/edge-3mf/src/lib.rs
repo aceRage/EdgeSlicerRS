@@ -21,6 +21,8 @@ pub use placement::{Placement, lone_cut, placement};
 mod recipe;
 mod sliced;
 mod text;
+mod tower_flush;
+pub use tower_flush::{FLUSH_VOLUMES, zero_flush_volumes};
 mod write;
 mod xml;
 
@@ -315,13 +317,19 @@ impl Project {
             ),
             None => (ModelSettings::default(), kept::KeptSettings::default()),
         };
-        let project_text = package.read(PROJECT_SETTINGS_PART)?;
-        let settings = project_text
+        let mut project_text = package.read(PROJECT_SETTINGS_PART)?;
+        let mut settings = project_text
             .as_deref()
             .map(|text| {
                 Settings::from_json(text).map_err(|reason| malformed(PROJECT_SETTINGS_PART, reason))
             })
             .transpose()?;
+        // A sliced file's flushing volumes, where it has them as zeros for
+        // the printer and as they were for us.
+        if let Some(real) = settings.as_ref().and_then(tower_flush::real_flush_volumes) {
+            project_text = Some(write::settings_text(&real));
+            settings = Some(real);
+        }
         let header = match package.read(&root)? {
             Some(text) => kept::read_header(&text, &root)?,
             None => Vec::new(),

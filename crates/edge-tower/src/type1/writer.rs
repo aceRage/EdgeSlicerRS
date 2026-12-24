@@ -107,6 +107,8 @@ pub(crate) struct Writer {
     /// for the filament's own (`m_e_speed_limit`).
     e_speed_limit: f32,
     pub wipe_path: Vec<V2>,
+    /// The filament fed so far, in mm (`used_filament_length`).
+    pub fed: f32,
 }
 
 impl Writer {
@@ -140,6 +142,7 @@ impl Writer {
             max_e_speed,
             e_speed_limit: 0.0,
             wipe_path: Vec::new(),
+            fed: 0.0,
         };
         writer.gcode += &format!("; LAYER_HEIGHT: {}\n", fixed(f64::from(layer_height), 6));
         writer.gcode += "; FEATURE: Prime tower\n";
@@ -287,6 +290,7 @@ impl Writer {
             line += &self.format_f(f);
         }
         self.pos = to;
+        self.fed += e;
         self.gcode += &line;
         self.gcode += "\n";
         self
@@ -332,6 +336,7 @@ impl Writer {
             line += &self.format_f(f);
         }
         self.pos = to;
+        self.fed += e;
         self.gcode += &line;
         self.gcode += "\n";
         self

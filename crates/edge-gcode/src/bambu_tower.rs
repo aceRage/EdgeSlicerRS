@@ -41,6 +41,10 @@ pub struct TowerVisit {
     /// What the change has left to flush, in mm³, where some of it goes
     /// into the print (`flush_into_support`). None for all of it.
     pub flush: Option<f64>,
+    /// Where the tower takes the change's flush (`flush_into_prime_tower`):
+    /// what it left of it for the change G-code, in mm³, as it is
+    /// (`purge_volume`). None where the change G-code flushes.
+    pub chute: Option<f64>,
     /// The change G-code may cool the nozzle before the purge, which then
     /// heats it back up (`reheats_after_cooling`).
     pub reheats_after_cooling: bool,
@@ -322,7 +326,10 @@ impl Writer<'_> {
             Some(layer),
             z,
             toolchange_z,
-            Some(visit.flush),
+            Some(match visit.chute {
+                Some(left) => crate::Flushing::Chute(left),
+                None => crate::Flushing::All(visit.flush),
+            }),
         );
         self.state.after_change = None;
         for (name, value) in kept.into_iter().rev() {
