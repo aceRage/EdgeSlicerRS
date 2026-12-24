@@ -1096,7 +1096,14 @@ impl Session {
         let path = folder.join(format!("{project_name}.gcode.3mf"));
         let saving = self.saving(&ready.choices, Some(&ready.file))?;
         ready
-            .write(&path, saving, false, super::export::pictures(args)?)
+            .write(
+                &path,
+                saving,
+                false,
+                super::export::pictures(args)?,
+                // A Bambu Lab printer's G-code has none of its own.
+                &Default::default(),
+            )
             .map_err(|_| tr("Abnormal print file data. Please slice again"))?;
         let verify = folder.join("check_access_code.txt");
         std::fs::write(&verify, "just a test file")

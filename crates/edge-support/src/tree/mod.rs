@@ -26,19 +26,20 @@ mod element;
 pub(crate) mod geometry;
 mod nodes;
 pub(crate) mod older;
-mod overhangs;
+pub(crate) mod overhangs;
 mod pathing;
 pub(crate) mod paths;
 mod tips;
 mod volumes;
 
 use edge_clip::Join;
-use edge_extrusion::ExtrusionPath;
+use edge_extrusion::{ExtrusionPath, Flow};
 use edge_geom::{ExPolygon, scaled};
 use rayon::prelude::*;
 
 use crate::nozzles::{Kind, Level, Piece};
 use crate::raft::{Raft, Reaching, sheathed, spread_out};
+use crate::settings::Pattern;
 use crate::{Claims, Job, Laid, SupportError};
 use config::{EPSILON, SCALED_EPSILON, TreeConfig};
 use geometry::{Polys, diff, intersection, offset, simplify, union};
@@ -521,6 +522,20 @@ fn toolpaths(
         levels,
     } = *plan;
     let count = layers.base.len();
+    let under = crate::bodies_under(count, |layer| {
+        !layers.base[layer].is_empty()
+            || levels.is_some_and(|levels| !levels[layer].slab.areas.is_empty())
+    });
+    // Hollow branches, or an outline filled as the pattern asks (one wall
+    // then, whatever `tree_support_wall_count` is, in the reference too).
+    let body = |areas: &[ExPolygon], flow: &Flow, under: usize, paths: &mut Vec<_>| {
+        if matches!(settings.base_pattern, Pattern::Default | Pattern::Hollow) {
+            return paths::walls(areas, flow, settings.double_wall_over(), true, paths);
+        }
+        let (open, angle) = (job.open(flow)?, settings.body_angle(under));
+        let laid = settings.body_laid(Laid::Swept);
+        sheathed(areas, open, angle, flow, laid, paths)
+    };
     (0..count)
         .into_par_iter()
         .map(|layer| -> Result<_, SupportError> {
@@ -566,15 +581,14 @@ fn toolpaths(
                     &mut paths,
                 )?;
             } else {
-                paths::walls(&base, &flow, settings.double_wall_over(), true, &mut paths)?;
+                body(&base, &flow, under[layer], &mut paths)?;
             }
             line.ask(&mut paths);
             let slab = level.map(|level| &level.slab);
             if let Some(slab) = slab.filter(|slab| !slab.areas.is_empty()) {
                 let from = paths.len();
                 let line = job.line(Kind::Body, layer, slab.down, level, None)?;
-                let over = settings.double_wall_over();
-                paths::walls(&slab.areas, &line.flow, over, true, &mut paths)?;
+                body(&slab.areas, &line.flow, under[layer], &mut paths)?;
                 line.ask(&mut paths[from..]);
                 base.extend(slab.areas.iter().cloned());
             }

@@ -1,13 +1,14 @@
 //! The dense layers of supports in another pattern than straight lines
-//! (`support_interface_pattern`), and those layers ironed
-//! (`support_ironing`).
+//! (`support_interface_pattern`), those layers ironed
+//! (`support_ironing`), and a support's body in honeycomb
+//! (`support_base_pattern`).
 
 use edge_clip::Join;
 use edge_extrusion::Flow;
 use edge_geom::{ExPolygon, Point2, UNITS_PER_MM, scaled};
 
 use crate::{
-    FillError, LoopOrder, concentric, ironing, lines,
+    FillError, LoopOrder, concentric, curves, ironing, lines,
     rectilinear::{SCALED_EPSILON, Sweep, fill_lines},
     spiral_inset,
 };
@@ -84,6 +85,51 @@ pub fn support_pattern(
     })
 }
 
+/// Honeycomb in `area`, `density` of it covered by lines `spacing` mm wide,
+/// turned by `angle` radians. The cells lie on one grid about the origin,
+/// so that they stand on those of the layer below, and their ends are
+/// joined along the edge at any length (FillHoneycomb.cpp, as SupportCommon.cpp
+/// `fill_expolygons_generate_paths` asks for it).
+pub fn support_cells(
+    area: &ExPolygon,
+    spacing: f64,
+    density: f64,
+    angle: f64,
+) -> Result<Vec<Vec<Point2>>, FillError> {
+    let line = scaled(spacing);
+    let joined = scaled(JOINED_WITHIN);
+    let joining = lines::Joining {
+        max_link: joined,
+        anchor: joined,
+        ..lines::Joining::default()
+    };
+    let mut out = Vec::new();
+    for inside in edge_clip::offset(std::slice::from_ref(area), -line / 2, Join::MITER)? {
+        let points = &inside.contour.points;
+        let Some(first) = points.first() else {
+            continue;
+        };
+        let bounds = points.iter().fold((*first, *first), |(low, high), p| {
+            let least = Point2 {
+                x: low.x.min(p.x),
+                y: low.y.min(p.y),
+            };
+            let most = Point2 {
+                x: high.x.max(p.x),
+                y: high.y.max(p.y),
+            };
+            (least, most)
+        });
+        // A quarter turn on from the angle asked for (`_infill_direction`).
+        let turn = angle + std::f64::consts::FRAC_PI_2;
+        let cells = curves::honeycomb(bounds, spacing, density, turn);
+        let pieces = edge_clip::clip_lines(&cells, std::slice::from_ref(&inside))?;
+        let inside = std::slice::from_ref(&inside);
+        out.extend(lines::connected(pieces, inside, line as f64, joining));
+    }
+    Ok(out)
+}
+
 /// The lines that iron `area`, the top of a support's dense layers:
 /// `spacing` mm apart, straight ones at `angle` radians or loops
 /// (SupportCommon.cpp `generate_ironing`).
@@ -143,6 +189,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn honeycomb_covers_its_share_on_cells_that_do_not_move() {
+        // The lines of a 0.377 mm spacing, 2.5 mm between them.
+        let (line, density) = (0.377, 0.377 / 2.877);
+        let cells = |side: f64| support_cells(&square(side), line, density, 0.0).unwrap();
+        // A column of half cells runs four sides in the height of three, so
+        // a third more is laid than straight lines as far apart would be;
+        // the way along the edge from one column to the next comes on top.
+        let covered = length(&cells(60.0)) * line / 3600.0;
+        assert!(
+            (4.0 / 3.0 - 0.02..1.45).contains(&(covered / density)),
+            "{covered}"
+        );
+        // The corners of the cells of a smaller area are those of a larger
+        // one's, so that what draws in upwards stands on what is beneath.
+        let within = |lines: Vec<Vec<Point2>>| -> std::collections::BTreeSet<(i64, i64)> {
+            (lines.into_iter().flatten())
+                .filter(|p| {
+                    let (x, y) = (unscaled(p.x), unscaled(p.y));
+                    (1.0..19.0).contains(&x) && (1.0..19.0).contains(&y)
+                })
+                .map(|p| (p.x, p.y))
+                .collect()
+        };
+        let (small, large) = (within(cells(20.0)), within(cells(60.0)));
+        assert!(small.len() > 40, "{}", small.len());
+        assert_eq!(small, large);
     }
 
     #[test]

@@ -213,6 +213,15 @@ impl Placer<'_> {
         let density = spacing as f64 / pitch as f64;
         let mut out = Vec::new();
         for region in &regions {
+            if c.honeycomb && !roof {
+                // Turned a third from layer to layer, unlike the body's own
+                // (FillHoneycomb.hpp `_layer_angle`).
+                let turned = angle + PI / 3.0 * (layer % 3) as f64;
+                let line = edge_geom::unscaled(spacing);
+                let cells = edge_infill::support_cells(region, line, density, turned);
+                out.extend(cells.unwrap_or_default());
+                continue;
+            }
             // The support pattern's own lines, through the middle of the
             // region, or lines on one grid where they lie too close for it
             // (SupportParameters.hpp: `ipRectilinear` over 0.95).

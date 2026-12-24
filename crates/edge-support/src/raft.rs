@@ -309,11 +309,7 @@ pub(crate) fn lay(
         // for (TreeSupport3D.cpp, `support_params.with_sheath = true`), the
         // lines still laid as open supports' are.
         if settings.tree_wall_count > 0 || settings.style == Style::Tree {
-            let laid = if settings.tree_wall_count > 0 {
-                Laid::Grid
-            } else {
-                Laid::Base
-            };
+            let laid = settings.body_laid(Laid::Grid);
             sheathed(&clear(sparse)?, open, angle, &flow, laid, paths)?;
         } else {
             fill(
@@ -322,7 +318,7 @@ pub(crate) fn lay(
                 angle,
                 Role::Support,
                 &flow,
-                Laid::Base,
+                settings.body_laid(Laid::Grid),
                 paths,
             )?;
         }

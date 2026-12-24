@@ -38,6 +38,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-cli` | The `edge` command line |
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
+| `tools/make_ranges.py` | Reads the least and greatest value of every setting from the reference's source and writes the table `edge-config` refuses a value past its limits by; run again when the pin moves |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
 | `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a post with two shelves and a low plate under one, four parts of one object (`shelves`), a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
@@ -465,12 +466,29 @@ Working:
   `min_bead_width`; thicker walls stay as they are, and so does the first
   layer. With classic walls it brings `detect_thin_wall`. Such lines go no
   faster than `fine_detail_speed`.
-- Two warnings that stop nothing (`edge_engine`'s `Warning`), in the app
+- Warnings that stop nothing (`edge_engine`'s `Warning`), in the app
   among a print's problems and on the command line: how many thin features of
   an object got no line, or one wider than the model, and what would print
   them thinner (`edge-perimeter`'s `thin`; from 5 mm in all, as
   ThinFeatures.cpp); and on how many layers support is laid inside the object
-  it holds up (`warnings.rs`; SupportOverlapCheck.cpp).
+  it holds up (`warnings.rs`; SupportOverlapCheck.cpp). Of an object printed
+  without supports it is said when something of it starts in mid-air or
+  reaches more than 6 mm out over nothing (`edge-support`'s `need`;
+  PrintObject.cpp `is_support_necessary`). By the settings
+  alone, as Print.cpp `validate` (`plate_warnings.rs`): support enforcers
+  with supports off; acceleration, jerk or junction deviation above the
+  printer's own limits, and a jerk of 1; filaments of different diameters on
+  a prime tower; two walls on organic trees with a filled pattern; crossing
+  infill of more than three lines; "Precise wall" with an order of walls it
+  does not work with; and a filament harder than the nozzle. The
+  bed hotter than a filament softens at is not warned of yet.
+- Refused as there: a prime tower with `use_relative_e_distances` off, and
+  the layers' own G-code without, or with a wrong, `G92 E0`
+  (`refusal.rs`, `check_extrusion_reset`).
+- Post-processing scripts (`post_process`) are not run, G-code lines are not
+  numbered and no second time is given for silent mode; a note says so of a
+  project that asks for it. `machine_prepare_time` counts in the time the
+  print is said to take, not in the file's own figure, as there.
 - Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`; `edge_engine`'s
   `resin_rim`): an object's last layers are walls alone, as many as asked
   for, closed without a seam gap and with nothing between them, and the
@@ -1929,7 +1947,9 @@ Known gap: typed settings (values are text until a stage needs them).
     the part under a column gets a dense foot only where it is wide enough
     for a top surface. `tree_support_wall_count` over 0 puts a
     wall round the rest of the column too, one whatever the number, as
-    the reference does.
+    the reference does, and lays the lines within it on past its edge.
+    With `top_z_overrides_xy_distance` the gap beside a column is no more
+    than the one over it (0.2 mm at least).
     `support_expansion` grows it in steps that stop at the part's walls,
     the dense layers staying under the part, and with
     `support_on_build_plate_only` an enforcer over the part holds nothing
@@ -1968,8 +1988,9 @@ Known gap: typed settings (values are text until a stage needs them).
     loops, each started from a hook laid inside it
     (SupportCommon.cpp `tree_supports_generate_paths`) unless it is under
     four line widths across, with a second wall in a branch over 5 mm
-    across; a foot on the
-    part is dense; on the bed the trunks spread out in steps by
+    across; named another `support_base_pattern` than "default" or
+    "hollow" they have one outline and that pattern within it; a foot on
+    the part is dense; on the bed the trunks spread out in steps by
     `raft_first_layer_expansion`. The code is in
     `crates/edge-support/src/tree/`, one module a step.
   - The older tree styles, `tree_slim`, `tree_strong` and `tree_hybrid`
@@ -1984,11 +2005,48 @@ Known gap: typed settings (values are text until a stage needs them).
     layers and three at 0.08 for the 0.2 mm of the presets. They follow
     `tree_support_branch_angle`, `_diameter` and `_distance`,
     `tree_support_auto_brim`, `tree_support_brim_width` and
-    `support_base_pattern`, and stand on a raft of their own kind. How
+    `support_base_pattern` (below), and stand on a raft of their own kind.
+    How
     many dense layers they have is the object's to say for all its parts,
     and stripes woven into them (`support_interface_interlock`) are in the
     object's interface filament, as in the reference; a part's own number
     is a note.
+  - What a support's body is filled with (`support_base_pattern`), set for
+    the plate or for one object. "default" is lines for normal supports and
+    the wide columns of `tree_hybrid`, and hollow walls for other trees;
+    "rectilinear" and "honeycomb" do for every kind; "rectilinear-grid"
+    turns the lines a quarter from layer to layer in normal supports and
+    organic trees; "hollow" is for trees and "lightning" (branches under
+    the dense layers and wherever a body ends) for the older tree styles.
+    Where a kind does not have the pattern it gets straight lines and a
+    note, as in the reference. Filament of the bodies in mm, this engine /
+    C++ slicer, `mushroom`, 2026-12-24 (the H2D's are the X1C's):
+
+    | | Centauri Carbon | U1 | X1C |
+    | --- | --- | --- | --- |
+    | normal, lines | 737 / 734 | 783 / 783 | 760 / 757 |
+    | normal, honeycomb | 863 / 859 | 912 / 912 | 889 / 886 |
+    | organic, default | 536 / 525 | 691 / 703 | 669 / 681 |
+    | organic, rectilinear | 732 / 712 | 935 / 939 | 912 / 916 |
+    | organic, grid | 732 / 713 | 932 / 940 | 909 / 917 |
+    | organic, honeycomb | 649 / 631 | 788 / 839 | 765 / 816 |
+    | slim, default | 345 / 327 | 368 / 346 | 356 / 345 |
+    | slim, rectilinear | 437 / 420 | 462 / 441 | 451 / 437 |
+    | slim, honeycomb | 380 / 354 | 402 / 373 | 392 / 366 |
+    | strong, default | 570 / 585 | 628 / 618 | 588 / 587 |
+    | strong, rectilinear | 641 / 643 | 700 / 701 | 661 / 660 |
+    | strong, honeycomb | 604 / 612 | 646 / 658 | 622 / 630 |
+    | hybrid, lines | 630 / 630 | 670 / 670 | 650 / 650 |
+    | hybrid, honeycomb | 716 / 716 | 759 / 759 | 738 / 738 |
+    | hybrid, hollow | 537 / 537 | 574 / 574 | 554 / 554 |
+    | hybrid, lightning | 693 / 656 | 735 / 697 | 715 / 677 |
+
+    What is off with organic and slim trees is off with "default" too:
+    their branches join other neighbours. Cells wider than a branch then
+    fall within it or beside it, which is most of the honeycomb's. The
+    lightning's branches alone are 30 % more here than there: as many at
+    the top, and drawn back less on the first layers under it; those of
+    sparse infill differ as well ("Infill" says why), but not all one way.
   - Rafts (`raft_layers`), with supports or without, on the whole plate
     or under one object while another stands on the bed beside it
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
@@ -2010,7 +2068,11 @@ Known gap: typed settings (values are text until a stage needs them).
     columns through one of two or three, keep their angle. `first_layer_acceleration_over_raft` does nothing in
     either.
 - Placement: each plate of a 3MF is moved to bed coordinates, and a bare
-  model is centred on the bed of the machine preset. Export refuses
+  model is centred on the bed of the machine preset. A project of the
+  reference's kind keeps the heights its objects stand at: what lies under
+  the bed is cut away, an object wholly under it is left out, and one that
+  hangs over it is refused unless supports hold it. Every object of any
+  other 3MF is stood on the bed. Export refuses
   toolpaths that leave the bed, and writes the file whole or not at all.
 - More than one filament, for a printer with a nozzle for each:
   - Each part's filament is read from the 3MF, and every layer is shared
@@ -2972,7 +3034,14 @@ start G-code those of the nozzle the first filament prints from. A size set
 for one nozzle in the project (`nozzle_diameter_override`,
 `crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place,
 and a layer higher than a nozzle that prints it is refused in the
-reference's words. A filament put on another tool of a toolchanger ("Print on nozzle",
+reference's words. So are, before anything is cut, a value past its
+setting's limits (of the plate, a filament or the printer, and here of an
+object, a part, a modifier or a height range too, which the reference takes
+as it is), the flow ratio 0 of a filament the plate prints, an object higher
+than the printer prints with its raft and its shrinkage counted in, and a
+line no wider than its layer is thick or more than twice as wide as the
+nozzle that prints it, supports included
+(`crates/edge-engine/src/refusal.rs`). A filament put on another tool of a toolchanger ("Print on nozzle",
 `filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
 sliced for that tool, and the G-code names it; two filaments put on one tool
 of another size than their own are refused, where the reference names each
@@ -3472,11 +3541,32 @@ and paint made with the desktop app's painting tools goes into the model
 (`Model::set_paint`) and is saved as the reference saves it.
 
 Not done in G-code: seams put by Precise Seam parts (read as helpers,
-not printed, with a note), preview pictures in the file (thumbnails). A
-setting that asks for one of these is listed as a
-note when the file is written. A template that needs a variable not
+not printed, with a note). A template that needs a variable not
 provided stops the export with the variable's name.
 
+- Preview pictures: the ones a printer's screen shows, in the G-code
+  itself, are those its preset asks for (`thumbnails`,
+  `thumbnails_format`), in the reference's blocks and place, right after
+  the header (`edge_engine::with_pictures`; GCode/Thumbnails.cpp): PNG,
+  JPG, QOI, ColPic and BTT_TFT. The shipped presets name the first four:
+  JPG on Creality's Ender-3 V2 Neo and Comgrow's T300; QOI on Prusa's
+  and CONSTRUCT3D's; ColPic on Elegoo's Neptune 3 and 4 and OrangeStorm
+  Giga and Qidi's 3 series; PNG on nearly all the others (the U1 48x48
+  and 300x300, the Centauri Carbon 144x144). The page's 3D view draws
+  them when the G-code leaves the desktop app, as "Export G-code file",
+  to a printer or inside a `.gcode.3mf`: the plate's objects from the
+  default view, as large as they go. They are put into the finished bytes
+  and change nothing else there. One that could not be drawn is said, and
+  so is a command line's file, which has none: the engine draws nothing,
+  and the reference's command line writes none either. A list that can't
+  be read stops the file, as in the reference. A Bambu Lab printer's
+  G-code has none, as the reference's. Not as the reference: a ColPic
+  picture larger than 512 is drawn smaller, where the reference cuts a
+  sheared piece out of it; the colour behind a ColPic picture is the
+  preset's where it names one ("200x200/COLPIC/#30394F"), which the
+  reference drops; past 1024 colours the nearest is taken, not the one
+  used most; and a BTT_TFT picture is ended wherever it stands in the
+  list.
 - Print time: with a printer profile the finished file is read back as a
   printer reads it and every move is planned with acceleration
   (`edge-time`). That time is the one in the file, the one progress
@@ -3664,8 +3754,6 @@ settling, and the support comes no further from the part). On `ledge` the refere
 the frame that its own small-overhang rule drops on a plain block
 (`lip`, nothing in either); why was not found, and here it is dropped.
 
-Next: thumbnails.
-
 ## Comparing with the reference
 
 ```bash
@@ -3750,6 +3838,25 @@ at 2 at most, `skirt_loops` at 0, `bottom_shell_layers` at 3 at most): 36
 cases over twelve settings named the first two and no setting that was
 right. The third was not named, because no draw put it above 3: a batch
 speaks only for the values it drew.
+
+`--each-choice` in place of `--random` draws nothing: each project is
+sliced once with every other choice of every setting that has choices, and
+with every switch turned, of the process, the filament and the printer
+alike. A setting with a number is not touched. It is for a choice that is
+read and then does nothing, or the wrong thing, for one of its values.
+Lengths and times count from 2 % on; what a project differs in already
+counts again where a choice moves it by 2 % more; and a choice that changes
+one slicer's commands and not the other's is listed whatever its size. What
+changes neither is listed too: that project does not show it, and it was
+not tried. So the part has to have what the setting is about:
+
+```bash
+python3 tools/make_fixture.py part.3mf u1.3mf sampler
+python3 tools/make_fixture.py held.3mf u1.3mf mushroom enable_support=1
+target/release/edge-parity part.3mf --each-choice --jobs 2
+target/release/edge-parity held.3mf --each-choice --jobs 2 \
+  --settings support_style,support_base_pattern,support_interface_pattern
+```
 
 The first two batches, 2026-12-22, ten small parts with the U1's presets,
 250 cases: 221 the same. Mended since, which made it 227, and 226 with the

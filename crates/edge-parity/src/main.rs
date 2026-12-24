@@ -57,6 +57,11 @@ struct Cli {
     /// process settings changed at random, and list what differs.
     #[arg(long, value_name = "CASES", conflicts_with = "svg")]
     random: Option<usize>,
+    /// Slice the projects once with each other choice of every setting that
+    /// has choices, switches among them, and list what differs. `--settings`,
+    /// `--jobs`, `--random-case` and `--keep` do as with --random.
+    #[arg(long, conflicts_with_all = ["svg", "random"])]
+    each_choice: bool,
     /// What the random cases are drawn from; the same seed, the same cases.
     #[arg(long, default_value_t = 1, requires = "random")]
     seed: u64,
@@ -64,13 +69,13 @@ struct Cli {
     #[arg(long, default_value_t = 3, requires = "random")]
     most: usize,
     /// Draw only these settings, separated by commas.
-    #[arg(long, value_name = "KEYS", value_delimiter = ',', requires = "random")]
+    #[arg(long, value_name = "KEYS", value_delimiter = ',')]
     settings: Vec<String>,
     /// Random cases run side by side.
-    #[arg(long, default_value_t = 6, requires = "random")]
+    #[arg(long, default_value_t = 6)]
     jobs: usize,
     /// Run only this one of the random cases.
-    #[arg(long, value_name = "NUMBER", requires = "random")]
+    #[arg(long, value_name = "NUMBER")]
     random_case: Option<usize>,
 }
 
@@ -106,22 +111,29 @@ fn run(cli: Cli) -> Result<(), Failure> {
         None => std::env::temp_dir().join(format!("edge-parity-{}", std::process::id())),
     };
     fs::create_dir_all(&work)?;
-    let result = match (cli.random, &cli.projects[..]) {
-        (Some(cases), projects) => random::run(&random::Batch {
+    let draw = match cli.random {
+        _ if cli.each_choice => Some(random::Draw::Each),
+        Some(cases) => Some(random::Draw::Random {
+            cases,
+            seed: cli.seed,
+            most: cli.most.max(1),
+        }),
+        None => None,
+    };
+    let result = match (draw, &cli.projects[..]) {
+        (Some(draw), projects) => random::run(&random::Batch {
             projects: projects.to_vec(),
             reference: std::path::absolute(&cli.reference)?,
             engine: std::path::absolute(&engine)?,
-            cases,
+            draw,
             only: cli.random_case,
-            seed: cli.seed,
-            most: cli.most.max(1),
             settings: cli.settings.clone(),
             jobs: cli.jobs,
             work: std::path::absolute(&work)?,
             keep: cli.keep.is_some(),
         }),
         (None, [project]) => compare(&cli, project, &engine, &work, runs),
-        (None, _) => Err("one project at a time, except with --random".into()),
+        (None, _) => Err("one project at a time, except with --random and --each-choice".into()),
     };
     if cli.keep.is_none() {
         // Best effort: a leftover temporary directory is not a failed comparison.

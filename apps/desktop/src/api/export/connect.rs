@@ -170,7 +170,7 @@ impl Session {
         saving = with_compatible(saving, ready.file.settings.as_deref(), system);
         let pictures = pictures(args)?;
         ready
-            .write(&path, saving, all, pictures)
+            .write(&path, saving, all, pictures, &Default::default())
             .map_err(|_| tr("Failed to export the sliced file for Bambu Connect."))?;
         if !path.exists() {
             return Err(tr("Failed to export the sliced file for Bambu Connect."));

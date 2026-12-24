@@ -101,7 +101,7 @@ pub(crate) struct PlateLayers<'a> {
 
 /// The plate's settings with an object's own laid over them: what its
 /// layers are settled by (the reference's `PrintObjectConfig`).
-fn object_settings(plate: &Settings, own: &[(String, String)]) -> Settings {
+pub(crate) fn object_settings(plate: &Settings, own: &[(String, String)]) -> Settings {
     let mut settings = plate.clone();
     for (key, value) in own {
         if scope(key) != Scope::Plate {
@@ -109,6 +109,26 @@ fn object_settings(plate: &Settings, own: &[(String, String)]) -> Settings {
         }
     }
     settings
+}
+
+/// The same with the width of its supports' lines from the nozzle they print
+/// from ([`crate::regions::support_width`]), and its layer height.
+pub(crate) fn with_own(
+    plate: &Settings,
+    support_widths: &[String],
+    own: Option<&crate::OwnObject>,
+    layer_height: f64,
+) -> (Settings, f64) {
+    let set = own.map_or(&[][..], |own| own.settings.as_slice());
+    let mut settings = object_settings(plate, set);
+    let mut widths = BTreeMap::new();
+    crate::regions::support_width(plate, support_widths, own, &mut widths);
+    for (key, width) in widths {
+        settings.insert(key, Value::One(width));
+    }
+    let theirs = set.iter().find(|(key, _)| key == "layer_height");
+    let theirs = theirs.and_then(|(_, value)| value.trim().parse().ok());
+    (settings, theirs.unwrap_or(layer_height))
 }
 
 /// A height range: bottom and top in the object's own heights, and what
@@ -165,13 +185,7 @@ fn read_object(
     let ranges: Vec<RangeOf<'_>> = own
         .map(|own| {
             (own.ranges.iter())
-                .map(|range| {
-                    (
-                        range.min_z - own.bottom,
-                        range.max_z - own.bottom,
-                        range.settings.as_slice(),
-                    )
-                })
+                .map(|range| (range.min_z, range.max_z, range.settings.as_slice()))
                 .collect()
         })
         .unwrap_or_default();
@@ -338,8 +352,10 @@ impl crate::Model {
             .map_or(edge_mesh::Transform::IDENTITY, |copy| copy.transform());
         let mut mesh = held.shape().printed_mesh(&transform);
         let (low, high) = mesh.bounds().ok_or("the object has nothing printed")?;
+        // Heights are from the bed; a file's bare model stands on it.
+        let floor = if self.bare() { low[2] } else { 0.0 };
         for vertex in &mut mesh.vertices {
-            vertex[2] -= low[2];
+            vertex[2] -= floor;
         }
         let own = held.settings();
         let ranges = held.layer_ranges();
@@ -360,7 +376,7 @@ impl crate::Model {
             &held.shape().filaments(),
             &ranges,
             file.as_deref(),
-            f64::from(high[2] - low[2]),
+            f64::from(high[2] - floor),
             true,
         )?;
         let own_profile = file
@@ -598,10 +614,35 @@ pub(crate) fn settle(
     Ok(layering)
 }
 
+/// Refuses an object higher than the printer prints ([`crate::refusal`]):
+/// `lifts` is how high each one's raft is, `up` how much larger each is made
+/// for what its plastic shrinks and `name` what it is called. A printer that
+/// says nothing of its height has no limit.
+pub(crate) fn check_heights(
+    plate: &PlateLayers<'_>,
+    own: &[crate::OwnObject],
+    lifts: &[f64],
+    up: f64,
+    name: impl Fn(usize) -> String,
+) -> Result<(), Failure> {
+    let Some(limit) = plate.settings.float("printable_height")? else {
+        return Ok(());
+    };
+    for (place, height) in plate.heights.iter().enumerate() {
+        let theirs = own.iter().find(|own| own.object == place);
+        let object = read_object(plate, theirs, *height)?;
+        let layers = layering::object_layers(&object.params, &object.profile, object.precise_z);
+        let lift = lifts.get(place).copied().unwrap_or(0.0);
+        let bare = ((up - 1.0).abs() > f64::EPSILON).then(|| lift + height / up);
+        crate::refusal::check_height(&name(place), &layers, lift, bare, limit)?;
+    }
+    Ok(())
+}
+
 /// Whether the plate has a prime tower, going by its settings (Print.cpp
 /// `has_wipe_tower`). With one filament alone there is one for the time its
 /// loops take too (`edge_tower::TowerSettings::time_loops`).
-fn has_tower(settings: &Settings) -> Result<bool, Failure> {
+pub(crate) fn has_tower(settings: &Settings) -> Result<bool, Failure> {
     let timed = || edge_tower::TowerSettings::from_settings(settings, 0).map(|own| own.time_loops);
     Ok(settings.flag("enable_prime_tower")? == Some(true)
         && (settings.text("timelapse_type") == Some("1")
@@ -1427,7 +1468,6 @@ mod tests {
             ranges,
             support_paint: Vec::new(),
             layer_height_profile: None,
-            bottom: 0.0,
             solid: Mesh::default(),
         }
     }

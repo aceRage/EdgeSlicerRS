@@ -32,6 +32,7 @@ mod dense;
 mod groups;
 mod interlock;
 mod loops;
+mod need;
 mod nozzles;
 mod outline;
 mod raft;
@@ -52,6 +53,7 @@ use rayon::prelude::*;
 pub use dense::{InterfacePattern, SupportIroning};
 pub use groups::PartGroup;
 pub use interlock::Interlock;
+pub use need::{Need, needed};
 pub use nozzles::{Nozzle, Nozzles};
 pub use raft::Raft;
 pub use settings::{OlderTree, Pattern, Style, SupportSettings};
@@ -765,6 +767,14 @@ impl Job<'_> {
         }
     }
 
+    /// How far apart the lines of a body are, laid with `flow`: by a layer
+    /// as thick as the part's whatever that one is, so that they lie over
+    /// one another (SupportCommon.cpp `generate_support_toolpaths`).
+    pub(crate) fn open(&self, flow: &Flow) -> Result<f64, SupportError> {
+        let nominal = Flow::new(flow.width, self.layer_height, flow.nozzle_diameter)?;
+        Ok(nominal.spacing + self.settings.base_spacing)
+    }
+
     /// The index of the part's own first layer.
     pub fn ground(&self) -> usize {
         self.raft.map_or(0, Raft::count)
@@ -788,7 +798,7 @@ impl Job<'_> {
     pub fn keep_off(&self, index: usize) -> Result<Vec<ExPolygon>, SupportError> {
         let mut near_part = edge_clip::offset(
             self.slices[index],
-            scaled(self.settings.xy_distance),
+            scaled(self.settings.gap_beside()),
             Join::MITER,
         )?;
         let last = (index + self.gap_above).min(self.slices.len() - 1);
@@ -1216,7 +1226,7 @@ fn normal(
             for beside in &slices[under + 1..index] {
                 if !landing.is_empty() {
                     let beside =
-                        edge_clip::offset(beside, scaled(settings.xy_distance), Join::MITER)?;
+                        edge_clip::offset(beside, scaled(settings.gap_beside()), Join::MITER)?;
                     landing = edge_clip::difference(&landing, &beside)?;
                 }
             }
@@ -1387,6 +1397,12 @@ fn normal(
         true => made.iter().map(|made| made.area.clone()).collect(),
         false => Vec::new(),
     };
+    let under = bodies_under(count, |index| match &levels {
+        Some(levels) => {
+            !levels[index].body.areas.is_empty() || !levels[index].slab.areas.is_empty()
+        }
+        None => !made[index].base.is_empty(),
+    });
     // How far up what a slab took from a layer can be.
     let loops_reach = (levels.iter().flatten().map(|level| level.dense.down)).max();
     let loops_reach = loops_reach.unwrap_or(0);
@@ -1506,13 +1522,16 @@ fn normal(
             for (areas, down) in bodies {
                 let from = paths.len();
                 let line = job.line(Kind::Body, index, down, level, None)?;
-                let (flow, angle) = (&line.flow, settings.angle);
-                let open = flow.spacing + settings.base_spacing;
+                let (flow, angle) = (&line.flow, settings.body_angle(under[index]));
+                let open = job.open(flow)?;
                 if settings.tree_wall_count > 0 {
-                    raft::sheathed(areas, open, angle, flow, Laid::Grid, &mut paths)?;
+                    // Within walls the reference lays them as any straight
+                    // fill (SupportParameters.hpp, `base_fill_pattern`).
+                    let laid = settings.body_laid(Laid::Swept);
+                    raft::sheathed(areas, open, angle, flow, laid, &mut paths)?;
                 } else {
-                    let role = Role::Support;
-                    fill(areas, open, angle, role, flow, Laid::Base, &mut paths)?;
+                    let (role, laid) = (Role::Support, settings.body_laid(Laid::Grid));
+                    fill(areas, open, angle, role, flow, laid, &mut paths)?;
                 }
                 line.ask(&mut paths[from..]);
             }
@@ -1560,6 +1579,18 @@ fn normal(
     Ok((lines, reaching))
 }
 
+/// How many layers with a body, as `has` tells, are under each of `count`.
+fn bodies_under(count: usize, has: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut under = 0;
+    (0..count)
+        .map(|index| {
+            let own = under;
+            under += usize::from(has(index));
+            own
+        })
+        .collect()
+}
+
 /// How a support's lines are laid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Laid {
@@ -1572,6 +1603,8 @@ pub(crate) enum Laid {
     /// As the reference's straight fill (`ipRectilinear`) lays them where
     /// it is not solid: on one grid, joined row by row with no limit.
     Swept,
+    /// In honeycomb: [`edge_infill::support_cells`].
+    Cells,
 }
 
 /// How far within a region its lines run and turn, in line spacings
@@ -1598,6 +1631,23 @@ pub(crate) fn fill(
     laid: Laid,
     paths: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
+    if laid == Laid::Cells {
+        for region in regions {
+            let density = (flow.spacing / spacing).min(1.0);
+            // The cells are `spacing` across whatever the layer is thick,
+            // and so stand on those beneath them.
+            let line = spacing * density;
+            let cells = edge_infill::support_cells(region, line, density, angle.to_radians())?;
+            paths.extend(cells.into_iter().map(|points| ExtrusionPath {
+                points,
+                role,
+                flow: *flow,
+                in_turn: false,
+                part: 0,
+            }));
+        }
+        return Ok(());
+    }
     if laid == Laid::Base && flow.spacing / spacing <= 0.95 {
         let mut refused = Vec::new();
         for region in regions {

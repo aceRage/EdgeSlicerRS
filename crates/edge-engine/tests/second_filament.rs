@@ -369,6 +369,8 @@ fn values(key: &str) -> &'static [&'static str] {
         | "filament_overhang_3_4_speed"
         | "filament_overhang_4_4_speed"
         | "filament_overhang_totally_speed" => &["12"],
+        // The highest of the filaments' is taken, up to 100.
+        "during_print_exhaust_fan_speed" | "complete_print_exhaust_fan_speed" => &["100", "0"],
         // The likeliest to change something first.
         _ => &["55", "0", "1", "3", "20%", "210", "0.5", "nil"],
     }

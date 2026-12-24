@@ -826,6 +826,11 @@ impl InfillSettings {
                 if let (Some(asked), None) = (pattern, laid) {
                     unsupported.push(format!("{key} \"{asked}\": laid as a zigzag"));
                 }
+                if pattern == Some("line") {
+                    unsupported.push(format!(
+                        "{key} \"line\": laid as rectilinear, joined along the walls"
+                    ));
+                }
                 Ok(crate::Band {
                     pattern: laid,
                     density,
@@ -2832,6 +2837,11 @@ mod tests {
                 .iter()
                 .any(|note| note.contains("\"line\""))
         );
+        let skin =
+            r#"{"sparse_infill_pattern": "lockedzag", "locked_skin_infill_pattern": "line"}"#;
+        let noted = read(skin).unwrap().unsupported;
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        assert!(noted[0].starts_with("locked_skin_infill_pattern \"line\""));
         assert!(
             read(r#"{"sparse_infill_pattern": "crosshatch"}"#)
                 .unwrap()

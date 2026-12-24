@@ -79,6 +79,7 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
         plate_settings: Default::default(),
         bounds: (min, max),
         placed: false,
+        on_bed: false,
     }
 }
 
@@ -127,6 +128,7 @@ pub fn followed_in(
         // The block is put in the middle of the bed, as a bare model is:
         // a project's settings say nothing of where this one would be.
         job.is_project = false;
+        job.trial = true;
         make_room_for_a_rim(&mut job)?;
         let sliced = crate::slice(job, &Unwatched)?;
         notes = sliced.gaps();

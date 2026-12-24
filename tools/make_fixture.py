@@ -95,6 +95,11 @@ that hold a line or two: a plate 1 mm thick with rows of posts 2 mm tall on
 it, 0.4 to 1.3 mm across: square, a square 0.02 mm longer than wide, round,
 and a hexagon with one corner 0.01 mm too far out.
 
+sampler has a little of everything, for --each-choice: on a plate a round
+tube, two posts with a deck across them, a fin 0.7 mm thick, a round post
+that widens as it rises and a low block, so holes, a bridge, a thin wall, an
+overhang and top surfaces at four heights.
+
 finetext is for parts thinner than a wall (fine_detail, detect_thin_wall): a
 plate 1 mm thick with, 2 mm tall on it, eleven fins 0.08 to 0.8 mm thick, a
 wedge 20 mm long that tapers from 1.2 mm to 0.04, a round tube with a wall
@@ -232,6 +237,10 @@ MESHES = {
     "finetext": finetext(),
     "flare": flare(),
     # a sloping post and a block that touch: one body of two pieces
+    "sampler": [box(115, 116, 0, 40, 38, 1.6), prism(circle(125, 126, 6, 64), 1.6, 5, circle(125, 126, 2.5, 64)),
+                box(135, 118, 1.6, 5, 12, 4), box(150, 118, 1.6, 5, 12, 4), box(135, 118, 5.6, 20, 12, 1.4),
+                box(117, 138, 1.6, 0.7, 12, 4), frustum(128, 144, 3.5, 6.5, 64, 1.6, 5),
+                box(140, 136, 1.6, 12, 14, 2)],
     "abutting": [frustum(120.5, 136, 14, 6, 64, 0, 8), box(126.5, 128, 0, 24, 16, 6)],
 }
 

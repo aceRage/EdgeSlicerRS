@@ -23,6 +23,7 @@ mod emboss;
 mod export;
 mod filaments;
 mod flushing;
+mod gcode_pictures;
 mod layout;
 mod menu;
 mod mesh;
@@ -465,6 +466,11 @@ fn bed_of(settings: &Settings) -> Option<[f64; 4]> {
         extent = Some([min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y)]);
     }
     extent
+}
+
+/// How high a printer's settings let it print, in mm.
+fn height_of(settings: &Settings) -> Option<f64> {
+    settings.float("printable_height").ok().flatten()
 }
 
 mod crossing;
@@ -971,7 +977,9 @@ impl State {
 /// Reads a model file for a project: its plates, what each holds and the
 /// settings it was saved with.
 fn read(path: &Path) -> Result<File, String> {
-    Ok(File::of(Model::open(path).map_err(|e| e.to_string())?))
+    Ok(File::of(
+        Model::open_in_window(path).map_err(|e| e.to_string())?,
+    ))
 }
 
 /// What stands on a plate, seen from above, where the model has it.
@@ -1013,6 +1021,15 @@ fn footprints(file: &File, plate: Option<u32>) -> Result<Vec<Footprint>, String>
             })
         })
         .collect())
+}
+
+/// Why a plate was not sliced, in the page's language where the engine
+/// tells what it refused, with the settings called what their pages do.
+fn refused(error: &edge_engine::Failure) -> String {
+    match error.downcast_ref::<edge_engine::Refusal>() {
+        Some(refusal) => refusal.said_in(&i18n::tr, &settings::label),
+        None => error.to_string(),
+    }
 }
 
 /// Slices one plate of a model as it stands and writes its G-code.
@@ -1404,6 +1421,7 @@ impl Session {
             "settings" => self.settings(args, settings::Book::of(args)?),
             "settings_set" => self.settings_set(args, settings::Book::of(args)?),
             "settled" => self.settled(args),
+            "held" => self.held(args),
             "nozzle_set" => self.nozzle_set(args),
             "nozzle_processes_reset" => self.nozzle_processes_reset(args),
             "plate_view" => self.plate_view(args),
@@ -1431,13 +1449,14 @@ impl Session {
                 layer(&self.done(args)?.0.sliced, index)
             }
             "export" => {
-                let (done, _) = self.done(args)?;
-                let gcode = done.gcode.as_ref().map_err(String::clone)?;
+                let (done, plate) = self.done(args)?;
+                let (text, notes) = gcode_pictures::Drawn::of(args)?.put(&done, plate)?;
                 let path = Path::new(needed(args, "path")?);
                 // Whole or not at all.
-                menu::write_whole(path, &gcode.text)?;
-                Ok(json!({ "path": shown(path), "bytes": gcode.text.len() }))
+                menu::write_whole(path, &text)?;
+                Ok(json!({ "path": shown(path), "bytes": text.len(), "notes": notes }))
             }
+            name if gcode_pictures::JSON.contains(&name) => self.gcode_pictures(args),
             name if menu::JSON.contains(&name) => self.menu_json(name, args),
             name if export::JSON.contains(&name) => self.export_json(name, args),
             name if prefs::JSON.contains(&name) => self.prefs_json(name, args),
@@ -1934,10 +1953,19 @@ impl Session {
         choices: &Choices,
         file: Option<&File>,
     ) -> Result<Option<(&'static str, Arc<Settings>)>, String> {
+        // How high it prints may be set over its preset.
+        let over = |settings: Arc<Settings>| match choices.printer_over.get("printable_height") {
+            Some(height) => {
+                let mut settings = (*settings).clone();
+                settings.insert("printable_height", edge_config::Value::One(height.clone()));
+                Arc::new(settings)
+            }
+            None => settings,
+        };
         if !choices.from_presets {
             return Ok(file
                 .and_then(|file| file.settings.clone())
-                .map(|settings| ("project", settings)));
+                .map(|settings| ("project", over(settings))));
         }
         let (Some(vendor), Some(machine)) = (&choices.vendor, &choices.machine) else {
             return Ok(None);
@@ -1949,7 +1977,7 @@ impl Session {
             .ok();
         Ok(chosen
             .and_then(|chosen| chosen.machine)
-            .map(|(_, settings)| ("preset", Arc::new(settings))))
+            .map(|(_, settings)| ("preset", over(Arc::new(settings)))))
     }
 
     /// Where the vendors' profiles are; none where there are none.
@@ -2028,6 +2056,37 @@ impl Session {
             nozzles["replaced"] = project.map_or(Value::Null, nozzles::replaced_json);
         }
         Ok(json!({ "printer": printer, "process": process, "nozzles": nozzles }))
+    }
+
+    /// The plates that cannot be sliced as they are, by number (0 for a file
+    /// without any), and why: the page's "Slice" is off for them
+    /// (MainFrame.cpp `get_enable_slice_status`).
+    fn held(&self, args: &Value) -> Result<Value, String> {
+        let (id, choices, file) = {
+            let state = lock(&self.state);
+            let project = &state.projects[state.target(args)?];
+            (project.id, project.choices.clone(), project.file.clone())
+        };
+        let Some(file) = file else {
+            return Ok(json!({ "project": id, "plates": {} }));
+        };
+        let printer = self.printer_of(&choices, Some(&file))?;
+        let printer = printer.as_ref().map(|(_, printer)| printer);
+        let bed = printer
+            .and_then(|printer| bed_of(printer))
+            .map(edge_engine::Bed::of);
+        let height = printer.and_then(|printer| height_of(printer));
+        // A preset that is not found is said when slicing.
+        let mut held = match self.fitted(id, choices, Some(&file)) {
+            Ok((choices, basis)) => settings::without_flow(&choices, &basis, &file),
+            Err(_) => Default::default(),
+        };
+        for plate in &file.plates {
+            if edit::over_the_edge(&file, bed.as_ref(), height, Some(plate.id)) {
+                held.insert(plate.id, i18n::tr(edit::OVER_THE_EDGE));
+            }
+        }
+        Ok(json!({ "project": id, "plates": held }))
     }
 
     /// A plate seen from above, for Prepare: the bed of the printer chosen
@@ -2184,13 +2243,15 @@ impl Session {
         // A plate with an object reaching over its edge is not sliced
         // until the object is wholly on it or off it (Plater.cpp
         // `validate_current_plate`, whose words these are).
-        let bed = self
-            .printer_of(&choices, Some(&file))?
-            .and_then(|(_, printer)| bed_of(&printer))
+        let printer = self.printer_of(&choices, Some(&file))?;
+        let printer = printer.as_ref().map(|(_, printer)| printer);
+        let bed = printer
+            .and_then(|printer| bed_of(printer))
             .map(edge_engine::Bed::of);
+        let height = printer.and_then(|printer| height_of(printer));
         let plates: Vec<Option<u32>> = plates
             .into_iter()
-            .filter(|plate| !edit::over_the_edge(&file, bed.as_ref(), *plate))
+            .filter(|plate| !edit::over_the_edge(&file, bed.as_ref(), height, *plate))
             .collect();
         if plates.is_empty() {
             return Err(i18n::tr(edit::OVER_THE_EDGE));
@@ -2199,6 +2260,18 @@ impl Session {
         // is not there is said at once.
         // Nobody may have looked at the nozzles since one was changed.
         let (choices, basis) = self.fitted(id, choices, Some(&file))?;
+        // Nor is one with a filament of no flow, which would lay nothing
+        // (Plater.cpp `check_flow_ratio_zero`).
+        let held = settings::without_flow(&choices, &basis, &file);
+        let first = plates.first().map(|plate| slot(*plate));
+        let plates: Vec<Option<u32>> = plates
+            .into_iter()
+            .filter(|plate| !held.contains_key(&slot(*plate)))
+            .collect();
+        if plates.is_empty() {
+            let said = first.and_then(|first| held.get(&first).cloned());
+            return Err(said.unwrap_or_default());
+        }
         let mut overrides = settings::overrides(&choices, &basis);
         // The ironing flow test named after its filament (`calib.rs`).
         let file = self.name_ironing_tests(
@@ -2271,7 +2344,7 @@ impl Session {
                     let outcome = match outcome {
                         Ok(done) => Ok(Arc::new(done)),
                         Err(error) => {
-                            let error = error.to_string();
+                            let error = refused(&error);
                             errors.push(match (plate, plates.len()) {
                                 (Some(plate), 2..) => format!("Plate {plate}: {error}"),
                                 _ => error.clone(),
@@ -2845,10 +2918,15 @@ mod tests {
         let summary = ask(&session, "summary", Value::Null);
         assert_eq!(summary["layers"], 60);
         assert!(summary["gcode"]["filament_m"].as_f64().unwrap() > 0.5);
-        // Nothing is wrong with it; what the profile asks for and is not
+        // Its deck reaches far out with no supports under it, and that is
+        // all there is to say; what the profile asks for and is not
         // done is listed apart, and may be nothing: this project's one
         // such setting, loops in narrow solid areas, is followed now.
-        assert_eq!(summary["problems"], json!([]));
+        assert_eq!(
+            summary["problems"],
+            json!(["It seems object assembly has floating cantilever. \
+                 Please re-orient the object or enable support generation."])
+        );
         assert!(summary["gaps"].is_array());
         let roles = summary["roles"].as_array().unwrap();
         assert!(roles.contains(&json!("Outer wall")) && roles.contains(&json!("Bridge")));

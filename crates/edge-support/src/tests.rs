@@ -632,6 +632,166 @@ fn a_tree_holds_up_a_cap_on_branches_that_join_into_trunks() {
     assert!(found[0].iter().all(|path| path.role == Role::Support));
 }
 
+/// `settings` with a body filled with `pattern`.
+fn filled(pattern: Pattern, settings: SupportSettings) -> SupportSettings {
+    SupportSettings {
+        base_pattern: pattern,
+        ..settings
+    }
+}
+
+/// SupportCommon.cpp `generate_support_toolpaths`: only "default" and
+/// "hollow" leave an organic tree hollow; any other pattern is laid within
+/// one outline.
+#[test]
+fn an_organic_tree_is_filled_when_a_pattern_is_named() {
+    let body = |pattern| {
+        let found = supports(&tall_mushroom(), &filled(pattern, tree()));
+        found[1..56]
+            .iter()
+            .map(|layer| laid(layer, Role::Support))
+            .sum::<f64>()
+    };
+    let hollow = body(Pattern::Default);
+    assert_eq!(body(Pattern::Hollow), hollow);
+    for pattern in [Pattern::Lines, Pattern::Grid, Pattern::Honeycomb] {
+        let more = body(pattern) / hollow;
+        assert!((1.1..2.0).contains(&more), "{pattern:?}: {more} times");
+    }
+    // The dense layers over it are what they were, and so is the foot.
+    let (plain, lines) = (
+        supports(&tall_mushroom(), &tree()),
+        supports(&tall_mushroom(), &filled(Pattern::Lines, tree())),
+    );
+    assert_eq!(plain[0], lines[0]);
+    assert_eq!(plain[56..], lines[56..]);
+}
+
+/// `angles[support_layer_id % angles.size()]`: a grid's lines turn a
+/// quarter from layer to layer, plain ones never.
+#[test]
+fn a_grid_is_lines_that_turn_from_layer_to_layer() {
+    let along = |pattern, layer: usize| {
+        let found = supports(&tall_mushroom(), &filled(pattern, on()));
+        let (mut x, mut y) = (0, 0);
+        for pair in found[layer].iter().flat_map(|path| path.points.windows(2)) {
+            x += (pair[1].x - pair[0].x).abs();
+            y += (pair[1].y - pair[0].y).abs();
+        }
+        x > y
+    };
+    assert_eq!(along(Pattern::Lines, 20), along(Pattern::Lines, 21));
+    assert_ne!(along(Pattern::Grid, 20), along(Pattern::Grid, 21));
+    assert_eq!(along(Pattern::Grid, 20), along(Pattern::Grid, 22));
+}
+
+/// SupportParameters.hpp `gap_xy`: the gap beside a support is no more than
+/// the one above it, and never under 0.2 mm, where that one goes first.
+#[test]
+fn the_gap_over_a_support_can_bound_the_one_beside_it() {
+    let gap = |top_z_overrides_xy, top_z_distance, xy_distance| {
+        SupportSettings {
+            top_z_overrides_xy,
+            top_z_distance,
+            xy_distance,
+            ..on()
+        }
+        .gap_beside()
+    };
+    assert_eq!(gap(false, 0.25, 0.35), 0.35);
+    assert_eq!(gap(true, 0.25, 0.35), 0.25);
+    assert_eq!(gap(true, 0.1, 0.35), 0.2);
+    assert_eq!(gap(true, 0.25, 0.15), 0.15);
+    let held = |top_z_overrides_xy| {
+        let own = SupportSettings {
+            top_z_overrides_xy,
+            top_z_distance: 0.2,
+            xy_distance: 1.0,
+            ..on()
+        };
+        laid(&supports(&tall_mushroom(), &own)[20], Role::Support)
+    };
+    assert!(held(true) > held(false), "{} {}", held(true), held(false));
+}
+
+/// TreeSupport.cpp `draw_circles` and `generate_toolpaths`: lightning adds
+/// branches under the dense layers to a hollow body, fewer the further down.
+#[test]
+fn lightning_grows_in_the_older_trees_towards_what_they_hold_up() {
+    let hybrid = |pattern| {
+        let older = SupportSettings {
+            style: Style::OlderTree(OlderTree::Hybrid),
+            ..on()
+        };
+        let found = supports(&tall_mushroom(), &filled(pattern, older));
+        (found.iter())
+            .map(|layer| laid(layer, Role::Support))
+            .collect::<Vec<f64>>()
+    };
+    let (hollow, lightning) = (hybrid(Pattern::Hollow), hybrid(Pattern::Lightning));
+    let more = |layer: usize| lightning[layer] - hollow[layer];
+    let top = (0..hollow.len()).rfind(|&at| hollow[at] > 0.0).unwrap();
+    assert_eq!(more(0), 0.0);
+    assert!(more(top - 1) > 50.0, "{}", more(top - 1));
+    assert!(more(top - 1) > 2.0 * more(5), "{}", more(5));
+}
+
+/// What is laid as straight lines whatever is asked for is said.
+#[test]
+fn a_pattern_a_kind_of_support_does_not_have_is_noted() {
+    let kinds = [
+        ("normal(auto)", "default"),
+        ("tree(auto)", "organic"),
+        ("tree(auto)", "tree_slim"),
+        ("tree(auto)", "tree_hybrid"),
+    ];
+    use Pattern::{Default, Grid, Hollow, Honeycomb, Lightning, Lines};
+    // The pattern of each kind, and whether it is what was asked for.
+    for (name, wanted) in [
+        ("default", [(Default, true); 4]),
+        ("rectilinear", [(Lines, true); 4]),
+        ("honeycomb", [(Honeycomb, true); 4]),
+        (
+            "rectilinear-grid",
+            [(Grid, true), (Grid, true), (Lines, false), (Lines, false)],
+        ),
+        (
+            "lightning",
+            [
+                (Lines, false),
+                (Lines, false),
+                (Lightning, true),
+                (Lightning, true),
+            ],
+        ),
+        (
+            "hollow",
+            [
+                (Lines, false),
+                (Hollow, true),
+                (Hollow, true),
+                (Hollow, true),
+            ],
+        ),
+    ] {
+        for ((kind, style), wanted) in kinds.into_iter().zip(wanted) {
+            let mut settings = edge_config::Settings::default();
+            for (key, value) in [
+                ("enable_support", "1"),
+                ("support_type", kind),
+                ("support_style", style),
+                ("support_base_pattern", name),
+            ] {
+                settings.insert(key, edge_config::Value::One(value.to_owned()));
+            }
+            let read = SupportSettings::from_settings(&settings).unwrap();
+            let done =
+                !(read.unsupported.iter()).any(|note| note.starts_with("support_base_pattern"));
+            assert_eq!((read.base_pattern, done), wanted, "{name}, {kind} {style}");
+        }
+    }
+}
+
 #[test]
 fn a_tree_spreads_out_on_the_bed() {
     let extent = |layer: &[ExtrusionPath]| {

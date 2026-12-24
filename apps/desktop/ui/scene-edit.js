@@ -916,8 +916,13 @@
       // A plate with an object over its edge cannot be printed
       // (Plater.cpp `validate_current_plate`).
       const over = data && data.placings.some((placing) => placing.over && placing.plate === project.plate);
+      // Nor can one with a filament of no flow (`check_flow_ratio_zero`).
+      const held = this.host.held(project.plates.length ? project.plate : 0);
       if (over) {
         this.warning.textContent = t('An object is laid over the boundary of plate or exceeds the height limit.\nPlease solve the problem by moving it totally on or off the plate, and confirming that the height is within the build volume.');
+        this.warning.hidden = false;
+      } else if (held) {
+        this.warning.textContent = held;
         this.warning.hidden = false;
       }
       this.showFields();

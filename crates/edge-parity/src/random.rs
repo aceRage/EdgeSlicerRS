@@ -12,6 +12,13 @@
 //! - a setting this engine says it does not follow (a `note:` that names
 //!   it): it is taken out of the draw, and counted.
 //!
+//! With [`Draw::Each`] nothing is drawn: every other choice of each setting
+//! that has choices, and each switch turned, is one case of its own, of the
+//! process, the filament and the printer alike. A project's own difference
+//! then counts again where a choice makes it larger or smaller by more than
+//! [`MOVED`], and so does a choice that changes one slicer's file and not the
+//! other's.
+//!
 //! A case with a difference is made smaller: each change that the
 //! difference does not need is put back. The same seed draws the same
 //! cases at any number of jobs.
@@ -35,7 +42,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     Failure,
-    judge::{Finding, Judged, differences, planted},
+    judge::{Finding, Judged, Tolerance, differences, planted},
 };
 
 const PAGES: &str = include_str!("../../../apps/desktop/src/api/settings_pages.json");
@@ -59,12 +66,9 @@ pub struct Batch {
     pub projects: Vec<PathBuf>,
     pub reference: PathBuf,
     pub engine: PathBuf,
-    /// How many cases to draw, and the one to run alone, if one is named.
-    pub cases: usize,
+    pub draw: Draw,
+    /// The case to run alone, if one is named.
     pub only: Option<usize>,
-    pub seed: u64,
-    /// The most settings changed in one case.
-    pub most: usize,
     /// The settings drawn from; all of them, where none is named.
     pub settings: Vec<String>,
     pub jobs: usize,
@@ -72,6 +76,32 @@ pub struct Batch {
     /// Whether to leave the cases that differ in `work`.
     pub keep: bool,
 }
+
+/// Which cases a batch has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Draw {
+    /// So many, drawn from `seed`, with at most `most` settings changed.
+    Random {
+        cases: usize,
+        seed: u64,
+        most: usize,
+    },
+    /// Every choice of every setting that has choices, one at a time.
+    Each,
+}
+
+impl Draw {
+    fn within(self) -> Tolerance {
+        match self {
+            Draw::Random { .. } => Tolerance::LOOSE,
+            Draw::Each => Tolerance::CLOSE,
+        }
+    }
+}
+
+/// How much further off than the project as it is, as a share of the
+/// reference's, one choice may be before it counts.
+const MOVED: f64 = 0.02;
 
 /// SplitMix64: small, and the same everywhere.
 struct Dice(u64);
@@ -98,17 +128,23 @@ impl Dice {
     }
 }
 
-/// The process settings, and the groups they are shown in.
+/// The settings, and the groups they are shown in.
 struct Pages {
     options: Map<String, Value>,
     groups: Vec<Vec<String>>,
 }
 
 impl Pages {
-    fn read(named: &[String]) -> Result<Pages, Failure> {
+    /// Those of `presets`: the process, the filament, the printer.
+    fn read(presets: &[&str], named: &[String]) -> Result<Pages, Failure> {
         let pages: Value = serde_json::from_str(PAGES)?;
-        let process = &pages["process"];
-        let options = process["options"].as_object().ok_or("no options")?.clone();
+        let mut options = Map::new();
+        for preset in presets {
+            let own = pages[preset]["options"].as_object().ok_or("no options")?;
+            for (key, option) in own {
+                options.entry(key).or_insert_with(|| option.clone());
+            }
+        }
         let usable = |key: &str| {
             !LEFT_OUT.contains(&key)
                 && options.get(key).is_some_and(|option| {
@@ -116,10 +152,12 @@ impl Pages {
                 })
         };
         if let Some(key) = named.iter().find(|key| !usable(key)) {
-            return Err(format!("{key} is not a process setting to draw a value for").into());
+            let kinds = presets.join(" or ");
+            return Err(format!("{key} is not a {kinds} setting to draw a value for").into());
         }
         let mut groups = Vec::new();
-        for group in (process["pages"].as_array().into_iter().flatten())
+        for group in (presets.iter())
+            .flat_map(|preset| pages[preset]["pages"].as_array().into_iter().flatten())
             .flat_map(|page| page["groups"].as_array().into_iter().flatten())
         {
             let keys: Vec<String> = (group["lines"].as_array().into_iter().flatten())
@@ -264,6 +302,37 @@ fn case(
     changes
 }
 
+/// Every choice there is but the one the project has, each a case.
+fn each(pages: &Pages, settings: &Map<String, Value>) -> Vec<Vec<Change>> {
+    let mut seen = BTreeSet::new();
+    let mut cases = Vec::new();
+    for key in pages
+        .groups
+        .iter()
+        .flatten()
+        .filter(|key| seen.insert(*key))
+    {
+        let option = &pages.options[key];
+        let now = held(settings, option, key);
+        let choices: Vec<&str> = match option["type"].as_str() {
+            // Both for one of a filament's own that is left to the printer.
+            Some("bool") => vec!["0", "1"],
+            Some("enum") => (option["values"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .collect(),
+            _ => continue,
+        };
+        cases.extend(choices.into_iter().filter(|to| *to != now).map(|to| {
+            vec![Change {
+                key: key.clone(),
+                from: now.clone(),
+                to: to.to_owned(),
+            }]
+        }));
+    }
+    cases
+}
+
 /// A project read once and written again with settings changed.
 struct Project {
     name: String,
@@ -401,6 +470,8 @@ enum Outcome {
     /// Nothing was left to change, once what is not followed was out.
     Empty,
     Same,
+    /// Both files are those of the project with its own settings.
+    NoEffect,
     BothRefuse,
     Differs(Vec<Finding>),
     OnlyHereRefused(String),
@@ -424,8 +495,20 @@ impl Outcome {
     }
 
     fn is_finding(&self) -> bool {
-        !matches!(self, Outcome::Empty | Outcome::Same | Outcome::BothRefuse)
+        !matches!(
+            self,
+            Outcome::Empty | Outcome::Same | Outcome::NoEffect | Outcome::BothRefuse
+        )
     }
+}
+
+/// What is known of a project sliced with its own settings.
+#[derive(Clone, Debug, Default)]
+struct Known {
+    /// How far each amount is off, by what it is ([`Finding::gap`]).
+    gaps: BTreeMap<String, f64>,
+    /// [`Judged::commands`] of the reference's file and of this engine's.
+    commands: Option<(u64, u64)>,
 }
 
 struct Slicers<'a> {
@@ -479,7 +562,7 @@ impl Slicers<'_> {
         &self,
         project: &Project,
         changes: &mut Vec<Change>,
-        known: &BTreeSet<String>,
+        known: &Known,
         dir: &Path,
     ) -> Result<Outcome, Failure> {
         fs::create_dir_all(dir)?;
@@ -510,9 +593,30 @@ impl Slicers<'_> {
             (Answer::Refused(why), _) => Outcome::OnlyThereRefused(why),
             (_, Answer::Refused(why)) => Outcome::OnlyHereRefused(why),
             (Answer::Sliced(theirs), Answer::Sliced(ours)) => {
-                let mut found = differences(&theirs, &ours);
-                found.retain(|finding| !known.contains(&finding.what));
-                if found.is_empty() {
+                let mut found = differences(&theirs, &ours, self.batch.draw.within());
+                found.retain(|finding| {
+                    (known.gaps.get(&finding.what)).is_none_or(|gap| {
+                        self.batch.draw == Draw::Each && (finding.gap - gap).abs() > MOVED
+                    })
+                });
+                let changed = known.commands.map_or((false, false), |(there, here)| {
+                    (theirs.commands != there, ours.commands != here)
+                });
+                let one_sided = match changed {
+                    (true, false) => Some("the reference"),
+                    (false, true) => Some("this engine"),
+                    _ => None,
+                };
+                if let Some(slicer) = one_sided.filter(|_| found.is_empty()) {
+                    found.push(Finding {
+                        what: format!("only {slicer} prints otherwise"),
+                        detail: "too little to tell more".into(),
+                        gap: 0.0,
+                    });
+                }
+                if known.commands.is_some() && changed == (false, false) {
+                    Outcome::NoEffect
+                } else if found.is_empty() {
                     Outcome::Same
                 } else {
                     Outcome::Differs(found)
@@ -527,12 +631,12 @@ impl Slicers<'_> {
         &self,
         project: &Project,
         mut changes: Vec<Change>,
-        known: &BTreeSet<String>,
+        known: &Known,
         dir: &Path,
     ) -> Result<(Vec<Change>, Outcome), Failure> {
         let mut outcome = self.compare(project, &mut changes, known, dir)?;
         if outcome.is_finding() {
-            let mut index = 0;
+            let (mut index, alone) = (0, changes.len() < 2);
             while changes.len() > 1 && index < changes.len() {
                 let mut fewer = changes.clone();
                 fewer.remove(index);
@@ -543,7 +647,7 @@ impl Slicers<'_> {
                     index += 1;
                 }
             }
-            if self.batch.keep {
+            if self.batch.keep && !alone {
                 // What is left in the folder is the last one tried.
                 self.compare(project, &mut changes, known, dir)?;
             }
@@ -561,7 +665,11 @@ struct Ran {
 }
 
 pub fn run(batch: &Batch) -> Result<(), Failure> {
-    let pages = Pages::read(&batch.settings)?;
+    let presets: &[&str] = match batch.draw {
+        Draw::Random { .. } => &["process"],
+        Draw::Each => &["process", "filament", "printer"],
+    };
+    let pages = Pages::read(presets, &batch.settings)?;
     let projects: Vec<Project> = (batch.projects.iter())
         .map(|path| Project::open(path))
         .collect::<Result<_, _>>()?;
@@ -574,8 +682,8 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
 
     // Each project as it is: what differs already is not a finding, and
     // the judge is tried on mistakes made on purpose.
-    let none = BTreeSet::new();
-    let as_it_is = |index: usize, project: &Project| -> Result<Vec<Finding>, Failure> {
+    let none = Known::default();
+    let as_it_is = |index: usize, project: &Project| -> Result<(Vec<Finding>, Known), Failure> {
         let dir = batch.work.join(format!("project-{index}"));
         let found = match slicers.compare(project, &mut Vec::new(), &none, &dir)? {
             Outcome::Same => Vec::new(),
@@ -585,15 +693,21 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
         let text = fs::read_to_string(dir.join("edge.gcode"))?;
         let right = Judged::new(&text);
         for (name, spoiled) in planted(&text) {
-            if differences(&right, &Judged::new(&spoiled)).is_empty() {
+            if differences(&right, &Judged::new(&spoiled), batch.draw.within()).is_empty() {
                 let name = format!("{}: {name}", project.name);
                 return Err(format!("{name}, planted on purpose, was not found").into());
             }
         }
+        let there = fs::read_to_string(dir.join("reference/plate_1.gcode"))?;
+        let known = Known {
+            gaps: (found.iter()).map(|f| (f.what.clone(), f.gap)).collect(),
+            commands: (batch.draw == Draw::Each)
+                .then(|| (Judged::new(&there).commands, right.commands)),
+        };
         if !batch.keep {
             let _ = fs::remove_dir_all(&dir);
         }
-        Ok(found)
+        Ok((found, known))
     };
     let (next, answers) = (AtomicUsize::new(0), Mutex::new(BTreeMap::new()));
     thread::scope(|scope| {
@@ -610,13 +724,13 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
             });
         }
     });
-    let answers: Vec<Vec<Finding>> =
+    let answers: Vec<(Vec<Finding>, Known)> =
         (answers.into_inner().unwrap().into_values()).collect::<Result<_, _>>()?;
     let mut known = Vec::new();
     println!(
         "mistakes planted in each project's own G-code: all found\n\nwith their own settings:"
     );
-    for (project, found) in projects.iter().zip(answers) {
+    for (project, (found, own)) in projects.iter().zip(answers) {
         println!(
             "  {}: {}",
             project.name,
@@ -626,12 +740,25 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
                 format!("{}; left out below", listed(&found))
             }
         );
-        known.push(found.into_iter().map(|f| f.what).collect::<BTreeSet<_>>());
+        known.push(own);
     }
 
+    // By project, every choice of it.
+    let choices: Vec<(usize, Vec<Change>)> = match batch.draw {
+        Draw::Random { .. } => Vec::new(),
+        Draw::Each => (projects.iter().enumerate())
+            .flat_map(|(index, project)| {
+                (each(&pages, &project.settings).into_iter()).map(move |case| (index, case))
+            })
+            .collect(),
+    };
     let numbers: Vec<usize> = match batch.only {
         Some(number) => vec![number],
-        None => (0..batch.cases).collect(),
+        None => (0..match batch.draw {
+            Draw::Random { cases, .. } => cases,
+            Draw::Each => choices.len(),
+        })
+            .collect(),
     };
     let (next, ran) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     let failed: Mutex<Option<String>> = Mutex::new(None);
@@ -640,17 +767,21 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
             if failed.lock().unwrap().is_some() {
                 return;
             }
-            let mut dice = Dice(batch.seed.wrapping_mul(0x1_0000_01b3) ^ number as u64);
-            dice.roll();
-            let index = number % projects.len();
+            let (index, changes) = match batch.draw {
+                Draw::Random { seed, most, .. } => {
+                    let mut dice = Dice(seed.wrapping_mul(0x1_0000_01b3) ^ number as u64);
+                    dice.roll();
+                    let index = number % projects.len();
+                    let own = &projects[index];
+                    let (settings, filaments) = (&own.settings, own.filaments);
+                    (index, case(&pages, settings, filaments, most, &mut dice))
+                }
+                Draw::Each => match choices.get(number) {
+                    Some(choice) => choice.clone(),
+                    None => continue,
+                },
+            };
             let project = &projects[index];
-            let changes = case(
-                &pages,
-                &project.settings,
-                project.filaments,
-                batch.most,
-                &mut dice,
-            );
             let dir = batch.work.join(format!("case-{number}"));
             match slicers.run(project, changes, &known[index], &dir) {
                 Ok((changes, outcome)) => {
@@ -689,8 +820,11 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
         );
     }
     println!(
-        "\nseed {}, {:.0} s, the reference run {} times; --random-case N runs one case again",
-        batch.seed,
+        "\n{}{:.0} s, the reference run {} times; --random-case N runs one case again",
+        match batch.draw {
+            Draw::Random { seed, .. } => format!("seed {seed}, "),
+            Draw::Each => String::new(),
+        },
         started.elapsed().as_secs_f64(),
         slicers.asked.load(Ordering::Relaxed)
     );
@@ -725,7 +859,7 @@ fn report(ran: &[Ran], projects: &[Project]) -> String {
          reference, {} refused by both, {} crashed, {} with nothing left to compare; {} settings \
          compared",
         ran.len(),
-        count(|o| matches!(o, Outcome::Same)),
+        count(|o| matches!(o, Outcome::Same | Outcome::NoEffect)),
         count(|o| matches!(o, Outcome::Differs(_))),
         count(|o| matches!(o, Outcome::OnlyHereRefused(_))),
         count(|o| matches!(o, Outcome::OnlyThereRefused(_))),
@@ -735,6 +869,23 @@ fn report(ran: &[Ran], projects: &[Project]) -> String {
         tried.len(),
     )
     .unwrap();
+    // A choice that changes nothing was not tried on this project.
+    let idle: Vec<String> = (ran.iter())
+        .filter(|ran| ran.outcome == Outcome::NoEffect)
+        .map(|ran| {
+            let changes = ran.changes.iter().map(|c| format!("{} {}", c.key, c.to));
+            let project = &projects[ran.project].name;
+            format!("{} ({project})", changes.collect::<Vec<_>>().join(" + "))
+        })
+        .collect();
+    if !idle.is_empty() {
+        writeln!(
+            out,
+            "\nprinted alike by both whatever is chosen: {}",
+            idle.join(", ")
+        )
+        .unwrap();
+    }
     // Together by the settings they take, the most frequent first.
     let mut groups: BTreeMap<Vec<&str>, Vec<&Ran>> = BTreeMap::new();
     for ran in ran.iter().filter(|ran| ran.outcome.is_finding()) {
@@ -755,7 +906,9 @@ fn report(ran: &[Ran], projects: &[Project]) -> String {
                 Outcome::OnlyHereRefused(why) => format!("refused only here: {why}"),
                 Outcome::OnlyThereRefused(why) => format!("refused only by the reference: {why}"),
                 Outcome::Crash(why) => format!("crash: {why}"),
-                Outcome::Empty | Outcome::Same | Outcome::BothRefuse => continue,
+                Outcome::Empty | Outcome::Same | Outcome::NoEffect | Outcome::BothRefuse => {
+                    continue;
+                }
             };
             writeln!(
                 out,
@@ -776,7 +929,7 @@ mod tests {
 
     #[test]
     fn the_same_seed_draws_the_same_cases_within_range() {
-        let pages = Pages::read(&[]).unwrap();
+        let pages = Pages::read(&["process"], &[]).unwrap();
         let settings = Map::new();
         let draw_all = || -> Vec<Vec<Change>> {
             (0..500u64)
@@ -808,14 +961,33 @@ mod tests {
     }
 
     #[test]
+    fn every_other_choice_is_a_case_of_its_own() {
+        let named = ["wall_loops", "brim_type", "z_hop_types", "filament_wipe"].map(String::from);
+        let pages = Pages::read(&["process", "filament", "printer"], &named).unwrap();
+        let settings: Map<String, Value> =
+            serde_json::from_str(r#"{"brim_type": "no_brim", "z_hop_types": ["Normal Lift"]}"#)
+                .unwrap();
+        let cases = each(&pages, &settings);
+        assert!(
+            cases
+                .iter()
+                .all(|case| case.len() == 1 && case[0].from != case[0].to)
+        );
+        let of = |key: &str| cases.iter().filter(|case| case[0].key == key).count();
+        // A number has no choices; of seven brims and four lifts one is held,
+        // and the filament leaves its wipe to the printer.
+        assert_eq!(named.each_ref().map(|key| of(key)), [0, 6, 3, 2]);
+    }
+
+    #[test]
     fn only_the_settings_named_are_drawn() {
-        let pages = Pages::read(&["wall_loops".into(), "brim_type".into()]).unwrap();
+        let pages = Pages::read(&["process"], &["wall_loops".into(), "brim_type".into()]).unwrap();
         for n in 0..50 {
             let case = case(&pages, &Map::new(), 1, 3, &mut Dice(n));
             assert!(!case.is_empty());
             assert!((case.iter()).all(|c| ["wall_loops", "brim_type"].contains(&c.key.as_str())));
         }
-        assert!(Pages::read(&["no_such_setting".into()]).is_err());
+        assert!(Pages::read(&["process"], &["no_such_setting".into()]).is_err());
     }
 
     #[test]

@@ -65,8 +65,13 @@ const DEPTH: usize = 200;
 pub(super) const OVER_THE_EDGE: &str = "An object is laid over the boundary of plate or exceeds the height limit.\nPlease solve the problem by moving it totally on or off the plate, and confirming that the height is within the build volume.";
 
 /// Whether something that is to be printed on a plate reaches over the
-/// plate's edge.
-pub(super) fn over_the_edge(file: &File, bed: Option<&Bed>, plate: Option<u32>) -> bool {
+/// plate's edge, or over the `height` its printer prints to.
+pub(super) fn over_the_edge(
+    file: &File,
+    bed: Option<&Bed>,
+    height: Option<f64>,
+    plate: Option<u32>,
+) -> bool {
     let Some(plate) = plate else { return false };
     let model = &file.model;
     let on = model
@@ -79,7 +84,8 @@ pub(super) fn over_the_edge(file: &File, bed: Option<&Bed>, plate: Option<u32>) 
         .objects()
         .iter()
         .flat_map(|object| object.copies())
-        .any(|copy| copy.printable() && on.contains(&copy.id()) && model.overhangs(bed, copy.id()))
+        .filter(|copy| copy.printable() && on.contains(&copy.id()))
+        .any(|copy| model.overhangs(bed, copy.id()) || model.rises_over(height, copy.id()))
 }
 
 /// One step of the history: what was done, and the model on its far side;
@@ -1719,7 +1725,10 @@ impl Session {
         // A file to add is read before anything is changed, with the
         // session free to answer other calls.
         let added = match (needed(args, "op")?, text(args, "path")) {
-            ("add" | "part_add", Some(path)) => {
+            ("add", Some(path)) => {
+                Some(Model::open_to_add(Path::new(path)).map_err(|e| e.to_string())?)
+            }
+            ("part_add", Some(path)) => {
                 Some(Model::open(Path::new(path)).map_err(|e| e.to_string())?)
             }
             ("add", None) => return Err("path was not given".into()),

@@ -92,8 +92,8 @@ use crate::{
 pub const MAX_PLATES: usize = 36;
 
 /// How far under the bed a copy's lowest point may be and still count as
-/// standing on it (Model.hpp `SINKING_Z_THRESHOLD`).
-const SINKING: f64 = -0.001;
+/// standing on it.
+const SINKING: f64 = load::SINKING;
 
 /// The room left between objects that are put somewhere for the person:
 /// what is added, cloned or arranged.
@@ -612,6 +612,18 @@ impl Model {
         Ok(Self::from(crate::open(path, None)?))
     }
 
+    /// [`Model::open`], as the reference's window opens a project
+    /// ([`Opened::as_window_opens_it`]).
+    pub fn open_in_window(path: &Path) -> Result<Self, Failure> {
+        Ok(Self::from(crate::open(path, None)?.as_window_opens_it()))
+    }
+
+    /// [`Model::open`], for objects to add to a plate
+    /// ([`Opened::as_added`]).
+    pub fn open_to_add(path: &Path) -> Result<Self, Failure> {
+        Ok(Self::from(crate::open(path, None)?.as_added()))
+    }
+
     fn named(&self) -> PathBuf {
         self.path.clone().unwrap_or_else(|| "the project".into())
     }
@@ -950,6 +962,19 @@ impl Model {
         self.objects[object].copies[at]
             .reach
             .is_some_and(|reach| !within(&reach, bed.at((0.0, 0.0))))
+    }
+
+    /// Whether a copy that stands on a plate rises over what the printer
+    /// prints to, `height` in mm: such a plate is not sliced either
+    /// (BuildVolume.cpp `object_state`). None or 0 is no limit.
+    pub fn rises_over(&self, height: Option<f64>, copy: u64) -> bool {
+        let Some(height) = height.filter(|height| *height > 0.0) else {
+            return false;
+        };
+        let (Some(_), Some((object, at))) = (self.plate_of(copy), self.find(copy)) else {
+            return false;
+        };
+        (self.objects[object].copies[at].reach).is_some_and(|reach| reach[1][2] >= height + 1e-4)
     }
 
     /// Makes of a model as it was read one that can be edited: a bare

@@ -61,7 +61,7 @@ pub use ironing::{
     exposed, iron, iron_ramped, ironing_areas,
 };
 pub use lightning::{
-    Lightning, LightningHow, LightningLayer, LightningObject, sparse_under_bridges,
+    Lightning, LightningHow, LightningLayer, LightningObject, branches_under, sparse_under_bridges,
 };
 pub use locked_zag::{Band, Locked};
 pub use narrow::NarrowFill;
@@ -71,7 +71,7 @@ pub use settings::{
     ExtraBridgeLayer, InfillSettings, Pattern, extra_solid_layer, steady_direction,
 };
 pub use support_base::support_lines;
-pub use support_dense::{DensePattern, iron_support, support_pattern};
+pub use support_dense::{DensePattern, iron_support, support_cells, support_pattern};
 pub use surfaces::{
     Anchoring, Beneath, Ensure, Faces, ObjectOf, OverSupport, Shells, Surface, SurfaceKind,
     WallsAround, anchor, classify, classify_over, inside_walls, inside_walls_by_layer, internal,

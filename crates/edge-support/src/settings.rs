@@ -1,7 +1,7 @@
 use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
 
-use crate::{InterfacePattern, SupportIroning};
+use crate::{InterfacePattern, Laid, SupportIroning};
 
 /// Branches whose wall's line goes round more than this, in mm², get a
 /// second wall inside it
@@ -42,8 +42,15 @@ pub enum OlderTree {
 /// What a support's body is filled with (`support_base_pattern`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pattern {
+    /// Lines, but for trees walls alone (a hybrid's wide areas have lines).
     Default,
     Lines,
+    /// Lines, turned a quarter from each layer to the next.
+    Grid,
+    Honeycomb,
+    /// Walls, and within them branches that grow from the walls to hold up
+    /// what lies over them: the older trees' alone.
+    Lightning,
     /// Walls alone.
     Hollow,
 }
@@ -138,6 +145,10 @@ pub struct SupportSettings {
     /// Half of it is the least the points within an overhang are apart.
     pub max_bridge_length: f64,
     pub base_pattern: Pattern,
+    /// How far apart lightning's branches are goes by the width of the
+    /// part's sparse infill lines (`sparse_infill_line_width`), as in the
+    /// reference.
+    pub sparse_infill_line_width: FloatOrPercent,
     pub critical_regions_only: bool,
     /// Whether overhangs are found by themselves (`support_type` ends in
     /// "(auto)"); with "(manual)" only what support enforcers and paint
@@ -211,6 +222,7 @@ impl Default for SupportSettings {
             tree_brim_width: 3.0,
             max_bridge_length: 10.0,
             base_pattern: Pattern::Default,
+            sparse_infill_line_width: FloatOrPercent::Value(0.0),
             critical_regions_only: false,
             auto: true,
             enforced_layers: 0,
@@ -367,35 +379,34 @@ impl SupportSettings {
             }
         }
         if enabled {
-            let text = |key: &str| settings.text(key);
-            // Present and not a value that means the default behaviour.
-            for (key, plain, instead) in [
-                (
-                    "support_base_pattern",
-                    &["default", "rectilinear"][..],
-                    "supports are filled with straight lines",
-                ),
-                (
-                    "independent_support_layer_height",
-                    &["0"][..],
-                    "support layers are the part's layers",
-                ),
-            ] {
-                // Organic trees are built on the part's layers whatever
-                // this says, in the reference too. The older trees have
-                // layers of their own there.
-                if match key {
-                    "independent_support_layer_height" => style == Style::Tree,
-                    "support_base_pattern" => older.is_some() && text(key) == Some("hollow"),
-                    _ => false,
-                } {
-                    continue;
+            // Organic trees are built on the part's layers whatever this
+            // says, in the reference too. The older trees have layers of
+            // their own there.
+            if style != Style::Tree
+                && let Some(value) = settings.text("independent_support_layer_height")
+                && value != "0"
+            {
+                unsupported.push(format!(
+                    "independent_support_layer_height \"{value}\": support layers are the \
+                     part's layers"
+                ));
+            }
+            // What the reference lays lines for as well, most of it with a
+            // warning (Print.cpp `validate`).
+            let pattern = settings.text("support_base_pattern");
+            if let Some(value) = pattern
+                && match value {
+                    "default" | "rectilinear" | "honeycomb" => false,
+                    "hollow" => style == Style::Normal,
+                    "lightning" => older.is_none(),
+                    "rectilinear-grid" => older.is_some(),
+                    _ => true,
                 }
-                if let Some(value) = text(key)
-                    && !plain.contains(&value)
-                {
-                    unsupported.push(format!("{key} \"{value}\": {instead}"));
-                }
+            {
+                unsupported.push(format!(
+                    "support_base_pattern \"{value}\": supports of this kind are filled with \
+                     straight lines instead"
+                ));
             }
         }
         // A share of full density, written as a percentage.
@@ -527,9 +538,16 @@ impl SupportSettings {
             max_bridge_length: number("max_bridge_length", defaults.max_bridge_length)?,
             base_pattern: match settings.text("support_base_pattern") {
                 None | Some("default") => Pattern::Default,
-                Some("hollow") => Pattern::Hollow,
+                Some("hollow") if style != Style::Normal => Pattern::Hollow,
+                Some("honeycomb") => Pattern::Honeycomb,
+                Some("rectilinear-grid") if older.is_none() => Pattern::Grid,
+                Some("lightning") if older.is_some() => Pattern::Lightning,
                 Some(_) => Pattern::Lines,
             },
+            sparse_infill_line_width: width(
+                "sparse_infill_line_width",
+                defaults.sparse_infill_line_width,
+            )?,
             critical_regions_only: flag(
                 "support_critical_regions_only",
                 defaults.critical_regions_only,
@@ -672,6 +690,45 @@ impl SupportSettings {
         } else {
             None
         })
+    }
+
+    /// The width of the part's sparse infill lines, in mm.
+    pub(crate) fn sparse_infill_width(&self) -> f64 {
+        [self.sparse_infill_line_width, self.line_width]
+            .map(|width| width.resolve(self.nozzle_diameter))
+            .into_iter()
+            .find(|width| *width > 0.0)
+            .unwrap_or_else(|| Flow::auto_width(self.nozzle_diameter))
+    }
+
+    /// How the lines of a body are laid, `lines` being how straight ones
+    /// within a wall are (SupportParameters.hpp `base_fill_pattern`).
+    pub(crate) fn body_laid(&self, lines: Laid) -> Laid {
+        match self.base_pattern {
+            Pattern::Honeycomb => Laid::Cells,
+            _ if self.tree_wall_count > 0 => lines,
+            _ => Laid::Base,
+        }
+    }
+
+    /// How far a support keeps from the part beside it, in mm: no more than
+    /// from the part over it with `top_z_overrides_xy_distance`
+    /// (SupportParameters.hpp, `gap_xy`).
+    pub(crate) fn gap_beside(&self) -> f64 {
+        if self.top_z_overrides_xy {
+            self.xy_distance.min(self.top_z_distance.max(0.2))
+        } else {
+            self.xy_distance
+        }
+    }
+
+    /// The direction of a body's lines, in degrees, with `under` layers of
+    /// it beneath them.
+    pub(crate) fn body_angle(&self, under: usize) -> f64 {
+        match self.base_pattern {
+            Pattern::Grid if under % 2 == 1 => self.angle + 90.0,
+            _ => self.angle,
+        }
     }
 
     /// The area, in mm², over which a branch gets a second wall.

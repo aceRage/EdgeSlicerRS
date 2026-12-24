@@ -622,7 +622,6 @@ mod tests {
             ranges: Vec::new(),
             support_paint: Vec::new(),
             layer_height_profile: None,
-            bottom: 0.0,
             solid: edge_mesh::Mesh::default(),
         });
         loaded

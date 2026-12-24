@@ -143,6 +143,9 @@ pub struct ObjectKept {
     pub(crate) index: usize,
     /// How many copies it had.
     pub(crate) copies: usize,
+    /// Whether it keeps its height over the bed, or under it, rather than
+    /// being stood on it (`ModelObject::auto_drop` off).
+    pub keeps_height: bool,
     /// Its metadata and settings (`name`, `extruder`, the settings set for
     /// it alone), in the file's order.
     pub(crate) entries: Vec<Entry>,
@@ -1213,6 +1216,9 @@ pub(crate) struct KeptSettings {
     pub plates: Vec<PlateKept>,
     /// `<assemble_item>`s: object id, copy, transform, offset.
     pub assembly: Vec<(u32, usize, String, String)>,
+    /// The objects that say whether they keep their height (`auto_drop`,
+    /// which is written only when they do).
+    pub keeps_height: HashMap<u32, bool>,
     /// Each plate's copies' `identify_id`: object id, copy, number.
     pub identify: Vec<(u32, usize, u32)>,
     pub extra: Vec<String>,
@@ -1318,10 +1324,12 @@ pub(crate) fn read_settings(text: &str, part: &str) -> Result<KeptSettings, Erro
         };
         let start = before + text[before..].find('<').unwrap_or(0);
         let local = element.local_name().as_ref().to_owned();
-        let mut id = None;
+        let (mut id, mut auto_drop) = (None, None);
         attributes(&element, part, |name, value| {
-            if name == "id" {
-                id = value.trim().parse::<u32>().ok();
+            match name {
+                "id" => id = value.trim().parse::<u32>().ok(),
+                "auto_drop" => auto_drop = Some(!matches!(value.trim(), "0" | "false")),
+                _ => {}
             }
             Ok(())
         })?;
@@ -1335,6 +1343,9 @@ pub(crate) fn read_settings(text: &str, part: &str) -> Result<KeptSettings, Erro
             (1, "object") if id.is_some() && !empty => {
                 object = id;
                 kept.objects.entry(id.unwrap_or(0)).or_default();
+                if let (Some(id), Some(drops)) = (id, auto_drop) {
+                    kept.keeps_height.insert(id, !drops);
+                }
                 depth = 2;
             }
             (1, "plate") if !empty => {

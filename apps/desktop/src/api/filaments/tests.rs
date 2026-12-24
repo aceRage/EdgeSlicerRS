@@ -552,6 +552,43 @@ fn with_settings(
     path
 }
 
+/// A plate with a filament that lays nothing is held back with the reason
+/// in the reference's words, one without it is not.
+#[test]
+fn a_plate_with_a_filament_of_no_flow_is_held_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = with_settings(dir.path(), |settings| {
+        settings.insert(
+            "filament_flow_ratio".into(),
+            json!(["1", "1", "0", "1", "1", "1", "1"]),
+        );
+    });
+    let session = Arc::new(Session::new(None));
+    let opened = ask(&session, "project_open", json!({ "path": path }));
+    let project = ask(&session, "project", json!({ "project": opened["id"] }));
+    let id = &project["id"];
+    let held = ask(&session, "held", json!({ "project": id }))["plates"].clone();
+    for plate in project["plates"].as_array().unwrap() {
+        let printed = plate["filaments"].as_array().unwrap();
+        let said = held[plate["id"].to_string()].as_str();
+        assert_eq!(
+            said.is_some(),
+            printed.contains(&json!(3)),
+            "{plate} {held}"
+        );
+        let Some(said) = said else { continue };
+        assert!(
+            said.starts_with("Flow ratio is 0%, resulting in zero extrusion")
+                && said.contains("Filament(s): [3] ")
+                && said.ends_with("Please set the flow ratio to a value greater than 0."),
+            "{said}"
+        );
+        let slice = json!({ "project": id, "plate": plate["id"] });
+        assert_eq!(session.call("slice", &slice).unwrap_err(), said);
+    }
+    assert!(!held.as_object().unwrap().is_empty());
+}
+
 fn numbers(value: &Value) -> Vec<f64> {
     value
         .as_array()

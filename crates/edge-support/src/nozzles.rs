@@ -496,7 +496,7 @@ impl Job<'_> {
             return Ok(());
         }
         let near = (self.slices[self.ground()..].par_iter())
-            .map(|slice| edge_clip::offset(slice, scaled(self.settings.xy_distance), Join::MITER))
+            .map(|slice| edge_clip::offset(slice, scaled(self.settings.gap_beside()), Join::MITER))
             .collect::<Result<_, _>>()?;
         let fold = Fold {
             job: self,
@@ -558,7 +558,7 @@ impl Fold<'_> {
             if let Some(slabs) = self.nozzles.slabs.get(layer).filter(|own| !own.is_empty()) {
                 zone.extend(edge_clip::offset(
                     slabs,
-                    scaled(self.job.settings.xy_distance),
+                    scaled(self.job.settings.gap_beside()),
                     Join::MITER,
                 )?);
             }

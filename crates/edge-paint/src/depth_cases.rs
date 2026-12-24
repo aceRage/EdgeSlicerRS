@@ -110,6 +110,7 @@ impl Case {
             colours: Default::default(),
             classic: self.classic,
             run_scale: 1.0,
+            bed: None,
             depth: Depth {
                 band,
                 interlocking: notch,
