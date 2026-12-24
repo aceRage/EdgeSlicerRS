@@ -537,3 +537,41 @@ fn a_way_round_is_sheltered_as_a_straight_move_is() {
         !edge_avoid::Shelter::new(&[]).holds(Point2::from_mm(0.0, 0.0), Point2::from_mm(1.0, 1.0))
     );
 }
+
+#[test]
+fn the_way_to_another_copy_goes_straight_over_the_walls_of_both() {
+    // Two blocks 30 mm apart, a line of fill in each corner that is far
+    // from the other: inside one, the way would follow its walls.
+    let outline =
+        [rect(0.0, 0.0, 10.0, 10.0), rect(40.0, 0.0, 50.0, 10.0)].map(|contour| ExPolygon {
+            contour,
+            holes: Vec::new(),
+        });
+    let fill = [
+        line((3.0, 3.0), (3.0, 7.0), Role::SparseInfill),
+        line((47.0, 3.0), (47.0, 7.0), Role::SparseInfill),
+    ];
+    let by = [slices(&outline)];
+    let layers = [layer(0.2, &fill, &[])];
+    let label = |object: usize, x: f64| ObjectLabel {
+        name: format!("block {object}"),
+        object,
+        copy: 0,
+        unique: object,
+        identify: 0,
+        centre: [x + 5.0, 5.0],
+        hull: rect(x, 0.0, x + 10.0, 10.0).points,
+        bounds: [x, 0.0, 0.0, x + 10.0, 10.0, 0.2],
+    };
+    let ways = |labels: Vec<ObjectLabel>| {
+        let mut settings = routed();
+        settings.plate.labels = labels;
+        travels(&print(&layers, &by, &settings).0)
+    };
+    // One object in two pieces: along the inside of each.
+    let one = ways(Vec::new());
+    assert!(one.len() == 1 && one[0].len() > 2, "{one:?}");
+    // Two objects: straight.
+    let two = ways(vec![label(0, 0.0), label(1, 40.0)]);
+    assert!(two.len() == 1 && two[0].len() == 2, "{two:?}");
+}
