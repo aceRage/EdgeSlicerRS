@@ -299,8 +299,8 @@ Working:
   cone, a twisted star and a holed cube on a U1 and an Ender-3 V3 SE),
   it writes every ramp again to within one in the last digit, the holed
   cube's 576 moves exactly; sliced here and there, layer counts, wall
-  lengths and filament agree within 0.03 %. Not done: several objects
-  printed one after another, which vase mode needs for more than one.
+  lengths and filament agree within 0.03 %. Several objects are each a
+  vase, printed one after another (below).
 - STL and 3MF in, per-layer regions out: outer boundaries counter-clockwise
   with their holes clockwise, overlapping parts united, negative parts
   subtracted from their own object, and cracks between flush parts closed by
