@@ -9,7 +9,7 @@
 //! where the layers' thinner ones come in the order of the plate.
 //!
 //! What is laid so is as in the reference: what is painted in the mix, a part
-//! in a gradient of two, and any part in a mix where
+//! in a gradient, and any part in a mix where
 //! `dithering_local_z_whole_objects` is on. Not so: within a layer nothing is
 //! laid lower than what is there already (the reference takes the passes of
 //! two mixes in the order that changes filament least, whatever their
@@ -116,10 +116,10 @@ impl Asked {
         if regions.painted(key) {
             return true;
         }
-        let gradient =
-            mixed.is_gradient(number) && mixed.row(number).is_some_and(|row| row.stops.is_empty());
         let features = regions.laid(key);
-        (self.whole || gradient) && features.wall == number && features.fill()[1] == number
+        (self.whole || mixed.is_gradient(number))
+            && features.wall == number
+            && features.fill()[1] == number
     }
 }
 

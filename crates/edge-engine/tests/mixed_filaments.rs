@@ -467,6 +467,23 @@ fn a_gradient_goes_from_one_filament_to_the_other_in_thinner_layers() {
 }
 
 #[test]
+fn a_part_in_a_gradient_of_several_is_laid_in_thinner_layers() {
+    // Filament 1, then 2, then 3 going up, whose row alone asks for it.
+    let row = "1,2,1,1,50,0,rs1:0:0.2_2:0.4:0.6_3:0.8:1";
+    let mut model = blocks(&[4.0], row);
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let (gcode, said) = sliced(&model, "{}");
+    assert_eq!(said, Vec::<String>::new());
+    let laid = steps(&gcode);
+    let of = |own: &[(usize, i64)]| own.iter().map(|(tool, _)| *tool).collect::<Vec<_>>();
+    assert_eq!(of(&laid[0]), [1]);
+    assert_eq!(of(&laid[10]), [2]);
+    assert_eq!(of(&laid[19]), [3]);
+    assert!(laid.iter().any(|own| own.len() == 2), "{laid:?}");
+}
+
+#[test]
 fn what_keeps_layers_from_being_laid_thinner_is_said() {
     let mut model = blocks(&[1.0], "1,2,1,50");
     let block = ids(&model)[0];

@@ -342,7 +342,7 @@ pub(crate) fn notes(
         let name = called(mixed, *number);
         let on_paint = painted.contains(number);
         let gradient = mixed.is_gradient(*number);
-        // What is painted in it, and a part in a gradient of two, is laid in
+        // What is painted in it, and a part in a gradient, is laid in
         // thinner layers; a part in it is only where the project asks for that.
         let whole = "a part in it is laid in whole layers in turns, as in the reference: \
                      dithering_local_z_whole_objects puts a thinner layer of each filament in \
@@ -350,8 +350,7 @@ pub(crate) fn notes(
         let splits = match mixed.way(*number, shared, split) {
             Way::Shared if !row.splits() => None,
             Way::Shared if thinner.paint(*number) => {
-                let stops = !row.stops.is_empty();
-                (!on_paint && !parts && (!gradient || stops)).then_some((
+                (!on_paint && !parts && !gradient).then_some((
                     "a thinner layer of each filament in every layer is for what is painted",
                     whole,
                 ))

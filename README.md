@@ -930,7 +930,7 @@ Working:
   deleting a filament moves the rows and what prints in them. With
   `enable_mixed_color_sublayer` (`crates/edge-engine/src/sublayers.rs`,
   MixedSublayer.cpp) every layer has a thinner one of each filament over the
-  other, where the mix is painted, in a gradient of two, and with
+  other, where the mix is painted, in a gradient, and with
   `dithering_local_z_whole_objects` in any part: heights and filaments are
   those of the reference, but the tool goes on from the last one, where with
   a prime tower the reference goes back to its planned tool and makes about
