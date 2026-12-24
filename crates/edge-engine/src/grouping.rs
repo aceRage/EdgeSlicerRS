@@ -316,9 +316,11 @@ pub(crate) fn group(
         .first()
         .copied()
         .unwrap_or(1.0);
-    let flush_fast = (settings.flushes_fast())
-        .then(|| numbers(settings, "flush_multiplier_fast"))
-        .transpose()?;
+    let flush_fast = (settings.flushes_fast()).then(|| -> Vec<f64> {
+        (0..machine.extruders)
+            .map(|nozzle| (settings.flush_multiplier_on(nozzle)).unwrap_or(flush_multiplier))
+            .collect()
+    });
     let flush: Vec<FlushMatrix> = prepare_flush_matrices(
         &flush_values,
         machine.extruders,
