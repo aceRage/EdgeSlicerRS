@@ -1160,6 +1160,8 @@ Working:
   them from the walls' nozzle with the other's shells and bridges); and a
   wall over air has its own nozzle's `bridge_line_width`, not the solid
   fill's.
+  A project that names the sparse infill's filament and not the solid
+  infill's has both in it (`normalize_fdm`).
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
   changes to it and purges for nothing (gap fill, which is in the walls'
@@ -4065,7 +4067,8 @@ is turned on), and `--settings wall_loops=4,seam_gap=30%` tries the values
 given. `tools/make_number_parts.py OUT_DIR PROJECT.3mf` writes parts that
 show the numbers no ordinary part does (`tools/number_parts.txt`: a shape,
 what is set on it, the numbers and their values), with that project's
-printer and presets; on such a part only its own numbers are tried. Both
+printer and presets; on such a part only its own numbers are tried, and one
+the printer cannot print is left out. Both
 also list the commands other than moves (temperatures, pressure
 advance, limits) that a change brings to one slicer's file and not to the
 other's.
