@@ -2347,6 +2347,8 @@ impl<'a> Laid<'a> {
 /// can be laid out once to see how long it takes and then again, slower.
 #[derive(Clone, Debug, Default)]
 struct State {
+    /// The copy last printed of, by its label, on this layer or one before.
+    last_copy: Option<usize>,
     /// Where the nozzle is, once it has been anywhere.
     position: Option<Point2>,
     /// Where the writer last had it, in the file's coordinates, for the
@@ -5198,10 +5200,12 @@ impl Writer<'_> {
             // prints copy by copy, as the reference prints every plate (the
             // loop over `instances_to_print`).
             // So does a pass: the nozzle goes from one copy to the next over
-            // all of them.
+            // all of them. And so does travel that goes round the walls,
+            // which is routed otherwise from copy to copy than inside one.
             let by_copy = (self.stringing_grid().is_some()
                 || self.all[0].label_comments
                 || self.all[0].listed_order
+                || (self.settings.reduce_crossing_wall && self.copies().len() > 1)
                 || self.in_pass())
                 && !self.copies().is_empty();
             if self.labelling().is_none() && !by_copy {
@@ -5245,6 +5249,11 @@ impl Writer<'_> {
                 self.pass_visit(layer.z);
                 self.stringing_copy(copy)?;
                 self.begin_copy(copy)?;
+                // The way to another copy goes round holes only, not along
+                // the inside of the walls of both (GCode.cpp
+                // `process_layer`, `m_last_obj_copy`).
+                self.state.routing.outside_once |= self.state.last_copy != Some(copy);
+                self.state.last_copy = Some(copy);
                 let own: Vec<&ExtrusionLoop> = (layer.around.iter().zip(&brims))
                     .filter(|(_, owner)| **owner == Some(copy))
                     .map(|(around, _)| around)

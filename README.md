@@ -1588,9 +1588,10 @@ Known gap: typed settings (values are text until a stage needs them).
     when it is asked whether it retracts; with
     `reduce_infill_retraction_mode` a way round that stays inside the part
     goes unretracted; and the lift is made over the first stretch of
-    the way. Everything on a plate is sliced as one, so a move from one
-    object to another is routed as one between two pieces of an object,
-    where the reference takes it round holes only; a note says so.
+    the way. The move to another copy goes round holes only. Everything
+    on a plate is sliced as one, so a move between two pieces of one object
+    goes round what stands between them of another too, which the
+    reference passes straight over.
     Layers are made ready to route on in parallel, a stretch of them at
     a time, ahead of being written, and a routed travel that would
     leave the bed is not made.

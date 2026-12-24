@@ -4912,19 +4912,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .to_owned(),
         );
     }
-    // Everything on the plate is sliced as one, so travel that goes
-    // round the walls takes a move from one object to another as it
-    // takes one between two pieces of an object: along the inside of
-    // each. The reference keeps objects apart and takes such a move
-    // round their holes only (AvoidCrossingPerimeters.cpp
-    // `get_boundary_external`).
-    if objects.len() > 1 && settings.flag("reduce_crossing_wall")?.unwrap_or(false) {
-        order_notes.push(
-            "reduce_crossing_wall: a move from one object to another follows the inside of each \
-             as far as it can, where the reference takes it round their holes only"
-                .to_owned(),
-        );
-    }
     // On a printer that groups filaments onto nozzles of different kinds
     // (PrintConfig.cpp `support_different_extruders`: the H2S, P2S, H2D,
     // H2C, X2D), the filaments the first layer does not print are loaded and
