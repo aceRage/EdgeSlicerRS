@@ -35,6 +35,8 @@
   color: var(--ink-on-dark);
   font: 700 var(--size-small) var(--font-mono);
 }
+/* Under the pointer it keeps its colour, which is what it is for. */
+.paint-filament:hover:not(:disabled), .paint-filament:active:not(:disabled) { background-color: var(--swatch); }
 .paint-filament.on-light { color: var(--ink-on-light); }
 .paint-filament[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
 

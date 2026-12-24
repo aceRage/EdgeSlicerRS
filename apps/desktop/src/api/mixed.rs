@@ -9,7 +9,7 @@
 //! of three by weight, a picture) is listed, chosen and deleted, not changed.
 
 use edge_config::Settings;
-use edge_config::mixed::{Curve, Mixed, Row, Turns};
+use edge_config::mixed::{Curve, Mixed, Row, Turns, Way};
 use edge_engine::Model;
 use serde_json::{Value, json};
 
@@ -30,6 +30,8 @@ pub(super) fn listed(model: &Model) -> Vec<Value> {
                 "a": row.a,
                 "b": row.b,
                 "mix": row.mix_b,
+                "method": method(row.way),
+                "in_order": row.in_order,
             });
             if !row.pattern.is_empty() {
                 said["pattern"] = json!(typed(row));
@@ -135,6 +137,7 @@ pub(super) fn edited(
 fn set(row: &mut Row, args: &Value) -> Result<(), String> {
     let part = |key: &str| Ok::<_, String>((whole(args, key)?.min(100)) as i32);
     let way = needed(args, "way")?;
+    set_method(row, args)?;
     // A row the reference made by itself is one made by hand from here on, as
     // when it is edited there.
     row.custom = true;
@@ -166,6 +169,50 @@ fn set(row: &mut Row, args: &Value) -> Result<(), String> {
         row.mix_b = part("mix")?;
     }
     Ok(())
+}
+
+/// How a mix lays its layers, as the page says it (`MixedSublayerMethod`).
+fn method(way: Way) -> &'static str {
+    match way {
+        Way::AsSet => "auto",
+        Way::Whole => "whole",
+        Way::Split => "split",
+        Way::Shared => "shared",
+    }
+}
+
+/// Takes the method and the order of the thinner layers, where they are said.
+fn set_method(row: &mut Row, args: &Value) -> Result<(), String> {
+    if let Some(asked) = args.get("method").and_then(Value::as_str) {
+        let ways = [Way::AsSet, Way::Whole, Way::Split, Way::Shared];
+        row.way = (ways.into_iter())
+            .find(|way| method(*way) == asked)
+            .ok_or_else(|| format!("there is no method {asked}"))?;
+    }
+    if let Some(asked) = args.get("in_order").and_then(Value::as_bool) {
+        row.in_order = asked;
+    }
+    Ok(())
+}
+
+/// How `row` is laid with the process as it is set (MixedSublayerUi.cpp
+/// `effective_method`): never "auto".
+fn laid(model: &Model, row: &Row, settled: Option<&Settings>) -> &'static str {
+    let on = |key: &str| {
+        (settled.and_then(|settled| settled.text(key))).is_some_and(|text| text.trim() == "1")
+    };
+    let number = model.filament_count() + 1;
+    let alone: Mixed = model.mixed().with_rows(vec![row.clone()]);
+    let way = alone.way(
+        number,
+        on("enable_mixed_color_sublayer"),
+        on("dithering_local_z_mode"),
+    );
+    match way {
+        _ if !row.splits() => "whole",
+        Way::Shared if !row.gradient && alone.shares(number, None).len() < 2 => "whole",
+        way => method(way),
+    }
 }
 
 /// That a row can be laid with the project's filaments.
@@ -200,7 +247,21 @@ pub(super) fn preview(model: &Model, args: &Value, settled: Option<&Settings>) -
             colour_of(model, Row::pair(row.a, row.b, of_b))
         })
     });
-    json!({ "colour": colour_of(model, row), "ends": ends })
+    let auto = Row {
+        way: Way::AsSet,
+        ..row.clone()
+    };
+    json!({
+        "auto": laid(model, &auto, settled),
+        "laid": laid(model, &row, settled),
+        "splits": row.splits(),
+        // A part in a gradient laid as Ratio is split without being asked for.
+        "whole_parts": row.gradient && laid(model, &row, settled) == "shared"
+            || (settled.and_then(|settled| settled.text("dithering_local_z_whole_objects")))
+                .is_some_and(|text| text.trim() == "1"),
+        "colour": colour_of(model, row),
+        "ends": ends,
+    })
 }
 
 /// The colour a row would have among the model's mixed filaments.

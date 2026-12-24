@@ -718,7 +718,14 @@
       <label class="mix-row"><span>First filament at the bottom</span><input type="range" id="mix-from" min="0" max="100"><output id="mix-from-text"></output></label>
       <label class="mix-row"><span>First filament at the top</span><input type="range" id="mix-to" min="0" max="100"><output id="mix-to-text"></output></label>
     </div>
-    <p class="quiet">The filaments alternate whole layers.</p>
+    <label class="mix-row" id="mix-method-row"><span>Method</span><select id="mix-method">
+      <option value="auto">Auto</option>
+      <option value="whole">Cadence (whole layers)</option>
+      <option value="split">Subdivide (thin passes)</option>
+      <option value="shared">Ratio (one pass per filament)</option>
+    </select></label>
+    <label class="tick" id="mix-order-row" title="Off: the filament that ended a layer starts the next one, which saves a tool change per layer. On: every layer prints in ascending filament order, so the top colour never changes. Exposed top surfaces always use this order."><input type="checkbox" id="mix-order"><span>Bambu Studio order (higher filament on top)</span></label>
+    <p class="quiet" id="mix-info"></p>
     <div class="dialog-foot">
       <div class="grow"><p class="error" id="mix-error" hidden></p></div>
       <button type="submit" id="mix-ok" class="primary">OK</button>

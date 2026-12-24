@@ -68,10 +68,32 @@ const Mixes = (() => {
   const ways = () => [...$('mix-ways').querySelectorAll('button')];
   const way = () => ways().find((button) => button.getAttribute('aria-pressed') === 'true').dataset.way;
 
+  // What is said of each method (MixedFilamentDialog.cpp `update_sublayer_card`).
+  const LAID = {
+    whole: 'The filaments alternate whole layers.',
+    split: 'Each layer prints in thin passes within the mixed filament height bounds (Subdivide Mix Layer).',
+    shared: "Each layer prints once per filament, each pass as thick as that filament's share of the mix. The first layer prints whole. Every pass is a tool change.",
+  };
+  const NAMED = { whole: 'Cadence', split: 'Subdivide', shared: 'Ratio' };
+
+  // How its layers are laid, and that a method that splits them is for what is
+  // painted unless whole parts are asked for too.
+  function method(answer) {
+    const laid = answer.laid || 'whole';
+    $('mix-method').options[0].textContent = answer.auto ? fmt(t('Auto (%s)'), t(NAMED[answer.auto])) : t('Auto');
+    $('mix-method-row').hidden = answer.splits === false;
+    $('mix-order-row').hidden = laid !== 'shared';
+    const said = [t(answer.splits === false ? 'Cycle patterns keep their own order and print whole layers.' : LAID[laid])];
+    if (laid !== 'whole' && !answer.whole_parts) {
+      said.push(t('This is for what is painted in the mix; a whole part in it needs "Full domain" as well.'));
+    }
+    $('mix-info').textContent = said.join(' ');
+  }
+
   function held() {
     const now = way();
     if (now === 'cycle') return { way: now, pattern: $('mix-pattern').value.trim() };
-    const pair = { way: now, a: Number($('mix-a').value), b: Number($('mix-b').value) };
+    const pair = { way: now, method: $('mix-method').value, in_order: $('mix-order').checked, a: Number($('mix-a').value), b: Number($('mix-b').value) };
     if (now === 'gradient') return { ...pair, from: Number($('mix-from').value), to: Number($('mix-to').value) };
     return { ...pair, mix: Number($('mix-share').value) };
   }
@@ -95,6 +117,7 @@ const Mixes = (() => {
     // A gradient is shown as one, from the bottom up.
     $('mix-colour').style.background = now.way === 'gradient' && a && b && !answer.error
       ? `linear-gradient(to right, ${answer.ends[0]}, ${answer.colour}, ${answer.ends[1]})` : answer.colour || '';
+    if (!answer.error) method(answer);
     $('mix-error').textContent = answer.error || '';
     $('mix-error').hidden = !answer.error;
     $('mix-ok').disabled = Boolean(answer.error);
@@ -113,7 +136,7 @@ const Mixes = (() => {
         value: String(at + 1), textContent: `${at + 1}  ${Filaments.presetName(project, at) || fmt(t('Filament %d'), at + 1)}`,
       })));
     }
-    const now = { way: 'ratio', a: 1, b: 2, mix: 50, pattern: '12', from: 100, to: 0, ...(mix || {}) };
+    const now = { way: 'ratio', a: 1, b: 2, mix: 50, pattern: '12', from: 100, to: 0, method: 'auto', in_order: false, ...(mix || {}) };
     $('mix-title').textContent = mix ? t('Edit Mix') : t('Add Mix');
     $('mix-a').value = String(now.a);
     $('mix-b').value = String(now.b);
@@ -121,6 +144,8 @@ const Mixes = (() => {
     $('mix-pattern').value = now.pattern;
     $('mix-from').value = String(now.from);
     $('mix-to').value = String(now.to);
+    $('mix-method').value = now.method;
+    $('mix-order').checked = now.in_order;
     pick(now.way);
     const dialog = $('mix-dialog');
     done = async () => {
@@ -138,7 +163,7 @@ const Mixes = (() => {
     for (const button of ways()) {
       button.addEventListener('click', () => { pick(button.dataset.way); attempt(preview); });
     }
-    for (const id of ['mix-a', 'mix-b', 'mix-share', 'mix-pattern', 'mix-from', 'mix-to']) {
+    for (const id of ['mix-a', 'mix-b', 'mix-share', 'mix-pattern', 'mix-from', 'mix-to', 'mix-method', 'mix-order']) {
       $(id).addEventListener('input', () => attempt(preview));
     }
     $('mix-swap').addEventListener('click', () => {

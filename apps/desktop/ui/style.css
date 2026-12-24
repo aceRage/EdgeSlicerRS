@@ -1084,6 +1084,7 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
 .mix-row output { color: var(--text-2); font: 12px var(--font-mono); text-align: right; }
 .mix-row input[type="range"] { accent-color: var(--accent); }
 .mix-row input[type="text"] { grid-column: 2 / 4; font-family: var(--font-mono); }
+.mix-row select { grid-column: 2 / 4; }
 #mix-gradient-row { display: grid; gap: var(--space-2); }
 /* The list's head: its label running into a hairline, then what adds and
    takes away a filament. */

@@ -669,6 +669,17 @@ Mixing Ratio	MixedFilamentDialog.cpp
 Swap filaments	MixedFilamentDialog.cpp
 Delete mixed filament	Plater.cpp
 The filaments alternate whole layers.	MixedFilamentDialog.cpp
+Auto (%s)	MixedFilamentDialog.cpp
+Cadence	MixedFilamentDialog.cpp
+Subdivide	MixedFilamentDialog.cpp
+Cadence (whole layers)	MixedFilamentDialog.cpp
+Subdivide (thin passes)	MixedFilamentDialog.cpp
+Ratio (one pass per filament)	MixedFilamentDialog.cpp
+Bambu Studio order (higher filament on top)	MixedFilamentDialog.cpp
+Off: the filament that ended a layer starts the next one, which saves a tool change per layer. On: every layer prints in ascending filament order, so the top colour never changes. Exposed top surfaces always use this order.	MixedFilamentDialog.cpp
+Cycle patterns keep their own order and print whole layers.	MixedFilamentDialog.cpp
+Each layer prints once per filament, each pass as thick as that filament's share of the mix. The first layer prints whole. Every pass is a tool change.	MixedFilamentDialog.cpp
+Each layer prints in thin passes within the mixed filament height bounds (Subdivide Mix Layer).	MixedFilamentDialog.cpp
 Unrecognized pattern format. Please check the pattern syntax.	MixedFilamentDialog.cpp
 Different filament types cannot be mixed. Please correct the settings.	MixedFilamentDialog.cpp
 
@@ -686,6 +697,7 @@ EdgeSlicerRS
 Expand all groups
 Filaments on this nozzle: %s
 The side (nozzle) this filament prints on.
+This is for what is painted in the mix; a whole part in it needs "Full domain" as well.
 Fit bed
 Fit part
 Fold or unfold the legend

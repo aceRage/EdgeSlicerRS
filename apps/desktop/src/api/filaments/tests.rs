@@ -1113,6 +1113,40 @@ fn mixes_are_made_changed_and_deleted() {
         (&json!("331"), &json!([1, 3]))
     );
 
+    // How its layers are laid: as the process says, or by a method of its own.
+    assert_eq!(
+        (&shown["auto"], &shown["laid"]),
+        (&json!("whole"), &json!("whole"))
+    );
+    let mut own = ratio.clone();
+    own["method"] = json!("shared");
+    own["in_order"] = json!(true);
+    let split = ask(&session, "mix_preview", own.clone());
+    assert_eq!(
+        (&split["auto"], &split["laid"]),
+        (&json!("whole"), &json!("shared"))
+    );
+    own["op"] = json!("mix_change");
+    own["filament"] = json!(count + 1);
+    filaments(&session, id, own.clone());
+    assert_eq!(listed().1[0]["method"], "shared");
+    assert_eq!(listed().1[0]["in_order"], true);
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(listed().1[0]["method"], "auto");
+    own["method"] = json!("thin");
+    assert!(ask(&session, "mix_preview", own)["error"].is_string());
+    let fading = json!({ "way": "gradient", "a": 1, "b": 2, "from": 90, "to": 10 });
+    let mut own = fading.clone();
+    own["method"] = json!("shared");
+    let faded = ask(&session, "mix_preview", fading);
+    assert_eq!(
+        (&faded["laid"], &faded["whole_parts"]),
+        (&json!("split"), &json!(false))
+    );
+    assert_eq!(ask(&session, "mix_preview", own)["whole_parts"], true);
+    let turns = json!({ "way": "cycle", "pattern": "112" });
+    assert_eq!(ask(&session, "mix_preview", turns)["splits"], false);
+
     // Changed in place: its number stays.
     ratio["op"] = json!("mix_change");
     ratio["filament"] = json!(count + 1);
