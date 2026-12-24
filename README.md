@@ -822,6 +822,9 @@ Working:
   laid over an object's holes read their settings from the region; the
   G-code writer lays a region's walls and fill at its own speeds,
   accelerations, flow and wall order (`edge_gcode::Layer::region`).
+  With the fill laid before the walls (`is_infill_first`), the walls still
+  go first on the bed, where they stick better, unless
+  `first_layer_infill_first` asks for the fill there too.
   Regions whose walls are alike (`is_perimeter_compatible`'s keys) have
   one set laid round all of them, by the settings of the densest, each
   keeping its own part of the area inside and its own fuzzy skin;

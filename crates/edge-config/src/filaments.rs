@@ -34,6 +34,8 @@ const FILAMENT_OPTIONS: &[&str] = &[
     "filament_soluble",
     "filament_is_support",
     "filament_max_volumetric_speed",
+    "filament_max_print_speed",
+    "filament_adaptive_flow_table",
     "filament_flow_ratio",
     "filament_density",
     "filament_cost",

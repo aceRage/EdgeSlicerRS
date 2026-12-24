@@ -45,6 +45,8 @@ close_additional_fan_first_x_layers
 close_fan_the_first_x_layers
 close_optional_fan_first_x_layers
 complete_print_exhaust_fan_speed
+consistent_layer_time_dip
+consistent_layer_time_dip_min_wait
 consistent_layer_time_start_layer
 consistent_layer_time_target
 consistent_layer_time_tolerance
@@ -158,6 +160,7 @@ filament_loading_speed
 filament_loading_speed_start
 filament_map
 filament_map_2
+filament_max_print_speed
 filament_max_volumetric_speed
 filament_minimal_purge_on_wipe_tower
 filament_multitool_ramming_flow

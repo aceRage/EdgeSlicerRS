@@ -101,6 +101,8 @@
 "Cloud environment switched, please login again!":"Cloud environment switched; please login again!",
 "Color Painting":"Color painting",
 "Color painting":"Color Painting",
+"Compared with the default profile of 0.2 mm nozzle, it has a smaller layer height, and results in minimal layer lines and higher printing quality, but shorter printing time.":"Compared with the default profile of a 0.2 mm nozzle, it has a smaller layer height, and results in minimal layer lines and higher printing quality, but longer printing time.",
+"Compared with the default profile of a 0.2 mm nozzle, it has a smaller layer height, and results in almost invisible layer lines and higher printing quality, but shorter printing time.":"Compared with the default profile of a 0.2 mm nozzle, it has a smaller layer height, and results in almost invisible layer lines and higher printing quality, but longer printing time.",
 "Configuration can update now.":"A new configuration is available. Update now?",
 "Configuration file \"%1%\" was loaded, but some values were not recognized.":"The configuration file “%1%” was loaded, but some values were not recognized.",
 "Configuration package was loaded, but some values were not recognized.":"The configuration package was loaded, but some values were not recognized.",

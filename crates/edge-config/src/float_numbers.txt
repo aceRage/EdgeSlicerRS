@@ -29,6 +29,7 @@ brim_object_gap
 brim_width
 circle_compensation_manual_offset
 circle_compensation_speed
+consistent_layer_time_dip_min_wait
 consistent_layer_time_target
 consistent_layer_time_tolerance
 consistent_layer_time_tower_min_speed
@@ -109,6 +110,7 @@ filament_ironing_spacing
 filament_ironing_speed
 filament_loading_speed
 filament_loading_speed_start
+filament_max_print_speed
 filament_max_volumetric_speed
 filament_minimal_purge_on_wipe_tower
 filament_multitool_ramming_flow

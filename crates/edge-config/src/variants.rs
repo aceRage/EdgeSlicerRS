@@ -8,18 +8,18 @@
 //! BambuFlowSupport.cpp):
 //!
 //! - **Filament presets.** A filament preset holds one filament. Most of its
-//!   lists have one entry, but the 23 flow-variant settings
-//!   ([`FILAMENT_FLOW_VARIANT_KEYS`]: temperatures, flow ratio, volumetric
-//!   speed, fan speeds, the retraction overrides, ramming) may hold one entry
-//!   per flow variant, in the order `filament_flow_support` names them
+//!   lists have one entry, but the 39 flow-variant settings
+//!   ([`FILAMENT_FLOW_VARIANT_KEYS`]: temperatures, flow ratio, limits of
+//!   flow and speed, fan speeds, the retraction overrides, ramming, speeds
+//!   over overhangs) may hold one entry per flow variant, in the order `filament_flow_support` names them
 //!   (`["standard", "high_flow"]` on most of the U1's Snapmaker presets). A
 //!   Bambu preset says the same with `filament_extruder_variant`
 //!   (`["Direct Drive Standard", "Direct Drive High Flow", ...]`); when its
 //!   `filament_flow_support` is left as it was and it has two volumetric
 //!   speeds, the reference takes it as `["standard", "high_flow"]`
 //!   (`BambuFlowSupport::derive`, at preset load). Other lists may carry
-//!   further entries too (a Bambu preset's `filament_extruder_variant`,
-//!   `filament_ramming_travel_time`); nothing reads past the first.
+//!   further entries too (a Bambu preset's `filament_extruder_variant`);
+//!   nothing reads past the first.
 //! - **Which entry.** Each filament has a flow type, `filament_volume_type`
 //!   (one per filament, `standard` unless the person chose high flow;
 //!   standard past the list's end). A flow-variant setting is read at the
@@ -63,13 +63,17 @@ use std::collections::BTreeMap;
 use crate::{Settings, Value};
 
 /// PrintConfig.cpp `filament_flow_variant_options`.
-pub const FILAMENT_FLOW_VARIANT_KEYS: [&str; 23] = [
+pub const FILAMENT_FLOW_VARIANT_KEYS: [&str; 39] = [
     "filament_flow_ratio",
     "enable_pressure_advance",
     "pressure_advance",
     "nozzle_temperature_initial_layer",
     "nozzle_temperature",
     "filament_max_volumetric_speed",
+    "filament_max_print_speed",
+    "filament_adaptive_flow_table",
+    "filament_adaptive_volumetric_speed",
+    "volumetric_speed_coefficients",
     "fan_min_speed",
     "fan_max_speed",
     "additional_cooling_fan_speed",
@@ -87,6 +91,18 @@ pub const FILAMENT_FLOW_VARIANT_KEYS: [&str; 23] = [
     "filament_flush_temp",
     "filament_flush_temp_fast",
     "filament_cooling_before_tower",
+    "filament_ramming_travel_time",
+    "filament_ramming_travel_time_nc",
+    "filament_ramming_volumetric_speed",
+    "filament_ramming_volumetric_speed_nc",
+    "override_process_overhang_speed",
+    "filament_enable_overhang_speed",
+    "filament_overhang_1_4_speed",
+    "filament_overhang_2_4_speed",
+    "filament_overhang_3_4_speed",
+    "filament_overhang_4_4_speed",
+    "filament_overhang_totally_speed",
+    "filament_bridge_speed",
 ];
 
 /// PrintConfig.cpp `is_printer_extruder_variant_option`.
@@ -370,7 +386,9 @@ pub fn unpack_flow_variants(settings: &mut Settings, flows: &[Flow]) {
         let Some((_, Value::Many(packed))) = settings.iter().find(|(name, _)| *name == key) else {
             continue;
         };
-        if packed.is_empty() {
+        // As many as there are filaments is one for each already: saved
+        // before the setting had an entry per flow.
+        if packed.is_empty() || packed.len() == count {
             continue;
         }
         let packed = packed.clone();

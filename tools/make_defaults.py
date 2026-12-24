@@ -13,6 +13,7 @@ when a profile gives them (the printer's variant, the filament's vendor):
 those are learnt from a project in the reference's own tests and listed
 with a leading `?`, as known but without a default. So is a setting it
 takes from a project but writes into no G-code file (`never_written`).
+One it writes only when it is on has its default from here (`only_when_on`).
 Run this again
 whenever the `reference/EdgeSlicer` pin is moved.
 """
@@ -57,6 +58,12 @@ for line in block.splitlines():
     if key == "use_relative_e_distances":
         value = "1"
     found[key] = value
+# Left out of the file while it is off (GCode.cpp, "a job that never turns it
+# on keeps the config block it had"), so its default is given here.
+only_when_on = {"first_layer_infill_first": "0"}
+for key, value in only_when_on.items():
+    found.setdefault(key, value)
+found = dict(sorted(found.items()))
 lines = [f"{key} = {value}" if value else f"{key} =" for key, value in found.items()]
 listed = profiled.split("; CONFIG_BLOCK_START\n", 1)[1].split("; CONFIG_BLOCK_END", 1)[0]
 # Into the file it writes this one only where it is set (GCode.cpp

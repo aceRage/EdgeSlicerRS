@@ -24,9 +24,12 @@ process bridge_acceleration
 process bridge_angle
 process bridge_density
 process bridge_expansion_extra
+process bridge_fill_order
 process bridge_flow
+process bridge_global_fill
 process bridge_line_width
 process bridge_no_support
+process bridge_pattern
 process bridge_speed
 process brim_ears_detection_length
 process brim_ears_max_angle
@@ -55,6 +58,8 @@ process circle_compensation_manual_offset
 process combine_brims
 process consistent_layer_time
 process consistent_layer_time_auto_percentile
+process consistent_layer_time_dip
+process consistent_layer_time_dip_min_wait
 process consistent_layer_time_max_slowdown
 process consistent_layer_time_max_speedup
 process consistent_layer_time_max_time_increase
@@ -128,6 +133,7 @@ process fill_multiline
 process filter_out_gap_fill
 process fine_detail
 process fine_detail_speed
+process first_layer_infill_first
 process first_layer_travel_acceleration
 process first_layer_travel_jerk
 process flush_into_infill
@@ -611,6 +617,7 @@ filament eng_plate_temp_initial_layer
 filament fan_cooling_layer_time
 filament fan_max_speed
 filament fan_min_speed
+filament filament_adaptive_flow_table
 filament filament_adaptive_volumetric_speed
 filament filament_adhesiveness_category
 filament filament_bridge_speed
@@ -643,6 +650,7 @@ filament filament_is_support
 filament filament_loading_speed
 filament filament_loading_speed_start
 filament filament_long_retractions_when_cut
+filament filament_max_print_speed
 filament filament_max_volumetric_speed
 filament filament_metal_stickiness
 filament filament_minimal_purge_on_wipe_tower

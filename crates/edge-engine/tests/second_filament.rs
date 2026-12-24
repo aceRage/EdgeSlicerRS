@@ -298,6 +298,9 @@ fn on(key: &str) -> &'static str {
             r#"{"filament_adaptive_volumetric_speed": ["1", "1"], "slow_down_layer_time": ["1", "1"],
                 "volumetric_speed_coefficients": ["2 0 0 0 0 1", "2 0 0 0 0 1"]}"#
         }
+        "filament_adaptive_flow_table" => {
+            r#"{"filament_adaptive_volumetric_speed": ["1", "1"], "slow_down_layer_time": ["1", "1"]}"#
+        }
         "filament_retraction_distances_when_cut" => {
             r#"{"filament_long_retractions_when_cut": ["1", "1"]}"#
         }
@@ -357,6 +360,7 @@ fn values(key: &str) -> &'static [&'static str] {
         "filament_volume_type" => &["high_flow"],
         "filament_ramming_parameters" => &["60 100 3 3 3 3| 0.05 3 0.45 3"],
         "volumetric_speed_coefficients" => &["4 0 0 0 0 3"],
+        "filament_adaptive_flow_table" => &["0.1=1 0.3=3"],
         "filament_scarf_seam_type" => &["all", "external"],
         "filament_colour" | "default_filament_colour" => &["#102030"],
         "filament_bridge_speed"

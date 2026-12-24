@@ -222,12 +222,34 @@ fn walls_follow_the_configured_order_island_by_island() {
     let fill = [line((2.0, 2.0), (8.0, 2.0), Role::SolidInfill)];
     let infill_first = PrintSettings {
         infill_first: true,
+        first_layer_infill_first: true,
         ..basic()
     };
     let (text, _) = print(&one_layer(&loops[..2], &[0..2], &fill), &infill_first);
     assert_eq!(
         features(&text),
         ["Internal solid infill", "Inner wall", "Outer wall"]
+    );
+    // On the bed the walls go first all the same, unless it is asked for
+    // there too; the layer above has its fill first.
+    let above = PrintSettings {
+        first_layer_infill_first: false,
+        ..infill_first
+    };
+    let [bed] = one_layer(&loops[..2], &[0..2], &fill);
+    let [mut second] = one_layer(&loops[..2], &[0..2], &fill);
+    second.z = 0.4;
+    let (text, _) = print(&[bed, second], &above);
+    assert_eq!(
+        features(&text),
+        [
+            "Inner wall",
+            "Outer wall",
+            // Both layers' fill, one after the other.
+            "Internal solid infill",
+            "Inner wall",
+            "Outer wall"
+        ]
     );
 }
 
@@ -681,6 +703,7 @@ fn walls_over_air_are_laid_ahead_of_their_islands_loops() {
 
     let infill_first = PrintSettings {
         infill_first: true,
+        first_layer_infill_first: true,
         ..basic()
     };
     let (text, _) = print(&one_layer(&loops[..2], &[0..2], &fill[..3]), &infill_first);
@@ -1034,6 +1057,7 @@ fn an_island_is_finished_before_the_next_is_begun() {
     // With the fill first, it still goes island by island.
     let first = PrintSettings {
         infill_first: true,
+        first_layer_infill_first: true,
         ..basic()
     };
     let (text, _) = print(&one_layer(&loops, &[0..1, 1..2], &fill), &first);

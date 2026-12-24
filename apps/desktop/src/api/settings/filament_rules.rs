@@ -124,15 +124,6 @@ const RETRACTION: [&str; 19] = [
     "filament_retract_restart_extra_toolchange",
 ];
 
-/// Whether the coefficients are a fit: six numbers, not all 0
-/// (PrintConfig.cpp `parse_volumetric_speed_coefficients`).
-fn is_fit(coefficients: &str) -> bool {
-    let numbers: Option<Vec<f64>> = (coefficients.split_whitespace())
-        .map(|word| word.parse().ok().filter(|number: &f64| number.is_finite()))
-        .collect();
-    numbers.is_some_and(|fit| fit.len() == 6 && fit.iter().any(|number| *number != 0.0))
-}
-
 /// The rules for filament `index` (from 0), with the settings a slice
 /// would be given (`settled`, over the reference's defaults). Also the
 /// labels the rules give lines, by the first option on the line.
@@ -211,11 +202,10 @@ pub(super) fn toggles(settled: &Settings, index: usize) -> (Toggles, BTreeMap<St
     // "Filament"
     let pa = f.on("enable_pressure_advance");
     t.field("pressure_advance", pa);
-    // Needs a calibrated fit; one that is on can always be turned off.
-    t.field(
-        "filament_adaptive_volumetric_speed",
-        f.on("filament_adaptive_volumetric_speed")
-            || is_fit(f.own("volumetric_speed_coefficients")),
+    // The flow by layer height shows while it limits anything.
+    t.line(
+        "filament_adaptive_flow_table",
+        f.on("filament_adaptive_volumetric_speed"),
     );
     let support_multi_bed_types = is_bbl_printer || f.printer_on("support_multi_bed_types");
     let model = f.printer("printer_model");
@@ -474,18 +464,11 @@ mod tests {
     #[test]
     fn rows_of_the_newer_settings() {
         let rules = |json: &str| with(json, 0).0;
-        // Needs a calibrated fit; one that is on can be turned off.
-        let key = "filament_adaptive_volumetric_speed";
-        assert!(rules("{}").off(key));
-        for (fit, usable) in [
-            ("0 0 0 0 0 0", false),
-            ("1 2 3 4 5", false),
-            ("1 2 3 4 5 6", true),
-        ] {
-            let json = format!(r#"{{"volumetric_speed_coefficients": ["{fit}"]}}"#);
-            assert_eq!(rules(&json).off(key), !usable, "{fit}");
-        }
-        assert!(!rules(r#"{"filament_adaptive_volumetric_speed": ["1"]}"#).off(key));
+        // The flow by layer height, a table of its own: shown while on.
+        let table = "filament_adaptive_flow_table";
+        assert!(rules("{}").hidden(table));
+        assert!(!rules("{}").off("filament_adaptive_volumetric_speed"));
+        assert!(!rules(r#"{"filament_adaptive_volumetric_speed": ["1"]}"#).hidden(table));
         // A toolchange can retract where the filament does not.
         let still = rules(r#"{"filament_retraction_length": ["0"]}"#);
         assert!(still.off("filament_z_hop") && !still.off("filament_retract_length_toolchange"));

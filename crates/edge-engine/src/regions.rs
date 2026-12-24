@@ -273,7 +273,7 @@ pub const OBJECT_KEYS: [&str; 237] = [
 /// The settings of the reference's `PrintRegionConfig` (PrintConfig.hpp),
 /// which an object, a part, a modifier or a height range may set, in order
 /// of name.
-pub const REGION_KEYS: [&str; 214] = [
+pub const REGION_KEYS: [&str; 218] = [
     "adaptive_infill_gradient",
     "adaptive_infill_interior_density",
     "adaptive_infill_mode",
@@ -295,8 +295,11 @@ pub const REGION_KEYS: [&str; 214] = [
     "bridge_angle",
     "bridge_density",
     "bridge_expansion_extra",
+    "bridge_fill_order",
     "bridge_flow",
+    "bridge_global_fill",
     "bridge_line_width",
+    "bridge_pattern",
     "bridge_speed",
     "center_of_surface_pattern",
     "counterbore_hole_bridging",
@@ -315,6 +318,7 @@ pub const REGION_KEYS: [&str; 214] = [
     "filter_out_gap_fill",
     "fine_detail",
     "fine_detail_speed",
+    "first_layer_infill_first",
     "fuzzy_skin",
     "fuzzy_skin_first_layer",
     "fuzzy_skin_layers_between_ripple_offset",
@@ -727,7 +731,7 @@ const LANDED_BY_REGION: [&str; 3] = [
 /// its walls and fill (`edge_gcode::Layer::region`): how fast, how hard
 /// and with how much plastic each line is laid, and in what order an
 /// island's walls and fill come.
-const WRITTEN_BY_REGION: [&str; 53] = [
+const WRITTEN_BY_REGION: [&str; 54] = [
     // Object-level: how hard a line may be started and turned, on the
     // first layer too, how the nozzle travels, and whether a round
     // hole's wall is closed with a scarf.
@@ -784,6 +788,7 @@ const WRITTEN_BY_REGION: [&str; 53] = [
     "internal_bridge_flow",
     "wall_sequence",
     "is_infill_first",
+    "first_layer_infill_first",
 ];
 
 /// The settings of the stages worked out region by region.
@@ -1865,10 +1870,11 @@ fn all_alike(keys: &[&str], a: &Settings, b: &Settings) -> bool {
 /// round both at once (Layer.cpp `Layer::is_perimeter_compatible`). The
 /// filaments of the walls are among it too ([`wall_groups`]). Fuzzy skin
 /// is not: each piece of the walls is fuzzed by its own region's.
-const PERIMETER_KEYS: [&str; 43] = [
+const PERIMETER_KEYS: [&str; 44] = [
     "wall_loops",
     "wall_sequence",
     "is_infill_first",
+    "first_layer_infill_first",
     "inner_wall_speed",
     "outer_wall_speed",
     "over_support_surfaces",
@@ -4134,13 +4140,18 @@ pub(crate) mod tests {
             keys
         };
         // An object's settings are in two classes, the second derived from
-        // the first (macro nesting in the reference's Windows compiler).
+        // the first (macro nesting in the reference's Windows compiler), and
+        // so are a region's.
         assert!(header.contains("PrintObjectConfig,\n    (PrintObjectOverflowConfig),"));
         let mut object = declared("PrintObjectOverflowConfig");
         object.extend(declared("PrintObjectConfig"));
         object.sort();
         assert_eq!(object, OBJECT_KEYS);
-        assert_eq!(declared("PrintRegionConfig"), REGION_KEYS);
+        assert!(header.contains("PrintRegionConfig,\n    (PrintRegionOverflowConfig),"));
+        let mut region = declared("PrintRegionOverflowConfig");
+        region.extend(declared("PrintRegionConfig"));
+        region.sort();
+        assert_eq!(region, REGION_KEYS);
     }
 
     #[test]

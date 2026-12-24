@@ -6132,7 +6132,7 @@ impl Writer<'_> {
             // A bed-slinger's timelapse picture, once the first island
             // with fill has its walls (GCode.cpp `process_layer`).
             let pictured = picture && !self.state.pictured && !rest.is_empty();
-            if self.settings.infill_first {
+            if self.fill_first() {
                 if pictured {
                     self.pass_picture(layer)?;
                 }
@@ -6141,7 +6141,7 @@ impl Writer<'_> {
             self.lines(&over_air, layer.shelter)?;
             self.walls(layer, &layer.islands[island], held.as_ref(), false)?;
             self.lines(&with_walls, layer.shelter)?;
-            if !self.settings.infill_first {
+            if !self.fill_first() {
                 if pictured {
                     self.pass_picture(layer)?;
                 }
@@ -6218,6 +6218,15 @@ impl Writer<'_> {
         ))
     }
 
+    /// Whether the fill of the part's islands goes before their walls: with
+    /// `is_infill_first`, but on the bed only with `first_layer_infill_first`
+    /// too, since walls laid first stick better (GCode.cpp
+    /// `extrude_perimeters`).
+    fn fill_first(&self) -> bool {
+        let s = self.settings;
+        s.infill_first && (!self.state.first_layer || s.first_layer_infill_first)
+    }
+
     /// One island's walls in the configured order. With `held`, the loops
     /// over air go after the rest, innermost first, and those that wait
     /// for the fill are left out, or with `after_fill` are all that is laid.
@@ -6278,7 +6287,7 @@ impl Writer<'_> {
         // `defer_unsupported_loops`, after the wall order is settled).
         if let Some(held) = held {
             order = unsupported::reorder(own, order, held);
-            let hold = !s.infill_first;
+            let hold = !self.fill_first();
             order.retain(|&at| !hold || held.after_fill[at] == after_fill);
         }
         let walls: Vec<&ExtrusionLoop> = order.into_iter().map(|at| &own[at]).collect();

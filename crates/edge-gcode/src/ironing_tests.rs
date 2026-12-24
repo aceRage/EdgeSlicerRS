@@ -266,6 +266,7 @@ fn ironing_comes_last_in_its_island_whatever_the_order_of_walls_and_fill() {
     );
     let infill_first = PrintSettings {
         infill_first: true,
+        first_layer_infill_first: true,
         ..basic()
     };
     assert_eq!(
