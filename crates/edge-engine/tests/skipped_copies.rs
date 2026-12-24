@@ -412,6 +412,25 @@ fn by_object_on_two_nozzles_each_finds_its_filament_as_it_is_written_for() {
     }
 }
 
+/// The order set for a range of layers is each copy's own, and holds from
+/// its own second layer on whatever filament the last one ended in.
+#[test]
+fn by_object_each_copy_keeps_the_order_set_for_its_layers() {
+    let changes = |set: &str| {
+        let set = format!(r#"{{{PLAIN_CHANGE}, "print_sequence": "by object"{set}}}"#);
+        let text = gcode(&X1C, &[(1, 2, 1.0), (1, 2, 1.0), (1, 2, 1.0)], 10.0, &set);
+        (lines(&text).iter())
+            .filter(|line| line.code.starts_with("M620 S"))
+            .count()
+    };
+    // Five layers a copy: each begins with the filament in hand, one change
+    // a layer. In 2, 1 from the second on, the third to the fifth take up
+    // both.
+    let set = r#", "other_layers_print_sequence": ["2", "100", "2", "1"],
+        "other_layers_print_sequence_nums": "1""#;
+    assert_eq!(changes(set), changes("") + 3 * 3);
+}
+
 #[test]
 fn a_skipped_copy_leaves_the_others_their_fans() {
     // Tall enough for sparse fill with a bridge over it, which raises the
