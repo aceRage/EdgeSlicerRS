@@ -12,7 +12,9 @@
 //! layer of the copy ([`Fixed`]). The skirt goes with the first
 //! copy, which the reference prints it with (GCode.cpp
 //! `m_skirt_group_done`). A copy's support and brim go with its first
-//! filament on the layer, whichever filament began the plate's layer.
+//! filament on the layer, whichever filament began the plate's layer; a
+//! brim in a filament chosen for it (`brim_filament_id`) with that
+//! filament's turn (GCode.cpp `generate_object_brim`).
 
 use std::ops::Range;
 
@@ -77,8 +79,10 @@ impl Split {
     /// the support lines of each entry are its filament's to lay, but for
     /// those any will do for, which go with a turn the copy has;
     /// otherwise all of a copy's go with its first turn on a layer.
-    /// `fixed` has the orders set for layers, counted for each copy from
+    /// `brim_chosen` says whether a copy's brim is its entry's filament's to
+    /// lay. `fixed` has the orders set for layers, counted for each copy from
     /// its own first.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         base: &[Layer<'_>],
         layer_of: &[usize],
@@ -86,6 +90,7 @@ impl Split {
         copies: &[ObjectLabel],
         profiles: &[&LayerProfiles],
         supports_apart: Option<Suits<'_>>,
+        brim_chosen: &dyn Fn(usize) -> bool,
         fixed: &Fixed,
     ) -> Self {
         let shares: Vec<CopyShares> = base
@@ -116,6 +121,7 @@ impl Split {
                 let mut any: Vec<(usize, usize)> = Vec::new();
                 for entry in range.clone() {
                     let (layer, share) = (&base[entry], &shares[entry]);
+                    let mut brim = Vec::new();
                     for (lp, owner) in layer.around.iter().zip(&share.around) {
                         let ours = match owner.or_else(|| skirt_of(copies, lp)) {
                             Some(owner) => owner == copy,
@@ -123,7 +129,9 @@ impl Split {
                             // with the first copy.
                             None => run == 0,
                         };
-                        if ours {
+                        if ours && lp.role == Role::Brim && brim_chosen(copy) {
+                            brim.push(lp.clone());
+                        } else if ours {
                             around.push(lp.clone());
                         }
                     }
@@ -175,10 +183,11 @@ impl Split {
                                 .push(profile.paths.get(at).cloned().flatten());
                         }
                     }
-                    if !loops.is_empty() || !paths.is_empty() || !held_up.is_empty() {
+                    let lays = !loops.is_empty() || !paths.is_empty() || !held_up.is_empty();
+                    if lays || !brim.is_empty() {
                         on_layer.push(Kept {
                             entry,
-                            around: Vec::new(),
+                            around: brim,
                             support: held_up,
                             support_own: held_own,
                             loops,
@@ -220,7 +229,7 @@ impl Split {
                     on_layer.rotate_left(first);
                 }
                 own_layer += 1;
-                on_layer[0].around = around;
+                on_layer[0].around.splice(0..0, around);
                 match supports_apart {
                     None => {
                         on_layer[0].support = lines;

@@ -1109,8 +1109,8 @@ Working:
   filament named; without it each object's brim goes with the first
   filament that prints the object, a line of brim being the object's whose
   outline it lies along: one may stand in another's hole. Printing object
-  by object, a brim
-  filament is noted and not followed. Features may print from nozzles of
+  by object it is laid in the chosen filament's turn on its own object's
+  first layer. Features may print from nozzles of
   two sizes, 0.4 mm walls round 0.8 mm sparse fill
   (`crates/edge-engine/src/nozzle_features.rs`): each line as wide as its
   own nozzle's process has it, each setting from the nozzle that prints
