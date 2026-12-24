@@ -774,11 +774,19 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         &overrides,
     )?;
     if let Some(arranged) = &opened.arranged {
-        println!(
-            "arranged on the bed as the reference's command line arranges a model without plates ({} plate{}; --arrange 0 leaves it as the file has it)",
-            arranged.plates,
-            if arranged.plates == 1 { "" } else { "s" }
-        );
+        if arranged.plate_alone && args.arrange == 1 {
+            println!("the plate arranged as the reference's command line arranges one");
+        } else if arranged.plate_alone {
+            println!(
+                "the plate arranged again: it prints by object, and this printer's head needs other room than the one the project was made for (--arrange 0 leaves it as the file has it)"
+            );
+        } else {
+            println!(
+                "arranged on the bed as the reference's command line arranges a model without plates ({} plate{}; --arrange 0 leaves it as the file has it)",
+                arranged.plates,
+                if arranged.plates == 1 { "" } else { "s" }
+            );
+        }
         for name in &arranged.unplaced {
             println!("  fits no plate, not sliced: {name}");
         }

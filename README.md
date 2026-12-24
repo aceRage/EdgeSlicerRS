@@ -64,6 +64,9 @@ cargo run --release -p edge-cli -- preset Snapmaker process "0.20mm Standard @Sn
 # command line does; --arrange 0 leaves it where the file has it (--arrange takes the reference's
 # 0 off, 1 on, else as it decides). The pile goes where the printer would rather have it
 # (best_object_pos, the H2D's 0.3x0.5, the A1 mini's 0.7x0.5).
+# --arrange 1 on a project with plates of its own arranges the plate that is sliced and leaves the
+# others; a plate printed by object is arranged by itself when the printer chosen has a head that
+# needs other room than the one the project was made for.
 # A project arranged as the reference's Arrange does (every plate, or --plate N), saved, and where
 # everything stands written as JSON, to compare with the reference's --arrange 1 --export-3mf
 cargo run --release -p edge-cli -- arrange reference/EdgeSlicer/tests/mcbrim_test.3mf --out arranged.3mf --layout arranged.json
@@ -1951,6 +1954,27 @@ Known gap: typed settings (values are text until a stage needs them).
   stands inside a Bambu tower of plain rectangles; plates with a variable layer
   height are checked too; and two parts that overlap with all their edges in
   line, whose walls only lie on one another, are found.
+- Arranging a project's plate before slicing it
+  (`crates/edge-engine/src/arrange_to_slice.rs`, for Snapmaker_Orca.cpp
+  l.5327 and l.5784): `--arrange 1` sets out the plate that is sliced, locked
+  or not, and leaves the others. The prime tower stays where the plate has it,
+  or as near as leaves 15 mm to the bed's edges, and the parts go round it.
+  What does not fit is refused in the reference's words, with the names of
+  what is left over. Without `--arrange`, a plate printed by object is
+  arranged when the printer it is sliced for has a wider head, or a rod or lid
+  at another height, than the project's, on a bed of the same size. Room for
+  supports is kept as there (5 mm more for normal, 23 for tree supports,
+  where something would be supported); for a raft or a brim round it neither
+  keeps any, so a plate of parts on rafts can be refused for crossing paths
+  right after. The parts of 25 plates on the U1 (by layer, by object, with
+  towers, supports, brims, skirts, a second plate) stand to 0.01 mm where the
+  reference puts them, but on four: with the tower turned off it keeps
+  the tower's ground all the same, and round a tower with ribs too little
+  (30 mm for 31.3 mm), which is not followed; and on two its search ends at a
+  place for the second part that it scores worse itself (0.209 against 0.200
+  here, where less is better). Why it misses the better one is not known. A
+  tower is sized by the finest layers on the plate, without what objects of
+  different layer heights add to it.
 - Layers an object has nothing on (`crates/edge-engine/src/empty_layers.rs`,
   for GCode.cpp `collect_layers_to_print`). An object that gets no line on
   its first layer, nor a support or raft there, is refused in the app and on

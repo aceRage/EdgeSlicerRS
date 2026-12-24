@@ -4,7 +4,8 @@
 //! has no plates the reference trusts, so before slicing it arranges
 //! everything on the bed (Snapmaker_Orca.cpp l.2386 and l.2512 set
 //! `need_arrange`; l.5394 arranges). A project of its own kind is sliced
-//! where it stands, unless arranging is asked for.
+//! where it stands, unless arranging is asked for: then the plate that is
+//! sliced is arranged and the others are left.
 
 use std::{
     path::Path,
@@ -23,14 +24,16 @@ use crate::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Arrange {
     /// What the reference does by itself: arrange a model that is not a
-    /// project of its own kind.
+    /// project of its own kind, and the plate of a project printed by
+    /// object that is sliced for a printer whose head needs other room
+    /// than the one it was made for (l.5327).
     #[default]
     Auto,
     /// Never: everything stands where the file has it.
     Off,
-    /// Always. Only a model that is arranged anyway is taken: arranging a
-    /// project's plate before slicing it (the reference's "only arrange
-    /// current plate", l.5583) is not done here.
+    /// Always: a project of its own kind the plate that is sliced alone
+    /// (the reference's "only arrange current plate", l.5784), any other
+    /// model as [`Self::Auto`] does.
     On,
 }
 
@@ -66,6 +69,8 @@ pub struct ArrangedToSlice {
     pub took: Duration,
     /// How many plates the objects are on now.
     pub plates: usize,
+    /// Whether only the plate that is sliced was arranged, a project's.
+    pub plate_alone: bool,
     /// The objects no plate could hold, put beside the plates: not sliced.
     pub unplaced: Vec<String>,
     /// The objects with no size, left where they were.
@@ -91,15 +96,7 @@ pub fn open_to_slice(
     };
     let arranging = match arrange {
         Arrange::Off => false,
-        Arrange::Auto => !own_kind,
-        Arrange::On if own_kind => {
-            return Err(format!(
-                "{}: arranging a project's plate before slicing it (--arrange 1 on a project with \
-                 its own plates) is not done yet; no G-code was written",
-                path.display()
-            )
-            .into());
-        }
+        Arrange::Auto => !own_kind || for_another_head(&opened, plate, chosen, overrides)?,
         Arrange::On => true,
     };
     let started = Instant::now();
@@ -125,10 +122,22 @@ pub fn open_to_slice(
             model: None,
         });
     };
+    // A project's plate, when it has any; else everything on new plates.
+    let (opened, one) = match own_kind {
+        true => {
+            let opened = take_plate(opened, plate)?;
+            let one = opened.plate().map(|(id, _)| id);
+            (opened, one)
+        }
+        false => (opened, None),
+    };
     let mut model = Model::from(opened);
-    let arranged = model.arrange_as_command_line(&bed, &settings)?;
+    let arranged = match one {
+        Some(id) => model.arrange_plate_as_command_line(&bed, &settings, id)?,
+        None => model.arrange_as_command_line(&bed, &settings)?,
+    };
     let took = started.elapsed();
-    let id = plate.unwrap_or(1);
+    let id = one.or(plate).unwrap_or(1);
     let loaded = model.place(Some(id)).map_err(|err| -> Failure {
         match arranged.unplaced.as_slice() {
             [] => err,
@@ -141,11 +150,38 @@ pub fn open_to_slice(
         arranged: Some(ArrangedToSlice {
             took,
             plates: model.plates().len(),
+            plate_alone: one.is_some(),
             unplaced: arranged.unplaced,
             zero_size: arranged.zero_size,
         }),
         model: Some(model),
     })
+}
+
+/// Whether the plate prints by object and the printer it is sliced for
+/// keeps other clearances than the project's own
+/// ([`crate::model::arrange::clearances_changed`]).
+fn for_another_head(
+    opened: &Opened,
+    plate: Option<u32>,
+    chosen: &Chosen,
+    overrides: &Overrides,
+) -> Result<bool, Failure> {
+    let (Some(own), Held::Project { project, .. }) = (opened.settings(), &opened.held) else {
+        return Ok(false);
+    };
+    let Some(at) = load::plate_of(&opened.path, project, plate)? else {
+        return Ok(false);
+    };
+    let filaments = opened.filaments().into_iter().max().unwrap_or(1);
+    let block = crate::followed::block(Some(own), filaments);
+    let sliced = crate::prepare(block, chosen, overrides)?.settings;
+    let of_plate = load::plate_settings(project.plates[at].kept.as_deref());
+    let by_object = match of_plate.text("print_sequence") {
+        Some(sequence) => sequence == "by object",
+        None => crate::sequential::by_object(&sliced),
+    };
+    Ok(by_object && crate::model::arrange::clearances_changed(own, &sliced))
 }
 
 /// The file opened for plate `plate`, as [`crate::open`] takes it.
