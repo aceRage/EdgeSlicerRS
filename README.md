@@ -2754,7 +2754,11 @@ a person's own process inherits. Single settings of one nozzle's process
 (`nozzle_process_edits`; the nozzle's page in the desktop app's Process
 section, `--nozzle-set T2 wall_loops=4` on the command line) lie over that,
 with nozzles of one size over the plate's process: speeds, line widths, and
-what walls, shells, infill and ironing are laid by. On a printer that shares
+what walls, shells, infill and ironing are laid by, how far bridges over
+infill are run out, Z contouring, and the width of supports in a filament of
+that nozzle chosen for them (`support_filament`; for others it is a note).
+What an object, a part, a range or a modifier sets goes before them, also
+where it is what the plate has. On a printer that shares
 its filaments out while slicing they are not used, and that is said. Two
 flaws of the reference are left out: its window writes the right nozzle's
 speeds where its slice does not read them, and any change moves an H2D's
@@ -2859,7 +2863,10 @@ over the gap to the part move up into it. Woven layers
 (`support_interface_interlock`) are laid one by one and are in no slab, as
 in the reference; both kinds of stripe are on the grid of the widest
 nozzle's lines, and the finer nozzle lays as many lines as fill its stripes
-(there one to each of the wider's, unless both are 0.42 mm as they come). A
+(there one to each of the wider's, unless both are 0.42 mm as they come). No
+stripe takes a flush (`flush_into_support`), so that each stays in its own
+filament; the reference lays all of a woven layer in the interface's where
+the body's filament is not on the layer. A
 contact's loop (`support_interface_loop_pattern`) is as high and wide as
 the slab it is laid with. With each nozzle laying every layer, and no filament chosen, supports are laid as
 on a plate of one size, at the first nozzle's width by the tool in hand.
