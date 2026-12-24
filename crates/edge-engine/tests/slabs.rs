@@ -1048,38 +1048,105 @@ fn a_skirt_beside_slabs_goes_up_with_the_finer_nozzle() {
     assert!(layers.iter().all(|(_, width, _)| *width == 0.5));
 }
 
-/// A skirt that goes on above the finer nozzle's part, and lines round the
-/// parts of a plate printed object by object, are refused by name.
+/// Above the finer nozzle's part, ten layers high, the larger lays the
+/// skirt in its slabs, one line of 0.82 mm over two of 0.5; the reference
+/// goes on with those of 0.82 mm all the way, whichever nozzle lays them.
 #[test]
-fn skirts_the_finer_nozzle_cannot_lay_are_refused() {
+fn a_skirt_goes_on_above_the_finer_nozzles_part() {
     let dir = tempfile::tempdir().unwrap();
-    let model = two_blocks(dir.path(), 3.0, true);
-    let set = r#"{"skirt_loops": "1", "skirt_height": "12", "brim_type": "no_brim"}"#;
-    assert!(sliced(&model, set).is_ok());
-    // The finer nozzle's part is ten layers high.
-    let said = sliced(&blocks(dir.path(), [140.0, 170.0], [3.0, 2.0], true), set).unwrap_err();
-    assert!(
-        said.contains("skirt_height") && said.contains("layer 11 "),
-        "{said}"
-    );
-    let shield = r#"{"skirt_loops": "1", "draft_shield": "enabled", "brim_type": "no_brim"}"#;
-    let said = sliced(
-        &blocks(dir.path(), [140.0, 170.0], [3.0, 2.0], true),
-        shield,
-    )
-    .unwrap_err();
-    assert!(
-        said.contains("draft_shield") && said.contains("layer 11 "),
-        "{said}"
-    );
-    // A 0.6 mm nozzle held to 0.28 mm lays no slabs, which are refused
-    // object by object before this is.
-    let set = r#"{"nozzle_diameter": ["0.4", "0.6"], "max_layer_height": ["0.28", "0.28"],
-        "print_sequence": "by object", "brim_type": "outer_only", "brim_width": "3"}"#;
-    let model = blocks(dir.path(), [80.0, 220.0], [3.0, 3.0], true);
-    let said = sliced(&model, set).unwrap_err();
-    assert!(said.contains("a brim or skirt"), "{said}");
-    assert!(said.contains("object by object"), "{said}");
+    let model = blocks(dir.path(), [140.0, 170.0], [3.0, 2.0], true);
+    for high in [
+        r#""skirt_height": "13""#,
+        r#""skirt_height": "1", "draft_shield": "enabled""#,
+    ] {
+        let set = format!(r#"{{"skirt_loops": "2", {high}, "brim_type": "no_brim"}}"#);
+        let text = sliced(&model, &set).unwrap();
+        let fine = lines_of(&text, 1, "Skirt");
+        assert_eq!(fine.len(), 10, "{fine:?}");
+        assert!(fine.iter().all(|(_, width, _)| *width == 0.5));
+        // The rest of the slab from 1.8 to 2.2 mm, and whole ones.
+        let wide = lines_of(&text, 0, "Skirt");
+        let count = if high.contains("shield") { 3 } else { 2 };
+        let layers: Vec<_> = wide
+            .iter()
+            .map(|(layer, width, _)| (*layer, *width))
+            .collect();
+        assert_eq!(layers, [(11, 0.82), (12, 0.82), (13, 0.82)][..count]);
+        // (0.82 - 0.2146 h) h for each mm, 0.2 and 0.4 mm high.
+        let more = wide[1].2 / wide[0].2;
+        assert!((more - 1.8894).abs() < 0.01, "{more}");
+    }
+}
+
+/// Each object's own skirt, layer by layer and object by object, is laid by
+/// its nozzle at its width, and so is its brim; the reference lays all of
+/// them 0.82 mm wide, and layer by layer both skirts from the 0.8.
+#[test]
+fn each_nozzle_lays_the_skirt_round_its_own_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = blocks(dir.path(), [60.0, 230.0], [3.0, 3.0], true);
+    let fed = |lines: &[(usize, f64, f64)]| lines.iter().map(|line| line.2).sum::<f64>();
+    let mut before: Option<[Vec<(f64, f64)>; 2]> = None;
+    for order in ["by layer", "by object"] {
+        let set = format!(
+            r#"{{"skirt_type": "perobject", "skirt_loops": "2", "skirt_height": "3",
+                "brim_type": "outer_only", "brim_width": "3", "print_sequence": "{order}"}}"#
+        );
+        let text = sliced(&model, &set).unwrap();
+        let both = [(0, 0.82), (1, 0.5)].map(|(tool, width)| {
+            let (skirt, brim) = (
+                lines_of(&text, tool, "Skirt"),
+                lines_of(&text, tool, "Brim"),
+            );
+            assert!(
+                (skirt.iter().chain(&brim)).all(|line| line.1 == width),
+                "{order}: {skirt:?} {brim:?}"
+            );
+            assert_eq!(brim.len(), 1, "{order}");
+            // Three of a copy's own layers, slabs among them, object by
+            // object; the slab up to the plate's third layer by layer.
+            let slabs = tool == 0 && order == "by layer";
+            assert_eq!(skirt.len(), if slabs { 2 } else { 3 }, "{order}");
+            (fed(&brim), fed(&skirt))
+        });
+        assert!(
+            (both[0].0 > 10.0) && (both[1].0 > 15.0),
+            "{order}: {both:?}"
+        );
+        // The parts themselves are laid the same either way.
+        let parts = [0, 1].map(|tool| {
+            laid(&text, tool)
+                .iter()
+                .map(|at| (at.0, at.1))
+                .collect::<Vec<_>>()
+        });
+        match &before {
+            Some(before) => assert_eq!(before, &parts),
+            None => before = Some(parts),
+        }
+    }
+}
+
+/// An object from both nozzles whose brim goes to the filament of the
+/// nearest wall: each half is as wide as its own nozzle lays, and as much
+/// is laid round the one as round the other; the reference lays both
+/// halves 0.82 mm wide.
+#[test]
+fn a_brim_by_the_nearest_wall_is_as_wide_as_each_nozzle_lays() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = blocks(dir.path(), [140.0, 160.0], [3.0, 3.0], false);
+    let set = r#"{"brim_type": "outer_only", "brim_width": "5",
+        "brim_filament_source": "nearest_wall"}"#;
+    let text = sliced(&model, set).unwrap();
+    let brims = [(0, 0.82), (1, 0.5)].map(|(tool, width)| {
+        let brim = lines_of(&text, tool, "Brim");
+        assert!(
+            !brim.is_empty() && brim.iter().all(|line| line.1 == width),
+            "{brim:?}"
+        );
+        brim.iter().map(|line| line.2).sum::<f64>()
+    });
+    assert!((brims[0] / brims[1] - 1.0).abs() < 0.12, "{brims:?}");
 }
 
 /// What supports there are on each layer: the tool, whether they are dense,

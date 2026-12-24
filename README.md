@@ -1993,7 +1993,7 @@ Known gap: typed settings (values are text until a stage needs them).
   one, as the head would have to pass over it. The skirts of a layer are
   laid at the start of the first filament that prints any of their objects
   there, like the brims, where the reference lays each just before its
-  object. Refused still: a skirt round each object on nozzles of two sizes.
+  object.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
@@ -3228,15 +3228,26 @@ tower stays at the finest nozzle's width there. With both nozzles on the bed
 and a first layer too thin for the larger the reference lays that nozzle's
 first layers as one slab; here they are printed as they are, with a note.
 On a plate of two sizes each object's brim is as wide as the nozzle that
-lays it asks, off the brims beside it, and the skirt as the one it is laid
-from (`crates/edge-engine/src/brim_widths.rs`); a skirt of several layers
+lays it asks, off the brims beside it, and every skirt as the one it is laid
+from (`crates/edge-engine/src/brim_widths.rs`, `skirt_nozzles.rs`), round
+everything or round each object, layer by layer and object by object; a
+skirt of several layers
 is laid from the finest nozzle on the first layer, all the way up, and so
-is a draft shield. An object in a hole of one of the other nozzle has its
-brim there too. The reference cuts all brims for the first object's
-nozzle and the skirt for
-filament 1's, whichever lays them. Refused by name: a skirt on a layer that
-nozzle does not print on, brim or skirt object by object, and
-`brim_filament_source` "nearest_wall" round an object that prints from both.
+is a draft shield. On a layer that nozzle does not print on (above its
+part, or beside slabs of the larger alone) the finest that does and can lay
+the height goes on, with as many lines of its own width as fill the strip
+beneath; a skirt no nozzle there could lay is refused by name. An object
+printed from both whose brim goes by the nearest wall
+(`brim_filament_source`) has it cut once for each width, and each filament
+takes its share of its own. An object in a hole of one of the other nozzle
+has its brim there too. The reference cuts all brims for the first object's
+nozzle and all skirts for filament 1's, whichever lays them, a 0.5 mm line
+from a 0.8 mm nozzle and a 0.82 mm one from a 0.4 among them, and layer by
+layer lays the skirts of all objects from the first. On 44 plates of a U1
+with 0.4 + 0.6 and 0.8 + 0.4 mm nozzles (skirts of 1 and 3 layers and
+shields, together and round each, brims, both orders of printing)
+each tool's plastic in the parts, the layers and the tool changes are the
+reference's.
 A filament pinned to a rack nozzle of another size prints the same way,
 with a process of that size (the reference's size tools, "T2:0.6").
 Where the larger nozzle takes several layers at a time (0.4 + 0.8 mm at
@@ -3335,8 +3346,7 @@ first region, say which bridges over sparse fill the finer one leaves out.
 Refused by name with such slabs, until they are
 done: a prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
-slabs too), a rotation template for the fill, printing
-object by object, spiral vase, Z contouring, ironing, counterbore bridging,
+slabs too), a rotation template for the fill, spiral vase, Z contouring, ironing, counterbore bridging,
 and a first layer too thin for the larger nozzle. Refused
 there too: an automatic filament map with a rack, filaments of one rack on
 nozzles of two sizes (the H2C's firmware refuses that change; the reference

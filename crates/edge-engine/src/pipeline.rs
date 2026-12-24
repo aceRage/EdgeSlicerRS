@@ -284,6 +284,9 @@ pub struct Sliced {
     /// the first entry of the layer that prints any of what the skirt goes
     /// round; empty with one skirt round everything.
     pub(crate) own_skirts: Vec<Vec<ExtrusionLoop>>,
+    /// Whether each was cut for the nozzle of its turn, on nozzles of two
+    /// sizes.
+    pub(crate) skirts_apart: bool,
     /// The brim shared out among the filaments by the wall it lies
     /// nearest (`brim_filament_source` "nearest_wall"), each piece with
     /// its filament by number from 1; None where each brim goes to the
@@ -2731,10 +2734,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             };
             let on = |key: &str| settings.flag(key).ok().flatten() == Some(true);
             for (is, what) in [
-                (
-                    crate::sequential::by_object(settings),
-                    "printing object by object",
-                ),
                 // The reference lays that tower in slabs too (Print.cpp
                 // `slab_tower`), as it does over a slab on the bed, which is
                 // refused below. Every other stands on the finer nozzle's
@@ -6966,12 +6965,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .collect();
 
     // Skirt and brim, per layer, in the order they are printed.
-    let beside = &outlines[..layers.len().min(adhesion.skirt_layers(layers.len()).max(1))];
-    let supports_beside: Vec<&[ExtrusionPath]> = supports
-        .iter()
-        .take(beside.len())
-        .map(Vec::as_slice)
-        .collect();
     // The prime tower's ground, brim included: no brim is laid on it,
     // and the skirt goes round it.
     let square = |[min_x, min_y, max_x, max_y]: [f64; 4]| {
@@ -7027,6 +7020,97 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let layer_by_layer = sequence.is_none();
     let bounds = footprint_bounds(&footprints);
     let starts = (orders.first()).and_then(|order| Some(used[*order.first()?]));
+    // The objects' places in the order the file labels their copies in.
+    let mut labelled: Vec<usize> = (0..own_brims.len()).collect();
+    if instance_labels.len() == labelled.len() {
+        labelled.sort_by_key(|at| (instance_labels[*at].object, instance_labels[*at].copy));
+    }
+    let by_nozzle = regions.by_nozzle();
+    let owner = |at: Point2| match middles.is_empty() {
+        true => 0,
+        false => owner_of(&middles, at),
+    };
+    // The filaments that print something of a layer, in their order there,
+    // and which objects each prints on. Of supports only those asked for in
+    // a filament, printing object by object: any of the copy's own turns
+    // lays the others.
+    let prints_there = |index: usize| -> Vec<(usize, BTreeSet<usize>)> {
+        let order = orders.get(index).map_or(&[][..], Vec::as_slice);
+        // The support's: the turn that lays each line, and whose it is.
+        let held: BTreeSet<(usize, usize)> =
+            (supports.get(index).into_iter().flatten().enumerate())
+                .filter(|(at, line)| {
+                    layer_by_layer || (support_tools.suits(index, *at, line.role, 1)).is_none()
+                })
+                .filter_map(|(at, line)| {
+                    let filament = support_tools.laid_in(index, at);
+                    let turn = order.iter().position(|slot| used[*slot] == filament);
+                    Some((turn.unwrap_or(0), owner(*line.points.first()?)))
+                })
+                .collect();
+        (order.iter().enumerate())
+            .map(|(turn, slot)| {
+                let walls = walls_by[*slot].get(index).into_iter();
+                let walls = walls.flat_map(|walls| &walls.loops);
+                let fills = fills_by[*slot].get(index).into_iter().flatten();
+                let mut on: BTreeSet<usize> = (walls)
+                    .filter_map(|wall| wall.polygon.points.first())
+                    .chain(fills.filter_map(|path| path.points.first()))
+                    .map(|start| owner(*start))
+                    .collect();
+                on.extend((held.iter()).filter(|own| own.0 == turn).map(|own| own.1));
+                (used[*slot], on)
+            })
+            .collect()
+    };
+    // Printing object by object, what prints on each object's own layers, by
+    // the plate's: on one of nothing but supports any that begins it.
+    let printed_on: Vec<Vec<crate::by_object::Turns>> = match sequence.is_some() && by_nozzle {
+        true => {
+            let mut on: Vec<Vec<crate::by_object::Turns>> =
+                vec![vec![Default::default(); layers.len()]; middles.len().max(1)];
+            for (index, turns) in (0..layers.len()).map(prints_there).enumerate() {
+                for (filament, objects) in &turns {
+                    for object in objects {
+                        on[*object][index].tools.push(filament - 1);
+                    }
+                }
+                for line in supports.get(index).into_iter().flatten() {
+                    let Some(start) = line.points.first() else {
+                        continue;
+                    };
+                    let own: &mut crate::by_object::Turns = &mut on[owner(*start)][index];
+                    if own.tools.is_empty() {
+                        own.any = true;
+                        own.tools = turns.iter().map(|(filament, _)| filament - 1).collect();
+                    }
+                }
+            }
+            on
+        }
+        false => Vec::new(),
+    };
+    // The filament each object begins with there: it goes by what the object
+    // before ended with (`crate::by_object`), and its brim is cut for it.
+    let begin_with: BTreeMap<usize, usize> = match &sequence {
+        Some(sequence) if by_nozzle => {
+            let places: Vec<usize> = (sequence.iter())
+                .map(|label| labelled.get(*label).copied().unwrap_or(*label))
+                .collect();
+            let copies: Vec<&[crate::by_object::Turns]> = (places.iter())
+                .map(|place| printed_on.get(*place).map_or(&[][..], Vec::as_slice))
+                .collect();
+            let fixed = crate::order::Fixed::from_settings(
+                &settings,
+                (settings.texts("filament_diameter")).map_or(0, <[String]>::len),
+            )?;
+            (places.iter())
+                .zip(crate::by_object::begins_with(&copies, &fixed))
+                .filter_map(|(place, first)| Some((*place, first? + 1)))
+                .collect()
+        }
+        _ => BTreeMap::new(),
+    };
     // The filament of the first turn that prints each of `footprints`,
     // supports with the turn that starts the layer.
     let first_in: Vec<Option<usize>> = {
@@ -7046,11 +7130,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 first_in[owner_of(&bounds, *start)].get_or_insert(used[*slot]);
             }
         }
+        for (at, (object, ..)) in footprints.iter().enumerate() {
+            if let Some(first) = begin_with.get(object) {
+                first_in[at] = Some(*first);
+            }
+        }
         first_in
     };
     // Nozzles of two sizes: each object's brim is cut for the filament that
     // lays it, the skirt for the one that lays that (`crate::brim_widths`).
-    let by_nozzle = regions.by_nozzle();
     let two_sizes = by_nozzle && crate::nozzle_process::two_sizes(&settings, &tools)?;
     let widths = crate::brim_widths::Widths::of(&settings)?;
     let mut brim_lines: Vec<edge_extrusion::Flow> = Vec::new();
@@ -7079,70 +7167,35 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         edge_adhesion::brim(&footings, &taken, &adhesion, first_layer_height)?
     };
     let has_skirt = !layers.is_empty() && adhesion.has_skirt(0);
-    if two_sizes && has_skirt && adhesion.skirt_per_object {
-        return Err(
-            "nozzles of two sizes: a skirt round each object (skirt_type \"perobject\") is not \
-             laid at the line width of the nozzle that lays it yet; choose \"combined\" to slice \
-             this print; no G-code was written"
-                .into(),
-        );
-    }
-    if two_sizes && !layer_by_layer && (!brim.is_empty() || has_skirt) {
-        return Err(
-            "nozzles of two sizes: a brim or skirt is not laid at the line width of the \
-                    nozzle that lays it yet where a plate prints object by object; turn them off \
-                    (brim_type no_brim, skirt_loops 0) or print layer by layer to slice this \
-                    print; no G-code was written"
-                .into(),
-        );
-    }
     let filament_sizes = crate::nozzle_process::filament_sizes(&settings)?;
     let size_of = |filament: usize| {
         (filament_sizes.as_ref()).and_then(|sizes| sizes.get(filament.wrapping_sub(1)).copied())
     };
-    // The filament the skirt is cut for: the one the first layer starts
-    // with, or, where it goes on above, the first there from the finest
-    // nozzle, as only that one prints on every layer beside slabs. It is
-    // laid from that nozzle all the way up.
-    let skirt_on = layers.len().min(match has_skirt {
-        true => adhesion.skirt_layers(layers.len()),
-        false => 0,
-    });
-    let skirt_by = match orders.first() {
-        Some(order) if two_sizes && skirt_on > 1 => {
-            (order.iter().map(|slot| used[*slot])).min_by(|a, b| {
-                size_of(*a)
-                    .partial_cmp(&size_of(*b))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+    // As many of the plate's layers, or object by object of each one's own,
+    // where a larger nozzle's are slabs (GCode.cpp `m_skirt_done`).
+    let skirt_layers = adhesion.skirt_layers(layers.len());
+    let skirt_on = match has_skirt {
+        true if two_sizes && sequence.is_some() && !adhesion.shield => {
+            let to = |own: &Vec<crate::by_object::Turns>| {
+                (own.iter().enumerate())
+                    .filter(|(_, turns)| !turns.tools.is_empty())
+                    .nth(skirt_layers.saturating_sub(1))
+                    .map_or(layers.len(), |(index, _)| index + 1)
+            };
+            printed_on.iter().map(to).max().unwrap_or(skirt_layers)
         }
-        _ => starts,
+        true => skirt_layers.min(layers.len()),
+        false => 0,
     };
-    let skirt_like = match skirt_by {
-        Some(filament) if by_nozzle => widths.laid_by(&settings, filament)?,
-        _ => adhesion.clone(),
-    }
-    .skirt_in(&settings, skirt_by.unwrap_or(1))?;
-    let lays_skirt = |slot: usize| Some(size_of(used[slot])) == skirt_by.map(size_of);
-    if two_sizes
-        && let Some(layer) = (1..skirt_on).find(|layer| {
-            in_slabs.get(*layer) == Some(&true)
-                || !orders[*layer].iter().any(|slot| lays_skirt(*slot))
-        })
-    {
-        let high = match adhesion.shield {
-            true => "draft_shield",
-            false => "skirt_height",
-        };
-        return Err(format!(
-            "nozzles of two sizes: the skirt is {skirt_on} layers high ({high}), and on layer \
-             {} nothing prints from the {} mm nozzle that lays it; that is not done yet; no G-code \
-             was written",
-            layer + 1,
-            skirt_by.and_then(size_of).unwrap_or_default(),
-        )
-        .into());
-    }
+    // The skirt as `filament` lays it.
+    let skirt_of = |filament: usize| -> Result<AdhesionSettings, Failure> {
+        Ok(match by_nozzle {
+            true => widths.laid_by(&settings, filament)?,
+            false => adhesion.clone(),
+        }
+        .skirt_in(&settings, filament)?)
+    };
+    let skirt_like = skirt_of(starts.unwrap_or(1))?;
     // The filament a line of brim is laid in, and whether that was chosen.
     let laid_in = |line: &ExtrusionLoop| -> (Option<usize>, bool) {
         // Of nozzles of two sizes, among the objects it was cut for.
@@ -7191,25 +7244,65 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let brim_shares = nearest
         .then(|| nearest_wall_brim(&left, &footprints, &walls_by, &used))
         .flatten();
-    if by_nozzle {
-        for (filament, piece) in brim_shares.iter().flatten() {
-            let flow = match piece {
-                edge_adhesion::BrimPiece::Whole(line) => line.flow,
-                edge_adhesion::BrimPiece::Stretch(line) => line.flow,
+    // Where an object prints from nozzles that lay lines of two widths, the
+    // brim is cut once for each, and every filament takes its share of the
+    // one that is as wide as it lays (`crate::brim_widths::nearest_wall`).
+    let brim_shares = match brim_shares {
+        Some(shares) if by_nozzle => {
+            let kinds = crate::brim_widths::kinds(
+                shares.iter().map(|(filament, _)| *filament),
+                &settings,
+                &widths,
+                first_layer_height,
+            )?;
+            let own = |flow: edge_extrusion::Flow, filament: usize| {
+                (kinds.iter()).any(|kind| kind.flow == flow && kind.filaments.contains(&filament))
             };
-            if (widths.laid_by(&settings, *filament)?).brim_flow(first_layer_height)? != flow {
-                return Err(
-                    "nozzles of two sizes: a brim shared out by the wall it lies nearest \
-                     (brim_filament_source nearest_wall) is not laid at the line width of each \
-                     nozzle yet where an object prints from both; no G-code was written"
-                        .into(),
-                );
-            }
+            let fits = (shares.iter()).all(|(filament, piece)| own(piece.flow(), *filament));
+            Some(match fits {
+                true => shares,
+                false => {
+                    let mut all = Vec::new();
+                    for kind in &kinds {
+                        let laid_by: Vec<usize> = (footprints.iter())
+                            .map(|(object, ..)| {
+                                let chosen = brims_in.get(*object).copied().flatten();
+                                chosen.unwrap_or(kind.filaments[0])
+                            })
+                            .collect();
+                        let lines = crate::brim_widths::brim(
+                            &footings,
+                            &laid_by,
+                            &taken,
+                            &settings,
+                            &widths,
+                            first_layer_height,
+                        )?;
+                        let grounds: Vec<&[ExPolygon]> =
+                            footprints.iter().map(|own| own.1.as_slice()).collect();
+                        let left: Vec<ExtrusionLoop> = (lines.into_iter())
+                            .filter(|line| {
+                                let at = laid_round(&bounds, &grounds, line);
+                                let object = footprints.get(at).map_or(0, |(object, ..)| *object);
+                                line.flow == kind.flow
+                                    && brims_in.get(object).copied().flatten().is_none()
+                            })
+                            .collect();
+                        let shares = nearest_wall_brim(&left, &footprints, &walls_by, &used);
+                        all.extend(
+                            (shares.into_iter().flatten())
+                                .filter(|(filament, _)| kind.filaments.contains(filament)),
+                        );
+                    }
+                    all
+                }
+            })
         }
-    }
+        shares => shares,
+    };
     // Printing object by object, only a chosen filament parts a brim from
     // its copy's first turn (`crate::by_object`).
-    let brim_shares = if (layer_by_layer || !chosen.is_empty())
+    let brim_shares = if (layer_by_layer || by_nozzle || !chosen.is_empty())
         && (brim.iter()).any(|line| laid_in(line).0.is_some_and(|own| Some(own) != starts))
         && (brim_shares.is_none() || !chosen.is_empty())
     {
@@ -7238,6 +7331,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .flat_map(|at| outlines[at].iter().cloned()),
         );
     }
+    let beside = &outlines[..layers.len().min(skirt_layers.max(skirt_on).max(1))];
+    let supports_beside: Vec<&[ExtrusionPath]> = supports
+        .iter()
+        .take(beside.len())
+        .map(Vec::as_slice)
+        .collect();
     // What each skirt goes round: everything together with the tower, or
     // each copy with those its skirt would meet.
     let first_height = heights.height_of(0);
@@ -7267,7 +7366,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|((islands, brim), held)| edge_adhesion::occupied(&[islands], brim, &[held]))
             .collect::<Result<Vec<_>, _>>()?;
         let tower = [tower_corners.clone()];
-        edge_adhesion::skirt_groups(&copies, &tower, &skirt_like, first_height)?
+        let kinds = match two_sizes {
+            true => (tools.iter().map(|filament| skirt_of(*filament))).collect::<Result<_, _>>()?,
+            false => vec![skirt_like.clone()],
+        };
+        edge_adhesion::skirt_groups(&copies, &tower, &kinds, first_height)?
     } else {
         let mut all = edge_adhesion::occupied(beside, &brim, &supports_beside)?;
         all.extend(&tower_corners);
@@ -7283,11 +7386,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .into(),
         );
     }
-    // The objects' places in the order the file labels their copies in.
-    let mut labelled: Vec<usize> = (0..own_brims.len()).collect();
-    if instance_labels.len() == labelled.len() {
-        labelled.sort_by_key(|at| (instance_labels[*at].object, instance_labels[*at].copy));
-    }
     // A skirt starts where the object says that it goes round, the first of
     // them where there are more: of a skirt round everything the first on the
     // plate (GCode.cpp `process_layer`, `layer.object()`), or the first
@@ -7302,21 +7400,110 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         (own_brims.get(first.unwrap_or(0))?.as_ref()).map(|own| own.skirt_start_angle)
     };
-    let skirts: Vec<Vec<ExtrusionLoop>> = (rounds.iter())
-        .map(|(copies, points)| match has_skirt {
-            true => {
-                let like = AdhesionSettings {
-                    skirt_start_angle: begins_at(copies).unwrap_or(skirt_like.skirt_start_angle),
-                    ..skirt_like.clone()
+    // From nozzles of two sizes, the filament that lays each skirt on each
+    // of its layers (`crate::skirt_nozzles`), by skirt; else none.
+    let skirts_by: Vec<Vec<Option<usize>>> = if two_sizes && has_skirt {
+        let highest = (tools.iter())
+            .map(|filament| {
+                let most = crate::nozzle_process::highest_layer(&settings, *filament)?;
+                Ok((*filament, most))
+            })
+            .collect::<Result<BTreeMap<usize, f64>, Failure>>()?;
+        let nozzles = crate::skirt_nozzles::Nozzles {
+            size: &|filament| size_of(filament).unwrap_or_default(),
+            highest: &|filament| highest.get(&filament).copied().unwrap_or(f64::MAX),
+        };
+        let printed: Vec<_> = (0..skirt_on)
+            .map(|index| match in_slabs.get(index) {
+                Some(true) => Vec::new(),
+                _ => prints_there(index),
+            })
+            .collect();
+        (rounds.iter())
+            .map(|(copies, _)| {
+                // Object by object, one round everything is the first copy's.
+                let begun = sequence.as_ref().and_then(|sequence| match copies.first() {
+                    Some(copy) => Some(*copy),
+                    None => labelled.get(*sequence.first()?).copied(),
+                });
+                let goes_round = |on: &BTreeSet<usize>| {
+                    copies.is_empty() || copies.iter().any(|copy| on.contains(copy))
                 };
-                edge_adhesion::skirt(points.iter().copied(), &like, first_height)
-            }
+                let mut beside: Vec<crate::skirt_nozzles::Beside> = (printed.iter().enumerate())
+                    .map(|(index, turns)| crate::skirt_nozzles::Beside {
+                        filaments: match begun {
+                            Some(copy) => (printed_on.get(copy).and_then(|own| own.get(index)))
+                                .map_or(Vec::new(), |turns| {
+                                    turns.tools.iter().map(|tool| tool + 1).collect()
+                                }),
+                            None => (turns.iter())
+                                .filter(|(_, on)| goes_round(on))
+                                .map(|(filament, _)| *filament)
+                                .collect(),
+                        },
+                        top: heights.top_of(index),
+                    })
+                    .collect();
+                if begun.is_some() && !adhesion.shield {
+                    let own = beside
+                        .iter_mut()
+                        .filter(|layer| !layer.filaments.is_empty());
+                    own.skip(skirt_layers)
+                        .for_each(|layer| layer.filaments.clear());
+                }
+                // The turn it begins with goes first.
+                if let (Some(layer), Some(first)) = (
+                    beside.first_mut(),
+                    begun.and_then(|copy| begin_with.get(&copy)),
+                ) && let Some(at) = layer.filaments.iter().position(|own| own == first)
+                {
+                    layer.filaments.rotate_left(at);
+                }
+                crate::skirt_nozzles::laid_by(&beside, &nozzles).map_err(|(layer, rise)| {
+                    let high = match adhesion.shield {
+                        true => "draft_shield",
+                        false => "skirt_height",
+                    };
+                    format!(
+                        "nozzles of two sizes: the skirt is {skirt_on} layers high ({high}), and \
+                         no nozzle that prints on layer {} can lay it the {rise:.2} mm high it is \
+                         there; no G-code was written",
+                        layer + 1,
+                    )
+                    .into()
+                })
+            })
+            .collect::<Result<_, Failure>>()?
+    } else {
+        Vec::new()
+    };
+    // Each skirt as its first layer is laid: how, and its loops.
+    let skirts_like: Vec<AdhesionSettings> = (rounds.iter().enumerate())
+        .map(|(at, (copies, _))| {
+            let by = (skirts_by.get(at)).and_then(|by| by.iter().copied().flatten().next());
+            let like = match by {
+                Some(filament) => skirt_of(filament)?,
+                None => skirt_like.clone(),
+            };
+            Ok(AdhesionSettings {
+                skirt_start_angle: begins_at(copies).unwrap_or(like.skirt_start_angle),
+                ..like
+            })
+        })
+        .collect::<Result<_, Failure>>()?;
+    let skirts: Vec<Vec<ExtrusionLoop>> = (rounds.iter().zip(&skirts_like))
+        .map(|((_, points), like)| match has_skirt {
+            true => edge_adhesion::skirt(points.iter().copied(), like, first_height),
             false => Ok(Vec::new()),
         })
         .collect::<Result<_, _>>()?;
-    let reached: Vec<(&[Point2], usize)> = (rounds.iter().zip(&skirts))
-        .map(|((_, points), skirt)| (points.as_slice(), skirt.len()))
-        .collect();
+    let reached: Vec<(&[Point2], f64)> = (rounds.iter().zip(&skirts).zip(&skirts_like))
+        .map(|(((_, points), skirt), like)| {
+            let spacing = like.skirt_flow(first_layer_height)?.spacing;
+            let reach = like.skirt_distance + skirt.len() as f64 * spacing;
+            Ok((points.as_slice(), reach))
+        })
+        .collect::<Result<_, Failure>>()?;
     let mut plate_facts = plate_facts(
         PlateInput {
             rounds: &reached,
@@ -7327,7 +7514,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         },
         &skirt_like,
         &settings,
-        first_layer_height,
     )?;
     // Each copy as the file labels it for cancelling: a bare model is
     // one copy, of everything there is to slice.
@@ -7360,10 +7546,18 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             rise
         };
-        edge_adhesion::skirt_above(skirt, &skirt_like, height)
+        // Those of a nozzle's own lines are as wide as it lays.
+        let like = match skirt.first() {
+            Some(line) => AdhesionSettings {
+                nozzle_diameter: line.flow.nozzle_diameter,
+                ..skirt_like.clone()
+            },
+            None => skirt_like.clone(),
+        };
+        edge_adhesion::skirt_above(skirt, &like, height)
     };
     let mut around: Vec<Vec<ExtrusionLoop>> = vec![Vec::new(); layers.len()];
-    if has_skirt && !adhesion.skirt_per_object {
+    if has_skirt && !adhesion.skirt_per_object && !two_sizes {
         for (index, lines) in around.iter_mut().enumerate().skip(1) {
             if adhesion.has_skirt(index) {
                 *lines = skirt_on_layer(&skirts[0], index, index - 1)?;
@@ -7514,21 +7708,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 
     // The turn the skirt is laid in where it is not each layer's first.
     let own_height = |entry: &Entry| crate::sublayers::level(entry.rise) == 0;
-    let skirt_turn: Vec<Option<usize>> = match two_sizes && skirt_on > 1 {
+    let skirt_turn: Vec<Option<usize>> = match rises.is_empty() {
         // The first that is as high as the layer.
-        _ if !rises.is_empty() => (0..layers.len())
+        false => (0..layers.len())
             .map(|layer| {
                 (entries.iter()).position(|entry| entry.layer == layer && own_height(entry))
             })
             .collect(),
-        true => (0..skirt_on)
-            .map(|layer| {
-                (entries.iter()).position(|entry| {
-                    entry.layer == layer && !entry.flushes && lays_skirt(entry.filament)
-                })
-            })
-            .collect(),
-        false => Vec::new(),
+        true => Vec::new(),
     };
 
     // The turn each support line is laid in.
@@ -7545,8 +7732,52 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // A skirt round each copy goes with the first turn of every layer that
     // prints something of what it goes round, in that turn's filament
     // (GCode.cpp `generate_object_skirt_group`), as long as there is any.
+    // From nozzles of two sizes with the turn of the filament that lays it.
     let mut own_skirts: Vec<Vec<ExtrusionLoop>> = Vec::new();
-    if has_skirt && adhesion.skirt_per_object {
+    if !skirts_by.is_empty() {
+        own_skirts.resize(entries.len(), Vec::new());
+        for (at, by) in skirts_by.iter().enumerate() {
+            let (skirt, like) = (&skirts[at], &skirts_like[at]);
+            let main = by.iter().copied().flatten().next();
+            let mut last: Option<usize> = None;
+            for (layer, filament) in by.iter().enumerate() {
+                let Some(filament) = *filament else { continue };
+                let turn = (entries.iter()).position(|entry| {
+                    entry.layer == layer && !entry.flushes && used[entry.filament] == filament
+                });
+                let Some(turn) = turn else {
+                    return Err(format!(
+                        "nozzles of two sizes: the filament that lays the skirt has no turn on \
+                         layer {}; no G-code was written",
+                        layer + 1
+                    )
+                    .into());
+                };
+                let lines = match last {
+                    None => skirt.clone(),
+                    Some(below) if main.map(size_of) == Some(size_of(filament)) => {
+                        skirt_on_layer(skirt, layer, below)?
+                    }
+                    Some(below) => {
+                        let own = crate::skirt_nozzles::over(
+                            like,
+                            skirt.len(),
+                            &skirt_of(filament)?,
+                            first_height,
+                        )?;
+                        let lines =
+                            edge_adhesion::skirt(rounds[at].1.iter().copied(), &own, first_height)?;
+                        skirt_on_layer(&lines, layer, below)?
+                    }
+                };
+                last = Some(layer);
+                if layer > 0 {
+                    around[layer].extend(lines.iter().cloned());
+                }
+                own_skirts[turn].extend(lines);
+            }
+        }
+    } else if has_skirt && adhesion.skirt_per_object {
         own_skirts.resize(entries.len(), Vec::new());
         let mut last: Vec<Option<usize>> = vec![None; rounds.len()];
         let mut begun = vec![false; layers.len()];
@@ -7732,6 +7963,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         skirt_loops,
         skirt_turn,
         own_skirts,
+        skirts_apart: !skirts_by.is_empty(),
         brim_shares,
         brims_in,
         orders,
@@ -7963,8 +8195,8 @@ impl ObjectStage {
 
 /// What [`plate_facts`] works from.
 struct PlateInput<'a> {
-    /// What each skirt goes round, and how many loops it has.
-    rounds: &'a [(&'a [Point2], usize)],
+    /// What each skirt goes round, and how far from it the last loop ends.
+    rounds: &'a [(&'a [Point2], f64)],
     /// The first layer's islands, as modelled.
     first: &'a [ExPolygon],
     brim: &'a [ExtrusionLoop],
@@ -7990,7 +8222,6 @@ fn plate_facts(
     input: PlateInput<'_>,
     adhesion: &AdhesionSettings,
     settings: &Settings,
-    first_layer_height: f64,
 ) -> Result<edge_gcode::Plate, Failure> {
     let round = edge_clip::Join::Round {
         tolerance: scaled(0.1),
@@ -8033,10 +8264,8 @@ fn plate_facts(
     };
     let mut points = Vec::new();
     if adhesion.skirt_height > 0 || adhesion.has_skirt(0) {
-        let spacing = adhesion.skirt_flow(first_layer_height)?.spacing;
-        for (round, loops) in input.rounds {
-            let reach = adhesion.skirt_distance + *loops as f64 * spacing;
-            points.extend(grown(hull_of(round.to_vec()), reach)?);
+        for (round, reach) in input.rounds {
+            points.extend(grown(hull_of(round.to_vec()), *reach)?);
         }
     }
     let first = contours(&[input.first]);
@@ -9056,7 +9285,11 @@ impl Sliced {
                     labels,
                     &base_profiles,
                     (!self.support_turn.is_empty()).then_some(&suits),
-                    &|copy| self.brims_in.get(copy).is_some_and(Option::is_some),
+                    &|copy| {
+                        self.regions.by_nozzle()
+                            || self.brims_in.get(copy).is_some_and(Option::is_some)
+                    },
+                    self.skirts_apart,
                     &crate::order::Fixed::from_settings(
                         &self.settings,
                         (self.settings.texts("filament_diameter")).map_or(0, <[String]>::len),
@@ -10095,7 +10328,7 @@ mod tests {
         let round = cube[0].contour.points.clone();
         let facts = plate_facts(
             PlateInput {
-                rounds: &[(&round, 0)],
+                rounds: &[(&round, 2.0)],
                 first: &cube,
                 brim: &[],
                 tower: &[],
@@ -10103,7 +10336,6 @@ mod tests {
             },
             &adhesion,
             &settings,
-            0.2,
         )
         .unwrap();
         let [x0, y0, x1, y1] = facts.first_layer_box.unwrap();
@@ -10123,7 +10355,7 @@ mod tests {
         let with_tower: Vec<Point2> = round.iter().chain(&tower).copied().collect();
         let facts = plate_facts(
             PlateInput {
-                rounds: &[(&with_tower, 0)],
+                rounds: &[(&with_tower, 2.0)],
                 first: &cube,
                 brim: &[],
                 tower: &tower,
@@ -10131,7 +10363,6 @@ mod tests {
             },
             &adhesion,
             &settings,
-            0.2,
         )
         .unwrap();
         assert!(facts.in_head_wrap_detect_zone);

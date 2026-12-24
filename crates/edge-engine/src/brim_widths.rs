@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use edge_adhesion::{AdhesionSettings, Footing};
 use edge_clip::Join;
 use edge_config::{Settings, Value};
-use edge_extrusion::ExtrusionLoop;
+use edge_extrusion::{ExtrusionLoop, Flow};
 use edge_geom::{ExPolygon, scaled};
 
 use crate::Failure;
@@ -50,6 +50,36 @@ impl Widths {
         }
         Ok(AdhesionSettings::from_settings(&own)?)
     }
+}
+
+/// Filaments that lay a brim's line equally wide.
+pub(crate) struct Kind {
+    pub(crate) flow: Flow,
+    pub(crate) filaments: Vec<usize>,
+}
+
+/// `filaments` by the line of brim each lays, in their order.
+pub(crate) fn kinds(
+    filaments: impl Iterator<Item = usize>,
+    settings: &Settings,
+    widths: &Widths,
+    height: f64,
+) -> Result<Vec<Kind>, Failure> {
+    let mut kinds: Vec<Kind> = Vec::new();
+    for filament in filaments {
+        if kinds.iter().any(|kind| kind.filaments.contains(&filament)) {
+            continue;
+        }
+        let flow = widths.laid_by(settings, filament)?.brim_flow(height)?;
+        match kinds.iter_mut().find(|kind| kind.flow == flow) {
+            Some(kind) => kind.filaments.push(filament),
+            None => kinds.push(Kind {
+                flow,
+                filaments: vec![filament],
+            }),
+        }
+    }
+    Ok(kinds)
 }
 
 /// The brim of `objects`, each laid by the filament of `laid_by` beside it:

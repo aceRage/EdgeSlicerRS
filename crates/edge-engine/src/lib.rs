@@ -80,6 +80,7 @@ mod sequential;
 mod shared_pass;
 mod shrinkage;
 mod side_pins;
+mod skirt_nozzles;
 mod slabs;
 pub mod sliced_file;
 mod spiral;

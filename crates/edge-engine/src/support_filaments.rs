@@ -377,6 +377,12 @@ impl Tools {
         (self.laid.get(layer)).is_some_and(|lines| lines.contains(&(filament, flushed)))
     }
 
+    /// The filament, from 1, a line is laid in; 0 for whichever comes first.
+    pub(crate) fn laid_in(&self, layer: usize, line: usize) -> usize {
+        (self.laid.get(layer).and_then(|lines| lines.get(line)))
+            .map_or(0, |(filament, _)| *filament)
+    }
+
     /// The turn, an index into `entries` (each one's layer and filament, and
     /// whether it lays what a change is flushed into), of every support
     /// line: the first in its filament, else the first of its layer. Empty where all of each layer's go with the
