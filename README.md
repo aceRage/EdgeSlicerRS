@@ -72,6 +72,8 @@ cargo run --release -p edge-cli -- orient reference/EdgeSlicer/resources/handy_m
 # A model or project saved as a project file the reference opens as its own: a 3MF keeps its own
 # settings, an STL is saved without any; --vendor/--machine/--process/--filament save it with presets.
 # What the file holds that would not be kept is listed and nothing is written, unless --accept-losses.
+# A plate whose G-code paths cross (two parts in one another, one in the prime tower) is refused,
+# unless --no-check.
 # --timings says how long each stage of a slice took (on stdout, never in the G-code).
 cargo run --release -p edge-cli -- save model.stl --out model.3mf --vendor Snapmaker --machine "Snapmaker U1 (0.4 nozzle)" \
   --process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)" --filament "Snapmaker PLA @U1"
@@ -1721,6 +1723,24 @@ Known gap: typed settings (values are text until a stage needs them).
     first cuts it where it hangs clear and thins each stretch; and a
     loop no wider than `resolution` is left as made, where the
     reference lays the two points left of it as a line out and back.
+- Paths that cross (`crates/edge-engine/src/conflicts.rs`, for
+  GCode/ConflictChecker.cpp): two parts whose outermost lines run through
+  one another, a part in the prime tower or on its brim, supports or a raft
+  that reach into another object. The command line writes nothing then and
+  names both and the lowest layer, unless told `--no-check`; the desktop
+  app slices the plate and shows it among what is wrong with the print, as
+  the C++ application does. Skirts, brims and two objects' supports among
+  themselves do not count. The reference compares lines; here overlapping
+  objects are united before lines are laid, so what is compared is where
+  their outermost lines would run. On 6192 projects at hand 7 were refused,
+  6 of them by the reference too, which stops at another error in the last,
+  and 170 random plates of parts set close came out the same but for 2 (one
+  a corner 0.08 mm over a line, one a fault in our supports since put
+  right). Not as the reference: any line of the tower counts, where it
+  looks at the brim and a rib wall only and so passes a part that stands
+  inside a Bambu tower of plain rectangles; plates with a variable layer
+  height are checked too; and two parts that overlap with all their edges in
+  line, whose walls only lie on one another, are found.
 - Skirt and brim: skirt loops around everything, up to the top of the
   print as a wall against draughts with `draft_shield`; and a brim round
   each part, in its holes or both, of the width asked for or, with

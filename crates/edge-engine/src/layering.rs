@@ -1321,6 +1321,8 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         support_group,
         support_filament,
         support_woven,
+        support_owner: Vec::new(),
+        cutting: Default::default(),
         matching: None,
         support: first.support,
         infill: first.infill,

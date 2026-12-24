@@ -406,6 +406,7 @@ dependencies = [
  "edge-geom",
  "edge-group",
  "edge-infill",
+ "edge-medial",
  "edge-mesh",
  "edge-paint",
  "edge-perimeter",

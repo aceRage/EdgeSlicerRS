@@ -2398,6 +2398,12 @@ fn summary(done: &Done, plate: Option<u32>) -> Value {
         })
     };
     let mut problems: Vec<String> = Vec::new();
+    // The reference shows this over the preview and leaves it to the person
+    // (GLCanvas3D.cpp `_set_warning_notification`, PartPlate.hpp
+    // `is_slice_result_valid`).
+    if let Some(conflict) = &sliced.conflict {
+        problems.push(conflict.said_as(&i18n::tr(edge_engine::Conflict::MESSAGE)));
+    }
     if print.machine_start_gcode.is_none() {
         problems.push(
             "No printer was chosen: the G-code has a generic start and end, and is only good for looking at."

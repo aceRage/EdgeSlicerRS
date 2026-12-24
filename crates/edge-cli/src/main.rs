@@ -187,6 +187,10 @@ struct SliceArgs {
     bed_type: Option<String>,
     #[command(flatten)]
     profiles: ProfilesArgs,
+    /// Slice a plate whose G-code paths cross, two parts standing in one
+    /// another or one in the prime tower, which is refused otherwise.
+    #[arg(long)]
+    no_check: bool,
     /// Number of walls; overrides the presets and the 3MF's own settings.
     #[arg(long)]
     wall_loops: Option<usize>,
@@ -774,6 +778,15 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
     let slicing = Instant::now();
     let sliced = edge_engine::slice(job, &Unwatched)?;
     let slice_time = slicing.elapsed();
+    // The reference's command line writes nothing for such a plate either,
+    // unless it is told not to check (Snapmaker_Orca.cpp,
+    // `CLI_GCODE_PATH_CONFLICTS`, `no_check`).
+    if let Some(conflict) = &sliced.conflict {
+        if !args.no_check {
+            return Err(conflict.to_string().into());
+        }
+        eprintln!("warning: {conflict}");
+    }
     let combining = Instant::now();
     let (min, max) = sliced.bounds;
     let (bodies, layers) = (&sliced.bodies, &sliced.layers);
@@ -1001,7 +1014,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
             println!(
                 "timings in ms on {} threads: load {:.1}, presets {:.1}, slice {:.1} (cut {:.1}, paint {:.1}, \
                  compensations {:.1}, walls {:.1}, supports {:.1}, surfaces {:.1}, fill {:.1}, around {:.1}, \
-                 seams wait {:.1}), combine {:.1}, G-code {:.1} (thin walls {:.1}, seams {:.1}; \
+                 crossing paths {:.1}, seams wait {:.1}), combine {:.1}, G-code {:.1} (thin walls {:.1}, seams {:.1}; \
                  visibility {:.1}, joints {:.1} measured beside the slicing; \
                  layers {:.1}, estimate {:.1}), file {:.1}; in all {:.1}",
                 rayon::current_num_threads(),
@@ -1016,6 +1029,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
                 ms(t.surfaces),
                 ms(t.fill),
                 ms(t.around),
+                ms(t.conflicts),
                 ms(t.seams_wait),
                 ms(combine_time),
                 ms(writing.duration_since(started_gcode)),

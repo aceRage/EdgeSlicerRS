@@ -17,6 +17,7 @@ edge-gcode.workspace = true
 edge-group.workspace = true
 edge-geom.workspace = true
 edge-infill.workspace = true
+edge-medial.workspace = true
 edge-mesh.workspace = true
 edge-paint.workspace = true
 edge-perimeter.workspace = true
