@@ -225,6 +225,9 @@ pub struct Settings {
     /// (`physical_extruder_map`).
     pub nozzle_diameters: Vec<f32>,
     pub physical_extruders: Vec<usize>,
+    /// The tallest layer each extruder lays (`max_layer_height`); 0 for
+    /// what its nozzle's width allows.
+    pub max_layer_heights: Vec<f32>,
     /// The shared part of the bed both nozzles reach, min x, min y, max x,
     /// max y (`printable_area` cut by `extruder_printable_area`;
     /// WipeTowerInterface.cpp `shared_printable_box`); none for no bed.
@@ -738,6 +741,10 @@ impl Settings {
             arc_fitting: flag("enable_arc_fitting", false)? && rotation.abs() < 1e-4,
             rotation,
             feedrate_factor: (number("prime_tower_feedrate_factor", 1.0)? as f32).max(0.01),
+            max_layer_heights: list("max_layer_height")?
+                .into_iter()
+                .map(|height| height.unwrap_or(0.0) as f32)
+                .collect(),
             printable_height: list("extruder_printable_height")?
                 .into_iter()
                 .map(|height| height.unwrap_or(0.0))
@@ -846,6 +853,18 @@ impl Settings {
             .or(self.nozzle_diameters.first())
             .copied()
             .unwrap_or(self.nozzle_diameter)
+    }
+
+    /// The tallest layer `filament`'s nozzle lays: its `max_layer_height`,
+    /// or three quarters of its width where none is given
+    /// (`filament_max_layer_height`).
+    pub fn max_layer_height(&self, filament: usize) -> f32 {
+        let extruder = self.filaments.get(filament).map_or(0, |f| f.extruder);
+        let own = (self.max_layer_heights.get(extruder)).or(self.max_layer_heights.first());
+        match own.copied().filter(|most| *most > 0.0) {
+            Some(most) => most,
+            None => 0.75 * self.nozzle_of(filament),
+        }
     }
 
     /// The physical extruder a temperature line for `filament` names

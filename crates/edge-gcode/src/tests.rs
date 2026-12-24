@@ -5936,6 +5936,7 @@ fn bambus_tower_visit_is_written_where_the_tower_stands_with_the_change_in_its_p
         finish_first: true,
         tool_change: true,
         flush: None,
+        chute: None,
         reheats_after_cooling: true,
         ..TowerVisit::default()
     };
@@ -6024,6 +6025,7 @@ fn bambus_tower_flushes_at_least_100_cubic_millimetres() {
         gcode: "[change_filament_gcode]\nG1 X5.000 Y1.000 E0.2000 F3000\n".into(),
         tool_change: true,
         flush: None,
+        chute: None,
         reheats_after_cooling: true,
         ..TowerVisit::default()
     };
@@ -6108,6 +6110,28 @@ fn bambus_tower_flushes_at_least_100_cubic_millimetres() {
     };
     assert!(left(140.0).starts_with(&format!("; flush {}", &length(140.0)[..6])));
     assert_eq!(left(0.0), "; flush 0 0 0");
+    // With the flush in the tower (`flush_into_prime_tower`) the change is
+    // told what the tower left of it, whatever the flushing volume: nothing
+    // mostly.
+    let chute = |left: f64| -> String {
+        let visits = [TowerVisit {
+            chute: Some(left),
+            ..visits[0].clone()
+        }];
+        let layers = [0, 1].map(|filament| Layer {
+            filament,
+            visits: &visits,
+            ..first
+        });
+        let mut out = Vec::new();
+        let tools = [tool(true, 200.0, 17.4), tool(true, 200.0, 17.4)];
+        write_tools(&mut out, &layers, &tools).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let mut flushes = text.lines().filter(|line| line.starts_with("; flush "));
+        flushes.next_back().unwrap().to_owned()
+    };
+    assert_eq!(chute(0.0), "; flush 0 0 0");
+    assert!(chute(140.0).starts_with(&format!("; flush {}", &length(140.0)[..6])));
     // With no tower the change gives the volume as it is (`set_extruder`).
     let bare = flushes([0, 1, 0], false);
     assert!(
@@ -7572,6 +7596,7 @@ fn two_nozzles_on_bambus_tower_ram_before_a_change_onto_the_other() {
         end: at(109.0, 52.0),
         tool_change: true,
         flush: None,
+        chute: None,
         is_contact: true,
         wipe_avoid_x: 163.5,
         nozzle_change: nozzle_change.then(|| ramming.clone()),

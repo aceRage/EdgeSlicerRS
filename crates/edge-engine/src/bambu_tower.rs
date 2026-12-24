@@ -81,6 +81,9 @@ fn lines_of(gcode: &str, origin: [f64; 2], flow: Flow) -> Vec<ExtrusionPath> {
 /// `nozzles` is the plate's filament grouping on a printer of two nozzles
 /// (the H2D): which nozzle each filament prints from, so that a change
 /// onto the other one rams the outgoing filament on the tower first.
+/// `flush`, with `flush_into_prime_tower`, is what each layer's changes from
+/// one filament to another flush, in mm³, which the tower then takes
+/// (Print.cpp `_make_wipe_tower`, `plan_toolchange_flush`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan(
     settings: &Settings,
@@ -91,6 +94,7 @@ pub(crate) fn plan(
     stands: &[Stand],
     start_tool: usize,
     nozzles: Option<&edge_gcode::NozzleMap>,
+    flush: Option<&[Vec<f32>]>,
 ) -> Result<Laid, Failure> {
     let count = changes.len();
     let mut tower = Tower {
@@ -108,11 +112,8 @@ pub(crate) fn plan(
         return Ok(Laid { tower, visits });
     }
     let mut t1 = type1::Settings::from_settings(settings, plate)?;
-    // Laid as the tower laid them before this module, each said in a note
-    // by `TowerSettings::from_settings`: the layers with no tool change
-    // one by one (`wipe_tower_sparse_layers_combination`), and the tower
-    // interface options left out.
-    t1.combine_sparse = false;
+    // The tower interface options are left out, said in a note by
+    // `TowerSettings::from_settings`.
     t1.edge_interface = false;
     // Its loops for the time they take, where one filament prints.
     t1.time_loops = tower_settings.time_loops;
@@ -178,14 +179,18 @@ pub(crate) fn plan(
             z: tops[on[0]] as f32,
             height: *height as f32,
             changes: (on.iter())
-                .flat_map(|index| &changes[*index])
-                .filter_map(|change| {
-                    change.old.map(|old| type1::ChangeIn {
-                        old,
-                        new: change.filament,
-                        purge_volume: 0.0,
-                        nozzle_change: nozzle_change(old, change.filament),
-                    })
+                .flat_map(|index| {
+                    (changes[*index].iter())
+                        .filter_map(|change| Some((change.old?, change.filament)))
+                        .enumerate()
+                        .map(|(nth, (old, new))| type1::ChangeIn {
+                            old,
+                            new,
+                            purge_volume: 0.0,
+                            tower_flush: (flush.and_then(|all| all.get(*index)?.get(nth).copied()))
+                                .unwrap_or(0.0),
+                            nozzle_change: nozzle_change(old, new),
+                        })
                 })
                 .collect(),
         })
@@ -267,7 +272,12 @@ pub(crate) fn plan(
         } else {
             on[0]
         };
-        let height = heights[index];
+        // A run of layers with no tool change laid as one is as thick as
+        // they are together.
+        let height = match t1.combine_sparse {
+            true => f64::from(planned.layers[index].height),
+            false => heights[index],
+        };
         let flow = Flow::new(
             f64::from(planned.line_width),
             height,
@@ -323,6 +333,8 @@ pub(crate) fn plan(
                 finish_first: visit.is_finish_first,
                 tool_change: visit.is_tool_change,
                 flush: None,
+                chute: (flush.is_some() && visit.is_tool_change)
+                    .then(|| f64::from(visit.purge_volume)),
                 reheats_after_cooling: visit.reheats_after_cooling,
                 is_contact: visit.is_contact,
                 wipe_avoid_x,

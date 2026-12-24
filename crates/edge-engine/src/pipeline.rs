@@ -181,6 +181,10 @@ pub struct Sliced {
     pub tower_settings: TowerSettings,
     /// Where the prime tower was moved to, on which plate, if it was.
     pub(crate) tower_moved_to: Option<(usize, f64, f64)>,
+    /// The prime tower took what the changes flush, on a printer whose
+    /// firmware flushes by the volumes in the file's settings too: they are
+    /// written as zeros (Print.cpp `exports_zeroed_flush_volumes`).
+    pub(crate) flushes_zeroed: bool,
     /// The filaments' own temperatures, where supports print at another
     /// ([`crate::interface_temperature`]): what the file's settings name.
     pub(crate) own_temperatures: std::collections::BTreeMap<String, String>,
@@ -5167,6 +5171,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         grouped,
         orders,
     } = settled;
+    let mut orders = orders;
     if let Some(mut grouped) = grouped {
         let filaments = |order: &[usize]| -> Vec<u32> {
             order.iter().map(|tool| (tools[*tool] - 1) as u32).collect()
@@ -5180,6 +5185,29 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect(),
         )?;
         watch.grouped(&grouped);
+    }
+    // On a printer that groups filaments onto nozzles of different kinds
+    // (PrintConfig.cpp `support_different_extruders`: the H2S, P2S, H2D,
+    // H2C, X2D), the filaments the first layer does not print are loaded and
+    // purged into the tower ahead of it, those of an extruder together and
+    // those of the one it starts on last (ToolOrdering.cpp
+    // `apply_preload_all_filaments`; `watch` has been told of it above). On
+    // every other printer the reference does nothing with the setting.
+    if settings.flag("preload_all_filaments")? == Some(true)
+        && tower_on
+        && sequence.is_none()
+        && groups_onto_nozzles(&settings)
+        && let Some(first) = orders.first_mut()
+    {
+        let filament = |tool: &usize| (tools[*tool] - 1) as u32;
+        let own: Vec<u32> = first.iter().map(filament).collect();
+        let used: Vec<u32> = (0..tools.len()).map(|tool| filament(&tool)).collect();
+        *first = edge_group::preload_first_layer_tool_order(&own, &used, |new| {
+            nozzles.as_ref().map_or(0, |map| map.extruder(new as usize)) as i32
+        })
+        .into_iter()
+        .filter_map(|new| used.iter().position(|own| *own == new))
+        .collect();
     }
     // Each filament at the flow of the nozzle it landed on, from here on
     // (`crate::by_flow`): the prime tower and the G-code read it.
@@ -5294,24 +5322,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         order_notes.push(
             "reduce_crossing_wall: a move from one object to another follows the inside of each \
              as far as it can, where the reference takes it round their holes only"
-                .to_owned(),
-        );
-    }
-    // On a printer that groups filaments onto nozzles of different kinds
-    // (PrintConfig.cpp `support_different_extruders`: the H2S, P2S, H2D,
-    // H2C, X2D), the filaments the first layer does not print are loaded and
-    // purged into the tower ahead of it (ToolOrdering.cpp
-    // `apply_preload_all_filaments`); that is not done. On every other
-    // printer the reference does nothing with the setting.
-    if settings.flag("preload_all_filaments")? == Some(true)
-        && settings.flag("enable_prime_tower")? == Some(true)
-        && groups_onto_nozzles(&settings)
-        && orders
-            .first()
-            .is_some_and(|first| first.len() < tools.len())
-    {
-        order_notes.push(
-            "preload_all_filaments \"1\": not followed; the print is made as if it were \"0\""
                 .to_owned(),
         );
     }
@@ -5470,6 +5480,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Bambu's tower (WipeTower.cpp) is planned and laid by edge-tower's
     // `type1` and written as its visits; the other by `plan_changes`.
     let mut bambu_visits: Vec<Vec<edge_gcode::TowerVisit>> = Vec::new();
+    let mut flushes_zeroed = false;
     // The tower as it is laid: of the nozzle size the filaments print from
     // (`tower_view`), where it stands.
     let laid_settings = match &tower_view {
@@ -5573,6 +5584,32 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let start = (orders.first())
             .and_then(|order| order.first())
             .map_or(0, |filament| tools[*filament] - 1);
+        // Flushed into the tower, what of each change is not flushed into
+        // the print, less what the printer pushes out to tell the new
+        // filament has come (Print.cpp `_make_wipe_tower`: `grab_length` at
+        // 2.4 mm³ a mm).
+        let into_tower: Option<Vec<Vec<f32>>> = tower_settings.flush_into_tower.then(|| {
+            let grab = (settings.floats("grab_length").ok().flatten())
+                .and_then(|all| all.first().copied().flatten())
+                .unwrap_or(0.0) as f32;
+            (rams.iter().enumerate())
+                .map(|(pass, changes)| {
+                    (changes.iter())
+                        .filter_map(|change| {
+                            let whole = tower_settings.flushed_on(change.old?, change.filament, 0);
+                            Some(whole.unwrap_or(0.0))
+                        })
+                        .enumerate()
+                        .map(|(nth, whole)| {
+                            let left = (flushes.left.get(pass))
+                                .and_then(|left| left.get(nth).copied().flatten())
+                                .map_or(whole, |left| left as f32);
+                            (left - grab * 2.4).max(0.0)
+                        })
+                        .collect()
+                })
+                .collect()
+        });
         let laid = crate::bambu_tower::plan(
             tower_source,
             plate,
@@ -5582,7 +5619,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &stands,
             start,
             nozzles.as_ref(),
+            into_tower.as_deref(),
         )?;
+        flushes_zeroed = into_tower.is_some()
+            && (settings.text("printer_model"))
+                .is_some_and(edge_tower::flush_into_tower_experimental);
+        if into_tower.is_some() {
+            order_notes.extend(large_flush_tower(&laid.tower, &print.bed_outline));
+        }
         bambu_visits = laid.visits;
         for (visits, left) in bambu_visits.iter_mut().zip(&flushes.left) {
             let changing = visits.iter_mut().filter(|visit| visit.tool_change);
@@ -6571,8 +6615,32 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         code_notes,
         plate_facts,
         tower_moved_to,
+        flushes_zeroed,
         own_temperatures,
         flow_settings,
+    })
+}
+
+/// What is said of a prime tower that takes what the changes flush and
+/// covers more than a fifth of the bed (Print.cpp
+/// `warn_if_tower_flush_large`).
+fn large_flush_tower(tower: &edge_tower::Tower, bed: &[[f64; 2]]) -> Option<String> {
+    let [left, front, right, back] = tower.footprint?;
+    let (width, depth) = (right - left, back - front);
+    let bed = (bed.iter().zip(bed.iter().cycle().skip(1)))
+        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+        .sum::<f64>()
+        .abs()
+        / 2.0;
+    let share = width * depth / bed;
+    (bed > 0.0 && share > 0.2).then(|| {
+        format!(
+            "The prime tower covers {:.0}% of the bed ({width:.0} x {depth:.0} mm) because \
+             \"Flush into prime tower\" puts every filament change's flush on it. Lower the flush \
+             multiplier or the flushing volumes, use fewer colours per layer, or turn the option \
+             off.",
+            share * 100.0
+        )
     })
 }
 
@@ -7418,6 +7486,13 @@ impl Sliced {
             }
             if let Some((plate, x, y)) = self.tower_moved_to {
                 state_tower_place(&mut print.config, plate, x, y);
+            }
+            if self.flushes_zeroed {
+                for (_, value) in (print.config.iter_mut())
+                    .filter(|(key, _)| edge_3mf::FLUSH_VOLUMES.contains(&key.as_str()))
+                {
+                    *value = vec!["0"; value.split(',').count()].join(",");
+                }
             }
         }
         if let Some(params) = &self.calibration {

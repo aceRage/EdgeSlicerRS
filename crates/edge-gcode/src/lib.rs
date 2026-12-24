@@ -199,6 +199,17 @@ pub struct TowerWipe<'a> {
     pub cool: Option<[Point2; 2]>,
 }
 
+/// What a change made on Bambu's tower leaves its G-code to flush.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Flushing {
+    /// The flushing volume between the two, or as much of it as is left
+    /// ([`TowerVisit::flush`]).
+    All(Option<f64>),
+    /// This much of it, in mm³, the tower having taken the rest
+    /// ([`TowerVisit::chute`]).
+    Chute(f64),
+}
+
 /// One layer's toolpaths.
 #[derive(Clone, Copy, Debug)]
 pub struct Layer<'a> {
@@ -3438,7 +3449,7 @@ impl Writer<'_> {
         layer: Option<usize>,
         z: f64,
         toolchange_z: f64,
-        on_tower: Option<Option<f64>>,
+        on_tower: Option<Flushing>,
     ) -> Result<Swapped, GcodeError> {
         let first_layer = layer.is_none_or(|layer| layer == 0);
         let old = from.and_then(|tool| usize::try_from(tool).ok());
@@ -3599,9 +3610,13 @@ impl Writer<'_> {
         // (GCode.cpp `append_tcr`, `g_min_purge_volume`). Only there: a
         // change with no tower, or on the other tower, gives the volume as
         // it is (`set_extruder`, `append_tcr2`).
-        let flushed = if let Some(left) = on_tower {
-            let flushed = left.map_or(flushed, |left| flushed.min(left));
-            let flushed = if new_settings.bambu {
+        let flushed = if let Some(on_tower) = on_tower {
+            let flushed = match on_tower {
+                Flushing::All(left) => left.map_or(flushed, |left| flushed.min(left)),
+                Flushing::Chute(left) => left,
+            };
+            let grabs = new_settings.bambu && matches!(on_tower, Flushing::All(_));
+            let flushed = if grabs {
                 // The new filament's extruder's (its `filament_map`).
                 let grab = match nozzles {
                     Some(map) => {

@@ -22,9 +22,7 @@
 //! Refused rather than planned some other way: a printer whose rack
 //! hotends count as extruders (the H3C's ladder and merged slabs,
 //! `plan_tower_ladder` / `plan_merged_slabs`, its idle cooling), more than
-//! two nozzles, the side scrape, sparse layers laid as one
-//! (`combine_sparse_wipe_tower_plan`),
-//! and Edge's own tower interfaces (`mark_interfaces`, which Bambu's
+//! two nozzles, the side scrape and Edge's own tower interfaces (`mark_interfaces`, which Bambu's
 //! interface switch leaves idle).
 
 use std::collections::BTreeMap;
@@ -78,6 +76,9 @@ pub struct ChangeIn {
     /// What the change G-code flushes, in mm³ (Print.cpp `volume_to_purge`):
     /// carried for the G-code, not laid on the tower.
     pub purge_volume: f32,
+    /// What of the change's flush the tower takes instead, in mm³, over
+    /// what it primes (`plan_toolchange_flush`): 0 for none of it.
+    pub tower_flush: f32,
     /// Onto another nozzle: the ramming before it.
     pub nozzle_change: Option<NozzleChange>,
 }
@@ -102,6 +103,10 @@ pub struct Change {
     pub wipe_volume: f32,
     pub wipe_length: f32,
     pub purge_volume: f32,
+    /// Of `wipe_volume` as asked for, what is flushed and what primes
+    /// (`tower_flush_volume`, `tower_prime_volume`).
+    pub tower_flush: f32,
+    pub tower_prime: f32,
     /// The depth its purge takes in its block, and the ramming in its
     /// own (`required_depth`, which holds both).
     pub required_depth: f32,
@@ -130,6 +135,8 @@ pub struct Layer {
     /// How far apart its rows are, as a share of the block gap.
     pub extra_spacing: f32,
     pub changes: Vec<Change>,
+    /// It is laid with a layer above it, as one (`combined_away`).
+    pub combined_away: bool,
 }
 
 /// How a block is laid on a layer (`WipeTowerLayerType`).
@@ -680,6 +687,43 @@ impl Planner<'_> {
             depth += change.nozzle_change_depth;
         }
         change.required_depth = depth;
+    }
+
+    /// Folds each run of layers with no tool change into its last, whose
+    /// height becomes the run's, as thick as the nozzle of the filament in
+    /// hand lays a layer (`combine_sparse_wipe_tower_layers`,
+    /// `combine_sparse_wipe_tower_plan`). A layer with a change purges at
+    /// its own height, and the tower's first has the brim: neither is
+    /// folded, nor takes a run.
+    fn combine_sparse(&mut self) {
+        let Some(first) = self.first_layer else {
+            return;
+        };
+        let mut in_hand = (self.plan.iter())
+            .find_map(|layer| layer.changes.first())
+            .map_or(self.current_tool, |change| change.old);
+        let mut pending = 0.0f32;
+        for index in 0..self.plan.len() {
+            if let Some(change) = self.plan[index].changes.last() {
+                in_hand = change.new;
+            }
+            if !self.plan[index].changes.is_empty() || index <= first {
+                pending = 0.0;
+                continue;
+            }
+            let merged = pending + self.plan[index].height;
+            let most = self.settings.max_layer_height(in_hand);
+            let taken = self.plan.get(index + 1).is_some_and(|next| {
+                next.changes.is_empty() && merged + next.height <= most + EPSILON
+            });
+            if taken {
+                self.plan[index].combined_away = true;
+                pending = merged;
+            } else {
+                self.plan[index].height = merged;
+                pending = 0.0;
+            }
+        }
     }
 
     fn replan_all(&mut self) {
@@ -1246,13 +1290,6 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
                 .to_owned(),
         ));
     }
-    if settings.combine_sparse {
-        return Err(PlanError::Unsupported(
-            "wipe_tower_sparse_layers_combination: laying the layers with no tool change as one \
-             is not planned yet"
-                .to_owned(),
-        ));
-    }
     if settings.edge_interface {
         return Err(PlanError::Unsupported(
             "the tower interface options (wipe_tower_interface_temp, _run_in, _extra_prime) are \
@@ -1288,6 +1325,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
                 depth: 0.0,
                 extra_spacing: 1.0,
                 changes: Vec::new(),
+                combined_away: false,
             });
         }
         let index = planner.plan.len() - 1;
@@ -1309,12 +1347,15 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
             let hotend_change = asked
                 .nozzle_change
                 .is_some_and(|nozzle| !nozzle.extruder_change);
+            let prime = settings.prime_volume(asked.new, hotend_change);
             let mut change = Change {
                 old: asked.old,
                 new: asked.new,
-                wipe_volume: settings.prime_volume(asked.new, hotend_change),
+                wipe_volume: prime + asked.tower_flush,
                 wipe_length: 0.0,
                 purge_volume: asked.purge_volume,
+                tower_flush: asked.tower_flush,
+                tower_prime: prime,
                 required_depth: 0.0,
                 nozzle_change: asked.nozzle_change,
                 nozzle_change_length: 0.0,
@@ -1351,6 +1392,9 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
             printable_height: settings.printable_height.clone(),
             extruders: settings.filaments.iter().map(|f| f.extruder).collect(),
         });
+    }
+    if settings.combine_sparse {
+        planner.combine_sparse();
     }
     // `generate`: the filament in hand is the first change's old one, and
     // the tower is as tall as its last layer.
@@ -1497,7 +1541,9 @@ impl Plan {
     /// (`generate`, `plan_layer_is_laid`).
     pub fn laid(&self, layer: usize) -> bool {
         self.layers.get(layer).is_some_and(|planned| {
-            planned.depth >= self.line_width && (!self.skip_sparse || !planned.changes.is_empty())
+            planned.depth >= self.line_width
+                && !planned.combined_away
+                && (!self.skip_sparse || !planned.changes.is_empty())
         })
     }
 
@@ -1594,7 +1640,8 @@ impl Plan {
         let mut distance = layer as i32 - self.first_layer as i32;
         let mut at = self.first_layer + 1;
         while distance > 0 && at <= layer {
-            if self.skip_sparse && self.layers[at].changes.is_empty() {
+            let layer = &self.layers[at];
+            if layer.combined_away || self.skip_sparse && layer.changes.is_empty() {
                 distance -= 1;
             }
             at += 1;
@@ -2039,6 +2086,7 @@ pub(crate) mod tests {
                             old: tool,
                             new: next,
                             purge_volume: 100.0,
+                            tower_flush: 0.0,
                             nozzle_change: None,
                         });
                         tool = next;
@@ -2147,6 +2195,69 @@ pub(crate) mod tests {
         assert!((estimate - plan.depth).abs() < 1e-4, "{estimate}");
     }
 
+    /// Changes on the layers of `at` only, of `count` 0.08 mm layers.
+    fn few_changes(count: usize, at: &[usize]) -> Vec<LayerIn> {
+        let mut tool = 0;
+        (0..count)
+            .map(|index| LayerIn {
+                z: 0.08 * (index + 1) as f32,
+                height: 0.08,
+                changes: (at.contains(&index))
+                    .then(|| {
+                        tool = 1 - tool;
+                        ChangeIn {
+                            old: 1 - tool,
+                            new: tool,
+                            purge_volume: 100.0,
+                            tower_flush: 0.0,
+                            nozzle_change: None,
+                        }
+                    })
+                    .into_iter()
+                    .collect(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn layers_with_no_change_are_laid_as_one_up_to_the_nozzle_s_tallest() {
+        let json = r#"{"printer_model": "Bambu Lab A1", "prime_tower_width": "35",
+            "filament_type": ["PLA", "PLA"], "filament_diameter": ["1.75", "1.75"],
+            "nozzle_diameter": ["0.4"], "max_layer_height": ["0.28"],
+            "wipe_tower_sparse_layers_combination": "1"}"#;
+        let given = few_changes(12, &[0, 6, 11]);
+        let plan = super::plan(&settings(json), &given, 0).unwrap();
+        // The first layer and those with a change stay as they are; three
+        // layers of 0.08 mm go into 0.28 mm, and what is left of a run is
+        // laid as it is: 1-3, 4-5, 7-9, 10.
+        let laid: Vec<usize> = (0..12).filter(|index| plan.laid(*index)).collect();
+        assert_eq!(laid, [0, 3, 5, 6, 9, 10, 11]);
+        let heights: Vec<f32> = (laid.iter())
+            .map(|index| (plan.layers[*index].height * 100.0).round() / 100.0)
+            .collect();
+        assert_eq!(heights, [0.08, 0.24, 0.16, 0.08, 0.24, 0.08, 0.08]);
+        // Not where the setting is off, and leaving the layers out wins.
+        let off = json.replace(r#"combination": "1""#, r#"combination": "0""#);
+        let plan = super::plan(&settings(&off), &given, 0).unwrap();
+        assert!((0..12).all(|index| plan.laid(index)));
+    }
+
+    #[test]
+    fn a_change_s_flush_is_purged_on_the_tower_over_what_it_primes() {
+        let s = settings(TWO_PLA);
+        let mut given = layers(4, &[0, 1]);
+        let without = super::plan(&s, &given, 0).unwrap();
+        for change in given.iter_mut().flat_map(|layer| &mut layer.changes) {
+            change.tower_flush = 90.0;
+        }
+        let with = super::plan(&s, &given, 0).unwrap();
+        let volume = |plan: &super::Plan| plan.layers[1].changes[0].wipe_volume;
+        assert!((volume(&without) - 45.0).abs() < 1e-4);
+        assert!((volume(&with) - 135.0).abs() < 1e-4);
+        // 135 mm³ at 0.2 mm is three times 45's length: 44 or 45 rows.
+        assert!(with.depth > 2.8 * without.depth, "{}", with.depth);
+    }
+
     #[test]
     fn a_ribbed_tower_is_squared_and_moved_to_its_wall() {
         let s = settings(
@@ -2231,6 +2342,7 @@ pub(crate) mod tests {
                     old: 1,
                     new: 0,
                     purge_volume: 0.0,
+                    tower_flush: 0.0,
                     nozzle_change: None,
                 }]
             } else {
@@ -2247,6 +2359,7 @@ pub(crate) mod tests {
             old,
             new,
             purge_volume: 0.0,
+            tower_flush: 0.0,
             nozzle_change: None,
         };
         let input: Vec<LayerIn> = (0..20)
@@ -2309,11 +2422,6 @@ pub(crate) mod tests {
         let scrape = settings(r#"{"prime_tower_side_scrape": "1"}"#);
         assert!(matches!(
             super::plan(&scrape, &layers(2, &[0, 1]), 0),
-            Err(PlanError::Unsupported(_))
-        ));
-        let combined = settings(r#"{"wipe_tower_sparse_layers_combination": "1"}"#);
-        assert!(matches!(
-            super::plan(&combined, &layers(2, &[0, 1]), 0),
             Err(PlanError::Unsupported(_))
         ));
         let narrow = settings(r#"{"prime_tower_width": "1"}"#);

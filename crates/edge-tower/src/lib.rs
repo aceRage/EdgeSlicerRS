@@ -293,6 +293,10 @@ pub struct TowerSettings {
     /// where they are laid one by one (WipeTower.cpp
     /// `wipe_tower_sparse_layers_combined`).
     pub combined_most: Vec<f64>,
+    /// Bambu's tower takes what a change flushes too, over what it primes,
+    /// instead of the printer's change G-code: `flush_into_prime_tower`,
+    /// on the printers that can ([`flush_into_tower_supported`]).
+    pub flush_into_tower: bool,
     /// Settings present in the input that are not honoured, each with what
     /// is done instead.
     pub unsupported: Vec<String>,
@@ -356,6 +360,7 @@ impl Default for TowerSettings {
             time_loops: None,
             smooth: false,
             combined_most: Vec::new(),
+            flush_into_tower: false,
             unsupported: Vec::new(),
         }
     }
@@ -545,15 +550,6 @@ impl TowerSettings {
         let max_purge_speed = number("wipe_tower_max_purge_speed", defaults.max_purge_speed)?;
         if enabled && bambu_tower {
             let on = |key: &str| settings.text(key).is_some_and(|value| value != "0");
-            // Leaving the layers out wins over laying them as one
-            // (WipeTower.cpp `wipe_tower_sparse_layers_combined`).
-            if combined {
-                unsupported.push(
-                    "wipe_tower_sparse_layers_combination \"1\": the tower's layers with no tool \
-                     change are laid one by one, where the reference lays a run of them as one"
-                        .to_owned(),
-                );
-            }
             // Bambu's own interface switch (`enable_tower_interface_features`)
             // is followed where it acts, on printers of two nozzles
             // (edge-tower `type1`); Edge's own options are not.
@@ -693,6 +689,10 @@ impl TowerSettings {
             time_loops,
             smooth,
             combined_most,
+            flush_into_tower: enabled
+                && bambu
+                && settings.flag("flush_into_prime_tower")? == Some(true)
+                && (settings.text("printer_model")).is_some_and(flush_into_tower_supported),
             unsupported,
         })
     }
@@ -2317,6 +2317,31 @@ pub fn plan(
         })
         .collect();
     plan_changes(&changes, heights, settings)
+}
+
+/// Whether a printer can flush into its prime tower
+/// (`flush_into_prime_tower`; PrintConfig.cpp
+/// `flush_into_prime_tower_supported`): one whose change G-code flushes only
+/// what it is told to.
+pub fn flush_into_tower_supported(printer_model: &str) -> bool {
+    matches!(
+        printer_model,
+        "Bambu Lab X1"
+            | "Bambu Lab X1 Carbon"
+            | "Bambu Lab X1E"
+            | "Bambu Lab P1P"
+            | "Bambu Lab P1S"
+    ) || flush_into_tower_experimental(printer_model)
+}
+
+/// Those of them whose firmware flushes on its own by the flushing volumes
+/// it reads in the file, which are zeros there for it
+/// (`flush_into_prime_tower_experimental`).
+pub fn flush_into_tower_experimental(printer_model: &str) -> bool {
+    matches!(
+        printer_model,
+        "Bambu Lab A1" | "Bambu Lab A1 mini" | "Bambu Lab H2S"
+    )
 }
 
 /// The tallest layer the nozzle of each of `count` filaments lays: its
