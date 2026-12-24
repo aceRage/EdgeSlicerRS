@@ -395,3 +395,47 @@ fn a_project_of_bambu_studios_is_read_as_ours_and_goes_out_as_it_came() {
     let set_here = object.with_own_setting("ironing_pattern", Some("concentric"));
     assert!(set_here.unread().is_empty());
 }
+
+/// Every setting of the reference's own Bambu Studio project comes out of
+/// "Export Bambu 3MF" as it went in.
+#[test]
+fn bambu_studios_own_project_goes_out_as_it_came() {
+    let file = reference().join("tests/data/bambu_import_renames/auto_pa_line_single.3mf");
+    let project = Project::open(&file).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("again.3mf");
+    write_bambu(&own_save(&project), &out, Layout::Project).unwrap();
+    let read = |path: &Path| -> serde_json::Map<String, serde_json::Value> {
+        serde_json::from_str(text(&entries(path), "Metadata/project_settings.config")).unwrap()
+    };
+    let (came, went) = (read(&file), read(&out));
+    let texts = |value: Option<&serde_json::Value>| -> Vec<String> {
+        match value {
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .map(|item| item.as_str().unwrap().to_owned())
+                .collect(),
+            Some(one) => vec![one.as_str().unwrap().to_owned()],
+            None => vec!["(left out)".to_owned()],
+        }
+    };
+    let changed: Vec<String> = (came.iter())
+        .filter(|(key, _)| !matches!(key.as_str(), "version" | "from" | "name"))
+        .map(|(key, value)| (key, texts(Some(value)), texts(went.get(key))))
+        .filter(|(_, came, went)| came != went)
+        .map(|(key, _, _)| key.clone())
+        .collect();
+    // Of an older version: Bambu Studio 2.9 has the last under another name,
+    // which it goes out as, and the rest no more.
+    assert_eq!(
+        changed,
+        [
+            "deretract_speed_extruder_change",
+            "layer_time_smoothing",
+            "layer_time_smoothing_threshold",
+            "nozzle_type",
+            "reduce_infill_retraction",
+        ]
+    );
+    assert_eq!(went["reduce_infill_retraction_mode"], "Enabled");
+}

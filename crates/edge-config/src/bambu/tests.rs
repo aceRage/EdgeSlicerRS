@@ -482,3 +482,17 @@ fn numbers_are_written_as_printf_g_writes_them() {
         assert_eq!(format_number(value), text, "{value}");
     }
 }
+
+/// Our pictures go out as Bambu's sizes, but for a kind it does not have.
+#[test]
+fn the_pictures_sizes_go_out() {
+    let (out, _, _) =
+        project(r##"{"nozzle_diameter": ["0.4"], "thumbnails": "48x48/PNG, 300x300/PNG"}"##);
+    assert_eq!(many(&out, "thumbnail_size"), ["48x48", "300x300"]);
+    let (out, _, _) = project(r##"{"nozzle_diameter": ["0.4"], "thumbnail_size": ["50x50"]}"##);
+    assert_eq!(many(&out, "thumbnail_size"), ["50x50"]);
+    let (out, _, report) =
+        project(r##"{"nozzle_diameter": ["0.4"], "thumbnails": "300x300/COLPIC"}"##);
+    assert!(!out.contains_key("thumbnail_size"));
+    assert!(report.dropped.contains("thumbnails"));
+}

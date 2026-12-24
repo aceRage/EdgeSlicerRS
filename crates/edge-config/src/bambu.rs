@@ -1055,6 +1055,27 @@ pub fn carry(opened: &Settings, saved: &mut Settings) {
     }
 }
 
+/// Our pictures' sizes as Bambu has them, where they are PNG (its only
+/// kind), which one that names no format is.
+fn thumbnail_sizes(value: &Value) -> Option<BambuValue> {
+    let text = match value {
+        Value::One(text) => text.clone(),
+        Value::Many(items) => items.join(","),
+    };
+    let values: Option<Vec<String>> = (text.split(',').map(str::trim))
+        .map(|picture| {
+            let size = picture.strip_suffix("/PNG").unwrap_or(picture);
+            let (width, height) = size.split_once('x')?;
+            (number(width).is_some() && number(height).is_some()).then(|| size.to_owned())
+        })
+        .collect();
+    Some(BambuValue {
+        vector: true,
+        strings: false,
+        values: values?,
+    })
+}
+
 /// Every key of `cfg` converted (`convert_impl`).
 fn convert_settings(
     cfg: &Settings,
@@ -1088,6 +1109,14 @@ fn convert_settings(
             continue;
         }
         if LAYOUT_KEYS.contains(&our_key) && scope != Scope::Object {
+            continue;
+        }
+        // Its `thumbnail_size` is read as our `thumbnails`; the reference
+        // does not write it back, and leaves it out.
+        if our_key == "thumbnails"
+            && let Some(sizes) = thumbnail_sizes(value)
+        {
+            out.insert("thumbnail_size".into(), sizes);
             continue;
         }
         let mut bambu_key = bambu_key_name(our_key);
