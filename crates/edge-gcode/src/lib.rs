@@ -8691,7 +8691,7 @@ impl Writer<'_> {
             self.width_tag(flow.width)?;
             self.state.width = flow.width;
         }
-        if s.own_heights && (self.state.height_tag - flow.height).abs() > 1e-4 {
+        if (s.own_heights || s.thin_passes) && (self.state.height_tag - flow.height).abs() > 1e-4 {
             let tag = if s.bambu {
                 "; LAYER_HEIGHT: "
             } else {

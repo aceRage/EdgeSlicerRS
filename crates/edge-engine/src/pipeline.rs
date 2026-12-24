@@ -169,6 +169,9 @@ pub struct Sliced {
     pub settings: Settings,
     /// [`crate::Job::tools`].
     pub tools: Option<Vec<usize>>,
+    /// Whether a mixed filament is laid in layers thinner than the print's
+    /// (`crate::sublayers`).
+    pub(crate) thin_passes: bool,
     pub layer_height: f64,
     pub first_layer_height: f64,
     /// Each layer's own height and top: the two above, but for the last
@@ -6066,6 +6069,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         sequence,
         settings,
         tools: put_on_tools,
+        thin_passes: !rises.is_empty(),
         layer_height,
         first_layer_height,
         heights,
@@ -6943,6 +6947,7 @@ impl Sliced {
             print.tower_mesh_bottom = self.tower.mesh_bottom;
             print.tower_body = self.tower.body.filter(|_| self.tower.timed);
             print.own_heights = self.states_heights();
+            print.thin_passes = self.thin_passes;
             print.own_layers.clone_from(&self.own_layers);
             print.over_raft = over_raft(&|raft| raft.group == 0);
             for (key, value) in &mut print.config {
@@ -6989,6 +6994,7 @@ impl Sliced {
                     let mut print = print_of(&region.settings, filament - 1)?;
                     print.produced_at = Some(produced_at.to_owned());
                     print.own_heights = self.states_heights();
+                    print.thin_passes = self.thin_passes;
                     print.own_layers.clone_from(&self.own_layers);
                     print.over_raft = over_raft(&|raft| raft.keys.contains(key));
                     print.calibration = prints.first().and_then(|first| first.calibration.clone());
@@ -7034,6 +7040,7 @@ impl Sliced {
                             let mut print = print_of(settings, filament - 1)?;
                             print.produced_at = Some(produced_at.to_owned());
                             print.own_heights = self.states_heights();
+                            print.thin_passes = self.thin_passes;
                             print.own_layers.clone_from(&self.own_layers);
                             print.over_raft = over_raft(&|raft| raft.group == *group);
                             print.calibration =
