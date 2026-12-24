@@ -796,7 +796,7 @@ impl Job<'_> {
     pub fn keep_off(&self, index: usize) -> Result<Vec<ExPolygon>, SupportError> {
         let mut near_part = edge_clip::offset(
             self.slices[index],
-            scaled(self.settings.xy_distance),
+            scaled(self.settings.gap_beside()),
             Join::MITER,
         )?;
         let last = (index + self.gap_above).min(self.slices.len() - 1);
@@ -1224,7 +1224,7 @@ fn normal(
             for beside in &slices[under + 1..index] {
                 if !landing.is_empty() {
                     let beside =
-                        edge_clip::offset(beside, scaled(settings.xy_distance), Join::MITER)?;
+                        edge_clip::offset(beside, scaled(settings.gap_beside()), Join::MITER)?;
                     landing = edge_clip::difference(&landing, &beside)?;
                 }
             }
@@ -1522,11 +1522,13 @@ fn normal(
                 let line = job.line(Kind::Body, index, down, level, None)?;
                 let (flow, angle) = (&line.flow, settings.body_angle(under[index]));
                 let open = job.open(flow)?;
-                let laid = settings.body_laid(Laid::Grid);
                 if settings.tree_wall_count > 0 {
+                    // Within walls the reference lays them as any straight
+                    // fill (SupportParameters.hpp, `base_fill_pattern`).
+                    let laid = settings.body_laid(Laid::Swept);
                     raft::sheathed(areas, open, angle, flow, laid, &mut paths)?;
                 } else {
-                    let role = Role::Support;
+                    let (role, laid) = (Role::Support, settings.body_laid(Laid::Grid));
                     fill(areas, open, angle, role, flow, laid, &mut paths)?;
                 }
                 line.ask(&mut paths[from..]);

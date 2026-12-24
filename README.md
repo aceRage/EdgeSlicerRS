@@ -1929,7 +1929,9 @@ Known gap: typed settings (values are text until a stage needs them).
     the part under a column gets a dense foot only where it is wide enough
     for a top surface. `tree_support_wall_count` over 0 puts a
     wall round the rest of the column too, one whatever the number, as
-    the reference does.
+    the reference does, and lays the lines within it on past its edge.
+    With `top_z_overrides_xy_distance` the gap beside a column is no more
+    than the one over it (0.2 mm at least).
     `support_expansion` grows it in steps that stop at the part's walls,
     the dense layers staying under the part, and with
     `support_on_build_plate_only` an enforcer over the part holds nothing

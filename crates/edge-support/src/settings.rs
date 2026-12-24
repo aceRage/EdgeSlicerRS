@@ -711,6 +711,17 @@ impl SupportSettings {
         }
     }
 
+    /// How far a support keeps from the part beside it, in mm: no more than
+    /// from the part over it with `top_z_overrides_xy_distance`
+    /// (SupportParameters.hpp, `gap_xy`).
+    pub(crate) fn gap_beside(&self) -> f64 {
+        if self.top_z_overrides_xy {
+            self.xy_distance.min(self.top_z_distance.max(0.2))
+        } else {
+            self.xy_distance
+        }
+    }
+
     /// The direction of a body's lines, in degrees, with `under` layers of
     /// it beneath them.
     pub(crate) fn body_angle(&self, under: usize) -> f64 {

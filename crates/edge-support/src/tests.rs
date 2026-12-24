@@ -685,6 +685,35 @@ fn a_grid_is_lines_that_turn_from_layer_to_layer() {
     assert_eq!(along(Pattern::Grid, 20), along(Pattern::Grid, 22));
 }
 
+/// SupportParameters.hpp `gap_xy`: the gap beside a support is no more than
+/// the one above it, and never under 0.2 mm, where that one goes first.
+#[test]
+fn the_gap_over_a_support_can_bound_the_one_beside_it() {
+    let gap = |top_z_overrides_xy, top_z_distance, xy_distance| {
+        SupportSettings {
+            top_z_overrides_xy,
+            top_z_distance,
+            xy_distance,
+            ..on()
+        }
+        .gap_beside()
+    };
+    assert_eq!(gap(false, 0.25, 0.35), 0.35);
+    assert_eq!(gap(true, 0.25, 0.35), 0.25);
+    assert_eq!(gap(true, 0.1, 0.35), 0.2);
+    assert_eq!(gap(true, 0.25, 0.15), 0.15);
+    let held = |top_z_overrides_xy| {
+        let own = SupportSettings {
+            top_z_overrides_xy,
+            top_z_distance: 0.2,
+            xy_distance: 1.0,
+            ..on()
+        };
+        laid(&supports(&tall_mushroom(), &own)[20], Role::Support)
+    };
+    assert!(held(true) > held(false), "{} {}", held(true), held(false));
+}
+
 /// TreeSupport.cpp `draw_circles` and `generate_toolpaths`: lightning adds
 /// branches under the dense layers to a hollow body, fewer the further down.
 #[test]
