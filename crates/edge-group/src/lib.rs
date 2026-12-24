@@ -14,16 +14,16 @@
 //! - every automatic mode: every way of putting the plate's filaments on
 //!   the nozzles is tried in turn (`calc_group_by_enum`) and scored by the
 //!   flush the layers would cost on each nozzle and the time the filament
-//!   changes take (`full_evaluate`).
+//!   changes take (`full_evaluate`). From ten thousand ways on, fourteen
+//!   filaments on two nozzles, they are searched by k-medoids instead
+//!   (`calc_group_by_kmedoids`), always to the end and not for three seconds
+//!   as there, so that a plate is grouped alike on every computer.
 //!
 //! Left out, and refused by the caller where they would be reached:
 //!
 //! - "Auto For Match", which matches the printer's loaded spools; without a
 //!   printer (the command line) the reference finds none and groups for
 //!   flush, which is what is done here for that mode too;
-//! - fourteen or more filaments, which the reference groups by a k-medoids
-//!   search bounded by a three-second clock (`calc_group_by_kmedoids`), so
-//!   that its answer depends on the speed of the machine;
 //! - rack hotends taken as extruders (H3C, `handle_hotend_as_extruder`),
 //!   and racks of mixed nozzles (the caller refuses both);
 //! - the pool of near-best groupings kept for matching the printer's spools
@@ -31,6 +31,7 @@
 //!   to match the reference takes the best grouping, as here.
 
 mod group;
+mod kmedoids;
 mod nozzle;
 mod order;
 mod preload;
