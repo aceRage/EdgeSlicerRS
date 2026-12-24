@@ -6,7 +6,7 @@
 use edge_geom::{ExPolygon, Point2, Polygon};
 
 use crate::depth::{self, Depth, Mode};
-use crate::{Facet, PaintSettings, Shell, segment};
+use crate::{Facet, Lines, PaintSettings, Shell, segment};
 
 /// The reference's test flows: 0.45 mm outer and inner walls.
 const LINE: f64 = 0.45;
@@ -100,10 +100,13 @@ impl Case {
         PaintSettings {
             top: self.top,
             bottom: self.bottom,
-            wall_width: edge_geom::scaled(LINE),
-            wall_spacing: edge_geom::scaled(f64::from(spacing)),
-            small: edge_geom::scaled(0.25 * LINE),
-            gaps_filled: true,
+            lines: Lines {
+                wall_width: edge_geom::scaled(LINE),
+                wall_spacing: edge_geom::scaled(f64::from(spacing)),
+                small: edge_geom::scaled(0.25 * LINE),
+                gaps_filled: true,
+            },
+            colours: Default::default(),
             classic: self.classic,
             run_scale: 1.0,
             depth: Depth {

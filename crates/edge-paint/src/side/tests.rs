@@ -63,10 +63,13 @@ fn shares(outline: &[ExPolygon], facets: &[Facet]) -> Vec<(u8, f64)> {
     let settings = PaintSettings {
         top: crate::Shell::default(),
         bottom: crate::Shell::default(),
-        wall_width: edge_geom::scaled(0.45),
-        wall_spacing: edge_geom::scaled(0.4),
-        small: edge_geom::scaled(0.1),
-        gaps_filled: true,
+        lines: crate::Lines {
+            wall_width: edge_geom::scaled(0.45),
+            wall_spacing: edge_geom::scaled(0.4),
+            small: edge_geom::scaled(0.1),
+            gaps_filled: true,
+        },
+        colours: std::collections::BTreeMap::new(),
         classic: false,
         run_scale: 1.0,
         depth: crate::depth::Depth::default(),

@@ -2,6 +2,7 @@
 //! (`nozzle_process_edits`), sliced whole on a Snapmaker U1 whose nozzles
 //! are all of one size.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use edge_config::{Kind, Settings, Vendor};
@@ -384,85 +385,78 @@ fn changes_to_what_the_plate_has_change_nothing() {
     assert_eq!(moves(&same), moves(&none));
 }
 
-/// Paint is laid with the plate's settings alone: refused beside a nozzle
-/// with walls of its own, by the names of the object, the nozzle and the
-/// setting, with what to change.
+/// The length of filament each tool lays of a kind of line, and the heights
+/// it lays it at, in the G-code of a plate.
+fn laid(gcode: &str, kind: &str) -> [(f64, BTreeSet<String>); 2] {
+    let mut by = [(0.0, BTreeSet::new()), (0.0, BTreeSet::new())];
+    let (mut tool, mut on, mut z) = (0, false, String::new());
+    for line in gcode.lines() {
+        if let Some(height) = line.strip_prefix(";Z:") {
+            z = height.to_owned();
+        } else if let Some(now) = line.strip_prefix(";TYPE:") {
+            on = now == kind;
+        } else if line == "T0" || line == "T1" {
+            tool = usize::from(line == "T1");
+        } else if on && line.starts_with("G1 ") && line.contains(" X") {
+            let e = (line.split_whitespace())
+                .find_map(|word| word.strip_prefix('E')?.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            if e > 0.0 {
+                by[tool].0 += e;
+                by[tool].1.insert(z.clone());
+            }
+        }
+    }
+    by
+}
+
+/// Colour painted on a part is laid with the settings of the nozzle it
+/// prints from, and the part with those of its own.
 #[test]
-fn paint_beside_a_nozzles_own_walls_is_refused_by_name() {
+fn paint_is_laid_with_its_own_nozzles_settings() {
     let dir = tempfile::tempdir().unwrap();
-    let refused = |model: &Model, plate: &str, entries: &[&str]| {
-        let entries: Vec<String> = entries.iter().map(|entry| (*entry).to_owned()).collect();
+    let model = painted_cube(dir.path(), 2, 1);
+    let (plain, _) = slice(&model, "{}", &[]);
+    let [part, paint] = laid(&plain, "Inner wall");
+    let (own, notes) = slice(&model, "{}", &["T2\nwall_loops = 4"]);
+    assert_eq!(notes, Vec::<String>::new());
+    let [same, more] = laid(&own, "Inner wall");
+    assert_eq!(same, part);
+    assert!(more.0 > 2.0 * paint.0, "{more:?} {paint:?}");
+    let (own, _) = slice(&model, "{}", &["T1\nwall_loops = 4"]);
+    let [more, same] = laid(&own, "Inner wall");
+    assert_eq!(same, paint);
+    assert!(more.0 > 2.0 * part.0, "{more:?} {part:?}");
+    let sized = |plate: &str| {
         let overrides = Overrides {
             settings: Settings::from_json(plate).unwrap(),
-            nozzle_edits: NozzleEdits::read(&entries),
             profiles: Some(reference("resources/profiles")),
             ..Overrides::default()
         };
         let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
-        edge_engine::slice(job, &Unwatched)
-            .err()
-            .map(|failed| failed.to_string())
+        let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+        String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap()
     };
-    let said = |filament: usize, tool: &str, what: &str, instead: &str| {
-        format!(
-            "colour painted on \"Cube\": filament {filament} prints from nozzle {tool}, which \
-             {what}, and painted colour is only laid with the plate's settings yet. Take the \
-             paint off \"Cube\", or {instead}; no G-code was written"
-        )
-    };
-    let walls = "has settings of its own (wall_loops 4)";
-    let back = |tool: &str| format!("give those of {tool} back to the plate's process");
+    // A nozzle of twice the size lays the paint in lines as wide, two of
+    // the plate's layers at a time, and the part's walls are as they were.
+    let [part, paint] = laid(&plain, "Outer wall");
+    let coarse = sized(r#"{"nozzle_diameter_override": ["0", "0.8", "0", "0"]}"#);
+    let [same, wide] = laid(&coarse, "Outer wall");
+    assert!((same.0 / part.0 - 1.0).abs() < 0.01, "{same:?} {part:?}");
+    assert_eq!(same.1, part.1);
+    // From the second layer on, as the first is printed as it is, where the
+    // paint is too thin to.
+    let tops = ["0.650", "1.050", "1.450", "1.850"].map(str::to_owned);
+    assert_eq!(wide.1, BTreeSet::from(tops));
+    assert!(wide.0 > 1.5 * paint.0, "{wide:?} {paint:?}");
+}
 
-    // The nozzle of the colour, that of the part, that of another object.
+/// Speeds go by the filament that is laid: a painted colour's by the nozzle
+/// it prints from.
+#[test]
+fn paint_is_as_fast_as_its_own_nozzle_is_told() {
+    let dir = tempfile::tempdir().unwrap();
     let model = painted_cube(dir.path(), 2, 1);
-    let own = refused(&model, "{}", &["T2\nwall_loops = 4"]);
-    assert_eq!(own, Some(said(2, "T2", walls, &back("T2"))));
-    let own = refused(&model, "{}", &["T1\nwall_loops = 4"]);
-    assert_eq!(own, Some(said(1, "T1", walls, &back("T1"))));
-    let beside = painted_cube(dir.path(), 1, 2);
-    let own = refused(&beside, "{}", &["T2\nwall_loops = 4"]);
-    assert_eq!(own, Some(said(2, "T2", walls, &back("T2"))));
-    // Another size, whose process has much of its own.
-    let own = refused(
-        &model,
-        r#"{"nozzle_diameter_override": ["0", "0.6", "0", "0"]}"#,
-        &[],
-    );
-    assert_eq!(
-        own,
-        Some(said(
-            2,
-            "T2",
-            "is of another size (0.6 mm)",
-            "print the plate from nozzles of one size"
-        ))
-    );
-
-    // The size is what is said, also where it is another object's and the
-    // paint's own nozzle has settings of its own.
-    let own = refused(
-        &beside,
-        r#"{"nozzle_diameter_override": ["0", "0.6", "0", "0"]}"#,
-        &["T1\nwall_loops = 4"],
-    );
-    assert_eq!(
-        own,
-        Some(said(
-            2,
-            "T2",
-            "is of another size (0.6 mm)",
-            "print the plate from nozzles of one size"
-        ))
-    );
-
-    // Not where no such nozzle prints, nor for speeds, which paint does not
-    // go by: those are the filament's.
-    assert_eq!(refused(&model, "{}", &[]), None);
-    assert_eq!(refused(&model, "{}", &["T3\nwall_loops = 4"]), None);
-    assert_eq!(
-        refused(&model, "{}", &["T2\nouter_wall_speed = 60,60"]),
-        None
-    );
     let (slow, _) = slice(&model, "{}", &["T2\nouter_wall_speed = 7,7"]);
     let (plain, _) = slice(&model, "{}", &[]);
     // The greatest speed, in mm/min, a tool's outer walls are laid at above

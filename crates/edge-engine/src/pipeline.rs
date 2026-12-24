@@ -1484,9 +1484,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let by_nozzle =
         Some(nozzles).filter(|nozzle| prints_otherwise(nozzle, &settings, &own, &bodies, &painted));
     if let Some(nozzle) = by_nozzle {
-        if !painted.is_empty() {
-            return Err(paint_refused(&nozzle, &settings, &own, &bodies, &painted).into());
-        }
         regions.set_nozzles(nozzle);
     }
     // Supports in a filament chosen for them are laid at its nozzle's width
@@ -1821,8 +1818,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // is painted over, in the painted filament (PrintApply.cpp, "add
             // painting regions"). By object: the region it is cut from, and
             // where each colour goes from each region.
-            let mut weighed: Vec<(usize, crate::paint::Becomes, edge_paint::PaintSettings)> =
-                Vec::with_capacity(painted.len());
+            let mut weighed = Vec::with_capacity(painted.len());
             for object in painted {
                 let its = |body: &&Body| object.object.is_some() && body.object == object.object;
                 let first = bodies.iter().position(|body| its(&body)).unwrap_or(0);
@@ -1861,17 +1857,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 // How far its paint goes is asked of its first part's
                 // settings, and of the walls of all it has.
                 let its_own = if under.keys().any(|key| regions.own(*key).is_some()) {
-                    let of = |key: usize| -> Result<_, Failure> {
-                        let theirs =
-                            (regions.own(key)).map_or(plate_settings, |region| &*region.settings);
-                        let params =
-                            WallSettings::from_settings(theirs)?.params(layer_height, false)?;
-                        Ok((theirs, params))
-                    };
-                    let (theirs, params) = of(from)?;
+                    let (theirs, params) = walls_of(regions, plate_settings, from, layer_height)?;
                     let others = (under.keys().filter(|key| **key != from))
-                        .map(|key| of(*key).map(|(own, params)| (own, params.outer, params.inner)))
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .map(|key| {
+                            let (own, params) =
+                                walls_of(regions, plate_settings, *key, layer_height)?;
+                            Ok((own, params.outer, params.inner))
+                        })
+                        .collect::<Result<Vec<_>, Failure>>()?;
                     Some(crate::paint::settings(
                         theirs,
                         (&params.outer, &params.inner),
@@ -1896,12 +1889,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let (top, bottom) = crate::paint::shells(under.keys().map(|key| {
                     (regions.own(*key)).map_or(plate_settings, |region| &*region.settings)
                 }))?;
-                let paint = edge_paint::PaintSettings {
+                let mut paint = edge_paint::PaintSettings {
                     top,
                     bottom,
-                    ..asks.paint
+                    ..asks.paint.clone()
                 };
                 let keeps_fill = !asks.fills;
+                let by_nozzle = regions.by_nozzle();
+                // How wide each colour has to be for its walls, the part's
+                // own as 0; nothing where all have the plate's.
+                let mut least: std::collections::BTreeMap<usize, edge_paint::Least> =
+                    Default::default();
+                let under_keys: std::collections::BTreeSet<usize> = under.keys().copied().collect();
+                // The regions each colour is laid in.
+                let mut laid_in: std::collections::BTreeMap<
+                    usize,
+                    std::collections::BTreeSet<usize>,
+                > = Default::default();
                 let mut becomes = crate::paint::Becomes::new();
                 for (under, own_sparse) in under {
                     for &colour in &colours {
@@ -1914,15 +1918,81 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         if key != colour {
                             becomes.insert((under, colour), key);
                         }
+                        if by_nozzle {
+                            laid_in.entry(colour).or_default().insert(key);
+                        }
                     }
                 }
-                weighed.push((from, becomes, paint));
+                // A colour from a nozzle of another size, or with settings
+                // of its own, is laid with that nozzle's walls: what of it
+                // is too small to print, and how far it keeps from the
+                // outline, go by them, and the depth by the widest of all
+                // (`compute_layer_color_stat`,
+                // `multi_material_segmentation_by_painting`).
+                if by_nozzle {
+                    let lines_in = |keys: &std::collections::BTreeSet<usize>| {
+                        let walls = (keys.iter())
+                            .map(|key| walls_of(regions, plate_settings, *key, layer_height))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let lines = crate::paint::lines(
+                            (walls.iter()).map(|(theirs, params)| (*theirs, &params.outer)),
+                        )?;
+                        Ok::<_, Failure>(lines)
+                    };
+                    let (theirs, params) = walls_of(regions, plate_settings, from, layer_height)?;
+                    let all: std::collections::BTreeSet<usize> = (laid_in.values().flatten())
+                        .chain(&under_keys)
+                        .copied()
+                        .collect();
+                    let others = (all.iter().filter(|key| **key != from))
+                        .map(|key| {
+                            let (own, params) =
+                                walls_of(regions, plate_settings, *key, layer_height)?;
+                            Ok((own, params.outer, params.inner))
+                        })
+                        .collect::<Result<Vec<_>, Failure>>()?;
+                    let of_all = crate::paint::settings(
+                        theirs,
+                        (&params.outer, &params.inner),
+                        &others,
+                        params.arachne.is_none(),
+                        true,
+                    )?;
+                    // What is not painted keeps as far from the outline as
+                    // the widest wall that may stand there needs.
+                    let own = lines_in(&under_keys)?;
+                    paint = edge_paint::PaintSettings {
+                        top,
+                        bottom,
+                        lines: edge_paint::Lines {
+                            small: own.small,
+                            gaps_filled: own.gaps_filled,
+                            ..of_all.paint.lines
+                        },
+                        colours: (laid_in.iter())
+                            .map(|(colour, keys)| Ok((*colour, lines_in(keys)?)))
+                            .collect::<Result<_, Failure>>()?,
+                        ..of_all.paint
+                    };
+                    for (colour, keys) in laid_in.iter().chain([(&0, &under_keys)]) {
+                        let narrowest = (keys.iter())
+                            .map(|key| walls_of(regions, plate_settings, *key, layer_height))
+                            .map(|walls| Ok(crate::paint::narrowest(&walls?.1)?))
+                            .collect::<Result<Vec<_>, Failure>>()?;
+                        let widest =
+                            (narrowest.into_iter().flatten()).max_by_key(|least| least.width);
+                        if let Some(narrowest) = widest {
+                            least.insert(*colour, narrowest);
+                        }
+                    }
+                }
+                weighed.push((from, becomes, paint, least));
             }
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
                 .zip(&weighed)
-                .map(|(object, (from, _, paint))| {
+                .map(|(object, (from, _, paint, least))| {
                     let own =
                         crate::paint::outlines(object, &planes, scaled(closing_radius), *from)
                             .map_err(|e| e.to_string())?;
@@ -1946,21 +2016,30 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let paint = edge_paint::PaintSettings {
                         run_scale: crate::paint::run_scale(settings, used)
                             .map_err(|e| e.to_string())?,
-                        ..*paint
+                        ..paint.clone()
                     };
-                    let shares = edge_paint::segment(&outlines, &planes, &z, &facets, &paint)
+                    let mut shares = edge_paint::segment(&outlines, &planes, &z, &facets, &paint)
                         .map_err(|e| e.to_string())?;
-                    Ok((shares, own))
+                    let refitted = !least.is_empty()
+                        && edge_paint::refit(&outlines, &mut shares, least)
+                            .map_err(|e| e.to_string())?;
+                    Ok(((shares, refitted), own))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             let (shares, outlines): (Vec<_>, Vec<_>) = shares.into_iter().unzip();
             painted_outlines = outlines;
+            let (shares, refitted): (Vec<_>, Vec<_>) = shares.into_iter().unzip();
+            paint_notes.extend(
+                (painted.iter().zip(refitted))
+                    .filter(|(_, refitted)| *refitted)
+                    .map(|(object, _)| crate::paint::refitted(&object.name)),
+            );
             layers
                 .par_iter_mut()
                 .enumerate()
                 .try_for_each(|(index, layer)| {
                     let painted: Vec<_> = (shares.iter().zip(&weighed))
-                        .map(|(object, (_, becomes, _))| (object[index].as_slice(), becomes))
+                        .map(|(object, (_, becomes, ..))| (object[index].as_slice(), becomes))
                         .collect();
                     crate::paint::apply(layer, &painted, base)
                 })?;
@@ -7729,6 +7808,18 @@ fn each_with_own<'a>(
         .collect()
 }
 
+/// The settings of region `key`, and its walls as laid at `layer_height`.
+fn walls_of<'a>(
+    regions: &'a crate::regions::Regions,
+    plate: &'a Settings,
+    key: usize,
+    layer_height: f64,
+) -> Result<(&'a Settings, edge_perimeter::Params), Failure> {
+    let theirs = (regions.own(key)).map_or(plate, |region| &*region.settings);
+    let params = WallSettings::from_settings(theirs)?.params(layer_height, false)?;
+    Ok((theirs, params))
+}
+
 /// The filaments, from 1, that a body's walls, fill and surfaces print in.
 fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Vec<usize> {
     body_features(plate, own, body).used()
@@ -7876,80 +7967,6 @@ fn prints_otherwise(
     (all_filaments(plate, own, bodies, painted).into_iter())
         .filter_map(|filament| nozzle.get(filament.checked_sub(1)?))
         .any(|own| !own.is_empty())
-}
-
-/// Why colour painted on a part is refused beside nozzles that print with
-/// settings of their own: the object, the nozzle and the settings it is
-/// about, and what to change. A nozzle of another size goes before one that
-/// has only settings of its own, which may come of the sizes. `nozzle` as in
-/// [`prints_otherwise`].
-fn paint_refused(
-    nozzle: &[std::collections::BTreeMap<String, String>],
-    plate: &Settings,
-    own: &[crate::OwnObject],
-    bodies: &[Body],
-    painted: &[edge_3mf::Painted],
-) -> String {
-    let all = all_filaments(plate, own, bodies, painted);
-    let about = |sized: bool| -> Option<(&edge_3mf::Painted, usize)> {
-        let differs = |filament: &usize| {
-            (filament.checked_sub(1))
-                .and_then(|filament| nozzle.get(filament))
-                .is_some_and(|own| {
-                    !own.is_empty() && (!sized || own.contains_key("nozzle_diameter"))
-                })
-        };
-        // A painted object that prints from such a nozzle, by its paint first.
-        let of_paint = |object: &edge_3mf::Painted| {
-            (object.facets.iter())
-                .map(|facet| usize::from(facet.filament))
-                .find(|filament| differs(filament))
-        };
-        let of_parts = |object: &edge_3mf::Painted| {
-            (bodies.iter().filter(|body| body.object == object.object))
-                .flat_map(|body| body_filaments(plate, own, body))
-                .find(|filament| differs(filament))
-        };
-        (painted.iter())
-            .find_map(|object| Some((object, of_paint(object).or_else(|| of_parts(object))?)))
-            // Else it is about what else is on the plate.
-            .or_else(|| Some((painted.first()?, all.iter().copied().find(differs)?)))
-    };
-    let Some((object, filament)) = about(true).or_else(|| about(false)) else {
-        return "colour painted on a part is not laid by nozzles with settings of their own yet; \
-                no G-code was written"
-            .into();
-    };
-    let nozzles = plate.texts("nozzle_diameter").map_or(1, <[String]>::len);
-    let tool = crate::nozzle_process::extruders_of(plate, nozzles)
-        .get(filament - 1)
-        .map_or_else(String::new, |tool| crate::nozzle_edits::nozzle_id(*tool));
-    let own = &nozzle[filament - 1];
-    let name = &object.name;
-    let (what, instead) = match own.get("nozzle_diameter") {
-        Some(size) => (
-            format!("is of another size ({size} mm)"),
-            "print the plate from nozzles of one size".to_owned(),
-        ),
-        None => {
-            const NAMED: usize = 4;
-            let mut said: Vec<String> = (own.iter().take(NAMED))
-                .map(|(key, value)| format!("{key} {value}"))
-                .collect();
-            if own.len() > NAMED {
-                said.push(format!("and {} more", own.len() - NAMED));
-            }
-            (
-                format!("has settings of its own ({})", said.join(", ")),
-                format!("give those of {tool} back to the plate's process"),
-            )
-        }
-    };
-    format!(
-        "colour painted on \"{name}\": filament {filament} prints from nozzle {tool}, which \
-         {what}, and painted colour is only laid with the plate's settings yet. Take the paint \
-         off \"{name}\", or {instead}; no G-code was written"
-    )
 }
 
 /// The filament of each of a body's features.

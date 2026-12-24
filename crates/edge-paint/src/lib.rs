@@ -13,15 +13,16 @@
 //! faces ([`shells`]) and the merge ([`segment`]) follow it, and so does
 //! how deep a colour reaches where `paint_depth_mode` bounds it
 //! ([`depth`]).
-//!
-//! `top_color_penetration_layers` and `bottom_color_penetration_layers`
-//! are not here.
 
 pub mod depth;
+mod refit;
 mod shells;
 mod side;
 
+pub use refit::{Least, refit};
 pub use side::SideError;
+
+use std::collections::BTreeMap;
 
 use edge_clip::ClipError;
 use edge_geom::{Coord, ExPolygon};
@@ -50,14 +51,11 @@ pub struct Shell {
     pub penetration: usize,
 }
 
-/// What sharing a painted part out needs to know of how it is printed.
+/// The outer wall what is painted is laid with, in scaled units
+/// (`LayerColorStat`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PaintSettings {
-    /// The shells behind a top face and above a bottom face: how far a
-    /// colour painted on one is carried, the face's own layer among them.
-    pub top: Shell,
-    pub bottom: Shell,
-    /// The outer wall's width and spacing, in scaled units.
+pub struct Lines {
+    /// Its width and spacing.
     pub wall_width: Coord,
     pub wall_spacing: Coord,
     /// Painted areas narrower than twice this are dropped: a quarter of
@@ -66,6 +64,21 @@ pub struct PaintSettings {
     pub small: Coord,
     /// Whether gaps are filled (`gap_infill_speed` above nothing).
     pub gaps_filled: bool,
+}
+
+/// What sharing a painted part out needs to know of how it is printed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaintSettings {
+    /// The shells behind a top face and above a bottom face: how far a
+    /// colour painted on one is carried, the face's own layer among them.
+    pub top: Shell,
+    pub bottom: Shell,
+    /// The outer wall of the part's own filament, and of every colour not
+    /// in `colours`.
+    pub lines: Lines,
+    /// The outer wall of each colour, by filament, that is laid with
+    /// another: from a nozzle of another size or with settings of its own.
+    pub colours: BTreeMap<usize, Lines>,
     /// Whether walls are classic: islands of paint on a face too narrow
     /// for a classic wall's first loop are then dropped.
     pub classic: bool,
@@ -75,6 +88,13 @@ pub struct PaintSettings {
     pub run_scale: f32,
     /// How deep paint reaches: unlimited by default.
     pub depth: depth::Depth,
+}
+
+impl PaintSettings {
+    /// The outer wall `colour` is laid with; 0 is the part's own filament.
+    pub(crate) fn lines(&self, colour: usize) -> &Lines {
+        self.colours.get(&colour).unwrap_or(&self.lines)
+    }
 }
 
 /// `mm_segmentation_run_filter_scale`: the lengths runs of colour are
@@ -181,16 +201,14 @@ pub fn segment(
     let absorb = depth.bounded() && depth.min_claim_width > 0.0 && depth.wall_stack > 0.0;
     // How narrow an island beside each colour must be to be given to it:
     // two lines where gap fill is off, one otherwise.
-    let widths: Vec<f32> = if settings.gaps_filled {
-        Vec::new()
-    } else {
-        let width = depth
-            .min_claim_width
-            .max(2.0 * edge_geom::unscaled(settings.small) as f32);
-        (0..colours)
-            .map(|colour| if colour == 0 { 0.0 } else { width })
-            .collect()
-    };
+    let widths: Vec<f32> = (0..colours)
+        .map(|colour| match settings.lines(colour) {
+            lines if colour > 0 && !lines.gaps_filled => {
+                (depth.min_claim_width).max(2.0 * edge_geom::unscaled(lines.small) as f32)
+            }
+            _ => 0.0,
+        })
+        .collect();
     (0..outlines.len())
         .into_par_iter()
         .map(|layer| {

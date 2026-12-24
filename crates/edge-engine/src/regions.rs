@@ -1248,15 +1248,9 @@ pub(crate) fn part_overrides(
     (features.wall, overrides)
 }
 
-/// What is not said of a nozzle's own settings by itself: how deep paint
-/// goes, as paint beside them is refused
-/// (`crate::pipeline::paint_refused`), and the shell of a hollow part,
-/// which `hollow_interior` is said for.
-const SAID_OTHERWISE: [&str; 3] = [
-    "bottom_color_penetration_layers",
-    "hollow_shell_thickness",
-    "top_color_penetration_layers",
-];
+/// What is not said of a nozzle's own settings by itself: the shell of a
+/// hollow part, which `hollow_interior` is said for.
+const SAID_OTHERWISE: [&str; 1] = ["hollow_shell_thickness"];
 
 /// How a part is named in what is said of its settings ([`unfollowed`]).
 const PART: &str = "part ";

@@ -2,11 +2,13 @@
 //! on the layer it closes, and how far that colour is carried into the
 //! shell behind it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use edge_clip::{ClipError, Join};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, UNITS_PER_MM};
 use rayon::prelude::*;
 
-use crate::{Facet, PaintError, PaintSettings};
+use crate::{Facet, Lines, PaintError, PaintSettings};
 
 /// A patch of face smaller than this, in mm², is too small to count
 /// (the reference's `remove_small`, a tenth of a millimetre squared).
@@ -256,27 +258,43 @@ pub(crate) fn faces(
             legacy: bounded.then(none),
         });
     }
-    let wall = settings.wall_width + settings.wall_spacing;
+    // Each colour's wall stack is that of its own outer wall.
+    let wall_of = |colour: usize| {
+        let lines = settings.lines(colour);
+        lines.wall_width + lines.wall_spacing
+    };
     // Painted colours are carried as deep as the depth where it is at
     // least a wall stack (`LayerColorStat::normal_shell`), give or take
     // `SCALED_EPSILON`.
-    let normal = bounded
-        && wall > 0
-        && f64::from(crate::depth::scaled_f32(depth.normal)) + 100.0 >= wall as f64;
+    let normal = |colour: usize| {
+        let wall = wall_of(colour);
+        bounded
+            && colour > 0
+            && wall > 0
+            && f64::from(crate::depth::scaled_f32(depth.normal)) + 100.0 >= wall as f64
+    };
     let join = Join::MITER;
     // Each layer's outline grown and shrunk by a wall stack, which every
     // face reaching it uses.
-    let (grown, shrunk): (Vec<Vec<ExPolygon>>, Vec<Vec<ExPolygon>>) = outlines
-        .par_iter()
-        .map(|outline| -> Result<_, ClipError> {
-            Ok((
-                edge_clip::offset(outline, wall, join)?,
-                edge_clip::offset(outline, -wall, join)?,
-            ))
-        })
-        .collect::<Result<Vec<_>, _>>()?
+    let walls: BTreeSet<Coord> = (0..colours).map(wall_of).collect();
+    type Reach = (Vec<Vec<ExPolygon>>, Vec<Vec<ExPolygon>>);
+    let by_wall: BTreeMap<Coord, Reach> = walls
         .into_iter()
-        .unzip();
+        .map(|wall| {
+            let reach = outlines
+                .par_iter()
+                .map(|outline| -> Result<_, ClipError> {
+                    Ok((
+                        edge_clip::offset(outline, wall, join)?,
+                        edge_clip::offset(outline, -wall, join)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .unzip();
+            Ok((wall, reach))
+        })
+        .collect::<Result<_, ClipError>>()?;
     // On its own layer, and carried into the others from above and from
     // below, as far as the shell takes it (and past it): [layer][colour].
     let (mut own, mut legacy) = (none(), none());
@@ -292,13 +310,15 @@ pub(crate) fn faces(
             .par_iter()
             .enumerate()
             .map(|(colour, by_layer)| {
+                let (lines, wall) = (settings.lines(colour), wall_of(colour));
+                let (grown, shrunk) = &by_wall[&wall];
                 by_layer
                     .par_iter()
                     .enumerate()
                     .map(|(layer, face)| -> Result<Vec<Claim>, ClipError> {
-                        let face = edge_clip::opening(face, settings.small, join)?;
+                        let face = edge_clip::opening(face, lines.small, join)?;
                         let face = if settings.classic && colour > 0 {
-                            drop_unprintable(&face, settings, outlines[layer], wall)?
+                            drop_unprintable(&face, lines, outlines[layer], wall)?
                         } else {
                             face
                         };
@@ -307,7 +327,7 @@ pub(crate) fn faces(
                         }
                         let shell_layers =
                             shell_layers(z, layer, up, shell.layers, shell.thickness);
-                        let deep = normal && colour > 0;
+                        let deep = normal(colour);
                         let descent = if deep && shell.layers > 0 {
                             shell_layers.max(shell_layers_of(z, layer, up, depth.normal))
                         } else {
@@ -382,7 +402,7 @@ pub(crate) fn faces(
                                 reached = edge_clip::difference(&reached, &flat)?;
                             }
                             if !deep {
-                                reached = edge_clip::opening(&reached, settings.small, join)?;
+                                reached = edge_clip::opening(&reached, lines.small, join)?;
                             }
                             if reached.is_empty() {
                                 if deep && !deposited {
@@ -421,7 +441,6 @@ pub(crate) fn faces(
     }
 
     let [from_top, from_bottom] = carried;
-    let small = settings.small;
     let claims = own
         .par_iter()
         .zip(from_top)
@@ -439,7 +458,8 @@ pub(crate) fn faces(
                     if top.is_empty() && bottom.is_empty() {
                         continue;
                     }
-                    let behind = if normal && colour > 0 {
+                    let small = settings.lines(colour).small;
+                    let behind = if normal(colour) {
                         // Filtered as a band, top and bottom apart.
                         let mut behind =
                             edge_clip::opening(&edge_clip::union_ex(top)?, small, join)?;
@@ -489,8 +509,8 @@ pub(crate) fn faces(
                                 return Ok(reach);
                             }
                             let reach = edge_clip::union_ex(&reach)?;
-                            if normal && colour > 0 {
-                                edge_clip::opening(&reach, small, join)
+                            if normal(colour) {
+                                edge_clip::opening(&reach, settings.lines(colour).small, join)
                             } else {
                                 Ok(reach)
                             }
@@ -546,14 +566,14 @@ fn flat_cap(
 /// empty.
 fn drop_unprintable(
     face: &[ExPolygon],
-    settings: &PaintSettings,
+    lines: &Lines,
     layer: &[ExPolygon],
     edge_band: Coord,
 ) -> Result<Vec<ExPolygon>, ClipError> {
     /// `INSET_OVERLAP_TOLERANCE`.
     const OVERLAP: f64 = 0.4;
     let core =
-        0.5 * (settings.wall_width as f64 + (1.0 - OVERLAP) * settings.wall_spacing as f64) - 100.0;
+        0.5 * (lines.wall_width as f64 + (1.0 - OVERLAP) * lines.wall_spacing as f64) - 100.0;
     if face.is_empty() || core <= 0.0 || edge_band <= 0 {
         return Ok(face.to_vec());
     }

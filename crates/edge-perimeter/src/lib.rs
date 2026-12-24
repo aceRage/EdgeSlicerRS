@@ -109,6 +109,21 @@ pub struct Params {
     pub spiral: bool,
 }
 
+impl Params {
+    /// The wall that goes round an island too narrow for a full one, and how
+    /// small such an island has to be for it, in mm² (PerimeterGenerator.cpp
+    /// `ext_perimeter_smaller_width_flow`).
+    pub fn narrow_loops(&self) -> Result<(Flow, f64), FlowError> {
+        let spacing = self.outer.scaled_spacing() as f64;
+        let least = (spacing * (1.0 - SMALLER_EXT_INSET_OVERLAP_TOLERANCE)) as Coord;
+        let flow = self.outer.with_width(
+            self.outer.width - 0.5 * SMALLER_EXT_INSET_OVERLAP_TOLERANCE * self.outer.spacing,
+        )?;
+        let short = unscaled(self.outer.scaled_width() + least) * NARROW_LOOP_LENGTH_THRESHOLD;
+        Ok((flow, short))
+    }
+}
+
 /// What `overhang_reverse` goes by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OverhangReverse {
@@ -580,10 +595,7 @@ pub fn classic_between(
     let min_spacing = (spacing as f64 * (1.0 - INSET_OVERLAP_TOLERANCE)) as Coord;
     let ext_min_spacing_smaller =
         (ext_spacing as f64 * (1.0 - SMALLER_EXT_INSET_OVERLAP_TOLERANCE)) as Coord;
-    let narrow_flow = params.outer.with_width(
-        params.outer.width - 0.5 * SMALLER_EXT_INSET_OVERLAP_TOLERANCE * params.outer.spacing,
-    )?;
-    let narrow_area = unscaled(ext_width + ext_min_spacing_smaller) * NARROW_LOOP_LENGTH_THRESHOLD;
+    let (narrow_flow, narrow_area) = params.narrow_loops()?;
 
     let fuzzed = Fuzzed::new(params, around.as_ref())?;
     let mut result = Perimeters::default();
