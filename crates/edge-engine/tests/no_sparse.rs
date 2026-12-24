@@ -831,3 +831,92 @@ fn tool_change_on_wipe_tower_says_where_an_unrammed_tool_is_changed() {
         assert_eq!(without(&off), without(&on), "{extra}");
     }
 }
+
+/// `enable_pre_heating` with `ooze_prevention` on a tool changer: the tool
+/// put away is told to cool once it stands over the tower and goes to and
+/// fro there, down on the tower where its layers are left out, whether it
+/// is rammed or not (WipeTower2.cpp `toolchange_Unload`); the plastic is
+/// the same.
+#[test]
+fn a_tool_cools_over_the_tower_before_it_is_put_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = halves(dir.path());
+    let set = |on: bool, extra: &str| {
+        format!(
+            r#"{{"wipe_tower_no_sparse_layers": "1", "enable_pre_heating": "{}",
+                "filament_pre_cooling_temperature": ["200", "190"]{extra}}}"#,
+            u8::from(on)
+        )
+    };
+    let fed = |gcode: &str| -> f64 {
+        (moves(gcode).iter())
+            .filter(|step| step.extruding)
+            .map(|step| (step.to[0] - step.from[0]).hypot(step.to[1] - step.from[1]))
+            .sum()
+    };
+    for (extra, rammed) in [
+        ("", true),
+        (r#", "filament_multitool_ramming": ["0", "0"]"#, false),
+    ] {
+        let off = slice(&model, &set(false, extra)).unwrap();
+        let on = slice(&model, &set(true, extra)).unwrap();
+        assert!(!off.contains("tower pre-cool"), "rammed: {rammed}");
+        assert!((fed(&off) - fed(&on)).abs() < 1e-3, "rammed: {rammed}");
+        let lines: Vec<&str> = on.lines().collect();
+        let told: Vec<usize> = (0..lines.len())
+            .filter(|at| lines[*at].ends_with(";cooldown tower pre-cool"))
+            .collect();
+        assert!(told.len() >= 8, "rammed: {rammed}, {}", told.len());
+        let mut in_hand = 0;
+        let mut next = told.iter().peekable();
+        for (at, line) in lines.iter().enumerate() {
+            if let Some(tool) = line.strip_prefix('T')
+                && let Ok(tool) = tool.parse::<usize>()
+            {
+                in_hand = tool;
+            }
+            if next.next_if(|told| **told == at).is_none() {
+                continue;
+            }
+            // The tool in hand, to its own temperature, and then to its
+            // standby one once it is done there, unless it is wanted again
+            // so soon that it is warmed instead.
+            let own = [200, 190][in_hand];
+            let start = format!("M104 S{own} T{in_hand} ;");
+            assert!(line.starts_with(&start), "{line}, not {start}");
+            let after = &lines[at..(at + 60).min(lines.len())];
+            assert!(
+                after.iter().any(|line| *line == "; removed M104"
+                    || line.starts_with("M104")
+                        && line.contains(&format!(" T{in_hand} "))
+                        && line.ends_with(";cooldown")),
+                "{after:#?}"
+            );
+        }
+        // To and fro on the tower, off the part.
+        let stays = lines
+            .iter()
+            .filter(|line| **line == "; tower pre-cool travel")
+            .count();
+        assert!(stays > 0 && stays <= told.len(), "{stays} of {told:?}");
+    }
+    // A time cut short is said, of the filament it is.
+    let overrides = Overrides {
+        settings: Settings::from_json(
+            r#"{"enable_pre_heating": "1", "tower_precool_max_time": "12",
+                "filament_pre_cooling_temperature": ["190", "200"]}"#,
+        )
+        .unwrap(),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
+    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+    let said: Vec<&String> = (sliced.notes())
+        .filter(|note| note.starts_with("tower_precool_max_time") || note.contains("pre_heating"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains(": filament 1 needs about 15 s"),
+        "{said:?}"
+    );
+}

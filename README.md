@@ -1962,6 +1962,17 @@ Known gap: typed settings (values are text until a stage needs them).
     filament of its heater is (`physical_extruder_map`). After the
     change G-code the fans go back to the layer's speeds. RepRapFirmware is
     told every nozzle temperature with `G10 S P`, waiting with `M116`.
+  - `enable_pre_heating` with `ooze_prevention` on a printer with a nozzle
+    for each filament (not Bambu's; `edge-gcode`'s `tower_cool.rs`,
+    WipeTower2.cpp `toolchange_Unload`): once it stands over the prime
+    tower the tool put away is told its filament's
+    `filament_pre_cooling_temperature`, no lower than it is to wait at, and
+    goes to and fro along the row of its ram for as long as its nozzle
+    needs (`hotend_cooling_rate`, `tower_precool_max_time` at most; not on
+    its last change) and `filament_ramming_travel_time` more; one with
+    nothing to ram goes there for it. A time cut short, and what is missing
+    for any of it, is said in a note. Not as there, on purpose: a tool that
+    would not be cooler for it does not wait
   - `wait_for_temp_on_wipe_tower`: a new tool is told its temperature
     ahead of the change and waited for beside the prime tower, 2 mm clear
     of the wall and brim it has on that layer, on the nearer side, nearer

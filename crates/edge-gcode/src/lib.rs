@@ -53,6 +53,7 @@ mod smoothing;
 mod spiral_vase;
 mod swap;
 mod timelapse;
+pub mod tower_cool;
 mod tower_wait;
 mod two_nozzles;
 mod unsupported;
@@ -192,6 +193,10 @@ pub struct TowerWipe<'a> {
     /// included, in mm: a new tool waits beside it
     /// ([`PrintSettings::wait_at_tower`]).
     pub sides: Option<[f64; 2]>,
+    /// The row of the tower the tool in use before may go to and fro over
+    /// while it cools, from where its ram ends or would start
+    /// ([`tower_cool`]).
+    pub cool: Option<[Point2; 2]>,
 }
 
 /// One layer's toolpaths.
@@ -3838,12 +3843,24 @@ impl Writer<'_> {
         enter: &[Point2],
         ram: Option<Ram<'_>>,
         low: Option<f64>,
+        cool: Option<[Point2; 2]>,
         first: bool,
     ) -> Result<bool, GcodeError> {
         let from = self.state.tool;
         let s = self.settings;
         let ram = ram.filter(|_| self.state.primed);
         let rammed = ram.is_some();
+        // Told to cool over the tower before it is put away. A tool that is
+        // not rammed goes there for it only where it stays a while
+        // (WipeTower2.cpp `m_precool_visit`).
+        let print = self.temperature(from, layer == 0);
+        let done = self.last_use[from] < cursor;
+        let cool = cool
+            .filter(|_| self.state.primed)
+            .and_then(|row| Some((row, self.tower_cooling(print, done)?)))
+            .filter(|(row, cooling)| {
+                rammed || (cooling.stays() && distance(row[0], row[1]) >= 1.0)
+            });
         // The reference's own tower (WipeTower2.cpp) unloads the old tool
         // on it for every change it has a block for, and that unload ends
         // by letting the planner's queue run empty, on Klipper too since
@@ -3852,7 +3869,8 @@ impl Writer<'_> {
         let unloads = over.is_some() && s.prime_tower;
         // A tool of the reference's other tower changed where it is
         // (described below).
-        let in_place = ram.is_none() && !(s.single_nozzle || s.change_on_tower || first);
+        let in_place =
+            !rammed && cool.is_none() && !(s.single_nozzle || s.change_on_tower || first);
         match ram {
             // A rammed filament is pushed out fast on the tower, and its
             // tool then waits just clear of what it laid.
@@ -3891,6 +3909,12 @@ impl Writer<'_> {
                         for point in enter {
                             self.travel(*point, false, None)?;
                         }
+                        if let Some((_, cooling)) = &cool {
+                            if enter.is_empty() {
+                                self.travel(line.points[0], false, None)?;
+                            }
+                            self.cool_at_tower(from, cooling)?;
+                        }
                     }
                     self.travel(line.points[0], false, None)?;
                     if index == 0
@@ -3916,6 +3940,9 @@ impl Writer<'_> {
                     for point in &line.points[1..] {
                         self.extrude(*point, line.role, &line.flow, motion)?;
                     }
+                }
+                if let Some((row, cooling)) = &cool {
+                    self.stay_over_tower(*row, cooling)?;
                 }
                 if !swapped {
                     self.tower_temperature(to, layer)?;
@@ -3966,8 +3993,25 @@ impl Writer<'_> {
                     for point in enter {
                         self.travel(*point, false, None)?;
                     }
-                    self.travel(over, false, None)?;
-                    self.prime()?;
+                    match &cool {
+                        // To the row it cools over, down to the tower.
+                        Some((row, cooling)) => {
+                            if enter.is_empty() {
+                                self.travel(row[0], false, None)?;
+                            }
+                            self.cool_at_tower(from, cooling)?;
+                            self.travel(row[0], false, None)?;
+                            if let Some(tower) = low {
+                                self.lower_to_tower(tower)?;
+                            }
+                            self.prime()?;
+                            self.stay_over_tower(*row, cooling)?;
+                        }
+                        None => {
+                            self.travel(over, false, None)?;
+                            self.prime()?;
+                        }
+                    }
                 }
                 if unloads && self.state.primed {
                     self.swap_current(true)?;
@@ -4011,16 +4055,7 @@ impl Writer<'_> {
         // its filament's own idle temperature where it has one, else by
         // the delta; one that is not needed again is switched off
         // (GCode.cpp `OozePrevention::pre_toolchange`).
-        let standby = match (s.standby_temperature_delta, s.idle_temperature) {
-            (None, None) => None,
-            _ if self.last_use[from] < cursor => Some(0.0),
-            (_, Some(idle)) => Some(idle),
-            (Some(delta), None) if delta != 0.0 => {
-                Some((self.temperature(from, layer == 0) + delta).max(0.0))
-            }
-            (Some(_), None) => None,
-        };
-        if let Some(standby) = standby {
+        if let Some(standby) = s.standby(print, done) {
             let line = self.heat(standby, from, false, " ; set nozzle temperature ;cooldown");
             self.out.extend_from_slice(line.as_bytes());
         }
@@ -4195,7 +4230,18 @@ impl Writer<'_> {
         }
         if first.filament != self.state.tool {
             self.leave_block(false)?;
-            self.change_tool(first.filament, 0, first.z, 0, None, &[], None, None, true)?;
+            self.change_tool(
+                first.filament,
+                0,
+                first.z,
+                0,
+                None,
+                &[],
+                None,
+                None,
+                None,
+                true,
+            )?;
             // The fans the change G-code may have touched are not known:
             // the next copy's first layer sets them, whatever they were
             // (the reference leaves its mark for them unread here, its
@@ -5105,6 +5151,7 @@ impl Writer<'_> {
                     enter,
                     layer.ram,
                     low,
+                    layer.wipe.and_then(|wipe| wipe.cool),
                     // On the tower already, the change is made there
                     // (`force_travel`).
                     offset == 0 || laid_before,

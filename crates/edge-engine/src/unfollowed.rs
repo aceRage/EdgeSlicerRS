@@ -155,11 +155,6 @@ const SILENT: &[Silent] = &[
         Is("0"),
     )
     .many(Many::Printing),
-    // WipeTower2.cpp: with ooze prevention the outgoing tool is cooled over
-    // the tower to its filament's pre-cooling temperature. Followed on
-    // Bambu printers of two nozzles (edge-gcode's `pre_heating`), which
-    // have no ooze prevention.
-    with("enable_pre_heating", Is("0"), "ooze_prevention", Is("0")).many(Many::Printing),
     // MultiAcePurge.cpp.
     silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
     // Mixed (virtual) filaments: PrintApply.cpp l.1808-1831.
@@ -985,12 +980,10 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 19] = [
+    const PARTLY: [&str; 18] = [
         // Read to refuse a resin rim beside them (`crate::resin_rim`).
         "curved_tops_enabled",
         "offset_layers",
-        // Read for Bambu printers of two nozzles alone.
-        "enable_pre_heating",
         "stabilizer_supports",
         "prime_volume_mode",
         "handle_hotend_as_extruder",

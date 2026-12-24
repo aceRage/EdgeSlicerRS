@@ -1099,6 +1099,11 @@ pub struct Block {
     /// the wall to a point a line inside it, where the wall has gaps; and
     /// for a ram, then to the block's corner, where the change starts.
     pub enter: Vec<Point2>,
+    /// Where the old nozzle may go to and fro over the tower while it
+    /// cools (`toolchange_Unload`, `precool_travel_moves`): from where its
+    /// ram ends, or would start, to the farther end of that row. On a
+    /// printer with a nozzle for each filament.
+    pub cool: Option<[Point2; 2]>,
     /// What the new nozzle lays down: the lines of `wipe`.
     pub lines: Vec<ExtrusionPath>,
     /// How it lays them, move by move.
@@ -2882,6 +2887,13 @@ pub fn plan_changes(
                             part: 0,
                         });
                     }
+                    // To and fro along the row it ended on, while it cools.
+                    let far = if (left - x).abs() >= (right - x).abs() {
+                        left
+                    } else {
+                        right
+                    };
+                    block.cool = Some([at(x, y), at(far, y)]);
                     // The new nozzle's rows carry on in the far half of the
                     // ram's last, and the old one waits a line beyond that.
                     y += (wide - wipe_line) / 2.0;
@@ -2892,6 +2904,12 @@ pub fn plan_changes(
                     moves,
                     park: at(x, y + line),
                 });
+            }
+            if ram.is_none() && settings.swapping.is_none() {
+                // Along the row a ram would start.
+                let pitch = wide * settings.ram_step(change.old) * settings.extra_spacing;
+                let y = line / 2.0 + used + pitch / 2.0;
+                block.cool = Some([at(1.5 * line, y), at(span - 1.5 * line, y)]);
             }
             // Its way in is through the wall on the side the ram ended
             // nearer, level with where the ram's rows end
@@ -4281,6 +4299,12 @@ mod tests {
             (unscaled(from.x) - 100.75).abs() < 1e-6 && (unscaled(from.y) - 50.85).abs() < 1e-6
         );
         assert_eq!((laid.park.x, unscaled(laid.park.y)), (to.x, 51.6));
+        // It may cool to and fro from where its ram ended to the far end of
+        // the row, and with no ram along the row one would start.
+        assert_eq!(block.cool.unwrap(), [to, Point2::from_mm(129.25, 50.85)]);
+        let [from, far] = plain.layers[1].changes[0].cool.unwrap();
+        assert_eq!(from, line.points[0]);
+        assert_eq!(far, Point2::from_mm(129.25, 50.85));
         // The new nozzle carries on from where the ram stopped, in the
         // far half of its row, to the far wall.
         let first = &block.lines[0];
