@@ -1161,7 +1161,8 @@ Working:
   wall over air has its own nozzle's `bridge_line_width`, not the solid
   fill's.
   A project that names the sparse infill's filament and not the solid
-  infill's has both in it (`normalize_fdm`).
+  infill's has both in it (`normalize_fdm`); one chosen on the process
+  page is the sparse infill's alone.
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
   changes to it and purges for nothing (gap fill, which is in the walls'

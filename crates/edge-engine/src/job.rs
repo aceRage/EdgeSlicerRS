@@ -600,6 +600,10 @@ fn prepare_at(
         let multiplier = crate::flush::printer_multiplier(&settings);
         settings.insert("flush_multiplier", Value::One(format!("{multiplier}")));
     }
+    // Before what is set by hand: a sparse infill's filament chosen on the
+    // process page leaves the solid infill in the one shown beside it, as
+    // the reference's application, whose process is always complete, does.
+    crate::features::solid_follows_sparse(&mut settings);
     // What was set by hand comes over all of them.
     settings.overlay(&overrides.settings);
     if !overrides.nozzle_edits.is_empty() {
@@ -766,7 +770,6 @@ fn prepare_at(
     if settings.get("machine_start_gcode").is_some() {
         // Before the table, which has one filament's colour.
         edge_config::filaments::fill_colours(&mut settings);
-        crate::features::solid_follows_sparse(&mut settings);
         let mut complete = edge_config::reference_defaults().clone();
         complete.overlay(&settings);
         settings = complete;
