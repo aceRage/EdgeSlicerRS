@@ -211,6 +211,12 @@ pub struct PrintSettings {
     /// Speed of moves that only change height: `travel_speed_z` or else the
     /// travel speed, held to the machine's Z limit.
     pub z_speed: f64,
+    /// `travel_speed_z`: how fast a spiral lift goes round, where the Z axis
+    /// can climb with it; none for as fast as a travel.
+    pub spiral_speed: Option<f64>,
+    /// The fastest the Z axis may go (`machine_max_speed_z`); none for no
+    /// limit.
+    pub z_limit: Option<f64>,
     /// Both on the first layer (`initial_layer_travel_speed`, a speed or a
     /// share of `travel_speed`).
     pub first_layer_travel_speed: f64,
@@ -825,6 +831,8 @@ impl Default for PrintSettings {
             own_layers: Vec::new(),
             travel_speed: 120.0,
             z_speed: 120.0,
+            spiral_speed: None,
+            z_limit: None,
             first_layer_travel_speed: 120.0,
             first_layer_z_speed: 120.0,
             filament_max_volumetric_speed: 0.0,
@@ -1733,6 +1741,8 @@ impl PrintSettings {
                 defaults.initial_layer_infill_speed,
             )?,
             travel_speed,
+            spiral_speed: first("travel_speed_z")?.filter(|speed| *speed > 0.0),
+            z_limit: limit("machine_max_speed_z")?.filter(|limit| *limit > 0.0),
             z_speed: z_speed(travel_speed),
             first_layer_travel_speed: first_travel,
             first_layer_z_speed: z_speed(first_travel),
@@ -3815,7 +3825,8 @@ mod tests {
         let own = read(
             r#"{"travel_speed": "200", "travel_speed_z": "8", "machine_max_speed_z": ["20"]}"#,
         );
-        assert_eq!(own.z_speed, 8.0);
+        assert_eq!((own.z_speed, own.spiral_speed), (8.0, Some(8.0)));
+        assert_eq!(own.z_limit, Some(20.0));
         assert_eq!(read(r#"{"travel_speed": "200"}"#).z_speed, 200.0);
     }
 

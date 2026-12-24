@@ -2376,7 +2376,7 @@ fn a_ramped_lift_climbs_along_the_start_of_the_travel() {
 
     // The Z axis sets the pace when it is the slower one.
     let slow_z = PrintSettings {
-        z_speed: 2.0,
+        z_limit: Some(2.0),
         first_layer_z_speed: 2.0,
         ..settings
     };
@@ -2446,6 +2446,55 @@ fn a_spiral_lift_turns_once_and_needs_to_know_the_bed() {
         .nth(1)
         .unwrap();
     assert!(ramp.ends_with("Z0.800 F7200"), "{ramp}");
+}
+
+/// GCodeWriter.cpp `_spiral_travel_to_z`, `xyz_travel_speed`: the limit of
+/// the Z axis holds for the steps as they are written, of 17 and 18 um,
+/// and the turn keeps one speed.
+#[test]
+fn a_spiral_lift_keeps_within_the_z_axis_as_written() {
+    let far = [wall(0.0, 0.0, 10.0, 0), wall(50.0, 0.0, 10.0, 0)];
+    let settings = PrintSettings {
+        lift: Lift::Spiral,
+        bed: Some([-20.0, -20.0, 100.0, 100.0]),
+        travel_speed: 500.0,
+        first_layer_travel_speed: 500.0,
+        z_limit: Some(20.0),
+        ..basic()
+    };
+    let turn = |settings: &PrintSettings| -> Vec<[f64; 4]> {
+        let (text, _) = print(&one_layer(&far, &[0..1, 1..2], &[]), settings);
+        let mut feed = 0.0;
+        (from(&text, "G1 E-", 200)[1..].iter())
+            .take_while(|line| !line.starts_with("G1 X50.000"))
+            .map(|line| {
+                feed = word(line, 'F').unwrap_or(feed);
+                let [x, y, z] = ['X', 'Y', 'Z'].map(|axis| word(line, axis).unwrap());
+                [x, y, z, feed]
+            })
+            .collect()
+    };
+    let steps = turn(&settings);
+    let mut last = [0.0, 0.0, 0.2];
+    let mut most = f64::INFINITY;
+    for step in &steps {
+        let by = [0, 1, 2].map(|axis| step[axis] - last[axis]);
+        let length = by[0].hypot(by[1]).hypot(by[2]);
+        most = most.min(20.0 * length / by[2] * 60.0);
+        last = [step[0], step[1], step[2]];
+    }
+    assert!(most < 500.0 * 60.0, "{most}");
+    let feeds: Vec<f64> = steps.iter().map(|step| step[3]).collect();
+    assert!(
+        feeds.iter().all(|feed| *feed <= most && *feed > most - 2.0),
+        "{most} {feeds:?}"
+    );
+    // At `travel_speed_z` where that is less than the axis allows.
+    let slow = PrintSettings {
+        spiral_speed: Some(12.0),
+        ..settings
+    };
+    assert!(turn(&slow).iter().all(|step| step[3] == 720.0));
 }
 
 #[test]

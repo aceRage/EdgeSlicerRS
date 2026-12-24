@@ -7491,6 +7491,35 @@ impl Writer<'_> {
         self.limit.map_or(own, |limit| own.min(limit.speed))
     }
 
+    /// How fast a spiral lift goes round, held to the travel in hand.
+    fn spiral_speed(&self) -> f64 {
+        let travel = self.travel_speed();
+        (self.settings.spiral_speed).map_or(travel, |own| {
+            self.limit.map_or(own, |limit| own.min(limit.speed))
+        })
+    }
+
+    /// `speed`, or what a move `length` mm long that climbs or sinks by
+    /// `rise` can be made at with the Z axis within its limit, in whole
+    /// mm/min and never over it (GCodeWriter.cpp `cap_speed_for_z`).
+    fn held_to_z(&self, speed: f64, length: f64, rise: f64) -> f64 {
+        match self.settings.z_limit {
+            Some(limit) if rise != 0.0 && length > 0.0 => {
+                let most = limit * length / rise.abs() * 60.0;
+                speed.min((most + 1e-6).floor() / 60.0)
+            }
+            _ => speed,
+        }
+    }
+
+    /// [`Self::held_to_z`] of a straight move between two places of the
+    /// file, as they are written: a step of 17.4 um is one of 18 um there
+    /// now and again (`xyz_travel_speed`).
+    fn climbing(&self, from: [f64; 3], to: [f64; 3], speed: f64) -> f64 {
+        let [x, y, z] = std::array::from_fn(|axis| thousandths(to[axis]) - thousandths(from[axis]));
+        self.held_to_z(speed, x.hypot(y).hypot(z), z)
+    }
+
     /// The speed of what lies on support material: at 0 the outer wall's.
     fn over_support_speed(&self) -> f64 {
         if self.settings.over_support_speed > 0.0 {
@@ -8403,16 +8432,17 @@ impl Writer<'_> {
             return Ok(());
         };
         let rise = top - height;
-        // A ramp or spiral climbs no faster than the Z axis can.
-        let climbing = |run: f64, rise: f64| {
-            self.travel_speed()
-                .min(self.climb_speed() * run.hypot(rise) / rise)
+        // A ramp climbs no faster than the Z axis can.
+        let slanted = |to: Point2| {
+            let from = [self.gcode_x(from), self.gcode_y(from), height];
+            let to = [self.gcode_x(to), self.gcode_y(to), top];
+            self.climbing(from, to, self.travel_speed())
         };
         if rise.abs() < 1e-9 {
             let named = height_left.then_some(top);
             self.go(to, named, self.travel_speed(), length)?;
         } else if rise < 0.0 {
-            self.go(to, Some(top), self.travel_speed(), length)?;
+            self.go(to, Some(top), slanted(to), length)?;
         } else {
             match lift {
                 Some(Lift::Spiral) if self.spiral_fits(from, to, top - z) => {
@@ -8436,10 +8466,10 @@ impl Writer<'_> {
                             x: from.x + ((to.x - from.x) as f64 * share).round() as i64,
                             y: from.y + ((to.y - from.y) as f64 * share).round() as i64,
                         };
-                        self.go(ramp, Some(top), climbing(run, rise), run)?;
+                        self.go(ramp, Some(top), slanted(ramp), run)?;
                         self.go(to, Some(top), self.travel_speed(), length - run)?;
                     } else {
-                        self.go(to, Some(top), climbing(length, rise), length)?;
+                        self.go(to, Some(top), slanted(to), length)?;
                     }
                 }
             }
@@ -8601,10 +8631,8 @@ impl Writer<'_> {
         if s.arc_fitting {
             let (i, j) = (thousandths(-dy * radius), thousandths(dx * radius));
             let around = TAU * i.hypot(j);
-            let rise = top - height;
-            let speed = self
-                .travel_speed()
-                .min(self.climb_speed() * around.hypot(rise) / rise);
+            let rise = thousandths(top) - thousandths(height);
+            let speed = self.held_to_z(self.spiral_speed(), around.hypot(rise), rise);
             self.feed(speed);
             let feed_word = self.feed_word();
             writeln!(self.out, "G17\nG3 Z{top:.3} I{i:.3} J{j:.3} P1{feed_word}")?;
@@ -8622,25 +8650,39 @@ impl Writer<'_> {
             ((TAU / (2.0 * (1.0 - s.resolution / radius).acos())).ceil() as usize).clamp(8, 128)
         };
         let chord = 2.0 * radius * (PI / steps as f64).sin();
-        let mut below = height;
-        for step in 1..=steps {
-            let turn = TAU * step as f64 / steps as f64;
-            // Start from the centre towards the nozzle, turning to the left.
-            let (arm_x, arm_y) = (dy * radius, -dx * radius);
-            let point = if step == steps {
-                from
-            } else {
-                Point2 {
-                    x: scaled(centre_x + arm_x * turn.cos() - arm_y * turn.sin()),
-                    y: scaled(centre_y + arm_x * turn.sin() + arm_y * turn.cos()),
-                }
+        let points: Vec<(Point2, f64)> = (1..=steps)
+            .map(|step| {
+                let turn = TAU * step as f64 / steps as f64;
+                // Start from the centre towards the nozzle, turning to the left.
+                let (arm_x, arm_y) = (dy * radius, -dx * radius);
+                let point = if step == steps {
+                    from
+                } else {
+                    Point2 {
+                        x: scaled(centre_x + arm_x * turn.cos() - arm_y * turn.sin()),
+                        y: scaled(centre_y + arm_x * turn.sin() + arm_y * turn.cos()),
+                    }
+                };
+                (point, base + hop * step as f64 / steps as f64)
+            })
+            .collect();
+        // All of it at what its steepest step can be climbed at, but for the
+        // first after a layer change, which climbs the layer as well.
+        let mut below = [self.gcode_x(from), self.gcode_y(from), height];
+        let mut speeds = points.iter().map(|&(point, z)| {
+            let at = [self.gcode_x(point), self.gcode_y(point), z];
+            self.climbing(std::mem::replace(&mut below, at), at, self.spiral_speed())
+        });
+        let first = speeds.next().unwrap_or(f64::INFINITY);
+        let rest = speeds.fold(f64::INFINITY, f64::min);
+        let first_apart = height != base && first < rest;
+        for (step, (point, z)) in points.into_iter().enumerate() {
+            let speed = match step {
+                0 if first_apart => first,
+                _ if first_apart => rest,
+                _ => first.min(rest),
             };
-            let z = base + hop * step as f64 / steps as f64;
-            let speed = self
-                .travel_speed()
-                .min(self.climb_speed() * chord.hypot(z - below) / (z - below));
             self.go(point, Some(z), speed, chord)?;
-            below = z;
         }
         Ok(())
     }

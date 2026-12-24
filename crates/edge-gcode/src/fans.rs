@@ -69,7 +69,7 @@ impl Speeds {
     }
 }
 
-/// The layer speeds last written, none for a fan whose speed is not known.
+/// The speeds last written, none for a fan whose speed is not known.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Running {
     part: Option<u8>,
@@ -104,6 +104,17 @@ fn tells_the_fan(line: &[u8]) -> bool {
         || line == FAN_AS_LAYER
         || line.starts_with(FAN_IRONING)
         || line.starts_with(RESUME_FAN_MARK)
+}
+
+/// Whether a line of G-code lays plastic on its way.
+fn lays(line: &[u8]) -> bool {
+    let words = || line.split(|byte| byte.is_ascii_whitespace());
+    let moves = matches!(words().next(), Some(b"G0" | b"G1" | b"G2" | b"G3"));
+    moves
+        && words().any(|word| matches!(word.first(), Some(b'X' | b'Y')))
+        && words().any(|word| {
+            (word.strip_prefix(b"E")).is_some_and(|by| !by.is_empty() && !by.starts_with(b"-"))
+        })
 }
 
 fn part(out: &mut Vec<u8>, speed: u8, floor: u8) {
@@ -171,6 +182,8 @@ fn raised_early(
 /// Writes the fan commands of a layer's text: ahead of it and of a change
 /// of filament what is new, after a change everything again, as its G-code
 /// may have touched the fans, and in between where the writer left a mark.
+/// What is over air at the end of the layer leaves the fan where it is: the
+/// next layer says its own speed.
 /// `times` are the seconds each line takes, needed for the early start.
 pub(crate) fn settle(
     text: &[u8],
@@ -187,13 +200,15 @@ pub(crate) fn settle(
     }
     .into_iter()
     .peekable();
+    // The reference goes back to the layer's speed at the next line laid
+    // (GCode.cpp `_extrude`), and after the last there is none.
+    let last_laid = lines.iter().rposition(|line| lays(line));
     let mut out = Vec::with_capacity(text.len() + 256);
     let mut tool = tools.first;
     let mut now = speeds(tool);
-    let mut change = |out: &mut Vec<u8>, now: &Speeds| {
-        if running.part != Some(now.layer) {
+    let mut change = |out: &mut Vec<u8>, now: &Speeds, told: Option<u8>| {
+        if told != Some(now.layer) {
             part(out, now.layer, now.floor);
-            running.part = Some(now.layer);
         }
         for fan in &now.auxiliary {
             if !running.auxiliary.contains(fan) {
@@ -202,7 +217,8 @@ pub(crate) fn settle(
         }
         running.auxiliary.clone_from(&now.auxiliary);
     };
-    change(&mut out, &now);
+    let before = running.part;
+    change(&mut out, &now, before);
     // What the fan was last told of these.
     let mut told = now.layer;
     // Raised for an overhang that has not begun yet.
@@ -223,7 +239,8 @@ pub(crate) fn settle(
             };
             let speed = own.unwrap_or(now.layer);
             // Said only where it is another (Orca #15158).
-            if speed != told {
+            let left_on = *line == FAN_AS_LAYER && last_laid.is_none_or(|last| last < index);
+            if speed != told && !left_on {
                 part(&mut out, speed, now.floor);
                 told = speed;
             }
@@ -248,7 +265,7 @@ pub(crate) fn settle(
             if let Some(taken) = taken_up {
                 tool = taken;
                 now = speeds(tool);
-                change(&mut out, &now);
+                change(&mut out, &now, Some(told));
                 told = now.layer;
             }
             out.extend_from_slice(line);
@@ -265,6 +282,7 @@ pub(crate) fn settle(
             }
         }
     }
+    running.part = Some(told);
     out
 }
 
@@ -386,9 +404,9 @@ mod tests {
             part: Some(100),
             auxiliary: vec![(2, 50), (10, 60)],
         };
-        let text = "G1 X1\nG1 X2\nG1 X3\nM624 A\nG1 X4\n;_FAN_OVER_AIR_ON\nG1 X5\n\
-            ;_FAN_OVER_AIR_OFF\nG1 X6\n;_FAN_OVER_AIR_ON\nG1 X7\n\
-            ;_FAN_OVER_AIR_OFF\nG1 X8\n;_FAN_OVER_FILL_ON\nG1 X9\n";
+        let text = "G1 X1 E1\nG1 X2 E1\nG1 X3 E1\nM624 A\nG1 X4 E1\n;_FAN_OVER_AIR_ON\nG1 X5 E1\n\
+            ;_FAN_OVER_AIR_OFF\nG1 X6 E1\n;_FAN_OVER_AIR_ON\nG1 X7 E1\n\
+            ;_FAN_OVER_AIR_OFF\nG1 X8 E1\n;_FAN_OVER_FILL_ON\nG1 X9 E1\n";
         // 1.5 s to go at X4, 2 at X3's start, 3 at X2's.
         let times = [
             5.0, 1.0, 0.5, 0.0, 1.5, 0.0, 5.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0,
@@ -396,25 +414,25 @@ mod tests {
         assert_eq!(
             settled(text, &times, &mut running),
             [
-                "G1 X1",
-                "G1 X2",
+                "G1 X1 E1",
+                "G1 X2 E1",
                 "M106 S255",
-                "G1 X3",
+                "G1 X3 E1",
                 // Again after the start of an object that may be skipped.
                 "M624 A",
                 "M106 S255",
-                "G1 X4",
-                "G1 X5",
+                "G1 X4 E1",
+                "G1 X5 E1",
                 "M106 S100",
                 // No earlier than the end of the one before.
                 "M106 S255",
-                "G1 X6",
-                "G1 X7",
+                "G1 X6 E1",
+                "G1 X7 E1",
                 // Not ahead of a bridge over fill.
                 "M106 S100",
-                "G1 X8",
+                "G1 X8 E1",
                 "M106 S255",
-                "G1 X9",
+                "G1 X9 E1",
             ]
         );
     }
@@ -433,13 +451,32 @@ mod tests {
             count: 2,
             prefix: "T",
         };
-        let text = b";_FAN_OVER_FILL_ON\nG1 X1\n;_FAN_OVER_AIR_ON\nG1 X2\n\
-            ;_FAN_OVER_FILL_ON\nG1 X3\n;_FAN_OVER_AIR_OFF\nG1 X4\n";
+        let text = b";_FAN_OVER_FILL_ON\nG1 X1 E1\n;_FAN_OVER_AIR_ON\nG1 X2 E1\n\
+            ;_FAN_OVER_FILL_ON\nG1 X3 E1\n;_FAN_OVER_AIR_OFF\nG1 X4 E1\n";
         let out = settle(text, &[], tools, &mut running, &speeds);
         assert_eq!(
             String::from_utf8(out).unwrap(),
             // Over air this filament has the layer's.
-            "M106 S20\nG1 X1\nM106 S30\nG1 X2\nM106 S20\nG1 X3\nM106 S30\nG1 X4\n"
+            "M106 S20\nG1 X1 E1\nM106 S30\nG1 X2 E1\nM106 S20\nG1 X3 E1\nM106 S30\nG1 X4 E1\n"
+        );
+    }
+
+    /// GCode.cpp `_extrude` ends what is over air at the next line laid, so
+    /// at the end of a layer nothing does: the next one says its own speed.
+    #[test]
+    fn a_layer_that_ends_over_air_leaves_the_fan_on() {
+        let mut running = Running {
+            part: Some(100),
+            auxiliary: vec![(2, 50), (10, 60)],
+        };
+        let text = ";_FAN_OVER_AIR_ON\nG1 X1 E1\n;_FAN_OVER_AIR_OFF\nG1 X2 F600\nG1 X3 E-1\n";
+        assert_eq!(
+            settled(text, &[], &mut running),
+            ["M106 S255", "G1 X1 E1", "G1 X2 F600", "G1 X3 E-1"]
+        );
+        assert_eq!(
+            settled("G1 X4 E1\n", &[], &mut running),
+            ["M106 S100", "G1 X4 E1"]
         );
     }
 }

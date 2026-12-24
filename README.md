@@ -1549,7 +1549,9 @@ Known gap: typed settings (values are text until a stage needs them).
     tree; here every point is looked at and of two equally near the
     earlier wins, so equal hops can be taken in a different order.
   - Travel: retraction with wipe, and straight, ramped or spiral lifts
-    (`z_hop_types`), at feedrates the Z axis can follow, after every
+    (`z_hop_types`), at feedrates the Z axis can follow (a slanted move
+    is held to `machine_max_speed_z`, worked out from the coordinates as
+    written, and every step of a spiral has the one speed), after every
     line or only off top surfaces, on the first layer or both
     (`retract_lift_enforce`). With `reduce_infill_retraction_mode` a move to a fill line goes unretracted
     when it stays inside one piece of the layer that is neither a top
@@ -1683,6 +1685,7 @@ Known gap: typed settings (values are text until a stage needs them).
     speed within 1 mm/s of the last one written is not written.
     Bridges, overhang walls and stretches past `overhang_fan_threshold`
     get `overhang_fan_speed` where that is more than the layer's fan;
+    a layer that ends on one leaves the fan as it is for the next to set;
     bridges over sparse infill get `internal_bridge_fan_speed` where it is
     set, more or less than the layer's. From an overhang straight to such a
     bridge the fan is told once (the reference sets it back to the layer's
