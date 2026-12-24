@@ -325,7 +325,9 @@ fn footprint(
             brim = loops as f32 * spacing + if type1 { spacing / 2.0 } else { 0.0 };
         }
     }
-    Ok(Some((w, depth, brim)))
+    // A run-in starts outside the tower: its room is the brim's.
+    let run_in = tower.interfaces.reserve(&ground.filaments, f64::from(pw)) as f32;
+    Ok(Some((w, depth, brim.max(run_in))))
 }
 
 /// The tower as estimated before slicing, in mm.
@@ -1104,6 +1106,25 @@ mod tests {
         assert!((depth(r#""0.4""#) - 200.0 / 7.0).abs() < 1e-4);
         assert!((depth(r#""0.4", "0.4""#) - 400.0 / 7.0).abs() < 1e-4);
         assert!((depth(r#""0.4", "0.4", "0.4", "0.4""#) - 200.0 / 7.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_run_in_from_outside_is_given_room() {
+        let brim = |more: &str| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_brim_width": "3",
+                    "nozzle_diameter": ["0.4"], "filament_type": ["PLA", "PETG"],
+                    "filament_tower_interface_pre_extrusion_dist": ["10", "12"]{more}}}"#
+            ));
+            let size = estimated_size(&settings, &tower, &ground()).unwrap();
+            size.unwrap().brim
+        };
+        let run_in = r#", "wipe_tower_interface_run_in": "1""#;
+        assert!(brim("") < 4.0);
+        assert_eq!(brim(run_in), 12.25);
+        // Not where it cannot be: the wall closed, or on Bambu's tower.
+        assert!(brim(&format!(r#"{run_in}, "wipe_tower_wall_gap": "0""#)) < 4.0);
+        assert!(brim(&format!(r#"{run_in}, "wipe_tower_type": "type1""#)) < 4.0);
     }
 
     #[test]

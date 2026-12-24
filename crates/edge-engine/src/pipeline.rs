@@ -6951,12 +6951,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             holes: Vec::new(),
         })
         .collect();
-    let tower_corners = match outline {
+    let mut tower_corners = match outline {
         Some(outline) => outline.corners.points.clone(),
         None => (tower.corners.or(tower.footprint)).map_or(Vec::new(), square),
     };
+    // Nor where a purge runs in from outside it, also above the first layer,
+    // where a skirt as tall as the print would stand in its way.
+    tower_corners.extend(tower.run_ins.iter().flat_map(|side| &side.points));
     // Nor on the first layer of supports and rafts, nor off the bed.
     let mut taken = tower_ground;
+    taken.extend(tower.run_ins.iter().map(|side| ExPolygon {
+        contour: side.clone(),
+        holes: Vec::new(),
+    }));
     if any_brim {
         taken.extend(crate::brim_ground::under_supports(
             supports.first().map_or(&[], Vec::as_slice),
@@ -9104,7 +9111,9 @@ impl Sliced {
                         std::iter::once(&wipe.start).chain(wipe.strokes.iter().filter_map(
                             |stroke| match stroke {
                                 edge_extrusion::TowerStroke::Lay(to, _)
-                                | edge_extrusion::TowerStroke::Move(to, _) => Some(to),
+                                | edge_extrusion::TowerStroke::Move(to, _)
+                                | edge_extrusion::TowerStroke::Travel(to)
+                                | edge_extrusion::TowerStroke::RunIn(to, ..) => Some(to),
                                 _ => None,
                             },
                         ))

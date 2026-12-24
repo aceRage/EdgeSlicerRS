@@ -10,7 +10,7 @@ fn flow() -> Flow {
 }
 
 /// A square wall with its lower-left corner at `(x, y)`.
-fn wall(x: f64, y: f64, side: f64, depth: usize) -> ExtrusionLoop {
+pub(crate) fn wall(x: f64, y: f64, side: f64, depth: usize) -> ExtrusionLoop {
     let points = [(x, y), (x + side, y), (x + side, y + side), (x, y + side)]
         .map(|(x, y)| Point2::from_mm(x, y));
     let role = if depth == 0 {
@@ -63,7 +63,7 @@ fn print(layers: &[Layer<'_>], settings: &PrintSettings) -> (String, Summary) {
 }
 
 /// One layer at z = 0.2 holding these walls (each island a range) and fill.
-fn one_layer<'a>(
+pub(crate) fn one_layer<'a>(
     loops: &'a [ExtrusionLoop],
     islands: &'a [Range<usize>],
     paths: &'a [ExtrusionPath],

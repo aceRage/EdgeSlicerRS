@@ -71,6 +71,9 @@ pub(crate) struct BandedChange {
     /// Its first row lands on another kind of material, and is laid as
     /// slowly as the tower's first layer begins.
     pub slow_first_row: bool,
+    /// It is a tower interface ([`crate::Interfaces`]): its first row lands
+    /// on a material the trigger tells from its own.
+    pub interface: bool,
 }
 
 /// Who fills what a band has left on a layer.
@@ -395,10 +398,17 @@ impl Blocks {
                 };
                 let stagger =
                     settings.stagger_in(layer, index, f64::from(banded.rows), wipe) as f32;
-                let under = top[band][cell(band, at + stagger)];
-                slow.push(
-                    !first && under.is_some_and(|tool| category(tool) != category(change.filament)),
-                );
+                // Judged by where its rows start otherwise; as an interface
+                // they start unstaggered (`plan_interfaces`).
+                let mut under = top[band][cell(band, at + stagger)];
+                let from = under.or(change.old);
+                let interface = !first
+                    && from.is_some_and(|from| settings.interfaces.between(from, change.filament));
+                if interface {
+                    under = top[band][cell(band, at)];
+                }
+                let foreign = under.is_some_and(|tool| category(tool) != category(change.filament));
+                slow.push((!first && foreign, interface));
             }
 
             // What this layer leaves on top.
@@ -455,7 +465,7 @@ impl Blocks {
                     .collect();
             }
             for (change, slow) in self.changes[layer].iter_mut().zip(slow) {
-                change.slow_first_row = slow;
+                (change.slow_first_row, change.interface) = slow;
             }
         }
     }

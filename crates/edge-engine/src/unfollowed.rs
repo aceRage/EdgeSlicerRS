@@ -81,16 +81,6 @@ const fn gate(key: &'static str, off: Off, covers: &'static [&'static str]) -> S
     }
 }
 
-const fn with(key: &'static str, off: Off, other: &'static str, other_off: Off) -> Silent {
-    Silent {
-        key,
-        off,
-        with: Some((other, other_off)),
-        covers: &[],
-        many: Many::One,
-    }
-}
-
 use Off::{Blank, Is};
 
 /// What the reference does with each is in the comment over it (line
@@ -139,13 +129,6 @@ const SILENT: &[Silent] = &[
             "prime_tower_offset_x",
             "prime_tower_offset_y",
         ],
-    )
-    .many(Many::Printing),
-    with(
-        "wipe_tower_run_in_trigger",
-        Is("interface"),
-        "wipe_tower_interface_run_in",
-        Is("0"),
     )
     .many(Many::Printing),
     // MultiAcePurge.cpp.
@@ -908,7 +891,6 @@ mod tests {
             "prime_tower_side_scrape_wall_gap",
             "prime_tower_tail_slowdown_volume",
             "prime_tower_tail_speed_factor",
-            "wipe_tower_interface_trigger",
         ];
         /// Read by nothing in the reference either.
         pub const DEAD: &[&str] = &[
