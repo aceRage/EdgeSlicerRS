@@ -564,25 +564,11 @@ impl TowerSettings {
                 }
             }
         }
-        // Bambu Studio names some of the tower's settings its own way; a
-        // project of its is read under those names, which the reference
-        // takes over ours as it loads it (Format/BambuKeyAliases.cpp).
-        // Only for its tower, so that no other printer's reads change.
-        let alias = |ours: &'static str, theirs: &'static str| -> &'static str {
-            if bambu_tower && settings.text(theirs).is_some() {
-                theirs
-            } else {
-                ours
-            }
-        };
-        let wall_kind = match settings.text(alias("wipe_tower_wall_type", "prime_tower_rib_wall")) {
-            Some("rib" | "1") => Some("rib"),
+        let wall_kind = match settings.text("wipe_tower_wall_type") {
+            Some("rib") => Some("rib"),
             _ => None,
         };
-        let max_purge_speed = number(
-            alias("wipe_tower_max_purge_speed", "prime_tower_max_speed"),
-            defaults.max_purge_speed,
-        )?;
+        let max_purge_speed = number("wipe_tower_max_purge_speed", defaults.max_purge_speed)?;
         if enabled && bambu_tower {
             let on = |key: &str| settings.text(key).is_some_and(|value| value != "0");
             // Leaving the layers out wins over laying them as one
@@ -654,19 +640,9 @@ impl TowerSettings {
             bridging: number("wipe_tower_bridging", defaults.bridging)?.max(1.0),
             wall: if wall_kind == Some("rib") {
                 Wall::Ribs {
-                    width: number(alias("wipe_tower_rib_width", "prime_tower_rib_width"), 8.0)?
-                        .max(0.0),
-                    extra: number(
-                        alias(
-                            "wipe_tower_extra_rib_length",
-                            "prime_tower_extra_rib_length",
-                        ),
-                        0.0,
-                    )?
-                    .max(0.0),
-                    rounded: settings
-                        .flag(alias("wipe_tower_fillet_wall", "prime_tower_fillet_wall"))?
-                        .unwrap_or(true),
+                    width: number("wipe_tower_rib_width", 8.0)?.max(0.0),
+                    extra: number("wipe_tower_extra_rib_length", 0.0)?.max(0.0),
+                    rounded: settings.flag("wipe_tower_fillet_wall")?.unwrap_or(true),
                 }
             } else {
                 Wall::Box
@@ -5114,9 +5090,9 @@ mod tests {
             .map(|note| note.split(' ').next().unwrap())
             .collect();
         assert!(said.is_empty(), "{said:?}");
-        // Not for any other printer.
+        // And for any other printer, as the reference reads them.
         let other = read(&format!(r#"{{{base}, "prime_tower_rib_wall": "1"}}"#));
-        assert_eq!(other.wall, Wall::Box);
+        assert!(matches!(other.wall, Wall::Ribs { .. }), "{:?}", other.wall);
         // Flushing into the print is not done and is said.
         let rammed = read(
             r#"{"enable_prime_tower": "1", "enable_filament_ramming": "1", "flush_into_infill": "1"}"#,

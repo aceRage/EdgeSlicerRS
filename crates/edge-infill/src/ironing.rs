@@ -186,9 +186,7 @@ impl IroningSettings {
         };
         let pattern = match settings.text("ironing_pattern") {
             None => defaults.pattern,
-            // "zig-zag" is how other slicers' files spell it
-            // (PrintConfig.cpp `handle_legacy`).
-            Some("rectilinear" | "zig-zag") => IroningPattern::Rectilinear,
+            Some("rectilinear") => IroningPattern::Rectilinear,
             Some("concentric") => IroningPattern::Concentric,
             Some(other) => {
                 return Err(ConfigError::BadValue {

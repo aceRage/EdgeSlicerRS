@@ -499,6 +499,7 @@ impl Project {
                     }
                 }
             }
+            kept::settle_object(object, settings.as_ref());
         }
         let mut kept_plates = std::mem::take(&mut kept_settings.plates).into_iter();
 

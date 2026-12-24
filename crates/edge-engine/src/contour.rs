@@ -100,6 +100,7 @@ mod tests {
             painted: Vec::new(),
             settings: None,
             unread_paint: Vec::new(),
+            unread: Vec::new(),
             precise_seams: false,
             own: Vec::new(),
             objects: Vec::new(),

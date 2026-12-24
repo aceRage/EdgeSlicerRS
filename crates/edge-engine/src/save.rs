@@ -467,7 +467,14 @@ impl Model {
         saving: &Saving,
         bed: Option<&Bed>,
     ) -> Result<(Saved, edge_config::bambu::Report), Failure> {
-        let (text, settings) = self.saving_text(saving)?;
+        let (mut text, mut settings) = self.saving_text(saving)?;
+        // What only Bambu Studio has goes back as its project had it.
+        if let (Saving::Settings { .. }, Some(settings), Some(opened)) =
+            (saving, &mut settings, self.settings.as_deref())
+        {
+            edge_config::bambu::carry(opened, settings);
+            text = Some(edge_3mf::settings_text(settings));
+        }
         let own_bed = settings.as_ref().and_then(|settings| {
             edge_gcode::PrintSettings::from_settings(settings)
                 .ok()?

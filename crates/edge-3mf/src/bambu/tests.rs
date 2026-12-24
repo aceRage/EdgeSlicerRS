@@ -238,3 +238,160 @@ fn this_apps_own_entries_are_left_out() {
     assert!(left_out("Metadata/showcase/scenes.json"));
     assert!(!left_out("Metadata/cut_information.xml"));
 }
+
+/// A small project as Bambu Studio writes one: a box with settings in its
+/// own names on the project, the object, the part and a height range.
+fn bambu_project(path: &Path) {
+    use std::io::Write;
+    let corners = |z: u32| {
+        format!(
+            r#"<vertex x="0" y="0" z="{z}"/><vertex x="10" y="0" z="{z}"/><vertex x="10" y="10" z="{z}"/><vertex x="0" y="10" z="{z}"/>"#
+        )
+    };
+    let triangles: String = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ]
+    .map(|[a, b, c]| format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"/>"#))
+    .concat();
+    let model = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+<metadata name="Application">BambuStudio-02.09.00.00</metadata>
+<resources><object id="1" type="model"><mesh><vertices>{}{}</vertices><triangles>{triangles}</triangles></mesh></object>
+<object id="2" type="model"><components><component objectid="1"/></components></object></resources>
+<build><item objectid="2" transform="1 0 0 0 1 0 0 0 1 100 100 0"/></build></model>"#,
+        corners(0),
+        corners(8)
+    );
+    let own = r##"<?xml version="1.0" encoding="UTF-8"?>
+<config><object id="2"><metadata key="name" value="box"/><metadata key="extruder" value="1"/>
+<metadata key="sparse_infill_pattern" value="2dlattice"/>
+<metadata key="top_one_wall_type" value="not apply"/>
+<metadata key="ironing_pattern" value="ironingarchimedeanspiral"/>
+<metadata key="outer_wall_speed" value="60,nil"/>
+<part id="1" subtype="normal_part"><metadata key="name" value="box"/>
+<metadata key="sparse_infill_anchor" value="3"/><metadata key="outer_wall_speed" value="nil,30"/></part></object>
+<plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="2"/><metadata key="instance_id" value="0"/></model_instance></plate></config>"##;
+    let ranges = r#"<?xml version="1.0" encoding="utf-8"?>
+<objects><object id="1"><range min_z="2" max_z="5"><option opt_key="sparse_infill_anchor">0</option><option opt_key="ironing_pattern">ironingarchimedeanspiral</option><option opt_key="outer_wall_speed">nil,40</option></range></object></objects>"#;
+    let settings = r##"{"name": "project_settings", "from": "project", "version": "02.09.00.00",
+"nozzle_diameter": ["0.4", "0.4"], "filament_colour": ["#FF0000"], "outer_wall_speed": ["100", "nil"],
+"sparse_infill_anchor": "300%", "ironing_pattern": "ironingarchimedeanspiral", "infill_rotate_step": "30"}"##;
+    let relations = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#;
+    let mut file = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, text) in [
+        ("_rels/.rels", relations),
+        ("3D/3dmodel.model", &model),
+        ("Metadata/model_settings.config", own),
+        ("Metadata/layer_config_ranges.xml", ranges),
+        ("Metadata/project_settings.config", settings),
+    ] {
+        file.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+    file.finish().unwrap();
+}
+
+fn set<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    (pairs.iter())
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn a_project_of_bambu_studios_is_read_as_ours_and_goes_out_as_it_came() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("theirs.3mf");
+    bambu_project(&path);
+    let project = Project::open(&path).unwrap();
+    let object = project.objects[0].kept.as_deref().unwrap();
+    let own = object.settings();
+    assert_eq!(set(&own, "sparse_infill_pattern"), Some("lateral-lattice"));
+    assert_eq!(set(&own, "only_one_wall_top"), Some("0"));
+    assert_eq!(set(&own, "ironing_pattern"), None, "it has no counterpart");
+    assert_eq!(set(&own, "outer_wall_speed"), Some("60,100"));
+    let unread = object.unread();
+    assert_eq!(unread.len(), 1);
+    assert_eq!(edge_config::unread(&unread[0].0), Some("ironing_pattern"));
+    let part = project.objects[0].parts[0].kept.as_deref().unwrap();
+    assert_eq!(set(&part.settings(), "infill_anchor"), Some("3"));
+    // Where it does not say, the object's, and after it the project's.
+    assert_eq!(set(&part.settings(), "outer_wall_speed"), Some("60,30"));
+    let ranges = object.layer_ranges();
+    assert_eq!(
+        ranges[0].settings,
+        [
+            ("infill_anchor".to_owned(), "0".to_owned()),
+            ("outer_wall_speed".to_owned(), "60,40".to_owned())
+        ]
+    );
+    assert_eq!(object.ranges_with_unread()[0].settings.len(), 3);
+
+    // Out again, and in: the same, whichever form it goes out in.
+    let save = own_save(&project);
+    let bambu = dir.path().join("again.3mf");
+    write_bambu(&save, &bambu, Layout::Project).unwrap();
+    let ours = dir.path().join("ours.3mf");
+    crate::write(&own_save(&project), &ours).unwrap();
+    for path in [&bambu, &ours] {
+        let again = Project::open(path).unwrap();
+        let kept = again.objects[0].kept.as_deref().unwrap();
+        let sorted = |mut pairs: Vec<(String, String)>| {
+            pairs.sort();
+            pairs
+        };
+        assert_eq!(sorted(kept.settings()), sorted(own.clone()));
+        assert_eq!(kept.unread(), unread);
+        let sorted_ranges =
+            |kept: &kept::ObjectKept| sorted(kept.ranges_with_unread().remove(0).settings);
+        assert_eq!(sorted_ranges(kept), sorted_ranges(object));
+        assert_eq!(
+            sorted(
+                again.objects[0].parts[0]
+                    .kept
+                    .as_deref()
+                    .unwrap()
+                    .settings()
+            ),
+            sorted(part.settings())
+        );
+        for key in ["infill_anchor", "infill_rotate_step", "outer_wall_speed"] {
+            assert_eq!(
+                again.settings.as_ref().unwrap().get(key),
+                project.settings.as_ref().unwrap().get(key),
+                "{key}"
+            );
+        }
+    }
+    let all = entries(&bambu);
+    let model = text(&all, "Metadata/model_settings.config");
+    for theirs in [
+        r#"key="sparse_infill_pattern" value="2dlattice""#,
+        r#"key="top_one_wall_type" value="not apply""#,
+        r#"key="ironing_pattern" value="ironingarchimedeanspiral""#,
+        r#"key="sparse_infill_anchor" value="3""#,
+    ] {
+        assert!(model.contains(theirs), "{theirs} in {model}");
+    }
+    let settings: serde_json::Value =
+        serde_json::from_str(text(&all, "Metadata/project_settings.config")).unwrap();
+    assert_eq!(settings["sparse_infill_anchor"], "300%");
+    assert_eq!(settings["ironing_pattern"], "ironingarchimedeanspiral");
+    assert_eq!(settings["infill_rotate_step"], "30");
+    // Set here, what was not read of it is gone.
+    let set_here = object.with_own_setting("ironing_pattern", Some("concentric"));
+    assert!(set_here.unread().is_empty());
+}

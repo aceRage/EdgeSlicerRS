@@ -4769,6 +4769,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     order_notes.extend(quality_notes);
     order_notes.extend(ironing_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
+    order_notes.extend(edge_config::bambu::without_counterpart(
+        &settings,
+        tools.len(),
+    ));
     // What another filament than the first asks for and is not done; the
     // first's notes are the plate's own (`Sliced::notes`).
     for filament in tools.iter().filter(|filament| **filament > 1) {

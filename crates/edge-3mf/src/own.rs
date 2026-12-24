@@ -17,6 +17,12 @@ use crate::kept::{Entry, Kept, LayerRange, ObjectKept, PartKept};
 /// metadata (before what is not metadata, such as `mesh_stat`); none takes
 /// it away.
 fn set_in(entries: &mut Vec<Entry>, key: &str, value: Option<&str>) {
+    // What a file said of it that was not read is of no account now.
+    entries.retain(|entry| {
+        (entry.key()).is_none_or(|unread| {
+            edge_config::unread(unread).is_none() || edge_config::stands_for(unread) != key
+        })
+    });
     let at = entries.iter().position(|entry| entry.key() == Some(key));
     match (at, value) {
         (Some(at), Some(value)) => {
@@ -155,6 +161,8 @@ fn written(ranges: &[LayerRange]) -> String {
             range.min_z, range.max_z
         ));
         for (key, value) in &range.settings {
+            // What was not read of it goes back under its own name.
+            let key = edge_config::unread(key).unwrap_or(key);
             out.push_str(&format!(
                 "\n   <option opt_key=\"{}\">{}</option>",
                 crate::write::escape(key),

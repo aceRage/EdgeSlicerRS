@@ -384,7 +384,7 @@ fn load_preset(path: &Path) -> Result<Settings, ConfigError> {
 }
 
 fn parse(path: &Path) -> Result<Settings, ConfigError> {
-    Settings::from_json(&read(path)?).map_err(|reason| ConfigError::Json {
+    Settings::from_shipped_json(&read(path)?).map_err(|reason| ConfigError::Json {
         path: path.to_owned(),
         reason,
     })

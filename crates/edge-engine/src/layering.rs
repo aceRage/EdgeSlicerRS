@@ -254,7 +254,7 @@ fn object_of(
         && tree
         && matches!(
             settings.text("support_style"),
-            None | Some("default") | Some("tree_organic")
+            None | Some("default") | Some("organic")
         );
     Ok(Object {
         params,
