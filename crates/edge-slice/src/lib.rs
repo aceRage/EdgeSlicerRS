@@ -129,7 +129,14 @@ pub fn slice(mesh: &Mesh, planes: &[f64]) -> Vec<Layer> {
 /// where the copy stands (`shift`); each layer keeps its plane's height
 /// as given.
 pub fn slice_cut(cut: &SlicingMesh, planes: &[f64]) -> Vec<Layer> {
-    slice_with(&cut.mesh, planes, Some(cut.shift), Some(&cut.exact))
+    let mut layers = slice_with(&cut.mesh, planes, Some(cut.shift), Some(&cut.exact));
+    if let Some(end) = cut.ends_at {
+        let from = planes.partition_point(|plane| *plane < end);
+        for layer in &mut layers[from..] {
+            layer.polygons.clear();
+        }
+    }
+    layers
 }
 
 fn slice_with(
@@ -975,6 +982,7 @@ mod tests {
             mesh,
             shift: [100, -50],
             exact: Vec::new(),
+            ends_at: None,
         };
         let at = |z: f64| {
             let mut xs: Vec<i64> = slice_cut(&cut, &[z])[0].polygons[0]

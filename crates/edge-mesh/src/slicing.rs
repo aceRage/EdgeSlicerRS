@@ -32,6 +32,9 @@ pub struct SlicingMesh {
     /// one plane by (TriangleMeshSlicer.cpp `coplanar_edges`, the part's
     /// map applied to the single-precision corner in double precision).
     pub exact: Vec<[f64; 3]>,
+    /// Where the object's last layer ends: nothing is cut from here up,
+    /// though the mesh may reach a little higher. None for no such end.
+    pub ends_at: Option<f64>,
 }
 
 impl SlicingMesh {
@@ -41,6 +44,7 @@ impl SlicingMesh {
             mesh: Mesh::default(),
             shift,
             exact: Vec::new(),
+            ends_at: None,
         }
     }
 
@@ -68,6 +72,14 @@ impl SlicingMesh {
                 corner[c] = (exact[c] * units) as f32;
             }
         }
+    }
+
+    /// The height of its highest corner, as the reference reckons an
+    /// object's (Model.cpp `ModelObject::update_min_max_z`): in double
+    /// precision, but of corners rounded to single precision about the
+    /// middle of their part, so a part 7 mm high may end at 6.99999976.
+    pub fn top(&self) -> Option<f64> {
+        self.exact.iter().map(|corner| corner[2]).reduce(f64::max)
     }
 
     /// Adds `local`, a part's mesh in its own frame, moved by `to_object`

@@ -1086,7 +1086,9 @@ Working:
   top exactly (`generate_object_layers`, its count taken from its own
   sum of heights, `edge_slice::layer_planes_for`; 2026-11-16, before which
   such a layer was made: a 12 mm part at 0.08 mm had 149 layers, the
-  reference 148). Each set
+  reference 148; and the top taken as the reference has it, from corners
+  rounded about the middle of their part, `SlicingMesh::top`: a 7 mm part
+  that ends at 6.9999998 has 23 layers of 0.3 mm in both, not 24). Each set
   of objects whose layers agree is sliced by itself, everything up to the
   order of tools, the prime tower, skirt and brim; their layers are then
   laid together by their tops, tops within `EPSILON` as one, at their
@@ -1429,7 +1431,10 @@ Known gap: typed settings (values are text until a stage needs them).
   without its stair steps. A port of the reference's ContourZ.cpp
   (`edge-contour`). Every layer but the first is sliced `zaa_min_z`
   above its bottom rather than through its middle (a `zaa_min_z` over
-  the layer height is refused, as the reference refuses it). Once the
+  the layer height is refused, as the reference refuses it). An object
+  still ends with the last layer whose middle is in it, however high the
+  objects beside it: a torus on a plate with a taller cylinder had one
+  layer more here, and walls where its top surface belongs. Once the
   fill and ironing are made, each top surface line, ironing line and
   wall of every layer but the first is cut into points 0.1 mm apart
   and a ray is cast straight up from each, from the slicing plane, to
@@ -3123,8 +3128,13 @@ heated (GCode.cpp `temperature_tool_for_filament`). On the H2C the templates rea
 nozzle's own diameter and kind (`nozzle_diameter_at_nozzle_id`), and the
 start G-code those of the nozzle the first filament prints from. A size set
 for one nozzle in the project (`nozzle_diameter_override`,
-`crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place,
-and a layer higher than a nozzle that prints it is refused in the
+`crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place.
+Where all nozzles are of another size than the plate's process is made for
+(`nozzle_diameter` changed in the project), each prints with the vendor's
+process of its own size, as in the reference: a U1 part with 0.6 mm nozzles
+and a process for 0.4 lays 12570 mm of solid infill, the reference 12573
+(23919 before). That needs the vendor's profiles (`--profiles`); without
+them it is said. A layer higher than a nozzle that prints it is refused in the
 reference's words. So are, before anything is cut, a value past its
 setting's limits (of the plate, a filament or the printer, and here of an
 object, a part, a modifier or a height range too, which the reference takes

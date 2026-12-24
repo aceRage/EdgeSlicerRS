@@ -327,7 +327,8 @@ impl Tools {
 /// The tools, where a filament prints with another size than another's
 /// (two extruders of different sizes, or a filament pinned to a rack size
 /// other than its extruder's), or the project has set them all to another
-/// size than the printer preset's, or gives some nozzle a process or
+/// size than the printer preset's, or the plate's process is made for
+/// another ([`mark_other_size`]), or it gives some nozzle a process or
 /// changes of its own ([`own_processes`]); none of any other printer.
 pub(crate) fn mixed(settings: &Settings) -> Result<Option<Tools>, Failure> {
     let Some(extruder_sizes) = extruder_sizes(settings)? else {
@@ -361,12 +362,14 @@ pub(crate) fn mixed(settings: &Settings) -> Result<Option<Tools>, Failure> {
         .collect();
     let one_size = (extruder_sizes.iter()).all(|size| (size - extruder_sizes[0]).abs() <= 1e-6);
     // All of one size the printer preset is not made for: a process of that
-    // size for each (`crate::nozzle_set` leaves no other override).
+    // size for each (`crate::nozzle_set` leaves no other override). The
+    // same where the plate's process is made for another size.
     let set = (settings
         .floats("nozzle_diameter_override")?
         .unwrap_or_default())
     .iter()
-    .any(|size| size.is_some_and(|size| size > 0.0));
+    .any(|size| size.is_some_and(|size| size > 0.0))
+        || settings.get(OTHER_SIZE).is_some();
     let one_size = one_size && size_tools.is_empty() && !set;
     if one_size && !(own_processes(settings, extruder_sizes.len()) && placed(settings)) {
         return Ok(None);
@@ -379,6 +382,52 @@ pub(crate) fn mixed(settings: &Settings) -> Result<Option<Tools>, Failure> {
         tool_of,
         one_size,
     }))
+}
+
+/// Says that the plate's process is made for another nozzle size than the
+/// printer's nozzles, all alike, have ([`mark_other_size`]).
+const OTHER_SIZE: &str = "plate_process_of_another_size";
+
+/// Looks whether the plate's process is made for the size of the printer's
+/// nozzles, where those are all alike, and says so in the settings when it
+/// is not: each nozzle then prints with the vendor's process of its own
+/// size, as the reference picks one for every tool the plate's is not made
+/// for (Snapmaker_Orca.cpp l.4155-4170 `resolve_tool`). Only a project
+/// whose printer was given other nozzles by hand after its process was
+/// chosen comes here: a printer preset's processes are of its size.
+fn mark_other_size(settings: &mut Settings, profiles: Option<&Path>) -> Result<(), Failure> {
+    settings.remove(OTHER_SIZE);
+    let (Some(profiles), Some(sizes)) = (profiles, extruder_sizes(settings)?) else {
+        return Ok(());
+    };
+    let one_size = (sizes.iter()).all(|size| (size - sizes[0]).abs() <= 1e-6);
+    if one_size && !PlateProcess::of(settings, profiles)?.fits(sizes[0]) {
+        settings.insert(OTHER_SIZE, Value::One("1".into()));
+    }
+    Ok(())
+}
+
+/// What to say where the profiles that tell a process's size are not at
+/// hand ([`mark_other_size`]) and the printer's nozzles, all alike, are of
+/// another size than the printer preset the project was made with.
+fn of_unknown_size(settings: &Settings) -> Result<Option<String>, Failure> {
+    let Some(sizes) = extruder_sizes(settings)? else {
+        return Ok(None);
+    };
+    let preset: Option<f64> =
+        (settings.text("printer_variant")).and_then(|variant| variant.parse().ok());
+    let one_size = (sizes.iter()).all(|size| (size - sizes[0]).abs() <= 1e-6);
+    Ok(preset
+        .filter(|preset| one_size && (preset - sizes[0]).abs() > EPSILON)
+        .map(|preset| {
+            format!(
+                "nozzle_diameter: the nozzles are {} mm and the printer preset is for {} mm; \
+                 without the vendor's profiles (--profiles) the process prints as it is, where \
+                 the reference takes the vendor's process for that size",
+                size_text(sizes[0]),
+                size_text(preset)
+            )
+        }))
 }
 
 /// Whether the project names a process for one of the printer's `nozzles`
@@ -420,6 +469,7 @@ fn unsettle(settings: &mut Settings, nozzles: usize) {
         "nozzle_process_edits",
         "nozzle_diameter_override",
         "process_nozzle_line_widths",
+        OTHER_SIZE,
     ] {
         settings.remove(key);
     }
@@ -805,6 +855,7 @@ impl NozzleProcess {
     pub fn of(settled: &Settings, profiles: Option<&Path>, nozzle: usize) -> Result<Self, Failure> {
         let mut settings = settled.clone();
         crate::nozzle_set::settle(&mut settings)?;
+        mark_other_size(&mut settings, profiles)?;
         let sizes = extruder_sizes(&settings)?
             .filter(|sizes| nozzle < sizes.len())
             .ok_or_else(|| format!("the printer has no nozzle {} of its own", nozzle + 1))?;
@@ -1637,9 +1688,14 @@ pub(crate) fn fill(
         settings.remove("nozzle_filament_process_slot");
         settings.remove(OWN_LAYER_HEIGHT);
     }
+    mark_other_size(settings, profiles)?;
     let Some(tools) = mixed(settings)? else {
         let nozzles = extruder_sizes(settings)?.map_or(0, |sizes| sizes.len());
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = (profiles.is_none().then(|| of_unknown_size(settings)))
+            .transpose()?
+            .flatten()
+            .into_iter()
+            .collect();
         if own_processes(settings, nozzles) && shared_out_first(settings, nozzles) {
             unsettle(settings, nozzles);
         } else if own_processes(settings, nozzles) {
@@ -3303,6 +3359,34 @@ mod tests {
         );
         let mut settings = u1(["0.4"; 4]);
         assert!(fill(&mut settings, Some(&profiles())).unwrap().is_empty());
+    }
+
+    /// The nozzles changed in the printer's own setting, the process left
+    /// as it was: the reference prints with its process of 0.6 mm nozzles
+    /// (walls 0.62 mm wide), and so does this. Without the profiles to
+    /// tell a process's size by, it is said.
+    #[test]
+    fn a_process_of_another_size_than_the_nozzles_gives_way() {
+        let changed = || {
+            let mut settings = u1(["0"; 4]);
+            settings.insert("nozzle_diameter", many(&["0.6"; 4]));
+            settings
+        };
+        let mut settings = changed();
+        fill(&mut settings, Some(&profiles())).unwrap();
+        assert_eq!(
+            settings.texts("nozzle_outer_wall_line_width").unwrap(),
+            ["0.62"; 4]
+        );
+        let mut settings = changed();
+        let notes = fill(&mut settings, None).unwrap();
+        assert!(
+            matches!(&notes[..], [note] if note.starts_with("nozzle_diameter: the nozzles are 0.6 mm")),
+            "{notes:?}"
+        );
+        let mut settings = u1(["0"; 4]);
+        assert!(fill(&mut settings, None).unwrap().is_empty());
+        assert!(settings.get("nozzle_outer_wall_line_width").is_none());
     }
 
     /// What the writer lays a filament's inner walls at.
