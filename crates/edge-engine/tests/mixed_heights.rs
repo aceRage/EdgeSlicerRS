@@ -430,3 +430,58 @@ fn a_moved_tower_is_listed_where_it_stands() {
     assert!(y < 250.0);
     assert!(text.contains(&format!("\n; wipe_tower_y = {y}\n")), "{y}");
 }
+
+/// What stands in the way of a tower counts only where the plate has one: a
+/// plate in one filament has none, though its project holds two (Print.cpp
+/// `wipe_tower_certain_before_slicing`), and one whose supports are in
+/// another has one as soon as there are supports.
+#[test]
+fn a_plate_in_one_filament_is_not_refused_for_a_tower_it_has_not() {
+    let sparse = r#"{"wipe_tower_no_sparse_layers": "1"}"#;
+    let one = two("0.1", 152.0, 1);
+    let (text, _) = sliced(&one, sparse);
+    let (tower, layers) = heights_in(&text);
+    assert!(tower.is_empty(), "{tower:?}");
+    assert!(layers.contains(&300) && layers.contains(&1400));
+    // The second on a raft of its own.
+    let mut raised = two("0.2", 152.0, 1);
+    let second = raised.objects()[1].id();
+    raised
+        .set_object_settings(
+            Some(&U1),
+            second,
+            &[("raft_layers".into(), Some("2".into()))],
+        )
+        .unwrap();
+    assert!(heights_in(&sliced(&raised, "{}").0).0.is_empty());
+
+    let refused = |model: &Model, more: &str| {
+        let settings = Settings::from_json(more).unwrap();
+        let overrides = Overrides {
+            settings,
+            ..Overrides::default()
+        };
+        edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides)
+            .and_then(|job| edge_engine::slice(job, &Unwatched))
+            .err()
+            .map_or_else(String::new, |error| error.to_string())
+    };
+    let words = "\"No sparse layers\" on";
+    // Two filaments, and photos of the tower in one.
+    assert!(refused(&blocks("0.1"), sparse).contains(words));
+    let photos = r#"{"timelapse_type": "1"}"#;
+    assert!(refused(&one, photos).contains("a smooth timelapse"));
+    // Supports in filament 2: none are needed, then some are.
+    let supports = r#"{"wipe_tower_no_sparse_layers": "1", "enable_support": "1",
+        "support_type": "normal(auto)", "support_filament": "2",
+        "support_interface_filament": "2"}"#;
+    assert_eq!(refused(&one, supports), "");
+    // The first leans out by 12 mm in its 3 mm of height.
+    let mut soup = cuboid([120.0, 120.0, 0.0], [132.0, 135.0, 3.0]).to_vec();
+    for corner in soup.iter_mut().flatten() {
+        corner[0] -= 4.0 * corner[2];
+    }
+    soup.extend(cuboid([160.0, 120.0, 0.0], [172.0, 135.0, 3.0]));
+    let ledge = two_of(soup, "0.1", 1);
+    assert!(refused(&ledge, supports).contains(words));
+}

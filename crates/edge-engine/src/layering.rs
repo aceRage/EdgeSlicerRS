@@ -51,6 +51,11 @@ pub(crate) struct Layering {
     pub(crate) any_own: bool,
     /// Set where objects whose layers differ share a prime tower.
     pub(crate) mixed: Option<Mixed>,
+    /// What stands in the way of a prime tower for these objects, should
+    /// the plate come to have one: in one filament it has none, and with
+    /// supports in another only slicing says whether there are any
+    /// (Print.cpp `wipe_tower_certain_before_slicing`).
+    pub(crate) tower_refused: Option<&'static str>,
 }
 
 /// Objects sliced together, apart from the plate's.
@@ -531,9 +536,11 @@ pub(crate) fn settle(
         let theirs = own.iter().find(|own| own.object == place);
         objects.push(read_object(plate, theirs, *height)?);
     }
-    refuse(plate.settings, &objects)?;
+    let uneven = refuse(plate.settings, &objects)?;
+    let (mixed, refused) = mixed(plate.settings, &objects)?;
     let mut layering = Layering {
-        mixed: mixed(plate.settings, &objects)?,
+        mixed,
+        tower_refused: refused.or(uneven),
         group_of: vec![0; count],
         ..Layering::default()
     };
@@ -719,9 +726,19 @@ pub(crate) fn lift_of(
     Ok(raft.map_or(0.0, |raft| raft.top()))
 }
 
+/// Whether a prime tower is sure to be printed for objects in `filaments`
+/// filaments, supports aside (Print.cpp
+/// `wipe_tower_certain_before_slicing`).
+pub(crate) fn tower_is_certain(settings: &Settings, filaments: usize) -> Result<bool, Failure> {
+    let idle = || edge_tower::TowerSettings::from_settings(settings, 0).map(|own| own.time_loops);
+    Ok(has_tower(settings)?
+        && (filaments > 1 || settings.text("timelapse_type") == Some("1") || idle()?.is_some()))
+}
+
 /// What the reference refuses before slicing of objects of their own
-/// layers (Print.cpp `Print::validate`).
-fn refuse(settings: &Settings, objects: &[Object]) -> Result<(), Failure> {
+/// layers (Print.cpp `Print::validate`), and what of a prime tower over
+/// them.
+fn refuse(settings: &Settings, objects: &[Object]) -> Result<Option<&'static str>, Failure> {
     // "Custom layering is not allowed for tree supports as of now."
     for object in objects {
         if object.organic
@@ -731,18 +748,10 @@ fn refuse(settings: &Settings, objects: &[Object]) -> Result<(), Failure> {
             return Err("Variable layer height is not supported with Organic supports.".into());
         }
     }
-    if !has_tower(settings)? || objects.len() < 2 {
-        return Ok(());
-    }
-    for object in objects {
-        if object.raft_layers != objects[0].raft_layers {
-            return Err(
-                "The prime tower requires that all objects are printed over the same number of raft layers."
-                    .into(),
-            );
-        }
-    }
-    Ok(())
+    let uneven = (objects.iter()).any(|object| object.raft_layers != objects[0].raft_layers);
+    Ok((uneven && has_tower(settings)?).then_some(
+        "The prime tower requires that all objects are printed over the same number of raft layers.",
+    ))
 }
 
 /// Objects of different layers over one prime tower (Print.cpp
@@ -804,25 +813,26 @@ fn differ(objects: &[Object]) -> bool {
 }
 
 /// The objects whose layers differ over a prime tower, or what the
-/// reference refuses of such a plate (Print.cpp
-/// `mixed_layering_tower_exclusion`). None where they do not differ, and
+/// reference refuses of such a tower (Print.cpp
+/// `mixed_layering_tower_exclusion`). Neither where they do not differ, and
 /// without a tower where what is refused over one is so
 /// (`shared_pass_layering_without_tower`).
-fn mixed(settings: &Settings, objects: &[Object]) -> Result<Option<Mixed>, Failure> {
+fn mixed(
+    settings: &Settings,
+    objects: &[Object],
+) -> Result<(Option<Mixed>, Option<&'static str>), Failure> {
     if objects.len() < 2 || !differ(objects) {
-        return Ok(None);
+        return Ok((None, None));
     }
     let tower = has_tower(settings)?;
-    match excluded(settings, objects, tower)? {
-        Some(refused) if tower => return Err(refused.into()),
-        Some(_) => return Ok(None),
-        None => {}
+    if let Some(refused) = excluded(settings, objects, tower)? {
+        return Ok((None, tower.then_some(refused)));
     }
     let first = objects[0].first_print;
     let heights = objects.iter().map(|object| object.params.layer_height);
     let finest = heights.clone().fold(f64::INFINITY, f64::min);
     let coarsest = heights.fold(0.0, f64::max);
-    Ok(Some(Mixed {
+    let mixed = Mixed {
         finest,
         coarsest,
         local: objects.iter().any(|object| object.custom),
@@ -847,7 +857,8 @@ fn mixed(settings: &Settings, objects: &[Object]) -> Result<Option<Mixed>, Failu
                 filaments: Vec::new(),
             })
             .collect(),
-    }))
+    };
+    Ok((Some(mixed), None))
 }
 
 /// What stands in the way of objects of different layers sharing a prime
@@ -885,13 +896,15 @@ fn excluded(
         ));
     }
     let on = |key: &str| -> Result<bool, Failure> { Ok(settings.flag(key)? == Some(true)) };
-    if tower && on("wipe_tower_no_sparse_layers")? {
+    let photographed = settings.text("timelapse_type") == Some("1");
+    // A tower that is photographed keeps every layer.
+    if tower && !photographed && on("wipe_tower_no_sparse_layers")? {
         return Ok(Some(
             "The prime tower cannot yet print objects with different layer heights with \
              \"No sparse layers\" on. Turn it off, or give all objects the same layer height.",
         ));
     }
-    if settings.text("timelapse_type") == Some("1") {
+    if photographed {
         return Ok(Some(
             "The prime tower cannot yet print objects with different layer heights with a smooth \
              timelapse. Use the traditional timelapse, or give all objects the same layer height.",
@@ -904,11 +917,7 @@ fn excluded(
         ));
     }
     if on("dithering_local_z_mode")? {
-        return Ok(Some(
-            "The prime tower cannot yet print objects with different layer heights when the plate \
-             uses a mixed filament (Local-Z or mixed color sublayers). Give all objects the same \
-             layer height.",
-        ));
+        return Ok(Some(OVER_A_MIXED_FILAMENT));
     }
     if settings.text("print_sequence") == Some("by object") {
         return Ok(Some(
@@ -917,6 +926,23 @@ fn excluded(
         ));
     }
     Ok(None)
+}
+
+/// Why no prime tower stands beside objects of different layer heights where
+/// a mixed filament prints any of them.
+const OVER_A_MIXED_FILAMENT: &str = "The prime tower cannot yet print objects with different layer \
+     heights when the plate uses a mixed filament (Local-Z or mixed color sublayers). Give all \
+     objects the same layer height.";
+
+impl Layering {
+    /// Takes the layers apart again where a mixed filament prints any of the
+    /// objects, which only the plate's filaments tell.
+    pub(crate) fn with_a_mixed_filament(&mut self, settings: &Settings) -> Result<(), Failure> {
+        if self.mixed.take().is_some() && has_tower(settings)? {
+            self.tower_refused = Some(OVER_A_MIXED_FILAMENT);
+        }
+        Ok(())
+    }
 }
 
 /// The group a body is sliced in.
@@ -1594,10 +1620,10 @@ mod tests {
                 &plate(&settings, &heights),
                 &[own(1, &[("layer_height", "0.12")], Vec::new())],
             )
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+            .unwrap()
+            .tower_refused
         };
-        assert_eq!(told(""), Ok(()));
+        assert_eq!(told(""), None);
         for (extra, says) in [
             (
                 r#", "nozzle_diameter": ["0.4", "0.6"]"#,
@@ -1616,9 +1642,31 @@ mod tests {
             (r#", "print_sequence": "by object""#, "by object"),
             (r#", "raft_layers": "2""#, "over a raft"),
         ] {
-            let error = told(extra).unwrap_err();
+            let error = told(extra).unwrap();
             assert!(error.contains(says), "{extra}: {error}");
         }
+        // A mixed filament in use, which the settings alone do not tell.
+        let two = r#"{"enable_prime_tower": "1", "filament_diameter": ["1.75", "1.75"]}"#;
+        for (json, refused) in [(two, true), ("{}", false)] {
+            let settings = Settings::from_json(json).unwrap();
+            let lower = [own(1, &[("layer_height", "0.12")], Vec::new())];
+            let mut layering = settle(&plate(&settings, &heights), &lower).unwrap();
+            assert!(layering.mixed.is_some());
+            layering.with_a_mixed_filament(&settings).unwrap();
+            assert!(layering.mixed.is_none());
+            assert_eq!(layering.tower_refused.is_some(), refused);
+        }
+        // It counts where the tower is sure, and else once there is one.
+        let certain = |extra: &str, filaments: usize| {
+            let settings = Settings::from_json(&format!(
+                r#"{{"enable_prime_tower": "1", "filament_diameter": ["1.75", "1.75"]{extra}}}"#
+            ));
+            tower_is_certain(&settings.unwrap(), filaments).unwrap()
+        };
+        assert!(certain("", 2) && !certain("", 1));
+        assert!(certain(r#", "timelapse_type": "1""#, 1));
+        assert!(certain(r#", "consistent_layer_time": "1""#, 1));
+        assert!(!certain(r#", "spiral_mode": "1""#, 2));
         // One filament: no tower, nothing refused.
         let one = Settings::from_json(
             r#"{"enable_prime_tower": "1", "filament_diameter": ["1.75"], "raft_layers": "2"}"#,
@@ -1629,7 +1677,7 @@ mod tests {
             &[own(1, &[("layer_height", "0.12")], Vec::new())],
         )
         .unwrap();
-        assert_eq!(layering.mixed, None);
+        assert_eq!((layering.mixed, layering.tower_refused), (None, None));
     }
 
     #[test]

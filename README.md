@@ -1103,7 +1103,10 @@ Working:
   comes too soon above the tower's last is purged down there, at that
   height. What the reference refuses of such a plate is refused in its
   words (a raft, nozzles of two sizes, "No sparse layers", a smooth
-  timelapse, combined sparse layers, Local-Z, by object). Layers of
+  timelapse, combined sparse layers, Local-Z or a mixed filament in use,
+  by object), and only where the plate has a tower: a plate in one filament
+  prints, and one whose supports are in another is refused once there are
+  supports (`wipe_tower_certain_before_slicing`). Layers of
   different objects less than the finest layer height apart print in one
   pass of each filament and share their tool changes
   (`mixed_layering_shared_pass`, with a tower or without; `edge-tower`
