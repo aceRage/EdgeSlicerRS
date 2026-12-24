@@ -6,7 +6,7 @@
 
 use edge_adhesion::AdhesionSettings;
 use edge_config::Settings;
-use edge_geom::{ExPolygon, Point2, Polygon};
+use edge_geom::{ExPolygon, Polygon};
 
 use crate::Failure;
 
@@ -248,20 +248,6 @@ pub(crate) fn plan(
         return Ok(Passes::alone(layers.len()));
     }
     Ok(planned)
-}
-
-/// The prime tower's place on the bed as it is estimated, brim and all.
-pub(crate) fn tower_outline((x, y): (f64, f64), (width, depth, brim): (f64, f64, f64)) -> Polygon {
-    let (left, front) = (x - brim, y - brim);
-    let (right, back) = (x + width + brim, y + depth + brim);
-    Polygon {
-        points: vec![
-            Point2::from_mm(left, front),
-            Point2::from_mm(right, front),
-            Point2::from_mm(right, back),
-            Point2::from_mm(left, back),
-        ],
-    }
 }
 
 /// Whether two layers' tops are one.

@@ -4005,6 +4005,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .collect::<Result<_, Failure>>()?
     };
     let brim_chosen = brims_in.iter().any(Option::is_some);
+    let leant_on =
+        (support_leans.iter().flatten()).filter_map(|own| own.as_ref().map(|own| own.own));
+    let supports_in: BTreeSet<usize> = (support_filament.iter().flatten().copied())
+        .chain(leant_on)
+        .filter(|filament| *filament != 0)
+        .collect();
+    let brims = (brims_in.iter().copied().flatten()).filter(|_| sequence.is_none());
+    let several = (used.iter().copied())
+        .chain(brims)
+        .chain(supports_in.iter().copied())
+        .collect::<BTreeSet<usize>>()
+        .len()
+        > 1;
     let mut lineless = |filament: usize| {
         if used.contains(&filament) {
             return;
@@ -4026,13 +4039,21 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     }
     // So has a filament only supports are laid in.
-    let leant_on =
-        (support_leans.iter().flatten()).filter_map(|own| own.as_ref().map(|own| own.own));
-    let supports_in: BTreeSet<usize> = (support_filament.iter().flatten().copied())
-        .chain(leant_on)
-        .filter(|filament| *filament != 0)
-        .collect();
     for filament in supports_in {
+        lineless(filament);
+    }
+    // And the one the prime tower is to be of, whatever else it prints
+    // (`wipe_tower_filament`), where the plate has a tower for changes
+    // (Print.cpp `Print::extruders`). A number past the filaments is none
+    // (PrintConfig.cpp `normalize_fdm`).
+    let tower_filament = (settings.integer("wipe_tower_filament")?)
+        .and_then(|filament| usize::try_from(filament).ok())
+        .filter(|filament| (1..=crate::grouping::filament_count(&settings)).contains(filament));
+    let tower_filament = match settings.flag("enable_prime_tower")? {
+        Some(true) if several && sequence.is_none() => tower_filament,
+        _ => None,
+    };
+    if let Some(filament) = tower_filament {
         lineless(filament);
     }
     // Walls and fill that changes may be flushed into, printing layer by
@@ -4149,6 +4170,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         tools.retain(|filament| {
             first_of_all == Some(*filament)
+                || tower_filament == Some(*filament)
                 || brims_in.contains(&Some(*filament))
                 || support_filament
                     .iter()
@@ -4303,7 +4325,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     &(instance_labels.iter())
                         .map(|label| label.object)
                         .collect::<Vec<_>>(),
-                    &crate::shared_pass::tower_outline((tower_settings.x, tower_settings.y), size),
+                    &size.outline((tower_settings.x, tower_settings.y), 0.0),
                 )? =>
         {
             edge_tower::purge_factor(&ladder, &mixed.objects, true)
@@ -4383,7 +4405,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
         && crate::excluded::meets(
             &settings,
-            crate::shared_pass::tower_outline((tower_settings.x, tower_settings.y), size),
+            size.outline((tower_settings.x, tower_settings.y), 0.0),
         )?
     {
         return Err(
@@ -4506,7 +4528,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // stand, and again with each pass's as one at its lowest, the others
     // then left without a list, or an order, of their own (the reference
     // builds its `ToolOrdering` anew from the groups).
-    let settle = |later: &[Vec<usize>],
+    let settle = |on_bed: &[usize],
+                  later: &[Vec<usize>],
                   passes: Option<&crate::shared_pass::Passes>|
      -> Result<Settled, Failure> {
         let begins = |index: usize| passes.is_none_or(|passes| passes.anchor(index) == index);
@@ -4520,12 +4543,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // flushes in the tower, and on a Bambu Lab printer, what it flushes.
         // What the solver will be handed, kept for the filament grouping.
         let grouping_lists = groups_onto_nozzles(&settings).then(|| {
-            let mut lists = vec![on_bed.clone()];
+            let mut lists = vec![on_bed.to_vec()];
             if settings.text("toolchange_ordering") == Some("cyclic") {
                 // Cyclic tool changes turn no list (`reorder_extruders`).
                 lists.extend(later.iter().cloned());
             } else {
-                lists.extend(crate::order::handed(&on_bed, &later));
+                lists.extend(crate::order::handed(on_bed, &later));
             }
             lists
         });
@@ -4565,12 +4588,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect();
             let tower = if tower_on && !by_plate_map {
                 let ground = ground_with(purge_factor);
-                edge_tower::estimated_size(&settings, &tower_settings, &ground)?.map(
-                    |(width, depth, brim)| {
-                        let (x, y) = (tower_settings.x, tower_settings.y);
-                        [x - brim, y - brim, x + width + brim, y + depth + brim]
-                    },
-                )
+                edge_tower::estimated_size(&settings, &tower_settings, &ground)?
+                    .map(|size| size.bounds((tower_settings.x, tower_settings.y)))
             } else {
                 None
             };
@@ -4655,7 +4674,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .collect()
                 })
                 .collect(),
-            None => crate::order::layers(on_bed.clone(), &later, |from, to| {
+            None => crate::order::layers(on_bed.to_vec(), &later, |from, to| {
                 let (old, new) = (tools[from] - 1, tools[to] - 1);
                 match &nozzles {
                     Some(map) => {
@@ -4735,12 +4754,39 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         })
     };
     let mut pass_note: Option<String> = None;
-    let mut settled = settle(&later, None)?;
+    let mut settled = settle(&on_bed, &later, None)?;
+    // The filament the tower is of prints on every layer up to the last with
+    // a change, and the layers are put in order again with it
+    // (ToolOrdering.cpp `insert_wipe_tower_extruder`).
+    if let Some(tool) = tower_filament.and_then(|filament| tools.binary_search(&filament).ok()) {
+        let mut held = None;
+        let mut last = None;
+        for (index, order) in settled.orders.iter().enumerate() {
+            for tool in order {
+                if held.is_some_and(|held| held != *tool) {
+                    last = Some(index);
+                }
+                held = Some(*tool);
+            }
+        }
+        if let Some(last) = last {
+            for order in std::iter::once(&mut on_bed)
+                .chain(&mut later)
+                .take(last + 1)
+            {
+                if !order.contains(&tool) {
+                    order.push(tool);
+                }
+            }
+            for order in &mut later {
+                order.sort_unstable();
+            }
+            settled = settle(&on_bed, &later, None)?;
+        }
+    }
     let mut passes = crate::shared_pass::Passes::alone(layers.len());
     if let Some(mixed) = layering.mixed.as_ref().filter(|_| may_share) {
-        let tower = apart_size.map(|size| {
-            crate::shared_pass::tower_outline((tower_settings.x, tower_settings.y), size)
-        });
+        let tower = apart_size.map(|size| size.outline((tower_settings.x, tower_settings.y), 0.0));
         let tops: Vec<f64> = (0..layers.len())
             .map(|index| heights.top_of(index))
             .collect();
@@ -4777,7 +4823,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // Kept only where the print then makes fewer changes (Print.cpp,
             // `plan.with`, `plan.without`).
             let merged = planned.merged(&every);
-            let together = settle(merged.get(1..).unwrap_or_default(), Some(&planned))?;
+            let together = settle(&on_bed, merged.get(1..).unwrap_or_default(), Some(&planned))?;
             let (without, with) = (
                 crate::shared_pass::changes(&settled.orders),
                 crate::shared_pass::changes(&together.orders),
@@ -5586,15 +5632,22 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .map(|(x, y)| Point2::from_mm(x, y))
         .to_vec()
     };
+    let outline = tower.outline.as_ref();
     let tower_ground: Vec<ExPolygon> = (tower.footprint.into_iter())
         .map(|ground| ExPolygon {
-            contour: Polygon {
-                points: square(ground),
+            contour: match outline {
+                Some(outline) => outline.ground.clone(),
+                None => Polygon {
+                    points: square(ground),
+                },
             },
             holes: Vec::new(),
         })
         .collect();
-    let tower_corners = (tower.corners.or(tower.footprint)).map_or(Vec::new(), square);
+    let tower_corners = match outline {
+        Some(outline) => outline.corners.points.clone(),
+        None => (tower.corners.or(tower.footprint)).map_or(Vec::new(), square),
+    };
     // Nor on the first layer of supports and rafts, nor off the bed.
     let mut taken = tower_ground;
     if any_brim {
@@ -6969,6 +7022,9 @@ impl Sliced {
             print.plate = self.plate_facts.clone();
             print.final_purge = final_purge.clone();
             print.tower_envelope = self.tower.envelope;
+            print.tower_turned = (self.tower.outline.as_ref())
+                .filter(|outline| outline.degrees != 0.0)
+                .map(|outline| (outline.degrees.to_radians(), outline.middle));
             print.tower_footprint = self.tower.footprint;
             print.tower_mesh_bottom = self.tower.mesh_bottom;
             print.tower_body = self.tower.body.filter(|_| self.tower.timed);
@@ -7143,7 +7199,7 @@ impl Sliced {
                             .tower
                             .layers
                             .get(anchor)
-                            .and_then(|layer| layer.sides()),
+                            .and_then(|layer| layer.sides(self.tower_settings.turned)),
                     }),
                     tower: &turn.lines[turn.laid..],
                     tower_z: self.tower.layers.get(anchor).and_then(|layer| layer.z),

@@ -60,7 +60,8 @@
 //! (WipeTower2.cpp `generate`, `m_internal_rotation`), and its points are
 //! written to the micrometre as the reference writes them ([`Frame`]).
 //!
-//! Not done: the cone wall.
+//! It may have a cone round it (`generate_support_cone_wall`) and stand
+//! turned about its corner (`wipe_tower_rotation_angle`).
 
 mod bands;
 mod blocks;
@@ -84,7 +85,9 @@ pub use clearance::{
     CLEARANCE_ERROR, Clearance, Object, estimate_clears, purge_drop_clears, tower_clears,
 };
 pub use ladder::{Ladder, ObjectTops, PlateObject, Stand, members, plan_standing, purge_factor};
-pub use place::{Ground, Moved, PlaceError, estimated_size, placement_box, relocate};
+pub use place::{
+    Ground, Moved, PlaceError, Size, cone_reach, estimated_size, placement_box, relocate,
+};
 pub use priming::{Primed, priming};
 pub use shared::{SharedLayer, hulls_clear, shared_clearance, shared_groups, shared_tool_changes};
 pub use unload::{Swapped, Swapping};
@@ -133,6 +136,31 @@ pub enum Wall {
         /// Whether its corners are rounded (`wipe_tower_fillet_wall`).
         rounded: bool,
     },
+    /// A box with a cone round it that narrows to the tower's top
+    /// (`cone`), its apex angle in degrees (`wipe_tower_cone_angle`).
+    Cone { angle: f64 },
+}
+
+/// The radius of a tower's cone on the bed and how much narrower than round
+/// it is from left to right (WipeTower2.cpp `get_wipe_tower_cone_base`).
+pub(crate) fn cone_base(width: f64, height: f64, depth: f64, angle: f64) -> (f64, f64) {
+    let radius = (angle / 2.0).to_radians().tan() * height;
+    let half = 0.66 * width / 2.0;
+    let diagonal = half.hypot(depth / 2.0);
+    if radius <= diagonal {
+        return (radius, 1.0);
+    }
+    let slope = depth / (2.0 * half);
+    let past = (radius - diagonal) * 0.5 * depth / diagonal;
+    (radius, (half + past / slope + past * slope) / half)
+}
+
+/// The box round points, as min x, min y, max x, max y.
+pub(crate) fn bounds(points: impl IntoIterator<Item = (f64, f64)>) -> [f64; 4] {
+    points.into_iter().fold(
+        [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+        |[a, b, c, d], (x, y)| [a.min(x), b.min(y), c.max(x), d.max(y)],
+    )
 }
 
 /// How a filament is rammed before its nozzle is put away: pushed out
@@ -297,6 +325,10 @@ pub struct TowerSettings {
     /// instead of the printer's change G-code: `flush_into_prime_tower`,
     /// on the printers that can ([`flush_into_tower_supported`]).
     pub flush_into_tower: bool,
+    /// How far the tower is turned about its corner, counter-clockwise, in
+    /// degrees (`wipe_tower_rotation_angle`); Bambu's is not
+    /// (WipeTowerEstimate.cpp `wipe_tower_rotation_deg`).
+    pub turned: f64,
     /// Settings present in the input that are not honoured, each with what
     /// is done instead.
     pub unsupported: Vec<String>,
@@ -361,6 +393,7 @@ impl Default for TowerSettings {
             smooth: false,
             combined_most: Vec::new(),
             flush_into_tower: false,
+            turned: 0.0,
             unsupported: Vec::new(),
         }
     }
@@ -437,40 +470,14 @@ impl TowerSettings {
             .is_some_and(|name| name.starts_with("Bambu Lab"));
         let bambu_tower = bambu || settings.text("wipe_tower_type") == Some("type1");
         let mut unsupported = Vec::new();
-        if enabled {
-            if let Some(value) = settings.text("wipe_tower_rotation_angle")
-                && value != "0"
-            {
-                unsupported.push(format!(
-                    "wipe_tower_rotation_angle \"{value}\": the tower stands square to the bed"
-                ));
-            }
-            // The reference also changes to that filament on every layer
-            // of the tower (ToolOrdering.cpp).
-            if !bambu_tower
-                && let Some(filament) = settings.text("wipe_tower_filament")
-                && filament != "0"
-            {
-                unsupported.push(format!(
-                    "wipe_tower_filament \"{filament}\": the tower's wall and fill are laid in \
-                     that filament only on the layers that change to it"
-                ));
-            }
-            // Bambu's tower lays a cone as a box as well, as the
-            // reference's does.
-            if let Some(kind) = settings.text("wipe_tower_wall_type")
-                && !matches!(kind, "rectangle" | "rib")
-                && !(settings
-                    .text("printer_model")
-                    .filter(|model| !model.is_empty()))
-                .or(settings.text("printer_settings_id"))
-                .is_some_and(|name| name.starts_with("Bambu Lab"))
-                && settings.text("wipe_tower_type") != Some("type1")
-            {
-                unsupported.push(format!(
-                    "wipe_tower_wall_type \"{kind}\": the tower has a plain box for a wall"
-                ));
-            }
+        if enabled
+            && bambu_tower
+            && let Some(value) = settings.text("wipe_tower_rotation_angle")
+            && settings.float("wipe_tower_rotation_angle")? != Some(0.0)
+        {
+            unsupported.push(format!(
+                "wipe_tower_rotation_angle \"{value}\": the tower stands square to the bed"
+            ));
         }
         // A filament is rammed when it is set to be and has something to
         // ram with (WipeTower2.cpp `set_extruder`).
@@ -556,17 +563,19 @@ impl TowerSettings {
         };
         let wall_kind = match settings.text(alias("wipe_tower_wall_type", "prime_tower_rib_wall")) {
             Some("rib" | "1") => Some("rib"),
+            Some("cone") => Some("cone"),
             _ => None,
         };
         let max_purge_speed = number(
             alias("wipe_tower_max_purge_speed", "prime_tower_max_speed"),
             defaults.max_purge_speed,
         )?;
-        if enabled && bambu_tower {
+        if enabled {
             let on = |key: &str| settings.text(key).is_some_and(|value| value != "0");
             // Bambu's own interface switch (`enable_tower_interface_features`)
             // is followed where it acts, on printers of two nozzles
-            // (edge-tower `type1`); Edge's own options are not.
+            // (edge-tower `type1`); Edge's own options are not, on either
+            // kind of tower.
             for key in [
                 "wipe_tower_interface_temp",
                 "wipe_tower_interface_run_in",
@@ -631,6 +640,10 @@ impl TowerSettings {
                     rounded: settings
                         .flag(alias("wipe_tower_fillet_wall", "prime_tower_fillet_wall"))?
                         .unwrap_or(true),
+                }
+            } else if wall_kind == Some("cone") && !bambu_tower {
+                Wall::Cone {
+                    angle: number("wipe_tower_cone_angle", 30.0)?.clamp(0.0, 90.0),
                 }
             } else {
                 Wall::Box
@@ -717,6 +730,11 @@ impl TowerSettings {
                 && bambu
                 && settings.flag("flush_into_prime_tower")? == Some(true)
                 && (settings.text("printer_model")).is_some_and(flush_into_tower_supported),
+            turned: if enabled && !bambu_tower {
+                number("wipe_tower_rotation_angle", 0.0)?
+            } else {
+                0.0
+            },
             unsupported,
         })
     }
@@ -1264,12 +1282,18 @@ impl TowerLayer {
     /// The left and the right of the tower on the layer, to the middles of
     /// the outermost lines of its wall and brim, in mm (WipeTower2.cpp
     /// `wait_for_temp_park_x`); none where it lays none.
-    pub fn sides(&self) -> Option<[f64; 2]> {
-        let across = || {
-            (self.finish.iter())
-                .flat_map(|line| &line.points)
-                .map(|point| point.x)
-        };
+    ///
+    /// On a tower turned by `degrees` its left and right are measured along
+    /// the way its rows run then, from the bed's origin.
+    pub fn sides(&self, degrees: f64) -> Option<[f64; 2]> {
+        let points = || (self.finish.iter()).flat_map(|line| &line.points);
+        if degrees != 0.0 {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let across = || points().map(|p| unscaled(p.x) * cos + unscaled(p.y) * sin);
+            let (low, high) = (across().reduce(f64::min)?, across().reduce(f64::max)?);
+            return Some([low, high]);
+        }
+        let across = || points().map(|point| point.x);
         Some([unscaled(across().min()?), unscaled(across().max()?)])
     }
 }
@@ -1280,8 +1304,12 @@ pub struct Tower {
     /// One entry for each layer of the print; empty above the last tool change.
     pub layers: Vec<TowerLayer>,
     /// The ground the tower takes, ribs and brim included, as min x, min
-    /// y, max x, max y in mm; none when there is no tower.
+    /// y, max x, max y in mm; none when there is no tower. Of a turned one
+    /// the box round it: [`Self::outline`] has what it takes itself.
     pub footprint: Option<[f64; 4]>,
+    /// How a tower that is no box square to the bed stands there: a turned
+    /// one ([`TowerSettings::turned`]) and one with a cone round it.
+    pub outline: Option<Outline>,
     /// The same to the middle of the outermost lines only, as the reference
     /// counts it for the skirt and the first layer's hull (Print.cpp
     /// `first_layer_wipe_tower_corners`); none where that is `footprint`.
@@ -1306,6 +1334,21 @@ pub struct Tower {
     /// The filaments primed along the front of the bed before the print
     /// ([`priming`]); set by the pipeline.
     pub primed: Vec<Primed>,
+}
+
+/// The outline of a tower on the bed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outline {
+    /// How far it is turned about its corner, counter-clockwise, in degrees
+    /// (`wipe_tower_rotation_angle`).
+    pub degrees: f64,
+    /// The ground it takes, as [`Tower::footprint`] and as
+    /// [`Tower::corners`] count it.
+    pub ground: Polygon,
+    pub corners: Polygon,
+    /// Where along the way its rows run, in mm from the bed's origin, the
+    /// middle of its first layer is.
+    pub middle: f64,
 }
 
 /// The last filament unloaded over the tower once the print is done
@@ -1748,6 +1791,34 @@ impl Shape {
         let front = shift.map_or_else(|| self.lift(deep), f64::from);
         let back = front + deep + self.line;
         let plain = [(0.0, front), (span, front), (span, back), (0.0, back)];
+        if let Wall::Cone { angle } = self.wall {
+            // `generate_support_cone_wall`: the box with the cone's arcs out
+            // of its front and back, where it stands out of them there.
+            let (_, scale) = cone_base(span, self.height, depth, angle);
+            let radius = (angle / 2.0).to_radians().tan() * (self.height - z);
+            let (half, deep) = (span / 2.0, deep + self.line);
+            let single = |value: f64| unscaled((f64::from(value as f32) / 1e-6) as i64);
+            let mut arc = Vec::new();
+            if radius > 0.5 * deep + 0.01 {
+                let start = (0.5 * deep / radius).asin();
+                let step = (PI - 2.0 * start) / 40.0;
+                let mut at = start;
+                while at < PI - start + 0.001 {
+                    arc.push((
+                        single(half + radius * at.cos() / scale),
+                        deep / 2.0 + radius * at.sin(),
+                    ));
+                    at += step;
+                }
+            }
+            let (right, top) = (single(span), single(deep));
+            let mut outline = vec![(right, top)];
+            outline.extend(arc.iter().map(|(x, y)| (*x, single(*y))));
+            outline.extend([(0.0, top), (0.0, 0.0)]);
+            outline.extend(arc.iter().rev().map(|(x, y)| (*x, single(deep - y))));
+            outline.push((right, 0.0));
+            return Ok(outline.into_iter().map(|(x, y)| (x, y + front)).collect());
+        }
         let Wall::Ribs {
             width,
             extra,
@@ -2268,12 +2339,81 @@ fn with_corners(outline: &[(f64, f64)], corners: &[(f64, f64)]) -> Vec<(f64, f64
     out
 }
 
+/// The lines a cone's foot is filled with where it stands out of the box
+/// `span` wide and `deep` deep, `front` mm back, on the bed: slanted ones
+/// side by side, left to right, first in front and the same turned about
+/// the middle behind (WipeTower2.cpp `generate_support_cone_wall`).
+fn cone_fill(
+    wall: &[(f64, f64)],
+    (span, front, deep): (f64, f64, f64),
+    spacing: f64,
+) -> Result<Vec<Vec<(f64, f64)>>, ClipError> {
+    if span <= 2.0 * spacing || deep <= 2.0 * spacing {
+        return Ok(Vec::new());
+    }
+    let boxed = [
+        (0.0, front),
+        (span, front),
+        (span, front + deep),
+        (0.0, front + deep),
+    ];
+    let inset = |points: &[(f64, f64)]| {
+        edge_clip::offset(&[region(points)], -scaled(spacing / 2.0), Join::MITER)
+    };
+    let mut feet = edge_clip::difference(&inset(wall)?, &inset(&boxed)?)?;
+    if feet.len() != 2 {
+        return Ok(Vec::new());
+    }
+    feet.sort_by_key(|foot| foot.contour.points.iter().map(|p| p.y).min());
+    // Where each slanted line, `at` along the way across them, crosses the
+    // foot's edge: how far along itself.
+    let turn = std::f64::consts::FRAC_1_SQRT_2;
+    let edge: Vec<(f64, f64)> = (feet[0].contour.points.iter())
+        .map(|p| (unscaled(p.x), unscaled(p.y)))
+        .map(|(x, y)| ((x + y) * turn, (x - y) * turn))
+        .collect();
+    let [_, low, _, high] = bounds(edge.iter().copied());
+    let count = ((high - low) / spacing).floor().max(1.0);
+    let pitch = (high - low) / count;
+    let mut lines = Vec::new();
+    for row in 0..count as usize {
+        let at = low + (row as f64 + 0.5) * pitch;
+        let mut along: Vec<f64> = (edge.iter().zip(edge.iter().cycle().skip(1)))
+            .filter(|(a, b)| (a.1 > at) != (b.1 > at))
+            .map(|(a, b)| a.0 + (at - a.1) / (b.1 - a.1) * (b.0 - a.0))
+            .collect();
+        along.sort_by(f64::total_cmp);
+        for [start, end] in along.as_chunks::<2>().0 {
+            if end - start <= 1e-3 {
+                continue;
+            }
+            let point = |along: f64| ((along + at) * turn, (along - at) * turn);
+            let (from, to) = (point(*start), point(*end));
+            lines.push(if row % 2 == 0 {
+                vec![from, to]
+            } else {
+                vec![to, from]
+            });
+        }
+    }
+    let behind: Vec<Vec<(f64, f64)>> = (lines.iter())
+        .map(|line| {
+            (line.iter())
+                .map(|(x, y)| (span - x, 2.0 * front + deep - y))
+                .collect()
+        })
+        .collect();
+    lines.extend(behind);
+    Ok(lines)
+}
+
 /// Where a point of the tower's goes on the bed, worked as the reference
 /// works it out, in single precision: turned with its layer about the
 /// tower's middle (`WipeTowerWriter2::rotate`, with the layer's
 /// `m_y_shift` and `m_internal_rotation`), moved by the ribs' offset,
-/// written to three places in the tower's own frame, read back and moved
-/// to the tower's place (GCode.cpp `post_process_wipe_tower_moves`), and
+/// written to three places in the tower's own frame, read back, turned
+/// about the tower's corner with a turned tower and moved to the tower's
+/// place (GCode.cpp `post_process_wipe_tower_moves`), and
 /// written to three places again. So a point the reference writes a
 /// micrometre one way, where its value falls about half way between two,
 /// is written here the same way.
@@ -2285,6 +2425,8 @@ struct Frame {
     offset: (f32, f32),
     /// `m_wipe_tower_pos`.
     at: (f32, f32),
+    /// The sine and cosine of `m_wipe_tower_rotation`, where it is turned.
+    turn: Option<(f32, f32)>,
 }
 
 impl Frame {
@@ -2306,13 +2448,16 @@ impl Frame {
         // To the micrometre, exactly: a single's value times 1000 is
         // exact in double precision.
         let thousandths = |value: f32| (f64::from(value) * 1000.0).round_ties_even();
-        let again = |value: f32, at: f32| {
-            let local = (thousandths(value) / 1000.0) as f32;
-            thousandths(local + at) as i64 * 1000
+        let local = |value: f32| (thousandths(value) / 1000.0) as f32;
+        let on_bed = |value: f32, at: f32| thousandths(value + at) as i64 * 1000;
+        let (x, y) = (local(rx), local(ry));
+        let (x, y) = match self.turn {
+            Some((sin, cos)) => (cos * x - sin * y, sin * x + cos * y),
+            None => (x, y),
         };
         Point2 {
-            x: again(rx, self.at.0),
-            y: again(ry, self.at.1),
+            x: on_bed(x, self.at.0),
+            y: on_bed(y, self.at.1),
         }
     }
 }
@@ -2437,6 +2582,7 @@ pub fn plan_changes(
     let mut tower = Tower {
         layers: vec![TowerLayer::default(); count],
         footprint: None,
+        outline: None,
         corners: None,
         envelope: None,
         mesh_bottom: None,
@@ -2604,15 +2750,23 @@ pub fn plan_changes(
     // turned as it is laid, has its corner on the place set
     // (`set_rib_offset`).
     let first_wall = shape.wall(heights[0], deep[0], deep32[0], shift_of(0))?;
-    let corner = first_wall
-        .iter()
-        .map(|p| turn(turned(0), *p))
-        .fold((f64::MAX, f64::MAX), |(x, y), p| (x.min(p.0), y.min(p.1)));
+    let corner = match settings.wall {
+        // A cone goes round the box, which stands there.
+        Wall::Cone { .. } => (0.0, 0.0),
+        _ => first_wall
+            .iter()
+            .map(|p| turn(turned(0), *p))
+            .fold((f64::MAX, f64::MAX), |(x, y), p| (x.min(p.0), y.min(p.1))),
+    };
     let frame = Frame {
         span: span as f32,
         depth: depth as f32,
         offset: (-corner.0 as f32, -corner.1 as f32),
         at: (settings.x as f32, settings.y as f32),
+        turn: (settings.turned != 0.0).then(|| {
+            let angle = settings.turned as f32 / 180.0 * std::f32::consts::PI;
+            angle.sin_cos()
+        }),
     };
     // A point of layer `layer`'s, planned in its frame `lift` mm up.
     let place_turned = |layer: usize, lift: f64, x: f64, y: f64| frame.place(layer, lift, x, y);
@@ -3303,6 +3457,11 @@ pub fn plan_changes(
         } else {
             opened(&wall, &gaps, GAP_HALF * line)
         };
+        // What a cone covers of the bed past the box is filled.
+        let mut pieces = pieces;
+        if first && matches!(settings.wall, Wall::Cone { .. }) {
+            pieces.extend(cone_fill(&wall, (span, lift, blocks + line), flow.spacing)?);
+        }
         let mut sides: Vec<((f64, f64), (f64, f64))> = (pieces.iter())
             .flat_map(|piece| piece.windows(2).map(|pair| (pair[0], pair[1])))
             .collect();
@@ -3607,6 +3766,42 @@ pub fn plan_changes(
     tower.footprint = middles.map(|[a, b, c, d]| [a - half, b - half, c + half, d + half]);
     tower.corners = middles;
     tower.envelope = middles.filter(|_| settings.wall_gap);
+    if settings.turned != 0.0 || matches!(settings.wall, Wall::Cone { .. }) {
+        let points = (tower.layers[first_laid].finish.iter()).flat_map(|path| &path.points);
+        let corners = edge_geom::convex_hull(points.copied());
+        let ground = edge_clip::offset(
+            &[ExPolygon {
+                contour: corners.clone(),
+                holes: Vec::new(),
+            }],
+            scaled(half),
+            Join::MITER,
+        )?;
+        let ground = ground.into_iter().next().map(|region| region.contour);
+        let (sin, cos) = settings.turned.to_radians().sin_cos();
+        // The box round the tower as it stands unturned, and the box round
+        // that one turned, which the nozzle goes round (GCode.cpp
+        // `travel_to_tower_gap`).
+        let own: Vec<(f64, f64)> = (corners.points.iter())
+            .map(|p| (unscaled(p.x), unscaled(p.y)))
+            .map(|(x, y)| (x * cos + y * sin, y * cos - x * sin))
+            .collect();
+        let [a, b, c, d] = bounds(own);
+        let round =
+            [(a, b), (c, b), (c, d), (a, d)].map(|(x, y)| (x * cos - y * sin, x * sin + y * cos));
+        tower.envelope = tower.envelope.map(|_| bounds(round));
+        let ground = ground.unwrap_or_else(|| corners.clone());
+        let edges: Vec<(f64, f64)> = (ground.points.iter())
+            .map(|p| (unscaled(p.x), unscaled(p.y)))
+            .collect();
+        tower.footprint = Some(bounds(edges));
+        tower.outline = Some(Outline {
+            degrees: settings.turned,
+            ground,
+            corners,
+            middle: (a + c) / 2.0,
+        });
+    }
     Ok(tower)
 }
 
@@ -4966,14 +5161,29 @@ mod tests {
             ]
         );
         assert!(!rammed.wall_gap && rammed.ram_width == 4.0);
-        // A wall of a kind not made is said.
-        let cone = read(
-            r#"{"enable_prime_tower": "1", "wipe_tower_wall_type": "cone", "wipe_tower_wall_gap": "1",
-                "single_extruder_multi_material": "0"}"#,
-            0,
-        );
-        assert_eq!(cone.wall, Wall::Box);
-        assert_eq!(cone.unsupported.len(), 1);
+        // A cone and a turn, but not on Bambu's tower, where the turn is said.
+        let json = r#"{"enable_prime_tower": "1", "wipe_tower_wall_type": "cone",
+            "wipe_tower_cone_angle": "15", "wipe_tower_rotation_angle": "90",
+            "single_extruder_multi_material": "0"}"#;
+        let cone = read(json, 0);
+        assert_eq!(cone.wall, Wall::Cone { angle: 15.0 });
+        assert!(cone.turned == 90.0 && cone.unsupported.is_empty());
+        let bambus = json.replace('{', r#"{"wipe_tower_type": "type1", "#);
+        let bambus = read(&bambus, 0);
+        assert!(bambus.wall == Wall::Box && bambus.turned == 0.0);
+        assert!(bambus.unsupported[0].starts_with("wipe_tower_rotation_angle"));
+        // The interface options are said on both kinds of tower.
+        for kind in ["type1", "type2"] {
+            let interface = read(
+                &format!(
+                    r#"{{"enable_prime_tower": "1", "wipe_tower_type": "{kind}",
+                        "wipe_tower_interface_temp": "1"}}"#
+                ),
+                0,
+            );
+            assert_eq!(interface.unsupported.len(), 1, "{kind}");
+            assert!(interface.unsupported[0].starts_with("wipe_tower_interface_temp"));
+        }
         assert!(
             read(r#"{"wipe_tower_wall_type": "rib"}"#, 0)
                 .unsupported
@@ -5323,6 +5533,110 @@ mod tests {
         let mut several = own;
         several.several();
         assert!(!several.idle && several.time_loops.is_none());
+    }
+
+    #[test]
+    fn a_turned_tower_is_the_same_tower_turned_about_its_corner() {
+        let changes = counts(&[1, 1, 1]);
+        let heights = [0.2; 3];
+        let square = plan(&changes, &heights, &on()).unwrap();
+        assert!(square.outline.is_none());
+        for degrees in [90.0, 30.0] {
+            let settings = TowerSettings {
+                turned: degrees,
+                wall_gap: true,
+                ..on()
+            };
+            let plain = TowerSettings {
+                turned: 0.0,
+                ..settings.clone()
+            };
+            let square = plan(&changes, &heights, &plain).unwrap();
+            let tower = plan(&changes, &heights, &settings).unwrap();
+            let (sin, cos) = f64::to_radians(degrees).sin_cos();
+            let turned = |x: f64, y: f64| {
+                let (x, y) = (x - 100.0, y - 50.0);
+                (100.0 + x * cos - y * sin, 50.0 + x * sin + y * cos)
+            };
+            for (own, plain) in tower.layers.iter().zip(&square.layers) {
+                let points = |layer: &TowerLayer| -> Vec<Point2> {
+                    let blocks = layer.changes.iter().flat_map(|block| {
+                        let lines = block.lines.iter().flat_map(|line| line.points.clone());
+                        block.enter.clone().into_iter().chain(lines)
+                    });
+                    (layer.finish.iter())
+                        .flat_map(|line| line.points.clone())
+                        .chain(blocks)
+                        .collect()
+                };
+                let (own, plain) = (points(own), points(plain));
+                assert!(own.len() == plain.len() && own.len() > 20);
+                for (a, b) in own.iter().zip(&plain) {
+                    let (x, y) = turned(unscaled(b.x), unscaled(b.y));
+                    let off = (unscaled(a.x) - x).hypot(unscaled(a.y) - y);
+                    assert!(off < 2e-3, "{degrees}: {a:?} {b:?}");
+                }
+            }
+            // Its ground is the box turned, not the box round that.
+            let outline = tower.outline.unwrap();
+            let [a, b, c, d] = square.footprint.unwrap();
+            let area = outline.ground.signed_area_mm2().abs();
+            assert!((area - (c - a) * (d - b)).abs() < 0.1, "{area}");
+            let round = bounds([(a, b), (c, b), (c, d), (a, d)].map(|(x, y)| turned(x, y)));
+            let own = tower.footprint.unwrap();
+            assert!(
+                (0..4).all(|at| (own[at] - round[at]).abs() < 3e-3),
+                "{own:?} {round:?}"
+            );
+            // The middle of it along its rows, and its sides there.
+            let sides = tower.layers[0].sides(degrees).unwrap();
+            assert!((outline.middle - (sides[0] + sides[1]) / 2.0).abs() < 3e-3);
+            let [left, right] = square.layers[0].sides(0.0).unwrap();
+            assert!((sides[1] - sides[0] - (right - left)).abs() < 3e-3);
+        }
+    }
+
+    #[test]
+    fn a_cone_stands_out_of_the_box_and_narrows_to_the_top() {
+        // WipeTower2.cpp `get_wipe_tower_cone_base`, by hand: 30 mm wide, 20
+        // deep, 100 tall at 30 degrees: 100 tan 15 = 26.795; the box's half
+        // diagonal is 14.071 (9.9, 10), so 12.724 past it at 10 / 14.071 is
+        // 9.0427, and (9.9 + 9.0427 / 1.0101 + 9.0427 * 1.0101) / 9.9.
+        let (radius, scale) = cone_base(30.0, 100.0, 20.0, 30.0);
+        assert!((radius - 26.7949).abs() < 1e-4, "{radius}");
+        assert!((scale - 2.8269).abs() < 1e-3, "{scale}");
+        assert_eq!(cone_base(30.0, 10.0, 20.0, 30.0).1, 1.0);
+
+        let settings = TowerSettings {
+            wall: Wall::Cone { angle: 30.0 },
+            brim_width: 0.0,
+            ..on()
+        };
+        let count = 200;
+        let changes = counts(&vec![1; count]);
+        let heights = vec![0.2; count];
+        let plain = TowerSettings {
+            wall: Wall::Box,
+            ..settings.clone()
+        };
+        let square = plan(&changes, &heights, &plain).unwrap();
+        let tower = plan(&changes, &heights, &settings).unwrap();
+        let deep = |tower: &Tower, layer: usize| {
+            let [_, low, _, high] = extent(&tower.layers[layer].finish);
+            high - low
+        };
+        // 40 mm tall: 10.718 mm round the middle on the bed, less at 0.2 mm
+        // up, where the first layer's top is, and the box alone at the top.
+        let first = deep(&tower, 0);
+        let own = 2.0 * 15f64.to_radians().tan() * (40.0 - 0.2);
+        assert!((first - own).abs() < 0.05, "{first} {own}");
+        assert!(first > deep(&square, 0) + 0.5);
+        assert!((deep(&tower, count - 1) - deep(&square, count - 1)).abs() < 1e-3);
+        // The box's own corner stays where the tower is put.
+        let [left, _, right, _] = extent(&tower.layers[count - 1].finish);
+        assert!((left - 100.0).abs() < 1e-3 && (right - 130.0).abs() < 1e-3);
+        let outline = tower.outline.unwrap();
+        assert!(outline.degrees == 0.0 && outline.ground.points.len() > 8);
     }
 
     #[test]

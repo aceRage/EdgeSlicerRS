@@ -24,9 +24,9 @@
 
 use edge_clip::{ClipError, Join};
 use edge_config::{ConfigError, Settings, reference_defaults};
-use edge_geom::{ExPolygon, Point2, Polygon, convex_hull, scaled};
+use edge_geom::{ExPolygon, Polygon, convex_hull, scaled};
 
-use crate::Tower;
+use crate::{Tower, place::Size};
 
 /// What the reference says, word for word, when the toolhead would meet
 /// the print (Print.cpp `compacted_wipe_tower_clearance_error`).
@@ -242,26 +242,13 @@ impl Zone {
 pub fn estimate_clears(
     clearance: &Clearance,
     place: (f64, f64),
-    size: (f64, f64, f64),
+    size: Size,
     objects: &[Object],
 ) -> Result<bool, ClipError> {
-    let (width, depth, brim) = size;
-    if !clearance.by_layer || depth < EPSILON {
+    if !clearance.by_layer || size.depth < EPSILON {
         return Ok(true);
     }
-    let padding = brim.max(0.0) + clearance.padding;
-    let (x, y) = (place.0 - padding, place.1 - padding);
-    let (width, depth) = (width + 2.0 * padding, depth + 2.0 * padding);
-    let ground = Polygon {
-        points: [
-            (x, y),
-            (x + width, y),
-            (x + width, y + depth),
-            (x, y + depth),
-        ]
-        .map(|(x, y)| Point2::from_mm(x, y))
-        .to_vec(),
-    };
+    let ground = size.outline(place, clearance.padding);
     let zone = Zone::new(clearance, &ground)?;
     for object in objects
         .iter()
@@ -375,6 +362,8 @@ pub fn purge_drop_clears(
 
 #[cfg(test)]
 mod tests {
+    use edge_geom::Point2;
+
     use super::*;
 
     fn square(x: f64, y: f64, side: f64) -> Polygon {
@@ -396,6 +385,16 @@ mod tests {
         )
         .unwrap();
         Clearance::from_settings(&settings).unwrap()
+    }
+
+    fn sized(width: f64, depth: f64, brim: f64) -> Size {
+        Size {
+            width,
+            depth,
+            brim,
+            turned: 0.0,
+            cone: [0.0; 2],
+        }
     }
 
     #[test]
@@ -436,7 +435,9 @@ mod tests {
             hull: square(125.5, 126.0, 20.0),
             top: 14.0,
         };
-        assert!(estimate_clears(&clearance, (15.0, 220.0), (30.0, 20.0, 3.0), &[far]).unwrap());
+        assert!(
+            estimate_clears(&clearance, (15.0, 220.0), sized(30.0, 20.0, 3.0), &[far]).unwrap()
+        );
     }
 
     #[test]
@@ -447,20 +448,30 @@ mod tests {
             hull: square(60.0, 220.0, 20.0),
             top: 14.0,
         };
-        assert!(!estimate_clears(&clearance, (15.0, 220.0), (30.0, 20.0, 3.0), &[near]).unwrap());
+        assert!(
+            !estimate_clears(&clearance, (15.0, 220.0), sized(30.0, 20.0, 3.0), &[near]).unwrap()
+        );
         // As near, and no taller than the cone: it may stand there.
         let short = Object {
             hull: square(60.0, 220.0, 20.0),
             top: 2.0,
         };
-        assert!(estimate_clears(&clearance, (15.0, 220.0), (30.0, 20.0, 3.0), &[short]).unwrap());
+        assert!(
+            estimate_clears(&clearance, (15.0, 220.0), sized(30.0, 20.0, 3.0), &[short]).unwrap()
+        );
         // Touching the cone's reach, not even that.
         let touching = Object {
             hull: square(48.0, 220.0, 20.0),
             top: 1.0,
         };
         assert!(
-            !estimate_clears(&clearance, (15.0, 220.0), (30.0, 20.0, 3.0), &[touching]).unwrap()
+            !estimate_clears(
+                &clearance,
+                (15.0, 220.0),
+                sized(30.0, 20.0, 3.0),
+                &[touching]
+            )
+            .unwrap()
         );
     }
 
@@ -476,7 +487,7 @@ mod tests {
             estimate_clears(
                 &clearance,
                 (15.0, 220.0),
-                (30.0, 20.0, 3.0),
+                sized(30.0, 20.0, 3.0),
                 &[in_band(27.0)]
             )
             .unwrap()
@@ -485,7 +496,7 @@ mod tests {
             !estimate_clears(
                 &clearance,
                 (15.0, 220.0),
-                (30.0, 20.0, 3.0),
+                sized(30.0, 20.0, 3.0),
                 &[in_band(28.0)]
             )
             .unwrap()
@@ -496,7 +507,13 @@ mod tests {
             top: 100.0,
         };
         assert!(
-            estimate_clears(&clearance, (15.0, 220.0), (30.0, 20.0, 3.0), &[out_of_band]).unwrap()
+            estimate_clears(
+                &clearance,
+                (15.0, 220.0),
+                sized(30.0, 20.0, 3.0),
+                &[out_of_band]
+            )
+            .unwrap()
         );
     }
 }

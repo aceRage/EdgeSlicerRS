@@ -101,6 +101,7 @@ pub(crate) fn plan(
         corners: None,
         layers: vec![TowerLayer::default(); count],
         footprint: None,
+        outline: None,
         envelope: None,
         mesh_bottom: None,
         body: None,

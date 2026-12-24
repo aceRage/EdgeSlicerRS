@@ -3155,8 +3155,13 @@ what it is short by printing layer by layer. On the first layer two tools whose 
 same to a millionth count as the same, and the lower number goes first;
 the reference compares exactly, so where it has identical parts in
 several filaments its order among them can differ (plate 3 of
-`mcbrim_test.3mf` starts 1, 5, 4, 3, 2 there and 1, 3, 4, 5, 2 here). The tower has no
-cone wall, which is noted when the profile asks for it. The tower is
+`mcbrim_test.3mf` starts 1, 5, 4, 3, 2 there and 1, 3, 4, 5, 2 here). The tower may
+have a cone round it (`wipe_tower_wall_type` at `cone`,
+`wipe_tower_cone_angle`; its foot filled on the first layer), and may be
+turned about its corner (`wipe_tower_rotation_angle`); the bed check, the
+arranging, the skirt, the brims and the ways round it go by what it covers
+then. Bambu Lab's does neither, as there. With `wipe_tower_filament` every
+layer of the tower changes to that filament, which lays its wall. The tower is
 turned end for end on alternate layers, as the reference's is, and once the
 print is done the last filament is unloaded over it as there (its final
 purge: rammed on a layer of its own where the printer and filament ram and

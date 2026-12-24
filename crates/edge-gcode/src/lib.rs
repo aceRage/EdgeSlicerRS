@@ -6523,17 +6523,21 @@ impl Writer<'_> {
             return Ok(());
         }
         let end = (unscaled(to.x), unscaled(to.y));
-        // Out of the gap across the side of the tower it is on.
-        let side = if end.0 < 0.5 * (min_x + max_x) {
-            -1.0
-        } else {
-            1.0
+        // Out of the gap across the side of the tower it is on, which on a
+        // turned tower faces another way.
+        let ray = match s.tower_turned {
+            Some((angle, middle)) => {
+                let (sin, cos) = angle.sin_cos();
+                let left = end.0 * cos + end.1 * sin < middle;
+                if left { (-cos, -sin) } else { (cos, sin) }
+            }
+            None if end.0 < 0.5 * (min_x + max_x) => (-1.0, 0.0),
+            None => (1.0, 0.0),
         };
         let edge = |index: usize| (corners[index], corners[(index + 1) % 4]);
         let cross = |a: (f64, f64), b: (f64, f64)| a.0 * b.1 - a.1 * b.0;
         let minus = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0, a.1 - b.1);
         // Where the ray from the gap meets the box.
-        let ray = (side, 0.0);
         let out = (0..4).find_map(|index| {
             let (b, c) = edge(index);
             let along = minus(c, b);
