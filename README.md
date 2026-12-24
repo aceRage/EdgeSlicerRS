@@ -3111,9 +3111,10 @@ claims too narrow to print go to the colour beside them. Where one
 colour meets another above or below, each gets a solid skin of its own
 (`paint_depth_solid_interfaces`, as `interface_shells`, which is
 followed too); the reference does that for the painted object, here it
-is done for the whole plate. The band is worked out from the walls of
-the object's first part, where the reference takes the widest over an
-object's regions. With `paint_infill_override` off and a bounded depth
+is done for the whole plate. The band is worked out from the widest
+walls any region of the object has, the notch from the narrowest inner
+ones; an area of paint too small to print is one too small for the
+widest, where the reference asks the region it made last. With `paint_infill_override` off and a bounded depth
 the sparse infill keeps the part's filament.
 An old project's `mmu_segmented_region_max_width` is read as a depth in
 millimetres. Two parts of an object rarely meet exactly: their meshes

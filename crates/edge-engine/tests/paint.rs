@@ -902,3 +902,44 @@ fn fuzzy_skin_painted_on_a_side_roughens_the_wall_there() {
     assert!(some < all_over, "{some} {all_over}");
     assert!(same(behind, behind_some), "{behind} {behind_some}");
 }
+
+/// MultiMaterialSegmentation.cpp `multi_material_segmentation_by_painting`:
+/// a depth counted in walls goes by the widest walls any region of the
+/// object has, also where that region is not: here a height range above.
+#[test]
+fn a_depth_in_walls_goes_by_the_widest_walls_of_the_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "cube.stl",
+        &[([125.0, 125.0, 0.0], [16.0, 16.0, 3.0])],
+    );
+    let set = r#"{"paint_depth_mode": "walls", "paint_depth_walls": "3"}"#;
+    let painted = |ranges: &[edge_engine::LayerRange]| -> f64 {
+        let mut model = Model::open(&path).unwrap();
+        let object = model.objects()[0].id();
+        model
+            .set_height_ranges(None, object, ranges.to_vec())
+            .unwrap();
+        paint_far_side(&mut model, 0);
+        (lines_in(model.place(None).unwrap(), set).iter())
+            .filter(|((feature, tool, layer), _)| {
+                *tool == 2 && (6..9).contains(layer) && feature != "Prime tower"
+            })
+            .map(|(_, long)| long)
+            .sum()
+    };
+    let wide = [
+        ("outer_wall_line_width", "0.6"),
+        ("inner_wall_line_width", "0.7"),
+    ];
+    let above = edge_engine::LayerRange {
+        min_z: 2.6,
+        max_z: 3.0,
+        settings: (wide.iter())
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect(),
+    };
+    let (plain, by_widest) = (painted(&[]), painted(&[above]));
+    assert!(by_widest > 1.2 * plain, "{by_widest} {plain}");
+}
