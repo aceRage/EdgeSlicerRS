@@ -55,6 +55,86 @@ pub(super) fn extruders(settled: &Settings) -> usize {
         .map_or(1, |sizes| sizes.len().max(1))
 }
 
+/// What of a printer's cooling a slice reads, of its raw settings.
+pub(super) struct Tools {
+    /// A rack of several hotends on some extruder.
+    pub(super) rack: bool,
+    /// Its hotends driven as extruders, each keeping its filament.
+    pub(super) as_extruders: bool,
+    /// More tools than heads, which a changer on the printer feeds
+    /// (PrintConfig.cpp `virtual_tool_count`).
+    pub(super) virtual_tools: bool,
+    /// Its Type 2 tower can cool the tool going out
+    /// (`tower_precool_printer`).
+    cools_on_tower: bool,
+    several: bool,
+    bambu: bool,
+    pre_heating: bool,
+}
+
+impl Tools {
+    /// `settings` over the reference's defaults.
+    pub(super) fn of(settings: &Settings) -> Self {
+        let p = Printer(settings);
+        let extruders = extruders(settings);
+        let several = extruders > 1;
+        let bambu = p.text("printer_model").starts_with("Bambu Lab");
+        let one_material = p.on("single_extruder_multi_material");
+        let counts = settings.texts("extruder_max_nozzle_count").unwrap_or(&[]);
+        let rack = (counts.iter()).any(|count| count.trim().parse::<i64>().is_ok_and(|n| n > 1));
+        let tools = settings
+            .texts("physical_extruder_map")
+            .map_or(0, <[_]>::len);
+        let virtual_tools = several && !one_material && tools > extruders;
+        Self {
+            rack,
+            as_extruders: p.on("handle_hotend_as_extruder")
+                || (rack && !several && counts.len() == 1),
+            virtual_tools,
+            cools_on_tower: !bambu
+                && several
+                && !one_material
+                && !virtual_tools
+                && p.text("wipe_tower_type") == "type2",
+            several,
+            bambu,
+            pre_heating: p.on("enable_pre_heating"),
+        }
+    }
+
+    /// Whether the prime tower has Bambu Lab's interface features
+    /// (WipeTowerInterface.cpp `bambu_features_supported`).
+    pub(super) fn has_interface_features(&self, settings: &Settings) -> bool {
+        Printer(settings).on("handle_hotend_as_extruder") || self.several
+    }
+
+    fn bambu_several(&self) -> bool {
+        self.bambu && (self.several || self.as_extruders)
+    }
+
+    // What `precool_field_use` answers.
+
+    /// The temperature a nozzle is cooled to when its extruder is left.
+    pub(super) fn cools_extruder(&self) -> bool {
+        self.pre_heating && (self.bambu_several() || self.cools_on_tower)
+    }
+
+    /// The travel after ramming when an extruder is left.
+    pub(super) fn travels_after_ramming(&self) -> bool {
+        self.bambu_several() || self.waits_on_tower()
+    }
+
+    /// The same two for a change of hotends on one extruder.
+    pub(super) fn changes_hotends(&self) -> bool {
+        self.bambu && self.rack && !self.as_extruders
+    }
+
+    /// How long the tool going out waits on the tower.
+    fn waits_on_tower(&self) -> bool {
+        self.pre_heating && self.cools_on_tower
+    }
+}
+
 /// The rules, for the settings a slice would be given (`settled`).
 pub(super) fn toggles(settled: &Settings) -> Toggles {
     let mut complete = edge_config::reference_defaults().clone();
@@ -95,6 +175,11 @@ pub(super) fn toggles(settled: &Settings) -> Toggles {
         && extruders_count >= 2
         && !p.on("single_extruder_multi_material");
     t.line("unload_filaments_at_end", toolchanger);
+    t.line("bed_leveling_tool", extruders_count > 1);
+    // Two accessories for one duct: the one the printer says it has.
+    let cooling_filter = p.on("support_cooling_filter");
+    t.line("support_air_filtration", !cooling_filter);
+    t.line("cooling_filter_enabled", cooling_filter);
 
     // "Multimaterial"
     t.line("wipe_tower_type", !is_bbl_printer);
@@ -112,6 +197,8 @@ pub(super) fn toggles(settled: &Settings) -> Toggles {
     let semm = p.on("single_extruder_multi_material");
     t.field("extruders_count", !semm);
     t.field("manual_filament_change", semm);
+    let tools = Tools::of(&complete);
+    t.line("multiace_purge_from_flush_volumes", tools.virtual_tools);
     t.field("purge_in_prime_tower", semm && supports_wipe_tower_2);
     t.field(
         "tool_change_on_wipe_tower",
@@ -121,6 +208,10 @@ pub(super) fn toggles(settled: &Settings) -> Toggles {
         "wait_for_temp_on_wipe_tower",
         !semm && supports_wipe_tower_2 && extruders_count > 1,
     );
+    for key in ["hotend_cooling_rate", "tower_precool_max_time"] {
+        t.line(key, !is_bbl_printer);
+        t.field(key, tools.waits_on_tower());
+    }
     // The group's own rule (`build_unregular_pages`, "Wipe tower").
     t.field(
         "ramming_pressure_advance_value",
@@ -133,13 +224,6 @@ pub(super) fn toggles(settled: &Settings) -> Toggles {
     for i in 0..extruders_count {
         let mut field = |key: &str, enabled: bool| t.field(&format!("{key}#{i}"), enabled);
         let have_retract_length = p.number_at("retraction_length", i) > 0.0;
-        // The reference greys out "retract_length", a name no option has
-        // (the option is `retraction_length`), so the length stays open
-        // under firmware retraction; the firmware deciding the length is
-        // plainly why the line is there, and the length is greyed here.
-        // The same misspelt name stands in the list below, of what is off
-        // without retraction; the length is not put there, or a length of
-        // 0 could never be set to more.
         field("retraction_length", !use_firmware_retraction);
         field(
             "retraction_minimum_travel",
@@ -160,18 +244,17 @@ pub(super) fn toggles(settled: &Settings) -> Toggles {
         for key in [
             "retraction_speed",
             "deretraction_speed",
-            "retract_before_wipe",
-            "retract_after_wipe",
             "retract_restart_extra",
-            "wipe_distance",
         ] {
             field(key, retraction && !use_firmware_retraction);
         }
         let wipe = retraction && p.on_at("wipe", i);
-        // Before and after shares add up to at most 100% (Orca #11015).
+        // Before and after shares add up to at most 100% (Orca #11015);
+        // the firmware's retraction is all before the wipe (Orca #17302).
+        let split = wipe && !use_firmware_retraction;
         let full = |key: &str| (p.number_at(key, i) - 100.0).abs() < 1e-9;
-        field("retract_before_wipe", wipe && !full("retract_after_wipe"));
-        field("retract_after_wipe", wipe && !full("retract_before_wipe"));
+        field("retract_before_wipe", split && !full("retract_after_wipe"));
+        field("retract_after_wipe", split && !full("retract_before_wipe"));
         field("wipe_distance", wipe);
         field("retract_length_toolchange", have_multiple_extruders);
         let toolchange_retraction = p.number_at("retract_length_toolchange", i) > 0.0;
@@ -184,8 +267,6 @@ pub(super) fn toggles(settled: &Settings) -> Toggles {
             !use_firmware_retraction && p.number_at("enable_long_retraction_when_cut", 0) != 0.0,
         );
         field("travel_slope", p.at("z_hop_types", i) != "Normal Lift");
-        // The reference hides the first extruder's line on every page
-        // ("retraction_distances_when_cut#0"); each extruder's own here.
         t.line(
             &format!("retraction_distances_when_cut#{i}"),
             p.on_at("long_retractions_when_cut", i),
@@ -303,5 +384,53 @@ mod tests {
         assert!(!u1.hidden("unload_filaments_at_end"));
         let one = with(r#"{"printer_model": "Snapmaker U1", "nozzle_diameter": ["0.4"]}"#);
         assert!(one.hidden("unload_filaments_at_end"));
+    }
+
+    #[test]
+    fn rows_of_the_newer_settings() {
+        let u1 = r#""printer_model": "Snapmaker U1", "nozzle_diameter": ["0.4", "0.4"],
+            "wipe_tower_type": "type2", "single_extruder_multi_material": "0""#;
+        // A tool to level with, where there are several.
+        let one = with(r#"{"nozzle_diameter": ["0.4"]}"#);
+        assert!(one.hidden("bed_leveling_tool"));
+        let two = with(&format!("{{{u1}}}"));
+        assert!(!two.hidden("bed_leveling_tool"));
+        // The accessory on the duct: one or the other.
+        assert!(one.hidden("cooling_filter_enabled") && !one.hidden("support_air_filtration"));
+        let filter = with(r#"{"support_cooling_filter": "1"}"#);
+        assert!(!filter.hidden("cooling_filter_enabled"));
+        assert!(filter.hidden("support_air_filtration"));
+        // The wait on the tower: read with pre-heating on a tool changer
+        // with a Type 2 tower, no row of a Bambu Lab printer's.
+        assert!(!two.hidden("tower_precool_max_time") && two.off("tower_precool_max_time"));
+        let heats = with(&format!(r#"{{{u1}, "enable_pre_heating": "1"}}"#));
+        assert!(!heats.off("tower_precool_max_time") && !heats.off("hotend_cooling_rate"));
+        let bambu = with(
+            r#"{"printer_model": "Bambu Lab H2D", "nozzle_diameter": ["0.4", "0.4"],
+                "enable_pre_heating": "1"}"#,
+        );
+        assert!(bambu.hidden("tower_precool_max_time") && bambu.hidden("hotend_cooling_rate"));
+        // More tools than heads.
+        assert!(two.hidden("multiace_purge_from_flush_volumes"));
+        let ace = with(&format!(
+            r#"{{{u1}, "physical_extruder_map": ["0", "1", "0", "1"], "enable_pre_heating": "1"}}"#
+        ));
+        assert!(!ace.hidden("multiace_purge_from_flush_volumes"));
+        assert!(ace.off("tower_precool_max_time"));
+        // The firmware's retraction is all before the wipe.
+        let wipes = r#""wipe": ["1"], "retraction_length": ["1"]"#;
+        assert!(!with(&format!("{{{wipes}}}")).off("retract_before_wipe#0"));
+        let firmware = with(&format!(r#"{{{wipes}, "use_firmware_retraction": "1"}}"#));
+        assert!(firmware.off("retract_before_wipe#0") && firmware.off("retract_after_wipe#0"));
+        assert!(!firmware.off("wipe_distance#0"));
+    }
+
+    #[test]
+    fn every_option_the_reference_toggles_has_a_rule() {
+        crate::api::settings::rules::tests::ruled_as_in_tab_cpp(
+            &["void TabPrinter::toggle_options()"],
+            &with(r#"{"gcode_flavor": "marlin2"}"#),
+            &[],
+        );
     }
 }

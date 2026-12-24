@@ -88,6 +88,15 @@ pub(crate) struct PlateLayers<'a> {
     pub(crate) first_layer_height: f64,
     /// Each object's height, by its place.
     pub(crate) heights: &'a [f64],
+    /// What each filament's nozzle prints with over the plate's settings
+    /// (`crate::nozzle_process::filament_overrides`), and the filaments of
+    /// each object's walls, by its place.
+    pub(crate) nozzles: &'a [BTreeMap<String, String>],
+    pub(crate) walls: &'a [Vec<usize>],
+    /// The width of support lines from each filament's nozzle, where the
+    /// plate prints from nozzles of one size: those of two are laid by
+    /// `crate::support_nozzles`.
+    pub(crate) support_widths: &'a [String],
 }
 
 /// The plate's settings with an object's own laid over them: what its
@@ -523,14 +532,16 @@ pub(crate) fn settle(
     let differ = (plate.heights.iter()).any(|height| (height - plate.heights[0]).abs() > EPSILON);
     for (place, object) in objects.iter().enumerate() {
         let turned = turned[place].filter(|_| differ);
-        let mut overrides = BTreeMap::new();
-        match own.iter().find(|own| own.object == place) {
-            Some(own) => {
-                overrides = crate::regions::object_wide(plate.settings, own);
-                crate::regions::contouring(plate.settings, own, &mut overrides);
-            }
-            None if turned.is_none() => continue,
-            None => {}
+        let theirs = own.iter().find(|own| own.object == place);
+        let mut overrides = theirs.map_or_else(BTreeMap::new, |own| {
+            crate::regions::object_wide(plate.settings, own)
+        });
+        let walls = plate.walls.get(place).map_or(&[][..], Vec::as_slice);
+        crate::regions::contouring(plate.settings, plate.nozzles, theirs, walls, &mut overrides);
+        let widths = plate.support_widths;
+        crate::regions::support_width(plate.settings, widths, theirs, &mut overrides);
+        if theirs.is_none() && turned.is_none() && overrides.is_empty() {
+            continue;
         }
         let mine = layering::object_layers(&object.params, &object.profile, false);
         let plain_params = SlicingParams {
@@ -1058,6 +1069,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut support_islands = Vec::with_capacity(count);
     let mut support_group = Vec::with_capacity(count);
     let mut support_filament = Vec::with_capacity(count);
+    let mut support_leans = Vec::with_capacity(count);
     let mut support_woven = Vec::with_capacity(count);
     let mut shares: Vec<Vec<Vec<ExPolygon>>> = vec![Vec::with_capacity(count); keys.len()];
     let mut walls_by: Vec<Vec<Perimeters>> = vec![Vec::with_capacity(count); keys.len()];
@@ -1090,7 +1102,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut on_support: Vec<ExPolygon> = Vec::new();
         let (mut support_by, mut islands_of) = (Vec::new(), Vec::new());
-        let (mut support_in, mut woven) = (Vec::new(), Vec::new());
+        let (mut support_in, mut leans, mut woven) = (Vec::new(), Vec::new(), Vec::new());
         for &(group, index) in members {
             let stage = &stages[group];
             let own = &stage.layers[index];
@@ -1131,6 +1143,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             support.extend(stage.supports[index].iter().cloned());
             support_by.extend(stage.support_group[index].iter().copied());
             support_in.extend(stage.support_filament[index].iter().copied());
+            leans.extend(stage.support_leans[index].iter().cloned());
             woven.extend(stage.support_woven[index].iter().copied());
             // Without them moves only retract more.
             if crate::pipeline::unite(&mut islands_of, stage.support_islands[index].clone())
@@ -1204,6 +1217,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         supports.push(support);
         support_group.push(support_by);
         support_filament.push(support_in);
+        support_leans.push(leans);
         support_woven.push(woven);
         support_islands.push(islands_of);
     }
@@ -1320,6 +1334,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         support_islands,
         support_group,
         support_filament,
+        support_leans,
         support_woven,
         matching: None,
         support: first.support,
@@ -1399,6 +1414,9 @@ mod tests {
             layer_height: 0.2,
             first_layer_height: 0.2,
             heights,
+            nozzles: &[],
+            walls: &[],
+            support_widths: &[],
         }
     }
 

@@ -137,6 +137,11 @@ pub(crate) struct Neutral {
     /// next copy is written for the filament that one takes up; the
     /// changes before it matter to this copy alone and are skipped with it.
     pub outside_from: usize,
+    /// On tools of their own, the filaments nothing before the block in
+    /// hand has taken up. The change onto such a one goes outside the
+    /// blocks too: a printer that dropped it would not have pulled the
+    /// filament back when a later copy counts on it.
+    pub unused: Vec<bool>,
     /// How far back the filament was as the block in hand started, and how
     /// high the head was, where known.
     pub start_retracted: f64,
@@ -155,23 +160,34 @@ pub(crate) struct Neutral {
 impl Neutral {
     /// For a copy printed on its own, from filament `loaded` on:
     /// `layers` are the filaments of each of its layers in turn,
-    /// `retraction` each filament's length.
+    /// `retraction` each filament's length. On tools of their own
+    /// `at_change` gives how far a change leaves each pulled back; where
+    /// they differ, every change goes outside the blocks: skipped from the
+    /// middle on, one tool may be in hand where the other is written for.
+    /// (`plan_sequential_object_blocks` reckons with one nozzle.)
     pub(crate) fn for_copy<'a>(
         loaded: usize,
         layers: impl IntoIterator<Item = &'a [usize]>,
         retraction: impl Fn(usize) -> f64,
+        at_change: Option<&dyn Fn(usize) -> f64>,
     ) -> Self {
         let mut in_hand = loaded;
         let mut ends = retraction(loaded);
         let mut outside_from = 0;
+        let mut alike = true;
         for (number, filaments) in layers.into_iter().enumerate() {
             for &filament in filaments {
                 if filament != in_hand {
                     in_hand = filament;
                     outside_from = number;
                     ends = ends.max(retraction(filament));
+                    alike &= at_change
+                        .is_none_or(|length| (length(filament) - length(loaded)).abs() < 1e-4);
                 }
             }
+        }
+        if !alike {
+            outside_from = 0;
         }
         Self {
             on: true,
