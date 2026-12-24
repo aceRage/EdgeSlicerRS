@@ -982,11 +982,19 @@ Working:
   parts too, only the walls or with `dithering_local_z_infill` the fill.
   Other than there the first layer stays whole, bridges keep their plastic
   where the fill is split, and the whole fill of a painted gradient follows
-  the gradient. Not done yet, and said in a note: thinner layers of either
-  kind with layer heights of an object's own, object by object,
-  on printers with several nozzles for a filament or with contoured surfaces,
-  pictures, component bias, surface indentation, a gradient over each part,
-  and supports in turns. The desktop app lists them under the loaded
+  the gradient. A mix is counted as the loaded filaments it is made of
+  wherever a plate's filaments are: the prime tower, the order of tools, the
+  nozzles, supports that take after the part, interlocking beams and
+  shrinkage. Its lines are made for the nozzle of the first of them, with
+  that nozzle's process. An order set for later layers holds among what is
+  laid at one height, and a skirt round each object is laid at the layer's
+  own. The mixed slots of a Bambu Studio project are read as mixes. Refused:
+  a mix of filaments on nozzles of two sizes. Not done yet, and said in a
+  note: thinner layers of either kind with layer heights of an object's own,
+  object by object, on printers with several nozzles for a filament or with
+  contoured surfaces, changes flushed into infill, objects or supports beside
+  thinner layers, pictures, component bias, surface indentation, and supports
+  in turns. The desktop app lists them under the loaded
   filaments, makes and changes them, and offers them for objects, parts and
   paint in the colour they look like (filament_mixer_model.h).
 
