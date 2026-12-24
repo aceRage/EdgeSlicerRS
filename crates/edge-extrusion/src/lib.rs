@@ -102,7 +102,13 @@ impl Flow {
     /// The same layer and nozzle with lines this far apart, each as wide
     /// as fills that spacing (`Flow::with_spacing`).
     pub fn with_spacing(&self, spacing: f64) -> Result<Self, FlowError> {
-        self.with_width(spacing + self.height * (1.0 - 0.25 * PI))
+        self.with_width(Self::width_of_spacing(spacing, self.height))
+    }
+
+    /// How wide a line is that fills a spacing, on a layer so high
+    /// (`Flow::rounded_rectangle_extrusion_width_from_spacing`).
+    pub fn width_of_spacing(spacing: f64, height: f64) -> f64 {
+        spacing + height * (1.0 - 0.25 * PI)
     }
 
     /// The same layer and nozzle with a different line width.

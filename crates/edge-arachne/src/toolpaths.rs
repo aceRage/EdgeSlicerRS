@@ -123,6 +123,31 @@ fn widening_limits(params: &Params, split_at: f64) -> (Coord, Coord) {
     (thinnest_part, narrowest_line)
 }
 
+/// A length in single precision, as spacing and height make a width: the
+/// reference's flow for these spacings.
+fn width_of(params: &Params, spacing: Coord) -> f64 {
+    let (spacing, height) = ((spacing as f64 * 1e-6) as f32, params.layer_height as f32);
+    f64::from((f64::from(spacing) + f64::from(height) * (1.0 - 0.25 * std::f64::consts::PI)) as f32)
+}
+
+/// How much more than a line it takes for the middle one of an odd number
+/// to be made two.
+fn split_middle_at(params: &Params) -> f64 {
+    let own = if params.min_odd_wall_width > 0.0 {
+        params.min_odd_wall_width
+    } else {
+        params.min_bead_width
+    };
+    let least = scaled_f32(own) as f64 * 1e-6;
+    (2.0 * least / width_of(params, params.bead_width_0) - 1.0).clamp(0.01, 0.99)
+}
+
+/// The thinnest part that gets a line, and the spacing of the line it gets,
+/// in units (WallToolPaths.cpp `widening_limits`).
+pub fn thinnest(params: &Params) -> (Coord, Coord) {
+    widening_limits(params, split_middle_at(params))
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Walls {
     /// By depth, outermost first; depths with nothing are left out.
@@ -153,13 +178,7 @@ pub fn generate(outline: &[ExPolygon], params: &Params) -> Result<Walls, Error> 
         return Ok(Walls::default());
     }
 
-    // The widths the reference's flow would have for these spacings.
-    let width_of = |spacing: Coord| {
-        let (spacing, height) = ((spacing as f64 * 1e-6) as f32, params.layer_height as f32);
-        (f64::from(spacing) + f64::from(height) * (1.0 - 0.25 * std::f64::consts::PI)) as f32
-    };
-    let outer_width = f64::from(width_of(params.bead_width_0));
-    let inner_width = f64::from(width_of(params.bead_width_x));
+    let inner_width = width_of(params, params.bead_width_x);
     let wall_transition_length = scaled_f32(params.wall_transition_length);
     // Both have minimums of their own, the narrowest line's unless set.
     let least = |own: f32| {
@@ -172,8 +191,7 @@ pub fn generate(outline: &[ExPolygon], params: &Params) -> Result<Walls, Error> 
     };
     // An odd number of lines: when the middle one is made two. An even
     // number: when one is added in the middle.
-    let wall_split_middle_threshold =
-        (2.0 * least(params.min_odd_wall_width) / outer_width - 1.0).clamp(0.01, 0.99);
+    let wall_split_middle_threshold = split_middle_at(params);
     let wall_add_middle_threshold =
         (least(params.min_even_wall_width) / inner_width).clamp(0.01, 0.99);
     let (thinnest_part, narrowest_line) = widening_limits(params, wall_split_middle_threshold);
