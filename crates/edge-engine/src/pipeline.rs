@@ -1319,12 +1319,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map_or(0.0, |(low, high)| f64::from(high[2] - low[2]))
         })
         .collect();
+    let nozzles = crate::nozzle_process::filament_overrides(&settings)?.unwrap_or_default();
+    let walls_in: Vec<Vec<usize>> = (0..objects.len())
+        .map(|place| {
+            (bodies.iter())
+                .filter(|body| body.object.unwrap_or(0) == place)
+                .map(|body| body_features(&settings, &own, body).wall)
+                .collect()
+        })
+        .collect();
     let mut layering = crate::layering::settle(
         &crate::layering::PlateLayers {
             settings: &settings,
             layer_height,
             first_layer_height,
             heights: &object_heights,
+            nozzles: &nozzles,
+            walls: &walls_in,
         },
         &own,
     )?;
@@ -1371,8 +1382,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // nozzle's process (`crate::nozzle_process`).
     // Only where one of them prints: a nozzle of another size nothing on the
     // plate prints from changes nothing.
-    let by_nozzle = crate::nozzle_process::filament_overrides(&settings)?
-        .filter(|nozzle| prints_otherwise(nozzle, &settings, &own, &bodies, &painted));
+    let by_nozzle =
+        Some(nozzles).filter(|nozzle| prints_otherwise(nozzle, &settings, &own, &bodies, &painted));
     if let Some(nozzle) = by_nozzle {
         if !painted.is_empty() {
             return Err(paint_refused(&nozzle, &settings, &own, &bodies, &painted).into());
@@ -1571,8 +1582,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|body| match body.part {
                 Some((object, volume)) => {
                     let (object, volume) = (&own[object], &own[object].volumes[volume]);
-                    let (filament, overrides) =
-                        crate::regions::part_overrides(plate_settings, object, volume, own_set);
+                    let (filament, overrides) = crate::regions::part_overrides(
+                        plate_settings,
+                        &regions,
+                        object,
+                        volume,
+                        own_set,
+                    );
                     regions.key_in(plate_settings, filament, &overrides, body.object)
                 }
                 None if body.given => regions.key_in(

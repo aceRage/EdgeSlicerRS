@@ -88,6 +88,11 @@ pub(crate) struct PlateLayers<'a> {
     pub(crate) first_layer_height: f64,
     /// Each object's height, by its place.
     pub(crate) heights: &'a [f64],
+    /// What each filament's nozzle prints with over the plate's settings
+    /// (`crate::nozzle_process::filament_overrides`), and the filaments of
+    /// each object's walls, by its place.
+    pub(crate) nozzles: &'a [BTreeMap<String, String>],
+    pub(crate) walls: &'a [Vec<usize>],
 }
 
 /// The plate's settings with an object's own laid over them: what its
@@ -523,14 +528,14 @@ pub(crate) fn settle(
     let differ = (plate.heights.iter()).any(|height| (height - plate.heights[0]).abs() > EPSILON);
     for (place, object) in objects.iter().enumerate() {
         let turned = turned[place].filter(|_| differ);
-        let mut overrides = BTreeMap::new();
-        match own.iter().find(|own| own.object == place) {
-            Some(own) => {
-                overrides = crate::regions::object_wide(plate.settings, own);
-                crate::regions::contouring(plate.settings, own, &mut overrides);
-            }
-            None if turned.is_none() => continue,
-            None => {}
+        let theirs = own.iter().find(|own| own.object == place);
+        let mut overrides = theirs.map_or_else(BTreeMap::new, |own| {
+            crate::regions::object_wide(plate.settings, own)
+        });
+        let walls = plate.walls.get(place).map_or(&[][..], Vec::as_slice);
+        crate::regions::contouring(plate.settings, plate.nozzles, theirs, walls, &mut overrides);
+        if theirs.is_none() && turned.is_none() && overrides.is_empty() {
+            continue;
         }
         let mine = layering::object_layers(&object.params, &object.profile, false);
         let plain_params = SlicingParams {
@@ -1403,6 +1408,8 @@ mod tests {
             layer_height: 0.2,
             first_layer_height: 0.2,
             heights,
+            nozzles: &[],
+            walls: &[],
         }
     }
 

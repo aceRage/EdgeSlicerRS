@@ -17,10 +17,25 @@ fn reference(path: &str) -> PathBuf {
 /// Two blocks side by side in filaments 1 and 2, which are on tools 1 and
 /// 2: parts of one object.
 fn two_blocks(dir: &Path) -> Model {
-    let soup = (0..2).flat_map(|at| {
-        let x = 120.0 + 20.0 * at as f32;
-        cuboid([x, 120.0, 0.0], [x + 12.0, 132.0, 2.0])
-    });
+    two_rising(dir, 0.0)
+}
+
+/// The same, each `rise` higher on its right than on its left.
+fn two_rising(dir: &Path, rise: f32) -> Model {
+    in_two_filaments(dir, |left| {
+        let block = cuboid([left, 120.0, 0.0], [left + 12.0, 132.0, 2.0]);
+        (block.into_iter())
+            .map(|triangle| {
+                triangle.map(|[x, y, z]| [x, y, if z > 0.0 && x > left { z + rise } else { z }])
+            })
+            .collect()
+    })
+}
+
+/// `shape` from 120 and from 140 mm on: parts of one object in filaments 1
+/// and 2.
+fn in_two_filaments(dir: &Path, shape: impl Fn(f32) -> Vec<edge_mesh::Triangle>) -> Model {
+    let soup = [120.0, 140.0].into_iter().flat_map(shape);
     let path = dir.join("blocks.stl");
     let mesh = Mesh::from_triangle_soup(soup);
     std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
@@ -199,6 +214,39 @@ fn bridges_over_infill_go_by_the_nozzles_own_settings() {
         assert!(moves(&one) != moves(&none), "{key}");
         assert!(moves(&one) == moves(&all), "{key}");
     }
+}
+
+/// Z contouring turned on or off for one nozzle: its parts are, and the
+/// object is cut as low as that asks (PrintObjectSlice.cpp
+/// `compute_slice_z`).
+#[test]
+fn one_nozzles_parts_are_contoured() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_rising(dir.path(), 0.7);
+    let plate = |on: &str| format!(r#"{{"zaa_enabled": "{on}"}}"#);
+    let (none, _) = slice(&model, &plate("0"), &[]);
+    let (one, _) = slice(&model, &plate("0"), &["T2\nzaa_enabled = 1"]);
+    let (all, _) = slice(&model, &plate("1"), &["T1\nzaa_enabled = 0"]);
+    assert!(moves(&one) != moves(&none));
+    assert!(moves(&one) == moves(&all));
+}
+
+/// What an object sets goes before its nozzle's process, also where it is
+/// what the plate has (PrintObject.cpp `region_config_from_model_volume`).
+#[test]
+fn an_objects_own_value_goes_before_its_nozzles() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_blocks(dir.path());
+    let plate = r#"{"wall_loops": "2"}"#;
+    let edit = "T2\nwall_loops = 4";
+    let (none, _) = slice(&model, plate, &[]);
+    let (nozzles, _) = slice(&model, plate, &[edit]);
+    assert!(moves(&nozzles) != moves(&none));
+    let object = model.objects()[0].id();
+    let own = [("wall_loops".to_owned(), Some("2".to_owned()))];
+    model.set_object_settings(None, object, &own).unwrap();
+    let (own, _) = slice(&model, plate, &[edit]);
+    assert!(moves(&own) == moves(&none));
 }
 
 /// Changes that say what the plate says already change nothing.
