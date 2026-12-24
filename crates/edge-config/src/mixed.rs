@@ -7,7 +7,9 @@
 //! What a layer is printed in is worked out here ([`Mixed::at`]); filaments
 //! count from 1 and layers from 0 throughout, as in the reference.
 
+mod colour;
 mod curve;
+mod pigment;
 mod row;
 
 pub use curve::{Curve, Stop};

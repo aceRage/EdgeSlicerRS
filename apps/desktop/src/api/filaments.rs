@@ -28,15 +28,17 @@ use serde_json::{Value, json};
 
 use super::flushing::{self, Multiplier};
 use super::i18n::tr;
+use super::mixed;
 use super::printers::machine_of;
 use super::{Choices, File, Project, Session, lock, needed, settings, whole};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 4] = [
+pub(super) const JSON: [&str; 5] = [
     "filament_edit",
     "filament_uses",
     "flush_volumes",
     "flush_calc",
+    "mix_preview",
 ];
 
 /// The choices a step of the history carries for the filaments: the
@@ -267,6 +269,7 @@ fn uses(
     process: &dyn Fn(&str) -> usize,
     after: &dyn Fn(&str) -> usize,
     gone: usize,
+    goes: &dyn Fn(usize) -> bool,
 ) -> Vec<Value> {
     const EVERYWHERE: [&str; 3] = [
         "wall_filament",
@@ -282,7 +285,7 @@ fn uses(
         (FILAMENT_NUMBERS.iter())
             .filter(|key| {
                 (pairs.iter()).any(|(name, value)| {
-                    name == *key && model.filament_named(key, number(value)) == gone
+                    name == *key && goes(model.filament_named(key, number(value)))
                 })
             })
             .map(|key| tr(feature(key)))
@@ -292,7 +295,7 @@ fn uses(
     // What is set to no filament, or to one there is none of, prints in
     // those the process names.
     let own = |filament: Option<usize>| model.filament_it_has(filament);
-    let plain = EVERYWHERE.iter().any(|key| process(key).max(1) == gone);
+    let plain = EVERYWHERE.iter().any(|key| goes(process(key).max(1)));
     let [walls, sparse, solid] = EVERYWHERE.map(|key| after(key).max(1));
     let one = (walls == sparse && walls == solid).then_some(of(walls));
     let (mut objects, mut parts, mut modifiers) = (Vec::new(), Vec::new(), Vec::new());
@@ -302,7 +305,7 @@ fn uses(
         let shape = object.shape();
         let printed =
             (shape.parts().iter()).filter(|part| part.kind == edge_engine::PartKind::Normal);
-        if own(object.filament()) == Some(gone)
+        if own(object.filament()).is_some_and(goes)
             || (own(object.filament()).is_none()
                 && plain
                 && (printed.clone()).any(|part| own(part.own_filament).is_none()))
@@ -319,7 +322,7 @@ fn uses(
                 Some(own) if own == name => name.clone(),
                 Some(own) => format!("{name}, {own}"),
             };
-            if part.own_filament == Some(gone) {
+            if part.own_filament.is_some_and(goes) {
                 match part.kind {
                     edge_engine::PartKind::Normal => parts.push(full.clone()),
                     edge_engine::PartKind::Modifier => modifiers.push(full.clone()),
@@ -331,17 +334,16 @@ fn uses(
                 settings.push(format!("{full}: {}", sets.join(", ")));
             }
         }
-        if printed.filter_map(|part| part.paint.as_ref()).any(|paint| {
-            paint
-                .iter()
-                .any(|facet| usize::from(facet.filament) == gone)
-        }) {
+        if printed
+            .filter_map(|part| part.paint.as_ref())
+            .any(|paint| paint.iter().any(|facet| goes(usize::from(facet.filament))))
+        {
             painted.push(name.clone());
         }
         for range in object.layer_ranges() {
             let full = format!("{name}, {}-{} mm", mm(range.min_z), mm(range.max_z));
             if (range.settings.iter()).any(|(key, value)| {
-                key == "extruder" && model.filament_named(key, number(value)) == gone
+                key == "extruder" && goes(model.filament_named(key, number(value)))
             }) {
                 ranges.push(full.clone());
             }
@@ -352,6 +354,16 @@ fn uses(
         }
     }
     let mut out = Uses::default();
+    // The mixed filaments made of it, which go with it, by number and what
+    // they are made of.
+    let mixed = model.mixed();
+    let mixes = (mixed.numbered())
+        .filter(|(number, _)| *number != gone && goes(*number))
+        .map(|(number, _)| {
+            let made: Vec<String> = mixed.made_of(number).iter().map(usize::to_string).collect();
+            format!("{number}  ({})", made.join(" + "))
+        });
+    out.add("mix", mixes.collect(), None);
     out.add("object", objects, one);
     out.add("part", parts, None);
     out.add("modifier", modifiers, None);
@@ -361,7 +373,7 @@ fn uses(
     // to "Default". The first filament's walls and fills are the objects'.
     let mut to: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for key in FILAMENT_NUMBERS {
-        if process(key) == gone && !(gone == 1 && EVERYWHERE.contains(&key)) {
+        if goes(process(key)) && !(gone == 1 && EVERYWHERE.contains(&key)) {
             to.entry(after(key)).or_default().push(tr(feature(key)));
         }
     }
@@ -401,6 +413,7 @@ impl Session {
             "filament_uses" => self.filament_uses(args),
             "flush_volumes" => self.flush_volumes(args),
             "flush_calc" => self.flush_calc(args),
+            "mix_preview" => self.mix_preview(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -425,7 +438,8 @@ impl Session {
             None | Some(Value::Null) => count,
             Some(_) => whole(args, "filament")? as usize,
         };
-        if gone == 0 || gone > count {
+        let mixed = file.model.mixed();
+        if gone == 0 || gone > count && mixed.row(gone).is_none() {
             return Err(format!("there is no filament {gone}"));
         }
         let settled = self.sliced_with(&choices, Some(file));
@@ -437,7 +451,14 @@ impl Session {
                 .or_else(|| file.settings.as_ref()?.text(key));
             file.model.filament_named(key, value.map_or(0, number))
         };
-        let table = file.model.renumbered_by_removing(gone, None);
+        let table = match mixed.row(gone) {
+            Some(row) => {
+                let left = mixed.rows().iter().filter(|other| other.id != row.id);
+                (file.model).renumbered_by_mixing(&left.cloned().collect::<Vec<_>>())
+            }
+            None => file.model.renumbered_by_removing(gone, None),
+        };
+        let goes = |old: usize| old > 0 && table.get(old - 1) == Some(&0);
         let less = |old: usize| match old.checked_sub(1) {
             Some(at) => table.get(at).copied().unwrap_or(0),
             None => 0,
@@ -460,7 +481,23 @@ impl Session {
                 },
             },
         };
-        Ok(json!({ "filament": gone, "uses": uses(&file.model, &process, &after, gone) }))
+        Ok(json!({ "filament": gone, "uses": uses(&file.model, &process, &after, gone, &goes) }))
+    }
+
+    /// The colour a mix would have, for "Add Mix" and "Edit Mix": `{ colour,
+    /// ends, error }`, the ends those of a gradient, the error why it cannot
+    /// be made.
+    fn mix_preview(&self, args: &Value) -> Result<Value, String> {
+        let stage = self.stage_of(args)?;
+        let choices = {
+            let state = lock(&self.state);
+            state.projects[state.target(args)?].choices.clone()
+        };
+        let Some(file) = stage.file.as_deref() else {
+            return Err("there is nothing to mix".into());
+        };
+        let settled = self.sliced_with(&choices, Some(file));
+        Ok(mixed::preview(&file.model, args, settled.as_ref()))
     }
 
     /// The process preset the project is sliced with, where one is chosen.
@@ -793,6 +830,15 @@ impl Session {
                 };
                 set_multiplier = Some((now, flushing::kept(multiplier, settled.as_ref())));
                 "Flushing volumes"
+            }
+            "mix_add" | "mix_change" | "mix_delete" => {
+                let settled = self.sliced_with(&choices, stage.file.as_deref());
+                let (rows, done) = mixed::edited(&model, op, args, settled.as_ref())?;
+                moved = Some(model.renumbered_by_mixing(&rows));
+                model
+                    .set_mixed(bed.as_ref(), rows)
+                    .map_err(|e| e.to_string())?;
+                done
             }
             "apply_all" => {
                 let preset = needed(args, "preset")?;

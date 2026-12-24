@@ -1070,6 +1070,21 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
 /* The swatch is the colour's button ("Click to select filament color"). */
 .filament .swatch-pick { padding: 0; border: 0; border-radius: var(--radius-s); color: var(--text-1); box-shadow: inset 0 0 0 1px var(--line-swatch); cursor: pointer; }
 .filament .swatch-pick:hover { box-shadow: inset 0 0 0 1px var(--line-3); }
+/* The mixed ones under them (mixed.js): what each is made of, a button. */
+#mixes-head { margin-top: var(--space-3); }
+.mix-name { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; padding: 0 var(--space-2); border: 0; background: none; color: var(--text-1); text-align: left; }
+.mix-name:disabled { color: var(--text-2); }
+.mix-how { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font: 11px var(--font-mono); }
+.mix-dialog form { display: grid; gap: var(--space-3); width: min(420px, 80vw); }
+.mix-dialog [hidden] { display: none; }
+#mix-ways button { flex: 1; }
+.mix-colour { height: 44px; border-radius: var(--radius-m); background: var(--surface-well); box-shadow: inset 0 0 0 1px var(--line-swatch); }
+.mix-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--space-2); }
+.mix-row { display: grid; grid-template-columns: 160px minmax(0, 1fr) 56px; align-items: center; gap: var(--space-2); }
+.mix-row output { color: var(--text-2); font: 12px var(--font-mono); text-align: right; }
+.mix-row input[type="range"] { accent-color: var(--accent); }
+.mix-row input[type="text"] { grid-column: 2 / 4; font-family: var(--font-mono); }
+#mix-gradient-row { display: grid; gap: var(--space-2); }
 /* The list's head: its label running into a hairline, then what adds and
    takes away a filament. */
 .filaments-head { display: flex; align-items: center; gap: var(--space-1); margin-bottom: var(--space-1); }

@@ -140,6 +140,12 @@
               <button type="button" id="apply-all-button" title="Set all filaments to the selected preset">Apply All</button>
             </div>
             <div id="filaments" class="card"></div>
+            <!-- Those mixed of the loaded ones (mixed.js). -->
+            <div id="mixes-head" class="filaments-head" hidden>
+              <h3>Mixed Filaments</h3>
+              <button type="button" id="mix-add" class="icon tool" title="Add Mix" aria-label="Add Mix"></button>
+            </div>
+            <div id="mixes" class="card" hidden></div>
           </div>
         </section>
 
@@ -689,6 +695,36 @@
     </div>
     <button type="button" id="queue-close" class="primary">Close</button>
   </div>
+</dialog>
+
+<!-- "Add Mix", "Edit Mix" (MixedFilamentDialog.cpp), from the head of the mixed filaments (mixed.js). -->
+<dialog id="mix-dialog" class="mix-dialog" aria-labelledby="mix-title">
+  <form id="mix-form">
+    <h2 id="mix-title"></h2>
+    <div class="joined segmented" id="mix-ways" role="group" aria-labelledby="mix-title">
+      <button type="button" data-way="ratio">Ratio</button>
+      <button type="button" data-way="cycle">Cycle</button>
+      <button type="button" data-way="gradient">Gradient</button>
+    </div>
+    <div class="mix-colour" id="mix-colour" aria-hidden="true"></div>
+    <div class="mix-pair" id="mix-pair">
+      <select id="mix-a" aria-label="Filament 1"></select>
+      <button type="button" id="mix-swap" class="icon tool" title="Swap filaments" aria-label="Swap filaments"></button>
+      <select id="mix-b" aria-label="Filament 2"></select>
+    </div>
+    <label class="mix-row" id="mix-ratio-row"><span>Mixing Ratio</span><input type="range" id="mix-share" min="1" max="99"><output id="mix-share-text"></output></label>
+    <label class="mix-row" id="mix-cycle-row"><span>Pattern</span><input type="text" id="mix-pattern" autocomplete="off" spellcheck="false" title="The number of the filament of each layer in turn, such as 1112. Numbers of two digits go in brackets; a comma starts the order of the next wall."></label>
+    <div id="mix-gradient-row">
+      <label class="mix-row"><span>First filament at the bottom</span><input type="range" id="mix-from" min="0" max="100"><output id="mix-from-text"></output></label>
+      <label class="mix-row"><span>First filament at the top</span><input type="range" id="mix-to" min="0" max="100"><output id="mix-to-text"></output></label>
+    </div>
+    <p class="quiet">The filaments alternate whole layers.</p>
+    <div class="dialog-foot">
+      <div class="grow"><p class="error" id="mix-error" hidden></p></div>
+      <button type="submit" id="mix-ok" class="primary">OK</button>
+      <button type="button" id="mix-cancel">Cancel</button>
+    </div>
+  </form>
 </dialog>
 
 <!-- "Flushing volumes" (WipeTowerDialog.cpp `WipingDialog`), from the head of the filaments (filaments.js). -->

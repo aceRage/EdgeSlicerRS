@@ -41,6 +41,7 @@ mod layering;
 mod load;
 mod missing_filaments;
 mod mixed;
+pub use mixed::kinds as filament_kinds;
 mod model;
 mod names;
 mod neighbours;

@@ -244,3 +244,33 @@ fn curves_are_smooth_and_stay_between_their_points() {
     assert_eq!(held.points()[0], (0.0, 0.3));
     assert_eq!((held.at(0.4), held.at(0.95)), (0.3, 0.8));
 }
+
+#[test]
+fn colours_mix_as_pigments() {
+    // What filament_mixer_model.h gives, compiled.
+    for (a, b, share, mixed) in [
+        ([0, 33, 133], [252, 211, 0], 0.25, [2, 92, 91]),
+        ([0, 33, 133], [252, 211, 0], 0.5, [47, 141, 56]),
+        ([0, 33, 133], [252, 211, 0], 0.75, [119, 180, 28]),
+        ([255, 255, 255], [224, 32, 32], 0.5, [248, 119, 139]),
+        ([224, 32, 32], [32, 32, 224], 0.25, [165, 29, 64]),
+        ([0, 0, 0], [255, 255, 255], 0.75, [164, 187, 212]),
+        ([0, 193, 174], [237, 28, 36], 0.5, [124, 82, 88]),
+    ] {
+        assert_eq!(super::pigment::mix(a, b, share), mixed);
+        assert_eq!(super::pigment::mix(a, b, 0.0), a);
+        assert_eq!(super::pigment::mix(a, b, 1.0), b);
+    }
+    let colours = ["#002185", "#FCD300", "#002185"].map(str::to_owned);
+    let colour = |rows: &str| over(rows, 3).colour(4, &colours, 2);
+    let is = |hex: &str| Some(hex.to_owned());
+    assert_eq!(colour("1,2,1,50"), is("#2F8D38"));
+    assert_eq!(colour("1,2,1,25"), is("#025C5B"));
+    // One in four of the second again, by a pattern and by weights.
+    assert_eq!(colour("1,2,1,1,50,0,1112"), is("#025C5B"));
+    // Two alike come out a little lighter, in the reference too.
+    assert_eq!(colour("1,3,1,50"), is("#00218E"));
+    // Of two walls each has its own group: as much of one as of the other.
+    assert_eq!(colour("1,2,1,1,50,0,12,21"), is("#2F8D38"));
+    assert_eq!(over("1,2,1,50", 3).colour(2, &colours, 2), None);
+}

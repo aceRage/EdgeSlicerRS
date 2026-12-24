@@ -1,0 +1,156 @@
+'use strict';
+
+// "Mixed Filaments" under the list of filaments (Plater.cpp, "Add Gradient",
+// "Add Pattern", "Add Color"; MixedFilamentDialog.cpp): a row for each, with the
+// colour it looks like, and one dialog to make or change one. The session has
+// them and mixes the colours (`src/api/mixed.rs`); numbers go on after the
+// loaded filaments', and wherever a filament is chosen these are offered too.
+//
+// Loaded before app.js, whose helpers it uses when it runs, as filaments.js.
+const Mixes = (() => {
+  const PLUS = 'M8,3.5v9M3.5,8h9';
+  const SWAP = 'M3,5.5h10M10.5,3l2.5,2.5l-2.5,2.5M13,10.5h-10M5.5,8l-2.5,2.5l2.5,2.5';
+  let asked = 0;             // the last preview asked for
+  let done = null;           // what closes the dialog
+
+  const colourOf = (project, number) => {
+    const colour = (project.colours || [])[number - 1] || '';
+    return /^#[0-9a-f]{6}/i.test(colour) ? colour.slice(0, 7) : null;
+  };
+
+  function paint(node, colour) {
+    node.style.background = colour || '';
+    node.style.color = colour ? (brightness(colour) > 0.55 ? '#1c2026' : '#ffffff') : '';
+  }
+
+  // What a mix is made of, in short: "1 + 2  75 : 25".
+  function words(mix) {
+    if (mix.way === 'cycle') return [mix.made.join(' + '), mix.pattern];
+    if (mix.way === 'gradient') return [`${mix.a} → ${mix.b}`, `${mix.from} → ${mix.to} %`];
+    if (mix.way === 'ratio') return [`${mix.a} + ${mix.b}`, `${100 - mix.mix} : ${mix.mix}`];
+    return [mix.made.join(' + '), ''];
+  }
+
+  function edit(args) {
+    return call('filament_edit', { project: state.project.id, ...args }).then((answer) => {
+      if (answer.done !== null) window.EdgeGL.editor.take(answer);
+    });
+  }
+
+  function row(project, mix) {
+    const swatch = el('span', { className: 'swatch', textContent: String(mix.number) });
+    paint(swatch, mix.colour);
+    const [made, how] = words(mix);
+    const name = el('button', {
+      type: 'button',
+      className: 'mix-name',
+      disabled: !mix.way,
+      title: mix.way ? t('Edit Mix') : t('This mix cannot be changed here.'),
+      ariaLabel: `${fmt(t('Mixed Filament %d'), mix.number)}: ${made} ${how}`,
+    }, el('span', { textContent: made }), el('span', { className: 'mix-how', textContent: how }));
+    name.addEventListener('click', () => attempt(() => open(mix)));
+    const remove = el('button', { type: 'button', className: 'icon tool', title: t('Delete mixed filament'), ariaLabel: `${t('Delete mixed filament')} ${mix.number}` }, svg('M3.5,8h9'));
+    remove.addEventListener('click', () => attempt(() => Filaments.askRemove({ op: 'mix_delete', filament: mix.number })));
+    return el('div', { className: 'filament mix' }, swatch, name, remove);
+  }
+
+  // The rows, and the head with "Add Mix" once there are two to mix.
+  function show(project) {
+    const mixes = project.mixed || [];
+    $('mixes-head').hidden = project.filament_count < 2 && !mixes.length;
+    $('mix-add').disabled = project.filament_count < 2;
+    $('mixes').hidden = !mixes.length;
+    $('mixes').replaceChildren(...mixes.map((mix) => row(project, mix)));
+  }
+
+  // ---- "Add Mix", "Edit Mix" ----
+
+  const ways = () => [...$('mix-ways').querySelectorAll('button')];
+  const way = () => ways().find((button) => button.getAttribute('aria-pressed') === 'true').dataset.way;
+
+  function held() {
+    const now = way();
+    if (now === 'cycle') return { way: now, pattern: $('mix-pattern').value.trim() };
+    const pair = { way: now, a: Number($('mix-a').value), b: Number($('mix-b').value) };
+    if (now === 'gradient') return { ...pair, from: Number($('mix-from').value), to: Number($('mix-to').value) };
+    return { ...pair, mix: Number($('mix-share').value) };
+  }
+
+  // The colour it would have, or why it cannot be made.
+  async function preview() {
+    asked += 1;
+    const mine = asked;
+    const now = held();
+    $('mix-pair').hidden = now.way === 'cycle';
+    $('mix-ratio-row').hidden = now.way !== 'ratio';
+    $('mix-cycle-row').hidden = now.way !== 'cycle';
+    $('mix-gradient-row').hidden = now.way !== 'gradient';
+    $('mix-share-text').textContent = `${100 - $('mix-share').value} : ${$('mix-share').value}`;
+    $('mix-from-text').textContent = `${$('mix-from').value} %`;
+    $('mix-to-text').textContent = `${$('mix-to').value} %`;
+    const answer = await call('mix_preview', { project: state.project.id, ...now });
+    if (mine !== asked) return;
+    const project = state.project;
+    const [a, b] = [colourOf(project, now.a), colourOf(project, now.b)];
+    // A gradient is shown as one, from the bottom up.
+    $('mix-colour').style.background = now.way === 'gradient' && a && b && !answer.error
+      ? `linear-gradient(to right, ${answer.ends[0]}, ${answer.colour}, ${answer.ends[1]})` : answer.colour || '';
+    $('mix-error').textContent = answer.error || '';
+    $('mix-error').hidden = !answer.error;
+    $('mix-ok').disabled = Boolean(answer.error);
+  }
+
+  function pick(name) {
+    for (const button of ways()) button.setAttribute('aria-pressed', String(button.dataset.way === name));
+  }
+
+  async function open(mix = null) {
+    const project = state.project;
+    if (!project) return;
+    const count = project.filament_count;
+    for (const id of ['mix-a', 'mix-b']) {
+      $(id).replaceChildren(...Array.from({ length: count }, (_, at) => el('option', {
+        value: String(at + 1), textContent: `${at + 1}  ${Filaments.presetName(project, at) || fmt(t('Filament %d'), at + 1)}`,
+      })));
+    }
+    const now = { way: 'ratio', a: 1, b: 2, mix: 50, pattern: '12', from: 100, to: 0, ...(mix || {}) };
+    $('mix-title').textContent = mix ? t('Edit Mix') : t('Add Mix');
+    $('mix-a').value = String(now.a);
+    $('mix-b').value = String(now.b);
+    $('mix-share').value = String(now.mix);
+    $('mix-pattern').value = now.pattern;
+    $('mix-from').value = String(now.from);
+    $('mix-to').value = String(now.to);
+    pick(now.way);
+    const dialog = $('mix-dialog');
+    done = async () => {
+      await edit(mix ? { op: 'mix_change', filament: mix.number, ...held() } : { op: 'mix_add', ...held() });
+      dialog.close();
+    };
+    dialog.showModal();
+    await preview();
+  }
+
+  function init() {
+    $('mix-add').append(svg(PLUS));
+    $('mix-swap').append(svg(SWAP));
+    $('mix-add').addEventListener('click', () => attempt(() => open()));
+    for (const button of ways()) {
+      button.addEventListener('click', () => { pick(button.dataset.way); attempt(preview); });
+    }
+    for (const id of ['mix-a', 'mix-b', 'mix-share', 'mix-pattern', 'mix-from', 'mix-to']) {
+      $(id).addEventListener('input', () => attempt(preview));
+    }
+    $('mix-swap').addEventListener('click', () => {
+      [$('mix-a').value, $('mix-b').value] = [$('mix-b').value, $('mix-a').value];
+      attempt(preview);
+    });
+    $('mix-cancel').addEventListener('click', () => $('mix-dialog').close());
+    $('mix-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!$('mix-ok').disabled && done) attempt(done);
+    });
+  }
+
+  return { init, show };
+})();

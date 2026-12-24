@@ -750,7 +750,7 @@ impl Session {
             "plates": plates,
             "plate": stage.plate,
             "colours": stage.file.as_ref().and_then(|file| {
-                file.model.underlying().map(|_| file.model.filament_colours())
+                file.model.underlying().map(|_| super::mixed::colours(&file.model))
             }),
             "objects": listed,
             "placings": placings,

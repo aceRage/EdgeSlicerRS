@@ -658,6 +658,20 @@ Picked for its size	GUI/Tab.cpp:4628
 No process fits this nozzle size	GUI/Tab.cpp:4625
 Reset choices	GUI/Tab.cpp:4647
 
+Mixed Filaments	Plater.cpp
+Mixed Filament %d	MixedFilamentDialog.cpp
+Add Mix	MixedFilamentDialog.cpp
+Edit Mix	MixedFilamentDialog.cpp
+Ratio	MixedFilamentDialog.cpp
+Cycle	MixedFilamentDialog.cpp
+Gradient	MixedFilamentDialog.cpp
+Mixing Ratio	MixedFilamentDialog.cpp
+Swap filaments	MixedFilamentDialog.cpp
+Delete mixed filament	Plater.cpp
+The filaments alternate whole layers.	MixedFilamentDialog.cpp
+Unrecognized pattern format. Please check the pattern syntax.	MixedFilamentDialog.cpp
+Different filament types cannot be mixed. Please correct the settings.	MixedFilamentDialog.cpp
+
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.
@@ -967,3 +981,11 @@ the paint in it is removed
 will go back to "Default"
 will go by the process again
 will be removed
+go with it
+This mix cannot be changed here.
+A mix needs two different filaments.
+Filament 1
+Filament 2
+First filament at the bottom
+First filament at the top
+The number of the filament of each layer in turn, such as 1112. Numbers of two digits go in brackets; a comma starts the order of the next wall.

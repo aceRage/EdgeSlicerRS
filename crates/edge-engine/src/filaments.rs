@@ -110,6 +110,21 @@ impl Model {
         (self.underlying().and_then(|own| Mixed::read(own).ok())).unwrap_or_default()
     }
 
+    /// What each filament's number is once `rows` are the mixed ones
+    /// ([`Self::set_mixed`]), that of filament 1 first; 0 for one that is no more.
+    pub fn renumbered_by_mixing(&self, rows: &[Row]) -> Vec<usize> {
+        let (count, before) = (self.filament_count(), self.mixed());
+        let after = before.with_rows(rows.to_vec());
+        (1..=self.numbers())
+            .map(|old| match before.row(old) {
+                Some(row) => (after.numbered().find(|(_, now)| now.id == row.id))
+                    .map_or(0, |(number, _)| number),
+                None if old > count => 0,
+                None => old,
+            })
+            .collect()
+    }
+
     /// Sets the project's mixed filaments. What prints in one whose row is
     /// still there, by [`Row::id`], follows it to its number now; what printed
     /// in one that is gone or off prints as if it had been given none.
@@ -130,11 +145,10 @@ impl Model {
             )));
         }
         self.settle(bed);
-        let map = |old: usize| {
-            let Some(row) = before.row(old) else {
-                return if old > count { 0 } else { old };
-            };
-            (after.numbered().find(|(_, now)| now.id == row.id)).map_or(0, |(number, _)| number)
+        let table = self.renumbered_by_mixing(after.rows());
+        let map = |old: usize| match old.checked_sub(1) {
+            Some(at) => table.get(at).copied().unwrap_or(0),
+            None => 0,
         };
         let mut settings = match self.underlying() {
             Some(own) => {

@@ -212,6 +212,34 @@ pub(crate) fn called(mixed: &Mixed, number: usize) -> String {
     format!("mixed filament {number} (of {})", made.join(", "))
 }
 
+/// The materials of filaments (from 1), each once: only filaments of one can be
+/// mixed. A support filament is a material of its own (PrintConfig.cpp
+/// `get_filament_type`).
+pub fn kinds(settings: &Settings, filaments: &[usize]) -> Vec<String> {
+    let of = |key: &str, filament: usize| -> Option<&str> {
+        let items = settings.texts(key)?;
+        (items.get(filament.checked_sub(1)?).or(items.first())).map(|item| item.trim())
+    };
+    let kind = |filament: usize| {
+        let kind = of("filament_type", filament)
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or("PLA");
+        if of("filament_is_support", filament) != Some("1") {
+            return kind.to_owned();
+        }
+        match (of("filament_ids", filament), kind) {
+            (Some("GFS00"), _) => "PLA-S".to_owned(),
+            (Some("GFS01"), _) => "PA-S".to_owned(),
+            (_, "PLA" | "PA") => format!("{kind}-S"),
+            _ => kind.to_owned(),
+        }
+    };
+    let mut kinds: Vec<String> = filaments.iter().copied().map(kind).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    kinds
+}
+
 /// Refuses a mixed filament that prints here and is made of different materials,
 /// and rows of a filament that isn't loaded (MixedFilamentCliGates.cpp
 /// `cli_check_mixed_filament_type_compatibility`,
@@ -232,28 +260,8 @@ pub(crate) fn refuse_types(
         )
         .into());
     }
-    let of = |key: &str, filament: usize| -> Option<&str> {
-        let items = settings.texts(key)?;
-        (items.get(filament - 1).or(items.first())).map(|item| item.trim())
-    };
-    let kind = |filament: usize| {
-        let kind = of("filament_type", filament)
-            .filter(|kind| !kind.is_empty())
-            .unwrap_or("PLA");
-        if of("filament_is_support", filament) != Some("1") {
-            return kind.to_owned();
-        }
-        match (of("filament_ids", filament), kind) {
-            (Some("GFS00"), _) => "PLA-S".to_owned(),
-            (Some("GFS01"), _) => "PA-S".to_owned(),
-            (_, "PLA" | "PA") => format!("{kind}-S"),
-            _ => kind.to_owned(),
-        }
-    };
     for number in used {
-        let mut kinds: Vec<String> = mixed.made_of(*number).into_iter().map(kind).collect();
-        kinds.sort_unstable();
-        kinds.dedup();
+        let kinds = kinds(settings, &mixed.made_of(*number));
         if kinds.len() > 1 {
             return Err(format!(
                 "{} mixes {}: filaments of different types cannot be mixed; no G-code was written",

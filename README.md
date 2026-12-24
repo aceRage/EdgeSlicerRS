@@ -930,7 +930,9 @@ Working:
   deleting a filament moves the rows and what prints in them. Not done yet,
   and said in a note: layers split into thinner ones (sublayers, Local-Z),
   pictures, component bias, surface indentation, a gradient over each part,
-  and supports in turns.
+  and supports in turns. The desktop app lists them under the loaded
+  filaments, makes and changes them, and offers them for objects, parts and
+  paint in the colour they look like (filament_mixer_model.h).
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and
