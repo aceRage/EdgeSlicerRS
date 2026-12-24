@@ -62,6 +62,11 @@ struct Cli {
     /// `--jobs`, `--random-case` and `--keep` do as with --random.
     #[arg(long, conflicts_with_all = ["svg", "random"])]
     each_choice: bool,
+    /// Slice the projects once with every number changed to a value well off
+    /// its own, one at a time, and list what differs. `--settings KEY=VALUE`
+    /// tries that value; the rest as with --each-choice.
+    #[arg(long, conflicts_with_all = ["svg", "random", "each_choice"])]
+    each_number: bool,
     /// What the random cases are drawn from; the same seed, the same cases.
     #[arg(long, default_value_t = 1, requires = "random")]
     seed: u64,
@@ -113,6 +118,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
     fs::create_dir_all(&work)?;
     let draw = match cli.random {
         _ if cli.each_choice => Some(random::Draw::Each),
+        _ if cli.each_number => Some(random::Draw::Numbers),
         Some(cases) => Some(random::Draw::Random {
             cases,
             seed: cli.seed,
@@ -133,7 +139,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
             keep: cli.keep.is_some(),
         }),
         (None, [project]) => compare(&cli, project, &engine, &work, runs),
-        (None, _) => Err("one project at a time, except with --random and --each-choice".into()),
+        (None, _) => Err(
+            "one project at a time, except with --random, --each-choice and --each-number".into(),
+        ),
     };
     if cli.keep.is_none() {
         // Best effort: a leftover temporary directory is not a failed comparison.

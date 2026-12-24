@@ -3891,6 +3891,14 @@ target/release/edge-parity held.3mf --each-choice --jobs 2 \
   --settings support_style,support_base_pattern,support_interface_pattern
 ```
 
+`--each-number` is the same for what has a number: every width, speed,
+share, count and angle once, at a value well off the project's (half as
+much again, or six tenths where that is more than it takes; one that is off
+is turned on), and `--settings wall_loops=4,seam_gap=30%` tries the values
+given. Both also list the commands other than moves (temperatures, pressure
+advance, limits) that a change brings to one slicer's file and not to the
+other's.
+
 The first two batches, 2026-12-22, ten small parts with the U1's presets,
 250 cases: 221 the same. Mended since, which made it 227, and 226 with the
 first of the two purposely different below:
