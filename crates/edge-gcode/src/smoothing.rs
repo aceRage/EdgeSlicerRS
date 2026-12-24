@@ -70,8 +70,9 @@ struct Line {
     lays: bool,
     /// Millimetres of filament.
     feed: f64,
-    /// In mm/s.
+    /// In mm/s, and the most its filament is printed at.
     speed: f64,
+    fastest: f64,
     role: Option<u8>,
     /// Marked as one to slow, and as one the cooling leaves alone.
     marked: bool,
@@ -114,8 +115,9 @@ pub(crate) struct Ahead {
 #[derive(Clone, Debug)]
 pub(crate) struct Smoother {
     asked: RateSmoothing,
-    /// Each filament's cross-section in mm².
-    areas: Vec<f64>,
+    /// Each filament's cross-section in mm², and the fastest it is printed
+    /// in mm/s.
+    filaments: Vec<(f64, f64)>,
     at: [f64; 3],
     speed: f64,
     /// The speed last written.
@@ -130,10 +132,10 @@ pub(crate) struct Smoother {
 }
 
 impl Smoother {
-    pub(crate) fn new(asked: RateSmoothing, areas: Vec<f64>) -> Self {
+    pub(crate) fn new(asked: RateSmoothing, filaments: Vec<(f64, f64)>) -> Self {
         Self {
             asked,
-            areas,
+            filaments,
             at: [0.0; 3],
             speed: 0.0,
             said: 0.0,
@@ -171,7 +173,7 @@ impl Smoother {
     pub(crate) fn ahead(&self, text: &[u8], from: usize) -> Ahead {
         let mut own = Self {
             lines: Vec::new(),
-            areas: self.areas.clone(),
+            filaments: self.filaments.clone(),
             ..*self
         };
         own.read(text);
@@ -238,6 +240,7 @@ impl Smoother {
             lays: false,
             feed: 0.0,
             speed: self.speed,
+            fastest: f64::INFINITY,
             role: self.role,
             marked,
             held,
@@ -278,10 +281,9 @@ impl Smoother {
         self.at = line.to;
         line.lays = straight && line.feed > 0.0 && line.across() > 0.0;
         if line.lays {
-            let area = (self.areas.get(self.filament))
-                .or_else(|| self.areas.first())
-                .copied()
-                .unwrap_or(0.0);
+            let whose = (self.filaments.get(self.filament)).or_else(|| self.filaments.first());
+            let (area, fastest) = whose.copied().unwrap_or((0.0, f64::INFINITY));
+            line.fastest = fastest;
             line.rate = area * line.speed * line.feed / line.length();
             (line.start, line.end) = (line.rate, line.rate);
         }
@@ -412,8 +414,8 @@ impl Smoother {
         let slope = self.asked.slope;
         let length = line.length();
         let (rate, start, end) = (line.rate, line.start, line.end);
-        // At least 1 mm/s, and whole ones.
-        let whole = |speed: f64| speed.round().max(1.0);
+        // At least 1 mm/s, and whole ones, but for the most there is.
+        let whole = |speed: f64| speed.round().max(1.0).min(line.fastest);
         let speed_at = |at: f64| line.speed * at / rate;
         let trivial = |change: f64| (change * 60.0).round() < TRIVIAL;
         let count = |length: f64| (length / longest).ceil().max(1.0) as usize;
@@ -558,7 +560,7 @@ mod tests {
                 piece,
                 outer_only,
             },
-            vec![1.0],
+            vec![(1.0, f64::INFINITY)],
         )
     }
 
@@ -582,6 +584,23 @@ mod tests {
     fn smoothed(smoother: &mut Smoother, text: &str) -> String {
         assert!(smoother.layer(text.as_bytes()).is_empty());
         String::from_utf8(smoother.rest()).unwrap()
+    }
+
+    #[test]
+    fn a_piece_rounded_up_stays_at_the_filaments_fastest() {
+        let wall = Role::ExternalPerimeter;
+        let text = lines(&[(0.5, 99.9, wall), (20.0, 99.4, wall)]);
+        let slowed = |fastest: f64| {
+            let mut own = smoother(100.0, 1.0, false);
+            own.filaments[0].1 = fastest;
+            let out = smoothed(&mut own, &text);
+            out.lines().nth(1).unwrap().to_owned()
+        };
+        // 99.65 mm/s on average over the first line, which rounds to the 100
+        // that are in force.
+        let first = "G1 X0.500 Y0.000 E0.05000";
+        assert_eq!(slowed(f64::INFINITY), first);
+        assert_eq!(slowed(99.9), format!("{first} F5994"));
     }
 
     #[test]

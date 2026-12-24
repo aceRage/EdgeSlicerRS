@@ -7,6 +7,7 @@
 //! does.
 
 use edge_config::{ConfigError, FloatOrPercent, Settings as Config};
+use edge_gcode::FlowTable;
 
 /// The tower's lines are this many nozzle diameters wide
 /// (WipeTower.hpp `Width_To_Nozzle_Ratio`).
@@ -61,6 +62,10 @@ pub struct Filament {
     pub area: f32,
     /// `filament_max_volumetric_speed` in mm³/s; 0 for none.
     pub max_volumetric_speed: f32,
+    /// Its flow by layer height in mm³/s (`filament_adaptive_flow_table`).
+    pub flow_table: FlowTable,
+    /// The fastest it is printed, in mm/min (`filament_max_print_speed`).
+    pub fastest: f32,
     /// `nozzle_temperature` and `nozzle_temperature_initial_layer`.
     pub temperature: i32,
     pub first_layer_temperature: i32,
@@ -487,6 +492,10 @@ impl Settings {
         let prime = list("filament_prime_volume")?;
         let prime_nc = list("filament_prime_volume_nc")?;
         let volumetric = list("filament_max_volumetric_speed")?;
+        let adapts = list("filament_adaptive_volumetric_speed")?;
+        let tables = config.texts("filament_adaptive_flow_table");
+        let tables = tables.unwrap_or_default();
+        let fastest = list("filament_max_print_speed")?;
         let temperatures = list("nozzle_temperature")?;
         let first_temperatures = list("nozzle_temperature_initial_layer")?;
         // A filament's own retraction settings over the printer's, entry by
@@ -651,6 +660,14 @@ impl Settings {
                 diameter,
                 area,
                 max_volumetric_speed,
+                flow_table: (tables.get(index).or(tables.first()))
+                    .filter(|_| at(&adapts, index, 0.0) != 0.0)
+                    .map(|text| FlowTable::read(text))
+                    .unwrap_or_default(),
+                fastest: match at(&fastest, index, 0.0) as f32 {
+                    speed if speed > 0.0 => 60.0 * speed,
+                    _ => f32::MAX,
+                },
                 temperature,
                 first_layer_temperature,
                 wipe_distance: at(&wipe, index, 1.0) as f32,

@@ -181,6 +181,31 @@ impl Layer<'_> {
         (60.0 * e / self.flow).min(max)
     }
 
+    /// The same for what is printed of the tower and not purged, which goes
+    /// no faster than `tool` is printed (`print_feedrate`).
+    fn print_feedrate(&self, tool: usize, first_layer: bool) -> f32 {
+        self.printed(tool, self.tower_feedrate(tool, first_layer))
+    }
+
+    /// `feedrate` held to that (`cap_print_feedrate`).
+    fn printed(&self, tool: usize, feedrate: f32) -> f32 {
+        let own = self.settings.filaments.get(tool);
+        feedrate.min(own.map_or(f32::MAX, |own| own.fastest))
+    }
+
+    /// How fast each filament is fed at most on a layer of this height
+    /// (`max_e_speed_at`).
+    fn most_fed(&self, height: f32) -> Vec<f32> {
+        let area = self.settings.filaments.first().map_or(1.0, |f| f.area);
+        (self.max_e_speed.iter())
+            .zip(&self.settings.filaments)
+            .map(|(most, own)| {
+                let table = own.flow_table.at(f64::from(height));
+                table.map_or(*most, |flow| most.min(flow as f32 / area))
+            })
+            .collect()
+    }
+
     fn writer(&self, height: f32, flow: f32, tool: usize) -> Writer {
         Writer::new(
             height,
@@ -190,7 +215,7 @@ impl Layer<'_> {
             self.plan.rib_offset,
             self.settings.arc_fitting,
             self.y_shift,
-            self.max_e_speed.clone(),
+            self.most_fed(height),
         )
     }
 
@@ -467,7 +492,7 @@ impl Layer<'_> {
         let mut writer = self.writer(self.height, self.flow, self.current_tool);
         writer.append("; WIPE_TOWER_START\n");
         let first_layer = self.is_first_layer();
-        let feedrate = self.tower_feedrate(self.current_tool, first_layer);
+        let feedrate = self.print_feedrate(self.current_tool, first_layer);
         let planned = &self.plan.layers[self.index];
         let mut wipe = Vec::new();
         let multi_block = self.plan.blocks.len() > 1 && (extrude_fill_wall || extrude_fill);
@@ -616,7 +641,7 @@ impl Layer<'_> {
         let old_tool = self.current_tool;
         let pw = self.pw();
         let mut writer = self.writer(self.height, self.flow, self.current_tool);
-        let feedrate = self.tower_feedrate(self.current_tool, self.is_first_layer());
+        let feedrate = self.print_feedrate(self.current_tool, self.is_first_layer());
         let planned = &self.plan.layers[self.index];
         let used: f32 = planned.changes.iter().map(|c| c.required_depth).sum();
         let fill_y = used + pw;
@@ -702,7 +727,7 @@ impl Layer<'_> {
         let old_tool = self.current_tool;
         let pw = self.pw();
         let mut writer = self.writer(self.height, self.flow, self.current_tool);
-        let feedrate = self.tower_feedrate(self.current_tool, self.is_first_layer());
+        let feedrate = self.print_feedrate(self.current_tool, self.is_first_layer());
         let depth = self.plan.layers[self.index].depth;
         let fill = Box2::new(pw, pw, self.width() - 2.0 * pw, depth - pw);
         writer.set_initial_position(
@@ -878,7 +903,7 @@ impl Layer<'_> {
             self.plan.rib_offset,
             false,
             self.y_shift,
-            self.max_e_speed.clone(),
+            self.most_fed(height),
         );
         let first_layer = self.is_first_layer();
         let mut dy = if first_layer {
@@ -1403,7 +1428,7 @@ impl Layer<'_> {
         let mut writer = self.writer(self.height, self.flow, filament);
         writer.append("; WIPE_TOWER_START\n");
         let first_layer = self.is_first_layer();
-        let feedrate = self.tower_feedrate(filament, first_layer);
+        let feedrate = self.print_feedrate(filament, first_layer);
         let cur = self.blocks[block].cur_depth;
         let fill = Box2::new(
             pw,
@@ -1500,9 +1525,9 @@ impl Layer<'_> {
         }
         let mut writer = self.writer(height, e_flow, filament);
         writer.append("; WIPE_TOWER_START\n");
-        let mut feedrate = self.tower_feedrate(filament, self.is_first_layer());
+        let mut feedrate = self.print_feedrate(filament, self.is_first_layer());
         if matches!(kind, LayerType::Contact | LayerType::ContactUp) {
-            feedrate = CONTACT_SPEED;
+            feedrate = self.printed(filament, CONTACT_SPEED);
         }
         let cur = self.blocks[block].cur_depth;
         let fill = Box2::new(

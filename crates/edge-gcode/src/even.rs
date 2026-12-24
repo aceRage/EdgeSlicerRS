@@ -114,18 +114,18 @@ impl Reach {
     const CRAWL: f64 = 0.1;
 
     /// How far a line laid at `speed` may be moved, `volume` its
-    /// cross-section in mm² and `melts` the filament's limit in mm³/s, 0
-    /// for none. None for a line already at its slowest, which is left
+    /// cross-section in mm², `melts` the filament's limit in mm³/s, 0 for
+    /// none, and `fastest` that in mm/s. None for a line already at its slowest, which is left
     /// alone, as the cooling leaves it.
-    pub fn of(speed: f64, volume: f64, melts: f64, slowest: f64) -> Option<Self> {
+    pub fn of(speed: f64, volume: f64, [melts, fastest]: [f64; 2], slowest: f64) -> Option<Self> {
         if speed <= 0.0 || (slowest > 0.0 && speed <= slowest + 1e-3) {
             return None;
         }
         Some(Self {
             fastest: if melts > 0.0 && volume > 0.0 {
-                (melts / volume).max(speed)
+                (melts / volume).min(fastest).max(speed)
             } else {
-                f64::INFINITY
+                fastest.max(speed)
             },
             slowest: if slowest > 0.0 { slowest } else { Self::CRAWL },
         })
@@ -833,16 +833,21 @@ mod tests {
     #[test]
     fn a_line_goes_no_faster_than_it_melts_nor_slower_than_it_may() {
         // 0.1 mm³ per mm at 12 mm³/s: 120 mm/s at most, 20 at least.
-        let reach = Reach::of(100.0, 0.1, 12.0, 20.0).unwrap();
+        let reach = Reach::of(100.0, 0.1, [12.0, f64::INFINITY], 20.0).unwrap();
         assert!((reach.at(100.0, 1.1) - 110.0).abs() < 1e-9);
         assert!((reach.at(100.0, 1.5) - 120.0).abs() < 1e-9);
         assert!((reach.at(100.0, 0.5) - 50.0).abs() < 1e-9);
         assert!((reach.at(100.0, 0.1) - 20.0).abs() < 1e-9);
         // Faster than the filament melts already: kept, not slowed for it.
-        let reach = Reach::of(150.0, 0.1, 12.0, 20.0).unwrap();
+        let reach = Reach::of(150.0, 0.1, [12.0, 90.0], 20.0).unwrap();
         assert!((reach.at(150.0, 1.5) - 150.0).abs() < 1e-9);
         // At its slowest already.
-        assert_eq!(Reach::of(20.0, 0.1, 12.0, 20.0), None);
+        assert_eq!(Reach::of(20.0, 0.1, [12.0, 90.0], 20.0), None);
+        // Nor past the filament's fastest, where it melts endlessly too.
+        for melts in [12.0, 0.0] {
+            let reach = Reach::of(50.0, 0.1, [melts, 90.0], 20.0).unwrap();
+            assert_eq!(reach.at(50.0, 3.0), 90.0);
+        }
     }
 
     #[test]

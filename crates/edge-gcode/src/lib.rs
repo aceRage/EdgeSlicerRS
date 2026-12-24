@@ -32,6 +32,7 @@ mod even;
 mod fan_mover;
 mod fans;
 mod file_vars;
+mod flow_table;
 mod flush;
 mod height;
 mod inside;
@@ -87,6 +88,7 @@ pub use contour::Contours;
 pub use edge_avoid::{Detour, Slices};
 pub use even::{ConsistentLayerTime, Evened, Wait};
 pub use fan_mover::FanTiming;
+pub use flow_table::FlowTable;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
 pub use pre_heating::PreHeating;
@@ -97,7 +99,7 @@ pub use seam_plan::{SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, mea
 pub use settings::{
     AccelerationForm, FinalPurge, Labelling, Lift, LiftOver, NozzleMap, ObjectLabel, ObjectRun,
     OverAirWidth, OverhangFan, OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse,
-    TowerInterface, WallDirection, WallOrder, gcode_template,
+    TowerInterface, WallDirection, WallOrder, gcode_template, own_speed_limit,
 };
 pub use shared_pass::Pass;
 pub use smoothing::RateSmoothing;
@@ -989,7 +991,8 @@ fn pass(
         limit: None,
         smoother: settings[first].rate_smoothing.map(|asked| {
             let area = |own: &PrintSettings| PI * (own.filament_diameter / 2.0).powi(2);
-            smoothing::Smoother::new(asked, settings.iter().map(area).collect())
+            let whose = |own: &PrintSettings| (area(own), own.fastest);
+            smoothing::Smoother::new(asked, settings.iter().map(whose).collect())
         }),
         extruding: false,
         tool_changes_before: 0,
@@ -1139,6 +1142,8 @@ fn pass(
                     .map(|own| layer_time::Limits {
                         area: PI * (own.filament_diameter / 2.0).powi(2),
                         volumetric: own.filament_max_volumetric_speed,
+                        table: own.flow_table.clone(),
+                        fastest: own.fastest,
                         slowest: own.slow_down_min_speed,
                     })
                     .collect(),
@@ -6890,7 +6895,8 @@ impl Writer<'_> {
                         if !std::mem::replace(&mut ended, true) {
                             self.out.extend_from_slice(LAST_LOOP.as_bytes());
                         }
-                        self.state.last_loop = self.loop_speed(rate, flow.mm3_per_mm());
+                        self.state.last_loop =
+                            self.loop_speed(rate, flow.mm3_per_mm(), flow.height);
                     }
                 }
                 self.lay_path(run, None, role, &flow, false)?;
@@ -7071,8 +7077,10 @@ impl Writer<'_> {
         }
         self.swap_current(false)?;
         let usual = self.motion(Role::PrimeTower, &wipe.flow, self.state.first_layer);
-        let most = if s.filament_max_volumetric_speed > 0.0 {
-            s.filament_max_volumetric_speed / wipe.flow.mm3_per_mm()
+        // Not to `filament_max_print_speed`: this is purged, not printed.
+        let melts = s.melted_at(wipe.flow.height);
+        let most = if melts > 0.0 {
+            melts / wipe.flow.mm3_per_mm()
         } else {
             f64::INFINITY
         };
@@ -7573,6 +7581,7 @@ impl Writer<'_> {
                 } else {
                     own.min(melts)
                 };
+                let reference = reference.min(s.fastest);
                 let reference = self.scarf_speed(reference, reference);
                 // A step set to nothing leaves the wall at its own speed.
                 let step = |speed: FloatOrPercent| {
@@ -7632,6 +7641,10 @@ impl Writer<'_> {
                     for reading in &mut readings {
                         reading.speed = reading.speed.min(limit.speed as f32);
                     }
+                }
+                // An overhang's or a bridge's own speed may be above it.
+                for reading in &mut readings {
+                    reading.speed = reading.speed.min(s.fastest as f32);
                 }
                 // "Ignore small speed variations (under 1mm/sec)"
                 let mut varies = readings
@@ -8088,6 +8101,13 @@ impl Writer<'_> {
         let melts = match (melts, self.fine_line_speed(role, flow)) {
             (Some(melts), Some(limit)) => Some(melts.min(limit)),
             (melts, limit) => melts.or(limit),
+        };
+        // Nor what the filament is printed at at all; what primes a fresh
+        // nozzle is not printed.
+        let fastest = (role != Role::PrimeLine && s.fastest.is_finite()).then_some(s.fastest);
+        let melts = match (melts, fastest) {
+            (Some(melts), Some(fastest)) => Some(melts.min(fastest)),
+            (melts, fastest) => melts.or(fastest),
         };
         let speed = melts.map_or(wanted, |melts| wanted.min(melts));
         let speed = match s.resonance_avoidance {
@@ -9030,8 +9050,9 @@ impl Writer<'_> {
                 let scaled = contoured.as_ref().is_some_and(|c| c.speed.is_some());
                 let reach = (even::inner(role) && !motion.slowed && !scaled)
                     .then(|| {
-                        let melts = s.filament_max_volumetric_speed;
-                        even::Reach::of(own, volume / length, melts, s.slow_down_min_speed)
+                        let melts = s.melted_at(flow.height);
+                        let most = [melts, s.fastest];
+                        even::Reach::of(own, volume / length, most, s.slow_down_min_speed)
                     })
                     .flatten();
                 self.reaches.push(reach);

@@ -113,15 +113,6 @@ const SILENT: &[Silent] = &[
         ],
         many: Many::One,
     },
-    // PrintConfig.hpp `ResolvedFilamentFlow`: the filament's own limit of
-    // speed, and its flow by layer height in place of Bambu Lab's formula.
-    silent("filament_max_print_speed", Is("0")),
-    with(
-        "filament_adaptive_flow_table",
-        Blank,
-        "filament_adaptive_volumetric_speed",
-        Is("0"),
-    ),
     // Extrusion.
     // Geometry.
     // PrintObjectSlice.cpp l.319.

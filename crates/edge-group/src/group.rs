@@ -538,6 +538,29 @@ impl Context<'_> {
     }
 }
 
+/// A map set by hand, each filament's extruder from 1, made whole: the
+/// filaments added since it was made go to the main extruder (`master`, from
+/// 0), and on a printer of one extruder all are on that, whatever the map
+/// says that was made for another printer (ToolOrdering.cpp
+/// `complete_manual_filament_map`).
+pub fn whole_manual_map(
+    mut map: Vec<i32>,
+    filaments: usize,
+    used: &[u32],
+    master: i32,
+    extruders: usize,
+) -> Vec<i32> {
+    let last = used.iter().max().map_or(0, |last| *last as usize + 1);
+    let extruders = extruders.max(1) as i32;
+    if map.len() < filaments.max(last) {
+        map.resize(filaments.max(last), (master + 1).clamp(1, extruders));
+    }
+    if extruders == 1 {
+        map.fill(1);
+    }
+    map
+}
+
 /// Which nozzle each of the project's filaments prints from, as the
 /// reference decides it for a printer of `machine.extruders` extruders of
 /// one nozzle each, or with a nozzle rack (`get_recommended_filament_maps`). None where there is
@@ -599,7 +622,9 @@ pub fn group_filaments(machine: &Machine, input: &Input) -> Result<Option<Groupi
                 let side = input.manual_map.get(*filament as usize).map(|e| e - 1);
                 match side {
                     Some(side @ (0 | 1)) => {
-                        unprintable[1 - side as usize].insert(*filament as i32);
+                        if let Some(other) = unprintable.get_mut(1 - side as usize) {
+                            other.insert(*filament as i32);
+                        }
                     }
                     _ => {
                         return Err(
@@ -742,6 +767,28 @@ mod tests {
         let grouping = group_filaments(&h2d(), &manual).unwrap().unwrap();
         // An extruder past the printer's reads as none (0).
         assert_eq!(grouping.filament_map, [2, 1, 0]);
+    }
+
+    #[test]
+    fn a_manual_map_too_short_or_for_another_printer_is_made_whole() {
+        assert_eq!(whole_manual_map(vec![1], 3, &[0, 3], 1, 2), [1, 2, 2, 2]);
+        assert_eq!(whole_manual_map(vec![2, 1], 2, &[0, 1], 0, 2), [2, 1]);
+        // An H2C's on a P3C, which has the one extruder and its rack.
+        let whole = whole_manual_map(vec![2, 1], 3, &[0, 1, 2], 0, 1);
+        assert_eq!(whole, [1, 1, 1]);
+        let p3c = Machine {
+            extruders: 1,
+            nozzles: nozzle_list(&[("0.4".into(), VolumeType::STANDARD, 0, 6)]),
+            master_extruder: 0,
+            max_group_size: vec![1],
+            prefer_non_model: vec![false],
+            multi_nozzle: true,
+        };
+        let mut manual = input(3);
+        manual.mode = Mode::Manual;
+        manual.manual_map = whole;
+        let grouping = group_filaments(&p3c, &manual).unwrap().unwrap();
+        assert_eq!(grouping.filament_map, [1, 1, 1]);
     }
 
     #[test]

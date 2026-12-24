@@ -1107,8 +1107,9 @@ Working:
   2602.1 and 2601.9 mm. With one wall on top surfaces, outer walls 2:
   4796.3 mm there and 4230.1 here, for the reason above.
   The cube with one side painted, all filaments the process's: outer
-  walls 3 and paint 2, 12.96 m of outer wall in 3 in both (4.44 m of it
-  went to the paint here before); walls 2 and paint 3, the 2.92 m of
+  walls 2 and paint 1, or outer walls 1, inner walls and paint 2: the paint
+  has the side's outer wall, 3.79 m, and 7.85 m stay in the outer wall's
+  filament, in both; walls 2 and paint 3, the 2.92 m of
   sparse infill behind the paint in 3 in both; walls and sparse infill 2
   and paint 3, all 12.89 m of sparse infill in 2 in both.
   A deck in filament 2 between two posts in filament 1 (`span`): every
@@ -1696,7 +1697,12 @@ Known gap: typed settings (values are text until a stage needs them).
     most the hot end melts is taken from `volumetric_speed_coefficients`
     for the line's height and width, where that is less than
     `filament_max_volumetric_speed`; coefficients that can't be used, or
-    come to nothing for a line, are left aside.
+    come to nothing for a line, are left aside. A table of the filament's
+    own (`filament_adaptive_flow_table`, the most it flows at each layer
+    height) goes before them and holds the prime tower's lines too.
+  - A filament's own fastest (`filament_max_print_speed`) holds whatever is
+    printed in it, bridges, overhangs and the first layer too, wherever a
+    speed is raised afterwards; not what is purged or rammed.
   - Height slowdown (`enable_height_slowdown`): from
     `slowdown_start_height` up the speed, acceleration and jerk of the
     part's lines and of the travel to them are held to a limit that runs
@@ -3552,7 +3558,10 @@ provided stops the export with the variable's name.
   every layer, with `consistent_layer_time_tower_loops` loops inside its
   wall, slowed down to `consistent_layer_time_tower_min_speed`, and the
   last at what the outer walls take, so that the next layer starts with
-  the nozzle as it was. It ends the layer, after the wait, which is over
+  the nozzle as it was. In a long wait before those the nozzle may cool
+  (`consistent_layer_time_dip`, `consistent_layer_time_dip_min_wait`; not
+  on Bambu Lab printers): on `steps` with 60 s asked and 20 degrees, 31 of
+  42 waits there and here. It ends the layer, after the wait, which is over
   it (on the U1's own tower going to and fro). On the P2S, A1, X2D, H2D
   and U1 the tower's filament is within 0.1 % of the reference's, and
   layer times within the tolerance. Over a raft the port also fills the
@@ -3603,11 +3612,11 @@ and line its own pressure advance, by its flow and acceleration
 (`edge-gcode` `adaptive.rs`), once the layer's speeds are settled. On
 `mushroom` with flow ratios of 1 every feature is laid at the reference's
 values to 0.001; on a plate with tool changes (`mcbrim_test`) 3646 commands
-there and 3776 here. Four things are not as there: a wall's average flow
+there and 3776 here. Three things are not as there: a wall's average flow
 counts the flow ratios (0.036 for 0.035 at a ratio of 0.98), a fan command
 before a wall does not make it take the speed of the feature before,
-measurements that can't be used leave the filament its own value where the
-reference writes 0, and a vase gets it too.
+and a vase gets it too. Measurements that can't be used leave the filament
+its own value.
 Infill is not all a port yet: solid lines are joined along
 the walls in sweep order, each to its neighbour on the next row no
 further than three spacings, as the reference's rectilinear fill joins
@@ -5234,10 +5243,17 @@ set for bottoms, which there it does not.
 `contourconcentric`, on top and bottom surfaces and as solid fill inside,
 lays loops along the outer edge alone and stops them at the holes, as near
 as straight lines end there. The reference does not offer it for sparse fill.
+A bridge over air may be laid in such loops or in the spiral that insets
+from its edge (`bridge_pattern`), from the edge in or the middle out
+(`bridge_fill_order`), fitted to the area at any `bridge_density`. On
+`bridge`, `table` and `ledge` of `tools/make_fixture.py`, either pattern, at
+80, 100 and 120 %, thick or not, as much bridge as in the reference to
+0.01 m, at its speeds.
 
 `top_surface_global_fill` and `bottom_surface_global_fill` lay a surface in
 one sweep across its holes (FillRectilinear.cpp
-`polylines_from_global_sweep`): `monotonicline`, `rectilinear` and
+`polylines_from_global_sweep`), and `bridge_global_fill` the straight lines
+of a bridge over air: `monotonicline`, `rectilinear` and
 `alignedrectilinear` row after row, each the other way from the one before;
 `contourconcentric` from the edge in and `archimedeanchords` from the middle
 out, where no order is set. Other patterns are left as they are. As the

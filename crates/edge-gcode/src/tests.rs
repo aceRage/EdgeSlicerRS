@@ -810,6 +810,16 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
     assert_eq!(feed_of(&text, 1, "Sparse infill"), expected);
     assert_eq!(feed_of(&text, 0, "Outer wall"), 1800.0);
 
+    // Nor faster than the filament is ever printed, the first layer neither.
+    let capped = PrintSettings {
+        fastest: 25.0,
+        ..basic()
+    };
+    let (text, _) = print(&layers, &capped);
+    for (layer, feature) in [(0, "Outer wall"), (1, "Outer wall"), (1, "Sparse infill")] {
+        assert_eq!(feed_of(&text, layer, feature), 1500.0);
+    }
+
     // The limit goes by what the line lays with its flow ratios, as the
     // reference holds it (GCode.cpp `_extrude`, `_mm3_per_mm`).
     let ratioed = PrintSettings {
