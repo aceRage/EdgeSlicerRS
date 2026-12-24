@@ -453,11 +453,10 @@ fn loops_and_woven_layers_of_supports_go_with_slabs() {
 }
 
 /// The top of a support in slabs is ironed by the nozzle that laid it, once
-/// and at the slab's height; one part's ironing stays with the supports
+/// and with one layer's plastic, as in the reference; one part's ironing stays with the supports
 /// under that part, which are then laid layer by layer.
 #[test]
 fn a_supports_top_in_slabs_is_ironed_by_its_own_nozzle() {
-    use std::f64::consts::PI;
     let dir = tempfile::tempdir().unwrap();
     let ironed = |model: &Model, kind: &str, more: &str| -> [Vec<(usize, f64, f64)>; 2] {
         let set = format!(r#"{{"enable_support": "1", {kind}{more}}}"#);
@@ -482,13 +481,10 @@ fn a_supports_top_in_slabs_is_ironed_by_its_own_nozzle() {
         );
         if !older {
             assert_eq!(large[0].0, fine[0].0, "{kind}");
-            // A line of it has a tenth of a dense line's plastic, which the
-            // 0.8 lays twice as high and 0.82 mm wide, not 0.42.
+            // The 0.8 has a slab of two layers under it and irons with what
+            // the 0.4 does, not with a tenth of its own dense line.
             let ratio = large[0].2 / fine[0].2;
-            let line = |height: f64, width: f64| height * (width - height * (1.0 - PI / 4.0));
-            let expected = line(0.4, 0.82) / line(0.2, 0.42);
-            let off = ratio / expected - 1.0;
-            assert!(off.abs() < 0.1, "{kind}: {ratio}, not {expected}");
+            assert!((ratio - 1.0).abs() < 0.1, "{kind}: {ratio}");
         }
         // Only the left shelf's object has its supports ironed.
         let mut own = two_shelves(dir.path(), 3.2);
