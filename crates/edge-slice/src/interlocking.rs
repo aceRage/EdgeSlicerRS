@@ -372,7 +372,7 @@ impl Grid {
             }
             for (row, mut at) in crossed {
                 at.sort_by(f64::total_cmp);
-                for pair in at.chunks_exact(2) {
+                for pair in at.as_chunks::<2>().0 {
                     let column = |x: f64| ((x - half as f64) / self.width as f64).ceil() as i64;
                     cells.extend((column(pair[0])..column(pair[1])).map(|column| (column, row)));
                 }
