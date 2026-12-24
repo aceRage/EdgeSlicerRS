@@ -923,12 +923,13 @@ impl Regions {
         object: Option<usize>,
     ) -> usize {
         let home = object.filter(|_| self.apart);
-        let nozzle = filament
-            .checked_sub(1)
-            .and_then(|index| self.nozzle.get(index))
-            .filter(|nozzle| !nozzle.is_empty());
-        let overrides = &*self.told(plate, nozzle, overrides);
-        if overrides.is_empty() && nozzle.is_none() && home.is_none() {
+        let features = Features::of(filament, overrides);
+        let nozzle = match self.nozzle.is_empty() {
+            true => Default::default(),
+            false => crate::nozzle_features::of_region(&self.nozzle, plate, &features, overrides),
+        };
+        let overrides = &*self.told(plate, &features, &nozzle, overrides);
+        if overrides.is_empty() && nozzle.is_empty() && home.is_none() {
             return filament;
         }
         if let Some(at) = (self.own.iter()).position(|region| {
@@ -939,7 +940,10 @@ impl Regions {
         }) {
             return BASE + at;
         }
-        let settings = laid_over(plate, nozzle.into_iter().flatten().chain(overrides));
+        let mut settings = laid_over(plate, nozzle.settings.iter().chain(overrides));
+        if let Some(lines) = &nozzle.lines {
+            edge_extrusion::set_feature_lines(&mut settings, lines);
+        }
         self.own.push(Region {
             filament,
             overrides: overrides.clone(),
@@ -1014,16 +1018,18 @@ impl Regions {
     }
 
     /// `overrides` without what is the plate's value and nothing of the
-    /// filament's nozzle's: parts that print alike share a region.
+    /// nozzle's that prints what it is about: parts that print alike share a
+    /// region.
     fn told<'a>(
         &self,
         plate: &Settings,
-        nozzle: Option<&BTreeMap<String, String>>,
+        features: &Features,
+        nozzle: &crate::nozzle_features::Own,
         overrides: &'a BTreeMap<String, String>,
     ) -> Cow<'a, BTreeMap<String, String>> {
         let nothing = |key: &str, value: &str| {
             !crate::features::KEYS.contains(&key)
-                && !nozzle.is_some_and(|nozzle| nozzle.contains_key(key))
+                && !nozzle.has(&self.nozzle, features, key)
                 && plate_text(plate, key).is_some_and(|own| same_value(&own, value))
         };
         if !self.by_nozzle() || !overrides.iter().any(|(key, value)| nothing(key, value)) {

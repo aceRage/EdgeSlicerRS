@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 use std::f64::consts::FRAC_PI_2;
 
 use edge_clip::{ClipError, Join};
+use edge_config::FloatOrPercent;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 use edge_medial::ThickPolyline;
@@ -22,8 +23,16 @@ pub struct NarrowFill {
     /// The smallest nozzle on the printer, in mm: the loops' least width
     /// and the thinnest part that gets one are shares of it.
     pub nozzle: f64,
-    /// How far short of where it began a loop stops, in mm (`seam_gap`).
-    pub seam_gap: f64,
+    /// How far short of where it began a loop stops, in mm or as a share
+    /// of the nozzle that lays it (`seam_gap`; Fill.cpp, `loop_clipping`).
+    pub seam_gap: FloatOrPercent,
+}
+
+impl NarrowFill {
+    /// That for a loop of `flow`, in units.
+    pub(crate) fn gap(&self, flow: &Flow) -> f64 {
+        scaled(self.seam_gap.resolve(flow.nozzle_diameter).max(0.0)) as f64
+    }
 }
 
 /// A solid area told apart: what is filled with lines, and what with loops.
@@ -516,7 +525,7 @@ pub(crate) fn loops(
         // The reference's own transition length, whatever the nozzle
         // (`WallToolPathsParams`'s default).
         for wall in walls(piece, spacing, flow.height, nozzle, 0.4)? {
-            lines.extend(wall.laid_from(&mut last_end, scaled(narrow.seam_gap) as f64));
+            lines.extend(wall.laid_from(&mut last_end, narrow.gap(flow)));
         }
         // Each after the one that starts nearest it. The reference
         // orders them by its chain of nearest pairs
@@ -996,7 +1005,7 @@ mod tests {
         let flow = Flow::new(0.45, 0.2, 0.4).unwrap();
         let narrow = NarrowFill {
             nozzle: 0.4,
-            seam_gap: 0.06,
+            seam_gap: FloatOrPercent::Value(0.06),
         };
         let strip = rect(0.0, 0.0, 20.0, 1.2);
         let paths = loops(&strip, &[], &flow, &narrow, 7).unwrap();

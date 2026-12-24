@@ -1,7 +1,7 @@
 use std::f64::consts::PI;
 
 use edge_config::{ConfigError, FloatOrPercent, Settings};
-use edge_extrusion::{Flow, FlowError, LineWidths};
+use edge_extrusion::{Feature, FeatureLines, Flow, FlowError, LineWidths};
 use edge_geom::{Coord, scaled};
 
 use crate::{
@@ -268,6 +268,9 @@ pub struct InfillSettings {
     /// (`bridge_line_width`); none leaves a round thread as thick as the
     /// nozzle's bore and a flattened line as wide as solid fill.
     pub bridge_line_width: Option<f64>,
+    /// Each feature's widths and nozzle, where they print from nozzles of
+    /// two sizes; `widths` are then the inner walls'.
+    pub by_feature: Option<FeatureLines>,
     /// Solid fill laid over sparse fill: whether it is a round thread,
     /// and how closely its lines are laid. Its thread is sized by
     /// `bridge_flow`, as the reference sizes it; `internal_bridge_flow` is
@@ -505,6 +508,7 @@ impl Default for InfillSettings {
             bridge_density: 1.0,
             bridge_expansion_extra: 0.0,
             bridge_line_width: None,
+            by_feature: None,
             thick_internal_bridges: true,
             internal_bridge_density: 1.0,
             internal_bridge_filter: InternalBridgeFilter::Filter,
@@ -783,10 +787,13 @@ impl InfillSettings {
         };
         // Fill.cpp `group_fills`, FillRectilinear.cpp `FillLockedZag`.
         let locked = if pattern == Pattern::LockedZag {
-            let nozzle = settings
-                .floats("nozzle_diameter")?
-                .and_then(|nozzles| nozzles.first().copied().flatten())
-                .unwrap_or(defaults.widths.nozzle_diameter);
+            // Bands are sparse fill, from its nozzle.
+            let nozzle = match FeatureLines::from_settings(settings)? {
+                Some(lines) => lines.of(Feature::SparseInfill).nozzle_diameter,
+                None => (settings.floats("nozzle_diameter")?)
+                    .and_then(|nozzles| nozzles.first().copied().flatten())
+                    .unwrap_or(defaults.widths.nozzle_diameter),
+            };
             let mut band = |[width, density, key]: [&str; 3]| -> Result<crate::Band, ConfigError> {
                 let width = match settings.float_or_percent(width)? {
                     Some(width) => width.resolve(nozzle),
@@ -1098,10 +1105,21 @@ impl InfillSettings {
         // `infill_combination_max_layer_height` where that is less (a
         // percentage of the bore; 0 is the bore).
         let combination = if flag("infill_combination", false)? {
-            let nozzle = settings
-                .floats("nozzle_diameter")?
-                .and_then(|nozzles| nozzles.first().copied().flatten())
-                .unwrap_or(defaults.widths.nozzle_diameter);
+            let nozzle = match FeatureLines::from_settings(settings)? {
+                // The finest that lays the walls or the fill inside them.
+                Some(lines) => [
+                    Feature::InnerWall,
+                    Feature::SparseInfill,
+                    Feature::SolidInfill,
+                ]
+                .map(|feature| lines.of(feature).nozzle_diameter)
+                .into_iter()
+                .fold(f64::INFINITY, f64::min),
+                None => settings
+                    .floats("nozzle_diameter")?
+                    .and_then(|nozzles| nozzles.first().copied().flatten())
+                    .unwrap_or(defaults.widths.nozzle_diameter),
+            };
             let most = settings
                 .float_or_percent("infill_combination_max_layer_height")?
                 .unwrap_or(FloatOrPercent::Percent(100.0))
@@ -1308,7 +1326,8 @@ impl InfillSettings {
                 }
                 found => found.unwrap_or(defaults.bridge_expansion_extra),
             },
-            bridge_line_width: edge_extrusion::bridge_line_width(settings)?,
+            bridge_line_width: edge_extrusion::bridge_line_width(settings, Feature::SolidInfill)?,
+            by_feature: FeatureLines::from_settings(settings)?,
             thick_internal_bridges: flag(
                 "thick_internal_bridges",
                 defaults.thick_internal_bridges,
@@ -1398,23 +1417,65 @@ impl InfillSettings {
         })
     }
 
+    /// What the width of a line of `feature` falls back on, and the nozzle
+    /// that lays it.
+    fn widths_of(&self, feature: Feature) -> LineWidths {
+        (self.by_feature.as_ref()).map_or(self.widths, |lines| lines.of(feature))
+    }
+
+    /// A line of `feature` on a layer of this height, on the bed (`first`)
+    /// or not (`LayerRegion::flow`).
+    fn laid(&self, feature: Feature, height: f64, first: bool) -> Result<Flow, FlowError> {
+        self.laid_over(&self.widths_of(feature), feature, height, first)
+    }
+
+    /// The same, above the bed.
+    fn line(&self, feature: Feature, height: f64) -> Result<Flow, FlowError> {
+        self.laid(feature, height, false)
+    }
+
+    /// The same for a feature that is fill, which on the bed may have a
+    /// width of its own (`initial_layer_infill_line_width`).
+    fn filled(&self, feature: Feature, height: f64, first: bool) -> Result<Flow, FlowError> {
+        let mut widths = self.widths_of(feature);
+        if self.initial_layer_infill_line_width > 0.0 {
+            widths.initial_layer_line_width =
+                FloatOrPercent::Value(self.initial_layer_infill_line_width);
+        }
+        self.laid_over(&widths, feature, height, first)
+    }
+
+    fn laid_over(
+        &self,
+        widths: &LineWidths,
+        feature: Feature,
+        height: f64,
+        first: bool,
+    ) -> Result<Flow, FlowError> {
+        let nozzle = widths.nozzle_diameter;
+        let (width, auto) = match feature {
+            Feature::OuterWall => (self.outer_wall_line_width, Flow::auto_width(nozzle)),
+            Feature::InnerWall => (self.inner_wall_line_width, Flow::auto_width(nozzle)),
+            Feature::SparseInfill => (self.sparse_infill_line_width, Flow::auto_width(nozzle)),
+            Feature::SolidInfill => (
+                self.internal_solid_infill_line_width,
+                Flow::auto_width(nozzle),
+            ),
+            // A top surface left unset is drawn at the nozzle's own width.
+            Feature::TopSurface => (self.top_surface_line_width, nozzle),
+            Feature::BottomSurface => (
+                (self.by_feature.as_ref())
+                    .map_or(self.internal_solid_infill_line_width, |lines| lines.bottom),
+                Flow::auto_width(nozzle),
+            ),
+        };
+        Flow::from_widths(widths, width, auto, height, first)
+    }
+
     /// What classifying surfaces needs for layers of this height.
     pub fn shells(&self, layer_height: f64) -> Result<Shells, FlowError> {
-        let nozzle = self.widths.nozzle_diameter;
-        let outer = Flow::from_widths(
-            &self.widths,
-            self.outer_wall_line_width,
-            Flow::auto_width(nozzle),
-            layer_height,
-            false,
-        )?;
-        let solid = Flow::from_widths(
-            &self.widths,
-            self.internal_solid_infill_line_width,
-            Flow::auto_width(nozzle),
-            layer_height,
-            false,
-        )?;
+        let outer = self.line(Feature::OuterWall, layer_height)?;
+        let solid = self.line(Feature::SolidInfill, layer_height)?;
         Ok(Shells {
             top_layers: self.top_shell_layers,
             bottom_layers: self.bottom_shell_layers,
@@ -1435,13 +1496,7 @@ impl InfillSettings {
             // The width of the walls: the outer one's and every inner
             // one's (`offset_distance` in `detect_surfaces_type`).
             second_bridge: if self.extra_bridge_layer.external() {
-                let inner = Flow::from_widths(
-                    &self.widths,
-                    self.inner_wall_line_width,
-                    Flow::auto_width(nozzle),
-                    layer_height,
-                    false,
-                )?;
+                let inner = self.line(Feature::InnerWall, layer_height)?;
                 Some(
                     outer.scaled_width()
                         + inner.scaled_width() * self.wall_loops.saturating_sub(1) as Coord,
@@ -1491,7 +1546,6 @@ impl InfillSettings {
         layer_height: f64,
         on_bed: bool,
     ) -> Result<[Option<crate::Growth>; 2], FlowError> {
-        let nozzle = self.widths.nozzle_diameter;
         let grown = [
             self.top_shell_layers > 0 && self.top_surface_density > 0.0,
             self.bottom_shell_layers > 0,
@@ -1515,29 +1569,21 @@ impl InfillSettings {
                     layer_height
                 };
                 let first = first && on_bed;
-                let mut widths = self.widths;
-                let wall = |width| {
-                    Flow::from_widths(&self.widths, width, Flow::auto_width(nozzle), height, first)
-                };
+                let wall = |feature| self.laid(feature, height, first);
                 let walls = if loops == 0 {
                     0
                 } else {
-                    wall(self.outer_wall_line_width)?.scaled_width()
-                        + wall(self.inner_wall_line_width)?.scaled_spacing() * (loops - 1) as Coord
+                    wall(Feature::OuterWall)?.scaled_width()
+                        + wall(Feature::InnerWall)?.scaled_spacing() * (loops - 1) as Coord
                 };
-                if self.initial_layer_infill_line_width > 0.0 {
-                    widths.initial_layer_line_width =
-                        FloatOrPercent::Value(self.initial_layer_infill_line_width);
-                }
-                let (width, auto) = if at == 0 {
-                    (self.top_surface_line_width, nozzle)
-                } else {
-                    (
-                        self.internal_solid_infill_line_width,
-                        Flow::auto_width(nozzle),
-                    )
-                };
-                let line = Flow::from_widths(&widths, width, auto, height, first)?;
+                let line = self.filled(
+                    match at {
+                        0 => Feature::TopSurface,
+                        _ => Feature::SolidInfill,
+                    },
+                    height,
+                    first,
+                )?;
                 Ok((walls, line.scaled_width()))
             };
             let (first, others) = (sizes(true)?, sizes(false)?);
@@ -1556,13 +1602,7 @@ impl InfillSettings {
     /// the reference counts it off before it looks whether a bridge is
     /// short (PrintObject.cpp `detect_surfaces_type`, `wall_band`).
     pub fn wall_band(&self, layer_height: f64) -> Result<Coord, FlowError> {
-        let inner = Flow::from_widths(
-            &self.widths,
-            self.inner_wall_line_width,
-            Flow::auto_width(self.widths.nozzle_diameter),
-            layer_height,
-            false,
-        )?;
+        let inner = self.line(Feature::InnerWall, layer_height)?;
         Ok(2 * self.wall_loops as Coord * inner.scaled_spacing())
     }
 
@@ -1573,19 +1613,9 @@ impl InfillSettings {
         if self.wall_loops == 0 {
             return Ok(None);
         }
-        let nozzle = self.widths.nozzle_diameter;
-        let flow = |width| {
-            Flow::from_widths(
-                &self.widths,
-                width,
-                Flow::auto_width(nozzle),
-                layer_height,
-                false,
-            )
-        };
         let (outer, inner) = (
-            flow(self.outer_wall_line_width)?,
-            flow(self.inner_wall_line_width)?,
+            self.line(Feature::OuterWall, layer_height)?,
+            self.line(Feature::InnerWall, layer_height)?,
         );
         Ok(Some(WallsAround {
             depth: scaled(
@@ -1598,21 +1628,11 @@ impl InfillSettings {
     /// How far outward-facing surfaces reach into the fill beside them
     /// on layers of this height (`LayerRegion::process_external_surfaces`).
     pub fn anchoring(&self, layer_height: f64) -> Result<Anchoring, FlowError> {
-        let nozzle = self.widths.nozzle_diameter;
-        let flow = |width| {
-            Flow::from_widths(
-                &self.widths,
-                width,
-                Flow::auto_width(nozzle),
-                layer_height,
-                false,
-            )
-        };
         let (outer, inner) = (
-            flow(self.outer_wall_line_width)?,
-            flow(self.inner_wall_line_width)?,
+            self.line(Feature::OuterWall, layer_height)?,
+            self.line(Feature::InnerWall, layer_height)?,
         );
-        let solid = flow(self.internal_solid_infill_line_width)?;
+        let solid = self.line(Feature::SolidInfill, layer_height)?;
         // With no walls there is nothing to reach past.
         let (shell, least) = if self.wall_loops > 0 {
             (
@@ -1735,15 +1755,7 @@ impl InfillSettings {
         params: &mut FillParams,
         layer_height: f64,
     ) -> Result<(), FlowError> {
-        let nozzle = self.widths.nozzle_diameter;
-        let spacing = Flow::from_widths(
-            &self.widths,
-            self.sparse_infill_line_width,
-            Flow::auto_width(nozzle),
-            layer_height,
-            false,
-        )?
-        .spacing;
+        let spacing = self.line(Feature::SparseInfill, layer_height)?.spacing;
         params.sparse_spacing = spacing;
         params.sparse_link_max = self.infill_anchor_max.resolve(spacing).max(0.0);
         params.sparse_anchor = self
@@ -1757,13 +1769,7 @@ impl InfillSettings {
     /// A sparse line laid this high: the line of a layer of sparse fill
     /// laid for several (`LayerRegion::flow(frInfill, thickness)`).
     pub fn sparse_flow(&self, height: f64) -> Result<Flow, FlowError> {
-        Flow::from_widths(
-            &self.widths,
-            self.sparse_infill_line_width,
-            Flow::auto_width(self.widths.nozzle_diameter),
-            height,
-            false,
-        )
+        self.line(Feature::SparseInfill, height)
     }
 
     /// The same for a line of `laid`: each band of a locked zigzag keeps its
@@ -1789,7 +1795,7 @@ impl InfillSettings {
             Pattern::SupportCubic => true,
             _ => return None,
         };
-        let nozzle = self.widths.nozzle_diameter;
+        let nozzle = self.widths_of(Feature::SparseInfill).nozzle_diameter;
         let set = self.sparse_infill_line_width.resolve(nozzle);
         let width = if set > 0.0 {
             set
@@ -1812,8 +1818,9 @@ impl InfillSettings {
         if self.pattern != Pattern::Lightning || self.sparse_infill_density_percent <= 0.0 {
             return None;
         }
-        let nozzle = self.widths.nozzle_diameter;
-        let width = [self.sparse_infill_line_width, self.widths.line_width]
+        let widths = self.widths_of(Feature::SparseInfill);
+        let nozzle = widths.nozzle_diameter;
+        let width = [self.sparse_infill_line_width, widths.line_width]
             .map(|width| width.resolve(nozzle))
             .into_iter()
             .find(|width| *width > 0.0)
@@ -1838,19 +1845,9 @@ impl InfillSettings {
     /// worth laying so (`infill_area_threshold`, a solid line's spacing
     /// squared).
     pub fn combination_clearance(&self, layer_height: f64) -> Result<(Coord, f64), FlowError> {
-        let nozzle = self.widths.nozzle_diameter;
-        let flow = |width| {
-            Flow::from_widths(
-                &self.widths,
-                width,
-                Flow::auto_width(nozzle),
-                layer_height,
-                false,
-            )
-        };
         let (wall, solid) = (
-            flow(self.inner_wall_line_width)?,
-            flow(self.internal_solid_infill_line_width)?,
+            self.line(Feature::InnerWall, layer_height)?,
+            self.line(Feature::SolidInfill, layer_height)?,
         );
         let reach = match self.pattern {
             Pattern::Lines
@@ -1868,43 +1865,46 @@ impl InfillSettings {
 
     /// What filling a layer of this height needs.
     pub fn params(&self, layer_height: f64, first_layer: bool) -> Result<FillParams, FlowError> {
-        let nozzle = self.widths.nozzle_diameter;
-        let mut widths = self.widths;
-        if self.initial_layer_infill_line_width > 0.0 {
-            widths.initial_layer_line_width =
-                FloatOrPercent::Value(self.initial_layer_infill_line_width);
-        }
-        let flow = |width, auto| Flow::from_widths(&widths, width, auto, layer_height, first_layer);
-        let sparse = flow(self.sparse_infill_line_width, Flow::auto_width(nozzle))?;
-        let solid = flow(
-            self.internal_solid_infill_line_width,
-            Flow::auto_width(nozzle),
-        )?;
+        let flow = |feature| self.filled(feature, layer_height, first_layer);
+        let sparse = flow(Feature::SparseInfill)?;
+        let solid = flow(Feature::SolidInfill)?;
+        let bottom = flow(Feature::BottomSurface)?;
         // `LayerRegion::bridging_flow`, with `bridge_line_width` where it
         // is set. Nothing bridges on the bed, and the first layer may be
         // too tall for a line of that width: there the width is left out
         // (Print.cpp `Print::validate` checks it against the print's
         // layer height alone).
-        let width = if first_layer {
-            None
-        } else {
+        // A bridge over air is a bottom surface.
+        let width = |feature| {
+            let width = match &self.by_feature {
+                Some(lines) => lines.bridge(feature),
+                None => self.bridge_line_width,
+            };
+            if first_layer {
+                return Ok(None);
+            }
             edge_extrusion::check_bridge_line_width(
-                self.bridge_line_width,
+                width,
                 layer_height,
                 self.thick_bridges,
                 self.thick_internal_bridges,
             )?;
-            self.bridge_line_width
+            Ok(width)
         };
-        let bridge = solid.bridging_sized(self.bridge_flow, self.thick_bridges, width)?;
-        let internal_bridge =
-            solid.bridging_sized(self.bridge_flow, self.thick_internal_bridges, width)?;
+        let bridge = bottom.bridging_sized(
+            self.bridge_flow,
+            self.thick_bridges,
+            width(Feature::BottomSurface)?,
+        )?;
+        let internal_bridge = solid.bridging_sized(
+            self.bridge_flow,
+            self.thick_internal_bridges,
+            width(Feature::SolidInfill)?,
+        )?;
         let non_crossing = self.non_crossing && crate::turning::turns_back(self.pattern);
-        // The gap is a share of the nozzle the fill is laid with (Fill.cpp,
-        // `loop_clipping`).
         let loops = NarrowFill {
             nozzle: self.smallest_nozzle,
-            seam_gap: self.seam_gap.resolve(nozzle).max(0.0),
+            seam_gap: self.seam_gap,
         };
         Ok(FillParams {
             side_by_side: self.side_by_side,
@@ -1919,12 +1919,12 @@ impl InfillSettings {
             octree: None,
             lightning: None,
             solid,
+            bottom,
             bridge,
             bridge_spacing: bridge.spacing / self.bridge_density,
             internal_bridge,
             internal_bridge_spacing: internal_bridge.spacing / self.internal_bridge_density,
-            // A top surface left unset is drawn at the nozzle's own width.
-            top: flow(self.top_surface_line_width, nozzle)?,
+            top: flow(Feature::TopSurface)?,
             sparse,
             sparse_spacing: sparse.spacing,
             density: self.sparse_infill_density_percent / 100.0,
@@ -2012,6 +2012,7 @@ impl InfillSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use edge_extrusion::FeatureTexts;
 
     #[test]
     fn templates_turn_sparse_and_solid_fill_each_their_own_way() {
@@ -2114,11 +2115,74 @@ mod tests {
         // nozzle on the printer allows.
         let set = read(r#"{"seam_gap": "15%", "nozzle_diameter": ["0.6", "0.4", "0.8"]}"#).unwrap();
         let narrow = set.params(0.2, false).unwrap().narrow.unwrap();
-        assert!((narrow.seam_gap - 0.09).abs() < 1e-12);
+        let gap = |fill: &NarrowFill, nozzle| fill.gap(&Flow::new(0.5, 0.2, nozzle).unwrap());
+        assert_eq!(
+            (gap(&narrow, 0.6), gap(&narrow, 0.8)),
+            (90_000.0, 120_000.0)
+        );
         assert_eq!(narrow.nozzle, 0.4);
         let stock = unset.params(0.2, false).unwrap().narrow.unwrap();
-        assert!((stock.seam_gap - 0.04).abs() < 1e-12);
+        assert_eq!(gap(&stock, 0.4), 40_000.0);
         assert_eq!(stock.nozzle, 0.4);
+    }
+
+    /// The 0.4 mm nozzle's walls round the 0.8's sparse fill and bottoms:
+    /// each line by the nozzle that lays it, and what goes by the walls
+    /// (how far surfaces reach) by theirs.
+    #[test]
+    fn features_from_nozzles_of_two_sizes_are_laid_each_at_its_own_width() {
+        let text = |nozzle: &str, first: &str, solid: &str, bridge: &str| FeatureTexts {
+            nozzle: nozzle.into(),
+            initial_layer_line_width: first.into(),
+            line_width: "0".into(),
+            bridge_line_width: bridge.into(),
+            solid_infill_line_width: solid.into(),
+        };
+        let fine = || text("0.4", "0.5", "0.42", "0");
+        let wide = || text("0.8", "0.82", "0.82", "0.6");
+        let mut settings = Settings::from_json(
+            r#"{"nozzle_diameter": ["0.4"], "outer_wall_line_width": "0.42",
+                "inner_wall_line_width": "0.45", "sparse_infill_line_width": "0",
+                "internal_solid_infill_line_width": "0.42", "top_surface_line_width": "0",
+                "infill_combination": "1", "bridge_flow": "1"}"#,
+        )
+        .unwrap();
+        let all = [fine(), fine(), wide(), fine(), wide(), wide()];
+        edge_extrusion::set_feature_lines(&mut settings, &all);
+        let own = InfillSettings::from_settings(&settings).unwrap();
+        let line = |flow: Flow| (flow.width, flow.nozzle_diameter);
+        let params = own.params(0.2, false).unwrap();
+        assert_eq!(line(params.sparse), (0.9, 0.8));
+        assert_eq!(line(params.solid), (0.42, 0.4));
+        assert_eq!(line(params.bottom), (0.82, 0.8));
+        assert_eq!(line(params.top), (0.8, 0.8));
+        assert_eq!(line(params.internal_bridge), (0.4, 0.4));
+        assert_eq!(params.bridge.nozzle_diameter, 0.8);
+        assert!((params.bridge.width - 0.6).abs() < 1e-9);
+        let first = own.params(0.2, true).unwrap();
+        assert_eq!(line(first.sparse), (0.82, 0.8));
+        assert_eq!(line(first.solid), (0.5, 0.4));
+        // No higher than the finest of the three can lay.
+        assert_eq!(own.combination, Some(0.4));
+        // A locked zigzag's bands by the sparse fill's nozzle too.
+        let mut banded = settings.clone();
+        for (key, value) in [
+            ("sparse_infill_pattern", "lockedzag"),
+            ("skin_infill_line_width", "100%"),
+            ("skeleton_infill_line_width", "0"),
+        ] {
+            banded.insert(key, edge_config::Value::One(value.into()));
+        }
+        let locked = InfillSettings::from_settings(&banded).unwrap().locked;
+        let locked = locked.unwrap();
+        assert_eq!((locked.skin.width, locked.skeleton.width), (0.8, 0.9));
+        let mut plain = settings.clone();
+        for key in edge_extrusion::FEATURE_LINE_KEYS {
+            plain.remove(key);
+        }
+        let plain = InfillSettings::from_settings(&plain).unwrap();
+        assert_eq!(own.shells(0.2).unwrap(), plain.shells(0.2).unwrap());
+        assert_eq!(own.anchoring(0.2).unwrap(), plain.anchoring(0.2).unwrap());
     }
 
     #[test]

@@ -1000,8 +1000,19 @@ Working:
   filament that prints the object, a line of brim being the object's whose
   outline it lies along: one may stand in another's hole. Printing object
   by object, a brim
-  filament is noted and not followed. Features in filaments of two nozzle
-  sizes are refused: their line widths are not worked out per nozzle yet.
+  filament is noted and not followed. Features may print from nozzles of
+  two sizes, 0.4 mm walls round 0.8 mm sparse fill
+  (`crates/edge-engine/src/nozzle_features.rs`): each line as wide as its
+  own nozzle's process has it, each setting from the nozzle that prints
+  what it is about, every layer at the plate's height. On 130 plates of
+  the U1 and the H2D each tool's plastic is within 0.2 % of the
+  reference's, the uncovered band between walls and fill the same. Not as
+  the reference there: where the sparse fill's process makes the part
+  solid, its solid layers go with it only if that process is the one
+  followed (the reference asks the plate's density first, and then lays
+  them from the walls' nozzle with the other's shells and bridges); and a
+  wall over air has its own nozzle's `bridge_line_width`, not the solid
+  fill's.
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
   changes to it and purges for nothing (gap fill, which is in the walls'
@@ -2873,7 +2884,9 @@ contact's loop (`support_interface_loop_pattern`) is as high and wide as
 the slab it is laid with. With each nozzle laying every layer, and no filament chosen, supports are laid as
 on a plate of one size, at the first nozzle's width by the tool in hand.
 Refused by name with such slabs, until they are
-done: an object printed from both nozzles, a prime tower on a
+done: an object printed from both nozzles (but for one whose walls inside
+the outer are all from the finer: it prints layer by layer, its fill or
+outer walls from the larger), a prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
 slabs too), a rotation template for the fill, printing
 object by object, spiral vase, Z contouring, ironing, counterbore bridging,

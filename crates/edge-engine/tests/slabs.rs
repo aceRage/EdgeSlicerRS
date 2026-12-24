@@ -248,6 +248,51 @@ fn the_larger_nozzle_lays_two_layers_as_one() {
     }
 }
 
+/// The 0.4 mm nozzle's walls round the 0.8's sparse fill: every layer of
+/// both is the plate's, each line at the width of the nozzle that lays it.
+#[test]
+fn a_part_may_have_its_fill_from_the_larger_nozzle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block.stl");
+    let mesh = Mesh::from_triangle_soup(cuboid([150.0, 150.0, 0.0], [180.0, 180.0, 4.0]));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.set_filament(None, object, 2).unwrap();
+    let fill = [("sparse_infill_filament".into(), Some("1".into()))];
+    model.set_object_settings(None, object, &fill).unwrap();
+    let text = sliced(&model, "{}").unwrap();
+    let widths = |tool: u32, feature: &str| {
+        let (mut in_hand, mut own, mut found) = (0, false, Vec::new());
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("; FEATURE: ") {
+                own = rest == feature;
+            } else if let Some(rest) = line.strip_prefix("; LINE_WIDTH: ") {
+                if own && in_hand == tool && !found.contains(&rest) {
+                    found.push(rest);
+                }
+            } else if let Some(rest) = line.strip_prefix('T')
+                && let Some(Ok(next)) = rest.split_whitespace().next().map(str::parse::<u32>)
+                && next < 4
+            {
+                in_hand = next;
+            }
+        }
+        found
+    };
+    assert_eq!(widths(0, "Sparse infill"), ["0.82"]);
+    assert_eq!(widths(1, "Outer wall").last(), Some(&"0.42"));
+    assert_eq!(widths(1, "Inner wall").last(), Some(&"0.45"));
+    assert!(widths(1, "Sparse infill").is_empty());
+    assert!(widths(0, "Internal solid infill").is_empty());
+    let wide = laid(&text, 0);
+    assert!(wide.len() > 5);
+    for pair in wide.windows(2) {
+        assert!((pair[1].0 - pair[0].0 - 0.2).abs() < 1e-6, "{wide:?}");
+    }
+    assert_eq!(laid(&text, 1).len(), 20);
+}
+
 #[test]
 fn a_block_that_ends_inside_a_slab_ends_at_its_height() {
     let dir = tempfile::tempdir().unwrap();

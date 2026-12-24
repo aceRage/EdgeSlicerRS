@@ -77,6 +77,11 @@ impl Features {
                 features.set(key, value);
             }
         }
+        // Settings that name the sparse infill's filament alone name the
+        // solid's too (PrintConfig.cpp `normalize_fdm`).
+        if plate.text("solid_infill_filament").is_none() {
+            features.solid = features.sparse;
+        }
         features
     }
 
@@ -250,6 +255,19 @@ impl Features {
         } else {
             self.wall
         }
+    }
+
+    /// The filament of each feature a line of which is of a width of its
+    /// own, in the order of `edge_extrusion::Feature::ALL`.
+    pub(crate) fn lines(&self) -> [usize; 6] {
+        [
+            self.outer_wall(),
+            self.wall,
+            self.sparse,
+            self.solid,
+            self.top_surface(),
+            self.bottom_surface(),
+        ]
     }
 
     fn top_surface(&self) -> usize {

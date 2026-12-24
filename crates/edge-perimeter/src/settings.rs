@@ -1,5 +1,5 @@
 use edge_config::{ConfigError, FloatOrPercent, Settings};
-use edge_extrusion::{Flow, FlowError, LineWidths};
+use edge_extrusion::{Feature, Flow, FlowError, LineWidths};
 use edge_fuzzy::{FuzzyConfig, FuzzyMode, FuzzyType, NoiseType};
 use edge_geom::{Coord, scaled};
 
@@ -22,6 +22,9 @@ pub struct WallSettings {
     /// (`edge_extrusion::initial_layer_infill_line_width`).
     pub initial_layer_infill_line_width: f64,
     pub nozzle_diameter: f64,
+    /// Each feature's widths and nozzle, where they print from nozzles of
+    /// two sizes; `nozzle_diameter` is then the inner walls'.
+    pub by_feature: Option<edge_extrusion::FeatureLines>,
     /// The smallest nozzle on the printer, whichever lays the walls: what
     /// `arachne`'s percentages are of (`min_physical_nozzle_diameter`).
     pub smallest_nozzle: f64,
@@ -270,6 +273,7 @@ impl Default for WallSettings {
             initial_layer_line_width: unset,
             initial_layer_infill_line_width: 0.0,
             nozzle_diameter: 0.4,
+            by_feature: None,
             smallest_nozzle: 0.4,
             infill_wall_overlap_percent: 15.0,
             top_bottom_infill_wall_overlap_percent: 25.0,
@@ -561,7 +565,7 @@ impl WallSettings {
             )?,
             bridge_flow: number("bridge_flow", defaults.bridge_flow)?,
             thick_bridges: flag("thick_bridges", defaults.thick_bridges)?,
-            bridge_line_width: edge_extrusion::bridge_line_width(settings)?,
+            bridge_line_width: edge_extrusion::bridge_line_width(settings, Feature::InnerWall)?,
             wall_loops: count("wall_loops", defaults.wall_loops)?,
             outer_wall_line_width: width("outer_wall_line_width", defaults.outer_wall_line_width)?,
             inner_wall_line_width: width("inner_wall_line_width", defaults.inner_wall_line_width)?,
@@ -581,6 +585,7 @@ impl WallSettings {
                 .floats("nozzle_diameter")?
                 .and_then(|nozzles| nozzles.first().copied().flatten())
                 .unwrap_or(defaults.nozzle_diameter),
+            by_feature: edge_extrusion::FeatureLines::from_settings(settings)?,
             smallest_nozzle: settings
                 .floats("nozzle_diameter")?
                 .and_then(|nozzles| nozzles.into_iter().flatten().reduce(f64::min))
@@ -753,15 +758,16 @@ impl WallSettings {
 
     /// What the generator needs for a layer of this height.
     pub fn params(&self, layer_height: f64, first_layer: bool) -> Result<Params, FlowError> {
-        let outer = self.flow(self.outer_wall_line_width, layer_height, first_layer)?;
-        let inner = self.flow(self.inner_wall_line_width, layer_height, first_layer)?;
+        let flow = |feature, width, first| self.flow(feature, width, layer_height, first);
+        let outer = flow(Feature::OuterWall, self.outer_wall_line_width, first_layer)?;
+        let inner = flow(Feature::InnerWall, self.inner_wall_line_width, first_layer)?;
         let solid_infill = if first_layer && self.initial_layer_infill_line_width > 0.0 {
             let width = FloatOrPercent::Value(self.initial_layer_infill_line_width);
-            self.flow(width, layer_height, false)?
+            flow(Feature::SolidInfill, width, false)?
         } else {
-            self.flow(
+            flow(
+                Feature::SolidInfill,
                 self.internal_solid_infill_line_width,
-                layer_height,
                 first_layer,
             )?
         };
@@ -831,19 +837,23 @@ impl WallSettings {
 
     fn flow(
         &self,
+        feature: Feature,
         role_width: FloatOrPercent,
         layer_height: f64,
         first_layer: bool,
     ) -> Result<Flow, FlowError> {
-        let widths = LineWidths {
-            line_width: self.line_width,
-            initial_layer_line_width: self.initial_layer_line_width,
-            nozzle_diameter: self.nozzle_diameter,
+        let widths = match &self.by_feature {
+            Some(lines) => lines.of(feature),
+            None => LineWidths {
+                line_width: self.line_width,
+                initial_layer_line_width: self.initial_layer_line_width,
+                nozzle_diameter: self.nozzle_diameter,
+            },
         };
         Flow::from_widths(
             &widths,
             role_width,
-            Flow::auto_width(self.nozzle_diameter),
+            Flow::auto_width(widths.nozzle_diameter),
             layer_height,
             first_layer,
         )
@@ -863,6 +873,38 @@ mod tests {
         assert_eq!(params.outer.width, 0.45);
         assert_eq!(params.resolution, 10_000);
         assert_eq!(params.infill_resolution, 10_000);
+    }
+
+    /// A wall by its own nozzle, and the room the fill is given by the
+    /// solid fill's.
+    #[test]
+    fn walls_and_fill_from_nozzles_of_two_sizes_go_each_by_their_own() {
+        let text = |nozzle: &str, first: &str| edge_extrusion::FeatureTexts {
+            nozzle: nozzle.into(),
+            initial_layer_line_width: first.into(),
+            line_width: "0".into(),
+            bridge_line_width: "0".into(),
+            solid_infill_line_width: "0".into(),
+        };
+        let (fine, wide) = (text("0.4", "0.5"), text("0.8", "0.82"));
+        let mut settings = Settings::from_json(
+            r#"{"nozzle_diameter": ["0.8"], "outer_wall_line_width": "0.42",
+                "inner_wall_line_width": "0", "internal_solid_infill_line_width": "100%"}"#,
+        )
+        .unwrap();
+        let all = [&fine, &wide, &wide, &wide, &fine, &fine].map(Clone::clone);
+        edge_extrusion::set_feature_lines(&mut settings, &all);
+        let walls = WallSettings::from_settings(&settings).unwrap();
+        let line = |flow: Flow| (flow.width, flow.nozzle_diameter);
+        let params = walls.params(0.2, false).unwrap();
+        assert_eq!(line(params.outer), (0.42, 0.4));
+        assert_eq!(line(params.inner), (0.9, 0.8));
+        assert_eq!(
+            params.solid_infill_spacing,
+            Flow::new(0.8, 0.2, 0.8).unwrap().scaled_spacing()
+        );
+        let first = walls.params(0.2, true).unwrap();
+        assert_eq!((first.outer.width, first.inner.width), (0.5, 0.82));
     }
 
     #[test]
