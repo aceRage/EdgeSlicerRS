@@ -657,6 +657,14 @@ The plate's process	GUI/Tab.cpp:4624
 Picked for its size	GUI/Tab.cpp:4628
 No process fits this nozzle size	GUI/Tab.cpp:4625
 Reset choices	GUI/Tab.cpp:4647
+# Whose process the pages show (ui/settings.js).
+Give each nozzle a process profile of its own: walls, infill, line widths, speeds and the other settings that can differ per nozzle. Layer height, supports, prime tower and the other plate-wide settings stay shared.	GUI/Tab.cpp:4481
+Settings shared by all nozzles	GUI/Tab.cpp:4620
+Changed in this project	GUI/Tab.cpp:4632
+Use one process	GUI/Tab.cpp:4647
+Print every nozzle with the plate's process again.	GUI/Tab.cpp:4651
+Reset the processes chosen per nozzle and their changes?	GUI/Tab.cpp:4692
+Use the plate's process for every nozzle?	GUI/Tab.cpp:4692
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -708,6 +716,7 @@ Zoom to the objects [Z]
 # This app's own words in its scripts (ui/*.js), with no counterpart in
 # the C++, left as they are (not passed through t): shown in English in
 # every language. Where a value goes in, the source's template is given.
+Not printed yet: which nozzle a filament prints from is settled while slicing, so every nozzle prints with the plate's process. Put each filament on a nozzle ("Print on" in the menu of its row) to use what is changed here.
 Path of an STL, OBJ or 3MF file on this machine
 Path of the folder of vendor profiles
 Path of the folder to export the presets to

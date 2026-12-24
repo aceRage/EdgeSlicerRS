@@ -40,6 +40,7 @@ pub(super) mod flows;
 pub(super) mod items;
 pub(super) mod kept;
 mod needs;
+mod nozzle_page;
 mod printer_rules;
 mod rules;
 
@@ -742,6 +743,9 @@ struct Asked {
     filament: usize,
     /// Of a process's values for each nozzle flow, which.
     view: View,
+    /// The nozzle, from 0, whose process is shown (`nozzle_page`); none for
+    /// the plate's.
+    tool: Option<usize>,
 }
 
 impl Session {
@@ -812,10 +816,21 @@ impl Session {
             Book::Process => View::of(args)?,
             _ => View::default(),
         };
+        let tool = match (book, args.get("tool")) {
+            (Book::Process, Some(tool)) if !tool.is_null() => {
+                let tool = tool.as_u64().and_then(|tool| usize::try_from(tool).ok());
+                Some(
+                    tool.and_then(|tool| tool.checked_sub(1))
+                        .ok_or("tool is not a number from 1")?,
+                )
+            }
+            _ => None,
+        };
         Ok(Asked {
             book,
             filament,
             view,
+            tool,
         })
     }
 
@@ -843,6 +858,9 @@ impl Session {
     /// filament's) back (`reset`). A value the option does not take, or
     /// one the engine would stop at, is refused and nothing is changed.
     pub(super) fn settings_set(&self, args: &Value, book: Book) -> Result<Value, String> {
+        if let Some(nozzle) = Self::asked(args, book, usize::MAX)?.tool {
+            return self.nozzle_process_set(args, nozzle);
+        }
         let (id, mut choices, file, filaments, declined) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
@@ -963,7 +981,22 @@ impl Session {
                     let mut brought = BTreeMap::new();
                     if book == Book::Process {
                         let answers = needs::answers(args)?;
-                        let edit = process_edit(name, option, &value, &choices, &basis, asked.view);
+                        let seen = edge_engine::settled(
+                            &basis.chosen,
+                            &overrides(&choices, &basis),
+                            basis.project.as_deref(),
+                        )
+                        .ok()
+                        .map(|settled| {
+                            let mut complete = edge_config::reference_defaults().clone();
+                            complete.overlay(&settled);
+                            // Of the values for each nozzle flow, those the
+                            // page shows.
+                            layout.as_seen(&complete, asked.view)
+                        });
+                        let edit = seen.and_then(|seen| {
+                            process_edit(name, option, &value, seen, &choices, &basis)
+                        });
                         if let Some((settled, preset_style)) = edit {
                             let edit = needs::Edit {
                                 key: name,
@@ -1063,28 +1096,18 @@ fn give(
     }
 }
 
-/// The settings with a process option set to `value`, over the reference's
-/// defaults, and the support style the preset has: what [`needs`] goes by.
-/// None where the option has that value already (nothing is changed), or
-/// the settings do not come together without it.
+/// `complete`, the settings the pages show over the reference's defaults,
+/// with a process option set to `value`, and the support style the preset
+/// has: what [`needs`] goes by. None where the option has that value
+/// already (nothing is changed).
 fn process_edit(
     key: &str,
     option: &Described,
     value: &str,
+    mut complete: Settings,
     choices: &Choices,
     basis: &Basis,
-    view: View,
 ) -> Option<(Settings, Option<String>)> {
-    let settled = edge_engine::settled(
-        &basis.chosen,
-        &overrides(choices, basis),
-        basis.project.as_deref(),
-    )
-    .ok()?;
-    let mut complete = edge_config::reference_defaults().clone();
-    complete.overlay(&settled);
-    // Of the values for each nozzle flow, those the page shows.
-    let mut complete = basis.flows().1.as_seen(&complete, view);
     let was = complete.get(key).cloned();
     if was.as_ref().is_some_and(|was| shown(option, was) == value) {
         return None;
@@ -1271,14 +1294,46 @@ fn worked_out(
     );
     // The rules go by the settings a slice would get, what is set by
     // hand among them.
-    let settled = edge_engine::settled(&basis.chosen, &set, basis.project.as_deref())
+    let mut settled = edge_engine::settled(&basis.chosen, &set, basis.project.as_deref())
         .unwrap_or_else(|_| set.settings.clone());
+    // One nozzle's process, where that is asked for and there is one.
+    let count = settled.texts("nozzle_diameter").map_or(1, <[String]>::len);
+    let page = asked
+        .tool
+        .filter(|nozzle| count > 1 && *nozzle < count)
+        .map(|nozzle| {
+            (
+                nozzle,
+                nozzle_page::Page::of(choices, basis, &settled, nozzle),
+            )
+        });
+    let tool = page.as_ref().map(|(nozzle, page)| match page {
+        Ok(page) => {
+            let on = super::nozzles::readers(choices, basis, *nozzle);
+            page.json(*nozzle, on.is_some_and(|(_, on)| on.is_none()))
+        }
+        Err(failed) => json!({ "nozzle": nozzle + 1, "refused": failed }),
+    });
+    let page = page.and_then(|(nozzle, page)| Some((nozzle, page.ok()?)));
     let extruders = printer_rules::extruders(&settled);
-    let (process, layout) = basis.flows();
+    let (mut process, mut layout) = basis.flows();
+    let plate = settled.clone();
+    if let Some((_, page)) = &page {
+        process = page.process.base();
+        layout = page.layout.clone();
+        settled = page.settled.clone();
+    }
     if asked.book == Book::Process {
         asked.view = layout.honest(&settled, asked.view);
     }
     let mut values = preset_values(asked, choices, basis);
+    if page.is_some() {
+        let of_nozzle = |name: &str| edge_engine::is_nozzles_own(flows::split(name).0);
+        values.retain(|name, _| !of_nozzle(name));
+        values.extend(
+            (values_in(asked, Some(process)).into_iter()).filter(|(name, _)| of_nozzle(name)),
+        );
+    }
     let (toggles, labels) = match asked.book {
         Book::Process => (
             rules::toggles(&layout.as_seen(&settled, asked.view), filaments, true),
@@ -1294,14 +1349,36 @@ fn worked_out(
     // Every setting set by hand, whichever of its values.
     let mut touched: BTreeSet<String> = own.keys().cloned().collect();
     if asked.book == Book::Process {
-        let read = edge_engine::with_flows(&settled, &basis.chosen, &set);
-        let all = layout.spread(&own, process);
-        let set: Vec<&String> = (all.keys())
+        let all = match &page {
+            Some((_, page)) => {
+                own.retain(|name, _| !edge_engine::is_nozzles_own(flows::split(name).0));
+                own.extend(page.own());
+                own
+            }
+            None => layout.spread(&own, process),
+        };
+        let by_hand: Vec<&String> = (all.keys())
             .filter(|name| layout.takes(name, process))
             .collect();
-        touched = set.iter().map(|name| address(name).0.to_owned()).collect();
-        let changed = set.iter().filter_map(|name| flows::split(name).1).collect();
-        flows = layout.json(&read, asked.view, filaments, &changed);
+        touched = by_hand
+            .iter()
+            .map(|name| address(name).0.to_owned())
+            .collect();
+        let changed = by_hand
+            .iter()
+            .filter_map(|name| flows::split(name).1)
+            .collect();
+        flows = match &page {
+            Some((nozzle, page)) => page.flows(
+                asked.view,
+                &changed,
+                super::nozzles::readers(choices, basis, *nozzle),
+            ),
+            None => {
+                let read = edge_engine::with_flows(&plate, &basis.chosen, &set);
+                layout.json(&read, asked.view, filaments, &changed)
+            }
+        };
         // What is set of the values shown, by the setting's own name; of
         // both flows' the Standard one, set where either is.
         own = touched
@@ -1455,12 +1532,17 @@ fn worked_out(
         "notes": notes,
         "refused": followed.refused,
         "counts": counts,
-        "changed": touched.len(),
+        // What giving all of it back takes: of one nozzle's, its own.
+        "changed": match page {
+            Some(_) => touched.iter().filter(|key| edge_engine::is_nozzles_own(key)).count(),
+            None => touched.len(),
+        },
     });
     if asked.book == Book::Process
         && let Some(answer) = answer.as_object_mut()
     {
         answer.insert("flows".into(), flows);
+        answer.insert("tool".into(), tool.unwrap_or_default());
     }
     if asked.book != Book::Process {
         let extra = json!({

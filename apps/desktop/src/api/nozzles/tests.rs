@@ -703,6 +703,198 @@ fn an_h2d_with_two_sizes_asks_for_filaments_put_by_hand() {
     assert_eq!(page["refused"], Value::Null);
 }
 
+/// A process page, the plate's (`tool` null) or a nozzle's.
+fn page(session: &Arc<Session>, id: u64, tool: Value) -> Value {
+    ask(session, "settings", json!({ "project": id, "tool": tool }))
+}
+
+fn change(session: &Arc<Session>, id: u64, tool: usize, key: &str, value: Value) -> Value {
+    ask(
+        session,
+        "settings_set",
+        json!({ "project": id, "tool": tool, "key": key, "value": value }),
+    )
+}
+
+/// One setting changed for one nozzle: shown there alone, printed, saved,
+/// read back, and let go of.
+#[test]
+fn a_setting_changed_for_one_nozzle_prints_from_it_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = part_in_third(&session);
+    let plate = page(&session, id, Value::Null);
+    assert_eq!(plate["tool"], Value::Null);
+    let third = page(&session, id, json!(3));
+    assert_eq!(third["values"], plate["values"]);
+    assert_eq!(third["set"], json!({}));
+    assert_eq!(third["tool"]["nozzle"], 3);
+    assert_eq!(third["tool"]["name"], Value::Null);
+    let shared = third["tool"]["shared"].as_array().unwrap();
+    assert!(shared.contains(&json!("layer_height")));
+    assert!(!shared.contains(&json!("wall_loops")));
+    let (_, before) = outer_walls(&slice(&session, id, &dir.path().join("a.gcode")), "T2");
+    assert!(before > 61.0, "{before}");
+
+    let third = change(&session, id, 3, "outer_wall_speed", json!("60"));
+    assert_eq!(third["set"], json!({ "outer_wall_speed": "60" }));
+    assert_eq!(third["changed"], 1);
+    change(&session, id, 3, "wall_loops", json!("4"));
+    assert_eq!(page(&session, id, json!(2))["set"], json!({}));
+    assert_eq!(page(&session, id, Value::Null)["set"], json!({}));
+    assert_eq!(
+        tiles(&session, id, "edited"),
+        ["false", "false", "true", "false"]
+    );
+    let (_, own) = outer_walls(&slice(&session, id, &dir.path().join("b.gcode")), "T2");
+    assert!(own < 61.0, "{own}");
+
+    // One the whole plate shares is the plate's, and marked there too.
+    let third = change(&session, id, 3, "layer_height", json!("0.16"));
+    assert_eq!(third["set"]["layer_height"], "0.16");
+    assert_eq!(third["changed"], 2);
+    let plate = page(&session, id, Value::Null);
+    assert_eq!(plate["set"], json!({ "layer_height": "0.16" }));
+
+    // Set to the plate's own it is the plate's again; so given back.
+    change(
+        &session,
+        id,
+        3,
+        "wall_loops",
+        plate["values"]["wall_loops"].clone(),
+    );
+    assert_eq!(page(&session, id, json!(3))["changed"], 1);
+    change(&session, id, 3, "outer_wall_speed", Value::Null);
+    assert_eq!(tiles(&session, id, "edited"), ["false"; 4]);
+    change(&session, id, 3, "outer_wall_speed", json!("60"));
+
+    // In the file, not kept with the printer.
+    let path = dir.path().join("saved.3mf");
+    ask(
+        &session,
+        "project_save",
+        json!({ "project": id, "path": path, "accept": true }),
+    );
+    let new = new_project(&session);
+    assert_eq!(tiles(&session, new, "edited"), ["false"; 4]);
+    let fresh = self::session(&dir.path().join("other"));
+    let read = ask(&fresh, "project_open", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        page(&fresh, read, json!(3))["set"]["outer_wall_speed"],
+        "60"
+    );
+    let (_, again) = outer_walls(&slice(&fresh, read, &dir.path().join("c.gcode")), "T2");
+    assert!((again - own).abs() < 1e-6, "{again} {own}");
+
+    // "Use one process", and taken back.
+    ask(&fresh, "nozzle_processes_reset", json!({ "project": read }));
+    assert_eq!(tiles(&fresh, read, "edited"), ["false"; 4]);
+    let (_, one) = outer_walls(&slice(&fresh, read, &dir.path().join("d.gcode")), "T2");
+    assert!(one > 61.0, "{one}");
+    ask(&fresh, "undo", json!({ "project": read }));
+    assert_eq!(
+        page(&fresh, read, json!(3))["set"]["outer_wall_speed"],
+        "60"
+    );
+
+    // A nozzle there is not, and none.
+    for tool in [json!(5), json!(0), json!("a")] {
+        let args = json!({ "project": id, "tool": tool, "key": "wall_loops", "value": "3" });
+        assert!(session.call("settings_set", &args).is_err(), "{args}");
+    }
+}
+
+/// Changes lie over the process of the nozzle's size, and go when another
+/// is chosen for it.
+#[test]
+fn a_nozzles_changes_go_with_the_process_they_were_made_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = mixed_u1(&session);
+    let third = page(&session, id, json!(3));
+    assert_eq!(third["tool"]["name"], QUALITY);
+    assert_eq!(third["values"]["outer_wall_line_width"], "0.42");
+    // The height is the plate's.
+    let height = json!({ "layer_height": "0.2" });
+    assert_eq!((&third["set"], &third["changed"]), (&height, &json!(0)));
+    change(&session, id, 3, "wall_loops", json!("5"));
+    change(&session, id, 1, "wall_loops", json!("6"));
+    assert_eq!(process(&session, id, 3)["name"], QUALITY);
+    choose(&session, id, 3, STANDARD).unwrap();
+    assert_eq!(
+        tiles(&session, id, "edited"),
+        ["true", "false", "false", "false"]
+    );
+    change(&session, id, 1, "wall_loops", json!("7"));
+    // Only what the choice let go of comes back with it.
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(page(&session, id, json!(3))["set"]["wall_loops"], "5");
+    assert_eq!(page(&session, id, json!(1))["set"]["wall_loops"], "7");
+    ask(&session, "redo", json!({ "project": id }));
+    assert_eq!(page(&session, id, json!(3))["set"], height);
+    // Reset takes all of a nozzle's back.
+    ask(
+        &session,
+        "settings_set",
+        json!({ "project": id, "tool": 1, "reset": true }),
+    );
+    assert_eq!(tiles(&session, id, "edited"), ["false"; 4]);
+}
+
+/// The plate's process replaced for a finer nozzle lets go of the plate's
+/// changes, not of those of a nozzle (PresetBundle.cpp
+/// `replace_incompatible_plate_process`), which then lie over the process
+/// of its size.
+#[test]
+fn a_nozzles_changes_stay_when_the_plates_process_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = part_in_third(&session);
+    change(&session, id, 3, "outer_wall_speed", json!("40"));
+    set(&session, id, 1, "0.2", "Standard");
+    assert_ne!(shown(&session, id)["replaced"], Value::Null);
+    let third = page(&session, id, json!(3));
+    assert!(
+        third["tool"]["name"]
+            .as_str()
+            .unwrap()
+            .ends_with("(0.4 nozzle)")
+    );
+    assert_eq!(third["set"]["outer_wall_speed"], "40");
+    height(&session, id, Some("0.2"));
+    let (_, speed) = outer_walls(&slice(&session, id, &dir.path().join("a.gcode")), "T2");
+    assert!(speed < 41.0, "{speed}");
+    set(&session, id, 1, "0.4", "Standard");
+    assert_eq!(
+        tiles(&session, id, "edited"),
+        ["false", "false", "true", "false"]
+    );
+}
+
+/// Another printer: the changes come along, for the nozzles it has.
+#[test]
+fn a_nozzles_changes_come_along_to_another_printer() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = part_in_third(&session);
+    change(&session, id, 2, "wall_loops", json!("5"));
+    change(&session, id, 2, "outer_wall_speed", json!("61"));
+    select(&session, id, H2D);
+    assert_eq!(tiles(&session, id, "edited"), ["false", "true"]);
+    let right = page(&session, id, json!(2));
+    assert_eq!(right["set"]["wall_loops"], "5");
+    assert_eq!(right["set"]["outer_wall_speed"], "61");
+    // The filaments are shared out while slicing: said where it is shown.
+    assert_eq!(right["tool"]["shared_out"], true);
+    // One nozzle has no process of its own to show.
+    select(&session, id, X1C);
+    let one = page(&session, id, json!(2));
+    assert_eq!((&one["tool"], &one["set"]), (&Value::Null, &json!({})));
+}
+
 /// The plate's process is one for the finest nozzle: another takes its
 /// place as soon as a nozzle is finer, and it comes back with the nozzle.
 #[test]

@@ -194,6 +194,14 @@ struct SliceArgs {
     /// Number of walls; overrides the presets and the 3MF's own settings.
     #[arg(long)]
     wall_loops: Option<usize>,
+    /// Change one setting of a single nozzle's process: the nozzle ("T2",
+    /// or "T2:0.6" for the 0.6 mm nozzles of its rack) and the setting with
+    /// its value ("wall_loops=4"). Comes over the project's own
+    /// (nozzle_process_edits); only what a nozzle can have of its own:
+    /// speeds, line widths, walls, infill, shells, ironing. Can be given
+    /// again.
+    #[arg(long, num_args = 2, value_names = ["NOZZLE", "KEY=VALUE"])]
+    nozzle_set: Vec<String>,
     /// Worker threads; defaults to all cores.
     #[arg(long)]
     threads: Option<usize>,
@@ -259,6 +267,28 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The changes to single nozzles' processes given as nozzle and
+/// "setting=value", in turn.
+fn nozzle_edits(given: &[String]) -> Result<edge_engine::NozzleEdits, Failure> {
+    let mut entries = Vec::new();
+    for pair in given.chunks(2) {
+        let [nozzle, set] = pair else {
+            return Err("--nozzle-set takes a nozzle and a setting".into());
+        };
+        let (key, value) = (set.split_once('='))
+            .ok_or_else(|| format!("--nozzle-set {nozzle} {set}: no \"=\" in the setting"))?;
+        let key = key.trim();
+        if !edge_engine::is_nozzles_own(key) {
+            return Err(format!(
+                "--nozzle-set {nozzle} {set}: {key} is no setting a nozzle has of its own"
+            )
+            .into());
+        }
+        entries.push(format!("{nozzle}\n{key} = {}", value.trim()));
+    }
+    Ok(edge_engine::NozzleEdits::read(&entries))
 }
 
 impl ProfilesArgs {
@@ -728,6 +758,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         wall_loops: args.wall_loops,
         bed_type: args.bed_type.clone(),
         profiles: args.profiles.profiles.clone(),
+        nozzle_edits: nozzle_edits(&args.nozzle_set)?,
         ..Overrides::default()
     };
     let opened = edge_engine::open_to_slice(

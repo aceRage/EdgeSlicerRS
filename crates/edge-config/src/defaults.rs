@@ -71,7 +71,7 @@ fn plain(item: &str) -> bool {
 /// Text with its escapes taken out (Config.cpp `unescape_string_cstyle`).
 /// Settings arrive both ways, from vendor presets with their escapes and
 /// from projects without, and a text with none is left as it is.
-fn unescaped(text: &str) -> String {
+pub fn unescaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

@@ -15,6 +15,7 @@
 //! per filament, keyed by its number, and slices as it did before.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
 };
@@ -577,6 +578,14 @@ fn region_reads() -> &'static BTreeSet<String> {
             vec![("sparse_infill_pattern", "gyroid")],
             vec![("sparse_infill_pattern", "cubic")],
             vec![("infill_combination", "1")],
+            vec![
+                ("sparse_infill_pattern", "gyroid"),
+                ("adaptive_infill_mode", "lobes"),
+            ],
+            vec![
+                ("top_surface_pattern", "concentric"),
+                ("bottom_surface_pattern", "concentric"),
+            ],
         ];
         for pattern in [
             "rectilinear",
@@ -634,8 +643,8 @@ pub(crate) fn per_region(key: &str) -> bool {
 /// in an overhang's shadow is slowed, how a wall is closed (its gap, its
 /// scarf) and the nozzle wiped off it, and the minimum layer time a layer
 /// with the region on it is paused to make up, and whether the way off an
-/// outer wall is always retracted.
-const WALLS_WRITTEN_BY_REGION: [&str; 26] = [
+/// outer wall is always retracted, and what is laid on supports.
+const WALLS_WRITTEN_BY_REGION: [&str; 28] = [
     "seam_gap",
     "seam_slope_type",
     "seam_slope_conditional",
@@ -662,6 +671,8 @@ const WALLS_WRITTEN_BY_REGION: [&str; 26] = [
     "min_layer_time_pause",
     "retract_after_outer_wall",
     "fine_detail_speed",
+    "over_support_flow",
+    "over_support_speed",
 ];
 
 /// What the stages worked out region by region read but take from the
@@ -916,6 +927,7 @@ impl Regions {
             .checked_sub(1)
             .and_then(|index| self.nozzle.get(index))
             .filter(|nozzle| !nozzle.is_empty());
+        let overrides = &*self.told(plate, nozzle, overrides);
         if overrides.is_empty() && nozzle.is_none() && home.is_none() {
             return filament;
         }
@@ -986,6 +998,42 @@ impl Regions {
         self.nozzle = nozzle;
     }
 
+    /// The plate's settings without what a nozzle's process has of its own:
+    /// what an object or a part of it sets is told from. A value that is the
+    /// plate's goes before that of the nozzle it prints from all the same
+    /// (`region_config_from_model_volume` puts what they set back over it).
+    pub(crate) fn told_from<'a>(&self, plate: &'a Settings) -> Cow<'a, Settings> {
+        if !self.by_nozzle() {
+            return Cow::Borrowed(plate);
+        }
+        let mut without = plate.clone();
+        for key in self.nozzle.iter().flat_map(BTreeMap::keys) {
+            without.remove(key);
+        }
+        Cow::Owned(without)
+    }
+
+    /// `overrides` without what is the plate's value and nothing of the
+    /// filament's nozzle's: parts that print alike share a region.
+    fn told<'a>(
+        &self,
+        plate: &Settings,
+        nozzle: Option<&BTreeMap<String, String>>,
+        overrides: &'a BTreeMap<String, String>,
+    ) -> Cow<'a, BTreeMap<String, String>> {
+        let nothing = |key: &str, value: &str| {
+            !crate::features::KEYS.contains(&key)
+                && !nozzle.is_some_and(|nozzle| nozzle.contains_key(key))
+                && plate_text(plate, key).is_some_and(|own| same_value(&own, value))
+        };
+        if !self.by_nozzle() || !overrides.iter().any(|(key, value)| nothing(key, value)) {
+            return Cow::Borrowed(overrides);
+        }
+        let mut theirs = overrides.clone();
+        theirs.retain(|key, value| !nothing(key, value));
+        Cow::Owned(theirs)
+    }
+
     /// Keeps objects apart, before any region is made: slabs are settled
     /// object by object (`crate::slabs`).
     pub(crate) fn set_apart(&mut self) {
@@ -995,6 +1043,29 @@ impl Regions {
     /// The object region `key` is of, where objects are kept apart.
     pub(crate) fn home(&self, key: usize) -> Option<usize> {
         self.own(key).and_then(|region| region.home)
+    }
+
+    /// Puts what the nozzles of the filaments that regions `keys` print in
+    /// have of their own in `set`, for the notes on what is not followed
+    /// ([`unfollowed`]).
+    pub(crate) fn note_nozzles(
+        &self,
+        plate: &Settings,
+        keys: &[usize],
+        set: &mut BTreeMap<String, BTreeSet<String>>,
+    ) {
+        let filaments: BTreeSet<usize> = keys.iter().map(|key| self.filament(*key)).collect();
+        for filament in filaments {
+            let Some(own) = (filament.checked_sub(1)).and_then(|at| self.nozzle.get(at)) else {
+                continue;
+            };
+            let own: Vec<(String, String)> = (own.iter())
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            let what = crate::nozzle_process::nozzle_of(plate, filament);
+            let applies = |key: &str| scope(key) == Scope::Region && !SAID_OTHERWISE.contains(&key);
+            note_set(set, plate, &own, applies, &what);
+        }
     }
 
     /// Whether filaments print with settings of their nozzle's own.
@@ -1071,12 +1142,14 @@ impl Regions {
 /// the notes on what is not followed.
 pub(crate) fn part_overrides(
     plate: &Settings,
+    regions: &Regions,
     object: &crate::OwnObject,
     volume: &crate::OwnVolume,
     set: &mut BTreeMap<String, BTreeSet<String>>,
 ) -> (usize, BTreeMap<String, String>) {
     let mut overrides = BTreeMap::new();
-    lay_over(&mut overrides, plate, &object.settings, |key| {
+    let told_from = regions.told_from(plate);
+    lay_over(&mut overrides, &told_from, &object.settings, |key| {
         scope(key) != Scope::Plate
     });
     note_set(
@@ -1086,7 +1159,7 @@ pub(crate) fn part_overrides(
         |key| scope(key) != Scope::Plate,
         &format!("object \"{}\"", object.name),
     );
-    lay_over(&mut overrides, plate, &volume.settings, |key| {
+    lay_over(&mut overrides, &told_from, &volume.settings, |key| {
         scope(key) == Scope::Region
     });
     let part = format!("{PART}\"{}\" of \"{}\"", volume.name, object.name);
@@ -1126,6 +1199,16 @@ pub(crate) fn part_overrides(
     (features.wall, overrides)
 }
 
+/// What is not said of a nozzle's own settings by itself: how deep paint
+/// goes, as paint beside them is refused
+/// (`crate::pipeline::paint_refused`), and the shell of a hollow part,
+/// which `hollow_interior` is said for.
+const SAID_OTHERWISE: [&str; 3] = [
+    "bottom_color_penetration_layers",
+    "hollow_shell_thickness",
+    "top_color_penetration_layers",
+];
+
 /// How a part is named in what is said of its settings ([`unfollowed`]).
 const PART: &str = "part ";
 
@@ -1164,7 +1247,7 @@ pub(crate) fn note_set(
 /// `brim_type`, `brim_width`, `brim_object_gap`, `brim_use_efc_outline` and
 /// the `brim_ears_*` from each object's config); and its resin rim, a
 /// region made for it (`crate::resin_rim`).
-const OBJECT_FOLLOWED: [&str; 11] = [
+const OBJECT_FOLLOWED: [&str; 13] = [
     "brim_ears_detection_length",
     "brim_ears_max_angle",
     "brim_ears_outer_only",
@@ -1173,6 +1256,8 @@ const OBJECT_FOLLOWED: [&str; 11] = [
     "brim_width",
     "brim_object_gap",
     "brim_use_efc_outline",
+    "flush_into_infill",
+    "flush_into_objects",
     "flush_into_support",
     "resin_rim_layers",
     "resin_rim_wall_loops",
@@ -1373,55 +1458,107 @@ pub(crate) fn object_wide(plate: &Settings, object: &crate::OwnObject) -> BTreeM
 /// of an object is cut at one plane a layer: `zaa_min_z` above its bottom
 /// where any of its regions is contoured, the least of theirs
 /// (PrintObjectSlice.cpp `compute_slice_z`), and through its middle where
-/// none is. An object with a variable layer height profile is not
-/// contoured (PrintObject.cpp `need_z_contouring`), and not as the
-/// reference, which cuts it low all the same, is cut through its middle
-/// then.
+/// none is. A region's is its nozzle's where neither the object nor
+/// anything of it sets one: `nozzles` as for [`Regions::set_nozzles`], and
+/// `walls` the wall filaments of an object that sets nothing. An object
+/// with a variable layer height profile is not contoured (PrintObject.cpp
+/// `need_z_contouring`), and not as the reference, which cuts it low all
+/// the same, is cut through its middle then.
 pub(crate) fn contouring(
     plate: &Settings,
-    object: &crate::OwnObject,
+    nozzles: &[BTreeMap<String, String>],
+    object: Option<&crate::OwnObject>,
+    walls: &[usize],
     overrides: &mut BTreeMap<String, String>,
 ) {
     const KEYS: [&str; 2] = ["zaa_enabled", "zaa_min_z"];
-    type Found = BTreeMap<String, String>;
-    let over = |found: &Found, pairs: &[(String, String)]| -> Found {
-        let mut theirs = found.clone();
-        lay_over(&mut theirs, plate, pairs, |key| KEYS.contains(&key));
-        theirs
+    /// The filaments of a region and what is set on it.
+    #[derive(Clone, PartialEq)]
+    struct Found {
+        features: Features,
+        set: BTreeMap<String, String>,
+    }
+    impl Found {
+        fn over(&self, filament: Option<usize>, pairs: &[(String, String)], count: usize) -> Self {
+            let mut theirs = self.clone();
+            theirs.features.lay(filament, pairs);
+            theirs.features = theirs.features.within(count);
+            theirs.lay(pairs);
+            theirs
+        }
+        fn lay(&mut self, pairs: &[(String, String)]) {
+            let ours = pairs.iter().filter(|(key, _)| KEYS.contains(&key.as_str()));
+            self.set.extend(ours.cloned());
+        }
+    }
+    /// The filament a part names, and what it sets.
+    type Part<'a> = (Option<usize>, &'a [(String, String)]);
+    let count = filaments_in(plate);
+    let mut found: Vec<Found> = Vec::new();
+    let add = |theirs: Vec<Found>, found: &mut Vec<Found>| {
+        for one in theirs {
+            if !found.contains(&one) {
+                found.push(one);
+            }
+        }
     };
-    let whole = over(&Found::new(), &object.settings);
-    let mut found: BTreeSet<Found> = (object.volumes.iter())
-        .filter(|volume| volume.kind == crate::PartKind::Normal)
-        .map(|volume| over(&whole, &volume.settings))
-        .collect();
+    if let Some(object) = object {
+        let whole = (object.filament, &object.settings[..]);
+        let mut parts: Vec<Part> = (object.volumes.iter())
+            .filter(|volume| volume.kind == crate::PartKind::Normal)
+            .map(|volume| (volume.filament, &volume.settings[..]))
+            .collect();
+        if parts.is_empty() {
+            parts.push((None, &[]));
+        }
+        for part in parts {
+            let mut one = Found {
+                features: Features::of_part(plate, whole, part).within(count),
+                set: BTreeMap::new(),
+            };
+            one.lay(whole.1);
+            one.lay(part.1);
+            add(vec![one], &mut found);
+        }
+        for range in &object.ranges {
+            let theirs = (found.iter())
+                .map(|found| found.over(None, &range.settings, count))
+                .collect();
+            add(theirs, &mut found);
+        }
+        for modifier in (object.volumes.iter()).filter(|v| v.kind == crate::PartKind::Modifier) {
+            let theirs = (found.iter())
+                .map(|found| found.over(modifier.filament, &modifier.settings, count))
+                .collect();
+            add(theirs, &mut found);
+        }
+    } else {
+        let theirs = (walls.iter())
+            .map(|filament| Found {
+                features: Features::all_in(*filament),
+                set: BTreeMap::new(),
+            })
+            .collect();
+        add(theirs, &mut found);
+    }
     if found.is_empty() {
-        found.insert(whole);
-    }
-    for range in &object.ranges {
-        let theirs: Vec<Found> = (found.iter())
-            .map(|found| over(found, &range.settings))
-            .collect();
-        found.extend(theirs);
-    }
-    for modifier in (object.volumes.iter()).filter(|v| v.kind == crate::PartKind::Modifier) {
-        let theirs: Vec<Found> = (found.iter())
-            .map(|found| over(found, &modifier.settings))
-            .collect();
-        found.extend(theirs);
+        return;
     }
     let value = |found: &Found, key: &str| -> Option<String> {
-        found.get(key).cloned().or_else(|| plate_text(plate, key))
+        let nozzle =
+            || (found.features.wall.checked_sub(1)).and_then(|at| nozzles.get(at)?.get(key));
+        (found.set.get(key).or_else(nozzle).cloned()).or_else(|| plate_text(plate, key))
     };
-    let on = |found: &Found| value(found, KEYS[0]).is_some_and(|on| same_value(&on, "1"));
-    let plate_on = on(&Found::new());
+    let is_on = |on: Option<String>| on.is_some_and(|on| same_value(&on, "1"));
+    let profile = object.is_some_and(|object| object.layer_height_profile.is_some());
     let least = (found.iter())
-        .filter(|found| on(found) && object.layer_height_profile.is_none())
+        .filter(|found| is_on(value(found, KEYS[0])) && !profile)
         .map(|found| value(found, KEYS[1]).unwrap_or_else(|| "0.05".to_owned()))
         .min_by(|a, b| {
             let mm = |text: &str| text.trim().parse::<f64>().unwrap_or(f64::MAX);
             mm(a).total_cmp(&mm(b))
         });
-    if least.is_some() != plate_on {
+    if least.is_some() != is_on(plate_text(plate, KEYS[0])) {
         let on = if least.is_some() { "1" } else { "0" };
         overrides.insert(KEYS[0].to_owned(), on.to_owned());
     }
@@ -1429,6 +1566,40 @@ pub(crate) fn contouring(
         && !(plate_text(plate, KEYS[1])).is_some_and(|plate| same_value(&plate, &least))
     {
         overrides.insert(KEYS[1].to_owned(), least);
+    }
+}
+
+/// The width of an object's support lines where a filament is chosen for
+/// them, on nozzles of one size, put in `overrides`: that of the filament's
+/// nozzle (`widths`, one for each filament), unless the object sets one,
+/// or sets the `line_width` that a width of 0 stands for (PrintObject.cpp
+/// `object_config_from_model_object`, NozzleProcess.cpp
+/// `stamp_nozzle_line_widths`). Supports in no filament of their own keep
+/// the plate's.
+pub(crate) fn support_width(
+    plate: &Settings,
+    widths: &[String],
+    object: Option<&crate::OwnObject>,
+    overrides: &mut BTreeMap<String, String>,
+) {
+    let set = |key: &str| {
+        (object.into_iter())
+            .flat_map(|object| object.settings.iter().rev())
+            .find(|(own, _)| own == key)
+            .map(|(_, value)| value.clone())
+    };
+    let ours = plate_text(plate, "support_line_width");
+    let follows_line = ours.as_deref().is_none_or(|own| same_value(own, "0"));
+    if set("support_line_width").is_some() || follows_line && set("line_width").is_some() {
+        return;
+    }
+    let filament = set("support_filament").or_else(|| plate_text(plate, "support_filament"));
+    let filament = filament.map_or(0, |filament| crate::features::number(&filament));
+    let width = filament.checked_sub(1).and_then(|at| widths.get(at));
+    if let Some(width) = width
+        && !ours.is_some_and(|own| same_value(&own, width))
+    {
+        overrides.insert("support_line_width".to_owned(), width.clone());
     }
 }
 
@@ -1741,6 +1912,7 @@ pub(crate) fn lay_over_parts(
     use crate::PartKind;
     use rayon::prelude::*;
     let count = filaments_in(plate);
+    let told_from = regions.told_from(plate).into_owned();
     for (at, object) in own.iter().enumerate() {
         let modifiers: Vec<&crate::OwnVolume> = (object.volumes.iter())
             .filter(|volume| volume.kind == PartKind::Modifier)
@@ -1771,7 +1943,7 @@ pub(crate) fn lay_over_parts(
             let mut becomes = BTreeMap::new();
             for key in &met {
                 let mut overrides = regions.overrides(*key);
-                lay_over(&mut overrides, plate, &range.settings, |key| {
+                lay_over(&mut overrides, &told_from, &range.settings, |key| {
                     scope(key) == Scope::Region
                 });
                 let mut features = regions.features(*key);
@@ -1801,7 +1973,7 @@ pub(crate) fn lay_over_parts(
             let mut becomes = BTreeMap::new();
             for key in &met {
                 let mut overrides = regions.overrides(*key);
-                lay_over(&mut overrides, plate, &modifier.settings, |key| {
+                lay_over(&mut overrides, &told_from, &modifier.settings, |key| {
                     scope(key) == Scope::Region
                 });
                 let mut features = regions.features(*key);
@@ -3038,7 +3210,9 @@ pub(crate) mod tests {
             let mut overrides = BTreeMap::new();
             contouring(
                 &Settings::from_json(plate).unwrap(),
-                &object,
+                &[],
+                Some(&object),
+                &[],
                 &mut overrides,
             );
             (overrides.into_iter())
@@ -3904,6 +4078,22 @@ pub(crate) mod tests {
         assert_eq!(single[0], all[0]);
         for layer in 1..3 {
             assert_eq!(single[layer].as_slice(), &all[layer][2..]);
+        }
+    }
+
+    /// What acts where a region sets it is not said to be left out: also
+    /// what is read only with another setting on.
+    #[test]
+    fn what_acts_with_another_setting_on_is_followed() {
+        for key in [
+            "adaptive_infill_gradient",
+            "adaptive_infill_interior_density",
+            "bottom_surface_fill_order",
+            "over_support_flow",
+            "over_support_speed",
+            "top_surface_fill_order",
+        ] {
+            assert!(per_region(key), "{key}");
         }
     }
 
