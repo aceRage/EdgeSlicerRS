@@ -79,6 +79,7 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
         plate_settings: Default::default(),
         bounds: (min, max),
         placed: false,
+        lone: false,
         on_bed: false,
     }
 }
