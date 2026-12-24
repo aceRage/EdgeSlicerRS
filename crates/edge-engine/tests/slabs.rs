@@ -117,6 +117,20 @@ fn sliced_in(model: &Model, count: usize, set: &str) -> Result<String, String> {
 
 /// The same, and what the slice notes.
 fn noted(model: &Model, count: usize, set: &str) -> Result<(String, Vec<String>), String> {
+    said(model, count, set).map(|(text, _, notes)| (text, notes))
+}
+
+/// The same, and what it settled by itself and says.
+fn remarked(model: &Model, count: usize, set: &str) -> Result<(String, Vec<String>), String> {
+    said(model, count, set).map(|(text, remarks, _)| (text, remarks))
+}
+
+/// The G-code, the remarks and the notes.
+fn said(
+    model: &Model,
+    count: usize,
+    set: &str,
+) -> Result<(String, Vec<String>, Vec<String>), String> {
     let vendor = Vendor::open(&reference("resources/profiles"), "BBL").unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let filament = preset(Kind::Filament, "Bambu PLA Basic @BBL H2D");
@@ -149,7 +163,8 @@ fn noted(model: &Model, count: usize, set: &str) -> Result<(String, Vec<String>)
     let sliced = edge_engine::slice(job, &Unwatched).map_err(|error| error.to_string())?;
     let notes = sliced.notes().cloned().collect();
     let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
-    Ok((String::from_utf8(gcode.text).unwrap(), notes))
+    let text = String::from_utf8(gcode.text).unwrap();
+    Ok((text, sliced.remarks.clone(), notes))
 }
 
 /// A height a tool lays at, the line height the file gives there for its
@@ -293,6 +308,67 @@ fn a_part_may_have_its_fill_from_the_larger_nozzle() {
     assert_eq!(laid(&text, 1).len(), 20);
 }
 
+/// Parts of one object, one from each nozzle: the 0.8's two layers at a
+/// time and the 0.4's every layer, as if they were objects of their own,
+/// and also where they touch.
+#[test]
+fn parts_of_one_object_are_laid_each_by_its_nozzle() {
+    let dir = tempfile::tempdir().unwrap();
+    let ladder = [
+        (0.2, 0.2),
+        (0.6, 0.4),
+        (1.0, 0.4),
+        (1.4, 0.4),
+        (1.8, 0.4),
+        (2.2, 0.4),
+    ];
+    let layers: Vec<(f64, f64)> = (1..=11).map(|at| (f64::from(at) * 0.2, 0.2)).collect();
+    for left in [[140.0, 170.0], [140.0, 160.0]] {
+        let model = blocks(dir.path(), left, [2.2, 2.2], false);
+        let text = sliced(&model, "{}").unwrap();
+        is(&laid(&text, 0), &ladder);
+        is(&laid(&text, 1), &layers);
+    }
+}
+
+/// Outer walls from the 0.4 mm nozzle round what the 0.8 lays: at 0.2 mm
+/// every layer is laid by both, since two are more than the finer nozzle
+/// lays, and that is said; at 0.12 mm two are not, but the layer left over
+/// at the top is not taken along with them. The reference has the 0.4 lay
+/// 0.4 and 0.36 mm there.
+#[test]
+fn a_part_from_both_nozzles_is_no_higher_than_the_finer_lays() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block.stl");
+    let mesh = Mesh::from_triangle_soup(cuboid([150.0, 150.0, 0.0], [180.0, 180.0, 2.2]));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.set_filament(None, object, 1).unwrap();
+    let outer = [("outer_wall_filament".into(), Some("2".into()))];
+    model.set_object_settings(None, object, &outer).unwrap();
+    let (text, notes) = remarked(&model, 2, "{}").unwrap();
+    let layers: Vec<(f64, f64)> = (1..=11).map(|at| (f64::from(at) * 0.2, 0.2)).collect();
+    is(&laid(&text, 1), &layers);
+    // The topmost has but the outer wall and what is inside it.
+    assert_eq!(laid(&text, 0).len(), 10);
+    let says = |notes: &[String]| {
+        (notes.iter()).any(|note| {
+            note.contains("print the same part")
+                && note.contains("laid 0.2 mm at a time instead of 0.4 mm")
+        })
+    };
+    assert!(says(&notes), "{notes:?}");
+    let (text, notes) = remarked(&model, 2, r#"{"layer_height": "0.12"}"#).unwrap();
+    let finer = laid(&text, 1);
+    assert!(finer.iter().all(|one| one.1 < 0.28 + 1e-6), "{finer:?}");
+    assert!(
+        (finer[1..finer.len() - 1].iter()).all(|one| (one.1 - 0.24).abs() < 1e-6),
+        "{finer:?}"
+    );
+    assert!(!says(&notes), "{notes:?}");
+}
+
 #[test]
 fn a_block_that_ends_inside_a_slab_ends_at_its_height() {
     let dir = tempfile::tempdir().unwrap();
@@ -330,7 +406,6 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
         r#"{"sparse_infill_rotate_template": "0,30"}"#,
         "rotation template",
     );
-    refused(&two_blocks(dir.path(), 2.2, false), "{}", "both nozzles");
     // A resin rim, on the whole plate or on the one object of either nozzle.
     refused(&apart, r#"{"resin_rim_layers": "2"}"#, "a resin rim");
     for object in 0..2 {
@@ -1145,15 +1220,19 @@ fn a_raft_is_laid_by_nozzles_that_lay_its_height() {
 }
 
 /// Walls the finer nozzle lays only within a modifier or a height range
-/// count for how the larger one lays its own: the object is printed from
-/// both, which is refused, and not laid at the finer one's layer height by
-/// the larger.
+/// count for how the larger one lays its own: in slabs, beside the finer
+/// one's layers of the same object.
 #[test]
 fn walls_in_a_modifier_or_a_height_range_measure_the_slabs_too() {
     let dir = tempfile::tempdir().unwrap();
-    let both = |model: &Model| {
-        let said = sliced(model, "{}").unwrap_err();
-        assert!(said.contains("printed from both nozzles"), "{said}");
+    let both = |model: &Model, finer: &[(f64, f64)]| {
+        let text = sliced(model, "{}").unwrap();
+        let slabs = laid(&text, 0);
+        assert!(
+            slabs.iter().any(|one| (one.1 - 0.4).abs() < 1e-6),
+            "{slabs:?}"
+        );
+        is(&laid(&text, 1), finer);
     };
     let all_in_the_first = |lefts: [f32; 2]| {
         let mut model = blocks(dir.path(), lefts, [2.2, 1.2], false);
@@ -1177,7 +1256,8 @@ fn walls_in_a_modifier_or_a_height_range_measure_the_slabs_too() {
         }]
     };
     ranged.set_height_ranges(None, object, range("2")).unwrap();
-    both(&ranged);
+    // The layers from 0.8 to 1.6 mm.
+    both(&ranged, &[(1.0, 0.2), (1.2, 0.2), (1.4, 0.2), (1.6, 0.2)]);
     ranged.set_height_ranges(None, object, range("1")).unwrap();
     assert!(sliced(&ranged, "{}").is_ok());
 
@@ -1190,7 +1270,9 @@ fn walls_in_a_modifier_or_a_height_range_measure_the_slabs_too() {
             .unwrap();
         model
     };
-    both(&modified([100.0, 120.0 - 1e-3]));
+    let up =
+        |top: usize| -> Vec<(f64, f64)> { (1..=top).map(|at| (at as f64 * 0.2, 0.2)).collect() };
+    both(&modified([100.0, 115.0]), &up(6));
     // One that holds nothing of the object lays nothing.
     let clear = sliced(&modified([100.0, 130.0]), "{}").unwrap();
     assert!(laid(&clear, 1).is_empty());
