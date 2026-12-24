@@ -99,13 +99,16 @@ pub use pre_heating::PreHeating;
 pub use priming::{PrimedFilament, PrimedRam, Priming};
 pub use scarf::{Scarf, ScarfSeam};
 pub use seam::Seam;
-pub use seam_plan::{SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, measure_seams};
+pub use seam_plan::{
+    PlannedSeam, SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, measure_seams,
+};
 pub use settings::{
     AccelerationForm, FinalPurge, Labelling, Lift, LiftOver, NozzleMap, ObjectLabel, ObjectRun,
     OverAirWidth, OverhangFan, OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse,
     TowerInterface, WallDirection, WallOrder, gcode_template, own_speed_limit,
 };
 pub use shared_pass::Pass;
+pub use small_area::ShareCurve;
 pub use smoothing::RateSmoothing;
 pub use spiral_vase::Spiral;
 
@@ -656,6 +659,89 @@ type Layout<'a, 'b> = (
     &'a [bool],
 );
 
+/// The entries of each physical layer, and for each the run it is of and
+/// its number among that copy's layers.
+fn physical(layers: &[Layer<'_>], runs: &[ObjectRun]) -> (Vec<Range<usize>>, Vec<(usize, usize)>) {
+    // One physical layer is every entry at the same height; printing
+    // object by object, one copy's (`own`: for each layer, the run it is
+    // of and its number among that copy's layers).
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    let mut own: Vec<(usize, usize)> = Vec::new();
+    let run_of = |index: usize| runs.iter().position(|run| run.entries.contains(&index));
+    for (index, layer) in layers.iter().enumerate() {
+        let run = run_of(index).unwrap_or(0);
+        match groups.last_mut() {
+            Some(group)
+                if layers[group.start].level() == layer.level()
+                    && own.last().map(|(r, _)| *r) == Some(run) =>
+            {
+                group.end = index + 1
+            }
+            _ => {
+                let number = match own.last() {
+                    Some((r, n)) if *r == run => n + 1,
+                    _ => 0,
+                };
+                groups.push(index..index + 1);
+                own.push((run, number));
+            }
+        }
+    }
+    // A layer with nothing to lay is not written, as the reference
+    // writes nothing for a layer with no extruders (GCode.cpp
+    // `process_layer`, "Nothing to extrude"; ToolOrdering.cpp gives a
+    // layer extruders only for walls or fill it has): a pointed top can
+    // leave a layer whose slice is too small for any line. It does not
+    // count among the print's layers either (`count_printed_layers`), so
+    // that the last layer's number is their count.
+    // Printing object by object, every layer is written.
+    if runs.is_empty() {
+        let kept: Vec<bool> = (groups.iter())
+            .map(|group| {
+                layers[group.clone()]
+                    .iter()
+                    .any(|layer| !layer.lays_nothing())
+            })
+            .collect();
+        let mut at = 0..;
+        groups.retain(|_| kept[at.next().unwrap_or(0)]);
+        let mut at = 0..;
+        own.retain(|_| kept[at.next().unwrap_or(0)]);
+    }
+    (groups, own)
+}
+
+/// Where the outer walls of one of the scene's objects have their seams, a
+/// layer at a time from the bottom: what the file written of the same would
+/// open them at, but nothing is written. The nearest corner goes by the
+/// nozzle's way there, which is not known here, so for that setup it is the
+/// corner nearest the bed's.
+pub fn planned_seams(
+    layers: &[Layer<'_>],
+    scene: &SeamScene<'_>,
+    contours: &Contours<'_>,
+    settings: &[PrintSettings],
+    object: usize,
+) -> Vec<Vec<PlannedSeam>> {
+    let Some(first) = layers
+        .first()
+        .and_then(|layer| settings.get(layer.filament))
+    else {
+        return Vec::new();
+    };
+    let profiles = if contours.layers.len() == layers.len() {
+        contours.layers
+    } else {
+        &[]
+    };
+    let walls = simplify::Thinned::walls(layers, settings, profiles);
+    let layers = &walls.layers(layers, 0)[..];
+    let (groups, _) = physical(layers, &first.plate.by_object);
+    seam_plan::Plan::timed(layers, &groups, settings, scene)
+        .0
+        .outer_seams(object)
+}
+
 /// [`write_timed`] once over; nothing is written where the layers are only
 /// looked into for the time they can be brought to (`even.rs`).
 fn pass(
@@ -728,52 +814,7 @@ fn pass(
             ));
         }
     }
-    // One physical layer is every entry at the same height; printing
-    // object by object, one copy's (`own`: for each layer, the run it is
-    // of and its number among that copy's layers).
-    let mut groups: Vec<Range<usize>> = Vec::new();
-    let mut own: Vec<(usize, usize)> = Vec::new();
-    let run_of = |index: usize| runs.iter().position(|run| run.entries.contains(&index));
-    for (index, layer) in layers.iter().enumerate() {
-        let run = run_of(index).unwrap_or(0);
-        match groups.last_mut() {
-            Some(group)
-                if layers[group.start].level() == layer.level()
-                    && own.last().map(|(r, _)| *r) == Some(run) =>
-            {
-                group.end = index + 1
-            }
-            _ => {
-                let number = match own.last() {
-                    Some((r, n)) if *r == run => n + 1,
-                    _ => 0,
-                };
-                groups.push(index..index + 1);
-                own.push((run, number));
-            }
-        }
-    }
-    // A layer with nothing to lay is not written, as the reference
-    // writes nothing for a layer with no extruders (GCode.cpp
-    // `process_layer`, "Nothing to extrude"; ToolOrdering.cpp gives a
-    // layer extruders only for walls or fill it has): a pointed top can
-    // leave a layer whose slice is too small for any line. It does not
-    // count among the print's layers either (`count_printed_layers`), so
-    // that the last layer's number is their count.
-    // Printing object by object, every layer is written.
-    if runs.is_empty() {
-        let kept: Vec<bool> = (groups.iter())
-            .map(|group| {
-                layers[group.clone()]
-                    .iter()
-                    .any(|layer| !layer.lays_nothing())
-            })
-            .collect();
-        let mut at = 0..;
-        groups.retain(|_| kept[at.next().unwrap_or(0)]);
-        let mut at = 0..;
-        own.retain(|_| kept[at.next().unwrap_or(0)]);
-    }
+    let (groups, own) = physical(layers, runs);
     let total_layers = groups.len();
     // Where each filament is used for the last time, after which its tool
     // can be switched off. Object by object, never: another copy may need

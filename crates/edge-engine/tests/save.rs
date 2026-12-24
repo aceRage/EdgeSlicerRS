@@ -753,7 +753,7 @@ fn parts_added_are_saved_with_their_name_kind_and_place() {
     let mut model = twopart();
     let object = object_of(&model);
     model
-        .add_generic(Some(&U1), object, None, PartKind::Modifier, "Cube")
+        .add_generic(Some(&U1), object, None, PartKind::Modifier, "Cube", None)
         .unwrap();
     let mesh = Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
         [0.0, 0.0, 0.0],

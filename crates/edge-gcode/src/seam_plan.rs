@@ -221,6 +221,19 @@ pub(crate) struct Perimeter {
     pub(crate) finalized: Option<[f32; 3]>,
 }
 
+/// Where an outer wall has its seam (SeamPlacer.hpp `PlannedSeam`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlannedSeam {
+    /// On the middle of the wall's line: across the bed from its object's
+    /// middle ([`SeamObject::centre`]), in mm, and the height its layer was
+    /// sliced at, from the bed.
+    pub position: [f32; 3],
+    /// Width of the wall's line, in mm.
+    pub flow_width: f32,
+    /// Whether the wall runs round a hole.
+    pub is_hole: bool,
+}
+
 /// The candidates of one object on one layer.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LayerSeams {
@@ -231,6 +244,60 @@ pub(crate) struct LayerSeams {
     pub(crate) bottom: f64,
     pub(crate) top: f64,
     grid: Grid,
+}
+
+impl LayerSeams {
+    fn planned(&self) -> Vec<PlannedSeam> {
+        let rings: Vec<Vec<Point2>> = (self.perimeters.iter())
+            .map(|perimeter| {
+                (self.points[perimeter.start..perimeter.end].iter())
+                    .map(|point| {
+                        let [x, y, _] = point.position;
+                        Point2::from_mm(x.into(), y.into())
+                    })
+                    .collect()
+            })
+            .collect();
+        (self.perimeters.iter().enumerate())
+            .map(|(at, perimeter)| {
+                let mut position = self.points[perimeter.seam].position;
+                if let Some(smoothed) = perimeter.finalized {
+                    // A seam lined up is off the wall: the wall is opened
+                    // at the point of it nearest that.
+                    let target = Point2::from_mm(smoothed[0].into(), smoothed[1].into());
+                    let (_, on) = seam::project(&rings[at], target);
+                    position = [
+                        (on.x as f64 * 1e-6) as f32,
+                        (on.y as f64 * 1e-6) as f32,
+                        smoothed[2],
+                    ];
+                }
+                // Inside an odd number of the layer's other walls it runs
+                // round a hole, whichever way it is laid.
+                let inside = (rings.iter().enumerate())
+                    .filter(|(other, ring)| *other != at && holds(ring, rings[at][0]))
+                    .count();
+                PlannedSeam {
+                    position,
+                    flow_width: perimeter.flow_width,
+                    is_hole: inside % 2 == 1,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Whether a point is inside a ring.
+fn holds(ring: &[Point2], at: Point2) -> bool {
+    let mut inside = false;
+    for (index, a) in ring.iter().enumerate() {
+        let b = ring[(index + 1) % ring.len()];
+        if (a.y > at.y) != (b.y > at.y) {
+            let along = (at.y - a.y) as f64 / (b.y - a.y) as f64;
+            inside ^= (at.x as f64) < a.x as f64 + along * (b.x - a.x) as f64;
+        }
+    }
+    inside
 }
 
 /// One object's candidates.
@@ -772,6 +839,19 @@ impl Plan {
             }
         }
         (plan, (seen_time, joints_time))
+    }
+
+    /// Where the outer walls of an object have their seams, a layer at a
+    /// time from the bottom, but for the layers it has no wall on
+    /// (SeamPlacer.cpp `plan_object_seams`).
+    pub(crate) fn outer_seams(&self, object: usize) -> Vec<Vec<PlannedSeam>> {
+        let Some(seams) = self.objects.get(object) else {
+            return Vec::new();
+        };
+        (seams.layers.par_iter())
+            .filter(|layer| !layer.perimeters.is_empty())
+            .map(|layer| layer.planned())
+            .collect()
     }
 
     /// Where a wall of physical layer `layer` starts: an outermost wall

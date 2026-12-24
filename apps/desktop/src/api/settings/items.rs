@@ -255,7 +255,7 @@ fn found(model: &Model, named: Named) -> Result<Found, String> {
 
 /// `under` with `own` laid over it, each kept text read as the reference
 /// writes it.
-fn laid_over(under: &Settings, own: &[(String, String)]) -> Settings {
+pub(crate) fn laid_over(under: &Settings, own: &[(String, String)]) -> Settings {
     let mut settings = under.clone();
     for (key, value) in own {
         settings.insert(key.clone(), edge_config::deserialized(value));
@@ -265,7 +265,7 @@ fn laid_over(under: &Settings, own: &[(String, String)]) -> Settings {
 
 /// The settings of the project as a slice would have them: the item
 /// pages' "Global".
-fn global(session: &Session, id: u32) -> Result<(Settings, usize), String> {
+pub(crate) fn global(session: &Session, id: u32) -> Result<(Settings, usize), String> {
     let (choices, file, filaments) = {
         let state = lock(&session.state);
         let project = &state.projects[state.target(&json!({ "project": id }))?];

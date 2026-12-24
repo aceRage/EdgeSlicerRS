@@ -284,13 +284,27 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
     ),
     (
         "Slicing",
-        // Preferences.cpp l.2950.
-        &[flag(
-            VIBRATES,
-            "Warn when infill can make the printer vibrate",
-            "After slicing, show a notice when Gyroid, Honeycomb or 3D Honeycomb sparse infill prints at 10000 mm/s² or more, which can make the printer vibrate and get noisy. It is advice only and never stops a slice or a print.",
-            true,
-        )],
+        // Preferences.cpp l.2946 on.
+        &[
+            flag(
+                ASKS_SIZE,
+                "Show options when adding a primitive",
+                "If enabled, a dialog asks for the dimensions of a primitive shape before it is added.",
+                true,
+            ),
+            flag(
+                VIBRATES,
+                "Warn when infill can make the printer vibrate",
+                "After slicing, show a notice when Gyroid, Honeycomb or 3D Honeycomb sparse infill prints at 10000 mm/s² or more, which can make the printer vibrate and get noisy. It is advice only and never stops a slice or a print.",
+                true,
+            ),
+            flag(
+                MIXING,
+                "Allow high/low temperature filament mixing",
+                "If enabled, allows printing with both high-temperature and low-temperature filaments simultaneously.",
+                false,
+            ),
+        ],
     ),
     (
         "Cost",
@@ -305,6 +319,22 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
     ),
 ];
 
+/// Whether a generic shape's dimensions are asked for before it is added
+/// (AppConfig.cpp).
+pub(super) const ASKS_SIZE: &str = "enable_primitive_size_dialog";
+
+/// Whether a plate may print in filaments of high and of low temperature
+/// (Plater.cpp `get_filament_temp_mixing_state`).
+pub(super) const MIXING: &str = "allow_filament_temp_mixing";
+
+/// Settings asked about before they are turned on: the title and the
+/// question (Preferences.cpp `create_item_checkbox`'s `confirm_cb`).
+const ASKED: [(&str, &str, &str); 1] = [(
+    MIXING,
+    "High and Low Temperature Material Mixing Risk",
+    "Mixing materials with significantly different printing temperatures may result in:\n· Extruder clogging\n· Nozzle damage\n· Layer adhesion issues\n\nDo you want to enable this feature?",
+)];
+
 /// Whether infill that makes the printer vibrate is warned of
 /// (InfillVibration.hpp `INFILL_VIBRATION_WARN_CONFIG_KEY`).
 pub(super) const VIBRATES: &str = "warn_infill_vibration";
@@ -314,9 +344,15 @@ pub(super) const VIBRATES: &str = "warn_infill_vibration";
 pub(super) const PRICES: &str = "gcode_include_filament_prices";
 
 /// Kept by the page as it goes, not shown in the dialog: the view type
-/// last picked (`preview_last_view_type`) and the print button's last
-/// action (the reference's `print_select_type`).
-const KEPT_QUIETLY: [&str; 2] = ["preview_last_view_type", "print_action_last"];
+/// last picked (`preview_last_view_type`), the print button's last
+/// action (the reference's `print_select_type`) and whether "Support
+/// Painting" follows the support settings ("Simulate Auto Supports": `auto`
+/// or `angle`).
+const KEPT_QUIETLY: [&str; 3] = [
+    "preview_last_view_type",
+    "print_action_last",
+    "support_paint_highlight_mode",
+];
 
 fn every() -> impl Iterator<Item = &'static Pref> {
     GENERAL
@@ -423,6 +459,9 @@ fn described(groups: &[(&str, &[Pref])]) -> Value {
                             "label": pref.label,
                             "tip": pref.tip,
                             "under": pref.under,
+                            "ask": ASKED.iter().find(|asked| asked.0 == pref.key).map(|(_, title, text)| {
+                                json!({ "title": title, "text": text })
+                            }),
                         });
                         match pref.kind {
                             Kind::Flag => item["kind"] = json!("flag"),

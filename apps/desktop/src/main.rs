@@ -130,6 +130,17 @@ fn pick(app: tauri::AppHandle, what: String, suggested: Option<String>) -> Optio
                 &["json", "zip", "orca_printer", "orca_filament"],
             )
             .blocking_pick_file(),
+        // The flow curve's "Import CSV" and "Export CSV"
+        // (CurveEditorDialog.cpp).
+        "csv_open" => dialog
+            .set_title("Import CSV")
+            .add_filter("CSV files (*.csv)", &["csv"])
+            .blocking_pick_file(),
+        "csv_save" => dialog
+            .set_title("Export CSV")
+            .add_filter("CSV files (*.csv)", &["csv"])
+            .set_file_name("curve.csv")
+            .blocking_save_file(),
         // "HTTPS CA File"'s "Browse ..." (PhysicalPrinterDialog.cpp l.357).
         "cafile" => dialog
             .set_title("Open CA certificate file")

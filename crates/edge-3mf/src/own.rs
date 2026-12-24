@@ -94,7 +94,7 @@ impl ObjectKept {
     /// bbs_3mf.cpp `_extract_brim_ear_points_from_archive` reads it): each
     /// one's place in the object and its radius, four numbers apart by
     /// spaces.
-    pub(crate) fn brim_ears(&self) -> Vec<[f64; 4]> {
+    pub fn brim_ears(&self) -> Vec<[f64; 4]> {
         let Some(values) = self.brim_points.as_deref() else {
             return Vec::new();
         };
@@ -103,6 +103,17 @@ impl ObjectKept {
             .map(|value| value.parse().unwrap_or(0.0))
             .collect();
         values.as_chunks::<4>().0.to_vec()
+    }
+
+    /// The object with these brim ears, or with none, written as the
+    /// reference writes them (`_add_brim_ear_points_file_to_archive`).
+    pub fn with_brim_ears(&self, ears: &[[f64; 4]]) -> ObjectKept {
+        let mut object = self.clone();
+        let values: Vec<String> = (ears.iter().flatten())
+            .map(|value| format!("{value:.6}"))
+            .collect();
+        object.brim_points = (!values.is_empty()).then(|| values.join(" "));
+        object
     }
 
     /// The object with this layer height profile, or with none, written as

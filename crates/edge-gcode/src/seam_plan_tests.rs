@@ -1388,3 +1388,34 @@ fn seams_go_where_they_are_painted_on_and_not_where_painted_off() {
         assert!(x < 10.0 - 0.42 && (y - 19.79).abs() < 1e-6, "{x} {y}");
     }
 }
+
+#[test]
+fn the_planned_seams_are_on_the_walls_and_say_which_run_round_a_hole() {
+    // A frame, laid with its hole the same way round as its outside, and a
+    // height with nothing of it.
+    let walls = [
+        wall(square(0.0, 0.0, 20.0), 0, false),
+        wall(square(5.0, 5.0, 10.0), 0, false),
+    ];
+    let layers = [
+        layer(0.2, &walls, &[]),
+        layer(0.4, &walls, &[]),
+        layer(0.6, &[], &[]),
+        layer(0.8, &walls[..1], &[]),
+    ];
+    for setup in [Seam::Aligned, Seam::AlignedBack, Seam::Right] {
+        let planned = plan(&layers, setup).outer_seams(0);
+        let holes: Vec<Vec<bool>> = (planned.iter())
+            .map(|layer| layer.iter().map(|seam| seam.is_hole).collect())
+            .collect();
+        assert_eq!(holes, [vec![false, true], vec![false, true], vec![false]]);
+        for (seams, z) in planned.iter().zip([0.1, 0.3, 0.7]) {
+            let [x, y, height] = seams[0].position;
+            assert!((height - z).abs() < 1e-5, "{height}, not {z}");
+            let on = |a: f32| a.abs() < 1e-4 || (a - 20.0).abs() < 1e-4;
+            assert!(on(x) || on(y), "{x}, {y} is off the outline");
+            assert_eq!(seams[0].flow_width, 0.42);
+        }
+    }
+    assert!(plan(&layers, Seam::Aligned).outer_seams(1).is_empty());
+}

@@ -1197,6 +1197,14 @@ pub enum Left {
 }
 
 impl Kept {
+    /// Whether the file's brim ears are written as the reference reads
+    /// them: in version 0 of their form, the only one there is.
+    pub fn brim_ears_known(&self) -> bool {
+        (self.brim_version.as_deref())
+            .and_then(|line| line.split_once('='))
+            .is_none_or(|(_, version)| version.trim() == "0")
+    }
+
     /// The settings the file was saved with, as they were written.
     pub fn settings_text(&self) -> Option<&str> {
         self.settings.as_deref()

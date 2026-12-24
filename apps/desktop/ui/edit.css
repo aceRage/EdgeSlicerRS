@@ -48,6 +48,7 @@
   bottom: 52px;
   transform: translateX(-50%);
   z-index: var(--z-overlay);
+  width: max-content;
   max-width: min(560px, calc(100% - 2 * var(--stage-inset)));
   margin: 0;
   padding: var(--space-2) var(--space-3);
@@ -55,6 +56,8 @@
   font-size: var(--size-label);
   white-space: pre-line;
 }
+/* What is said of a plate that can be sliced all the same. */
+.edit-warning.advice { border-color: var(--warn); }
 
 #view3d.on-handle { cursor: pointer; }
 
@@ -120,6 +123,19 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
   .edit-grid { grid-template-columns: minmax(70px, auto) repeat(3, minmax(0, 78px)) var(--control-s); }
   .edit-warning { bottom: auto; top: 48px; }
 }
+
+/* ---- "Brim Ears" (ears.js): the box ears are selected by ---- */
+
+#ears-panel .paint-foot { flex-wrap: wrap; }
+#ears-panel .paint-foot button { white-space: nowrap; }
+.ears-box { padding: 0; border: 1px dashed var(--accent); border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
+
+/* ---- a generic shape's dimensions (shapes.js) ---- */
+
+#shape-dialog { width: min(340px, calc(100vw - 32px)); }
+.shape-sizes { display: flex; flex-direction: column; gap: var(--space-2); }
+.shape-size { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.shape-size .unit { width: 132px; }
 
 /* ---- a plate as a plate (plates.js) ---- */
 

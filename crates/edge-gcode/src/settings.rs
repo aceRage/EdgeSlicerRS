@@ -1091,12 +1091,17 @@ struct OwnOverhangs {
 /// The six numbers of a volumetric speed fit; none where there are more or
 /// fewer, one is no number, or all are 0, which is no fit (PrintConfig.cpp
 /// `parse_volumetric_speed_coefficients`).
-fn volumetric_fit(text: &str) -> Option<[f64; 6]> {
+pub(crate) fn volumetric_fit(text: &str) -> Option<[f64; 6]> {
     let numbers: Vec<f64> = (text.split_whitespace())
         .map(|word| word.parse().ok().filter(|number: &f64| number.is_finite()))
         .collect::<Option<_>>()?;
     let fit: [f64; 6] = numbers.try_into().ok()?;
     fit.iter().any(|number| *number != 0.0).then_some(fit)
+}
+
+/// What a fit says of a line of this height and width, in mm³/s.
+pub(crate) fn fitted([a, b, c, d, e, f]: [f64; 6], h: f64, w: f64) -> f64 {
+    a * h * h + b * w * w + c * h * w + d * h + e * w + f
 }
 
 /// The fastest a filament's own settings let a line of `area` mm² go on a
@@ -1130,11 +1135,10 @@ impl PrintSettings {
         if self.flow_table.at(flow.height).is_some() {
             return self.melted_at(flow.height);
         }
-        let Some([a, b, c, d, e, f]) = self.volumetric_fit else {
+        let Some(fit) = self.volumetric_fit else {
             return most;
         };
-        let (h, w) = (flow.height, flow.width);
-        let fitted = a * h * h + b * w * w + c * h * w + d * h + e * w + f;
+        let fitted = fitted(fit, flow.height, flow.width);
         if fitted.is_nan() || fitted <= 0.0 {
             most
         } else if most > 0.0 {
@@ -1213,7 +1217,7 @@ impl PrintSettings {
     }
 
     /// A Bambu Lab printer, by its model or its preset's name.
-    pub(crate) fn is_bambu(settings: &Settings) -> bool {
+    pub fn is_bambu(settings: &Settings) -> bool {
         (settings
             .text("printer_model")
             .filter(|model| !model.is_empty()))

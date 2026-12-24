@@ -53,6 +53,12 @@ mod item_settings;
 
 #[path = "arrange.rs"]
 pub(crate) mod arrange;
+#[path = "brim_ears.rs"]
+mod brim_ears;
+#[path = "plate_filaments.rs"]
+mod plate_filaments;
+#[path = "primitives.rs"]
+mod primitives;
 
 #[path = "cut.rs"]
 mod cut;
@@ -69,6 +75,7 @@ mod orient_job;
 #[path = "mesh_ops.rs"]
 mod mesh_ops;
 pub use arrange::{ArrangeOptions, ArrangeScope, Arranged};
+pub use brim_ears::{BrimEar, BrimEars, EAR_RADIUS};
 pub use cut::{
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Connector, ConnectorKind, ConnectorShape,
     ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,
@@ -80,6 +87,7 @@ pub use mesh_boolean::{BooleanFailure, ObjectBoolean};
 pub use mesh_ops::{MeshErrors, open_edges};
 pub use orient_job::{OrientScope, Oriented};
 pub use plates::{FIRST_LATER_LAYER, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, PlateSettings};
+pub use primitives::{PRIMITIVES, primitive_size};
 
 use crate::{
     Failure, Loaded, PlateInfo,
@@ -1883,58 +1891,6 @@ impl Model {
         ids.push(id);
         self.reshape(bed, at, list, ids);
         Ok(id)
-    }
-
-    /// Adds a generic shape to an object as a part of the kind given
-    /// (GUI_ObjectList.cpp `load_generic_subobject`, `create_mesh`), beside
-    /// the copy named (the object's first when none is): only "Cube" so
-    /// far, a tenth of the bed's greater side, named "Generic-Cube".
-    /// Answers the new part's number.
-    pub fn add_generic(
-        &mut self,
-        bed: Option<&Bed>,
-        object: u64,
-        copy: Option<u64>,
-        kind: PartKind,
-        shape: &str,
-    ) -> Result<u64, Failure> {
-        let at = self.object_at(object)?;
-        if shape != "Cube" {
-            return Err(refused(format!("there is no shape named {shape}")));
-        }
-        let bed = bed
-            .ok_or_else(|| refused("no printer is chosen: there is no bed to size the shape by"))?;
-        let copy = match copy {
-            Some(copy) => {
-                if self.copy_at(copy)?.0 != at {
-                    return Err(refused(format!("copy {copy} is not of object {object}")));
-                }
-                copy
-            }
-            None => self.objects[at]
-                .copies
-                .first()
-                .map(|copy| copy.id)
-                .ok_or_else(|| refused("the object has no copy"))?,
-        };
-        // Given its place first, so that the shape goes beside it where
-        // it then stands.
-        self.settle(Some(bed));
-        let side = 0.1 * (bed.max[0] - bed.min[0]).max(bed.max[1] - bed.min[1]);
-        let half = (side / 2.0) as f32;
-        let transform = self.beside(Some(bed), copy, [side; 3])?;
-        self.add_part(
-            Some(bed),
-            object,
-            NewPart {
-                name: format!("Generic-{shape}"),
-                kind,
-                mesh: edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
-                    [-half; 3], [half; 3],
-                )),
-                transform,
-            },
-        )
     }
 
     /// Adds what another model prints to an object as one part of the
