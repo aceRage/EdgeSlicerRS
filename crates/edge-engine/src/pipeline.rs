@@ -5164,6 +5164,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &settings,
         &group_settings,
     )?;
+    if !rises.is_empty()
+        && support_filament.iter().any(|own| !own.is_empty())
+        && sequence.is_none()
+        && settings.flag("flush_into_support")? != Some(false)
+    {
+        remarks.push(
+            "flush_into_support: not done yet with a mixed filament laid in thinner layers; \
+             every change goes to the prime tower"
+                .to_owned(),
+        );
+    }
     let flushes = crate::flush_into_support::plan(
         &settings,
         &tower_settings,

@@ -158,11 +158,15 @@ pub(crate) fn hindered(
     })
 }
 
+/// What each layer is laid in, none where it goes by whole turns.
+type Plan = Vec<Option<Vec<Pass>>>;
+
 /// The thinner layers of each mix, object by object.
 pub(crate) struct Sublayers<'a> {
     asked: &'a Asked,
     mixed: &'a Mixed,
-    plans: BTreeMap<(usize, Option<usize>), Vec<Option<Vec<Pass>>>>,
+    /// By mix and by object.
+    plans: BTreeMap<(usize, Option<usize>), Plan>,
 }
 
 impl<'a> Sublayers<'a> {
@@ -235,7 +239,7 @@ fn plan(
     on: &dyn Fn(usize) -> Vec<ExPolygon>,
     outlines: &[&[ExPolygon]],
     heights: &[f64],
-) -> Result<Option<Vec<Option<Vec<Pass>>>>, Failure> {
+) -> Result<Option<Plan>, Failure> {
     let areas: Vec<Vec<ExPolygon>> = (0..heights.len()).map(on).collect();
     let there = |layer: &usize| !areas[*layer].is_empty();
     let (Some(first), Some(last)) = (
@@ -249,7 +253,7 @@ fn plan(
         return Ok(None);
     };
     let mut owed = Owed::default();
-    let mut plan: Vec<Option<Vec<Pass>>> = vec![None; heights.len()];
+    let mut plan: Plan = vec![None; heights.len()];
     // Never the first layer, which has to hold on to the bed.
     for layer in first.max(1)..=last {
         if areas[layer].is_empty() {

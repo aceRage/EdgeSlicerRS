@@ -476,7 +476,7 @@ pub(crate) fn part_out(
         // And what is laid in thinner layers, with where in its layer.
         let mut thinner: BTreeMap<usize, Taken> = BTreeMap::new();
         let mut lies: BTreeMap<usize, Vec<Option<Rise>>> = BTreeMap::new();
-        for index in 0..layers.len() {
+        for (index, height) in heights.iter().copied().enumerate().take(layers.len()) {
             let passes = |filament: usize| sublayers.at(regions, key, filament, index);
             let walls = &mut slots.walls_by[slot][index];
             let fills = &mut slots.fills_by[slot][index];
@@ -489,7 +489,6 @@ pub(crate) fn part_out(
                 let filament = match passes(into[at]) {
                     Some([whole]) => whole.filament,
                     Some(passes) => {
-                        let height = heights[index];
                         for (order, (pass, (filament, rise))) in
                             passes.iter().zip(rises_of(passes)).enumerate()
                         {
@@ -533,7 +532,7 @@ pub(crate) fn part_out(
                 // All the walls of an island a pass lays, as one island.
                 if let Some(passes) = theirs.iter().find_map(split) {
                     for (pass, (filament, rise)) in passes.iter().zip(rises_of(passes)) {
-                        let share = pass.height / heights[index];
+                        let share = pass.height / height;
                         let own: Vec<ExtrusionLoop> = (theirs.iter())
                             .filter(|line| split(line).is_some())
                             .map(|line| loop_in(line, share))
