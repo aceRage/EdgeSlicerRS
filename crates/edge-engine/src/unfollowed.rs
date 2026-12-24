@@ -122,15 +122,12 @@ const SILENT: &[Silent] = &[
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
     // Tool changes.
-    // ToolOrdering.cpp l.1617, GCode.cpp l.493: flushing for "Fast"; ours
-    // follows "Saving" alone. flush_multiplier_fast scales only the flush
-    // matrices the nozzle grouping weighs (`prepare_flush_matrices`, for
-    // `build_filament_group_context`), on printers of two extruders or a
-    // nozzle rack; not the tower's flushes nor the order of tools on a
-    // layer. That grouping is worked out here (`crate::grouping`), with it,
-    // but two-nozzle Bambu printers are still refused at the tower and the
-    // writer, so it stays said with "Fast". Measured: on the U1
-    // (mcbrim_test.3mf) the reference's G-code is the same with it at 3.
+    // PrintConfig.cpp `effective_prime_volume_mode`: "Fast" is "Default"
+    // but on printers with `support_fast_purge_mode`, and there flushes by
+    // `flush_multiplier_fast`: the first of them, followed on one nozzle
+    // (`Settings::flush_multiplier`). On two each nozzle has its own, which
+    // only the grouping of filaments weighs here; said there
+    // (`slow_flushes`).
     gate(
         "prime_volume_mode",
         Unless("Fast", "Default"),
@@ -430,6 +427,7 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
                 (settings.unnoted(other)).is_some_and(|value| off.first_on(value).is_some())
             })
         })
+        .filter(|silent| silent.key != "prime_volume_mode" || slow_flushes(settings))
         // Filled by `crate::nozzle_process` on nozzles of two sizes, and
         // followed there.
         .filter(|silent| !(by_nozzle && silent.key == "nozzle_region_values"))
@@ -449,6 +447,18 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
         .chain(leveling_note(settings))
         .chain(even_notes(settings, printing))
         .collect()
+}
+
+/// Whether the flushes of a printer that can flush fast are not multiplied
+/// by each nozzle's own `flush_multiplier_fast`: on two nozzles.
+fn slow_flushes(settings: &Settings) -> bool {
+    let entries = |key: &str| match settings.unnoted(key) {
+        Some(Value::One(text)) => vec![text.trim()],
+        Some(Value::Many(entries)) => entries.iter().map(|text| text.trim()).collect(),
+        None => Vec::new(),
+    };
+    matches!(entries("support_fast_purge_mode")[..], ["1" | "true", ..])
+        && entries("nozzle_diameter").len() > 1
 }
 
 /// A bed leveling tool that cannot be had, which the reference warns of
@@ -633,7 +643,8 @@ mod tests {
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
             r#"{"slicing_mode": "even_odd",
-                "prime_volume_mode": "Fast", "stabilizer_supports": "auto",
+                "prime_volume_mode": "Fast", "support_fast_purge_mode": "1",
+                "nozzle_diameter": ["0.4", "0.4"], "stabilizer_supports": "auto",
                 "mixed_filament_definitions": "1,2 first\nline and second"}"#,
         )
         .unwrap();
@@ -667,7 +678,14 @@ mod tests {
 
     #[test]
     fn what_is_about_more_filaments_than_one_waits_for_them() {
-        let one = Settings::from_json(r#"{"prime_volume_mode": "Fast"}"#).unwrap();
+        // Fast flushes on two nozzles; followed on one, and as "Default" on
+        // a printer without them.
+        let fast = |rest: &str| {
+            Settings::from_json(&format!(r#"{{"prime_volume_mode": "Fast"{rest}}}"#)).unwrap()
+        };
+        assert!(notes(&fast(""), 2).is_empty());
+        assert!(notes(&fast(r#", "support_fast_purge_mode": "1""#), 2).is_empty());
+        let one = fast(r#", "support_fast_purge_mode": "1", "nozzle_diameter": ["0.4", "0.4"]"#);
         assert!(notes(&one, 1).is_empty());
         // Two printing: tool changes are written.
         let said = notes(&one, 2);

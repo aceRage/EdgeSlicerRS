@@ -2211,14 +2211,8 @@ impl PrintSettings {
                 })
             },
             flush_volumes: {
-                // Some projects write the multiplier as a list of one;
-                // what cannot be read flushes nothing, as an empty matrix.
-                let multiplier = settings
-                    .floats("flush_multiplier")
-                    .ok()
-                    .flatten()
-                    .and_then(|values| values.first().copied().flatten())
-                    .unwrap_or(1.0);
+                // What cannot be read flushes nothing, as an empty matrix.
+                let multiplier = settings.flush_multiplier().unwrap_or(1.0);
                 settings
                     .floats("flush_volumes_matrix")
                     .ok()
