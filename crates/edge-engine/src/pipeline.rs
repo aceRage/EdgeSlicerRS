@@ -38,6 +38,8 @@ pub struct Timings {
     pub fill: Duration,
     /// Tool order, prime tower, skirt and brim.
     pub around: Duration,
+    /// Looking for paths that cross.
+    pub conflicts: Duration,
     /// Waiting at the end for the seams' measure, made beside the rest.
     pub seams_wait: Duration,
 }
@@ -296,6 +298,9 @@ pub struct Sliced {
     pub remarks: Vec<String>,
     /// What of the print to look at before it is printed.
     pub warnings: Vec<Warning>,
+    /// The lowest place where two things' lines cross, if any do. Such a
+    /// plate is not fit to print; whoever slices says so, or refuses it.
+    pub conflict: Option<crate::conflicts::Conflict>,
     /// The calibration sliced for, which the G-code changes from layer
     /// to layer.
     pub calibration: Option<crate::calib::CalibParams>,
@@ -680,9 +685,10 @@ fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f6
 /// `generate_support_material`, with the object's layers about its
 /// `center_offset`; TreeSupport.cpp and TreeSupport3D.cpp work in that
 /// frame). Each island of every layer, and each enforcer and blocker, goes
-/// with the object [`owner_of`] gives it: objects stood against one
-/// another, which this engine unites, are supported as the object their
-/// island starts in. With one object or none, the plate is one, about
+/// with the object it is a part of, told by `apart` where objects stand
+/// within one another's bounds and by [`owner_of`] elsewhere: objects stood
+/// against one another, which this engine unites, are supported as the one
+/// that has the most of their island. With one object or none, the plate is one, about
 /// `middle` when there is no object. On a raft the layers under the
 /// objects come first (`edge_support::generate_with`). `nozzles` are each
 /// object's, where the plate is printed from two sizes. With them, the
@@ -699,6 +705,7 @@ fn supports_by_object(
     groups: Vec<Vec<edge_support::PartGroup>>,
     raft: Option<&edge_support::Raft>,
     nozzles: &[edge_support::Nozzles],
+    apart: &crate::conflicts::Apart,
 ) -> Result<(edge_support::Supports, Vec<Vec<usize>>), edge_support::SupportError> {
     if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
@@ -720,25 +727,29 @@ fn supports_by_object(
         let lines_of = lines_of.collect();
         return Ok((made, lines_of));
     }
-    let split = |layers: &[&[ExPolygon]]| -> Vec<Vec<Vec<ExPolygon>>> {
-        let mut by: Vec<Vec<Vec<ExPolygon>>> = vec![vec![Vec::new(); layers.len()]; objects.len()];
-        for (index, layer) in layers.iter().enumerate() {
-            for island in layer.iter() {
-                if let Some(&first) = island.contour.points.first() {
-                    by[owner_of(objects, first)][index].push(island.clone());
+    let split =
+        |layers: &[&[ExPolygon]]| -> Result<Vec<Vec<Vec<ExPolygon>>>, edge_clip::ClipError> {
+            let mut by: Vec<Vec<Vec<ExPolygon>>> =
+                vec![vec![Vec::new(); layers.len()]; objects.len()];
+            for (index, layer) in layers.iter().enumerate() {
+                for island in layer.iter() {
+                    if let Some(&first) = island.contour.points.first() {
+                        let owner = apart.owner(island, index)?;
+                        let owner = owner.unwrap_or_else(|| owner_of(objects, first));
+                        by[owner][index].push(island.clone());
+                    }
                 }
             }
-        }
-        by
-    };
+            Ok(by)
+        };
     fn as_slices(layers: &[Vec<ExPolygon>]) -> Vec<&[ExPolygon]> {
         layers.iter().map(Vec::as_slice).collect()
     }
-    let own_outlines = split(outlines);
-    let own_enforcers = split(&as_slices(&annotations.enforcers));
-    let own_blockers = split(&as_slices(&annotations.blockers));
-    let own_blocking = split(&as_slices(&annotations.blocking_volumes));
-    let own_bridges = split(&as_slices(&annotations.bridges));
+    let own_outlines = split(outlines)?;
+    let own_enforcers = split(&as_slices(&annotations.enforcers))?;
+    let own_blockers = split(&as_slices(&annotations.blockers))?;
+    let own_blocking = split(&as_slices(&annotations.blocking_volumes))?;
+    let own_bridges = split(&as_slices(&annotations.bridges))?;
     let under = raft.map_or(0, edge_support::Raft::count);
     let mut supports = edge_support::Supports {
         lines: vec![Vec::new(); under + outlines.len()],
@@ -799,7 +810,7 @@ pub(crate) fn unite(
 /// by `hole`, in scaled units, either of which may be negative
 /// (PrintObjectSlice.cpp `_shrink_contour_holes`). A hole is grown by
 /// itself, as a solid piece, and taken out of the outline grown.
-fn shrink_contour_holes(
+pub(crate) fn shrink_contour_holes(
     contour: i64,
     hole: i64,
     regions: &[ExPolygon],
@@ -3475,6 +3486,31 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     heights.height_of(index)
                 })?;
         }
+        let cutting = crate::conflicts::Cutting {
+            places: places.to_vec(),
+            planes: planes.clone(),
+            closing_radius: scaled(closing_radius),
+            simplify,
+            largest_from: largest_from.clone(),
+            contour: if painted.is_empty() {
+                scaled(xy_contour)
+            } else {
+                0
+            },
+            hole: if painted.is_empty() {
+                scaled(xy_hole)
+            } else {
+                0
+            },
+            elephant_foot,
+            elephant_layers,
+            under: 0,
+        };
+        let apart = if support.enabled || raft.is_some() {
+            crate::conflicts::Apart::new(&cutting, bodies, &middles)?
+        } else {
+            Default::default()
+        };
         let (
             edge_support::Supports {
                 lines: mut supports,
@@ -3492,6 +3528,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             support_groups,
             raft.as_ref(),
             &nozzles,
+            &apart,
         )?;
         // What to look at before printing, by object, in the heights its
         // layers have over a raft.
@@ -3533,6 +3570,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             warnings
         };
+        let support_owner: Vec<Vec<usize>> = (support_lines_of.iter())
+            .map(|lines| {
+                let place = |at: &usize| places.get(*at).copied().unwrap_or(0);
+                lines.iter().map(place).collect()
+            })
+            .collect();
         let support_woven = crate::support_filaments::woven(&supports);
         let support_leans = crate::support_filaments::leaning(
             &supports,
@@ -4383,6 +4426,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             support_filament,
             support_leans,
             support_woven,
+            support_owner,
+            cutting,
             matching,
             support_islands,
             supports,
@@ -4416,6 +4461,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         })
     };
     let mut matching_notes;
+    let crossed;
+    let mut conflict_time;
     let ObjectStage {
         planes: _,
         heights,
@@ -4440,6 +4487,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut support_filament,
         support_leans,
         support_woven,
+        support_owner: _,
+        cutting: _,
         matching: _,
         support,
         infill,
@@ -4507,6 +4556,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 },
             )?
         };
+        let checking = Instant::now();
+        crossed = crate::conflicts::between(&stages, &bodies, &objects)?;
+        conflict_time = checking.elapsed();
         matching_notes =
             crate::support_matching::apply(&mut stages, &regions, sequence.is_some(), names)?;
         crate::layering::lay_together(stages)
@@ -6740,6 +6792,49 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         codes
     };
 
+    // Whether anything printed is laid through something else
+    // (`crate::conflicts`).
+    let checking = Instant::now();
+    let conflict = {
+        let walls = stages.iter().map(|stage| &stage.walls).collect();
+        let plate = crate::conflicts::Plate {
+            layers: &layers,
+            supports: &supports,
+            heights: &heights,
+            walls,
+        };
+        let on_tower = crate::conflicts::with_tower(&entries, &plate)?;
+        let name = |place: usize| -> String {
+            (instance_labels.get(place)).map_or_else(String::new, |label| label.name.clone())
+        };
+        // The tower comes first where both are on one layer.
+        let tower_top = on_tower.map(|(layer, _)| heights.top_of(layer));
+        match (crossed, on_tower) {
+            (Some(crossed), _) if tower_top.is_none_or(|top| crossed.top < top - 1e-4) => {
+                Some(crate::conflicts::Conflict {
+                    first: name(crossed.places.0),
+                    second: name(crossed.places.1),
+                    layer: 1
+                        + (0..layers.len())
+                            .take_while(|index| heights.top_of(*index) < crossed.top - 1e-3)
+                            .count(),
+                    height: crossed.top,
+                })
+            }
+            (_, Some((layer, at))) => Some(crate::conflicts::Conflict {
+                first: "WipeTower".into(),
+                second: name(match middles.is_empty() {
+                    true => 0,
+                    false => owner_of(&middles, at),
+                }),
+                layer: layer + 1,
+                height: heights.top_of(layer),
+            }),
+            _ => None,
+        }
+    };
+    conflict_time += checking.elapsed();
+
     let around_time = started.elapsed();
     let waiting = Instant::now();
     let measured = measuring.map(|measuring| {
@@ -6806,6 +6901,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         passes,
         remarks,
         warnings: crate::warnings::once_each(warnings),
+        conflict,
         calibration,
         timings: Timings {
             slice: slice_time,
@@ -6816,6 +6912,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             surfaces: classify_time,
             fill: infill_time - classify_time,
             around: around_time,
+            conflicts: conflict_time,
             seams_wait,
         },
         codes,
@@ -6915,6 +7012,11 @@ pub(crate) struct ObjectStage {
     /// The filament each support line is asked to be laid in, from 1, and
     /// 0 where any will do.
     pub(crate) support_filament: Vec<Vec<usize>>,
+    /// The object each support line holds up, by its place on the plate,
+    /// until filaments are matched.
+    pub(crate) support_owner: Vec<Vec<usize>>,
+    /// How the objects were cut.
+    pub(crate) cutting: crate::conflicts::Cutting,
     /// What lays those any will do for, on nozzles of two sizes.
     pub(crate) support_leans: Vec<Vec<Option<crate::support_filaments::Lean>>>,
     /// Which support lines are the body's stripes in woven layers.
@@ -6959,6 +7061,7 @@ impl ObjectStage {
             }
         }
         let under = raft.count();
+        self.cutting.under = under;
         let own = self.heights.all().len();
         self.heights = self.heights.over(raft.heights());
         self.rafts = vec![OverRaft {
@@ -9151,6 +9254,7 @@ mod tests {
             Vec::new(),
             None,
             &[],
+            &Default::default(),
         )
         .unwrap()
         .0

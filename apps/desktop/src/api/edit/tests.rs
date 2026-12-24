@@ -589,6 +589,36 @@ fn stl_project(session: &Arc<Session>, path: &str) -> u64 {
     project
 }
 
+/// Two objects in one another are sliced, and said to be wrong with the
+/// print (GLCanvas3D.cpp `_set_warning_notification`, `GCodeConflict`).
+#[test]
+fn objects_whose_paths_cross_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |gap: f32| {
+        boxes(
+            &dir.path().join(format!("pair{gap}.stl")),
+            &[
+                ([0.0; 3], [20.0, 20.0, 2.0]),
+                ([20.0 + gap, 5.0, 0.0], [20.0, 20.0, 2.0]),
+            ],
+        )
+    };
+    for (gap, crosses) in [(5.0, false), (-5.0, true)] {
+        let session = Arc::new(Session::new(None));
+        let project = stl_project(&session, &path(gap));
+        let object = ask(&session, "scene", json!({}))["objects"][0]["id"].clone();
+        edit(&session, json!({ "op": "split_objects", "object": object }));
+        sliced(&session, project, None);
+        let summary = ask(&session, "summary", json!({}));
+        let problems = summary["problems"].to_string();
+        assert_eq!(
+            problems.contains("Conflicts of G-code paths have been found at layer 1, z = 0."),
+            crosses,
+            "{problems}"
+        );
+    }
+}
+
 #[test]
 fn a_box_is_laid_on_a_face_and_slices_as_it_then_lies() {
     let dir = tempfile::tempdir().unwrap();
