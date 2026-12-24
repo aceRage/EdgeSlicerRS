@@ -815,7 +815,7 @@ mod tests {
     /// audit of 2026-11-16 (each judged from the reference's code).
     mod allowed {
         /// Said by another setting's note, or refused: brim ears, older
-        /// tree styles, support filaments, interlocking beams, two-nozzle
+        /// tree styles, support filaments, two-nozzle
         /// Bambu printers, adaptive bed mesh.
         pub const NOTED: &[&str] = &[
             "adaptive_bed_mesh_margin",
@@ -848,11 +848,6 @@ mod tests {
             "hotend_cooling_rate",
             "hotend_cooling_rate_on_rack",
             "hotend_heating_rate",
-            "interlocking_beam_layer_count",
-            "interlocking_beam_width",
-            "interlocking_boundary_avoidance",
-            "interlocking_depth",
-            "interlocking_orientation",
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
             "master_extruder_id",

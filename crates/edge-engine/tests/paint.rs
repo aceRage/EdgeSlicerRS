@@ -865,3 +865,39 @@ fn a_depth_in_walls_goes_by_the_widest_walls_of_the_object() {
     let (plain, by_widest) = (painted(&[]), painted(&[above]));
     assert!(by_widest > 1.2 * plain, "{by_widest} {plain}");
 }
+
+/// InterlockingGenerator.cpp: painted colour is keyed into what it is
+/// painted on by beams, on the object that asks for them alone and away
+/// from its bottom and top.
+#[test]
+fn painted_colour_is_keyed_by_beams_where_an_object_asks_for_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "cube.stl",
+        &[([125.0, 125.0, 0.0], [20.0, 20.0, 4.0])],
+    );
+    let walls = |own: &[(&str, &str)], set: &str| -> Vec<f64> {
+        let mut model = Model::open(&path).unwrap();
+        let object = model.objects()[0].id();
+        let own: Vec<_> = (own.iter())
+            .map(|(key, value)| ((*key).to_owned(), Some((*value).to_owned())))
+            .collect();
+        model.set_object_settings(None, object, &own).unwrap();
+        paint_far_side(&mut model, 0);
+        let mut by_layer = vec![0.0; 20];
+        for ((feature, tool, layer), long) in lines_in(model.place(None).unwrap(), set) {
+            if feature == "Outer wall" && tool == 2 {
+                by_layer[layer] += long;
+            }
+        }
+        by_layer
+    };
+    let plain = walls(&[], "{}");
+    let own = walls(&[("interlocking_beam", "1")], "{}");
+    assert_eq!(own, walls(&[], r#"{"interlocking_beam": "1"}"#));
+    for layer in [0, 1, 18, 19] {
+        assert!((own[layer] - plain[layer]).abs() < 0.5, "layer {layer}");
+    }
+    assert!(own[9] > 1.3 * plain[9], "{} {}", own[9], plain[9]);
+}

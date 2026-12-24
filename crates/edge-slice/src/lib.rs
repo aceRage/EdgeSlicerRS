@@ -9,6 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 mod circle_compensation;
 mod elephant_foot;
 mod flat;
+mod interlocking;
 mod polyholes;
 mod rings;
 
@@ -16,6 +17,7 @@ pub use circle_compensation::{
     Circle, CircleCompensation, Marked, approx_circle, auto_circle_compensation, compensation,
 };
 pub use elephant_foot::compensate_elephant_foot;
+pub use interlocking::{Beams, Side, interlock};
 pub use polyholes::{
     Margin, Polyholes, RoundHole, Share, create_polyholes, hole_to_polyholes, polyhole_edges,
     round_hole,

@@ -403,8 +403,10 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
         assert!(!listed(&plain, "unread", key), "{key} is not read");
     }
     // Never asked for: not followed, and still there to set.
-    for key in ["hollow_interior", "interlocking_beam"] {
-        assert!(listed(&plain, "unread", key), "{key} is read");
+    assert!(listed(&plain, "unread", "hollow_interior"));
+    // Followed, and what goes with it, while it is off too.
+    for key in ["interlocking_beam", "interlocking_depth"] {
+        assert!(!listed(&plain, "unread", key), "{key} is not read");
     }
     // Read, and followed: printing object by object has no note.
     assert!(!listed(&plain, "unread", "print_sequence"));

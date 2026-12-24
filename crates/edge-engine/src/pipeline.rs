@@ -1948,6 +1948,41 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 
         let paint_time = painting.elapsed();
 
+        // Beams that key an object's materials into each other, paint among
+        // them (`crate::interlocking`).
+        if let Some(beams) = crate::interlocking::asked(settings)? {
+            let of = |place: Option<usize>| {
+                let its = |body: &Body| {
+                    (body.object).or_else(|| body.part.map(|(at, _)| own[at].object)) == place
+                };
+                (bodies.iter().zip(&body_keys))
+                    .filter(|(body, _)| place.is_none() || its(body))
+                    .map(|(_, key)| *key)
+                    .collect()
+            };
+            let objects: Vec<crate::interlocking::Object> = match middles.is_empty() {
+                true => vec![crate::interlocking::Object {
+                    middle,
+                    keys: of(None),
+                }],
+                false => (places.iter())
+                    .zip(&middles)
+                    .map(|(place, (_, _, middle))| crate::interlocking::Object {
+                        middle: *middle,
+                        keys: of(Some(*place)),
+                    })
+                    .collect(),
+            };
+            crate::interlocking::lay(
+                &mut layers,
+                &beams,
+                &objects,
+                &|point| owner_of(&middles, point),
+                regions,
+                plate_settings,
+            )?;
+        }
+
         // Outlines and holes are made larger or smaller by what the profile
         // sets, to make up for a printer that prints them off size
         // (`xy_contour_compensation`, `xy_hole_compensation`;

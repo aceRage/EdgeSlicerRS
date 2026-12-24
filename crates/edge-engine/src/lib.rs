@@ -33,6 +33,7 @@ mod followed;
 mod grouping;
 mod holes;
 mod interface_temperature;
+mod interlocking;
 mod job;
 pub mod lay_on_face;
 mod layer_codes;

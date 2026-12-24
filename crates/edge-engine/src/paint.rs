@@ -103,12 +103,6 @@ pub(crate) fn settings(
     }
     let beam = painted && settings.flag("interlocking_beam")? == Some(true);
     let bounded = mode != depth::Mode::Unlimited;
-    if painted && beam {
-        notes.push(
-            "interlocking_beam \"1\": painted colours are not keyed into each other by beams"
-                .to_owned(),
-        );
-    }
     Ok(Asked {
         paint: PaintSettings {
             top,
@@ -660,7 +654,7 @@ mod tests {
         assert!(paint.small > edge_geom::scaled(0.3));
         assert!(!paint.gaps_filled);
         assert!(paint.depth.beam);
-        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes.is_empty(), "{notes:?}");
         // Unpainted, the beam is not even read.
         let (paint, notes) = read(r#"{"interlocking_beam": "1"}"#, false, false);
         assert!(!paint.depth.beam);

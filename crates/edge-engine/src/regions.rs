@@ -1227,7 +1227,14 @@ const LAYERING_FOLLOWED: [&str; 2] = ["layer_height", "precise_z_height"];
 /// PrintObject.cpp), and how fast its supports are laid as they are
 /// written (GCode.cpp `extrude_support`). The settings its supports are
 /// made by come with them ([`support_keys`]).
-const OBJECT_WIDE: [&str; 30] = [
+const OBJECT_WIDE: [&str; 36] = [
+    // How its materials are keyed into each other (`crate::interlocking`).
+    "interlocking_beam",
+    "interlocking_beam_layer_count",
+    "interlocking_beam_width",
+    "interlocking_boundary_avoidance",
+    "interlocking_depth",
+    "interlocking_orientation",
     // How deep the colours painted on it go (`crate::paint`).
     "mmu_segmented_region_interlocking_depth",
     "paint_depth_mm",
