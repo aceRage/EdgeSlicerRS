@@ -1832,6 +1832,25 @@ pub(crate) fn fill(
         }
         return Ok(notes);
     }
+    // Supports in the filament at hand are no one nozzle's (NozzleProcess.cpp
+    // `stamp_nozzle_line_widths`): only slabs tell the nozzles apart there.
+    if tools.one_size
+        && settings.flag("enable_support")? == Some(true)
+        && settings.integer("support_filament")?.unwrap_or(0) == 0
+    {
+        const KEY: &str = "support_line_width";
+        let plate = settings.text(KEY).unwrap_or("0");
+        for id in edits.ids() {
+            let own = edits.get(id).and_then(|own| own.text(KEY));
+            if own.is_some_and(|own| !same_text(own, plate)) {
+                notes.push(format!(
+                    "nozzle_process_edits: {KEY} of {id} is for supports in a filament chosen \
+                     for them (support_filament); supports in the filament at hand keep the \
+                     plate's"
+                ));
+            }
+        }
+    }
     fill_slots(settings, &sources, &filament_tools, &tools);
     for (array, values) in width_arrays(settings, &sources, &filament_tools, &tools) {
         settings.insert(array, Value::Many(values));

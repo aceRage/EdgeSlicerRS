@@ -1524,6 +1524,40 @@ pub(crate) fn contouring(
     }
 }
 
+/// The width of an object's support lines where a filament is chosen for
+/// them, on nozzles of one size, put in `overrides`: that of the filament's
+/// nozzle (`widths`, one for each filament), unless the object sets one,
+/// or sets the `line_width` that a width of 0 stands for (PrintObject.cpp
+/// `object_config_from_model_object`, NozzleProcess.cpp
+/// `stamp_nozzle_line_widths`). Supports in no filament of their own keep
+/// the plate's.
+pub(crate) fn support_width(
+    plate: &Settings,
+    widths: &[String],
+    object: Option<&crate::OwnObject>,
+    overrides: &mut BTreeMap<String, String>,
+) {
+    let set = |key: &str| {
+        (object.into_iter())
+            .flat_map(|object| object.settings.iter().rev())
+            .find(|(own, _)| own == key)
+            .map(|(_, value)| value.clone())
+    };
+    let ours = plate_text(plate, "support_line_width");
+    let follows_line = ours.as_deref().is_none_or(|own| same_value(own, "0"));
+    if set("support_line_width").is_some() || follows_line && set("line_width").is_some() {
+        return;
+    }
+    let filament = set("support_filament").or_else(|| plate_text(plate, "support_filament"));
+    let filament = filament.map_or(0, |filament| crate::features::number(&filament));
+    let width = filament.checked_sub(1).and_then(|at| widths.get(at));
+    if let Some(width) = width
+        && !ours.is_some_and(|own| same_value(&own, width))
+    {
+        overrides.insert("support_line_width".to_owned(), width.clone());
+    }
+}
+
 /// The plate's settings with an object's own brim laid over them, when it
 /// sets one that differs.
 pub(crate) fn object_brim(plate: &Settings, object: &crate::OwnObject) -> Option<Settings> {

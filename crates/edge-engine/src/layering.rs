@@ -93,6 +93,10 @@ pub(crate) struct PlateLayers<'a> {
     /// each object's walls, by its place.
     pub(crate) nozzles: &'a [BTreeMap<String, String>],
     pub(crate) walls: &'a [Vec<usize>],
+    /// The width of support lines from each filament's nozzle, where the
+    /// plate prints from nozzles of one size: those of two are laid by
+    /// `crate::support_nozzles`.
+    pub(crate) support_widths: &'a [String],
 }
 
 /// The plate's settings with an object's own laid over them: what its
@@ -534,6 +538,8 @@ pub(crate) fn settle(
         });
         let walls = plate.walls.get(place).map_or(&[][..], Vec::as_slice);
         crate::regions::contouring(plate.settings, plate.nozzles, theirs, walls, &mut overrides);
+        let widths = plate.support_widths;
+        crate::regions::support_width(plate.settings, widths, theirs, &mut overrides);
         if theirs.is_none() && turned.is_none() && overrides.is_empty() {
             continue;
         }
@@ -1410,6 +1416,7 @@ mod tests {
             heights,
             nozzles: &[],
             walls: &[],
+            support_widths: &[],
         }
     }
 

@@ -1319,7 +1319,26 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map_or(0.0, |(low, high)| f64::from(high[2] - low[2]))
         })
         .collect();
+    // A larger nozzle that takes several layers together does so object by
+    // object (`crate::slabs`). Asked over everything that prints, so the
+    // finest of these may be finer than the finest that lays walls.
+    let on_plate = {
+        let mut used: Vec<usize> = (printing(&settings, &own, &bodies, &painted).iter())
+            .flat_map(|one| one.filaments.iter().copied())
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        crate::nozzle_process::OnPlate {
+            used,
+            walls: wall_filaments(&settings, &own, &bodies, &painted),
+        }
+    };
+    let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
     let nozzles = crate::nozzle_process::filament_overrides(&settings)?.unwrap_or_default();
+    let support_widths = match two_nozzles {
+        true => None,
+        false => settings.texts("nozzle_support_line_width"),
+    };
     let walls_in: Vec<Vec<usize>> = (0..objects.len())
         .map(|place| {
             (bodies.iter())
@@ -1336,6 +1355,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             heights: &object_heights,
             nozzles: &nozzles,
             walls: &walls_in,
+            support_widths: support_widths.unwrap_or_default(),
         },
         &own,
     )?;
@@ -1390,21 +1410,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         regions.set_nozzles(nozzle);
     }
-    // A larger nozzle that takes several layers together does so object by
-    // object (`crate::slabs`). Asked over everything that prints, so the
-    // finest of these may be finer than the finest that lays walls.
-    let on_plate = {
-        let mut used: Vec<usize> = (printing(&settings, &own, &bodies, &painted).iter())
-            .flat_map(|one| one.filaments.iter().copied())
-            .collect();
-        used.sort_unstable();
-        used.dedup();
-        crate::nozzle_process::OnPlate {
-            used,
-            walls: wall_filaments(&settings, &own, &bodies, &painted),
-        }
-    };
-    let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
     // Supports in a filament chosen for them are laid at its nozzle's width
     // there (`crate::support_nozzles`), and ones matched to what they touch
     // must be ones its nozzle lays.

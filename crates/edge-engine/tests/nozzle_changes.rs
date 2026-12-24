@@ -20,6 +20,34 @@ fn two_blocks(dir: &Path) -> Model {
     two_rising(dir, 0.0)
 }
 
+/// Two parts of one object in filaments 1 and 2, each a slab that stands
+/// 4 mm up on one leg.
+fn two_tables(dir: &Path) -> Model {
+    in_two_filaments(dir, |left| {
+        // One closed outline, so that it stays one part.
+        let corners = [
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [16.0, 4.0],
+            [16.0, 6.0],
+            [0.0, 6.0],
+        ];
+        let at = |corner: usize, y: f32| [left + corners[corner][0], y, corners[corner][1]];
+        let mut soup = Vec::new();
+        for [a, b, c] in [[0, 1, 2], [0, 2, 5], [2, 3, 4], [2, 4, 5]] {
+            soup.push([at(a, 120.0), at(b, 120.0), at(c, 120.0)]);
+            soup.push([at(a, 132.0), at(c, 132.0), at(b, 132.0)]);
+        }
+        for from in 0..corners.len() {
+            let to = (from + 1) % corners.len();
+            soup.push([at(from, 120.0), at(from, 132.0), at(to, 132.0)]);
+            soup.push([at(from, 120.0), at(to, 132.0), at(to, 120.0)]);
+        }
+        soup
+    })
+}
+
 /// The same, each `rise` higher on its right than on its left.
 fn two_rising(dir: &Path, rise: f32) -> Model {
     in_two_filaments(dir, |left| {
@@ -247,6 +275,43 @@ fn an_objects_own_value_goes_before_its_nozzles() {
     model.set_object_settings(None, object, &own).unwrap();
     let (own, _) = slice(&model, plate, &[edit]);
     assert!(moves(&own) == moves(&none));
+}
+
+/// Supports in a filament chosen for them are as wide as its nozzle's
+/// process has them, unless the object sets a width; in no filament of
+/// their own they keep the plate's, and that is said.
+#[test]
+fn supports_are_as_wide_as_their_filaments_nozzle_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_tables(dir.path());
+    let plate = |filament: &str, width: &str| {
+        format!(
+            r#"{{"enable_support": "1", "support_type": "normal(auto)",
+                "support_filament": "{filament}", "support_line_width": "{width}"}}"#
+        )
+    };
+    let edit = "T2\nsupport_line_width = 0.6";
+    let (none, _) = slice(&model, &plate("2", "0.42"), &[]);
+    let (wide, _) = slice(&model, &plate("2", "0.6"), &[]);
+    let (own, notes) = slice(&model, &plate("2", "0.42"), &[edit]);
+    assert!(none.contains(";TYPE:Support") && moves(&none) != moves(&wide));
+    assert!(moves(&own) == moves(&wide));
+    assert!(notes.is_empty(), "{notes:?}");
+
+    let (none, _) = slice(&model, &plate("0", "0.42"), &[]);
+    let (at_hand, notes) = slice(&model, &plate("0", "0.42"), &[edit]);
+    assert!(moves(&at_hand) == moves(&none));
+    assert!(
+        notes.len() == 1 && notes[0].contains("support_line_width of T2"),
+        "{notes:?}"
+    );
+
+    let object = model.objects()[0].id();
+    let set = [("support_line_width".to_owned(), Some("0.42".to_owned()))];
+    model.set_object_settings(None, object, &set).unwrap();
+    let (none, _) = slice(&model, &plate("2", "0.42"), &[]);
+    let (kept, _) = slice(&model, &plate("2", "0.42"), &[edit]);
+    assert!(moves(&kept) == moves(&none));
 }
 
 /// Changes that say what the plate says already change nothing.
