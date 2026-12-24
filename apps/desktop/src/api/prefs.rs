@@ -255,9 +255,9 @@ pub static GENERAL: [(&str, &[Pref]); 5] = [
     ),
 ];
 
-/// "Extras": the reference's Project and Cost groups, as far as they are
+/// "Extras": the reference's Project, Slicing and Cost groups, as far as they are
 /// built.
-pub static EXTRAS: [(&str, &[Pref]); 2] = [
+pub static EXTRAS: [(&str, &[Pref]); 3] = [
     (
         "Project",
         &[
@@ -283,6 +283,16 @@ pub static EXTRAS: [(&str, &[Pref]); 2] = [
         ],
     ),
     (
+        "Slicing",
+        // Preferences.cpp l.2950.
+        &[flag(
+            VIBRATES,
+            "Warn when infill can make the printer vibrate",
+            "After slicing, show a notice when Gyroid, Honeycomb or 3D Honeycomb sparse infill prints at 10000 mm/s² or more, which can make the printer vibrate and get noisy. It is advice only and never stops a slice or a print.",
+            true,
+        )],
+    ),
+    (
         "Cost",
         // Preferences.cpp l.3022. A plate sliced already keeps the file it has;
         // the next slice goes by it.
@@ -294,6 +304,10 @@ pub static EXTRAS: [(&str, &[Pref]); 2] = [
         )],
     ),
 ];
+
+/// Whether infill that makes the printer vibrate is warned of
+/// (InfillVibration.hpp `INFILL_VIBRATION_WARN_CONFIG_KEY`).
+pub(super) const VIBRATES: &str = "warn_infill_vibration";
 
 /// Whether G-code says what its filament costs (Print.cpp
 /// `set_gcode_filament_prices`).

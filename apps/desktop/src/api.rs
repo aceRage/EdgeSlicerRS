@@ -1443,7 +1443,8 @@ impl Session {
             }
             "summary" => {
                 let (done, plate) = self.done(args)?;
-                Ok(summary(&done, plate))
+                let vibrates = prefs::on(&lock(&self.state).store.data.prefs, prefs::VIBRATES);
+                Ok(summary(&done, plate, vibrates))
             }
             "layer" => {
                 let index = whole(args, "index")? as usize;
@@ -2429,7 +2430,7 @@ pub(crate) fn filament_of(sliced: &edge_engine::Sliced, slot: usize) -> usize {
     edge_engine::Names::new(sliced.tools.as_deref()).of(slot)
 }
 
-fn summary(done: &Done, plate: Option<u32>) -> Value {
+fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
     let sliced = &done.sliced;
     let print = &sliced.print;
     // The features in the print, without copying a line of it.
@@ -2540,10 +2541,18 @@ fn summary(done: &Done, plate: Option<u32>) -> Value {
         .iter()
         .map(|remark| sentence(remark))
         .collect();
-    // The reference's window finds this out and does not show it; its remote
-    // slicing tells it. It is so of most PLA on a warm bed.
-    if let Ok(gcode) = &done.gcode {
-        remarks.extend((gcode.warnings.iter()).map(|warning| warning.said_in(&i18n::tr)));
+    for warning in done.gcode.iter().flat_map(|gcode| &gcode.warnings) {
+        let said = warning.said_in(&i18n::tr);
+        match warning {
+            // Shown unless Preferences has it off (InfillVibration.cpp
+            // `slicing_warning_switched_off`).
+            edge_engine::Warning::Vibrates(_) if vibrates => problems.push(said),
+            edge_engine::Warning::Vibrates(_) => {}
+            // The reference's window finds the others out and does not show
+            // them; its remote slicing tells them. It is so of most PLA on a
+            // warm bed.
+            _ => remarks.push(said),
+        }
     }
     match &done.bed_type {
         BedType::Settled => {}

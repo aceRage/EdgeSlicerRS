@@ -352,6 +352,8 @@ Window	GUI/MainFrame.cpp:4321 (wxWidgets' own title of macOS's Window menu)
 World	GUI/Gizmos/GizmoObjectManipulation.cpp:849
 X-Ray	GUI/MainFrame.cpp:3864
 Your own filament prices and machine rates, over the presets' values	GUI/MainFrame.cpp:3949
+Warn when infill can make the printer vibrate	GUI/Preferences.cpp:2950
+After slicing, show a notice when Gyroid, Honeycomb or 3D Honeycomb sparse infill prints at 10000 mm/s² or more, which can make the printer vibrate and get noisy. It is advice only and never stops a slice or a print.	GUI/Preferences.cpp:2951
 Include costs in exported G-code	GUI/Preferences.cpp:3021
 Write your costs into G-code you export or send to a printer, and into the settings of an exported 3MF with G-code: the filament prices (the "; filament cost" and "; total filament cost" lines, filament_cost) and the machine rate (time_cost). Off by default, so a file you share does not tell anyone what you pay for filament or charge per hour; the rest of the file is the same either way. With it off, the cost of a G-code opened on its own reads "not in file"; projects and sliced plates still show their cost here.	GUI/Preferences.cpp:3022
 will fuse this clearance shut. Keep it below	GUI/Gizmos/GLGizmoCut.cpp:7739

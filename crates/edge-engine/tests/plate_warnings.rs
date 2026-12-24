@@ -248,6 +248,47 @@ fn a_tower_and_layers_need_the_filaments_count_right() {
 }
 
 #[test]
+fn infill_of_short_turns_laid_fast_is_said() {
+    let said = |set: &str| -> Vec<String> {
+        let made = (sliced(&blocks(false), set).unwrap())
+            .gcode("1970-01-01 at 00:00:01 UTC")
+            .unwrap();
+        (made.warnings.iter())
+            .filter(|warning| matches!(warning, Warning::Vibrates(_)))
+            .map(ToString::to_string)
+            .collect()
+    };
+    let with = |pattern: &str, more: &str| {
+        said(&format!(
+            r#"{{"sparse_infill_pattern": "{pattern}", "default_acceleration": "12000"{more}}}"#
+        ))
+    };
+    let at = |acceleration: &str| format!(r#", "sparse_infill_acceleration": "{acceleration}""#);
+    // A share is of the usual one.
+    assert_eq!(
+        with("gyroid", &at("100%")),
+        [
+            "Gyroid infill at 12000 mm/s² can make the printer vibrate and get noisy. Set the \
+             sparse infill acceleration below 10000 mm/s², or use the Cross Hatch pattern."
+        ]
+    );
+    let first = |pattern| with(pattern, &at("10000")).join("");
+    assert!(first("honeycomb").starts_with("Honeycomb infill at 10000 mm/s"));
+    assert!(first("3dhoneycomb").starts_with("3D Honeycomb infill at 10000 mm/s"));
+    // Slower, another pattern, or none laid.
+    assert!(with("gyroid", &at("9999")).is_empty());
+    assert!(with("crosshatch", &at("12000")).is_empty());
+    let none = format!(r#"{}, "sparse_infill_density": "0%""#, at("12000"));
+    assert!(with("gyroid", &none).is_empty());
+    // The machine's limit is what is in force.
+    let held = format!(
+        r#"{}, "machine_max_acceleration_extruding": ["8000", "8000"]"#,
+        at("12000")
+    );
+    assert!(with("gyroid", &held).is_empty());
+}
+
+#[test]
 fn getting_ready_counts_in_the_time_said_not_in_the_file() {
     let timed = |set: &str| {
         let made = (sliced(&blocks(false), set).unwrap())
