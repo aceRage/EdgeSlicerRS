@@ -167,9 +167,9 @@ const Menu = (() => {
     const path = await pick('gcode3mf', suggested);
     if (!path) return;
     const pictures = await slicedPictures(project, all);
-    const answer = await written('export_sliced', { project, all, path, pictures, crossing });
+    const answer = await written('export_sliced', { project, all, path, pictures, gcode_pictures: await gcodePictures({ project, all }), crossing });
     if (!answer) return;
-    say(`Saved ${answer.path} (${(answer.bytes / 1e6).toFixed(2)} MB).`);
+    say([`Saved ${answer.path} (${(answer.bytes / 1e6).toFixed(2)} MB).`, ...answer.notes].join(' '));
   }
 
   // The pictures of the plates a sliced file holds, drawn by the 3D view
@@ -181,6 +181,24 @@ const Menu = (() => {
     for (const one of plates.copies) numbers[one.copy] = one.number;
     const drawn = plates.all_plates.length ? plates.all_plates : [1];
     return scene && scene.platePictures ? scene.platePictures(drawn, numbers) : {};
+  }
+
+  // The preview pictures a printer's screen shows, for the G-code of the
+  // plate `which` names (or, with `all`, of each): drawn by the 3D view in
+  // the sizes the printer asks for. What could not be drawn is said by the
+  // call the G-code goes out by.
+  async function gcodePictures(which) {
+    const out = {};
+    const scene = stage();
+    try {
+      const { plates } = await call('gcode_pictures', which);
+      for (const { plate, sizes } of plates) {
+        out[plate] = scene && scene.gcodePictures ? scene.gcodePictures(plate, sizes) : {};
+      }
+    } catch (error) {
+      console.warn('no preview pictures', error);
+    }
+    return out;
   }
 
   // Bambu Connect's own page, in the system's browser, from the window
@@ -228,6 +246,7 @@ const Menu = (() => {
   }
   window.sendToBambuConnect = sendToBambuConnect;
   window.slicedPictures = slicedPictures;
+  window.gcodePictures = gcodePictures;
 
   // "Export Bambu 3MF..." (`open` false) and "Export && Open in Bambu
   // Studio..." (`open` true) (Plater.cpp `export_bambu_3mf`,

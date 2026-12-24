@@ -1228,9 +1228,10 @@ async function exportGcode() {
   if (!path) return;
   const exported = $('exported');
   try {
-    const written = await callOut('export', { project: project.id, plate: project.plate ?? undefined, path, crossing });
+    const which = { project: project.id, plate: project.plate ?? undefined };
+    const written = await callOut('export', { ...which, path, crossing, gcode_pictures: await window.gcodePictures(which) });
     if (!written) return;
-    exported.textContent = `Saved ${written.path} (${number(written.bytes / 1e6, 2)} MB).`;
+    exported.textContent = [`Saved ${written.path} (${number(written.bytes / 1e6, 2)} MB).`, ...written.notes].join(' ');
     exported.className = 'quiet';
   } catch (error) {
     exported.textContent = error.message;

@@ -3512,11 +3512,32 @@ and paint made with the desktop app's painting tools goes into the model
 (`Model::set_paint`) and is saved as the reference saves it.
 
 Not done in G-code: seams put by Precise Seam parts (read as helpers,
-not printed, with a note), preview pictures in the file (thumbnails). A
-setting that asks for one of these is listed as a
-note when the file is written. A template that needs a variable not
+not printed, with a note). A template that needs a variable not
 provided stops the export with the variable's name.
 
+- Preview pictures: the ones a printer's screen shows, in the G-code
+  itself, are those its preset asks for (`thumbnails`,
+  `thumbnails_format`), in the reference's blocks and place, right after
+  the header (`edge_engine::with_pictures`; GCode/Thumbnails.cpp): PNG,
+  JPG, QOI, ColPic and BTT_TFT. The shipped presets name the first four:
+  JPG on Creality's Ender-3 V2 Neo and Comgrow's T300; QOI on Prusa's
+  and CONSTRUCT3D's; ColPic on Elegoo's Neptune 3 and 4 and OrangeStorm
+  Giga and Qidi's 3 series; PNG on nearly all the others (the U1 48x48
+  and 300x300, the Centauri Carbon 144x144). The page's 3D view draws
+  them when the G-code leaves the desktop app, as "Export G-code file",
+  to a printer or inside a `.gcode.3mf`: the plate's objects from the
+  default view, as large as they go. They are put into the finished bytes
+  and change nothing else there. One that could not be drawn is said, and
+  so is a command line's file, which has none: the engine draws nothing,
+  and the reference's command line writes none either. A list that can't
+  be read stops the file, as in the reference. A Bambu Lab printer's
+  G-code has none, as the reference's. Not as the reference: a ColPic
+  picture larger than 512 is drawn smaller, where the reference cuts a
+  sheared piece out of it; the colour behind a ColPic picture is the
+  preset's where it names one ("200x200/COLPIC/#30394F"), which the
+  reference drops; past 1024 colours the nearest is taken, not the one
+  used most; and a BTT_TFT picture is ended wherever it stands in the
+  list.
 - Print time: with a printer profile the finished file is read back as a
   printer reads it and every move is planned with acceleration
   (`edge-time`). That time is the one in the file, the one progress
@@ -3703,8 +3724,6 @@ but moved the distance itself the balls swing back and forth instead of
 settling, and the support comes no further from the part). On `ledge` the reference holds up a 0.37 mm overhang round
 the frame that its own small-overhang rule drops on a plain block
 (`lip`, nothing in either); why was not found, and here it is dropped.
-
-Next: thumbnails.
 
 ## Comparing with the reference
 

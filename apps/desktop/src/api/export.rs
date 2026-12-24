@@ -17,7 +17,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{Done, Session, lock, shown};
+use super::{Done, Session, gcode_pictures::Drawn, lock, shown};
 
 /// The calls answered here.
 pub(super) const JSON: [&str; 5] = [
@@ -33,7 +33,7 @@ mod connect;
 pub(super) use connect::is_bambu;
 
 /// Bytes from base64, as a data URL's or bare.
-fn from_base64(text: &str) -> Result<Vec<u8>, String> {
+pub(super) fn from_base64(text: &str) -> Result<Vec<u8>, String> {
     let text = text.split_once(',').map_or(text, |(_, data)| data);
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let mut word = 0u32;
@@ -117,21 +117,32 @@ impl SlicedProject {
         (&self.file, &self.name, self.plate)
     }
 
-    /// Writes the sliced file to `path` with `saving`'s settings.
+    /// Writes the sliced file to `path` with `saving`'s settings, with
+    /// `drawn` in the G-code of each plate whose printer asks for it there,
+    /// and says what is missing of those.
     pub(super) fn write(
         &self,
         path: &Path,
         saving: edge_engine::Saving,
         all: bool,
         pictures: BTreeMap<u32, edge_engine::Pictures>,
-    ) -> Result<edge_engine::Saved, String> {
-        let mut parts = Vec::new();
+        drawn: &Drawn,
+    ) -> Result<(edge_engine::Saved, Vec<String>), String> {
+        let mut texts = Vec::new();
+        let mut notes = Vec::new();
         for (id, done) in &self.slices {
+            let (text, said) = drawn.put(done, Some(*id))?;
+            texts.push(text);
+            notes.extend(said);
+        }
+        notes.dedup();
+        let mut parts = Vec::new();
+        for ((id, done), text) in self.slices.iter().zip(&texts) {
             let gcode = done.gcode.as_ref().map_err(String::clone)?;
             parts.push(edge_engine::sliced_file::PlateSlice {
                 plate: *id,
                 sliced: &done.sliced,
-                gcode: &gcode.text,
+                gcode: text,
                 seconds: gcode.summary.seconds,
                 first_layer_seconds: gcode.summary.first_layer_seconds,
                 printer_model_id: self.model_id.clone(),
@@ -144,9 +155,10 @@ impl SlicedProject {
         };
         let mut model = self.file.model.clone();
         model.set_inside(self.choices.inside.clone());
-        model
+        let saved = model
             .save_sliced(path, &saving, &parts, shown_plate, pictures)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok((saved, notes))
     }
 }
 
@@ -256,7 +268,7 @@ impl Session {
     /// it), with `pictures` the page drew. Not over a file that is there
     /// unless `replace` (the save dialog asked); else `{ exists, path }`.
     /// With `suggest: true` only `{ suggested }`, the name the dialog
-    /// offers. Answers `{ path, bytes, entries }`.
+    /// offers. Answers `{ path, bytes, entries, notes }`.
     fn export_sliced(&self, args: &Value) -> Result<Value, String> {
         let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
         if args
@@ -279,11 +291,12 @@ impl Session {
         let pictures = pictures(args)?;
         let ready = self.sliced_project(args, all)?;
         let saving = self.saving(&ready.choices, Some(&ready.file))?;
-        let saved = ready.write(&path, saving, all, pictures)?;
+        let (saved, notes) = ready.write(&path, saving, all, pictures, &Drawn::of(args)?)?;
         Ok(json!({
             "path": shown(&path),
             "bytes": saved.bytes,
             "entries": saved.entries,
+            "notes": notes,
         }))
     }
 

@@ -8173,9 +8173,24 @@ impl Sliced {
         Ok(rates)
     }
 
+    /// The preview pictures the settings ask for in the G-code, to be put
+    /// there with [`crate::with_pictures`] by whoever can draw them. None
+    /// for a Bambu Lab printer, whose file has its settings in their place
+    /// (GCode.cpp `_do_export`) and its pictures beside it in the
+    /// `.gcode.3mf`.
+    pub fn pictures_wanted(&self) -> Result<Vec<crate::PictureWanted>, String> {
+        if self.print.bambu {
+            return Ok(Vec::new());
+        }
+        crate::pictures_wanted(&self.settings)
+    }
+
     /// The print as G-code, with `produced_at` as the time in its first
     /// line. Nothing is returned for a print that would leave the bed.
     pub fn gcode(&self, produced_at: &str) -> Result<Gcode, Failure> {
+        // A list of pictures that can't be read stops the file, as in the
+        // reference.
+        self.pictures_wanted()?;
         // The layers over a raft, for what is laid by the settings of an
         // object that stands on one.
         let over_raft = |which: &dyn Fn(&OverRaft) -> bool| {

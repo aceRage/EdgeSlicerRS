@@ -421,9 +421,10 @@ $('send-form').addEventListener('submit', (event) => {
     const toDevice = $('send-device').checked;
     remembered.set('open_device_tab_post_upload', toDevice ? '1' : '0');
     const project = state.project;
+    const which = { project: project.id, plate: project.plate ?? undefined };
     const sent = await callOut('print_send', {
-      project: project.id,
-      plate: project.plate ?? undefined,
+      ...which,
+      gcode_pictures: await window.gcodePictures(which),
       name,
       start,
       options,
@@ -433,7 +434,7 @@ $('send-form').addEventListener('submit', (event) => {
     $('send-dialog').close('ok');
     hostsState.watching.add(sent.id);
     hostsState.queue = sent.queue;
-    say(`${start ? 'Uploading and printing' : 'Uploading'} ${name}…`);
+    say([`${start ? 'Uploading and printing' : 'Uploading'} ${name}…`, ...sent.notes].join(' '));
     watchQueue();
     if (toDevice) await selectTab('device');
     else await openQueue();

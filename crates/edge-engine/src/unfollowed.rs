@@ -894,8 +894,6 @@ mod tests {
             "support_chamber_temp_control",
             "thumb0",
             "thumb1",
-            "thumbnails",
-            "thumbnails_format",
             "time_cost",
             "unload_filaments_at_end",
             "upward_compatible_machine",

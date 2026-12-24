@@ -1127,6 +1127,19 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         for note in sliced.remarks.iter().chain(sliced.notes()) {
             println!("note: {note}");
         }
+        // The reference's command line writes none either; its window does.
+        let pictures = sliced.pictures_wanted()?;
+        if !pictures.is_empty() {
+            let sizes: Vec<String> = pictures
+                .iter()
+                .map(|picture| format!("{}x{}", picture.width, picture.height))
+                .collect();
+            println!(
+                "note: thumbnails: the printer's preview pictures ({}) are not in the G-code; the \
+                 command line has no 3D view to draw them with, the desktop app has",
+                sizes.join(", ")
+            );
+        }
         if let Some(out) = &args.gcode_3mf {
             // The model as it was sliced: arranged, when it was.
             let model = match arranged_model {

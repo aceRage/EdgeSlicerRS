@@ -23,6 +23,7 @@ mod emboss;
 mod export;
 mod filaments;
 mod flushing;
+mod gcode_pictures;
 mod layout;
 mod menu;
 mod mesh;
@@ -1431,13 +1432,14 @@ impl Session {
                 layer(&self.done(args)?.0.sliced, index)
             }
             "export" => {
-                let (done, _) = self.done(args)?;
-                let gcode = done.gcode.as_ref().map_err(String::clone)?;
+                let (done, plate) = self.done(args)?;
+                let (text, notes) = gcode_pictures::Drawn::of(args)?.put(&done, plate)?;
                 let path = Path::new(needed(args, "path")?);
                 // Whole or not at all.
-                menu::write_whole(path, &gcode.text)?;
-                Ok(json!({ "path": shown(path), "bytes": gcode.text.len() }))
+                menu::write_whole(path, &text)?;
+                Ok(json!({ "path": shown(path), "bytes": text.len(), "notes": notes }))
             }
+            name if gcode_pictures::JSON.contains(&name) => self.gcode_pictures(args),
             name if menu::JSON.contains(&name) => self.menu_json(name, args),
             name if export::JSON.contains(&name) => self.export_json(name, args),
             name if prefs::JSON.contains(&name) => self.prefs_json(name, args),

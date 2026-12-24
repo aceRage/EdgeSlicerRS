@@ -1225,6 +1225,93 @@
       return out;
     },
 
+    // The preview pictures of a plate's G-code, in `sizes` ([[width,
+    // height]]): the objects from the default view and as large as they
+    // go, with nothing behind them, smoothed (GLCanvas3D.cpp
+    // `render_thumbnail_framebuffer`, `render_thumbnail_internal`). By
+    // size ("48x48") as base64: four bytes a pixel, the top row first.
+    // The session makes the files of them.
+    gcodePictures(plate, sizes) {
+      const out = {};
+      const scene = this.scene;
+      if (!scene || !scene.data) return out;
+      const r = this.renderer;
+      const gl = r.gl;
+      const placings = scene.data.placings.filter((placing) => (placing.plate === plate || scene.plates.length <= 1) && placing.printable);
+      let box = null;
+      for (const placing of placings) if (placing.box) box = M.union(box, placing.box);
+      if (!box) return out;
+      // From the bed up, and a hundredth more all round.
+      box = [[box[0][0], box[0][1], 0], box[1]];
+      const more = M.scale(M.sub(box[1], box[0]), 0.01);
+      box = [M.sub(box[0], more), M.add(box[1], more)];
+      const samples = gl.getParameter(gl.MAX_SAMPLES) / 2;
+      // A frame to draw in, and how to be rid of it.
+      const framed = (width, height, many, deep) => {
+        const target = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+        const buffers = [[gl.RGBA8, gl.COLOR_ATTACHMENT0]];
+        if (deep) buffers.push([gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]);
+        const made = buffers.map(([kind, place]) => {
+          const buffer = gl.createRenderbuffer();
+          gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+          gl.renderbufferStorageMultisample(gl.RENDERBUFFER, many, kind, width, height);
+          gl.framebufferRenderbuffer(gl.FRAMEBUFFER, place, gl.RENDERBUFFER, buffer);
+          return buffer;
+        });
+        return { target, drop: () => { gl.deleteFramebuffer(target); made.forEach((buffer) => gl.deleteRenderbuffer(buffer)); } };
+      };
+      for (const [width, height] of sizes) {
+        const smooth = framed(width, height, samples, true);
+        const plain = framed(width, height, 0, false);
+        try {
+          const camera = new GL.Camera();
+          camera.perspective = false;
+          camera.viewport = [width, height];
+          camera.selectView('iso');
+          camera.zoomToBox(box, 1.025);
+          camera.sceneBox = box;
+          const frame = camera.matrices(box);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, smooth.target);
+          gl.viewport(0, 0, width, height);
+          gl.clearColor(0, 0, 0, 0);
+          gl.depthMask(true);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthFunc(gl.LEQUAL);
+          gl.disable(gl.BLEND);
+          for (const placing of placings) {
+            const mesh = scene.meshOf(placing.object);
+            if (!mesh) continue;
+            const parts = scene.data.objects[placing.object].part_list;
+            const ranges = parts ? parts.filter((part) => part.kind === 'part').map((part) => part.triangles) : [null];
+            for (const range of ranges) {
+              // Nothing under the bed, and the reference's own light
+              // (140/thumbnail.fs, `emission_factor`).
+              r.drawMesh(mesh, frame, placing.matrix, { palette: scene.palette, pass: 2, range, emission: 0.1, clip: [0, 0, -1, 0] });
+            }
+          }
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, smooth.target);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, plain.target);
+          gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, plain.target);
+          const pixels = new Uint8Array(width * height * 4);
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+          // The frame buffer is upside down to a picture.
+          const row = width * 4;
+          let text = '';
+          for (let y = height - 1; y >= 0; y -= 1) text += String.fromCharCode(...pixels.subarray(y * row, (y + 1) * row));
+          out[`${width}x${height}`] = btoa(text);
+        } finally {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          smooth.drop();
+          plain.drop();
+        }
+      }
+      this.frame();
+      return out;
+    },
+
     // The names of the objects on the plate shown, over them ("Show Labels").
     showLabels(frame) {
       const data = this.scene.data;

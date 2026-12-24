@@ -1245,6 +1245,7 @@ dependencies = [
  "edge-support",
  "edge-text",
  "edge-tower",
+ "flate2",
  "rayon",
  "rustc-hash",
 ]

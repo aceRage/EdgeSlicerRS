@@ -403,15 +403,15 @@ impl Session {
 
     /// "Upload" (`start` false) or "Upload and Print": the plate's G-code,
     /// the very bytes "Export G-code file" writes, put in the queue under
-    /// `name`. `{ id, queue }`.
+    /// `name`. `{ id, queue, notes }`.
     fn print_send(&self, args: &Value) -> Result<Value, String> {
         let name = needed(args, "name")?.trim().to_owned();
         if name.is_empty() {
             return Err("The file name is empty.".into());
         }
         let start = args.get("start").and_then(Value::as_bool).unwrap_or(false);
-        let (done, _) = self.done(args)?;
-        let gcode = done.gcode.as_ref().map_err(String::clone)?;
+        let (done, plate) = self.done(args)?;
+        let (text, notes) = super::gcode_pictures::Drawn::of(args)?.put(&done, plate)?;
         let printer = self
             .printer(args)?
             .ok_or("No printer is chosen for the project.")?;
@@ -458,7 +458,7 @@ impl Session {
         };
         let upload = Upload {
             name,
-            data: Arc::new(gcode.text.clone()),
+            data: Arc::new(text.into_owned()),
             start,
             options: Options {
                 timelapse: flag("timelapse"),
@@ -473,7 +473,7 @@ impl Session {
             },
         };
         let id = self.hosts.queue.add(host, &shown, &printer.name, upload);
-        Ok(json!({ "id": id, "queue": self.hosts.queue.listing() }))
+        Ok(json!({ "id": id, "queue": self.hosts.queue.listing(), "notes": notes }))
     }
 
     /// What the U1's toolheads hold, set against the plate's filaments:
