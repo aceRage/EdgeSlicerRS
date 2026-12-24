@@ -804,6 +804,9 @@ pub(crate) struct Region {
     /// The object it is of, where each has regions of its own
     /// ([`Regions::set_apart`]).
     home: Option<usize>,
+    /// The mixed filament it prints in, `filament` being the first of those it
+    /// is made of, whose nozzle its lines are worked out for (`crate::mixed`).
+    mixed: Option<usize>,
 }
 
 /// Every region of a plate with settings of its own, by key from
@@ -822,6 +825,8 @@ pub(crate) struct Regions {
     homes: BTreeMap<usize, BTreeSet<Option<usize>>>,
     /// Whether no two objects have a region together.
     apart: bool,
+    /// The plate's mixed filaments.
+    mixed: edge_config::mixed::Mixed,
 }
 
 /// The plate's settings with `pairs` laid over them, each kept a list
@@ -893,6 +898,7 @@ pub(crate) fn lay_over(
 impl Regions {
     /// The key of the region printed in `filament` with `overrides` over
     /// the plate's settings: the filament itself when there are none.
+    #[cfg(test)]
     pub(crate) fn key(
         &mut self,
         plate: &Settings,
@@ -912,16 +918,19 @@ impl Regions {
         object: Option<usize>,
     ) -> usize {
         let home = object.filter(|_| self.apart);
+        let mixed = self.mixed.row(filament).map(|_| filament);
+        let filament = self.first_of(filament);
         let nozzle = filament
             .checked_sub(1)
             .and_then(|index| self.nozzle.get(index))
             .filter(|nozzle| !nozzle.is_empty());
-        if overrides.is_empty() && nozzle.is_none() && home.is_none() {
+        if overrides.is_empty() && nozzle.is_none() && home.is_none() && mixed.is_none() {
             return filament;
         }
         if let Some(at) = (self.own.iter()).position(|region| {
             region.part_of.is_none()
                 && region.filament == filament
+                && region.mixed == mixed
                 && region.home == home
                 && region.overrides == *overrides
         }) {
@@ -934,6 +943,7 @@ impl Regions {
             settings: Arc::new(settings),
             part_of: None,
             home,
+            mixed,
         });
         BASE + self.own.len() - 1
     }
@@ -952,6 +962,7 @@ impl Regions {
         self.own.push(Region {
             filament,
             part_of: Some(key),
+            mixed: None,
             ..region
         });
         BASE + self.own.len() - 1
@@ -966,7 +977,9 @@ impl Regions {
     /// The filament of each feature of region `key`.
     pub(crate) fn features(&self, key: usize) -> Features {
         match self.own(key) {
-            Some(region) => Features::of(region.filament, &region.overrides),
+            Some(region) => {
+                Features::of(region.mixed.unwrap_or(region.filament), &region.overrides)
+            }
             None => Features::all_in(key),
         }
     }
@@ -986,6 +999,21 @@ impl Regions {
         self.nozzle = nozzle;
     }
 
+    /// Sets the plate's mixed filaments, before any region is made.
+    pub(crate) fn set_mixed(&mut self, mixed: edge_config::mixed::Mixed) {
+        self.mixed = mixed;
+    }
+
+    /// The loaded filament the lines of `filament` are worked out for: itself,
+    /// or the first of those a mixed one is made of.
+    pub(crate) fn first_of(&self, filament: usize) -> usize {
+        self.mixed
+            .made_of(filament)
+            .first()
+            .copied()
+            .unwrap_or(filament)
+    }
+
     /// Keeps objects apart, before any region is made: slabs are settled
     /// object by object (`crate::slabs`).
     pub(crate) fn set_apart(&mut self) {
@@ -995,6 +1023,16 @@ impl Regions {
     /// The object region `key` is of, where objects are kept apart.
     pub(crate) fn home(&self, key: usize) -> Option<usize> {
         self.own(key).and_then(|region| region.home)
+    }
+
+    /// Whether two regions' lines may be laid as one as far as mixed filaments
+    /// go: not those of two objects where one is in a gradient, whose turns go
+    /// by its own object's height (`crate::mixed::Turns::over`).
+    pub(crate) fn turn_alike(&self, a: usize, b: usize) -> bool {
+        let gradient = |key: usize| {
+            (self.features(key).used().iter()).any(|filament| self.mixed.is_gradient(*filament))
+        };
+        self.home(a) == self.home(b) || !(gradient(a) || gradient(b))
     }
 
     /// Whether filaments print with settings of their nozzle's own.
@@ -1121,7 +1159,7 @@ pub(crate) fn part_overrides(
         (object.filament, &object.settings),
         (volume.filament, &volume.settings),
     )
-    .within(filaments_in(plate));
+    .within(crate::mixed::numbers(plate));
     features.store(&mut overrides);
     (features.wall, overrides)
 }
@@ -1642,6 +1680,7 @@ pub(crate) fn wall_groups(
         used[a] == used[b]
             && !alone(a)
             && !alone(b)
+            && regions.turn_alike(keys[a], keys[b])
             && own.outer_wall() == other.outer_wall()
             && (regions.share_an_object(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))
@@ -1740,7 +1779,7 @@ pub(crate) fn lay_over_parts(
 ) -> Result<(), crate::Failure> {
     use crate::PartKind;
     use rayon::prelude::*;
-    let count = filaments_in(plate);
+    let count = crate::mixed::numbers(plate);
     for (at, object) in own.iter().enumerate() {
         let modifiers: Vec<&crate::OwnVolume> = (object.volumes.iter())
             .filter(|volume| volume.kind == PartKind::Modifier)

@@ -1,0 +1,331 @@
+//! Mixed filaments in a print ([`edge_config::mixed`]): two or more loaded
+//! filaments laid in turns, a whole layer at a time, that look like one.
+//!
+//! What prints in a mixed filament is worked out as one region, with the
+//! nozzle of the first filament it is made of, and each layer's lines are
+//! given to the loaded filament whose turn it is once they are made
+//! ([`crate::features::part_out`]). The tool order, the flushing, the prime
+//! tower, the times and the amounts then come of them as of any filament's.
+//!
+//! What is painted in one is given over sooner, patch by patch: a patch
+//! counts its layers from where it begins (PrintObjectSlice.cpp
+//! `apply_mm_segmentation`, `mixed_filament_region_collapse`).
+
+use std::collections::BTreeMap;
+
+use edge_clip::ClipError;
+use edge_config::mixed::{Mixed, Place, Turns as Taking, Way};
+use edge_config::{ConfigError, Settings};
+use edge_geom::ExPolygon;
+use edge_paint::Share;
+
+/// The highest number a filament of the plate has, a mixed one's included.
+pub(crate) fn numbers(plate: &Settings) -> usize {
+    let loaded = crate::regions::filaments_in(plate);
+    Mixed::read(plate).map_or(loaded, |mixed| mixed.count().max(loaded))
+}
+
+/// The loaded filaments that `filaments` are laid in, each once, lowest first.
+pub(crate) fn loaded_of(
+    plate: &Settings,
+    filaments: impl IntoIterator<Item = usize>,
+) -> Vec<usize> {
+    let mixed = Mixed::read(plate).unwrap_or_default();
+    let mut loaded: Vec<usize> = (filaments.into_iter())
+        .flat_map(|filament| mixed.made_of(filament))
+        .collect();
+    loaded.sort_unstable();
+    loaded.dedup();
+    loaded
+}
+
+/// Which loaded filament each line of an object's layers is laid in.
+pub(crate) struct Turns<'a> {
+    mixed: &'a Mixed,
+    places: Vec<Place>,
+    /// The filaments of a gradient's layers, by its number and the object.
+    gradients: BTreeMap<(usize, Option<usize>), Vec<usize>>,
+}
+
+impl<'a> Turns<'a> {
+    /// For layers as high as `heights`, each printed at `tops`.
+    pub(crate) fn new(mixed: &'a Mixed, tops: &[f64], heights: &[f64]) -> Self {
+        let places = (tops.iter().zip(heights).enumerate())
+            .map(|(layer, (print_z, height))| Place {
+                layer,
+                print_z: *print_z,
+                height: *height,
+            })
+            .collect();
+        Self {
+            mixed,
+            places,
+            gradients: BTreeMap::new(),
+        }
+    }
+
+    /// Takes a gradient over the layers of `object`, which has `count` of them.
+    pub(crate) fn over(&mut self, filament: usize, object: Option<usize>, count: usize) {
+        let heights: Vec<f64> = (self.places.iter().take(count))
+            .map(|place| place.height)
+            .collect();
+        if let Some(layers) = self.mixed.over_layers(filament, &heights) {
+            self.gradients.insert((filament, object), layers);
+        }
+    }
+
+    /// Said where the layers are too thick for a pair laid by height
+    /// (`mixed_filament_gradient_mode`) to come near the mix asked for: the
+    /// reference prints it so without a word.
+    pub(crate) fn lopsided(&self, filament: usize) -> Option<String> {
+        let (asked, laid) = self.mixed.second_by_height(filament, &self.places)?;
+        ((asked - laid).abs() > 0.15).then(|| {
+            format!(
+                "{}: mixed_filament_gradient_mode lays it by height, and with layers this thick {:.0}% of them are in its second filament where {:.0}% are asked for",
+                called(self.mixed, filament),
+                laid * 100.0,
+                asked * 100.0
+            )
+        })
+    }
+
+    pub(crate) fn mixes(&self, filament: usize) -> bool {
+        self.mixed.row(filament).is_some()
+    }
+
+    fn gradient(&self, filament: usize, object: Option<usize>, layer: usize) -> Option<usize> {
+        let layers = self.gradients.get(&(filament, object))?;
+        layers.get(layer).or(layers.last()).copied()
+    }
+
+    /// The filament of what is not a wall, or of a wall that names a filament
+    /// of its own.
+    pub(crate) fn at(&self, filament: usize, object: Option<usize>, layer: usize) -> usize {
+        self.gradient(filament, object, layer)
+            .unwrap_or_else(|| self.mixed.at(filament, self.places[layer]))
+    }
+
+    /// The filament of the wall `depth` walls in, or of a fill, which goes with
+    /// the innermost wall.
+    pub(crate) fn at_wall(
+        &self,
+        filament: usize,
+        object: Option<usize>,
+        layer: usize,
+        depth: usize,
+    ) -> usize {
+        self.gradient(filament, object, layer)
+            .unwrap_or_else(|| self.mixed.at_wall(filament, self.places[layer], depth))
+    }
+}
+
+/// Gives what is painted in a mixed filament over to the loaded filament of
+/// each layer. A patch counts its layers from where it begins: the first layer
+/// that holds none of the same colour under it. A pattern with a group for each
+/// wall and a gradient are left for [`Turns`], which know the walls and the
+/// object's height.
+pub(crate) fn give_over(
+    mixed: &Mixed,
+    layers: &mut [Vec<Share>],
+    tops: &[f64],
+    heights: &[f64],
+) -> Result<(), ClipError> {
+    let mut below: BTreeMap<u8, Vec<(ExPolygon, usize)>> = BTreeMap::new();
+    for (layer, shares) in layers.iter_mut().enumerate() {
+        if !shares
+            .iter()
+            .any(|(colour, _)| mixed.row(usize::from(*colour)).is_some())
+        {
+            below.clear();
+            continue;
+        }
+        let mut next: BTreeMap<u8, Vec<(ExPolygon, usize)>> = BTreeMap::new();
+        let mut given: BTreeMap<u8, Vec<ExPolygon>> = BTreeMap::new();
+        let mut order: Vec<u8> = Vec::new();
+        for (colour, area) in std::mem::take(shares) {
+            let number = usize::from(colour);
+            let whole = mixed.row(number).is_none()
+                || mixed.is_grouped(number)
+                || mixed.is_gradient(number);
+            for patch in area {
+                let into = if whole {
+                    colour
+                } else {
+                    let mut start = layer;
+                    for (other, began) in below.get(&colour).into_iter().flatten() {
+                        if *began < start && overlap(other, &patch)? {
+                            start = *began;
+                        }
+                    }
+                    let place = Place {
+                        layer: layer - start,
+                        print_z: tops[layer],
+                        height: heights[layer],
+                    };
+                    next.entry(colour).or_default().push((patch.clone(), start));
+                    u8::try_from(mixed.at(number, place)).unwrap_or(colour)
+                };
+                if !order.contains(&into) {
+                    order.push(into);
+                }
+                given.entry(into).or_default().push(patch);
+            }
+        }
+        for colour in order {
+            let area = given.remove(&colour).unwrap_or_default();
+            shares.push((colour, edge_clip::union_ex(&area)?));
+        }
+        below = next;
+    }
+    Ok(())
+}
+
+fn overlap(a: &ExPolygon, b: &ExPolygon) -> Result<bool, ClipError> {
+    let (Some(one), Some(other)) = (reach(a), reach(b)) else {
+        return Ok(false);
+    };
+    if one.1.0 < other.0.0 || other.1.0 < one.0.0 || one.1.1 < other.0.1 || other.1.1 < one.0.1 {
+        return Ok(false);
+    }
+    let shared = edge_clip::intersection(std::slice::from_ref(a), std::slice::from_ref(b))?;
+    Ok(!shared.is_empty())
+}
+
+/// The corners of the box around an area.
+fn reach(area: &ExPolygon) -> Option<((i64, i64), (i64, i64))> {
+    let mut points = area.contour.points.iter();
+    let first = points.next()?;
+    let start = ((first.x, first.y), (first.x, first.y));
+    Some(points.fold(start, |(low, high), at| {
+        (
+            (low.0.min(at.x), low.1.min(at.y)),
+            (high.0.max(at.x), high.1.max(at.y)),
+        )
+    }))
+}
+
+/// How a mixed filament is named in what is said of it.
+pub(crate) fn called(mixed: &Mixed, number: usize) -> String {
+    let made: Vec<String> = (mixed.made_of(number).iter())
+        .map(usize::to_string)
+        .collect();
+    format!("mixed filament {number} (of {})", made.join(", "))
+}
+
+/// Refuses a mixed filament whose filaments are on nozzles of different sizes:
+/// its lines are worked out once, for one nozzle.
+pub(crate) fn refuse_sizes(
+    mixed: &Mixed,
+    used: &[usize],
+    size_of: impl Fn(usize) -> Option<f64>,
+) -> Result<(), crate::Failure> {
+    for number in used {
+        let number = *number;
+        let mut sizes: Vec<f64> = (mixed.made_of(number).into_iter())
+            .filter_map(&size_of)
+            .collect();
+        sizes.dedup();
+        if sizes.len() > 1 {
+            return Err(format!(
+                "{} is laid from nozzles of {} mm: its filaments have to be on nozzles of one \
+                 size; no G-code was written",
+                called(mixed, number),
+                sizes
+                    .iter()
+                    .map(f64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" and "),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// What of the mixed filaments in `used` isn't laid as the reference lays it
+/// yet, each said once with the setting that asks for it; `painted` are those
+/// something is painted in.
+pub(crate) fn notes(
+    settings: &Settings,
+    mixed: &Mixed,
+    used: &[usize],
+    painted: &[usize],
+) -> Result<Vec<String>, ConfigError> {
+    const WHOLE: &str = "that is not done yet, and whole layers are laid in turns";
+    let on = |key: &str| Ok::<_, ConfigError>(settings.flag(key)?.unwrap_or(false));
+    let shared = on("enable_mixed_color_sublayer")?;
+    let split = on("dithering_local_z_mode")?;
+    let split_parts = split && on("dithering_local_z_whole_objects")?;
+    let bias = on("mixed_filament_component_bias_enabled")?;
+    let inset = settings
+        .float("mixed_filament_surface_indentation")?
+        .unwrap_or(0.0);
+    let mut notes = Vec::new();
+    if !used.is_empty() && !mixed.dropped().is_empty() {
+        notes.push(format!(
+            "mixed_filament_definitions: {} of its rows can't be read or name filaments the project does not have, and are left out: mixed filaments after them have lower numbers",
+            mixed.dropped().len()
+        ));
+    }
+    for number in used {
+        let Some(row) = mixed.row(*number) else {
+            continue;
+        };
+        let name = called(mixed, *number);
+        let on_paint = painted.contains(number);
+        let gradient = mixed.is_gradient(*number);
+        let splits = match row.way {
+            Way::Whole => None,
+            Way::Shared if row.stops.is_empty() => Some((
+                "its row asks for a thinner layer of each filament in every layer (sm3)",
+                WHOLE,
+            )),
+            Way::Shared => Some((
+                "as a gradient of several colours it is split into a thinner layer of each filament",
+                WHOLE,
+            )),
+            Way::Split => Some(("its row asks for split layers (sm2)", WHOLE)),
+            Way::AsSet if split_parts || split && on_paint => {
+                Some(("dithering_local_z_mode splits its layers", WHOLE))
+            }
+            Way::AsSet if shared => Some((
+                "enable_mixed_color_sublayer lays a thinner layer of each filament in every layer",
+                WHOLE,
+            )),
+            Way::AsSet if gradient && on_paint => Some((
+                "a gradient that is painted on is laid in split layers",
+                WHOLE,
+            )),
+            Way::AsSet => None,
+        };
+        if let Some((what, instead)) = splits {
+            notes.push(format!("{name}: {what}; {instead}"));
+        }
+        if gradient && row.each_part {
+            notes.push(format!(
+                "{name}: its gradient goes over the height of each part (rp1); that is not done yet, and it goes over the object's"
+            ));
+        }
+        if row.turns == Taking::Picture {
+            notes.push(format!(
+                "{name}: its picture (ir) is not followed: its filaments are laid in turns"
+            ));
+        }
+        if bias && (row.inset_a != 0.0 || row.inset_b != 0.0) {
+            notes.push(format!(
+                "{name}: mixed_filament_component_bias_enabled moves the surface in where each filament is laid; that is not done yet, and it stays where it is"
+            ));
+        }
+        if inset != 0.0 {
+            notes.push(format!(
+                "{name}: mixed_filament_surface_indentation is not followed: the surface stays where it is"
+            ));
+        }
+    }
+    Ok(notes)
+}
+
+/// Reads the plate's mixed filaments.
+pub(crate) fn read(plate: &Settings) -> Result<Mixed, ConfigError> {
+    Mixed::read(plate)
+}

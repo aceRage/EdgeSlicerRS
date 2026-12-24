@@ -448,13 +448,26 @@ pub(crate) fn part_out(
     regions: &mut Regions,
     layers: &[edge_slice::LayerRegions],
     ironed: &[Vec<Vec<usize>>],
+    turns: &crate::mixed::Turns<'_>,
 ) {
     for slot in 0..slots.keys.len() {
         let key = slots.keys[slot];
         let features = regions.laid(key);
-        if features.one() {
+        let mixes = features
+            .used()
+            .iter()
+            .any(|filament| turns.mixes(*filament))
+            || ironed.get(slot).is_some_and(|layers| {
+                (layers.iter().flatten()).any(|filament| turns.mixes(*filament))
+            });
+        if features.one() && !mixes {
             continue;
         }
+        let home = regions.home(key);
+        // The filament the region's own slot is left with.
+        let stays = regions.first_of(features.wall);
+        // Fill goes with the innermost wall where each wall has its own turns.
+        let innermost = slots.stages[slot].walls.wall_loops.saturating_sub(1);
         let mut taken: BTreeMap<usize, Taken> = BTreeMap::new();
         for index in 0..layers.len() {
             let walls = &mut slots.walls_by[slot][index];
@@ -465,25 +478,41 @@ pub(crate) fn part_out(
                 .map_or(&[], Vec::as_slice);
             let into = filaments_of(&features, walls, fills, ironing);
             for (at, path) in std::mem::take(fills).into_iter().enumerate() {
-                if into[at] == features.wall {
+                let filament = turns.at_wall(into[at], home, index, innermost);
+                if filament == stays {
                     fills.push(path);
                 } else {
-                    layer_of(&mut taken, into[at], layers.len(), index)
+                    layer_of(&mut taken, filament, layers.len(), index)
                         .1
                         .push(path);
                 }
             }
-            if features.outer_wall() != features.wall {
-                let loops = std::mem::take(&mut walls.loops);
-                let islands = std::mem::take(&mut walls.islands);
-                let outer = |line: &ExtrusionLoop| features.wall_at(line.depth) != features.wall;
-                for island in islands {
-                    let theirs = &loops[island];
-                    if theirs.iter().any(outer) {
-                        let own = layer_of(&mut taken, features.outer_wall(), layers.len(), index);
-                        add_island(&mut own.0, theirs.iter().filter(|line| outer(line)));
+            if features.outer_wall() == features.wall && !turns.mixes(features.wall) {
+                continue;
+            }
+            // A wall in a filament of its own goes by the whole pattern.
+            let of = |line: &ExtrusionLoop| match features.wall_at(line.depth) {
+                own if own != features.wall => turns.at(own, home, index),
+                own => turns.at_wall(own, home, index, line.depth),
+            };
+            let loops = std::mem::take(&mut walls.loops);
+            let islands = std::mem::take(&mut walls.islands);
+            for island in islands {
+                let theirs = &loops[island];
+                let mut filaments: Vec<usize> = Vec::new();
+                for filament in theirs.iter().map(of) {
+                    if !filaments.contains(&filament) {
+                        filaments.push(filament);
                     }
-                    add_island(walls, theirs.iter().filter(|line| !outer(line)));
+                }
+                for filament in filaments {
+                    let lines = theirs.iter().filter(|line| of(line) == filament);
+                    if filament == stays {
+                        add_island(walls, lines);
+                    } else {
+                        let own = layer_of(&mut taken, filament, layers.len(), index);
+                        add_island(&mut own.0, lines);
+                    }
                 }
             }
         }

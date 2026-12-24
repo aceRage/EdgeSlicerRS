@@ -51,8 +51,9 @@ pub(crate) fn place(
     let Some(tools) = output_tools(settings, &used, remarks)? else {
         return Ok(None);
     };
+    let numbers = with_mixed(settings, &tools);
     renumber(settings, &tools);
-    renumber_loaded(loaded, &tools);
+    renumber_loaded(loaded, &numbers);
     Ok(Some(tools))
 }
 
@@ -139,6 +140,13 @@ fn used(loaded: &Loaded, settings: &Settings) -> Result<Vec<usize>, Failure> {
         used.extend(crate::features::brim_filament(settings, object, &brim));
     }
     let real = |filament: &usize| (1..=count).contains(filament);
+    // A mixed filament prints in those it is made of.
+    let mut used: BTreeSet<usize> = crate::mixed::loaded_of(settings, used)
+        .into_iter()
+        .collect();
+    let mut named: BTreeSet<usize> = crate::mixed::loaded_of(settings, named)
+        .into_iter()
+        .collect();
     named.retain(real);
     let named: Vec<usize> = named.into_iter().collect();
     let changes = crate::layer_codes::switches(
@@ -247,6 +255,16 @@ fn number_of(tools: &[usize], filament: usize) -> usize {
     }
 }
 
+/// `tools` with the mixed filaments after them, which stay the last in their
+/// order.
+fn with_mixed(settings: &Settings, tools: &[usize]) -> Vec<usize> {
+    let mixed = crate::mixed::numbers(settings) - crate::regions::filaments_in(settings);
+    let slots = slots(tools);
+    (tools.iter().copied())
+        .chain(slots..slots + mixed)
+        .collect()
+}
+
 /// How many tools the renumbered lists are for.
 fn slots(tools: &[usize]) -> usize {
     tools.iter().max().map_or(0, |most| most + 1)
@@ -307,6 +325,7 @@ pub(crate) fn renumber(settings: &mut Settings, tools: &[usize]) {
     let slots = slots(tools);
     let filament_of = |tool: usize| tools.iter().position(|own| *own == tool).unwrap_or(0);
     let sources: Vec<usize> = (0..slots).map(filament_of).collect();
+    let numbers = with_mixed(settings, tools);
     whole_lists(settings, filaments);
     let mut out = edge_config::filaments::reslot(settings, &sources, |filament| filament);
     // What the nozzles' processes gave each filament.
@@ -346,8 +365,14 @@ pub(crate) fn renumber(settings: &mut Settings, tools: &[usize]) {
     for key in KEYS.into_iter().chain(OTHERS).chain([TOWER]) {
         let named = settings.text(key).filter(|value| number(value) > 0);
         if let Some(value) = named.or(FIRST.contains(&key).then_some("1")) {
-            out.insert(key, Value::One(renumbered(tools, key, value)));
+            out.insert(key, Value::One(renumbered(&numbers, key, value)));
         }
+    }
+    if let Ok(mixed) = crate::mixed::read(settings)
+        && !mixed.rows().is_empty()
+    {
+        let (mixed, _) = mixed.moved(slots, |filament| Some(number_of(tools, filament)));
+        mixed.write(&mut out);
     }
     if let Some(order) = settings.text("toolchange_cyclic_order") {
         let order: Vec<String> = (order.split(','))

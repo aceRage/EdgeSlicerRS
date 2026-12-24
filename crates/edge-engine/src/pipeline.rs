@@ -1024,7 +1024,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .chain(
             (painted.iter())
                 .flat_map(|object| &object.facets)
-                .map(|facet| usize::from(facet.filament)),
+                .flat_map(|facet| {
+                    crate::mixed::loaded_of(&settings, [usize::from(facet.filament)])
+                }),
         )
         .collect();
     let (mut own_temperatures, unused) =
@@ -1047,6 +1049,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(|facet| usize::from(facet.filament))
                 .filter(|filament| *filament > 0),
         );
+        materials = crate::mixed::loaded_of(&settings, materials);
         materials.sort_unstable();
         materials.dedup();
         crate::spiral::refuse(&settings, copies, materials.len())?;
@@ -1333,6 +1336,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .flat_map(|object| &object.facets)
             .map(|facet| usize::from(facet.filament))
             .collect();
+        let painted = crate::mixed::loaded_of(&settings, painted);
         for (place, object) in mixed.objects.iter_mut().enumerate() {
             let of_it = |body: &&Body| body.object.unwrap_or(0) == place;
             let mut used: Vec<usize> = (bodies.iter().filter(of_it))
@@ -1367,6 +1371,26 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let all_bodies = bodies.len();
     let mut regions = crate::regions::Regions::default();
+    let mixed = crate::mixed::read(&settings)?;
+    regions.set_mixed(mixed.clone());
+    let mixed_used = mixed_in_use(&mixed, &settings, &own, &bodies, &painted);
+    let nozzle_sizes = crate::nozzle_process::filament_sizes(&settings)?;
+    crate::mixed::refuse_sizes(&mixed, &mixed_used, |filament| {
+        nozzle_sizes
+            .as_ref()?
+            .get(filament.checked_sub(1)?)
+            .copied()
+    })?;
+    let mixed_painted: Vec<usize> = (painted.iter().flat_map(|object| &object.facets))
+        .map(|facet| usize::from(facet.filament))
+        .filter(|filament| mixed_used.contains(filament))
+        .collect();
+    remarks.extend(crate::mixed::notes(
+        &settings,
+        &mixed,
+        &mixed_used,
+        &mixed_painted,
+    )?);
     // Nozzles of two sizes: each filament's regions print with its
     // nozzle's process (`crate::nozzle_process`).
     // Only where one of them prints: a nozzle of another size nothing on the
@@ -1421,6 +1445,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(move |filament| crate::support_nozzles::Span { filament, from, to })
         })
         .collect();
+    // A gradient goes over each object's own height.
+    if mixed_used.iter().any(|number| mixed.is_gradient(*number)) {
+        regions.set_apart();
+    }
     if two_nozzles {
         if support_asked {
             regions.set_apart();
@@ -1588,7 +1616,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 // Given no filament, it prints in the plate's.
                 None => {
                     let features = Features::of_plate(plate_settings)
-                        .within(crate::regions::filaments_in(plate_settings));
+                        .within(crate::mixed::numbers(plate_settings));
                     let mut overrides = Default::default();
                     features.store(&mut overrides);
                     regions.key_in(plate_settings, features.wall, &overrides, body.object)
@@ -1747,21 +1775,35 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     }
                     None => false,
                 };
+                // A mixed filament's patches are given over to those it is made
+                // of (`crate::mixed::give_over`).
                 let colours: std::collections::BTreeSet<usize> = (object.facets.iter())
                     .map(|facet| usize::from(facet.filament))
                     .filter(|colour| *colour > 0)
+                    .flat_map(|colour| mixed.made_of(colour).into_iter().chain([colour]))
                     .collect();
                 let mut becomes = std::collections::BTreeMap::new();
                 for colour in colours {
                     let theirs = features.painted(colour, own_sparse);
-                    if !features.one() || theirs != Features::all_in(colour) {
+                    let is_mixed = mixed.row(colour).is_some();
+                    if !features.one() || theirs != Features::all_in(colour) || is_mixed {
                         let mut overrides = Default::default();
                         theirs.store(&mut overrides);
-                        becomes.insert(colour, regions.key(plate_settings, colour, &overrides));
+                        // A gradient goes over its object's own layers.
+                        let home = object.object.filter(|_| mixed.is_gradient(colour));
+                        becomes.insert(
+                            colour,
+                            regions.key_in(plate_settings, colour, &overrides, home),
+                        );
                     }
                 }
                 weighed.push((from, becomes));
             }
+            let patch_by_patch = !mixed.is_empty()
+                && settings.flag("mixed_filament_region_collapse")? != Some(false);
+            let (tops, thick): (Vec<f64>, Vec<f64>) = (0..planes.len())
+                .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
+                .unzip();
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
@@ -1792,8 +1834,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             .map_err(|e| e.to_string())?,
                         ..paint
                     };
-                    edge_paint::segment(&outlines, &planes, &z, &facets, &paint)
-                        .map_err(|e| e.to_string())
+                    let mut shares = edge_paint::segment(&outlines, &planes, &z, &facets, &paint)
+                        .map_err(|e| e.to_string())?;
+                    if patch_by_patch {
+                        crate::mixed::give_over(&mixed, &mut shares, &tops, &thick)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Ok(shares)
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             layers
@@ -1969,9 +2016,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .flat_map(|key| regions.laid(*key).used())
                     .collect();
             }
-            own.sort_unstable();
-            own.dedup();
-            own
+            crate::mixed::loaded_of(settings, own)
         };
         let (switches, code_notes) =
             crate::layer_codes::switches(custom_gcode.as_ref(), settings, &object_filaments, names);
@@ -3546,6 +3591,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             regions.laid(keys[other]).fill() == regions.laid(keys[filament]).fill()
                                 && !slabs.takes_part(other)
                                 && !slabs.takes_part(filament)
+                                && regions.turn_alike(keys[other], keys[filament])
                                 && params_of(other, index, own_height)
                                     .map_err(|e| e.to_string())?
                                     == params
@@ -3784,7 +3830,29 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
         // What is not in the filament of its region's walls is taken out
-        // into slots of its own (`crate::features`).
+        // into slots of its own (`crate::features`), and what is in a mixed
+        // filament goes to the one whose turn each layer is (`crate::mixed`).
+        let (tops, thick): (Vec<f64>, Vec<f64>) = (0..layers.len())
+            .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
+            .unzip();
+        let mut turns = crate::mixed::Turns::new(&mixed, &tops, &thick);
+        size_notes.extend((mixed_used.iter()).filter_map(|number| turns.lopsided(*number)));
+        for number in mixed_used
+            .iter()
+            .filter(|number| mixed.is_gradient(**number))
+        {
+            let homes: BTreeSet<Option<usize>> =
+                keys.iter().map(|key| regions.home(*key)).collect();
+            for home in homes {
+                // As many layers as the object has anything on.
+                let count = (keys.iter().zip(&shares))
+                    .filter(|(key, _)| regions.home(**key) == home)
+                    .filter_map(|(_, layers)| layers.iter().rposition(|share| !share.is_empty()))
+                    .max()
+                    .map_or(layers.len(), |last| last + 1);
+                turns.over(*number, home, count);
+            }
+        }
         crate::features::part_out(
             &mut crate::features::Slots {
                 keys: &mut keys,
@@ -3798,6 +3866,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             regions,
             &layers,
             &ironed_in,
+            &turns,
         );
         // Z contouring: every layer's walls, top surfaces and ironing laid
         // at the height of the model's surface under them.
@@ -7217,7 +7286,7 @@ fn each_with_own<'a>(
 
 /// The filaments, from 1, that a body's walls, fill and surfaces print in.
 fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Vec<usize> {
-    body_features(plate, own, body).used()
+    crate::mixed::loaded_of(plate, body_features(plate, own, body).used())
 }
 
 /// The filaments, from 1, that lay walls on a plate: not those of a part
@@ -7298,9 +7367,45 @@ fn wall_filaments(
         all.extend(colours.map(|facet| usize::from(facet.filament)));
     }
     all.retain(|filament| *filament > 0);
-    all.sort_unstable();
-    all.dedup();
-    all
+    crate::mixed::loaded_of(plate, all)
+}
+
+/// The mixed filaments something on the plate is set to or painted in.
+fn mixed_in_use(
+    mixed: &edge_config::mixed::Mixed,
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> Vec<usize> {
+    if mixed.is_empty() {
+        return Vec::new();
+    }
+    // What a modifier or a height range names; the parts are among the bodies.
+    let inner = own.iter().flat_map(|object| {
+        let volumes = (object.volumes.iter())
+            .filter(|volume| volume.kind == edge_3mf::PartKind::Modifier)
+            .map(|volume| (volume.filament, &volume.settings));
+        let ranges = object.ranges.iter().map(|range| (None, &range.settings));
+        volumes.chain(ranges).flat_map(|(filament, settings)| {
+            let named = (settings.iter())
+                .filter(|(key, _)| {
+                    key == "extruder" || crate::features::KEYS.contains(&key.as_str())
+                })
+                .map(|(_, value)| crate::features::number(value));
+            filament.into_iter().chain(named).collect::<Vec<_>>()
+        })
+    });
+    let facets = painted.iter().flat_map(|object| &object.facets);
+    let mut used: Vec<usize> = (bodies.iter())
+        .flat_map(|body| body_features(plate, own, body).used())
+        .chain(inner)
+        .chain(facets.map(|facet| usize::from(facet.filament)))
+        .filter(|filament| mixed.row(*filament).is_some())
+        .collect();
+    used.sort_unstable();
+    used.dedup();
+    used
 }
 
 /// Whether anything on the plate prints from a nozzle whose process is not
@@ -7321,6 +7426,7 @@ fn prints_otherwise(
         .flat_map(|body| body_filaments(plate, own, body))
         .chain(painted)
         .chain(supports)
+        .flat_map(|filament| crate::mixed::loaded_of(plate, [filament]))
         .filter_map(|filament| nozzle.get(filament.checked_sub(1)?))
         .any(|own| !own.is_empty())
 }
@@ -7340,7 +7446,7 @@ pub(crate) fn body_features(plate: &Settings, own: &[crate::OwnObject], body: &B
         None if body.given => Features::all_in(body.filament),
         None => Features::of_plate(plate),
     };
-    features.within(crate::regions::filaments_in(plate))
+    features.within(crate::mixed::numbers(plate))
 }
 
 /// Everything of a plate that prints, with the height above its object's
@@ -7442,6 +7548,9 @@ fn printing(
         });
     }
     all.retain(|one| !one.filaments.is_empty());
+    for one in &mut all {
+        one.filaments = crate::mixed::loaded_of(plate, std::mem::take(&mut one.filaments));
+    }
     all
 }
 

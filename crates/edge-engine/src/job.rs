@@ -1,6 +1,8 @@
+use edge_config::mixed::{DEFINITIONS, Mixed};
 use edge_config::variants::{self, Flow};
 use edge_config::{Kind, Reads, Settings, Value};
 
+use crate::missing_filaments::Has;
 use crate::nozzle_set::NozzleFlows;
 use crate::{Failure, Loaded};
 
@@ -242,6 +244,15 @@ const FLUSH_KEYS: [&str; 3] = [
     "flush_multiplier",
 ];
 
+/// The project's mixed filaments, where any has a number: those set for the
+/// job, or the project's own.
+fn mixed_of(project: Option<&Settings>, overrides: &Overrides) -> Option<Mixed> {
+    let project = project?;
+    let text = (overrides.settings.text(DEFINITIONS)).or_else(|| project.text(DEFINITIONS))?;
+    let mixed = Mixed::parse(text, crate::missing_filaments::project_loads(project)?);
+    (!mixed.is_empty()).then_some(mixed)
+}
+
 /// What each preset inherits, as the reference names it in a project
 /// (PresetBundle.cpp `full_fff_config`): the process, each filament, the
 /// printer; "" for a vendor's own. None where no preset is chosen, or
@@ -295,7 +306,9 @@ pub fn prepare(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result
         Some((chosen, note)) => (chosen, Some(note.as_str())),
         None => (chosen, None),
     };
-    let described = (loaded.bodies.iter().map(|body| body.filament))
+    let most =
+        mixed_of(loaded.settings.as_ref(), overrides).map_or(usize::MAX, |mixed| mixed.loaded());
+    let described = (loaded.bodies.iter().map(|body| body.filament.min(most)))
         .chain([chosen.filaments.len()])
         .chain(loaded.settings.as_ref().map(edge_config::filaments::count))
         .max()
@@ -385,10 +398,25 @@ fn prepare_at(
     // has, before anything counts the filaments. A model that says nothing
     // of its filaments has as many as it prints in.
     let named = chosen.filaments.len();
-    let has = (project_settings.as_ref())
-        .and_then(crate::missing_filaments::project_has)
-        .map(|own| own.max(named));
-    let missing = has.map(|has| crate::missing_filaments::settle(&mut loaded, has));
+    // The project's mixed filaments are numbered after its own ones.
+    let mixed = mixed_of(project_settings.as_ref(), overrides);
+    if let Some(mixed) = mixed.as_ref().filter(|mixed| named > mixed.loaded()) {
+        return Err(format!(
+            "the project's mixed filaments are numbered after the {} it loads, and {named} \
+             filament presets were named: name no more than it has, or remove the mixed \
+             filaments; no G-code was written",
+            mixed.loaded()
+        )
+        .into());
+    }
+    let has = match (&mixed, &project_settings) {
+        (Some(mixed), _) => Some(Has::of(mixed.loaded(), mixed)),
+        (None, Some(project)) => {
+            crate::missing_filaments::project_loads(project).map(|own| Has::from(own.max(named)))
+        }
+        _ => None,
+    };
+    let missing = (has.as_ref()).map(|has| crate::missing_filaments::settle(&mut loaded, has));
     // The highest-numbered filament anything is printed in.
     let filaments = loaded
         .bodies
@@ -396,6 +424,8 @@ fn prepare_at(
         .map(|body| body.filament)
         .max()
         .unwrap_or(1);
+    // Every filament a mixed one can be made of is there with it.
+    let filaments = mixed.as_ref().map_or(filaments, Mixed::loaded);
     let mut remarks: Vec<String> = replaced.into_iter().map(str::to_owned).collect();
     remarks.extend(missing.unwrap_or_default());
     for kind in &loaded.unread_paint {
@@ -678,7 +708,7 @@ fn prepare_at(
             }
         }
     }
-    if let Some(has) = has {
+    if let Some(has) = &has {
         remarks.extend(crate::missing_filaments::said(&settings, &loaded, has));
         // Not where the settings are wanted to save or to show.
         if !overrides.as_set {

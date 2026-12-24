@@ -71,6 +71,9 @@ it at 28 degrees; a block 35 x 20 mm whose top climbs 7.6 degrees from 2 mm
 to 4 over its first 15 mm and is flat beyond; and a block 30 mm square with
 the wedge's top and a round hole 8 mm across down through it.
 
+badge is the cube with a band of its front side, 5 to 12 mm up, painted in
+filament 2, or in filament N with "paint=N", which may be a mixed one.
+
 counterbore is for counterbore_hole_bridging: a slab 8 mm tall of eight
 20 mm cells in two rows, each with a hole up through it that is wide for
 the first 3 mm and narrow above (a layer height that does not divide 3 mm
@@ -484,6 +487,27 @@ MESHES["inset"] = [box(120.5, 126, 0, 20, 20, 8), prism(circle(140.5, 136, 5, 64
 MESHES["enforced"] = MESHES["cylinder"]
 MESHES["blocked"] = [box(125.5, 126, 0, 20, 20, 20)]
 
+def banded(x, y, side, heights):
+    """A square post whose sides are cut at each of the heights."""
+    v = [(x + dx * side, y + dy * side, z) for z in heights for dx, dy in ((0, 0), (1, 0), (1, 1), (0, 1))]
+    t = [(0, 2, 1), (0, 3, 2)]
+    for row in range(len(heights) - 1):
+        for at in range(4):
+            a, b = 4 * row + at, 4 * row + (at + 1) % 4
+            t += [(a, b, b + 4), (a, b + 4, a + 4)]
+    top = 4 * (len(heights) - 1)
+    return v, t + [(top, top + 1, top + 2), (top, top + 2, top + 3)]
+
+MESHES["badge"] = [banded(125.5, 126, 20, (0, 5, 12, 20))]
+
+COLOUR_PAINT = {
+    "badge": lambda v, tri: all(v[i][1] == 126 and 5 <= v[i][2] <= 12 for i in tri),
+}
+
+def colour_code(filament):
+    """A whole triangle in a filament, as TriangleSelector.cpp serializes it."""
+    return "%X" % (filament << 2) if filament < 3 else "%XC" % (filament - 3)
+
 def side_angle(v, tri):
     """The angle about the post's middle of a triangle of its side, or None for its caps."""
     zs = [v[i][2] for i in tri]
@@ -511,9 +535,12 @@ out, source, shape = sys.argv[1:4]
 # back, and sets that for it; "second:=" sets nothing. An object is in
 # filament 1 unless "object:extruder=N"; "object:extruder=" gives it none, as
 # a shape with nothing set on it has none.
-changes, own, ranges, second = {}, {}, {}, None
+changes, own, ranges, second, colour = {}, {}, {}, None, 2
 for arg in sys.argv[4:]:
     head, _, value = arg.partition("=")
+    if head == "paint":
+        colour = int(value)
+        continue
     if head.startswith("object:"):
         own.setdefault("object", {})[head[7:]] = value
     elif head.startswith("second:"):
@@ -536,7 +563,9 @@ for index, (v, t) in enumerate(solids):
     xml.append('  </vertices><triangles>')
     paint = SEAM_PAINT.get(shape, lambda v, tri: "")
     supports = SUPPORT_PAINT.get(shape, lambda v, tri: "")
-    xml += ['   <triangle v1="%d" v2="%d" v3="%d"%s%s/>' % (tri + (
+    colours = COLOUR_PAINT.get(shape, lambda v, tri: False)
+    xml += ['   <triangle v1="%d" v2="%d" v3="%d"%s%s%s/>' % (tri + (
+        ' paint_color="%s"' % colour_code(colour) if colours(v, tri) else "",
         ' paint_seam="%s"' % paint(v, tri) if paint(v, tri) else "",
         ' paint_supports="%s"' % supports(v, tri) if supports(v, tri) else "")) for tri in t]
     xml.append('  </triangles></mesh></object>')

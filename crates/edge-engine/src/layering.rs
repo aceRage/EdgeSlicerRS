@@ -144,7 +144,7 @@ fn read_object(
                         (own.filament, &own.settings),
                         (volume.filament, &volume.settings),
                     )
-                    .within(crate::regions::filaments_in(plate.settings))
+                    .within(crate::mixed::numbers(plate.settings))
                     .used()
                 })
                 .collect();

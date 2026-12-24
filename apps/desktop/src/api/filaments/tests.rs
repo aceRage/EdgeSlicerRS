@@ -1033,3 +1033,43 @@ fn a_bambu_projects_packed_values_go_with_their_filament_and_come_back() {
     ask(&session, "redo", json!({ "project": id }));
     assert!(held() == after);
 }
+
+/// Mixed filaments are numbered after the loaded ones: what the process sets
+/// to one stays with it as filaments come and go, and goes with it.
+#[test]
+fn what_is_set_to_a_mixed_filament_stays_with_it() {
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let path = with_settings(dir.path(), |settings| {
+        let rows = "2,3,1,1,50,0;1,2,1,1,50,0";
+        settings.insert("mixed_filament_definitions".into(), json!(rows));
+    });
+    let id = open(&session, &path);
+    let project = |read: &dyn Fn(&super::super::Project) -> Value| {
+        let state = super::lock(&session.state);
+        read(&state.projects[0])
+    };
+    let count = project(&|own| json!(own.file.as_ref().unwrap().model.filament_count()));
+    let count = count.as_u64().unwrap() as usize;
+    // The walls in the first row, the fill in the second.
+    {
+        let mut state = super::lock(&session.state);
+        let over = &mut state.projects[0].choices.over;
+        over.insert("wall_filament".into(), (count + 1).to_string());
+        over.insert("sparse_infill_filament".into(), (count + 2).to_string());
+    }
+    let set = || {
+        project(&|own| {
+            let of = |key: &str| own.choices.over.get(key).cloned();
+            json!([of("wall_filament"), of("sparse_infill_filament")])
+        })
+    };
+    let of = |walls: usize, fill: usize| json!([walls.to_string(), fill.to_string()]);
+    filaments(&session, id, json!({ "op": "add" }));
+    assert_eq!(set(), of(count + 2, count + 3));
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(set(), of(count + 1, count + 2));
+    // The first row is made of the third filament, and goes with it.
+    filaments(&session, id, json!({ "op": "delete", "filament": 3 }));
+    assert_eq!(set(), json!([null, count.to_string()]));
+}

@@ -921,6 +921,16 @@ Working:
   where the reference fills both as one and contours all of it or none.
   Regions of two objects have their walls laid together only where they
   are written alike in everything, the reference never doing it.
+- Mixed filaments (`crates/edge-config/src/mixed.rs`, ported from
+  MixedFilament.cpp): two or more loaded filaments laid in turns so that
+  they look like one colour, numbered after the loaded ones. An object, a
+  part, a modifier, a feature or paint in one prints each whole layer in
+  the filament whose turn it is: by ratio, by a pattern (also wall by
+  wall), by height, or as a gradient over the object's height. Adding or
+  deleting a filament moves the rows and what prints in them. Not done yet,
+  and said in a note: layers split into thinner ones (sublayers, Local-Z),
+  pictures, component bias, surface indentation, a gradient over each part,
+  and supports in turns.
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and

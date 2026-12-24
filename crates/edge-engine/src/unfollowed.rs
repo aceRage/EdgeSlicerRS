@@ -171,27 +171,6 @@ const SILENT: &[Silent] = &[
     with("enable_pre_heating", Is("0"), "ooze_prevention", Is("0")).many(Many::Printing),
     // MultiAcePurge.cpp.
     silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
-    // Mixed (virtual) filaments: PrintApply.cpp l.1808-1831.
-    gate(
-        "mixed_filament_definitions",
-        Blank,
-        &[
-            "mixed_color_layer_height_a",
-            "mixed_color_layer_height_b",
-            "mixed_filament_advanced_dithering",
-            "mixed_filament_component_bias_enabled",
-            "mixed_filament_gradient_mode",
-            "mixed_filament_height_lower_bound",
-            "mixed_filament_height_upper_bound",
-            "mixed_filament_pointillism_line_gap",
-            "mixed_filament_pointillism_pixel_size",
-            "mixed_filament_region_collapse",
-            "mixed_filament_surface_indentation",
-            // MixedSublayer.cpp `mixed_sublayer_effective_method`: how a
-            // mixed filament's rows are split into sublayers.
-            "enable_mixed_color_sublayer",
-        ],
-    ),
     // EdgeSlicer's per-nozzle processes and nozzle rack (NozzleProcess.cpp,
     // ToolSlots.cpp); not in edge-config's lists of settings.
     gate(
@@ -613,7 +592,6 @@ mod tests {
         let off = Settings::from_json(
             r#"{"z_offset": "0.0", "filament_shrink": ["100", "100%"],
                 "bottom_layer_direction": "-3", "curved_tops_enabled": "false",
-                "mixed_filament_definitions": "\"\"",
                 "prime_volume_mode": "Saving"}"#,
         )
         .unwrap();
@@ -660,8 +638,7 @@ mod tests {
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
             r#"{"filament_shrink": ["100%", "98%"],
-                "prime_volume_mode": "Fast", "stabilizer_supports": "auto",
-                "mixed_filament_definitions": "1,2 first\nline and second"}"#,
+                "prime_volume_mode": "Fast", "stabilizer_supports": "auto first\nline and second"}"#,
         )
         .unwrap();
         let said = notes(&on, 2);
@@ -670,8 +647,7 @@ mod tests {
             [
                 "filament_shrink \"98%\": not followed; the print is made as if it were \"100%\"",
                 "prime_volume_mode \"Fast\": not followed; the print is made as if it were \"Default\"",
-                "mixed_filament_definitions \"1,2 first…\": not followed; the print is made as if it were \"\"",
-                "stabilizer_supports \"auto\": not followed; the print is made as if it were \"off\"",
+                "stabilizer_supports \"auto first…\": not followed; the print is made as if it were \"off\"",
             ]
             .map(String::from),
         );
@@ -982,6 +958,10 @@ mod tests {
             "has_scarf_joint_seam",
             "mixed_filament_auto_gradient_choice",
             "mixed_filament_auto_gradient_physical_count",
+            // The way of laying they are for is turned off in every row that is
+            // read (MixedFilament.cpp `disable_pointillism_mode`).
+            "mixed_filament_pointillism_line_gap",
+            "mixed_filament_pointillism_pixel_size",
             "tree_support_with_infill",
             "wiping_volumes_extruders",
         ];
@@ -1145,6 +1125,10 @@ mod tests {
                 }
             }
         }
+        // What a mixed filament's turns go by is read where its rows are.
+        let mixed = crates().join("edge-config").join("src").join("mixed.rs");
+        let text = std::fs::read_to_string(mixed).unwrap();
+        literals(without_tests(&text), &mut named);
         // Names built at run time: `filament_{retraction}` and
         // `{bed}_initial_layer` in the writer, the machine limits by axis.
         for stem in &gcode {

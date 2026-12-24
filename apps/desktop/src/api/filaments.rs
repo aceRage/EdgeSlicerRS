@@ -437,9 +437,10 @@ impl Session {
                 .or_else(|| file.settings.as_ref()?.text(key));
             file.model.filament_named(key, value.map_or(0, number))
         };
-        let less = |old: usize| match old {
-            old if old == gone || old > count => 0,
-            old => old - usize::from(old > gone),
+        let table = file.model.renumbered_by_removing(gone, None);
+        let less = |old: usize| match old.checked_sub(1) {
+            Some(at) => table.get(at).copied().unwrap_or(0),
+            None => 0,
         };
         let preset = self.process_preset(&choices, Some(file));
         let changed = renamed(&choices.over, preset.as_ref(), &less);
@@ -678,13 +679,9 @@ impl Session {
                 .set_flush_volumes(bed.as_ref(), matrix, *multiplier)
                 .map_err(|e| e.to_string())?;
         }
-        // What names a filament in the process preset, for a deletion.
-        let process = match op {
-            "remove_last" | "delete" | "merge" => {
-                self.process_preset(&choices, stage.file.as_deref())
-            }
-            _ => None,
-        };
+        // What each filament's number is after this, where that changes: what
+        // the process names goes with it.
+        let mut moved: Option<Vec<usize>> = None;
         let mut used_colour = false;
         // What the dialog sets the multiplier to is kept with the printer.
         let mut set_multiplier = None;
@@ -697,6 +694,9 @@ impl Session {
                         NEXT_COLOURS[next % NEXT_COLOURS.len()].to_owned()
                     }
                 };
+                // Only the mixed filaments have another number for it.
+                let table = model.renumbered_by_adding();
+                moved = (table.len() > count).then_some(table);
                 model
                     .add_filament(bed.as_ref(), &colour, basis.as_ref().expect("worked out"))
                     .map_err(|e| e.to_string())?;
@@ -719,38 +719,17 @@ impl Session {
                     "merge" => Some(whole(args, "into")? as usize),
                     _ => None,
                 };
+                let table = model.renumbered_by_removing(gone, into);
                 model
                     .remove_filament(bed.as_ref(), gone, into)
                     .map_err(|e| e.to_string())?;
-                // As the engine renumbers the model.
-                let map = |old: usize| match old {
-                    old if old > count => 0,
-                    old if old == gone => into.map_or(0, |into| into - usize::from(into > gone)),
-                    old => old - usize::from(old > gone),
-                };
-                wanted.named = vec![Named {
-                    process: choices.process.clone(),
-                    values: renamed(&choices.over, process.as_ref(), &map),
-                }];
-                // And what comes back with the process that stands aside.
-                if let Some((from, over)) = &aside {
-                    let own = Choices {
-                        process: Some(from.clone()),
-                        over: over.clone(),
-                        ..choices.clone()
-                    };
-                    let preset = self.process_preset(&own, stage.file.as_deref());
-                    wanted.named.push(Named {
-                        process: own.process,
-                        values: renamed(over, preset.as_ref(), &map),
-                    });
-                }
                 if gone <= wanted.presets.len() {
                     wanted.presets.remove(gone - 1);
                 }
                 if gone <= wanted.over.len() {
                     wanted.over.remove(gone - 1);
                 }
+                moved = Some(table);
                 match op {
                     "remove_last" => "Remove last filament",
                     "delete" => "Delete this filament",
@@ -831,6 +810,33 @@ impl Session {
             }
             other => return Err(format!("there is no filament edit named {other}")),
         };
+        if let Some(table) = &moved {
+            // One there was none of is still named by its number where a
+            // filament was added.
+            let map = |old: usize| match old.checked_sub(1).and_then(|at| table.get(at)) {
+                Some(new) => *new,
+                None if op == "add" => old,
+                None => 0,
+            };
+            let process = self.process_preset(&choices, stage.file.as_deref());
+            wanted.named = vec![Named {
+                process: choices.process.clone(),
+                values: renamed(&choices.over, process.as_ref(), &map),
+            }];
+            // And what comes back with the process that stands aside.
+            if let Some((from, over)) = &aside {
+                let own = Choices {
+                    process: Some(from.clone()),
+                    over: over.clone(),
+                    ..choices.clone()
+                };
+                let preset = self.process_preset(&own, stage.file.as_deref());
+                wanted.named.push(Named {
+                    process: own.process,
+                    values: renamed(over, preset.as_ref(), &map),
+                });
+            }
+        }
         wanted.over = tidied(wanted.over);
         if !named {
             wanted.presets.clear();

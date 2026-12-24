@@ -5,6 +5,7 @@ pub mod bambu;
 pub mod bundle;
 mod defaults;
 pub mod filaments;
+pub mod mixed;
 mod preset_options;
 mod settings;
 pub mod user;
