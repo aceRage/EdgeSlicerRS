@@ -3213,6 +3213,7 @@ fn a_new_nozzle_lays_its_block_on_the_tower_move_by_move() {
     let flow = Flow::new(0.5, 0.2, 0.4).unwrap();
     let layer = Layer {
         wipe: Some(TowerWipe {
+            cool: None,
             start: at(40.0, 40.0),
             load: &[],
             strokes: &strokes,
@@ -7055,6 +7056,7 @@ fn one_nozzle_rams_draws_up_and_pushes_down_over_the_tower() {
                 enter: &[],
                 before: None,
                 wipe: Some(TowerWipe {
+                    cool: None,
                     start: at(43.35, 41.85),
                     load: if moved { &load } else { &[] },
                     strokes: &strokes,
@@ -8810,6 +8812,24 @@ fn a_tool_in_hand_is_not_preheated_to_another_temperature() {
 /// A layer by tool 0, then one tool 1 starts on its block on the tower,
 /// from 40 to 60 mm across; how the file runs from the change on.
 fn onto_the_tower(settings: &[PrintSettings; 2], start: f64) -> Vec<String> {
+    let mut lines = over_the_tower(settings, start, None, None, 0);
+    let change = (lines.iter())
+        .position(|line| line.starts_with("; Change Tool0 -> Tool1"))
+        .unwrap();
+    // The targets are told before it.
+    lines.drain(..change - 6);
+    lines
+}
+
+/// The same with the row of the tower tool 0 may cool over and what it rams
+/// there; tool 0 has `after` layers more to print.
+fn over_the_tower(
+    settings: &[PrintSettings; 2],
+    start: f64,
+    cool: Option<[Point2; 2]>,
+    ram: Option<Ram<'_>>,
+    after: usize,
+) -> Vec<String> {
     let at = |x: f64, y: f64| Point2::from_mm(x, y);
     let part = [wall(100.0, 100.0, 10.0, 0)];
     let strokes = [TowerStroke::Lay(at(50.0, 45.0), 29.7)];
@@ -8820,8 +8840,10 @@ fn onto_the_tower(settings: &[PrintSettings; 2], start: f64) -> Vec<String> {
         Layer {
             z: 0.4,
             filament: 1,
+            ram,
             before: None,
             wipe: Some(TowerWipe {
+                cool,
                 start: at(start, 45.0),
                 load: &[],
                 strokes: &strokes,
@@ -8832,16 +8854,188 @@ fn onto_the_tower(settings: &[PrintSettings; 2], start: f64) -> Vec<String> {
             ..layer
         },
     ];
+    let more = (0..after).map(|index| Layer {
+        z: 0.6 + 0.2 * index as f64,
+        ..layer
+    });
+    let plan: Vec<Layer<'_>> = plan.into_iter().chain(more).collect();
     let mut out = Vec::new();
     write_tools(&mut out, &plan, settings).unwrap();
     let text = String::from_utf8(out).unwrap();
-    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let change = (lines.iter())
-        .position(|line| line.starts_with("; Change Tool0 -> Tool1"))
+    text.lines().map(str::to_owned).collect()
+}
+
+/// `enable_pre_heating` with `ooze_prevention` on a tool changer: the tool
+/// put away is told to cool once it is over the tower, before its ram, and
+/// goes to and fro there for the time its nozzle needs (WipeTower2.cpp
+/// `toolchange_Unload`, GCode.cpp `OozePrevention::tower_precool`).
+#[test]
+fn the_tool_put_away_cools_over_the_tower_first() {
+    use crate::tower_cool::TowerCooling;
+    let at = |x: f64, y: f64| Point2::from_mm(x, y);
+    let cooling = TowerCooling {
+        target: 190.0,
+        rate: 2.0,
+        longest: 15.0,
+        travel: 0.0,
+        first_travel: 50.0,
+    };
+    // Tool 0 prints at 210: 20 degrees at 2 a second are 10 s.
+    let set = |cooling: TowerCooling, delta: f64| {
+        two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+            travel_speed: 100.0,
+            tower_cooling: Some(cooling),
+            standby_temperature_delta: Some(delta),
+            prime_tower: true,
+            preheat_time: 0.0,
+            ..tool
+        })
+    };
+    let lines = [ExtrusionPath {
+        points: vec![at(41.0, 45.0), at(44.0, 45.0)],
+        role: Role::PrimeTower,
+        flow: Flow::new(1.0, 0.2, 0.4).unwrap(),
+        in_turn: false,
+        part: 0,
+    }];
+    let ram = Ram {
+        lines: &lines,
+        speed: 80.0,
+        moves: &[],
+        park: at(44.0, 45.5),
+    };
+    let row = [at(44.0, 45.0), at(59.0, 45.0)];
+    // Which lines are there, by their first words, up to the change.
+    let told = |lines: &[String]| -> Vec<String> {
+        let change = (lines.iter())
+            .position(|line| line.starts_with("; Change Tool0 -> Tool1"))
+            .unwrap();
+        (lines[..change].iter())
+            .filter(|line| line.contains(" T0 ") && line.contains(";cooldown"))
+            .cloned()
+            .collect()
+    };
+    let passes = |lines: &[String]| -> Vec<(f64, Option<f64>)> {
+        (lines.iter())
+            .skip_while(|line| *line != "; tower pre-cool travel")
+            .skip(1)
+            .map_while(|line| {
+                (line.starts_with("G1 X") && word(line, 'E').is_none() && line.contains("Y45.000"))
+                    .then(|| (word(line, 'X').unwrap(), word(line, 'F')))
+            })
+            .collect()
+    };
+    let cool = "M104 S190 T0 ; set nozzle temperature ;cooldown tower pre-cool";
+    let standby = "M104 S60 T0 ; set nozzle temperature ;cooldown";
+    let settings = set(cooling, -150.0);
+    let rammed = over_the_tower(&settings, 44.0, Some(row), Some(ram), 1);
+    assert_eq!(told(&rammed), [cool, standby], "{rammed:#?}");
+    let find = |lines: &[String], text: &str| {
+        (lines.iter().position(|line| line == text)).unwrap_or_else(|| panic!("{lines:#?}"))
+    };
+    // Still when it is told, over the tower, and before the ram.
+    let said = find(&rammed, cool);
+    assert_eq!(rammed[said - 1], "M400");
+    let on_its_way = |line: &&String| word(line, 'X').is_some();
+    let before = rammed[..said].iter().rev().find(on_its_way).unwrap();
+    assert_eq!(word(before, 'X'), Some(41.0), "{rammed:#?}");
+    let laid = (rammed.iter())
+        .position(|line| line.contains("X44.000") && word(line, 'E').is_some())
         .unwrap();
-    // The targets are told before it.
-    lines.drain(..change - 6);
-    lines
+    assert!(said < laid, "{rammed:#?}");
+    // 20 passes of 15 mm in 10 s: 30 mm/s, back where it started.
+    let gone = passes(&rammed);
+    assert_eq!(gone.len(), 20, "{rammed:#?}");
+    assert_eq!(gone[0], (59.0, Some(1800.0)));
+    assert_eq!(gone[19].0, 44.0);
+    // No longer than it may take, and the filament's own time on top.
+    let slower = |longest: f64, travel: f64| {
+        let own = TowerCooling {
+            longest,
+            travel,
+            ..cooling
+        };
+        let lines = over_the_tower(&set(own, -150.0), 44.0, Some(row), Some(ram), 1);
+        passes(&lines).first().and_then(|pass| pass.1)
+    };
+    assert_eq!(slower(4.0, 0.0), Some(4500.0));
+    assert_eq!(slower(4.0, 6.0), Some(1800.0));
+    assert_eq!(slower(0.0, 0.0), None);
+    // A tool that is not needed again is switched off after: it cools to
+    // the filament's temperature, and no time is worked out for it.
+    let last = over_the_tower(&settings, 44.0, Some(row), Some(ram), 0);
+    let off = "M104 S0 T0 ; set nozzle temperature ;cooldown";
+    assert_eq!(told(&last), [cool, off], "{last:#?}");
+    assert!(passes(&last).is_empty());
+    // Never cooler than it waits at, nor told what is no cooler.
+    let warm = over_the_tower(&set(cooling, -10.0), 44.0, Some(row), Some(ram), 1);
+    assert!(told(&warm)[0].starts_with("M104 S200 T0"), "{warm:#?}");
+    let hot = TowerCooling {
+        target: 215.0,
+        ..cooling
+    };
+    let hot = over_the_tower(&set(hot, -150.0), 44.0, Some(row), Some(ram), 1);
+    assert_eq!(told(&hot), [standby]);
+    // With nothing to ram the tool goes to the tower for it, and only then.
+    let from = [at(41.0, 45.0), at(59.0, 45.0)];
+    let visit = over_the_tower(&settings, 44.0, Some(from), None, 1);
+    assert_eq!(told(&visit), [cool, standby]);
+    assert_eq!(passes(&visit).len(), 20, "{visit:#?}");
+    assert_eq!(passes(&visit)[1].0, 41.0);
+}
+
+/// Where a tool cools over the tower: a printer with a nozzle for each
+/// filament and the reference's own tower, idle tools kept cooler, and a
+/// temperature for the filament (WipeTower2.cpp `tower_precool_target`,
+/// PrintConfig.cpp `tower_precool_printer`).
+#[test]
+fn a_filament_s_cooling_over_the_tower_is_read_from_the_settings() {
+    let read = |more: &str| {
+        let json = format!(
+            r#"{{"nozzle_diameter": ["0.4", "0.4"], "single_extruder_multi_material": "0",
+                "enable_prime_tower": "1", "enable_pre_heating": "1", "ooze_prevention": "1",
+                "standby_temperature_delta": "-150", "nozzle_temperature": ["220", "240"],
+                "nozzle_temperature_initial_layer": ["225", "250"],
+                "filament_pre_cooling_temperature": ["0", "200"], "hotend_cooling_rate": ["2", "1.5"]{more}}}"#
+        );
+        edge_config::Settings::from_json(&json).unwrap()
+    };
+    let of = |more: &str, filament: usize| {
+        PrintSettings::for_filament(&read(more), filament)
+            .unwrap()
+            .tower_cooling
+    };
+    assert_eq!(of("", 0), None);
+    let own = of("", 1).unwrap();
+    assert_eq!(
+        (own.target, own.rate, own.longest, own.travel),
+        (200.0, 1.5, 15.0, 0.0)
+    );
+    for more in [
+        r#", "enable_pre_heating": "0""#,
+        r#", "ooze_prevention": "0""#,
+        r#", "enable_prime_tower": "0""#,
+        r#", "standby_temperature_delta": "0""#,
+        r#", "single_extruder_multi_material": "1""#,
+        r#", "wipe_tower_type": "type1""#,
+        r#", "physical_extruder_map": ["0", "1", "0"]"#,
+        r#", "printer_model": "Bambu Lab H2D""#,
+        r#", "nozzle_diameter": ["0.4"]"#,
+    ] {
+        assert_eq!(of(more, 1), None, "{more}");
+    }
+    // What is said of it: what it lacks, and a time cut short, from the
+    // hotter of the filament's two temperatures.
+    let notes = |more: &str, tower: bool| {
+        crate::tower_cool::notes(&read(more), &[0, 1], tower)
+            .unwrap()
+            .join("|")
+    };
+    assert!(notes("", true).contains("filament 2 needs about 33 s to cool from 250"));
+    assert_eq!(notes(r#", "tower_precool_max_time": "40""#, true), "");
+    assert!(notes("", false).ends_with("without a prime tower"));
+    assert!(notes(r#", "ooze_prevention": "0""#, true).ends_with("without ooze_prevention"));
+    assert_eq!(notes(r#", "enable_pre_heating": "0""#, true), "");
 }
 
 #[test]

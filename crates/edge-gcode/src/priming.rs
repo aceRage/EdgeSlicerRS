@@ -107,6 +107,7 @@ impl Writer<'_> {
                         park: ram.park,
                     }),
                     None,
+                    None,
                     true,
                 )?;
                 if self.state.waits_at_tower {
@@ -117,6 +118,7 @@ impl Writer<'_> {
             }
             self.tower_wipe(
                 TowerWipe {
+                    cool: None,
                     start: line.start,
                     load: &line.load,
                     strokes: &line.strokes,

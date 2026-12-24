@@ -511,6 +511,9 @@ pub struct PrintSettings {
     /// In how many steps, at even times over `preheat_time`, it is told
     /// (`preheat_steps`), at least one.
     pub preheat_steps: usize,
+    /// The tool cooled over the prime tower before it is put away
+    /// (`enable_pre_heating`; [`crate::tower_cool`]).
+    pub tower_cooling: Option<crate::tower_cool::TowerCooling>,
     /// A Prusa XL (`printer_notes`; PrintConfig.cpp `is_XL_printer`), told
     /// to preheat with `M104.1` and how long it has.
     pub xl: bool,
@@ -929,6 +932,7 @@ impl Default for PrintSettings {
             preheat_time: 30.0,
             preheat_delta: 0.0,
             preheat_steps: 1,
+            tower_cooling: None,
             xl: false,
             tool_change_temperature_wait: true,
             single_nozzle: true,
@@ -1073,6 +1077,15 @@ impl PrintSettings {
             .unwrap_or(Self::default().nozzle_diameter);
         let on = !matches!(settings.text("fine_detail"), None | Some("off"));
         Ok((on && speed > 0.0).then_some((usual * 0.01 * smallest, speed)))
+    }
+
+    /// A Bambu Lab printer, by its model or its preset's name.
+    pub(crate) fn is_bambu(settings: &Settings) -> bool {
+        (settings
+            .text("printer_model")
+            .filter(|model| !model.is_empty()))
+        .or(settings.text("printer_settings_id"))
+        .is_some_and(|name| name.starts_with("Bambu Lab"))
     }
 
     /// The same for a filament that prints from a nozzle of `nozzle` mm,
@@ -1356,11 +1369,7 @@ impl PrintSettings {
                 .round()
                 .clamp(0.0, 100.0),
         );
-        let bambu = settings
-            .text("printer_model")
-            .filter(|model| !model.is_empty())
-            .or(settings.text("printer_settings_id"))
-            .is_some_and(|name| name.starts_with("Bambu Lab"));
+        let bambu = Self::is_bambu(settings);
         // Idle tools kept cooler, on a printer with a nozzle for each
         // filament: not on one nozzle, nor on any Bambu Lab printer, whose
         // own firmware cools the nozzle it leaves (Print.hpp
@@ -2046,6 +2055,13 @@ impl PrintSettings {
             preheat_steps: settings
                 .float("preheat_steps")?
                 .map_or(1, |steps| steps.max(1.0) as usize),
+            tower_cooling: crate::tower_cool::TowerCooling::from_settings(
+                settings,
+                index,
+                bambu,
+                ooze_prevention,
+                first_travel,
+            )?,
             xl: settings.text("printer_notes").is_some_and(|notes| {
                 notes.contains("PRINTER_VENDOR_PRUSA3D") && notes.contains("PRINTER_MODEL_XL")
             }),

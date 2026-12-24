@@ -144,6 +144,8 @@ pub(crate) struct Entry {
     pub(crate) ram: Option<edge_tower::Rammed>,
     /// Its way in through the tower's wall.
     pub(crate) enter: Vec<Point2>,
+    /// The row of the tower the tool before it may cool over.
+    pub(crate) cool: Option<[Point2; 2]>,
     /// How it lays its block, move by move, after a tool change: the
     /// first `laid` of `lines`.
     pub(crate) wipe: Option<edge_tower::Wipe>,
@@ -4958,6 +4960,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .to_owned(),
         );
     }
+    let printed: Vec<usize> = tools.iter().map(|tool| tool - 1).collect();
+    order_notes.extend(edge_gcode::tower_cool::notes(
+        &settings, &printed, tower_on,
+    )?);
     if tools.len() > 1 {
         if let Some(kind) = settings.text("toolchange_ordering")
             && kind != "default"
@@ -5886,6 +5892,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         for (turn, (layer, filament, flushes)) in turns.iter().enumerate() {
             let mut lines = Vec::new();
             let (mut ram, mut enter, mut wipe, mut laid) = (None, Vec::new(), None, 0);
+            let mut cool = None;
             let mut mine: Vec<edge_gcode::TowerVisit> = Vec::new();
             let mut before = Vec::new();
             if turn == 0 {
@@ -5902,6 +5909,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     lines.extend(block.lines.iter().cloned());
                     ram = block.ram.clone();
                     enter = block.enter.clone();
+                    cool = block.cool;
                     wipe = block.wipe.clone();
                     if wipe.is_some() {
                         laid = block.lines.len();
@@ -5948,6 +5956,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 first_speed: (laid_tower.first_speed > 0, made < laid_tower.first_speed),
                 ram,
                 enter,
+                cool,
                 wipe,
                 laid,
                 visits: mine,
@@ -7049,6 +7058,7 @@ impl Sliced {
                         first_speed: turn.first_speed.0,
                     }),
                     wipe: turn.wipe.as_ref().map(|wipe| edge_gcode::TowerWipe {
+                        cool: turn.cool,
                         start: wipe.start,
                         load: &wipe.load,
                         strokes: &wipe.strokes,
