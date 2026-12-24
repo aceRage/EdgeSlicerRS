@@ -1099,6 +1099,10 @@ function showTabs() {
 // as the reference does.
 async function selectTab(tab) {
   if (tab === state.tab) return;
+  // A tool works on the parts, so it ends with Prepare, as the reference
+  // resets its gizmos.
+  const { editor } = window.EdgeGL;
+  if (editor.tool) editor.setTool(null);
   state.tab = tab;
   showTabs();
   if (tab === 'device') {
