@@ -99,6 +99,7 @@ pub(crate) fn plan(
     let count = changes.len();
     let mut tower = Tower {
         corners: None,
+        run_ins: Vec::new(),
         layers: vec![TowerLayer::default(); count],
         footprint: None,
         outline: None,

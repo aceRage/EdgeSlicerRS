@@ -111,15 +111,19 @@ impl Writer<'_> {
 
     /// Waits for the tool just taken up, beside the tower at the height it
     /// is at, and goes back to where it was going to start, `at`. Before
-    /// anything is pushed out of it.
+    /// anything is pushed out of it. At a tower interface it is the
+    /// temperature of that which is waited for (WipeTower2.cpp
+    /// `emit_planned_tool_change`, `wait_for_temp`).
     pub(crate) fn wait_at_tower(
         &mut self,
         at: Point2,
         sides: Option<[f64; 2]>,
         layer: usize,
+        interface: Option<f64>,
     ) -> io::Result<()> {
         let s = self.settings;
-        let temperature = self.tower_wait_temperature(self.state.tool, layer);
+        let temperature =
+            interface.unwrap_or_else(|| self.tower_wait_temperature(self.state.tool, layer));
         if temperature <= 0.0 {
             self.release_filament();
             return Ok(());

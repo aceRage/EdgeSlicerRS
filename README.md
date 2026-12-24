@@ -2473,8 +2473,10 @@ Known gap: typed settings (values are text until a stage needs them).
     the tower over what it primes, and the change G-code flushes only what
     the tower could not take; the A1's and H2S's firmware flushes by the
     volumes in the file as well, so they are written as zeros there and kept
-    beside them. Not done, each said in a note where set: tower interfaces
-    (`wipe_tower_interface_*`, `enable_tower_interface_features`). A
+    beside them. Not done, each said in a note where set: Edge's own
+    tower interface options on this tower (`wipe_tower_interface_*`, and
+    `wipe_tower_run_in_trigger`); Bambu Studio's
+    (`enable_tower_interface_features`) are followed where they act. A
     plain (rectangle) wall is laid at the tower's wall speed, as the
     reference does at the pin (WipeTower.cpp `print_outer_wall`;
     before it, it wrote the wall with no speed, at whatever the change
@@ -2543,7 +2545,32 @@ Known gap: typed settings (values are text until a stage needs them).
     `wipe_tower_max_purge_speed` held to the infill's) up to all of it
     (`toolchange_Wipe`); with `wipe_tower_stagger_toolchange_start` each
     change starts its rows somewhere else in its block, in turn (on
-    Bambu's tower at the next of its block's four corners). The
+    Bambu's tower at the next of its block's four corners).
+    A change that purges onto another kind of material is a tower
+    interface (`wipe_tower_interface_trigger`: every change, another
+    material, or another family of materials; with bands judged by what
+    lies under the purge), never on the first layer, and starts its rows
+    unstaggered (`edge-tower`'s `interface.rs`; WipeTowerInterface.cpp,
+    WipeTower2.cpp `plan_interfaces`, `interface_before_wipe`). With
+    `wipe_tower_interface_temp` the nozzle is first taken to the
+    filament's tower interface temperature and waited for (beside the
+    tower with `wait_for_temp_on_wipe_tower`), and goes back to its own
+    after the purge, or as it starts with
+    `enable_tower_interface_cooldown_during_tower`; where that means
+    heating up it is waited for before the part in both cases, where the
+    reference does not wait in the second. With `wipe_tower_interface_run_in`
+    and the gap in the wall the purge starts so many mm outside the tower,
+    as far as every nozzle reaches, and is laid in through the gap, which
+    is cut in the walls and brims of the three laid layers below as well;
+    the tower is given that much more room, and no skirt or brim is laid
+    there. With `wipe_tower_interface_extra_prime` 2 mm and the filament's
+    own length more are pushed out first, and counted as used, where the
+    reference leaves them out of its totals. On ten plates of two and
+    three filaments, a U1's and a Centauri Carbon's with ribbed, square,
+    cone and turned towers, with and without bands, sparse layers or the
+    wait at the tower, all 233 interfaces have the reference's commands,
+    temperatures and moves in its order, and the towers its filament to
+    0.1 mm a tool. The
     tower's lines lay their own cross-section, no flow ratio applied, as
     the reference's tower writes them, at `initial_layer_acceleration` on
     the first layer and `prime_tower_acceleration` above it, or

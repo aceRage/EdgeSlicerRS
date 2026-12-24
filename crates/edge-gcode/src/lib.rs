@@ -56,6 +56,7 @@ mod spiral_vase;
 mod swap;
 mod timelapse;
 pub mod tower_cool;
+mod tower_interface;
 mod tower_wait;
 mod two_nozzles;
 mod unsupported;
@@ -5359,7 +5360,7 @@ impl Writer<'_> {
                     }
                     if let Some(wipe) = layer.wipe.filter(|_| self.state.waits_at_tower) {
                         self.travel(wipe.start, false, None)?;
-                        self.wait_at_tower(wipe.start, wipe.sides, index)?;
+                        self.wait_at_tower(wipe.start, wipe.sides, index, wipe.interface())?;
                     }
                 } else if let Some(wipe) = layer.wipe {
                     // Changed over the tower: on to where the block starts
@@ -5368,7 +5369,7 @@ impl Writer<'_> {
                     // `append_tcr2`, "Force restore layer Z"), with the
                     // filament as the change left it.
                     if self.state.waits_at_tower {
-                        self.wait_at_tower(wipe.start, wipe.sides, index)?;
+                        self.wait_at_tower(wipe.start, wipe.sides, index, wipe.interface())?;
                     }
                     let length = self
                         .state
@@ -5389,9 +5390,9 @@ impl Writer<'_> {
                     self.state.pending_lift = None;
                 }
             }
-            self.state.waits_at_tower = false;
+            let waited = std::mem::take(&mut self.state.waits_at_tower);
             if let Some(wipe) = layer.wipe {
-                self.tower_wipe(wipe, low, layer.ram.is_some())?;
+                self.tower_wipe(wipe, low, layer.ram.is_some(), waited)?;
                 if aside {
                     self.speed_override(false);
                 }
@@ -7207,6 +7208,7 @@ impl Writer<'_> {
         wipe: TowerWipe<'_>,
         low: Option<f64>,
         rammed: bool,
+        waited: bool,
     ) -> io::Result<()> {
         let s = self.settings;
         let mut reprime = !s.bambu_tower && self.state.retracted;
@@ -7261,6 +7263,7 @@ impl Writer<'_> {
             f64::INFINITY
         };
         let mut run: Vec<Point2> = Vec::new();
+        let mut cooling = false;
         for stroke in wipe.strokes {
             match *stroke {
                 TowerStroke::Lay(to, speed) => {
@@ -7306,6 +7309,30 @@ impl Writer<'_> {
                     self.spend(s.retraction_length / s.retraction_speed);
                 }
                 TowerStroke::Retract | TowerStroke::Unretract => {}
+                TowerStroke::Travel(to) => {
+                    let length = self.state.position.map_or(0.0, |at| distance(at, to));
+                    self.go(to, None, s.travel_speed, length)?;
+                    run.clear();
+                }
+                TowerStroke::RunIn(to, flow, speed) => {
+                    let most = match melts > 0.0 {
+                        true => melts / flow.mm3_per_mm(),
+                        false => f64::INFINITY,
+                    };
+                    let motion = Motion {
+                        speed: speed.min(most),
+                        ..self.motion(Role::PrimeTower, &flow, self.state.first_layer)
+                    };
+                    self.extrude(to, Role::PrimeTower, &flow, motion)?;
+                }
+                TowerStroke::Prime(length, speed) => self.tower_prime(length, speed)?,
+                TowerStroke::Heat(to) => self.tower_interface(to, waited)?,
+                TowerStroke::Usual(from, soon) => {
+                    if !cooling || from < self.usual() {
+                        self.after_tower_interface(from, soon)?;
+                    }
+                    cooling = soon;
+                }
             }
         }
         // Going back to the part, the nozzle wipes where the tower says,

@@ -66,6 +66,7 @@
 mod bands;
 mod blocks;
 mod clearance;
+mod interface;
 mod ladder;
 mod place;
 mod priming;
@@ -80,10 +81,15 @@ use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, Role, SwapMove, TowerStroke};
 use edge_geom::{ExPolygon, Point2, Polygon, scaled, unscaled};
 
+#[cfg(test)]
+use interface::EXTRA_PRIME;
+use interface::{Contact, WayIn, way_in};
+
 pub use blocks::Kind;
 pub use clearance::{
     CLEARANCE_ERROR, Clearance, Object, estimate_clears, purge_drop_clears, tower_clears,
 };
+pub use interface::{Interfaces, Material, Trigger};
 pub use ladder::{Ladder, ObjectTops, PlateObject, Stand, members, plan_standing, purge_factor};
 pub use place::{
     Ground, Moved, PlaceError, Size, cone_reach, estimated_size, placement_box, relocate,
@@ -212,6 +218,10 @@ pub struct TowerSettings {
     /// Whether the wall is left open where a nozzle comes into the tower
     /// (`wipe_tower_wall_gap`).
     pub wall_gap: bool,
+    /// What is done where one material is purged onto another
+    /// (`wipe_tower_interface_temp` and what goes with it); not for Bambu's
+    /// tower.
+    pub interfaces: Interfaces,
     /// A ramming line is this many tower lines wide, and a block is
     /// planned as if one ran down each of its sides
     /// (`ramming_line_width_ratio`).
@@ -367,6 +377,7 @@ impl Default for TowerSettings {
             bridging: 10.0,
             wall: Wall::Box,
             wall_gap: true,
+            interfaces: Interfaces::default(),
             ram_width: 2.0,
             ram_widths: Vec::new(),
             ramming: Vec::new(),
@@ -567,12 +578,11 @@ impl TowerSettings {
             _ => None,
         };
         let max_purge_speed = number("wipe_tower_max_purge_speed", defaults.max_purge_speed)?;
-        if enabled {
+        if enabled && bambu_tower {
             let on = |key: &str| settings.text(key).is_some_and(|value| value != "0");
             // Bambu's own interface switch (`enable_tower_interface_features`)
             // is followed where it acts, on printers of two nozzles
-            // (edge-tower `type1`); Edge's own options are not, on either
-            // kind of tower.
+            // (edge-tower `type1`); Edge's own options are not on its tower.
             for key in [
                 "wipe_tower_interface_temp",
                 "wipe_tower_interface_run_in",
@@ -580,10 +590,20 @@ impl TowerSettings {
             ] {
                 if on(key) {
                     unsupported.push(format!(
-                        "{key} \"1\": tower interfaces are not done; a change between two kinds of \
-                         filament is primed on the tower as any other"
+                        "{key} \"1\": not done on Bambu Lab's tower; a change between two kinds of \
+                         filament is primed on it as any other"
                     ));
                 }
+            }
+            // The tower of every other printer has no such run-in.
+            if on("wipe_tower_interface_run_in")
+                && settings.text("wipe_tower_run_in_trigger") == Some("nozzle_change")
+            {
+                unsupported.push(
+                    "wipe_tower_run_in_trigger \"nozzle_change\": not done; a change to the other \
+                     nozzle starts on the tower"
+                        .to_owned(),
+                );
             }
         }
         // Every layer of it has to be there: not with those without a
@@ -607,6 +627,7 @@ impl TowerSettings {
         } else {
             None
         };
+        let wall_gap = (settings.flag("wipe_tower_wall_gap")?).unwrap_or(defaults.wall_gap);
         Ok(Self {
             enabled,
             x: placed("wipe_tower_x", defaults.x)?,
@@ -635,9 +656,11 @@ impl TowerSettings {
             } else {
                 Wall::Box
             },
-            wall_gap: settings
-                .flag("wipe_tower_wall_gap")?
-                .unwrap_or(defaults.wall_gap),
+            wall_gap,
+            interfaces: match enabled && !bambu_tower {
+                true => Interfaces::from_settings(settings, wall_gap)?,
+                false => Interfaces::default(),
+            },
             ram_width: number("ramming_line_width_ratio", defaults.ram_width)?.max(1.0),
             ram_widths: if single_nozzle && !bambu_tower {
                 settings
@@ -1180,7 +1203,10 @@ impl Wipe {
     /// Where the nozzle is after the strokes so far.
     fn at(&self) -> Point2 {
         match self.strokes.iter().rev().find_map(|stroke| match stroke {
-            TowerStroke::Lay(to, _) | TowerStroke::Move(to, _) => Some(*to),
+            TowerStroke::Lay(to, _)
+            | TowerStroke::Move(to, _)
+            | TowerStroke::Travel(to)
+            | TowerStroke::RunIn(to, ..) => Some(*to),
             _ => None,
         }) {
             Some(at) => at,
@@ -1204,29 +1230,31 @@ impl Wipe {
 
     /// What is laid, as lines: each run of lines laid one after another.
     pub fn lines(&self) -> Vec<ExtrusionPath> {
-        let mut lines = Vec::new();
-        let mut run = vec![self.start];
+        let mut lines: Vec<(Vec<Point2>, Flow)> = Vec::new();
+        let mut at = self.start;
+        let mut goes_on = false;
         for stroke in &self.strokes {
-            match stroke {
-                TowerStroke::Lay(to, _) => run.push(*to),
-                TowerStroke::Move(to, _) => {
-                    if run.len() >= 2 {
-                        lines.push(std::mem::take(&mut run));
-                    }
-                    run = vec![*to];
+            let (to, flow) = match stroke {
+                TowerStroke::Lay(to, _) => (*to, self.flow),
+                TowerStroke::RunIn(to, flow, _) => (*to, *flow),
+                TowerStroke::Move(to, _) | TowerStroke::Travel(to) => {
+                    (at, goes_on) = (*to, false);
+                    continue;
                 }
-                TowerStroke::Retract | TowerStroke::Unretract => {}
+                _ => continue,
+            };
+            match lines.last_mut() {
+                Some((points, own)) if goes_on && *own == flow => points.push(to),
+                _ => lines.push((vec![at, to], flow)),
             }
-        }
-        if run.len() >= 2 {
-            lines.push(run);
+            (at, goes_on) = (to, true);
         }
         lines
             .into_iter()
-            .map(|points| ExtrusionPath {
+            .map(|(points, flow)| ExtrusionPath {
                 points,
                 role: Role::PrimeTower,
-                flow: self.flow,
+                flow,
                 in_turn: false,
                 part: 0,
             })
@@ -1324,6 +1352,9 @@ pub struct Tower {
     /// Whether it is there for the time its loops take
     /// ([`TowerSettings::time_loops`]).
     pub timed: bool,
+    /// Where purges run in from outside it, beside its two sides and as far
+    /// as any can start ([`Interfaces`]): no brim or skirt is laid there.
+    pub run_ins: Vec<Polygon>,
     /// The filaments primed along the front of the bed before the print
     /// ([`priming`]); set by the pipeline.
     pub primed: Vec<Primed>,
@@ -2577,6 +2608,7 @@ pub fn plan_changes(
         footprint: None,
         outline: None,
         corners: None,
+        run_ins: Vec::new(),
         envelope: None,
         mesh_bottom: None,
         body: None,
@@ -2767,6 +2799,46 @@ pub fn plan_changes(
     let first_laid = laid.iter().position(|laid| *laid).unwrap_or(0);
     // The layer laid last before each, which a layer is laid on.
     let laid_below = |layer: usize| (0..layer).rev().find(|below| laid[*below]);
+    // How each new nozzle comes in, and which changes are interfaces, with
+    // the gaps their run-ins go through, by layer.
+    let ways: Vec<Vec<WayIn>> = (0..=last)
+        .map(|layer| {
+            let mut taken = 0.0;
+            (changes[layer].iter().enumerate())
+                .map(|(index, change)| {
+                    let planned = settings.planned_by(
+                        span,
+                        heights[layer],
+                        layer == 0,
+                        change.ram,
+                        change.volume,
+                        settings.beads(change.old, change.filament),
+                    );
+                    let own = banded.as_ref().map(|banded| banded.change(layer, index));
+                    let first_row = (banded.as_ref().zip(own)).map(|(banded, own)| {
+                        let wipe = settings.beads(change.old, change.filament).wipe;
+                        f64::from(banded.first_row(settings, own.at.wipe, layer == 0, wipe))
+                    });
+                    let way = way_in(
+                        settings,
+                        layer,
+                        index,
+                        change,
+                        &planned,
+                        taken,
+                        own.as_ref(),
+                        first_row,
+                        span,
+                    );
+                    taken += planned.depth();
+                    way
+                })
+                .collect()
+        })
+        .collect();
+    let run_in_gaps = interface::run_in_gaps(&ways, &laid, depth, |layer| {
+        shift_of(layer).map_or_else(|| shape.lift(deep[layer]), f64::from)
+    });
     // Tool changes made on the layers below (`m_num_tool_changes`).
     let mut made = 0usize;
     // Which way the tower's writer last laid a row, which picks the
@@ -2956,8 +3028,8 @@ pub fn plan_changes(
                 tower.layers[layer].before = lines;
             }
         }
-        // Where each new nozzle comes in: which side, and how far back.
-        let mut ways_in: Vec<(bool, f64, Point2)> = Vec::with_capacity(changes[layer].len());
+        // The corner of each change's block.
+        let mut block_corners: Vec<Point2> = Vec::with_capacity(changes[layer].len());
         let mut finish_left_to_right = left_to_right;
         for (index, change) in changes[layer].iter().enumerate() {
             let ram = &change.ram;
@@ -2983,25 +3055,23 @@ pub fn plan_changes(
             // With bands the change's box, or its ram, is where its band
             // has got to, and a split change's rows are in another.
             let mut used = taken;
-            let mut ramming = planned.ramming;
             let mut full = used + planned.depth();
-            let mut rows = planned.wiping;
             let mut first_row = used + step - (wipe_line + row - line) / 2.0;
             let (mut split, mut slow_first) = (false, false);
             if let Some(banded) = &banded {
                 let change = banded.change(layer, index);
                 used = f64::from(change.at.ram);
-                (ramming, rows) = (f64::from(change.ramming), f64::from(change.rows));
-                full = f64::from(change.at.wipe) + rows;
+                full = f64::from(change.at.wipe) + f64::from(change.rows);
                 if !change.split {
-                    full += ramming;
+                    full += f64::from(change.ramming);
                 }
                 first_row = f64::from(banded.first_row(settings, change.at.wipe, first, wipe_line));
                 (split, slow_first) = (change.split, change.slow_first_row);
             }
             // How far in this change's rows start.
             let slot = stagger_slot(layer, index);
-            let staggered = settings.stagger_in(layer, index, rows, wipe_line);
+            let way = ways[layer][index];
+            let staggered = way.staggered;
             let mut block = Block::default();
             let (mut x, mut y, mut rightward) = (1.5 * line, first_row, true);
             if let Some(ram) = ram {
@@ -3107,35 +3177,7 @@ pub fn plan_changes(
                 let y = line / 2.0 + used + pitch / 2.0;
                 block.cool = Some([at(1.5 * line, y), at(span - 1.5 * line, y)]);
             }
-            // Its way in is through the wall on the side the ram ended
-            // nearer, level with where the ram's rows end
-            // (`get_all_wall_skip_points`).
-            let from_left = {
-                let (left, right) = (line / 2.0 + wide, span - line / 2.0 - wide);
-                let reach = right - left;
-                let end = if ram.is_none() || reach <= 1e-3 {
-                    left
-                } else {
-                    let turns = (planned.ram_length / reach).floor();
-                    let over = planned.ram_length - turns * reach;
-                    if (turns as usize).is_multiple_of(2) {
-                        left + over
-                    } else {
-                        right - over
-                    }
-                };
-                end < span / 2.0
-            };
-            let gap = if banded.is_some() && (split || ram.is_none()) {
-                first_row
-            } else {
-                used + ramming + line / 2.0
-            };
-            ways_in.push((
-                from_left,
-                gap + staggered,
-                at(line / 2.0, line / 2.0 + used),
-            ));
+            block_corners.push(at(line / 2.0, line / 2.0 + used));
 
             // The new nozzle's rows, from side to side: until the block
             // is full where nothing was rammed, and otherwise until the
@@ -3148,8 +3190,12 @@ pub fn plan_changes(
             if split {
                 // In the new filament's band, from the side the ram ended
                 // nearer, the whole of its first row.
-                rightward = from_left;
-                x = if from_left { left + line } else { right - line };
+                rightward = way.from_left;
+                x = if way.from_left {
+                    left + line
+                } else {
+                    right - line
+                };
                 y = first_row;
             }
             let split_start = (x, y);
@@ -3184,29 +3230,34 @@ pub fn plan_changes(
             // start (`toolchange_Unload` with `m_whole_row_wipe`, the move
             // to the current position in `toolchange_Change`, and
             // `emit_planned_tool_change`'s travel a line down).
-            let mut wipe = if split {
+            let mut wipe = if split || load.is_some() || (way.interface && !whole) {
                 // The new nozzle is taken to its band before its filament
                 // is pushed on, then a line down to its first row.
                 let (from, first_row) = split_start;
                 let mut wipe = Wipe::new(at(from, first_row + line), wipe_flow);
                 wipe.go(at(from, first_row), None);
-                wipe.go(at(x, y), None);
                 wipe
             } else if whole {
                 let mut wipe = Wipe::new(at(line / 2.0, line / 2.0 + used), wipe_flow);
                 wipe.go(at(1.5 * line, first_row + line), None);
                 wipe.go(at(1.5 * line, first_row), None);
-                wipe.go(at(x, y), None);
-                wipe
-            } else if load.is_some() {
-                let (from, first_row) = split_start;
-                let mut wipe = Wipe::new(at(from, first_row + line), wipe_flow);
-                wipe.go(at(from, first_row), None);
-                wipe.go(at(x, y), None);
                 wipe
             } else {
                 Wipe::new(at(x, y), wipe_flow)
             };
+            let contact = way.interface.then(|| Contact {
+                interfaces: &settings.interfaces,
+                filament: change.filament,
+                way,
+                line,
+                span,
+                flow: own_flow,
+                speed: 0.33 * f64::from(settings.wipe_target(false)) / 60.0,
+            });
+            if let Some(contact) = &contact {
+                contact.before(&mut wipe, &at);
+            }
+            wipe.go(at(x, y), None);
             if let Some((_, load)) = load {
                 wipe.load = load;
             }
@@ -3319,6 +3370,9 @@ pub fn plan_changes(
                     rightward = !rightward;
                 }
             }
+            if let Some(contact) = &contact {
+                contact.after(&mut wipe);
+            }
             block.lines.extend(wipe.lines());
             block.wipe = Some(wipe);
             tower.layers[layer].changes.push(block);
@@ -3396,21 +3450,21 @@ pub fn plan_changes(
         };
         let mut gaps = Vec::new();
         let mut first_gap_left = None;
-        for (block, (from_left, y, corner)) in tower.layers[layer].changes.iter_mut().zip(&ways_in)
-        {
+        let ways_in = ways[layer].iter().zip(&block_corners);
+        for (block, (way, corner)) in tower.layers[layer].changes.iter_mut().zip(ways_in) {
             // The nozzle comes in through the gap to a point level with
             // it, a line in from the block's side on the gap's side, the
             // column the block's first moves take (WipeTower2.cpp
             // `emit_planned_tool_change`, `gap_entry`; GCode.cpp
             // `travel_to_tower_gap`).
             if settings.wall_gap {
-                let side = if *from_left { 0.0 } else { span };
-                if let Some((along, _)) = crossing(&wall, *from_left, side, *y + lift) {
+                let side = if way.from_left { 0.0 } else { span };
+                if let Some((along, _)) = crossing(&wall, way.from_left, side, way.gap + lift) {
                     gaps.push(along);
-                    first_gap_left.get_or_insert(*from_left);
+                    first_gap_left.get_or_insert(way.from_left);
                     let inward = 1.5 * line;
-                    let x = if *from_left { inward } else { span - inward };
-                    block.enter = vec![place(x, *y + lift)];
+                    let x = if way.from_left { inward } else { span - inward };
+                    block.enter = vec![place(x, way.gap + lift)];
                 }
             }
             // A ram starts from the block's corner, where the change
@@ -3418,6 +3472,18 @@ pub fn plan_changes(
             // `ramming_start_pos` from the change's start position).
             if block.ram.is_some() {
                 block.enter.push(*corner);
+            }
+        }
+        // And where a purge runs in, here or on one of the next layers
+        // (`combined_gaps`).
+        let run_ins = &run_in_gaps[layer];
+        for (left, y) in run_ins {
+            let side = if *left { 0.0 } else { span };
+            if let Some((along, _)) = crossing(&wall, *left, side, *y)
+                && gaps.iter().all(|gap: &f64| (gap - along).abs() > 1e-3)
+            {
+                gaps.push(along);
+                first_gap_left.get_or_insert(*left);
             }
         }
         // The wall, whole or in pieces, known as the wall by its part
@@ -3577,6 +3643,35 @@ pub fn plan_changes(
                 .iter()
                 .map(|p| (unscaled(p.x), unscaled(p.y)))
                 .collect();
+            // A run-in crosses the brim too: open there, and laid as the
+            // wall is, from the piece whose start is nearest
+            // (`finish_layer`, `interface_gaps_of_layer`).
+            let across: Vec<f64> = (run_ins.iter())
+                .filter_map(|(left, y)| {
+                    let side = if *left { 0.0 } else { span };
+                    crossing(&outline, *left, side, *y).map(|(along, _)| along)
+                })
+                .collect();
+            if !across.is_empty() {
+                let mut pieces = opened(&outline, &across, GAP_HALF * line);
+                while !pieces.is_empty() {
+                    let away = |piece: &[(f64, f64)]| {
+                        let (x, y) = piece[0];
+                        (x - writer_at.0).hypot(y - writer_at.1)
+                    };
+                    let nearest = (0..pieces.len())
+                        .min_by(|a, b| away(&pieces[*a]).total_cmp(&away(&pieces[*b])))
+                        .unwrap_or(0);
+                    let piece = pieces.remove(nearest);
+                    writer_at = piece[piece.len() - 1];
+                    finish.push(ExtrusionPath {
+                        part: ExtrusionPath::TOWER_BRIM,
+                        ..path(piece.iter().map(|(x, y)| place(*x, *y)).collect())
+                    });
+                }
+                ring = vec![region(&outline)];
+                continue;
+            }
             // Begun at its point nearest the writer, which ends there
             // again (`finish_layer`, `closest_point_index`).
             let mut begun = outline.clone();
@@ -3759,6 +3854,24 @@ pub fn plan_changes(
     tower.footprint = middles.map(|[a, b, c, d]| [a - half, b - half, c + half, d + half]);
     tower.corners = middles;
     tower.envelope = middles.filter(|_| settings.wall_gap);
+    // Beside its sides, as far out as a run-in can start.
+    let mut on_it: Vec<usize> = (changes.iter().flatten())
+        .flat_map(|change| [Some(change.filament), change.old])
+        .flatten()
+        .collect();
+    on_it.sort_unstable();
+    on_it.dedup();
+    let reserve = settings.interfaces.reserve(&on_it, line);
+    if reserve > 0.0 {
+        tower.run_ins = [(-reserve, 0.0), (span, span + reserve)]
+            .map(|(left, right)| {
+                let corners = [(left, 0.0), (right, 0.0), (right, depth), (left, depth)];
+                Polygon {
+                    points: corners.map(|(x, y)| place_turned(0, 0.0, x, y)).to_vec(),
+                }
+            })
+            .to_vec();
+    }
     if settings.turned != 0.0 || matches!(settings.wall, Wall::Cone { .. }) {
         let points = (tower.layers[first_laid].finish.iter()).flat_map(|path| &path.points);
         let corners = edge_geom::convex_hull(points.copied());
@@ -3990,6 +4103,7 @@ mod tests {
                 }
                 TowerStroke::Retract => ("retract".into(), 0.0, 0.0),
                 TowerStroke::Unretract => ("unretract".into(), 0.0, 0.0),
+                other => (format!("{other:?}"), 0.0, 0.0),
             })
             .take(15)
             .collect();
@@ -4465,6 +4579,175 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A tower with a change between two materials on each of six layers,
+    /// purged with every interface option.
+    fn interfaces(more: impl Fn(&mut TowerSettings)) -> (TowerSettings, Tower) {
+        interfaces_on(&[0, 1, 2, 3, 4, 5], more)
+    }
+
+    /// The same with a change on some of the layers only.
+    fn interfaces_on(
+        layers: &[usize],
+        more: impl Fn(&mut TowerSettings),
+    ) -> (TowerSettings, Tower) {
+        let material = |name: &str, temperature, distance| Material {
+            name: name.to_owned(),
+            support: false,
+            temperature: Some(temperature),
+            distance,
+            prime: 1.0,
+        };
+        let mut settings = TowerSettings {
+            wall: Wall::Box,
+            stagger: true,
+            interfaces: Interfaces {
+                heat: true,
+                run_in: true,
+                extra_prime: true,
+                materials: vec![material("PLA", 245.0, 10.0), material("PETG", 260.0, 6.0)],
+                ..Interfaces::default()
+            },
+            ..on()
+        };
+        more(&mut settings);
+        let changes: Vec<Vec<Change>> = (0..6)
+            .map(|layer| {
+                let change = Change {
+                    ram: None,
+                    volume: settings.prime_volume,
+                    filament: (layer + 1) % 2,
+                    old: Some(layer % 2),
+                };
+                vec![change; usize::from(layers.contains(&layer))]
+            })
+            .collect();
+        let tower = plan_changes(&changes, &[0.2; 6], &settings).unwrap();
+        (settings, tower)
+    }
+
+    #[test]
+    fn a_purge_onto_another_material_runs_in_hot_from_outside() {
+        let (settings, tower) = interfaces(|_| {});
+        let line = WIDTH_TO_NOZZLE * settings.nozzle_diameter;
+        // Never on the first layer.
+        let first = tower.layers[0].changes[0].wipe.as_ref().unwrap();
+        assert!(!first.strokes.iter().any(|stroke| {
+            matches!(
+                stroke,
+                TowerStroke::Heat(_) | TowerStroke::RunIn(..) | TowerStroke::Prime(..)
+            )
+        }));
+        for layer in 1..6 {
+            let wipe = tower.layers[layer].changes[0].wipe.as_ref().unwrap();
+            let own = &settings.interfaces.materials[(layer + 1) % 2];
+            let heat = own.temperature.unwrap();
+            // Down to the first row, hot, out, pushed on, and in again.
+            let begins = (wipe.strokes.iter())
+                .position(|stroke| *stroke == TowerStroke::Heat(heat))
+                .unwrap();
+            let [
+                TowerStroke::Travel(inside),
+                TowerStroke::Travel(outside),
+                TowerStroke::Prime(length, _),
+                TowerStroke::RunIn(back, ..),
+                TowerStroke::RunIn(start, ..),
+            ] = wipe.strokes[begins + 1..begins + 6]
+            else {
+                panic!("{:?}", wipe.strokes);
+            };
+            assert_eq!(length, own.prime + EXTRA_PRIME);
+            assert!(inside == back && inside.y == outside.y);
+            let out = (unscaled(outside.x) - unscaled(inside.x)).abs();
+            assert!((out - own.distance - line).abs() < 2e-3, "{out}");
+            // From outside the wall to where the nozzle was.
+            let x = unscaled(outside.x);
+            assert!(!(settings.x..settings.x + settings.width).contains(&x));
+            assert!(wipe.strokes[..begins].contains(&TowerStroke::Move(start, None)));
+            assert_eq!(wipe.strokes.last(), Some(&TowerStroke::Usual(heat, false)));
+            // Nothing is in its way: neither the wall nor the brim of its
+            // own layer and the three under it.
+            let (low, high) = (inside.x.min(outside.x), inside.x.max(outside.x));
+            for below in layer.saturating_sub(3)..=layer {
+                let crossed = (tower.layers[below].finish.iter())
+                    .filter(|path| {
+                        [ExtrusionPath::TOWER_WALL, ExtrusionPath::TOWER_BRIM].contains(&path.part)
+                    })
+                    .flat_map(|path| path.points.windows(2))
+                    .any(|pair| {
+                        let (a, b) = (pair[0], pair[1]);
+                        a.x == b.x
+                            && (low..=high).contains(&a.x)
+                            && (a.y.min(b.y)..=a.y.max(b.y)).contains(&inside.y)
+                    });
+                assert!(!crossed, "layer {layer} over {below}");
+            }
+        }
+        // Room for it on both sides.
+        assert_eq!(tower.run_ins.len(), 2);
+        let reach = tower.run_ins.iter().flat_map(|side| &side.points);
+        let widest = reach.map(|p| unscaled(p.x)).fold(0.0, f64::max);
+        assert!((widest - settings.x - settings.width - 10.0 - line / 2.0).abs() < 2e-3);
+    }
+
+    #[test]
+    fn the_wall_and_brim_are_open_for_a_run_in_three_layers_down() {
+        let open = |only: &[usize], part: u32| -> Vec<bool> {
+            let (_, tower) = interfaces_on(only, |settings| {
+                (settings.brim_chamfer, settings.brim_chamfer_max) = (true, 5.0);
+            });
+            (tower.layers.iter())
+                .map(|layer| {
+                    (layer.finish.iter().find(|path| path.part == part))
+                        .is_some_and(|line| line.points.first() != line.points.last())
+                })
+                .collect()
+        };
+        let expected = [false, false, true, true, true, true];
+        assert_eq!(open(&[5], ExtrusionPath::TOWER_WALL), expected);
+        assert_eq!(open(&[5], ExtrusionPath::TOWER_BRIM), expected);
+        let expected = [true, true, true, false, false, false];
+        assert_eq!(open(&[2], ExtrusionPath::TOWER_BRIM)[..3], expected[..3]);
+    }
+
+    #[test]
+    fn a_run_in_keeps_to_the_bed_and_interfaces_are_not_staggered() {
+        // The tower's right side 4 mm from the bed's edge.
+        let (settings, tower) =
+            interfaces(|settings| settings.interfaces.bed = Some([0.0, 0.0, 134.0, 200.0]));
+        for layer in &tower.layers {
+            for stroke in &layer.changes[0].wipe.as_ref().unwrap().strokes {
+                if let TowerStroke::Travel(to) = stroke {
+                    assert!(unscaled(to.x) <= 134.0 + 1e-6);
+                }
+            }
+        }
+        // Every block's rows start at its first, where plain ones move on.
+        let starts = |tower: &Tower| -> Vec<bool> {
+            (tower.layers[1..].iter())
+                .map(|layer| {
+                    let block = &layer.changes[0];
+                    let wipe = block.wipe.as_ref().unwrap();
+                    let lines = &block.lines;
+                    let first = lines.iter().flat_map(|line| &line.points).map(|p| p.y);
+                    let (low, high) =
+                        first.fold((i64::MAX, i64::MIN), |(a, b), y| (a.min(y), b.max(y)));
+                    let start = (wipe.strokes.iter())
+                        .find_map(|stroke| match stroke {
+                            TowerStroke::Lay(to, _) => Some(to.y),
+                            _ => None,
+                        })
+                        .unwrap();
+                    start == low || start == high
+                })
+                .collect()
+        };
+        let (_, plain) = interfaces(|settings| settings.interfaces = Interfaces::default());
+        assert!(plain.run_ins.is_empty() && starts(&plain).contains(&false));
+        let (_, hot) = interfaces(|settings| settings.interfaces.run_in = false);
+        assert!(hot.run_ins.is_empty() && starts(&hot).iter().all(|at_first| *at_first));
+        assert!(settings.stagger);
     }
 
     #[test]
@@ -5165,18 +5448,30 @@ mod tests {
         let bambus = read(&bambus, 0);
         assert!(bambus.wall == Wall::Box && bambus.turned == 0.0);
         assert!(bambus.unsupported[0].starts_with("wipe_tower_rotation_angle"));
-        // The interface options are said on both kinds of tower.
-        for kind in ["type1", "type2"] {
-            let interface = read(
+        // The interface options are done on one kind of tower and said on
+        // the other.
+        let options = |kind: &str| {
+            read(
                 &format!(
                     r#"{{"enable_prime_tower": "1", "wipe_tower_type": "{kind}",
-                        "wipe_tower_interface_temp": "1"}}"#
+                        "wipe_tower_interface_temp": "1", "wipe_tower_interface_run_in": "1",
+                        "wipe_tower_run_in_trigger": "nozzle_change"}}"#
                 ),
                 0,
-            );
-            assert_eq!(interface.unsupported.len(), 1, "{kind}");
-            assert!(interface.unsupported[0].starts_with("wipe_tower_interface_temp"));
-        }
+            )
+        };
+        let (bambus, other) = (options("type1"), options("type2"));
+        assert!(!bambus.interfaces.any() && bambus.unsupported.len() == 3);
+        assert!(bambus.unsupported[0].starts_with("wipe_tower_interface_temp"));
+        assert!(bambus.unsupported[2].starts_with("wipe_tower_run_in_trigger"));
+        assert!(other.interfaces.heat && other.interfaces.run_in && other.unsupported.is_empty());
+        // The run-in goes through the gap in the wall: none without it.
+        let closed = read(
+            r#"{"enable_prime_tower": "1", "wipe_tower_interface_run_in": "1",
+                "wipe_tower_wall_gap": "0"}"#,
+            0,
+        );
+        assert!(!closed.interfaces.any());
         assert!(
             read(r#"{"wipe_tower_wall_type": "rib"}"#, 0)
                 .unsupported
