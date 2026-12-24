@@ -1033,3 +1033,70 @@ fn a_bambu_projects_packed_values_go_with_their_filament_and_come_back() {
     ask(&session, "redo", json!({ "project": id }));
     assert!(held() == after);
 }
+
+/// Several slots of one preset, given without their colours (as a printer
+/// kept with several filaments and no colours gives them): saved, exported
+/// to Bambu Studio and sliced, every filament is listed. The reference counts
+/// a project's filaments by its colours, so one colour would print it all
+/// with the first (PresetBundle.cpp `load_config_file_config`).
+#[test]
+fn every_slot_of_one_preset_is_in_what_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    for (vendor, machine, process, filament) in [
+        (
+            "Snapmaker",
+            MACHINE,
+            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+            "Generic ASA @U1 0.4 nozzle",
+        ),
+        (
+            "BBL",
+            "Bambu Lab A1 0.4 nozzle",
+            "0.20mm Standard @BBL A1",
+            "Bambu PLA Basic @BBL A1",
+        ),
+    ] {
+        let session = Arc::new(Session::new(None));
+        let id = open(&session, &reference(BARE));
+        ask(
+            &session,
+            "project_set",
+            json!({
+                "project": id, "source": "presets", "vendor": vendor, "machine": machine,
+                "process": process, "filaments": [filament, filament, filament], "initial": true,
+            }),
+        );
+        sliced(&session, id, None);
+        for (call, name) in [
+            ("project_save", "saved.3mf"),
+            ("export_bambu", "bambu.3mf"),
+            ("export_sliced", "sliced.gcode.3mf"),
+        ] {
+            let path = dir.path().join(name);
+            ask(
+                &session,
+                call,
+                json!({ "project": id, "path": path, "replace": true, "accept": true }),
+            );
+            let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+            let settings: Value = serde_json::from_reader(
+                archive.by_name("Metadata/project_settings.config").unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                settings["filament_colour"],
+                json!(["#F2754E", "#26A69A", "#26A69A"]),
+                "{machine} {name}"
+            );
+            // One no preset sets, and one they do.
+            for key in ["filament_shrink", "filament_type"] {
+                assert_eq!(texts(&settings[key]).len(), 3, "{machine} {name} {key}");
+            }
+        }
+        let again = Arc::new(Session::new(None));
+        let opened = open(&again, &dir.path().join("saved.3mf"));
+        let shown = detail(&again, opened);
+        assert_eq!(shown["filament_count"], 3);
+        assert_eq!(shown["colours"], json!(["#F2754E", "#26A69A", "#26A69A"]));
+    }
+}

@@ -1075,3 +1075,41 @@ fn a_models_name_is_kept_through_a_save() {
     assert_eq!(named(&model), ["; printing object block.stl id:0 copy 0"]);
     assert_eq!(named(&again), named(&model));
 }
+
+/// A project saved with fewer colours than filaments (as ones saved here
+/// were) opens with a colour to each, so that saved again the reference
+/// finds them all.
+#[test]
+fn a_project_short_of_colours_is_saved_with_one_to_each_filament() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = edge_config::Settings::from_json(
+        r##"{"filament_settings_id": ["PLA", "PLA", "PLA"], "filament_colour": "#112233",
+            "printer_settings_id": "A printer", "filament_type": ["PLA", "PLA", "PLA"]}"##,
+    )
+    .unwrap();
+    let cube = Mesh::from_triangle_soup(edge_mesh::primitives::cuboid([0.0; 3], [10.0; 3]));
+    let stl = dir.path().join("cube.stl");
+    std::fs::write(&stl, edge_mesh::stl::to_binary(&cube)).unwrap();
+    let short = dir.path().join("short.3mf");
+    let saving = Saving::Settings {
+        settings,
+        presets: false,
+    };
+    Model::open(&stl)
+        .unwrap()
+        .save(&short, &saving, Some(&U1))
+        .unwrap();
+    assert!(entry(&short, "Metadata/project_settings.config").contains("\"#112233\""));
+    let again = dir.path().join("again.3mf");
+    Model::open(&short)
+        .unwrap()
+        .save(&again, &Saving::Own, Some(&U1))
+        .unwrap();
+    let settings =
+        edge_config::Settings::from_json(&entry(&again, "Metadata/project_settings.config"))
+            .unwrap();
+    assert_eq!(
+        settings.texts("filament_colour").unwrap(),
+        ["#112233", "#112233", "#112233"]
+    );
+}

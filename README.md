@@ -2048,6 +2048,13 @@ Known gap: typed settings (values are text until a stage needs them).
     the colours (`edge_engine::flush`, FlushVolCalc.cpp). Whether there is
     a prime tower is the process's `enable_prime_tower`, as there: the
     reference turns nothing on when a second filament arrives.
+    A project saved from presets lists every filament option once to each
+    filament, with a colour to each, as the reference's app does
+    (`edge_config::filaments::list_each`, PresetBundle.cpp
+    `full_fff_config`): the reference finds a project's filaments by its
+    colours, and one with a single colour it prints with the first
+    filament alone. A file short of colours has the first again for the
+    rest, in what is sliced and in what is saved.
   - What asks for a filament the project does not have prints as in the
     reference, with a note that names it and the number (bbs_3mf.cpp as a
     project is read, PrintObject.cpp `clamp_exturder_to_default`,

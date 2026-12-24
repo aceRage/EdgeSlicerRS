@@ -324,6 +324,61 @@ pub fn described(settings: &Settings) -> Option<usize> {
     )
 }
 
+/// A first filament's colour when the settings give none (PrintConfig.cpp
+/// `filament_colour`'s default), and any other's (PresetBundle.cpp
+/// `update_multi_material_filament_presets`, `resize(n, "#26A69A")`).
+pub const FIRST_COLOUR: &str = "#F2754E";
+pub const OTHER_COLOUR: &str = "#26A69A";
+
+/// Gives every filament a colour where the settings hold fewer colours than
+/// filaments, or none. The reference counts a project's filaments by its
+/// colours (PresetBundle.cpp `load_config_file_config`): one with a colour
+/// too few loses the filaments past the last, and prints what is in them
+/// with the first. With none held they are the ones its app starts with; with
+/// some, the rest have the first again, as its command line writes them into
+/// the G-code of such a project. Whether any was missing.
+pub fn fill_colours(settings: &mut Settings) -> bool {
+    let filaments = count(settings);
+    let mut colours = match settings.iter().find(|(key, _)| *key == "filament_colour") {
+        Some((_, Value::One(colour))) => vec![colour.clone()],
+        Some((_, Value::Many(colours))) => colours.clone(),
+        None => Vec::new(),
+    };
+    if filaments < 2 || colours.len() >= filaments {
+        return false;
+    }
+    let rest = match colours.first() {
+        Some(first) => first.clone(),
+        None => {
+            colours.push(FIRST_COLOUR.to_owned());
+            OTHER_COLOUR.to_owned()
+        }
+    };
+    colours.resize(filaments, rest);
+    settings.insert("filament_colour", Value::Many(colours));
+    true
+}
+
+/// Lists each filament's options to a filament, as the reference's app saves
+/// them (PresetBundle.cpp `full_fff_config`): one no preset sets has the
+/// reference's default just once in settings settled here. With a colour to
+/// each filament ([`fill_colours`]).
+pub fn list_each(settings: &mut Settings) {
+    let filaments = count(settings);
+    if filaments < 2 {
+        return;
+    }
+    fill_colours(settings);
+    for key in FILAMENT_OPTIONS {
+        let one = match settings.get(key) {
+            Some(Value::One(value)) => value.clone(),
+            Some(Value::Many(values)) if values.len() == 1 => values[0].clone(),
+            _ => continue,
+        };
+        settings.insert(*key, Value::Many(vec![one; filaments]));
+    }
+}
+
 /// Where each filament's entries are in the filament lists of a project
 /// Bambu Studio saved, which holds each filament's values for every kind of
 /// nozzle side by side: `filament_self_index` names the filament of each
