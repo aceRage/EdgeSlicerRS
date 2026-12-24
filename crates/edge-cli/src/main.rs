@@ -1103,8 +1103,10 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
                 ms(began.elapsed()),
             );
         }
+        // With what the printer's own G-code flushes and draws.
+        let used = summary.filament_mm3 + summary.templates_mm3;
         let weight = match print.filament_density {
-            Some(density) => format!(", {:.1} g", summary.filament_mm3 / 1000.0 * density),
+            Some(density) => format!(", {:.1} g", used / 1000.0 * density),
             None => String::new(),
         };
         let timed = match summary.timed {
@@ -1117,7 +1119,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
              {:.0} min {timed}",
             path.display(),
             started.elapsed().as_secs_f64() * 1e3,
-            summary.filament_mm / 1e3,
+            summary.filament_mm / 1e3 * used / summary.filament_mm3.max(1e-9),
             summary.travel_mm / 1e3,
             summary.retractions,
             summary.seconds / 60.0,

@@ -1277,18 +1277,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let vase = crate::spiral::on(&settings)?;
     if vase {
         let copies = instance_labels.len().max(objects.len()).max(1);
-        let mut materials: Vec<usize> = (bodies.iter())
-            .flat_map(|body| body_filaments(&settings, &own, body))
-            .collect();
-        materials.extend(
-            (painted.iter())
-                .flat_map(|object| &object.facets)
-                .map(|facet| usize::from(facet.filament))
-                .filter(|filament| *filament > 0),
-        );
-        materials = crate::mixed::loaded_of(&settings, materials);
-        materials.sort_unstable();
-        materials.dedup();
+        let materials = object_filaments(&settings, &own, &bodies, &painted);
         crate::spiral::refuse(&settings, copies, materials.len())?;
         // Several copies, printed object by object, are each a vase:
         // each is cut to its own largest outline above its bottom, so
@@ -1716,6 +1705,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mixed = crate::mixed::read(&settings)?;
     regions.set_mixed(mixed.clone());
     let mixed_used = mixed_in_use(&mixed, &settings, &own, &bodies, &painted);
+    if !mixed_used.is_empty() {
+        layering.with_a_mixed_filament(&settings)?;
+    }
+    // A tower the objects' own filaments are sure to give; what supports in
+    // another may, once they are there (below).
+    if let Some(refused) = layering.tower_refused {
+        let filaments = object_filaments(&settings, &own, &bodies, &painted).len();
+        if crate::layering::tower_is_certain(&settings, filaments)? {
+            return Err(refused.into());
+        }
+    }
     let nozzle_sizes = crate::nozzle_process::filament_sizes(&settings)?;
     crate::mixed::refuse_types(&settings, &mixed, &mixed_used)?;
     crate::mixed::refuse_sizes(&mixed, &mixed_used, |filament| {
@@ -5387,6 +5387,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_settings.several();
     }
     let tower_on = tower_settings.enabled && (tools.len() > 1 || tower_settings.idle);
+    if let Some(refused) = layering.tower_refused.filter(|_| tower_on) {
+        return Err(refused.into());
+    }
     if !trial {
         crate::refusal::check_extrusion_reset(&settings, tower_on, print.bambu)?;
     }
@@ -5496,6 +5499,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let mut tower_moved: Option<String> = None;
     let mut tower_moved_to = None;
+    // How far beside it the nozzle goes down to scrape on its side.
+    let scrape_reach = match tower_on {
+        true => edge_tower::type1::scrape_reach(&settings)?,
+        false => 0.0,
+    };
     // A tower whose saved place no longer fits it is moved onto the bed
     // as the reference's command line moves it before slicing
     // (Snapmaker_Orca.cpp, PartPlate.cpp `estimate_wipe_tower_polygon`).
@@ -5542,7 +5550,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         if let Some(moved) = edge_tower::relocate(&settings, &tower_settings, &ground, obstacles)? {
             tower_moved = Some(format!(
                 "wipe_tower_x, wipe_tower_y: the prime tower no longer fits at {:.3} x {:.3} and is \
-                 moved to {:.3} x {:.3}{}, as the reference moves it",
+                 moved to {:.3} x {:.3}{}, {}",
                 tower_settings.x,
                 tower_settings.y,
                 moved.x,
@@ -5551,6 +5559,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     ", onto an object, as no free space is left"
                 } else {
                     ""
+                },
+                if scrape_reach > 0.0 {
+                    "with room for the nozzle to scrape on its side"
+                } else {
+                    "as the reference moves it"
                 }
             ));
             tower_settings.x = moved.x;
@@ -5559,7 +5572,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     }
     // Nor may it stand on ground the printer keeps clear (Print.cpp
-    // `layered_print_cleareance_valid`).
+    // `layered_print_cleareance_valid`), nor the nozzle go down there to
+    // scrape on its side.
     if print.bed.is_some()
         && tower_on
         && settings.texts("bed_exclude_area").is_some()
@@ -5567,7 +5581,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
         && crate::excluded::meets(
             &settings,
-            size.outline((tower_settings.x, tower_settings.y), 0.0),
+            size.outline((tower_settings.x, tower_settings.y), scrape_reach),
         )?
     {
         return Err(
@@ -5610,6 +5624,27 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     } else {
         Vec::new()
     };
+    if scrape_reach > 0.0
+        && let Some(size) =
+            edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
+    {
+        let place = (tower_settings.x, tower_settings.y);
+        let one_region = |contour: Polygon| ExPolygon {
+            contour,
+            holes: Vec::new(),
+        };
+        let around = one_region(size.outline(place, scrape_reach));
+        let near: Vec<ExPolygon> = (object_outlines().into_iter())
+            .filter(|object| object.hull.points.len() >= 3)
+            .map(|object| one_region(object.hull))
+            .collect();
+        if !edge_clip::intersection(&near, &[around])?.is_empty() {
+            remarks.push(format!(
+                "Prime Tower is too close to others, and collisions may be caused: \
+                 prime_tower_side_scrape takes the nozzle down {scrape_reach:.1} mm out from it"
+            ));
+        }
+    }
     if let Some(clearance) = &clearance {
         let ground = ground_with(purge_factor);
         if let Some(size) = edge_tower::estimated_size(&settings, &tower_settings, &ground)?
@@ -6410,15 +6445,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // A smooth timelapse is photographed before the head wipes on the prime
     // tower, which stands on every layer for it, in one filament as well
     // (Print.cpp `has_wipe_tower`, ToolOrdering.cpp
-    // `fill_wipe_tower_partitions`); only Bambu's, not the other
-    // (Print.cpp `_make_wipe_tower` stops planning that one after its first
-    // layer), nor in vase mode, whose outline goes up without a stop.
+    // `fill_wipe_tower_partitions`): but not in vase mode, whose outline goes
+    // up without a stop, nor where the printer has no G-code to take one.
     if tower_settings.enabled
         && !tower_on
         && matches!(settings.unnoted("timelapse_type"), Some(Value::One(kind)) if kind == "1")
     {
         order_notes.push(
-            "timelapse_type \"1\": no prime tower is printed for the photos of a print in one filament"
+            "timelapse_type \"1\": no prime tower is printed for the photos of a print in one filament \
+             in vase mode, or by a printer without time_lapse_gcode"
                 .to_owned(),
         );
     }
@@ -6628,9 +6663,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let under = rafts.iter().map(|raft| raft.layers).max().unwrap_or(0);
     let last = rams.iter().rposition(|changes| !changes.is_empty());
     // Bambu's stands under every photo of a smooth timelapse, to the top,
-    // and either is on every layer whose time its loops are to fill.
+    // the other in a print in one filament, and either is on every layer
+    // whose time its loops are to fill.
     let timed = tower_on && tower_settings.time_loops.is_some();
-    let last = if timed || bambus && settings.text("timelapse_type") == Some("1") {
+    let photographed = (bambus || tower_settings.smooth && last.is_none())
+        && settings.text("timelapse_type") == Some("1");
+    if tower_settings.smooth && !bambus && last.is_some_and(|last| last + 1 < layers.len()) {
+        order_notes.push(
+            "timelapse_type \"1\": the prime tower ends at the last change of filament; the photos \
+             above it are taken with none to wipe on"
+                .to_owned(),
+        );
+    }
+    let last = if timed || photographed {
         (last.is_some() || tower_on).then(|| layers.len() - 1)
     } else {
         last
@@ -6963,12 +7008,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             holes: Vec::new(),
         })
         .collect();
-    let tower_corners = match outline {
+    let mut tower_corners = match outline {
         Some(outline) => outline.corners.points.clone(),
         None => (tower.corners.or(tower.footprint)).map_or(Vec::new(), square),
     };
+    // Nor where a purge runs in from outside it, also above the first layer,
+    // where a skirt as tall as the print would stand in its way.
+    tower_corners.extend(tower.run_ins.iter().flat_map(|side| &side.points));
     // Nor on the first layer of supports and rafts, nor off the bed.
     let mut taken = tower_ground;
+    taken.extend(tower.run_ins.iter().map(|side| ExPolygon {
+        contour: side.clone(),
+        holes: Vec::new(),
+    }));
     if any_brim {
         taken.extend(crate::brim_ground::under_supports(
             supports.first().map_or(&[], Vec::as_slice),
@@ -9116,7 +9168,9 @@ impl Sliced {
                         std::iter::once(&wipe.start).chain(wipe.strokes.iter().filter_map(
                             |stroke| match stroke {
                                 edge_extrusion::TowerStroke::Lay(to, _)
-                                | edge_extrusion::TowerStroke::Move(to, _) => Some(to),
+                                | edge_extrusion::TowerStroke::Move(to, _)
+                                | edge_extrusion::TowerStroke::Travel(to)
+                                | edge_extrusion::TowerStroke::RunIn(to, ..) => Some(to),
                                 _ => None,
                             },
                         ))
@@ -9315,6 +9369,30 @@ fn walls_of<'a>(
     let theirs = (regions.own(key)).map_or(plate, |region| &*region.settings);
     let params = WallSettings::from_settings(theirs)?.params(layer_height, false)?;
     Ok((theirs, params))
+}
+
+/// The filaments, from 1, that the plate's objects print in, colours
+/// painted on them among them, but not their supports' (Print.cpp
+/// `object_extruders`).
+fn object_filaments(
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> Vec<usize> {
+    let mut all: Vec<usize> = (bodies.iter())
+        .flat_map(|body| body_filaments(plate, own, body))
+        .collect();
+    all.extend(
+        (painted.iter())
+            .flat_map(|object| &object.facets)
+            .map(|facet| usize::from(facet.filament))
+            .filter(|filament| *filament > 0),
+    );
+    all = crate::mixed::loaded_of(plate, all);
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 /// The filaments, from 1, that a body's walls, fill and surfaces print in.

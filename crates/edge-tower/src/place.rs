@@ -325,7 +325,9 @@ fn footprint(
             brim = loops as f32 * spacing + if type1 { spacing / 2.0 } else { 0.0 };
         }
     }
-    Ok(Some((w, depth, brim)))
+    // A run-in starts outside the tower: its room is the brim's.
+    let run_in = tower.interfaces.reserve(&ground.filaments, f64::from(pw)) as f32;
+    Ok(Some((w, depth, brim.max(run_in))))
 }
 
 /// The tower as estimated before slicing, in mm.
@@ -791,6 +793,8 @@ pub fn relocate(
     let Some((w, depth, brim)) = footprint(settings, tower, ground)? else {
         return Ok(None);
     };
+    // Nor may the nozzle leave the bed where it scrapes on its side.
+    let brim = brim.max(crate::type1::scrape_reach(settings)? as f32);
     let [bx0, by0, bx1, by1] = placement_box(settings, ground.bed)?.map(|value| value as f32);
     // How far it reaches each way from its corner, which it is turned about
     // (`wipe_tower_rotated_extents`), and where the corner may go to be
@@ -1107,6 +1111,25 @@ mod tests {
     }
 
     #[test]
+    fn a_run_in_from_outside_is_given_room() {
+        let brim = |more: &str| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_brim_width": "3",
+                    "nozzle_diameter": ["0.4"], "filament_type": ["PLA", "PETG"],
+                    "filament_tower_interface_pre_extrusion_dist": ["10", "12"]{more}}}"#
+            ));
+            let size = estimated_size(&settings, &tower, &ground()).unwrap();
+            size.unwrap().brim
+        };
+        let run_in = r#", "wipe_tower_interface_run_in": "1""#;
+        assert!(brim("") < 4.0);
+        assert_eq!(brim(run_in), 12.25);
+        // Not where it cannot be: the wall closed, or on Bambu's tower.
+        assert!(brim(&format!(r#"{run_in}, "wipe_tower_wall_gap": "0""#)) < 4.0);
+        assert!(brim(&format!(r#"{run_in}, "wipe_tower_type": "type1""#)) < 4.0);
+    }
+
+    #[test]
     fn a_bambu_tower_is_sized_for_the_changes_that_join_a_layer() {
         // Two objects of two filaments each at 0.2 and 0.12 mm: two changes
         // on one layer of the tower. What the reference reserves on an X1C
@@ -1244,6 +1267,30 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!((moved.y - 192.072).abs() < 1e-3, "{moved:?}");
+    }
+
+    #[test]
+    fn a_tower_the_nozzle_scrapes_on_stays_clear_of_the_beds_edge() {
+        let at = |brim: &str, more: &str| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "printer_model": "Bambu Lab A1",
+                    "wipe_tower_x": ["1.5"], "wipe_tower_y": ["100"],
+                    "filament_type": ["PLA", "PLA"], "nozzle_diameter": ["0.4"],
+                    "prime_tower_brim_width": "{brim}"{more}}}"#
+            ));
+            relocate(&settings, &tower, &ground(), || Ok(Vec::new()))
+                .unwrap()
+                .map(|moved| moved.x)
+        };
+        let scrape = r#", "prime_tower_side_scrape": "1""#;
+        assert_eq!(at("0", ""), None);
+        assert!(at("0", scrape).is_some_and(|x| x >= 2.2));
+        // The brim's room is the scrape's too.
+        assert_eq!(at("3", ""), at("3", scrape));
+        // The other tower has none.
+        let other = r#", "prime_tower_side_scrape": "1", "printer_model": "Snapmaker U1""#;
+        let other = Settings::from_json(&format!("{{{}}}", &other[2..])).unwrap();
+        assert_eq!(crate::type1::scrape_reach(&other).unwrap(), 0.0);
     }
 
     #[test]

@@ -1105,7 +1105,10 @@ Working:
   comes too soon above the tower's last is purged down there, at that
   height. What the reference refuses of such a plate is refused in its
   words (a raft, nozzles of two sizes, "No sparse layers", a smooth
-  timelapse, combined sparse layers, Local-Z, by object). Layers of
+  timelapse, combined sparse layers, Local-Z or a mixed filament in use,
+  by object), and only where the plate has a tower: a plate in one filament
+  prints, and one whose supports are in another is refused once there are
+  supports (`wipe_tower_certain_before_slicing`). Layers of
   different objects less than the finest layer height apart print in one
   pass of each filament and share their tool changes
   (`mixed_layering_shared_pass`, with a tower or without; `edge-tower`
@@ -2398,9 +2401,7 @@ Known gap: typed settings (values are text until a stage needs them).
     given the 280 mm³ default at 0.3, and an A1 mini's white and black
     project flushed 34.9 mm at each change where the reference flushes
     48.6 mm into black and 231.6 mm into white (9.44 g + 3.70 g of
-    filament there, 3.39 g + 3.29 g here, now 9.35 g + 3.70 g; what is
-    left is the start G-code's purge line, which the reference counts
-    and this engine does not). The desktop app's dialog shows such a
+    filament there, 3.39 g + 3.29 g here, now 9.35 g + 3.70 g). The desktop app's dialog shows such a
     project the volumes worked out and that multiplier, which a slice
     uses; an edit of its filaments starts from them and a save writes them
     (`flush_volumes_matrix`, `flush_multiplier`), as the command line's
@@ -2488,8 +2489,10 @@ Known gap: typed settings (values are text until a stage needs them).
     the tower over what it primes, and the change G-code flushes only what
     the tower could not take; the A1's and H2S's firmware flushes by the
     volumes in the file as well, so they are written as zeros there and kept
-    beside them. Not done, each said in a note where set: tower interfaces
-    (`wipe_tower_interface_*`, `enable_tower_interface_features`). A
+    beside them. Not done, each said in a note where set: Edge's own
+    tower interface options on this tower (`wipe_tower_interface_*`, and
+    `wipe_tower_run_in_trigger`); Bambu Studio's
+    (`enable_tower_interface_features`) are followed where they act. A
     plain (rectangle) wall is laid at the tower's wall speed, as the
     reference does at the pin (WipeTower.cpp `print_outer_wall`;
     before it, it wrote the wall with no speed, at whatever the change
@@ -2558,7 +2561,32 @@ Known gap: typed settings (values are text until a stage needs them).
     `wipe_tower_max_purge_speed` held to the infill's) up to all of it
     (`toolchange_Wipe`); with `wipe_tower_stagger_toolchange_start` each
     change starts its rows somewhere else in its block, in turn (on
-    Bambu's tower at the next of its block's four corners). The
+    Bambu's tower at the next of its block's four corners).
+    A change that purges onto another kind of material is a tower
+    interface (`wipe_tower_interface_trigger`: every change, another
+    material, or another family of materials; with bands judged by what
+    lies under the purge), never on the first layer, and starts its rows
+    unstaggered (`edge-tower`'s `interface.rs`; WipeTowerInterface.cpp,
+    WipeTower2.cpp `plan_interfaces`, `interface_before_wipe`). With
+    `wipe_tower_interface_temp` the nozzle is first taken to the
+    filament's tower interface temperature and waited for (beside the
+    tower with `wait_for_temp_on_wipe_tower`), and goes back to its own
+    after the purge, or as it starts with
+    `enable_tower_interface_cooldown_during_tower`; where that means
+    heating up it is waited for before the part in both cases, where the
+    reference does not wait in the second. With `wipe_tower_interface_run_in`
+    and the gap in the wall the purge starts so many mm outside the tower,
+    as far as every nozzle reaches, and is laid in through the gap, which
+    is cut in the walls and brims of the three laid layers below as well;
+    the tower is given that much more room, and no skirt or brim is laid
+    there. With `wipe_tower_interface_extra_prime` 2 mm and the filament's
+    own length more are pushed out first, and counted as used, where the
+    reference leaves them out of its totals. On ten plates of two and
+    three filaments, a U1's and a Centauri Carbon's with ribbed, square,
+    cone and turned towers, with and without bands, sparse layers or the
+    wait at the tower, all 233 interfaces have the reference's commands,
+    temperatures and moves in its order, and the towers its filament to
+    0.1 mm a tool. The
     tower's lines lay their own cross-section, no flow ratio applied, as
     the reference's tower writes them, at `initial_layer_acceleration` on
     the first layer and `prime_tower_acceleration` above it, or
@@ -2721,12 +2749,19 @@ below laid as a thick bridge; not ported, and said in a note).
 
 The file's filament totals now count what the printer's own G-code
 flushes, as the reference's do: the Centauri Carbon's `M6211` purges
-and Bambu Lab's flush between `; FLUSH_START` and `; FLUSH_END`, each
-the new filament's (`twotone` on the Centauri Carbon, filament 1:
-1290.65 mm there, 763.40 before, 1247.78 now; the rest is the part).
-A print that never changes filament is left as it was, the start
-G-code's 200 mm purge on the Centauri Carbon not counted, where the
-reference counts it. The twotone cube purging in the tower with one
+and Bambu Lab's flush between `; FLUSH_START` and `; FLUSH_END`, and
+what the templates draw while they move, a start G-code's purge line.
+A flush is first what the filament put away left in the nozzle
+(`nozzle_volume`), then the new one's. Three filaments on 4 mm blocks,
+mm used: Centauri Carbon 4164.96, 3056.83, 6037.92 there and 4164.98,
+3056.85, 6037.89 here; X1C 2203.10, 1622.45, 3032.47 and 2203.00,
+1622.34, 3032.36; U1 482.53, 639.72, 851.19 and 482.52, 639.70, 851.13.
+One filament: 494.73 / 494.74, 370.51 / 370.40 and 279.08 / 279.08. On
+two nozzles (H2D, H2C) the reference books what was left in the nozzle to
+the filament printed last, which is in the other nozzle; here it is the
+one the nozzle held (four filaments on an H2D: 2264.40, 1874.46, 2479.63,
+1748.94 there, 2318.35, 1874.36, 2425.47, 1748.84 here, 130 mm³ of
+filament 1 being filament 3's there). The twotone cube purging in the tower with one
 flush doubled and the multiplier at 0.5 was refused as off the bed; the
 tower is now moved from 15 x 220 to 15 x 192.194, as there, and is the
 reference's length (73.77 m). Still not done: the tower turned end for
@@ -3077,8 +3112,8 @@ rack hotends, racks set by hand (the project's
 `extruder_rack_nozzle_override` over the printer's
 `extruder_rack_nozzle_diameter` over the machine's own) and filaments
 pinned to a rack size or slot (`crates/edge-engine/src/rack.rs`); a
-rack of mixed nozzle kinds and the H3C (rack hotends as extruders) are
-refused. On the H2D: the idle nozzle is cooled after
+rack of mixed nozzle kinds and the H3C and P3C (rack hotends as extruders)
+are refused. On the H2D: the idle nozzle is cooled after
 its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
 PreCoolingInjector, placed by the file's time); copies printed one after
@@ -3395,6 +3430,25 @@ reference looks at where an arc ends only, so that a round part's is taken
 there, on its near side as often as not; before, this engine left the
 part for it, as no move ended close enough.
 
+On Bambu's tower the nozzle can scrape on the tower's side before each
+purge (`prime_tower_side_scrape` and its seven settings, on in the H3C's
+and P3C's process presets; `crates/edge-tower/src/type1/scrape.rs`,
+WipeTower.cpp `toolchange_side_scrape`): after the change it goes down
+outside the wall with the filament still pulled back, no lower than 0.4 mm
+above the last brim loop, up a slope to the wall, on along that and to
+the purge, where the filament is pushed on again. The two walls of a pair
+take turns and the starts go along them; the tower keeps its full depth on
+every layer, and its first layer is filled solid. Against the reference on
+twelve plates (X1C, H2D, H2C; ribs, a square and a round tower, both pairs
+of walls, layers left out, a contact interface, a smooth timelapse) all 398
+scrapes are the same moves to 0.001 mm and the tower takes the same
+filament. Not as the reference, on purpose: a tower whose brim is narrower
+than the scrape's reach (2.2 mm as preset) is kept that far inside the bed,
+or, on two nozzles, inside what both reach, where the reference sends the
+nozzle past the edge; and no skirt or brim is laid in that ring. The H3C
+and the P3C themselves are still refused with several filaments, for their
+rack hotends count as extruders.
+
 In a smooth timelapse the photo is taken before the nozzle wipes on the
 prime tower, which stands on every layer for it, in one filament as well
 (Print.cpp `has_wipe_tower`, `_make_wipe_tower`): with nothing to purge it
@@ -3405,9 +3459,13 @@ H2C 90.54, the H2D 297.70, the A1 and the X1C 347.82, the H2S 104.49, the
 U1 with this tower 169.70, the same on every layer, at the same place and
 in the same turn. Where it is kept on the bed, Bambu's tower is now taken
 to be as deep as the reference has it for its height (5 mm up to 5 mm
-tall; it was the other tower's 20). Only Bambu's tower (`wipe_tower_type` Type 1): of the
-other the reference lays the first layer and no more. Here none of that one
-is laid, nor of Bambu's in vase mode, and a note says so.
+tall; it was the other tower's 20). Of the other tower (WipeTower2.cpp) the reference lays the
+first layer and no more, under photos to the top of the print. Here it
+stands on every layer as Bambu's does, where the printer has
+`time_lapse_gcode`: its wall and brim, as small as its height allows (the
+6 mm box: 361 mm of filament on a U1, 238 on a Centauri Carbon, 13.7 and
+6.2 in the reference). In a print in several it ends with the last change,
+as there. That, and vase mode, where there is none, is said in a note.
 
 On a Bambu Lab printer of two nozzles (the H2D, 2026-11-19;
 `crates/edge-gcode/src/timelapse.rs`, GCode.cpp `process_layer`,
@@ -4011,8 +4069,8 @@ first of the two purposely different below:
   internal bridge, as in the reference; it was ordinary solid fill.
 - `raft_layers` with supports off, and `timelapse_type` 1 (smooth) in one
   filament: the reference lays the raft, and a prime tower for the photos.
-  Both are printed since, the tower where it is Bambu's; of the other the
-  reference lays one layer, and a note says that there is none here.
+  Both are printed since, the tower on every printer that can take the
+  photos; where it is not Bambu's the reference lays one layer.
 - A wall over air was as wide as the inner walls, whatever laid it. With
   walls of changing width it now keeps its own, less what `bridge_flow`
   takes off, and a vase's is as wide as an inner wall would be, though it

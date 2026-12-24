@@ -10,7 +10,9 @@ use std::io::{self, Write};
 use edge_geom::{Point2, unscaled};
 
 use crate::{GcodeError, Layer, Value, Writer, distance};
-use edge_extrusion::tower_marks::{LAST_LOOP, PACE_END, PACE_START};
+use edge_extrusion::tower_marks::{
+    LAST_LOOP, PACE_END, PACE_START, SCRAPE_LOW, SCRAPE_TOP, SCRAPED,
+};
 
 /// One visit of Bambu's tower (`ToolChangeResult`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -54,6 +56,11 @@ pub struct TowerVisit {
     /// Onto another nozzle: the outgoing filament's ramming, laid before
     /// the change (`nozzle_change_result`).
     pub nozzle_change: Option<TowerRamming>,
+    /// The nozzle scrapes on the tower's side before the purge, which starts
+    /// where that ends (`side_scrape`): how far down it goes and what it
+    /// comes up to, in mm above the bed. `change_start` is then where the
+    /// scrape starts.
+    pub scrape: Option<[f64; 2]>,
     /// Where the change G-code takes the head beside the tower on its way
     /// back, in mm on the bed (`wipe_avoid_pos_x`: 3 mm right of the
     /// tower's first layer, else left of it, within X 100 to 250, else
@@ -150,7 +157,23 @@ impl Writer<'_> {
                         self.announce(to, index == 0)?;
                     }
                 }
-                _ => self.tower_text(line, visit.origin)?,
+                // The unretract waited for the scrape: nothing is to come
+                // out on the way.
+                _ if line == SCRAPED.trim_end() => {
+                    if changes {
+                        self.push_on(visit, to)?;
+                    }
+                }
+                _ => match visit.scrape {
+                    Some([low, top]) if line.contains(" Z[") => {
+                        let at = |z: f64| format!("{:.3}", z + self.z_offset);
+                        let line = line
+                            .replace(SCRAPE_LOW, &at(low.min(top)))
+                            .replace(SCRAPE_TOP, &at(top));
+                        self.tower_text(&line, visit.origin)?;
+                    }
+                    _ => self.tower_text(line, visit.origin)?,
+                },
             }
         }
         self.state.last_loop = None;
@@ -381,24 +404,13 @@ impl Writer<'_> {
         // ("Move to start pos", `unretract`).
         self.settings = &self.all[to];
         self.travel(visit.change_start, false, None)?;
-        // A contact change with the interface features pushes out
-        // `filament_tower_interface_pre_extrusion_length` more at its start
-        // outside the tower.
-        let extra = if interface.features && visit.is_contact {
-            interface.pre_extrusion_length
-        } else {
-            0.0
-        };
-        if self.state.primed {
-            if extra > 0.0 {
-                self.state.retracted = true;
-                self.state.retracted_length += extra;
-            }
-            self.prime()?;
-        } else {
-            // Down to the tower, where the change or the photo after it
-            // left the head higher.
+        if visit.scrape.is_some() {
+            // Down only: the filament stays back until it has scraped, and
+            // is then the new one's to push on (`append_tcr`).
             self.lower_to_lay()?;
+            self.state.pending_lift = None;
+        } else {
+            self.push_on(visit, to)?;
         }
         // Each nozzle keeps its own filament's retraction: the reference
         // takes the new filament's up only after the travel and the push
@@ -408,6 +420,25 @@ impl Writer<'_> {
             self.park(from, to);
         }
         Ok(())
+    }
+
+    /// The filament pushed on again at a purge's start, the nozzle down on
+    /// the tower.
+    fn push_on(&mut self, visit: &TowerVisit, to: usize) -> io::Result<()> {
+        if !self.state.primed {
+            // Down to the tower, where the change or the photo after it
+            // left the head higher.
+            return self.lower_to_lay();
+        }
+        // A contact change with the interface features pushes out
+        // `filament_tower_interface_pre_extrusion_length` more at its start
+        // outside the tower.
+        let interface = self.all[to].tower_interface;
+        if interface.features && visit.is_contact && interface.pre_extrusion_length > 0.0 {
+            self.state.retracted = true;
+            self.state.retracted_length += interface.pre_extrusion_length;
+        }
+        self.prime()
     }
 
     /// The tower's own acceleration, where one is set
@@ -442,7 +473,7 @@ impl Writer<'_> {
             return Ok(());
         }
         let (x, y) = (word(code, 'X'), word(code, 'Y'));
-        let (e, mut f) = (word(code, 'E'), word(code, 'F'));
+        let (z, e, mut f) = (word(code, 'Z'), word(code, 'E'), word(code, 'F'));
         let at = self.state.position;
         let to = if x.is_some() || y.is_some() {
             let here = at.map_or((0.0, 0.0), |p| (unscaled(p.x), unscaled(p.y)));
@@ -492,6 +523,14 @@ impl Writer<'_> {
             (Some(at), Some(to)) => distance(at, to),
             _ => 0.0,
         };
+        // Up or down on the way, as a scrape on the tower's side goes.
+        let length = match (z, self.state.height) {
+            (Some(z), Some(from)) => length.hypot(z - from),
+            _ => length,
+        };
+        if z.is_some() {
+            self.state.height = z;
+        }
         let seconds = if speed > 0.0 {
             if length > 0.0 {
                 length / speed

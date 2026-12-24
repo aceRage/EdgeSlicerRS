@@ -342,6 +342,12 @@ pub mod tower_marks {
     pub const PACE_START: &str = ";CLT_PACE_START\n";
     pub const PACE_END: &str = ";CLT_PACE_END\n";
     pub const LAST_LOOP: &str = ";CLT_CONDITIONING_LOOP\n";
+    /// How far down a scrape on the tower's side goes and what it comes up
+    /// to, and where the filament is pushed on again after it (WipeTower.cpp
+    /// `toolchange_side_scrape`; put in by GCode.cpp `append_tcr`).
+    pub const SCRAPE_LOW: &str = "[wipe_tower_scrape_z_low]";
+    pub const SCRAPE_TOP: &str = "[wipe_tower_scrape_z_top]";
+    pub const SCRAPED: &str = "[wipe_tower_deretract_gcode]\n";
 }
 
 impl ExtrusionPath {
@@ -421,6 +427,21 @@ pub enum TowerStroke {
     Retract,
     /// The filament pushed on again by as much.
     Unretract,
+    /// To here laying nothing, at the travel speed whatever is in force.
+    Travel(Point2),
+    /// A line of this flow to here, at so many mm a second: a purge run in
+    /// from outside the tower.
+    RunIn(Point2, Flow, f64),
+    /// So many mm of filament pushed out standing still, at so many mm a
+    /// second.
+    Prime(f64, f64),
+    /// The nozzle taken to this temperature for a purge onto another kind
+    /// of material, and waited for; where it is waited for beside the tower,
+    /// there.
+    Heat(f64),
+    /// The filament's usual temperature again after [`Self::Heat`] to this
+    /// one, before the purge without waiting (`true`) or after it.
+    Usual(f64, bool),
 }
 
 /// One move of a filament put away over the prime tower, or of the next one

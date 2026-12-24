@@ -2574,10 +2574,14 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
         Err(error) => json!({ "error": error }),
         Ok(gcode) => {
             let summary = gcode.summary;
+            // With what the printer's own G-code flushes and draws, as the
+            // file says it.
+            let used = summary.filament_mm3 + summary.templates_mm3;
+            let share = used / summary.filament_mm3.max(1e-9);
             json!({
                 "bytes": gcode.text.len(),
-                "filament_m": summary.filament_mm / 1e3,
-                "grams": print.filament_density.map(|density| summary.filament_mm3 / 1e3 * density),
+                "filament_m": summary.filament_mm / 1e3 * share,
+                "grams": print.filament_density.map(|density| used / 1e3 * density),
                 "travel_m": summary.travel_mm / 1e3,
                 "minutes": summary.seconds / 60.0,
                 "timed": summary.timed.map(|model| match model {

@@ -99,6 +99,7 @@ pub(crate) fn plan(
     let count = changes.len();
     let mut tower = Tower {
         corners: None,
+        run_ins: Vec::new(),
         layers: vec![TowerLayer::default(); count],
         footprint: None,
         outline: None,
@@ -209,23 +210,23 @@ pub(crate) fn plan(
     let [a, b, c, d] = planned.mesh_bottom()?;
     let (x, y) = (f64::from(t1.x), f64::from(t1.y));
     tower.mesh_bottom = Some([x + a, y + b, x + c, y + d]);
+    // The brim as laid: whole loops and half a spacing
+    // (`m_wipe_tower_brim_width_real`).
+    let brim = {
+        let first = planned
+            .first_layer
+            .min(planned.layers.len().saturating_sub(1));
+        let height = planned.layers.get(first).map_or(0.2, |layer| layer.height);
+        let spacing = planned.line_width - height * (1.0 - std::f32::consts::FRAC_PI_4);
+        let loops = planned.brim_loops(first);
+        if loops > 0 {
+            f64::from(loops as f32 * spacing + spacing / 2.0)
+        } else {
+            0.0
+        }
+    };
     let wipe_avoid_x = {
         let (width, _) = planned.footprint();
-        // The brim as laid: whole loops and half a spacing
-        // (`m_wipe_tower_brim_width_real`).
-        let brim = {
-            let first = planned
-                .first_layer
-                .min(planned.layers.len().saturating_sub(1));
-            let height = planned.layers.get(first).map_or(0.2, |layer| layer.height);
-            let spacing = planned.line_width - height * (1.0 - std::f32::consts::FRAC_PI_4);
-            let loops = planned.brim_loops(first);
-            if loops > 0 {
-                f64::from(loops as f32 * spacing + spacing / 2.0)
-            } else {
-                0.0
-            }
-        };
         let right = origin[0] + f64::from(width) + brim + 3.0;
         let left = origin[0] - brim - 3.0;
         if right > 100.0 && right < 250.0 {
@@ -237,6 +238,8 @@ pub(crate) fn plan(
         }
     };
     let mut stacked = 0.0;
+    // The top of the tower's first layer, where it is lower than the print.
+    let mut base = None;
     for (index, layer) in laid.iter().enumerate() {
         let on = &members[index];
         if planned.laid(index) || !planned.skip_sparse {
@@ -291,7 +294,19 @@ pub(crate) fn plan(
             height,
             f64::from(t1.nozzle_diameter),
         )?;
+        let base = *base.get_or_insert(stacked);
         for visit in layer {
+            // On a tower laid lower than the print the scrape goes down as
+            // far below its top, and stays as far above its first layer
+            // (GCode.cpp `append_tcr`).
+            let scrape = visit.scrape.map(|scrape| {
+                if planned.skip_sparse {
+                    let low = stacked - f64::from(scrape.depth);
+                    [low.max(base + f64::from(scrape.above_base)), stacked]
+                } else {
+                    [f64::from(scrape.low), f64::from(visit.print_z)]
+                }
+            });
             let member = if visit.is_tool_change {
                 changing.next().unwrap_or(rest)
             } else {
@@ -339,6 +354,7 @@ pub(crate) fn plan(
                 reheats_after_cooling: visit.reheats_after_cooling,
                 is_contact: visit.is_contact,
                 wipe_avoid_x,
+                scrape,
                 nozzle_change: visit.nozzle_change.as_ref().map(|ramming| {
                     edge_gcode::TowerRamming {
                         gcode: ramming.gcode.clone(),
@@ -367,5 +383,22 @@ pub(crate) fn plan(
             })
         })
         .map(|[a, b, c, d]| [a - half, b - half, c + half, d + half]);
+    // Where the nozzle goes down beside it further out than its brim is.
+    let reach = (t1.side_scrape).map_or(0.0, |scrape| f64::from(scrape.reach()));
+    if reach > brim
+        && planned.layers.iter().any(|layer| !layer.changes.is_empty())
+        && let Some([a, b, c, d]) = tower.footprint
+    {
+        let by = reach - brim;
+        let ring = [
+            (a - by, b - by),
+            (c + by, b - by),
+            (c + by, d + by),
+            (a - by, d + by),
+        ];
+        tower.run_ins.push(edge_geom::Polygon {
+            points: ring.map(|(x, y)| Point2::from_mm(x, y)).to_vec(),
+        });
+    }
     Ok(Laid { tower, visits })
 }

@@ -56,6 +56,7 @@ mod spiral_vase;
 mod swap;
 mod timelapse;
 pub mod tower_cool;
+mod tower_interface;
 mod tower_wait;
 mod two_nozzles;
 mod unsupported;
@@ -373,6 +374,9 @@ pub struct Summary {
     pub filament_mm: f64,
     /// The same as a volume, in mm³.
     pub filament_mm3: f64,
+    /// What the printer's own G-code (the profile's templates) flushes and
+    /// draws beside it, in mm³: with it, what the file says it uses.
+    pub templates_mm3: f64,
     /// Distance moved without extruding, in mm.
     pub travel_mm: f64,
     pub retractions: usize,
@@ -1035,7 +1039,7 @@ fn pass(
             held: two_nozzles::Held::new(),
             used: vec![(0.0, 0.0); settings.len()],
             apart: vec![(0.0, 0.0); settings.len()],
-            flushed: flush::Flushed::new(settings.len()),
+            flushed: flush::Flushed::new(settings, first),
             ..State::default()
         },
         clock: clock::Clock::new(settings[first].limits),
@@ -3527,14 +3531,17 @@ impl Writer<'_> {
             LayerCode::Pause(template) => {
                 let text = expand("machine_pause_gcode", template)?;
                 writeln!(self.out, "{}", self.tags().pause)?;
+                self.state.flushed.read(&text, self.all);
                 self.template_text(&format!("{text}\n\n"))?;
             }
             LayerCode::Template(template) => {
                 let text = expand("template_custom_gcode", template)?;
+                self.state.flushed.read(&text, self.all);
                 writeln!(self.out, "{}", self.tags().custom)?;
                 self.template_text(&format!("{text}\n"))?;
             }
             LayerCode::Custom(text) => {
+                self.state.flushed.read(text, self.all);
                 writeln!(self.out, "{}", self.tags().custom)?;
                 self.template_text(&format!("{text}\n"))?;
             }
@@ -5353,7 +5360,7 @@ impl Writer<'_> {
                     }
                     if let Some(wipe) = layer.wipe.filter(|_| self.state.waits_at_tower) {
                         self.travel(wipe.start, false, None)?;
-                        self.wait_at_tower(wipe.start, wipe.sides, index)?;
+                        self.wait_at_tower(wipe.start, wipe.sides, index, wipe.interface())?;
                     }
                 } else if let Some(wipe) = layer.wipe {
                     // Changed over the tower: on to where the block starts
@@ -5362,7 +5369,7 @@ impl Writer<'_> {
                     // `append_tcr2`, "Force restore layer Z"), with the
                     // filament as the change left it.
                     if self.state.waits_at_tower {
-                        self.wait_at_tower(wipe.start, wipe.sides, index)?;
+                        self.wait_at_tower(wipe.start, wipe.sides, index, wipe.interface())?;
                     }
                     let length = self
                         .state
@@ -5383,9 +5390,9 @@ impl Writer<'_> {
                     self.state.pending_lift = None;
                 }
             }
-            self.state.waits_at_tower = false;
+            let waited = std::mem::take(&mut self.state.waits_at_tower);
             if let Some(wipe) = layer.wipe {
-                self.tower_wipe(wipe, low, layer.ram.is_some())?;
+                self.tower_wipe(wipe, low, layer.ram.is_some(), waited)?;
                 if aside {
                     self.speed_override(false);
                 }
@@ -7201,6 +7208,7 @@ impl Writer<'_> {
         wipe: TowerWipe<'_>,
         low: Option<f64>,
         rammed: bool,
+        waited: bool,
     ) -> io::Result<()> {
         let s = self.settings;
         let mut reprime = !s.bambu_tower && self.state.retracted;
@@ -7255,6 +7263,7 @@ impl Writer<'_> {
             f64::INFINITY
         };
         let mut run: Vec<Point2> = Vec::new();
+        let mut cooling = false;
         for stroke in wipe.strokes {
             match *stroke {
                 TowerStroke::Lay(to, speed) => {
@@ -7300,6 +7309,30 @@ impl Writer<'_> {
                     self.spend(s.retraction_length / s.retraction_speed);
                 }
                 TowerStroke::Retract | TowerStroke::Unretract => {}
+                TowerStroke::Travel(to) => {
+                    let length = self.state.position.map_or(0.0, |at| distance(at, to));
+                    self.go(to, None, s.travel_speed, length)?;
+                    run.clear();
+                }
+                TowerStroke::RunIn(to, flow, speed) => {
+                    let most = match melts > 0.0 {
+                        true => melts / flow.mm3_per_mm(),
+                        false => f64::INFINITY,
+                    };
+                    let motion = Motion {
+                        speed: speed.min(most),
+                        ..self.motion(Role::PrimeTower, &flow, self.state.first_layer)
+                    };
+                    self.extrude(to, Role::PrimeTower, &flow, motion)?;
+                }
+                TowerStroke::Prime(length, speed) => self.tower_prime(length, speed)?,
+                TowerStroke::Heat(to) => self.tower_interface(to, waited)?,
+                TowerStroke::Usual(from, soon) => {
+                    if !cooling || from < self.usual() {
+                        self.after_tower_interface(from, soon)?;
+                    }
+                    cooling = soon;
+                }
             }
         }
         // Going back to the part, the nozzle wipes where the tower says,
@@ -9878,6 +9911,9 @@ impl Writer<'_> {
         if let Some(line) = settings::exhaust_fan_command(self.exhaust_fans(), 1) {
             self.out.extend_from_slice(line.as_bytes());
         }
+        self.state.summary.templates_mm3 = (0..self.all.len())
+            .map(|filament| self.state.flushed.volume(filament))
+            .sum();
         let summary = self.state.summary;
         if s.machine_start_gcode.is_some() && s.progress {
             writeln!(self.out, "M73 P100 R0")?;
@@ -9897,23 +9933,14 @@ impl Writer<'_> {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        // With what the printer's own G-code flushed of each counted in,
-        // as the reference counts it (GCode.cpp
-        // `update_print_stats_and_format_filament_stats`, its processor's
-        // `flush_per_filament`). Not done yet for a print that never
-        // changes filament, whose file is left as it was: the reference
-        // counts the start G-code's purge there too (the Centauri
-        // Carbon's 200 mm).
-        let changes = self.state.tool_changes > 0;
+        // With what the printer's own G-code flushed and drew of each
+        // counted in, as the reference counts it (GCodeProcessor.cpp
+        // `run_post_process`, its `total_volumes_per_extruder`).
         let area = |filament: usize| PI * (self.all[filament].filament_diameter / 2.0).powi(2);
         let used: Vec<(f64, f64)> = (self.state.used.iter().enumerate())
             .map(|(filament, (mm, mm3))| {
-                let flushed = if changes {
-                    self.state.flushed.volume(filament)
-                } else {
-                    0.0
-                };
-                (mm + flushed / area(filament), mm3 + flushed)
+                let templates = self.state.flushed.volume(filament);
+                (mm + templates / area(filament), mm3 + templates)
             })
             .collect();
         writeln!(

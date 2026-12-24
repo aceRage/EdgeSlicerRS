@@ -58,6 +58,9 @@ pub struct Clearance {
     /// What the estimated ground is grown by beyond its brim: a line
     /// width each side (`compacted_tower_footprint_padding`).
     padding: f64,
+    /// How far out from the tower the nozzle goes down beside it
+    /// (`prime_tower_side_scrape_margin`).
+    scrape: f64,
     /// Whether the plate is printed layer by layer, all objects together;
     /// object by object is not checked here.
     by_layer: bool,
@@ -120,6 +123,7 @@ impl Clearance {
             nozzle_height: number("nozzle_height")?,
             body_radius,
             padding: 2.0 * nozzle,
+            scrape: crate::type1::scrape_reach(settings)?,
             by_layer: settings.text("print_sequence") != Some("by object"),
         })
     }
@@ -248,7 +252,7 @@ pub fn estimate_clears(
     if !clearance.by_layer || size.depth < EPSILON {
         return Ok(true);
     }
-    let ground = size.outline(place, clearance.padding);
+    let ground = size.outline(place, clearance.padding + clearance.scrape);
     let zone = Zone::new(clearance, &ground)?;
     for object in objects
         .iter()
@@ -296,6 +300,20 @@ pub fn tower_clears(
     if ground.points.len() < 3 {
         return Ok(true);
     }
+    let ground = match clearance.scrape > 0.0 {
+        false => ground,
+        true => edge_clip::offset(
+            &[ExPolygon {
+                contour: ground.clone(),
+                holes: Vec::new(),
+            }],
+            edge_geom::scaled(clearance.scrape),
+            Join::MITER,
+        )?
+        .into_iter()
+        .next()
+        .map_or(ground, |region| region.contour),
+    };
     let zone = Zone::new(clearance, &ground)?;
     for object in objects
         .iter()
@@ -438,6 +456,37 @@ mod tests {
         assert!(
             estimate_clears(&clearance, (15.0, 220.0), sized(30.0, 20.0, 3.0), &[far]).unwrap()
         );
+    }
+
+    #[test]
+    fn a_scrape_beside_the_tower_keeps_objects_further_off() {
+        let of = |scrape: &str| {
+            let settings = Settings::from_json(&format!(
+                r#"{{"printer_model": "Bambu Lab X1C", "prime_tower_side_scrape": "{scrape}",
+                    "extruder_clearance_max_radius": "50",
+                    "extruder_clearance_height_to_rod": "40",
+                    "extruder_clearance_height_to_lid": "90"}}"#
+            ));
+            Clearance::from_settings(&settings.unwrap()).unwrap()
+        };
+        let (on, off) = (of("1"), of("0"));
+        assert!((on.scrape - 2.2).abs() < 1e-6 && off.scrape == 0.0);
+        // A place only the plain tower clears it from, going outwards.
+        let size = || sized(30.0, 20.0, 3.0);
+        let clears = |clearance: &Clearance, x: f64| {
+            let object = Object {
+                hull: square(x, 15.0, 20.0),
+                top: 14.0,
+            };
+            estimate_clears(clearance, (15.0, 15.0), size(), &[object]).unwrap()
+        };
+        let first = |clearance: &Clearance| {
+            (0..1500)
+                .map(|step| 50.0 + f64::from(step) * 0.1)
+                .find(|x| clears(clearance, *x))
+                .unwrap()
+        };
+        assert!((first(&on) - first(&off) - 2.2).abs() < 0.11);
     }
 
     #[test]

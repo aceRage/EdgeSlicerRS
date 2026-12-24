@@ -240,6 +240,9 @@ pub struct Plan {
     pub rib_footprint: (f32, f32),
     /// Whether the layers with no tool change are left out.
     pub skip_sparse: bool,
+    /// Every layer's wall is as deep as the tower
+    /// (`keeps_outer_walls_unshrunk`).
+    pub unshrunk: bool,
     /// The place set (`m_wipe_tower_pos`).
     pub origin: (f32, f32),
     /// The widest ramming line of the filaments
@@ -1006,8 +1009,13 @@ impl Planner<'_> {
             self.depth += start_offset;
         }
         // A smooth timelapse lays the tower whole on every layer, and so do
-        // loops for the time they take.
-        if self.settings.smooth_timelapse || self.settings.time_loops.is_some() {
+        // loops for the time they take, and a nozzle that goes down beside
+        // it needs every wall under the one above
+        // (`keeps_outer_walls_unshrunk`).
+        if self.settings.smooth_timelapse
+            || self.settings.time_loops.is_some()
+            || self.settings.side_scrape.is_some()
+        {
             if self.depth.abs() < EPSILON {
                 self.depth = idle_depth;
             }
@@ -1256,12 +1264,12 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
     // that only wipes the nozzle, for the photos of a print in one filament,
     // needs none of it.
     let changes = layers.iter().any(|layer| !layer.changes.is_empty());
-    // A printer whose rack hotends count as extruders (H3C) has its
+    // A printer whose rack hotends count as extruders (H3C, P3C) has its
     // racks' machinery (idle cooling, heater-off changes, the H3C's
     // ladder and merged slabs) not ported; nor more than two nozzles.
     if changes && (settings.hotend_as_extruder || settings.nozzles > 2) {
         let what = if settings.hotend_as_extruder {
-            "a printer whose rack hotends count as extruders (H3C)".to_owned()
+            "a printer whose rack hotends count as extruders (H3C, P3C)".to_owned()
         } else {
             format!("a printer of {} nozzles", settings.nozzles)
         };
@@ -1280,13 +1288,6 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
         return Err(PlanError::Unsupported(
             "a filament switcher on extruders of two kinds: the extra cooling before the tower \
              (Bambu's 10 °C) is not done yet; turn the prime tower off to slice this print"
-                .to_owned(),
-        ));
-    }
-    if changes && settings.side_scrape {
-        return Err(PlanError::Unsupported(
-            "prime_tower_side_scrape: scraping the nozzle on the tower's side is not done yet; \
-             turn it off (Prime tower: Side scrape)"
                 .to_owned(),
         ));
     }
@@ -1386,6 +1387,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
             rib_offset: (0.0, 0.0),
             rib_footprint: (0.0, 0.0),
             skip_sparse: settings.skip_sparse,
+            unshrunk: settings.side_scrape.is_some(),
             origin: (settings.x, settings.y),
             nozzle_change_width: planner.ncpw(),
             last_layers: Vec::new(),
@@ -1520,6 +1522,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
         rib_offset: (0.0, 0.0),
         rib_footprint: (0.0, 0.0),
         skip_sparse: settings.skip_sparse,
+        unshrunk: settings.side_scrape.is_some(),
         origin: (settings.x, settings.y),
         nozzle_change_width,
         last_layers,
@@ -1552,7 +1555,7 @@ impl Plan {
     /// narrows with the layer, several keep the tower's depth;
     /// `align_perimeter`).
     pub fn wall_box(&self, layer: usize) -> Box2 {
-        let depth = if self.blocks.len() == 1 {
+        let depth = if self.blocks.len() == 1 && !self.unshrunk {
             self.layers[layer].depth + self.line_width
         } else {
             self.depth
@@ -1618,6 +1621,29 @@ impl Plan {
         self.rib_offset = (-left as f32, -bottom as f32);
         self.rib_footprint = ((right - left) as f32, (top - bottom) as f32);
         Ok(())
+    }
+
+    /// The lowest the nozzle may go beside the tower, and how far that is
+    /// above the top of its first layer (`side_scrape_z_floor`): clear of
+    /// the topmost layer that has a brim loop still.
+    pub(crate) fn scrape_floor(&self) -> (f32, f32) {
+        const CLEARANCE: f32 = 0.4;
+        let mut above = 0.0;
+        let mut top = self.first_layer;
+        for (index, layer) in self.layers.iter().enumerate().skip(self.first_layer) {
+            if layer.combined_away || self.skip_sparse && layer.changes.is_empty() {
+                continue;
+            }
+            if self.brim_loops(index) <= 0 {
+                break;
+            }
+            if index > self.first_layer {
+                above += layer.height;
+            }
+            top = index;
+        }
+        let top = self.layers.get(top).map_or(0.0, |layer| layer.z);
+        (top + CLEARANCE, above + CLEARANCE)
     }
 
     /// How many brim loops the layer lays round its wall
@@ -2419,11 +2445,6 @@ pub(crate) mod tests {
             ));
             assert!(super::plan(&h2d, &layers(2, &[0, 1]), 0).is_ok());
         }
-        let scrape = settings(r#"{"prime_tower_side_scrape": "1"}"#);
-        assert!(matches!(
-            super::plan(&scrape, &layers(2, &[0, 1]), 0),
-            Err(PlanError::Unsupported(_))
-        ));
         let narrow = settings(r#"{"prime_tower_width": "1"}"#);
         assert!(matches!(
             super::plan(&narrow, &layers(2, &[0, 1]), 0),

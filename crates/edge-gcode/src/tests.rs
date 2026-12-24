@@ -10,7 +10,7 @@ fn flow() -> Flow {
 }
 
 /// A square wall with its lower-left corner at `(x, y)`.
-fn wall(x: f64, y: f64, side: f64, depth: usize) -> ExtrusionLoop {
+pub(crate) fn wall(x: f64, y: f64, side: f64, depth: usize) -> ExtrusionLoop {
     let points = [(x, y), (x + side, y), (x + side, y + side), (x, y + side)]
         .map(|(x, y)| Point2::from_mm(x, y));
     let role = if depth == 0 {
@@ -63,7 +63,7 @@ fn print(layers: &[Layer<'_>], settings: &PrintSettings) -> (String, Summary) {
 }
 
 /// One layer at z = 0.2 holding these walls (each island a range) and fill.
-fn one_layer<'a>(
+pub(crate) fn one_layer<'a>(
     loops: &'a [ExtrusionLoop],
     islands: &'a [Range<usize>],
     paths: &'a [ExtrusionPath],
@@ -140,6 +140,32 @@ fn filament_fed_matches_the_plastic_in_the_lines() {
     );
     assert!(text.contains("M83") && text.contains(";LAYER_CHANGE\n;Z:0.200\n;HEIGHT:0.200"));
     assert!(text.contains("; filament used [mm] = "));
+}
+
+#[test]
+fn what_the_start_g_code_draws_is_filament_used() {
+    let used = |start: &str| {
+        let settings = PrintSettings {
+            machine_start_gcode: Some(start.into()),
+            ..basic()
+        };
+        let (text, summary) = print(
+            &one_layer(&[wall(0.0, 0.0, 10.0, 0)], &[0..1], &[]),
+            &settings,
+        );
+        let said: f64 = (text.lines())
+            .find_map(|line| line.strip_prefix("; filament used [mm] = "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        (said, summary)
+    };
+    let (plain, summary) = used("G28\nM83\nG1 E30 F600");
+    assert_eq!(summary.templates_mm3, 0.0);
+    // One filament and no change of it: the line counts all the same.
+    let (drawn, summary) = used("G28\nM83\nG1 E30 F600\nG1 X60 E9 F600");
+    assert!((drawn - plain - 9.0).abs() < 0.011, "{plain} {drawn}");
+    assert!((summary.templates_mm3 - 9.0 * PI * 0.875 * 0.875).abs() < 1e-3);
 }
 
 #[test]
@@ -6174,6 +6200,87 @@ fn bambus_tower_visit_is_written_where_the_tower_stands_with_the_change_in_its_p
         said("3000")
     );
     assert_ne!(in_force(0.0, "G1 X109.000 Y52.000 E0.3000"), said("3000"));
+}
+
+#[test]
+fn a_nozzle_that_scrapes_on_the_towers_side_has_its_filament_back_until_then() {
+    let at = |x: f64, y: f64| Point2::from_mm(x, y);
+    let tool = |single_nozzle: bool| PrintSettings {
+        bambu_tower: true,
+        prime_tower: true,
+        single_nozzle,
+        tools: 1,
+        z_offset: 0.05,
+        retraction_length: 0.8,
+        retract_length_toolchange: 2.0,
+        change_filament_gcode: Some("T[next_extruder]\nG1 Z5\nG1 Z{layer_z}\n; changed".into()),
+        ..bambu(&[("start", "PRINT_START")])
+    };
+    let visit = TowerVisit {
+        gcode: "[change_filament_gcode]\nG4 S0\n; CP TOOLCHANGE SIDE SCRAPE\n\
+                G1 Z[wipe_tower_scrape_z_low] F84000\n\
+                G1 X8.000 Y4.000 Z[wipe_tower_scrape_z_top]\nG1 X9.000 Y4.000\n\
+                G1 X5.000 Y6.000\n[wipe_tower_deretract_gcode]\n; CP TOOLCHANGE WIPE\n\
+                G1 X9.000 Y6.000 E0.3000 F2000\n"
+            .into(),
+        origin: [100.0, 50.0],
+        start: at(108.0, 52.0),
+        change_start: at(108.0, 52.0),
+        end: at(109.0, 56.0),
+        tool_change: true,
+        scrape: Some([1.5, 3.0]),
+        ..TowerVisit::default()
+    };
+    let part = [wall(0.0, 0.0, 10.0, 0)];
+    let first = one_layer(&part, &[0..1], &[])[0];
+    let visits = [visit];
+    let second = Layer {
+        z: 3.0,
+        filament: 1,
+        visits: &visits,
+        loops: &[],
+        islands: &[],
+        ..first
+    };
+    let lines = |single_nozzle: bool| -> Vec<String> {
+        let mut out = Vec::new();
+        let tools = [tool(single_nozzle), tool(single_nozzle)];
+        write_tools(&mut out, &[first, second], &tools).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("wipe_tower_"), "{text}");
+        let from = text.rfind("; changed").unwrap();
+        let to = from + text[from..].find("E0.3000").unwrap();
+        (text[from..to].lines().skip(1))
+            .filter(|line| line.starts_with("G1 "))
+            .map(str::to_owned)
+            .collect()
+    };
+    let shared = lines(true);
+    // To where the scrape starts, down beside the tower, up the slope, on
+    // along the wall and to the purge, and only then the filament.
+    let find = |what: &str| {
+        (shared.iter().position(|line| line.contains(what)))
+            .unwrap_or_else(|| panic!("{what}: {shared:#?}"))
+    };
+    let down = find("Z1.550 F84000");
+    assert!(
+        shared[..down]
+            .iter()
+            .any(|l| l.contains("X108.000 Y52.000"))
+    );
+    assert!(
+        (shared[..down].iter()).all(|line| !line.contains('E')),
+        "{shared:#?}"
+    );
+    assert_eq!(shared[down + 1], "G1 X108.000 Y54.000 Z3.050");
+    assert_eq!(shared[down + 2], "G1 X109.000 Y54.000");
+    assert_eq!(shared[down + 3], "G1 X105.000 Y56.000");
+    assert_eq!(shared[down + 4], "G1 E2.00000 F1800", "{shared:#?}");
+    // Each filament in a nozzle of its own: the one put away stays back, and
+    // the new one, never pulled back, has nothing to push on.
+    let own = lines(false);
+    assert!(own.iter().any(|line| line.contains("Z1.550")));
+    assert!(own.iter().all(|line| !line.contains(" E2")), "{own:#?}");
 }
 
 #[test]

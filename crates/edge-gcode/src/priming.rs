@@ -113,7 +113,7 @@ impl Writer<'_> {
                 )?;
                 if self.state.waits_at_tower {
                     self.travel(line.start, false, None)?;
-                    self.wait_at_tower(line.start, None, 0)?;
+                    self.wait_at_tower(line.start, None, 0, None)?;
                 }
                 self.state.waits_at_tower = false;
             }
@@ -129,6 +129,7 @@ impl Writer<'_> {
                 },
                 None,
                 ram.is_some(),
+                false,
             )?;
             before = Some(line);
         }
