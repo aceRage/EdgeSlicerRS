@@ -41,6 +41,11 @@ fn slice(model: &Model, set: &str) -> Result<Sliced, String> {
 
 /// As [`slice`], of what a model puts on the bed.
 fn slice_placed(placed: edge_engine::Loaded, set: &str) -> Result<Sliced, String> {
+    slice_in(1, placed, set)
+}
+
+/// As [`slice_placed`], with so many filaments loaded, all alike.
+fn slice_in(filaments: usize, placed: edge_engine::Loaded, set: &str) -> Result<Sliced, String> {
     let profiles: PathBuf =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
     let vendor = Vendor::open(&profiles, "Snapmaker").unwrap();
@@ -51,7 +56,7 @@ fn slice_placed(placed: edge_engine::Loaded, set: &str) -> Result<Sliced, String
             Kind::Process,
             "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
         )),
-        filaments: vec![preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle")],
+        filaments: vec![preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle"); filaments],
     };
     let overrides = Overrides {
         settings: Settings::from_json(set).unwrap(),
@@ -306,6 +311,49 @@ fn skirt_starts(sliced: &Sliced) -> Vec<(f64, f64)> {
         }
     }
     found
+}
+
+#[test]
+fn printed_object_by_object_a_brim_goes_in_the_filament_chosen_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = blocks(dir.path(), &[40.0, 180.0]);
+    // Split, they stand in the middle of the bed: 59.5 and 199.5 mm.
+    own(&mut model, 199.5, "brim_filament_id", "2");
+    let set = r#"{"brim_type": "outer_only", "brim_width": "3", "skirt_loops": "0",
+        "print_sequence": "by object"}"#;
+    let sliced = slice_in(2, model.place(None).unwrap(), set).unwrap();
+    assert!(
+        !sliced
+            .gaps()
+            .iter()
+            .any(|gap| gap.contains("brim_filament"))
+    );
+    let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+    // The turns that lay a brim: the tool, where in x, and the kinds of
+    // line laid in the same turn.
+    let (mut tool, mut kind, mut turns) = (0, "", Vec::new());
+    for line in text.lines() {
+        if let Some(to) = line
+            .strip_prefix('T')
+            .and_then(|to| to.parse::<usize>().ok())
+        {
+            tool = to;
+        } else if let Some(name) = line.strip_prefix(";TYPE:") {
+            kind = name;
+        } else if kind == "Brim"
+            && let Some(x) = line.strip_prefix("G1 X")
+            && line.contains(" E")
+        {
+            let x: f64 = x.split(' ').next().unwrap().parse().unwrap();
+            let turn = (tool, x > 110.0);
+            if turns.last() != Some(&turn) {
+                turns.push(turn);
+            }
+        }
+    }
+    assert_eq!(turns, [(0, false), (1, true)]);
+    // Nothing else is laid in it.
+    assert!(sliced.fills_by[1].iter().all(Vec::is_empty));
 }
 
 #[test]

@@ -286,6 +286,9 @@ pub struct Sliced {
     /// its filament by number from 1; None where each brim goes to the
     /// tool that starts the first layer.
     pub(crate) brim_shares: Option<Vec<(usize, edge_adhesion::BrimPiece)>>,
+    /// The filament chosen for each object's brim (`brim_filament_id`), where
+    /// it has a brim and one is chosen.
+    brims_in: Vec<Option<usize>>,
     /// The filaments printing on each layer, in order, as indices into `used`.
     pub orders: Vec<Vec<usize>>,
     /// Tool changes on each layer.
@@ -5066,16 +5069,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect::<Result<_, Failure>>()?
     };
-    let brim_chosen = brims_in.iter().any(Option::is_some);
     let leant_on =
         (support_leans.iter().flatten()).filter_map(|own| own.as_ref().map(|own| own.own));
     let supports_in: BTreeSet<usize> = (support_filament.iter().flatten().copied())
         .chain(leant_on)
         .filter(|filament| *filament != 0)
         .collect();
-    let brims = (brims_in.iter().copied().flatten()).filter(|_| sequence.is_none());
     let several = (used.iter().copied())
-        .chain(brims)
+        .chain(brims_in.iter().copied().flatten())
         .chain(supports_in.iter().copied())
         .collect::<BTreeSet<usize>>()
         .len()
@@ -5095,10 +5096,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         surfaces_by.push(vec![Vec::new(); layers.len()]);
         fills_by.push(vec![Vec::new(); layers.len()]);
     };
-    if brim_chosen && sequence.is_none() {
-        for filament in brims_in.iter().copied().flatten() {
-            lineless(filament);
-        }
+    for filament in brims_in.iter().copied().flatten() {
+        lineless(filament);
     }
     // So has a filament only supports are laid in.
     for filament in supports_in {
@@ -5284,8 +5283,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let tools_on = |index: usize| -> Vec<usize> {
         (0..tools.len())
             .filter(|tool| {
-                let lays_brim =
-                    index == 0 && sequence.is_none() && brims_in.contains(&Some(tools[*tool]));
+                let lays_brim = index == 0 && brims_in.contains(&Some(tools[*tool]));
                 lays_brim
                     || (support_filament.get(index))
                         .is_some_and(|lines| lines.contains(&tools[*tool]))
@@ -6088,12 +6086,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
     }
-    if brim_chosen && sequence.is_some() {
-        order_notes.push(
-            "brim_filament_id: not followed printing object by object; the brim is laid in the filament the first object starts with"
-                .to_owned(),
-        );
-    }
     order_notes.extend(crate::spiral::object_notes(
         &settings,
         own.iter().map(|object| {
@@ -6844,7 +6836,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let laid_by: Vec<usize> = (footprints.iter().zip(&first_in))
             .map(|((object, ..), first)| {
                 (brims_in.get(*object).copied().flatten())
-                    .filter(|_| layer_by_layer)
                     .or(*first)
                     .or(starts)
                     .unwrap_or(1)
@@ -6950,7 +6941,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     };
     let (chosen, left): (Vec<ExtrusionLoop>, Vec<ExtrusionLoop>) =
-        (brim.iter().cloned()).partition(|line| layer_by_layer && laid_in(line).1);
+        (brim.iter().cloned()).partition(|line| laid_in(line).1);
     // The rest is shared out among the filaments by the wall it lies nearest
     // (`brim_filament_source` "nearest_wall"; Print.cpp l.6183): only
     // with more than one filament printing and layer by layer, as there.
@@ -6977,7 +6968,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
     }
-    let brim_shares = if layer_by_layer
+    // Printing object by object, only a chosen filament parts a brim from
+    // its copy's first turn (`crate::by_object`).
+    let brim_shares = if (layer_by_layer || !chosen.is_empty())
         && (brim.iter()).any(|line| laid_in(line).0.is_some_and(|own| Some(own) != starts))
         && (brim_shares.is_none() || !chosen.is_empty())
     {
@@ -7500,6 +7493,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         skirt_turn,
         own_skirts,
         brim_shares,
+        brims_in,
         orders,
         changes,
         tower,
@@ -8732,6 +8726,7 @@ impl Sliced {
                     labels,
                     &base_profiles,
                     (!self.support_turn.is_empty()).then_some(&suits),
+                    &|copy| self.brims_in.get(copy).is_some_and(Option::is_some),
                     &crate::order::Fixed::from_settings(
                         &self.settings,
                         (self.settings.texts("filament_diameter")).map_or(0, <[String]>::len),
