@@ -14,7 +14,7 @@ mod vendor;
 use std::{io, path::PathBuf};
 
 pub use defaults::{
-    deserialized, reference_defaults, reference_knows, reference_producer, serialized,
+    deserialized, reference_defaults, reference_knows, reference_producer, serialized, unescaped,
 };
 pub use preset_options::preset_options;
 pub use settings::{FloatOrPercent, Reads, Settings, Value, float_number, plain_number, renamed};

@@ -10,7 +10,7 @@ replaces it until output matches on the printers we care about.
 | Path | What it is |
 | --- | --- |
 | `crates/edge-geom` | Fixed-point 2D geometry (nanometre `i64`, same scale as libslic3r): points, polygons, regions, convex hull |
-| `crates/edge-mesh` | Indexed triangle mesh, transforms, STL read/write; the triangle selector (`selector`: paint on a mesh's triangles, split as finely as a stroke needs, and the codes a project stores them as, a port of the reference's `TriangleSelector`) and a tree of boxes for what a line of sight meets (`raycast`), which the desktop app's painting tools work with; a mesh cut in two by a plane (`cut`: both halves closed, each capped over the edges the cut opened by ear cutting that keeps every corner, the reference's `cut_mesh` made watertight), and the shapes of a cut's connectors (`connector`: prisms, frustums, a dowel's two cones, a snap, solids of revolution and prisms over an outline, which the engine's push-fit pin, `edge_engine::pushfit`, is made of), which the desktop app's "Cut" works with; corners a hair apart welded into one with the mesh kept closed (`tidy`); solid booleans (`boolean`: union, difference, intersection of two closed meshes, and `csg` for a model's parts in order, through the Manifold library's pure-Rust port `manifold-rust`, which only this module names). An operand must bound a volume: not empty, finite, closed and consistently wound (welded along open edges first, turned outward if inside out); one that is not is refused ("does not bound a volume"). Shells that cross one another are united first; a shell that crosses itself is taken (or refused, on request) and the result then checked against its complement by volume. A result is always closed, consistently wound and free of zero-area triangles in single precision, or an error; the same input gives the same bytes. Where two parts of a result only touch, or a sliver is thinner than single precision, the library's exact test can still find the result touching itself, by no more than the rounding |
+| `crates/edge-mesh` | Indexed triangle mesh, transforms, STL read/write; the triangle selector (`selector`: paint on a mesh's triangles, split as finely as a stroke needs, and the codes a project stores them as, a port of the reference's `TriangleSelector`) and a tree of boxes for what a line of sight meets (`raycast`), which the desktop app's painting tools work with; a mesh cut in two by a plane (`cut`: both halves closed, each capped over the edges the cut opened by ear cutting that keeps every corner and refuses no outline, one that crosses itself by a hair included, the reference's `cut_mesh` made watertight), and the shapes of a cut's connectors (`connector`: prisms, frustums, a dowel's two cones, a snap, solids of revolution and prisms over an outline, which the engine's push-fit pin, `edge_engine::pushfit`, is made of), which the desktop app's "Cut" works with; corners a hair apart welded into one with the mesh kept closed (`tidy`); solid booleans (`boolean`: union, difference, intersection of two closed meshes, and `csg` for a model's parts in order, through the Manifold library's pure-Rust port `manifold-rust`, which only this module names). An operand must bound a volume: not empty, finite, closed and consistently wound (welded along open edges first, turned outward if inside out); one that is not is refused ("does not bound a volume"). Shells that cross one another are united first; a shell that crosses itself is taken (or refused, on request) and the result then checked against its complement by volume. A result is always closed, consistently wound and free of zero-area triangles in single precision, or an error; the same input gives the same bytes. Where two parts of a result only touch, or a sliver is thinner than single precision, the library's exact test can still find the result touching itself, by no more than the rounding |
 | `crates/edge-config` | Vendor presets resolved through `inherits`, `include` and `renamed_from`; a person's own presets (`user`), read, written, renamed and deleted in the reference's layout and format (`<data>/user/default/{machine,filament,process}/<name>.json` with `.info`, only what differs from the parent) and resolved through their chain into the vendor's; preset bundles imported and exported as the reference's "Import Configs" and "Export Preset Bundle" do (`bundle`: `.json`, `.zip`, `.orca_printer`, `.orca_filament`); the reference's defaults for every setting, and the text form it writes settings in |
 | `crates/edge-3mf` | 3MF projects: objects, parts and their roles, instances, plates, project settings, and colours painted onto triangles; and writing a project back in the reference's own layout (`write`), keeping what was read and not changed (every kind of paint, per-object and per-part settings, layer ranges and heights, cut information and the recipes of cuts kept editable, a plate's settings and pictures, every other entry) and leaving out print-host addresses and keys; the G-code set at each plate's layers (pauses, custom G-code, filament changes), read and written as the reference does |
 | `crates/edge-fuzzy` | Fuzzy skin: walls roughened by moving their points or changing their width, with the noise it is drawn from (a port of the reference's FuzzySkin and of the libnoise modules it uses) |
@@ -601,7 +601,9 @@ Working:
   leave bare inside the walls, at the points of corners and against
   slanting walls, gets lines of whatever width fits, found as the gaps
   between walls are; with `everywhere`, solid fill inside the part
-  does too. A port of the reference's `_create_gap_fill` (FillBase.cpp).
+  does too. A surface too thin for any of the fill's lines, as the edge
+  of a slope printed without walls, gets none. A port of the
+  reference's `_create_gap_fill` (FillBase.cpp).
   On the lettered plate with walls of changing width the C++ slicer
   lays 0.09 m of it and this engine 0.10 m, where it laid none. With
   classic walls, layer by layer: a layer with a top surface has 294 mm
@@ -1140,8 +1142,16 @@ Known gap: typed settings (values are text until a stage needs them).
   wall's spacing round it on the layer over a top or under a bottom
   made solid. Bambu Studio's projects say `enabled` for `ensure_all`
   (older ones `1`), and are read so, as the reference reads them
-  (Format/BambuKeyAliases.cpp). Any other value of that setting is
-  noted and not followed.
+  (Format/BambuKeyAliases.cpp). The other values lay the shell from what
+  faces up or down, walls and all (`discover_horizontal_shells`):
+  `ensure_moderate` (`partial`, `0`) makes the fill under or over it
+  solid, and widens what is narrower than six solid lines by three;
+  `ensure_critical_only` leaves out strips narrower than two fifths of an
+  outer wall, and ends at the first layer with no fill there; `none`
+  (`disabled`) leaves out those narrower than a whole outer wall, and
+  widens what is narrower than two solid lines by one. Each region of a
+  part goes by its own value (figures under Comparing with the
+  reference).
   A shell is as many layers as `top_shell_layers` or
   `bottom_shell_layers` says, and as many more as it takes to measure
   `top_shell_thickness` or `bottom_shell_thickness`: a layer is shell
@@ -2044,13 +2054,35 @@ Known gap: typed settings (values are text until a stage needs them).
     printer's own purge, or the tower's block where the project purges in
     the tower, takes what is left. Neither soluble nor support filaments
     are flushed so, nor anything into a raft or with no prime tower, nor
-    into supports beside slabs, whose nozzle is settled, nor
-    into the body on a layer where it is woven into the dense layers, nor
+    into a support's slabs and dense layers planned for one of two nozzle
+    sizes, nor into the body on a layer where it is woven into the dense layers, nor
     into the supports of an object with `support_filament_matching`.
     Thirteen plates (X1C, A1, H2D, H2C, Centauri Carbon): the same plastic of each
     filament and the same changes as the reference, each flush within
-    0.03 mm of filament. Tree supports differ by their own few mm. Not
-    done, and said in a note: flushing into infill or objects.
+    0.03 mm of filament. Tree supports differ by their own few mm.
+  - Walls and fill take a flush ahead of the supports, first of all those of
+    an object that is there for it (`flush_into_objects`), then the sparse
+    infill of any whose walls are down by then (`flush_into_infill`;
+    `edge-engine` `flush_into_objects.rs`, ToolOrdering.cpp
+    `WipingExtrusions`). What may take one asks for no filament: a layer
+    that needs only one is printed in it without a change, and with
+    `flush_into_objects` on every object the print has one filament and no
+    prime tower. Beside a tower, what no change was flushed into is laid in
+    a filament that keeps walls and infill in order, on a toolchanger, which
+    flushes nothing, as well. Printing object by object neither does
+    anything. 68 plates (U1, U1 with one nozzle for all filaments, P2S, H2D;
+    infill first, a soluble filament, own layer heights, rafts, contoured
+    tops, ironing): on 66 every filament lays the same to 0.6%, where up to
+    59% was in another, with the same changes and tower. On one with three
+    filaments the reference leaves the infill of some objects in their own,
+    by a bracket in the wrong place (it asks whether the walls come before
+    filament 2, not before the layer's last one). The last, a U1 with
+    supports on nozzles of two sizes, has the changes of the reference since
+    supports ask for no filament there either (2026-12-23, below; 32 before
+    for 16), and is one step out in turn over the supports: there the
+    reference gives a layer that needs no filament the last of the layer
+    under it before that one's order is settled, here the one in hand lays
+    it. Copies of an object that takes flushes were not compared.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to
@@ -2427,10 +2459,14 @@ reference leaves the filament pulled back 0.4 to 0.8 mm less far than it
 found it by each block before a change on one nozzle size (15 to 18 a
 plate on ten plates); here none of 959 blocks on 12 plates does.
 
-Open: on two nozzles, printed one after another in two filaments with no
-tower, skipping a copy from its first block on leaves the other nozzle
-2 mm further on than the next copy takes it for: the change that would
-have pulled it back is skipped too.
+On two nozzles, printed one after another with no tower (2026-12-23): the
+change that first takes up a filament goes outside the blocks as well, and
+all of a copy's do where its filaments are not pulled back alike for a
+change (`retract_length_toolchange`). Not as the reference, which reckons
+with one nozzle: a copy skipped from its first block on leaves the other
+nozzle 2 mm further on than the next copy takes it for, and with lengths of
+2 and 3 mm four of the skips of three blocks leave one 1 to 3 mm off. The
+cost is a change or more that a skipped copy still makes.
 
 **A prime tower with its sparse layers combined**
 (`wipe_tower_sparse_layers_combination`, off in the shipped profiles): on
@@ -2722,7 +2758,20 @@ command line refuses the layers or lines, or lays them as they are.) A
 nozzle's process is the one named for the nozzle (`nozzle_process_presets`; the
 desktop app's "Process per nozzle"), which has to be at the plate's layer
 height, else one picked for its size: by the plate's process, or by the one
-a person's own process inherits. A
+a person's own process inherits. Single settings of one nozzle's process
+(`nozzle_process_edits`; the nozzle's page in the desktop app's Process
+section, `--nozzle-set T2 wall_loops=4` on the command line) lie over that,
+with nozzles of one size over the plate's process: speeds, line widths, and
+what walls, shells, infill and ironing are laid by, how far bridges over
+infill are run out, Z contouring, and the width of supports in a filament of
+that nozzle chosen for them (`support_filament`; for others it is a note).
+What an object, a part, a range or a modifier sets goes before them, also
+where it is what the plate has. On a printer that shares
+its filaments out while slicing they are not used, and that is said. Two
+flaws of the reference are left out: its window writes the right nozzle's
+speeds where its slice does not read them, and any change moves an H2D's
+right nozzle to the process's speeds for that nozzle, which it does not
+print at otherwise. A
 toolchanger's prime tower on them is laid at the finest nozzle's width,
 each filament's purge and ram in it at its own nozzle's
 (WipeTower2.cpp `tool_line_width`). Bambu's prime tower on them lays each
@@ -2801,20 +2850,31 @@ the filament chosen for them, at that nozzle's width for supports: the
 larger one's in slabs that keep the gap to the part over their whole height,
 dense layers of normal and organic supports too. A line too thin for it (the
 top of a support that ends inside a slab, what a slab leaves beside it) is
-laid by the finest nozzle that prints something on that layer. A raft's
+made for the finest nozzle that prints something on that layer. Lines of a
+body no slab was planned for ask for no filament (2026-12-23): their own
+nozzle lays them where it prints something else on the layer, else another
+no finer that lays their height, at the width they were made, and a change
+may be flushed into them by such a one; before, a change was made for them
+alone (34% of the plastic of an H2D's 0.4 + 0.8 mm plate with
+`flush_into_objects` in another filament than the reference's, now 0.5%, and
+4.9%, now 0.5%, without it; eight plates in all, with the reference's changes
+on each). A raft's
 layers are no higher than a nozzle that lays them can (0.56 mm on a U1 with
 a 0.8 mm nozzle first, where the reference has 0.6), and one higher than the
 finer nozzle lays (0.3 mm on an H2D) is all the larger's. Not as the
 reference, which leaves every line without a filament of its own to the tool
 in hand at the first nozzle's width: the first layer (there all of it from
-the first tool), rafts (0.42 mm lines from the 0.8 mm nozzle), and chosen
+the first tool, on a U1 4% of a small plate's plastic), rafts (0.42 mm lines from the 0.8 mm nozzle), and chosen
 filaments' thin lines. Nor does a support's column rise and fall between
 both tools where only its dense layers have a filament, or the body right
 over the gap to the part move up into it. Woven layers
 (`support_interface_interlock`) are laid one by one and are in no slab, as
 in the reference; both kinds of stripe are on the grid of the widest
 nozzle's lines, and the finer nozzle lays as many lines as fill its stripes
-(there one to each of the wider's, unless both are 0.42 mm as they come). A
+(there one to each of the wider's, unless both are 0.42 mm as they come). No
+stripe takes a flush (`flush_into_support`), so that each stays in its own
+filament; the reference lays all of a woven layer in the interface's where
+the body's filament is not on the layer. A
 contact's loop (`support_interface_loop_pattern`) is as high and wide as
 the slab it is laid with. With each nozzle laying every layer, and no filament chosen, supports are laid as
 on a plate of one size, at the first nozzle's width by the tool in hand.
@@ -3429,14 +3489,10 @@ mm of bridge over infill; the reference laid 4210 before.
 
 Not mended:
 
-- `flush_into_objects`: the reference prints parts of an object in the
-  filament just changed to, with a prime tower or without, and on `bands`
-  lays no tower at all. Here each object is printed in its own filaments and
-  the tower laid as before; a note says so.
 - 2026-12-23, seed 9, 120 cases over eight plates with paint, modifiers,
   supports, High Flow and nozzles of two sizes: 104 the same and 6
-  different, none of them new; one, the last layer of an object that is
-  not the tallest, is mended since. Besides `flush_into_objects`:
+  different, none of them new; two, the last layer of an object that is
+  not the tallest and `flush_into_objects`, are mended since. The others:
   - `alternate_extra_wall` lays 14% less solid infill here on two objects in
     two filaments.
   - `default_acceleration` 0 on a P2S still has the walls' and surfaces' own
@@ -6125,6 +6181,39 @@ written in 131 ms before and 137 ms after, of 1.92 s of processor
 time for the whole of it both times; `holes` in 36 ms and 42 ms;
 plate 1 of `mcbrim_test.3mf` in 554 ms and 550 ms. The files are the
 same at 1, 4 and 18 threads.
+
+### Shells under leaning walls
+
+Filament in mm laid as solid fill inside the part, and in all, for the
+values of `ensure_vertical_shell_thickness` other than `ensure_all`: the
+reference, this engine while it noted them and did not follow them, and
+now. The Benchy without supports, on the Centauri Carbon (CC) and the U1:
+
+| | walls | value | solid inside | in all |
+|---|---|---|---|---|
+| CC | 1 | none | 688 / 706 / 691 | 2964 / 2977 / 2966 |
+| CC | 1 | critical only | 902 / 706 / 900 | 3156 / 2977 / 3151 |
+| CC | 1 | moderate | 1398 / 706 / 1395 | 3544 / 2977 / 3537 |
+| CC | 2 | none | 390 / 452 / 387 | 3547 / 3597 / 3552 |
+| CC | 2 | critical only | 560 / 452 / 565 | 3710 / 3597 / 3700 |
+| CC | 2 | moderate | 600 / 452 / 600 | 3723 / 3597 / 3722 |
+| CC | 3 | none | 323 / 396 / 321 | 3851 / 3905 / 3851 |
+| CC | 3 | critical only | 468 / 396 / 464 | 3988 / 3905 / 3991 |
+| CC | 3 | moderate | 487 / 396 / 486 | 3989 / 3905 / 3990 |
+| U1 | 1 | none | 693 / 728 / 701 | 2808 / 2836 / 2817 |
+| U1 | 1 | critical only | 940 / 728 / 943 | 3023 / 2836 / 3032 |
+| U1 | 1 | moderate | 1444 / 728 / 1443 | 3458 / 2836 / 3446 |
+| U1 | 2 | none | 481 / 482 / 486 | 3513 / 3520 / 3529 |
+| U1 | 2 | critical only | 609 / 482 / 608 | 3631 / 3520 / 3635 |
+| U1 | 2 | moderate | 644 / 482 / 643 | 3668 / 3520 / 3660 |
+| U1 | 3 | none | 351 / 426 / 352 | 3800 / 3865 / 3796 |
+| U1 | 3 | critical only | 518 / 426 / 518 | 3952 / 3865 / 3955 |
+| U1 | 3 | moderate | 521 / 426 / 520 | 3948 / 3865 / 3950 |
+
+A shelf on a slope, whole or in three parts with the value on the object
+or on one part only, has its solid and sparse fill to the millimetre.
+What is left on the Benchy is which layer of a slope gets a bridge over
+its sparse fill, as with `ensure_all`.
 
 ### Regions
 

@@ -368,6 +368,51 @@ fn by_object_the_next_copy_finds_the_filament_it_is_written_for() {
     }
 }
 
+/// On two nozzles each keeps its own filament pulled back: a copy that is
+/// the first to use one, skipped, would leave it 2 mm further on than the
+/// next copy is written for.
+#[test]
+fn by_object_on_two_nozzles_each_finds_its_filament_as_it_is_written_for() {
+    let plates: [([Block; 3], usize); 4] = [
+        // The first change of all and those of each copy's last layer with
+        // one are outside; the reference leaves the first inside as well.
+        ([(1, 2, 0.8), (1, 2, 0.8), (1, 2, 1.0)], 9),
+        ([(1, 1, 1.0), (1, 2, 1.0), (2, 2, 1.0)], 3),
+        ([(1, 2, 1.0), (2, 2, 1.0), (1, 1, 1.0)], 3),
+        ([(1, 1, 1.0), (2, 2, 1.0), (2, 2, 1.0)], 0),
+    ];
+    // Without the photo, which leaves the block before a change.
+    let map = r#""filament_map": ["1", "2"], "filament_map_mode": "Manual",
+        "time_lapse_gcode": """#;
+    for (blocks, inside) in plates {
+        for (other, inside) in [
+            ("", inside),
+            (FIRMWARE, inside),
+            // Where they are not pulled back alike for a change, a copy
+            // skipped from the middle on has the other one in hand.
+            (r#", "filament_retract_length_toolchange": ["2", "3"]"#, 0),
+        ] {
+            let set = format!(r#"{{{PLAIN_CHANGE}, {map}, "print_sequence": "by object"{other}}}"#);
+            let text = gcode(&H2D, &blocks, 10.0, &set);
+            skipped(&text, false, same_print);
+            let found = (lines(&text).iter())
+                .filter(|line| line.block.is_some() && line.code.starts_with("M620"))
+                .count();
+            assert_eq!(found, inside, "{blocks:?} {other}");
+        }
+    }
+    for other in BY_LAYER {
+        let blocks = [(1, 1, 1.0), (1, 2, 1.0), (2, 2, 1.0)];
+        let text = gcode(
+            &H2D,
+            &blocks,
+            10.0,
+            &format!("{{{PLAIN_CHANGE}, {map}{other}}}"),
+        );
+        skipped(&text, false, same_print);
+    }
+}
+
 #[test]
 fn a_skipped_copy_leaves_the_others_their_fans() {
     // Tall enough for sparse fill with a bridge over it, which raises the

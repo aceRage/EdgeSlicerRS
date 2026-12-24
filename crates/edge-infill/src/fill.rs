@@ -1852,7 +1852,9 @@ pub fn fill_within(
             (GapFillTarget::Everywhere, SurfaceKind::InternalSolid) => true,
             _ => false,
         };
-        if wanted && !no_overlap.is_empty() {
+        // Only beside lines of the fill's own (`fill_surface_extrusion`): a
+        // surface too thin for one of them stays bare.
+        if wanted && paths.len() > first_path && !no_overlap.is_empty() {
             let gaps = gap_fill(surface, &paths[first_path..], &flow, params, no_overlap)?;
             // Lines laid in turn keep their order and the gap lines go in
             // among them (`insert_gap_fill`, where the reference's
@@ -1865,7 +1867,7 @@ pub fn fill_within(
                 Lay::Spiral(_, order, _) => order != SpiralOrder::Nearest,
                 _ => false,
             };
-            if in_turn && paths.len() > first_path {
+            if in_turn {
                 let laid = paths.split_off(first_path);
                 paths.extend(insert_gap_fill(laid, &gaps, &flow, part));
             } else {
@@ -4410,6 +4412,27 @@ mod tests {
         assert!(gaps(SurfaceKind::InternalSolid, GapFillTarget::TopBottom, true).is_empty());
         assert!(!gaps(SurfaceKind::InternalSolid, GapFillTarget::Everywhere, true).is_empty());
         assert!(gaps(SurfaceKind::Sparse, GapFillTarget::Everywhere, true).is_empty());
+
+        // A strip that none of the fill's lines go into gets none either:
+        // the edge of a slope printed without walls.
+        let strip = Surface {
+            area: ExPolygon {
+                contour: Polygon {
+                    points: [(0.0, 0.0), (30.0, 0.0), (30.0, 0.25), (0.0, 0.25)]
+                        .map(|(x, y)| Point2::from_mm(x, y))
+                        .to_vec(),
+                },
+                holes: Vec::new(),
+            },
+            ..wedge(SurfaceKind::Top)
+        };
+        let asked = FillParams {
+            gap_fill: GapFillTarget::TopBottom,
+            ..params(Pattern::Lines, 0.2)
+        };
+        let inside = [strip.area.clone()];
+        let laid = fill_within(&[strip], 0, &asked, &frame, &inside).unwrap();
+        assert!(laid.is_empty(), "{laid:?}");
     }
 
     #[test]

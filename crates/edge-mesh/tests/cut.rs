@@ -294,6 +294,19 @@ fn a_thickness_takes_a_slab_away() {
 }
 
 #[test]
+fn a_shell_turned_inside_out_is_closed_as_it_is_turned() {
+    let soup = primitives::inverted(primitives::cuboid([0.0; 3], [10.0; 3]));
+    let mesh = Mesh::from_triangle_soup(soup);
+    let (to, back) = plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0]);
+    let cut = cut::cut(&mesh, &to, [0.0, 0.0], &back);
+    assert_eq!(cut.open, 0);
+    for (half, volume) in [(&cut.upper, -600.0), (&cut.lower, -400.0)] {
+        assert!(cut::is_closed(&half.mesh));
+        assert!((half.mesh.signed_volume() - volume).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn an_open_mesh_is_left_open_where_it_was() {
     // A cube without its top: cut across, the lower half is capped, the
     // upper half keeps its open rim.
