@@ -2640,3 +2640,67 @@ fn a_shape_is_added_to_a_plate_in_the_size_kept_for_it() {
     let placed = placings.iter().find(|one| one["id"] == answer["made"][0]);
     assert_eq!(placed.unwrap()["plate"], 2);
 }
+
+/// "Brim Ears": put on, found at the corners, told apart, taken back, and
+/// printed once the object's brim is "painted".
+#[test]
+fn brim_ears_are_put_on_a_copy_and_printed() {
+    let session = Arc::new(Session::new(None));
+    let project = whole(&ask(&session, "project_new", json!({})), "id").unwrap();
+    choose_presets(&session, project);
+    let made = edit(
+        &session,
+        json!({ "op": "primitive_add", "shape": "Cube", "size": [20, 20, 1] }),
+    );
+    let copy = made["made"][0].clone();
+    let ears = || ask(&session, "brim_ears", json!({ "copy": copy }));
+    let before = ears();
+    assert_eq!(
+        (&before["ears"], &before["painted"]),
+        (&json!([]), &json!(false))
+    );
+    // Eight first layer lines of the U1's process, 0.5 mm each.
+    assert_eq!(before["radius"], 4.0);
+
+    let auto = json!({ "op": "brim_ears_auto", "copy": copy, "max_angle": 125, "detection": 1, "radius": 4 });
+    let answer = edit(&session, auto.clone());
+    assert_eq!(answer["done"], "Auto generate brim ear");
+    assert_eq!(ears()["ears"].as_array().unwrap().len(), 4);
+    let mut sharper = auto;
+    sharper["max_angle"] = json!(45);
+    assert!(refused(&session, "scene_edit", sharper).contains("no corner"));
+
+    // One of them kept, and one far off that touches nothing.
+    let first = ears()["ears"][0].clone();
+    let far = json!([first[0].as_f64().unwrap() - 50.0, first[1], 3]);
+    let put =
+        json!({ "op": "brim_ears", "copy": copy, "ears": [first, far], "name": "Add brim ear" });
+    assert_eq!(edit(&session, put.clone())["done"], "Add brim ear");
+    assert_eq!(ears()["apart"], json!([1]));
+    let mut unnamed = put.clone();
+    unnamed["name"] = json!("Move support point");
+    assert!(refused(&session, "scene_edit", unnamed).contains("not a step"));
+    let mut wide = put;
+    wide["ears"][0][2] = json!(200);
+    assert!(refused(&session, "scene_edit", wide).contains("radius"));
+    ask(&session, "undo", json!({}));
+    assert_eq!(ears()["ears"].as_array().unwrap().len(), 4);
+
+    let brim = |session: &Arc<Session>| {
+        sliced(session, project, Some(1));
+        let out = tempfile::tempdir().unwrap();
+        let path = out.path().join("ears.gcode");
+        ask(session, "export", json!({ "path": path }));
+        std::fs::read_to_string(path).unwrap().contains("TYPE:Brim")
+    };
+    let object = ears()["object"].clone();
+    edit(
+        &session,
+        json!({ "op": "item_set", "object": object, "key": "brim_type", "value": "painted" }),
+    );
+    assert_eq!(ears()["painted"], true);
+    assert!(brim(&session));
+    let gone = json!({ "op": "brim_ears", "copy": copy, "ears": [], "name": "Delete brim ear" });
+    edit(&session, gone);
+    assert!(!brim(&session));
+}

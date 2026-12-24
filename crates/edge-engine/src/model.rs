@@ -53,6 +53,8 @@ mod item_settings;
 
 #[path = "arrange.rs"]
 pub(crate) mod arrange;
+#[path = "brim_ears.rs"]
+mod brim_ears;
 #[path = "plate_filaments.rs"]
 mod plate_filaments;
 #[path = "primitives.rs"]
@@ -73,6 +75,7 @@ mod orient_job;
 #[path = "mesh_ops.rs"]
 mod mesh_ops;
 pub use arrange::{ArrangeOptions, ArrangeScope, Arranged};
+pub use brim_ears::{BrimEar, BrimEars, EAR_RADIUS};
 pub use cut::{
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Connector, ConnectorKind, ConnectorShape,
     ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,

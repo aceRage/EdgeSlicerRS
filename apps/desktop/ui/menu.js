@@ -330,6 +330,12 @@ const Menu = (() => {
     return true;
   }
 
+  // "Brim Ears" while it is open: Delete and "Select all" are its ears'.
+  const ears = () => {
+    const tool = window.EdgeGL && window.EdgeGL.ears;
+    return tool && tool.active() && state.tab === 'prepare' ? tool : null;
+  };
+
   function selectAll() {
     const scene = stage();
     if (!scene || state.tab !== 'prepare' || !scene.scene.data) return false;
@@ -410,6 +416,7 @@ const Menu = (() => {
       case 'edit.copy': return copySelection();
       case 'edit.paste': return paste();
       case 'edit.delete':
+        if (ears()) { ears().removeChosen(); return true; }
         if (!edit || !scene || state.tab !== 'prepare' || !scene.selection().size) return false;
         return go(() => edit.remove());
       case 'edit.delete_all': return deleteAll();
@@ -421,7 +428,9 @@ const Menu = (() => {
         if (!edit || !project || state.tab !== 'prepare') return false;
         return go(() => edit.commit({ op: 'plate_duplicate', plate: project.plate ?? 1 }, { select: true }));
       }
-      case 'edit.select_all': return selectAll();
+      case 'edit.select_all':
+        if (ears()) { ears().chooseAll(); return true; }
+        return selectAll();
       case 'edit.deselect_all':
         if (!scene || state.tab !== 'prepare') return false;
         // A tool that is open is closed first (Escape, as the reference).

@@ -49,7 +49,7 @@ impl Model {
     /// The object's kept part, made for an object no file held. Such an
     /// object is saved under its name; one without (a bare STL) is given
     /// the name the save would give it (its file's), which it is shown by.
-    fn object_kept(&mut self, at: usize) -> ObjectKept {
+    pub(super) fn object_kept(&mut self, at: usize) -> ObjectKept {
         if self.objects[at].kept.is_none() && self.objects[at].name.is_empty() {
             let name = self
                 .path
@@ -68,7 +68,7 @@ impl Model {
 
     /// A new stamp for the object's shape, so that what is sliced of it is
     /// let go.
-    fn restamp(&mut self, at: usize) {
+    pub(super) fn restamp(&mut self, at: usize) {
         let shape = self.objects[at].shape.clone();
         self.objects[at].shape = Shape::keeping(shape.parts.clone(), shape.ids.clone());
     }

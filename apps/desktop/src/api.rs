@@ -1470,6 +1470,7 @@ impl Session {
             name if menu::JSON.contains(&name) => self.menu_json(name, args),
             name if export::JSON.contains(&name) => self.export_json(name, args),
             name if prefs::JSON.contains(&name) => self.prefs_json(name, args),
+            name if edit::ears::JSON.contains(&name) => self.ears_json(name, args),
             name if edit::primitives::JSON.contains(&name) => self.primitives_json(name, args),
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),

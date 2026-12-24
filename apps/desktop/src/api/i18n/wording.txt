@@ -722,6 +722,10 @@ Invalid numeric input.	GUI/PrimitiveSizeDialog.cpp:141
 Show options when adding a primitive	GUI/Preferences.cpp:2946
 If enabled, a dialog asks for the dimensions of a primitive shape before it is added.	GUI/Preferences.cpp:2947
 
+# "Brim Ears" (ears.js).
+Brim ear radius	GUI/Gizmos/GLGizmoBrimEars.cpp:54
+Adjust brim ear radius	GUI/Gizmos/GLGizmoBrimEars.cpp:68
+
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.

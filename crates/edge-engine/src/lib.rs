@@ -125,14 +125,14 @@ pub use model::SettingChange;
 pub use model::emboss;
 pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
 pub use model::{
-    ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, CONNECTOR_HOLE_OVERLAP,
-    CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape, ConnectorStyle, CutDone,
-    CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut, FIRST_LATER_LAYER, FaceHit,
-    FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look, MAX_FILAMENTS,
-    MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS, NewPart,
-    ObjectBoolean, OrientScope, Oriented, PRIMITIVES, PlateSettings, PlateStamp, Prepared, Reach,
-    Saved, Saving, Shape, connector_mesh, open_edges, own_settings, primitive_size,
-    project_settings,
+    ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,
+    CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,
+    ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,
+    EAR_RADIUS, FIRST_LATER_LAYER, FaceHit, FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME,
+    LayerSequence, Look, MAX_FILAMENTS, MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject,
+    ModelPlate, NEXT_COLOURS, NewPart, ObjectBoolean, OrientScope, Oriented, PRIMITIVES,
+    PlateSettings, PlateStamp, Prepared, Reach, Saved, Saving, Shape, connector_mesh, open_edges,
+    own_settings, primitive_size, project_settings,
 };
 pub use names::Names;
 pub use nozzle_edits::{NozzleEdits, is_nozzles_own, nozzle_id};

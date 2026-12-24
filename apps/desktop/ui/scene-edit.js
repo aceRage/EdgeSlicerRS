@@ -58,6 +58,8 @@
     seam: { name: t('Seam painting'), key: 'p', one: true, paint: 'seam', icon: 'M8,1.5a6.5,6.5,0,1,0,0.01,0ZM8,1.5v13' },
     fuzzy_skin: { name: t('Paint-on fuzzy skin'), key: 'h', one: true, paint: 'fuzzy_skin', icon: 'M2,13.5l1.5-2l1.5,1l1.5-2l1.5,1l1.5-2l1.5,1l1.5-2l1.5,1M3.5,8.5l7-7l3,3l-7,7' },
     color: { name: t('Color Painting'), key: 'n', one: true, paint: 'color', icon: 'M9.5,1.5l5,5l-7,7l-5-5ZM2.5,8.5l-1,6h6M6,5l5,5' },
+    // GLGizmoBrimEars.cpp: on one whole copy; ears.js.
+    ears: { name: t('Brim Ears'), key: 'e', one: true, ears: true, icon: 'M4,4h8v8h-8ZM4,1.5a2.5,2.5,0,1,0,0.01,0M12,9.5a2.5,2.5,0,1,0,0.01,0' },
     // GLGizmoEmboss.cpp: on a text part, or adding one to the object
     // selected, or an object of a text with nothing selected; text.js.
     // The icon is the reference's T (toolbar_text.svg) drawn in lines.
@@ -163,6 +165,7 @@
       if (GL.mesher) GL.mesher.init(host, this);
       if (GL.texter) GL.texter.init(host, this);
       if (GL.vlh) GL.vlh.init(host, this);
+      if (GL.ears) GL.ears.init(host, this);
       if (GL.painter) {
         GL.painter.init({
           ...host,
@@ -209,7 +212,7 @@
       const b = this.buttons;
       this.bar = el('div', { className: 'toolbar', id: 'edit-bar' },
         b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.boolean, gap(),
-        b.supports, b.seam, b.fuzzy_skin, b.color, b.text, gap(), b.undo, b.redo);
+        b.supports, b.seam, b.fuzzy_skin, b.color, b.ears, b.text, gap(), b.undo, b.redo);
       this.bar.setAttribute('role', 'toolbar');
       this.bar.setAttribute('aria-label', t('Prepare'));
       this.buttons.arrange.setAttribute('aria-pressed', 'false');
@@ -575,6 +578,8 @@
       if (tool && GL.meshTools) GL.meshTools.close();
       const texter = GL.texter;
       if (texter && texter.active() && tool !== 'text') texter.close();
+      if (GL.ears && GL.ears.active() && tool !== 'ears') GL.ears.close();
+      if (GL.ears && tool === 'ears' && tool !== this.tool) GL.ears.start(this.chosen().copies[0].id);
       const opening = tool === 'text' && tool !== this.tool;
       this.tool = tool;
       this.hot = null;
@@ -811,6 +816,8 @@
       // A painting tool's own keys come first (GLGizmosManager.cpp `on_key`).
       if (GL.painter && GL.painter.active() && GL.painter.key(event)) { event.preventDefault(); return; }
       if (GL.cutter && GL.cutter.active() && GL.cutter.key(event)) { event.preventDefault(); return; }
+      // Delete is not in every system's menu bar (menu.rs).
+      if (GL.ears && GL.ears.active() && !event.defaultPrevented && (key === 'Delete' || key === 'Backspace')) { take(() => GL.ears.removeChosen()); return; }
       if (command) {
         if (key === 'z' && event.shiftKey) take(() => this.step('redo'));
         return;
@@ -856,6 +863,7 @@
       this.followCut();
       if (GL.meshTools) GL.meshTools.follow();
       if (GL.painter) GL.painter.keep();
+      if (GL.ears) GL.ears.follow();
       this.refresh();
       if (GL.objects) GL.objects.render();
     },
@@ -873,6 +881,7 @@
       if (GL.texter && GL.texter.active()) GL.texter.follow();
       if (this.tool && !this.usable(this.tool)) this.setTool(null);
       this.followCut();
+      if (GL.ears) GL.ears.follow();
       if (GL.meshTools) GL.meshTools.follow();
       this.fields.of = '';
       this.refresh();
@@ -1031,6 +1040,7 @@
     },
 
     hover(x, y) {
+      if (GL.ears && GL.ears.active()) { GL.ears.hover(x, y); return false; }
       const chosen = this.tool && !this.busy ? this.chosen() : null;
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
       const hot = handle ? handle.id : null;
@@ -1054,6 +1064,8 @@
       // "Mesh Boolean" takes the press to pick a part; with Ctrl the view
       // turns instead (GLGizmoMeshBoolean.cpp `on_mouse`).
       if (this.tool === 'boolean') return GL.mesher && !(event.ctrlKey || event.metaKey) ? GL.mesher.grab(x, y) : null;
+      // "Brim Ears" takes the press to put an ear, or an ear itself.
+      if (this.tool === 'ears') return GL.ears.grab(x, y, event);
       const chosen = this.tool ? this.chosen() : null;
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
       if (handle && handle.kind === 'face') {
@@ -1141,6 +1153,7 @@
     drag(grab, x, y, event) {
       if (grab.cancelled) return;
       if (grab.kind === 'cut') { GL.cutter.drag(grab, x, y, event); return; }
+      if (grab.kind === 'ears') { GL.ears.drag(grab, x, y); return; }
       if (!grab.begun && !this.begin(grab)) { grab.cancelled = true; return; }
       const set = (matrixOf) => {
         for (const start of grab.starts) {
@@ -1232,6 +1245,7 @@
     async drop(grab, done) {
       this.held = null;
       if (grab.kind === 'cut') { GL.cutter.drop(grab, done); this.stage.frame(); return; }
+      if (grab.kind === 'ears') { GL.ears.drop(grab, done); this.stage.frame(); return; }
       if (!grab.begun || grab.cancelled) { this.stage.frame(); return; }
       if (!done) {
         this.revert(grab);
@@ -1292,6 +1306,7 @@
       if (this.tool === 'flatten') { this.drawFaces(frame, chosen); return; }
       if (this.tool === 'cut') { if (GL.cutter) GL.cutter.draw(frame); return; }
       if (this.tool === 'boolean') { if (GL.mesher) GL.mesher.draw(frame); return; }
+      if (this.tool === 'ears') { if (GL.ears.active()) GL.ears.draw(frame); return; }
       const parts = this.parts();
       const matrix = M.multiply(frame.projection, frame.view);
       const mm = this.scale();
@@ -1419,7 +1434,7 @@
     showFields(live = false) {
       // A painting tool has its own panel (paint.js), and so has "Cut"
       // (cut.js).
-      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && this.editing() ? this.chosen() : null;
+      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
       this.panel.hidden = !chosen;
       if (!chosen) return;
       const { el } = this.host;

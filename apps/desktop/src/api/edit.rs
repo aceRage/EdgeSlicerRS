@@ -31,6 +31,7 @@ use super::{
     text, whole,
 };
 
+pub(super) mod ears;
 pub(super) mod primitives;
 
 /// The calls answered here.
@@ -1260,6 +1261,18 @@ impl Session {
                         "{aside} of the objects added did not fit on the plate and stand beside the plates."
                     ));
                 }
+            }
+            "brim_ears" => {
+                model
+                    .set_brim_ears(bed, whole(args, "copy")?, &ears::ears_of(args)?)
+                    .map_err(failed)?;
+                outcome.name = ears::step_of(args)?.into();
+            }
+            "brim_ears_auto" => {
+                if ears::auto(model, bed, args)? == 0 {
+                    return Err("no corner of the first layer is that sharp".into());
+                }
+                outcome.name = "Auto generate brim ear".into();
             }
             "primitive_add" => {
                 let size = primitives::size_of(args)?;

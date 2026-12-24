@@ -124,6 +124,12 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
   .edit-warning { bottom: auto; top: 48px; }
 }
 
+/* ---- "Brim Ears" (ears.js): the box ears are selected by ---- */
+
+#ears-panel .paint-foot { flex-wrap: wrap; }
+#ears-panel .paint-foot button { white-space: nowrap; }
+.ears-box { padding: 0; border: 1px dashed var(--accent); border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
+
 /* ---- a generic shape's dimensions (shapes.js) ---- */
 
 #shape-dialog { width: min(340px, calc(100vw - 32px)); }
