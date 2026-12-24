@@ -153,6 +153,17 @@ impl Mixed {
         &self.dropped
     }
 
+    /// The first row that is on and has one of its pair past the loaded
+    /// filaments: the numbers after it can't be told
+    /// (MixedFilamentCliGates.cpp `mixed_definitions_have_slot_without_filament`).
+    pub fn without_filament(&self) -> Option<Row> {
+        (self.dropped.iter())
+            .filter_map(|text| Row::parse(text))
+            .find(|row| {
+                row.on && !row.deleted && row.a > 0 && row.b > 0 && row.a.max(row.b) > self.loaded
+            })
+    }
+
     /// The mixed filaments with their numbers.
     pub fn numbered(&self) -> impl Iterator<Item = (usize, &Row)> {
         let on = self.rows.iter().filter(|row| row.is_on());

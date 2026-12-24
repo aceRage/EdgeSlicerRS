@@ -294,3 +294,51 @@ fn deleting_and_adding_filaments_keeps_the_mixed_ones() {
     let one = vec![Row::pair(1, 4, 50)];
     assert!(model.set_mixed(None, one).is_err());
 }
+
+#[test]
+fn what_cannot_be_mixed_is_refused() {
+    let mut model = blocks(&[1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    let refused = |model: &Model, set: &str| -> Option<String> {
+        let job = edge_engine::prepare(
+            model.place(None).unwrap(),
+            &Chosen::default(),
+            &Overrides {
+                settings: Settings::from_json(set).unwrap(),
+                ..Overrides::default()
+            },
+        );
+        let sliced = job.and_then(|job| edge_engine::slice(job, &Unwatched));
+        sliced.err().map(|error| error.to_string())
+    };
+    // Two materials, once something prints in it.
+    let two = r#"{"filament_type": ["PLA", "PETG", "PLA"]}"#;
+    assert_eq!(refused(&model, two), None);
+    model.set_filament(None, block, 4).unwrap();
+    let said = refused(&model, two).unwrap();
+    assert!(
+        said.contains("mixes PETG and PLA: filaments of different types cannot be mixed"),
+        "{said}"
+    );
+    assert_eq!(
+        refused(&model, r#"{"filament_type": ["PLA", "PLA", "PETG"]}"#),
+        None
+    );
+    // A support filament is another material than its own kind (PLA-S).
+    let support =
+        r#"{"filament_type": ["PLA", "PLA", "PLA"], "filament_is_support": ["0", "1", "0"]}"#;
+    assert!(
+        refused(&model, support)
+            .unwrap()
+            .contains("mixes PLA and PLA-S")
+    );
+    // A row of a filament that isn't loaded, unless it is off or deleted.
+    let missing = r#"{"mixed_filament_definitions": "1,5,1,50;1,2,1,50"}"#;
+    let said = refused(&model, missing).unwrap();
+    assert!(
+        said.contains("made of filaments 1 and 5, and the project has 3"),
+        "{said}"
+    );
+    let off = r#"{"mixed_filament_definitions": "1,5,0,50;1,2,1,50"}"#;
+    assert_eq!(refused(&model, off), None);
+}

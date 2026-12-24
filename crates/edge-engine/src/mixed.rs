@@ -212,6 +212,60 @@ pub(crate) fn called(mixed: &Mixed, number: usize) -> String {
     format!("mixed filament {number} (of {})", made.join(", "))
 }
 
+/// Refuses a mixed filament that prints here and is made of different materials,
+/// and rows of a filament that isn't loaded (MixedFilamentCliGates.cpp
+/// `cli_check_mixed_filament_type_compatibility`,
+/// `cli_check_mixed_filament_slots_have_filament`; PrintConfig.cpp
+/// `get_filament_type`).
+pub(crate) fn refuse_types(
+    settings: &Settings,
+    mixed: &Mixed,
+    used: &[usize],
+) -> Result<(), crate::Failure> {
+    if let Some(row) = mixed.without_filament() {
+        return Err(format!(
+            "a mixed filament is made of filaments {} and {}, and the project has {}: load one for \
+             each, or take the mixed filament out; no G-code was written",
+            row.a,
+            row.b,
+            mixed.loaded()
+        )
+        .into());
+    }
+    let of = |key: &str, filament: usize| -> Option<&str> {
+        let items = settings.texts(key)?;
+        (items.get(filament - 1).or(items.first())).map(|item| item.trim())
+    };
+    let kind = |filament: usize| {
+        let kind = of("filament_type", filament)
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or("PLA");
+        if of("filament_is_support", filament) != Some("1") {
+            return kind.to_owned();
+        }
+        match (of("filament_ids", filament), kind) {
+            (Some("GFS00"), _) => "PLA-S".to_owned(),
+            (Some("GFS01"), _) => "PA-S".to_owned(),
+            (_, "PLA" | "PA") => format!("{kind}-S"),
+            _ => kind.to_owned(),
+        }
+    };
+    for number in used {
+        let mut kinds: Vec<String> = mixed.made_of(*number).into_iter().map(kind).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        if kinds.len() > 1 {
+            return Err(format!(
+                "{} mixes {}: filaments of different types cannot be mixed; no G-code was written",
+                called(mixed, *number),
+                kinds.join(" and ")
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a mixed filament whose filaments are on nozzles of different sizes:
 /// its lines are worked out once, for one nozzle.
 pub(crate) fn refuse_sizes(

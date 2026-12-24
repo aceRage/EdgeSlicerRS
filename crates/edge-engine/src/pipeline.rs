@@ -1375,6 +1375,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     regions.set_mixed(mixed.clone());
     let mixed_used = mixed_in_use(&mixed, &settings, &own, &bodies, &painted);
     let nozzle_sizes = crate::nozzle_process::filament_sizes(&settings)?;
+    crate::mixed::refuse_types(&settings, &mixed, &mixed_used)?;
     crate::mixed::refuse_sizes(&mixed, &mixed_used, |filament| {
         nozzle_sizes
             .as_ref()?
