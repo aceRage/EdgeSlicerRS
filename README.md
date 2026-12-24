@@ -3548,8 +3548,14 @@ provided stops the export with the variable's name.
   target is worked out from that; where that takes too long it follows the
   layers down, 2 % a layer. On a cone on the U1 all 44 layers have the
   reference's status, their times within 0.05 s of its (0.24 s with no
-  wait), and the targets worked out are the same. Two things differ. A
-  layer short of the filament's minimum by less than a wait is worth is
+  wait), and the targets worked out are the same. Three things differ.
+  How much longer the print may take
+  (`consistent_layer_time_max_time_increase`) is held against the print
+  without the setting, which the reference counts too long: `steps` at
+  most at 120 mm/s takes 10m 19s in its own print and 697 s in its count,
+  605 s here, so it keeps one target (22m 50s) where the port follows the
+  layers down (20m 24s); with a target set the two take 23m 29s and
+  23m 15s. A layer short of the filament's minimum by less than a wait is worth is
   slowed for the rest (the reference leaves one of 7.86 s where 8 are
   asked); and on the U1's last layer the tower's wall is slowed with its
   loops (the reference lays it at full speed and ends 7 s short).
