@@ -766,6 +766,7 @@ fn prepare_at(
     if settings.get("machine_start_gcode").is_some() {
         // Before the table, which has one filament's colour.
         edge_config::filaments::fill_colours(&mut settings);
+        crate::features::solid_follows_sparse(&mut settings);
         let mut complete = edge_config::reference_defaults().clone();
         complete.overlay(&settings);
         settings = complete;
