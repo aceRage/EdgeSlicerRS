@@ -537,13 +537,7 @@ impl TowerSettings {
             .into_iter()
             .map(|volume| volume.unwrap_or(0.0))
             .collect();
-        // Some projects write the multiplier as a list of one.
-        let flush_multiplier = settings
-            .floats("flush_multiplier")
-            .ok()
-            .flatten()
-            .and_then(|values| values.first().copied().flatten())
-            .unwrap_or(defaults.flush_multiplier);
+        let flush_multiplier = (settings.flush_multiplier()).unwrap_or(defaults.flush_multiplier);
         if enabled {
             // Where the reference would flush into the infill instead
             // (ToolOrdering.cpp `mark_wiping_extrusions`), on Bambu's tower
@@ -591,12 +585,6 @@ impl TowerSettings {
                 unsupported.push(
                     "wipe_tower_sparse_layers_combination \"1\": the tower's layers with no tool \
                      change are laid one by one, where the reference lays a run of them as one"
-                        .to_owned(),
-                );
-            }
-            if number("prime_tower_acceleration", 0.0)? > 0.0 {
-                unsupported.push(
-                    "prime_tower_acceleration: the prime tower is laid at the acceleration in force"
                         .to_owned(),
                 );
             }
@@ -5099,7 +5087,8 @@ mod tests {
         let named = read(&format!(
             r#"{{{base}, "printer_model": "Bambu Lab A1", "prime_tower_rib_wall": "1",
                 "prime_tower_rib_width": "6", "prime_tower_max_speed": "70",
-                "timelapse_type": "1", "nozzle_diameter": ["0.4", "0.6"]}}"#
+                "timelapse_type": "1", "nozzle_diameter": ["0.4", "0.6"],
+                "prime_tower_acceleration": "3000"}}"#
         ));
         assert_eq!(
             named.wall,

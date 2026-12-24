@@ -185,8 +185,6 @@ pub struct Settings {
     pub rotation: f32,
     /// `prime_tower_feedrate_factor`, at least 0.01.
     pub feedrate_factor: f32,
-    /// `prime_tower_acceleration`, rounded; 0 for none.
-    pub acceleration: u32,
     /// `extruder_printable_height` per extruder; 0 is no limit.
     pub printable_height: Vec<f64>,
     /// `enable_tower_interface_features`, where the reference acts on it
@@ -758,7 +756,7 @@ impl Settings {
             )? as f32,
             prime_volume,
             prime_volume_mode,
-            flush_multiplier: first_of("flush_multiplier", 1.0)? as f32,
+            flush_multiplier: config.flush_multiplier().unwrap_or(1.0) as f32,
             skip_sparse,
             combine_sparse,
             smooth_timelapse: timelapse_smooth,
@@ -766,14 +764,6 @@ impl Settings {
             arc_fitting: flag("enable_arc_fitting", false)? && rotation.abs() < 1e-4,
             rotation,
             feedrate_factor: (number("prime_tower_feedrate_factor", 1.0)? as f32).max(0.01),
-            acceleration: {
-                let acceleration = number("prime_tower_acceleration", 0.0)?;
-                if acceleration > 0.0 {
-                    (acceleration + 0.5).floor() as u32
-                } else {
-                    0
-                }
-            },
             printable_height: list("extruder_printable_height")?
                 .into_iter()
                 .map(|height| height.unwrap_or(0.0))

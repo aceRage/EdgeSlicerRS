@@ -5869,6 +5869,36 @@ fn bambus_tower_visit_is_written_where_the_tower_stands_with_the_change_in_its_p
     // The template is told where the purge starts.
     assert!(text.contains("; after X108 Y52"), "{text}");
     assert!(!text.contains("[change_filament_gcode]"));
+
+    // An acceleration of the tower's own (WipeTower.cpp
+    // `acceleration_for`): in force for each of its lines, the first after
+    // the change among them, and the travel one for the ways between.
+    let in_force = |own: f64, line: &str| {
+        let fast = || PrintSettings {
+            default_acceleration: 10000.0,
+            travel_acceleration: 9000.0,
+            prime_tower_acceleration: own,
+            ..tool("PETG")
+        };
+        let mut out = Vec::new();
+        write_tools(&mut out, &[first, second], &[fast(), fast()]).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let before = &text[..text.find(line).unwrap_or_else(|| panic!("{line}: {text}"))];
+        (before.lines().rev())
+            .find(|line| line.starts_with("M204"))
+            .map(str::to_owned)
+    };
+    let said = |value: &str| Some(format!("M204 S{value}"));
+    assert_eq!(
+        in_force(3000.0, "G1 X105.000 Y51.000 E0.2000"),
+        said("3000")
+    );
+    assert_eq!(
+        in_force(3000.0, "G1 X109.000 Y52.000 E0.3000"),
+        said("3000")
+    );
+    assert_eq!(in_force(3000.0, "G1 X101.000 Y51.000"), said("9000"));
+    assert_ne!(in_force(0.0, "G1 X109.000 Y52.000 E0.3000"), said("3000"));
 }
 
 #[test]

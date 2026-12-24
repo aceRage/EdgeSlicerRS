@@ -4871,16 +4871,6 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .to_owned(),
         );
     }
-    if tower_on
-        && !tower_settings.bambu_tower
-        && let Some(soluble) = settings.texts("filament_soluble")
-        && (tools.iter()).any(|filament| soluble.get(filament - 1).is_some_and(|own| own == "1"))
-    {
-        order_notes.push(
-            "filament_soluble \"1\": the prime tower is laid as for a filament that does not dissolve"
-                .to_owned(),
-        );
-    }
     if tools.len() > 1 {
         if let Some(kind) = settings.text("toolchange_ordering")
             && kind != "default"

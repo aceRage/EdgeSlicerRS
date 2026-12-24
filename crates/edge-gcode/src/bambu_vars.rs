@@ -11,16 +11,19 @@ use edge_template::{Value, Variables};
 /// flushed at (`filament_flush_volumetric_speed`, its
 /// `filament_max_volumetric_speed` where 0) and the temperature
 /// (`filament_flush_temp`, or `filament_flush_temp_fast` with
-/// `prime_volume_mode` fast; the top of its recommended range,
+/// `prime_volume_mode` fast on a printer with
+/// `support_fast_purge_mode`; the top of its recommended range,
 /// `nozzle_temperature_range_high`, where 0). The four lists are one
 /// entry per filament here already, at each filament's flow variant
 /// (`edge_config::variants`); an entry that is not a number (`nil`) reads
 /// as the setting's default, 0, as in the reference's
 /// `filament_variant_value`.
 pub(crate) fn flush(variables: &mut Variables, filaments: usize) {
-    let fast = variables
-        .value("prime_volume_mode")
-        .is_some_and(|mode| matches!(mode.to_string().trim(), "Fast" | "2"));
+    let is = |name: &str, what: [&str; 2]| {
+        (variables.value(name)).is_some_and(|value| what.contains(&value.to_string().trim()))
+    };
+    let fast =
+        is("prime_volume_mode", ["Fast", "2"]) && is("support_fast_purge_mode", ["1", "true"]);
     // A filament's entry, the first past the list's end (`get_at`).
     let at = |variables: &Variables, name: &str, filament: usize| -> f64 {
         let value = match variables.list(name) {
@@ -304,6 +307,7 @@ mod tests {
             "10.5"
         );
         variables.set("prime_volume_mode", Value::text("Fast"));
+        variables.set("support_fast_purge_mode", Value::Bool(true));
         flush(&mut variables, 3);
         assert_eq!(
             read(&variables, "flush_temperatures"),

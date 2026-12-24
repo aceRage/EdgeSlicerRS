@@ -315,6 +315,26 @@ impl Settings {
         }))
     }
 
+    /// Whether changes flush fast: `prime_volume_mode` "Fast" on a printer
+    /// that can, elsewhere it is "Default" (PrintConfig.cpp
+    /// `effective_prime_volume_mode`).
+    pub fn flushes_fast(&self) -> bool {
+        let can = self.first("support_fast_purge_mode").map(str::trim);
+        let asked = self.first("prime_volume_mode").map(str::trim);
+        asked == Some("Fast") && matches!(can, Some("1" | "true"))
+    }
+
+    /// What a flush is multiplied by on a printer of one nozzle: the first
+    /// of `flush_multiplier_fast` where changes flush fast, else
+    /// `flush_multiplier`, a list of one in some projects
+    /// (`effective_flush_multiplier`). None where it is not set or cannot
+    /// be read.
+    pub fn flush_multiplier(&self) -> Option<f64> {
+        let first = |key: &str| self.floats(key).ok().flatten()?.first().copied().flatten();
+        let fast = first("flush_multiplier_fast").filter(|_| self.flushes_fast());
+        fast.or_else(|| first("flush_multiplier"))
+    }
+
     /// The value itself, or the first entry of a per-extruder list.
     fn first(&self, key: &str) -> Option<&str> {
         self.texts(key)?.first().map(String::as_str)
@@ -436,6 +456,24 @@ mod tests {
         assert_eq!(settings.text("on"), Some("true"));
         assert_eq!(settings.texts("nozzle_diameter").unwrap(), ["0.4", "0.6"]);
         assert_eq!(Settings::from_json(&settings.to_json()).unwrap(), settings);
+    }
+
+    #[test]
+    fn a_flush_is_multiplied_by_the_fast_figure_where_the_printer_flushes_fast() {
+        let read = |rest: &str| {
+            Settings::from_json(&format!(
+                r#"{{"flush_multiplier": ["0.3"], "flush_multiplier_fast": ["1.2", "1.4"]{rest}}}"#
+            ))
+            .unwrap()
+            .flush_multiplier()
+        };
+        let can = r#", "support_fast_purge_mode": "1""#;
+        let fast = r#", "prime_volume_mode": "Fast""#;
+        assert_eq!(read(&format!("{can}{fast}")), Some(1.2));
+        // Not asked for, or on a printer that cannot.
+        assert_eq!(read(can), Some(0.3));
+        assert_eq!(read(fast), Some(0.3));
+        assert_eq!(Settings::from_json("{}").unwrap().flush_multiplier(), None);
     }
 
     #[test]

@@ -507,7 +507,7 @@ pub(crate) fn group(
         .first()
         .copied()
         .unwrap_or(1.0);
-    let flush_fast = (settings.text("prime_volume_mode") == Some("Fast"))
+    let flush_fast = (settings.flushes_fast())
         .then(|| numbers(settings, "flush_multiplier_fast"))
         .transpose()?;
     let flush: Vec<FlushMatrix> = prepare_flush_matrices(

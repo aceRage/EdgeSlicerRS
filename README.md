@@ -2002,7 +2002,12 @@ Known gap: typed settings (values are text until a stage needs them).
     tools on a layer are taken in the order that flushes least on one
     nozzle, whoever purges (as the reference orders them since
     aceRage/EdgeSlicer#1477; before it, only where the tower does), and on
-    a Bambu Lab printer. The new filament's temperature is set with `M104` and not
+    a Bambu Lab printer. Where `prime_volume_mode` is "Fast" on a printer
+    with `support_fast_purge_mode` (the A2L) the multiplier is
+    `flush_multiplier_fast` and the flush temperature
+    `filament_flush_temp_fast` (PrintConfig.cpp
+    `effective_flush_multiplier`); on two nozzles the multiplier is not,
+    and said. The new filament's temperature is set with `M104` and not
     waited for: in the tower before the change, on the first layer and
     wherever it differs from the last (`toolchange_Unload`), or after the
     change with no tower; a Bambu Lab printer's tower heats the nozzle
@@ -2079,11 +2084,16 @@ Known gap: typed settings (values are text until a stage needs them).
     `prime_tower_extra_rib_length`, `prime_tower_fillet_wall`,
     `prime_tower_max_speed`) are read for it, as the reference reads
     them from a Bambu project. In a smooth timelapse it stands on every
-    layer, for a print in one filament too (below). Not done, each said
-    in a note where set: sparse layers combined into one (`wipe_tower_sparse_layers_combination`; the Type2 tower does),
-    the tower's own
-    acceleration (`prime_tower_acceleration`) and tower interfaces
-    (`wipe_tower_interface_*`, `enable_tower_interface_features`). A
+    layer, for a print in one filament too (below). Above the first
+    layer its lines take `prime_tower_acceleration` where one is set, and
+    the ways between them the travel acceleration (WipeTower.cpp
+    `acceleration_for`); the first line after a change too, which the
+    reference lays at the travel acceleration, its tower not seeing what
+    the change G-code set. Not done, each said in a note where set:
+    sparse layers combined into one
+    (`wipe_tower_sparse_layers_combination`; the Type2 tower does) and
+    tower interfaces (`wipe_tower_interface_*`,
+    `enable_tower_interface_features`). A
     plain (rectangle) wall is laid at the tower's wall speed, as the
     reference does at the pin (WipeTower.cpp `print_outer_wall`;
     before it, it wrote the wall with no speed, at whatever the change
