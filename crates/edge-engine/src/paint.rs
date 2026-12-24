@@ -703,15 +703,9 @@ mod tests {
         )
         .unwrap();
         let of = |first: &Flow, other: &Flow| {
-            settings(
-                &own,
-                (first, first),
-                &[(&own, other.clone(), other.clone())],
-                false,
-                true,
-            )
-            .unwrap()
-            .paint
+            settings(&own, (first, first), &[(&own, *other, *other)], false, true)
+                .unwrap()
+                .paint
         };
         let (paint, turned) = (of(&narrow, &wide), of(&wide, &narrow));
         assert_eq!(paint, turned);
