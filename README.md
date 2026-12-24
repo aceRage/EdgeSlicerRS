@@ -5914,6 +5914,14 @@ layer alone, and where a slab begins there it finds none and holds all of
 it up: `gates` from the 0.8 mm nozzle has 139 / 139 mm of dense lines with
 the beams' undersides at 10.0 mm and 805 / 139 at 9.8.
 
+Overhangs too small to need support are told from others by groups that all
+but touch. The reference puts one that touches several groups in the first
+of them; here it joins them. On `flare`, held up from an overlap of 50 %,
+four corners alike are four groups until a ring joins them, and the
+reference lays the interface under one: 3807 / 4642 mm on the U1 and
+3781 / 4617 on the Centauri Carbon. Without `support_remove_small_overhang`
+it is 4630 / 4642.
+
 Woven layers and loops on a plate of two nozzle sizes, 2026-12-23: `gates`
 twice, from the 0.8 and the 0.4 mm nozzle of an H2D (mm of filament, ref /
 now; refused before):
