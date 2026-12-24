@@ -637,7 +637,10 @@ Working:
   counter-clockwise, round a hole as round the part, or all clockwise
   with `wall_direction` at `cw`; inner wall first, outer wall first, or
   the outer wall between the inner ones (`wall_sequence` at
-  `inner-outer-inner wall`, above the first layer); one wall more on
+  `inner-outer-inner wall`, above the first layer), and on the bed the
+  outer wall first, whatever that says, for an object with a brim outside
+  alone (`brim_type` at `outer_only`), so that the nozzle goes on inward
+  from it; one wall more on
   every other layer (`alternate_extra_wall`); and walls over a steep
   overhang turned about on every other layer (`overhang_reverse`, with
   its threshold and `overhang_reverse_internal_only`). A wall loop no

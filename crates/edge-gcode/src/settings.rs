@@ -3053,6 +3053,12 @@ pub struct Plate {
     /// where an object sets that for itself; otherwise empty, and
     /// [`PrintSettings::brim_flow_ratio`] is every brim's.
     pub brim_flow: Vec<f64>,
+    /// Which of those copies have their outer walls laid before the inner
+    /// ones on the bed, whatever [`PrintSettings::wall_order`] says: those
+    /// with a brim outside alone, which the walls go on inward from
+    /// (PerimeterGenerator.cpp `brim_puts_outer_walls_first`). Empty where
+    /// none has.
+    pub outer_first: Vec<bool>,
     /// Where the prime tower is set to stand (`wipe_tower_x`,
     /// `wipe_tower_y`), which the copies a tool prints on a layer with a
     /// tower are ordered from.

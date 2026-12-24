@@ -6348,13 +6348,22 @@ impl Writer<'_> {
         } else {
             own.iter().map(first).collect()
         };
-        let outward = match s.wall_order {
+        // From a brim outside alone the walls go on inward
+        // (PerimeterGenerator.cpp `outer_walls_first_for_brim`).
+        let from_brim = self.state.first_layer
+            && (own.iter().find_map(|wall| wall.polygon.points.first()))
+                .is_some_and(|at| s.plate.outer_first_at(*at));
+        let wall_order = match from_brim {
+            true => WallOrder::OuterInner,
+            false => s.wall_order,
+        };
+        let outward = match wall_order {
             WallOrder::InnerOuter => true,
             WallOrder::OuterInner => false,
             WallOrder::InnerOuterInner => self.state.first_layer,
         };
         let mut order = nested(own, &begun, self.state.position, outward);
-        match s.wall_order {
+        match wall_order {
             WallOrder::InnerOuter => {}
             WallOrder::OuterInner => order.reverse(),
             // "Sandwich mode. Apply after 1st layer."
