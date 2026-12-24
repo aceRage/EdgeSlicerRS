@@ -3303,8 +3303,8 @@ mod tests {
     #[test]
     fn solid_fill_two_lines_wide_is_narrow_where_sparse_fill_goes_first() {
         let mut own = params(Pattern::Grid, 0.2);
-        let across = 2 * own.solid.scaled_spacing();
-        let strip = |x: Coord| {
+        let two = 2 * own.solid.scaled_spacing();
+        let strip = |x: Coord, across: Coord| {
             let corner = |x, y| Point2 { x, y };
             Surface::new(
                 SurfaceKind::InternalSolid,
@@ -3321,15 +3321,22 @@ mod tests {
                 },
             )
         };
-        let mut layer = vec![strip(50_000_000), strip(60_000_000)];
+        let pair = |across: Coord| vec![strip(50_000_000, across), strip(60_000_000, across)];
         let told = |layer: &[Surface], params: &FillParams| {
             let split = told_apart(layer, params, 0.0).unwrap();
             split.map_or(0, |(_, narrow)| narrow.len())
         };
         own.curves[2] = Some((Curve::Hilbert, LoopOrder::Default));
-        // By themselves the two are made one with the safety offset, ten
-        // units out all round, and so are wide.
-        assert_eq!(told(&layer, &own), 0);
+        // Shrunk by a spacing, what is left of a strip has to be a two
+        // hundredth of it across, or it is dropped before it grows back
+        // (`ClipperOffsetShortestEdgeFactor`). By themselves the two are made one with the safety offset, ten units out all round.
+        // That is not enough for strips of two spacings, and is for wider
+        // ones just short of it. Told with the reference's own Clipper2.
+        assert_eq!(told(&pair(two), &own), 2);
+        let just_short = two + two / 400 - 5;
+        assert_eq!(told(&pair(just_short), &own), 0);
+        // After sparse fill they are not grown, and those are narrow too.
+        let mut layer = pair(just_short);
         layer.push(surface(SurfaceKind::Sparse, 20.0));
         assert_eq!(told(&layer, &own), 2);
         own.curves[2] = None;
