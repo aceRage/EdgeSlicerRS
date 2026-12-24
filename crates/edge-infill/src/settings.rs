@@ -683,10 +683,13 @@ impl InfillSettings {
             },
         };
         // A share of full density, written as a percentage.
+        // How closely a bridge's lines lie, from a tenth to a quarter closer
+        // than side by side (PrintConfig.cpp, `bridge_density` and
+        // `internal_bridge_density`).
         let share = |key: &str, default: f64| -> Result<f64, ConfigError> {
             Ok(match settings.float_or_percent(key)? {
                 Some(FloatOrPercent::Percent(percent) | FloatOrPercent::Value(percent)) => {
-                    (percent / 100.0).clamp(0.1, 1.0)
+                    (percent / 100.0).clamp(0.1, 1.25)
                 }
                 None => default,
             })
@@ -1964,6 +1967,7 @@ impl InfillSettings {
             solid_alternate: !self.steady_direction,
             // Both are shares of the line spacing when given as percentages
             // (Fill.cpp), and an anchor is never longer than a join may be.
+            resolution: self.resolution,
             sparse_link_max: self.infill_anchor_max.resolve(sparse.spacing).max(0.0),
             sparse_anchor: self
                 .infill_anchor
@@ -2802,6 +2806,38 @@ mod tests {
     }
 
     #[test]
+    fn a_top_surfaces_spiral_is_cut_by_the_resolution_set() {
+        let corners = |resolution: &str| -> usize {
+            let json = format!(
+                r#"{{"resolution": "{resolution}", "top_surface_pattern": "archimedeanchords"}}"#
+            );
+            let settings = InfillSettings::from_settings(&Settings::from_json(&json).unwrap());
+            let params = settings.unwrap().params(0.2, false).unwrap();
+            let square = [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)];
+            let area = edge_geom::ExPolygon {
+                contour: edge_geom::Polygon {
+                    points: square
+                        .map(|(x, y)| edge_geom::Point2::from_mm(x, y))
+                        .to_vec(),
+                },
+                holes: Vec::new(),
+            };
+            let top = crate::Surface {
+                kind: crate::SurfaceKind::Top,
+                area,
+                angle: None,
+            };
+            let laid = crate::fill(&[top], 0, &params).unwrap();
+            laid.iter().map(|path| path.points.len()).sum()
+        };
+        // A chord leaves its arc by the square of its length: four times
+        // as far is half as many.
+        let (fine, coarse) = (corners("0.01"), corners("0.04"));
+        let share = fine as f64 / coarse as f64;
+        assert!((1.8..2.2).contains(&share), "{fine} against {coarse}");
+    }
+
+    #[test]
     fn a_direction_set_for_bridges_is_read() {
         let read = |json: &str| InfillSettings::from_settings(&Settings::from_json(json).unwrap());
         let of = |json: &str| read(json).unwrap().anchoring(0.2).unwrap();
@@ -2854,6 +2890,14 @@ mod tests {
         assert!((params.internal_bridge.width - thread).abs() < 1e-12);
         assert!((params.internal_bridge.height - thread).abs() < 1e-12);
         assert!((params.internal_bridge_spacing - (thread + 0.05)).abs() < 1e-12);
+        // Up to a quarter closer than side by side.
+        let close = read(r#"{"bridge_density": "125%", "internal_bridge_density": "125%"}"#)
+            .unwrap()
+            .params(0.2, false)
+            .unwrap();
+        assert!((close.bridge.spacing / close.bridge_spacing - 1.25).abs() < 1e-12);
+        let threads = close.internal_bridge.spacing / close.internal_bridge_spacing;
+        assert!((threads - 1.25).abs() < 1e-12);
         // Nothing else is touched.
         let plain = unset.params(0.2, false).unwrap();
         assert_eq!(
