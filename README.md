@@ -1113,6 +1113,8 @@ Known gap: typed settings (values are text until a stage needs them).
   from that layer's sparse surfaces (the reference lays them again,
   `generate_sparse_infill_polylines_for_anchoring`; here they are laid
   only under layers with something to bridge, and are not printed).
+  It stays within what is filled in the filament of its solid fill, where
+  a part or a modifier has a filament of its own for that.
   Its direction is chosen by those lines: every 2 mm or so along its
   outline the nearest line votes for running square to itself, and a
   patch run out near one already made takes that one's direction; for
