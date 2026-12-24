@@ -113,7 +113,9 @@ pub(crate) fn asked(plate: &Settings, own: Option<&crate::OwnObject>) -> bool {
             .unwrap_or(0)
     };
     number("support_filament_matching") != 0
-        && (number("enable_support") != 0 || number("raft_layers") != 0)
+        && ["enable_support", "enforce_support_layers", "raft_layers"]
+            .iter()
+            .any(|key| number(key) != 0)
 }
 
 /// What a stage's supports are matched by.

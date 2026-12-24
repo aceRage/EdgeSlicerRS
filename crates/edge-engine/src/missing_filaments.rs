@@ -311,7 +311,8 @@ pub(crate) fn said(settings: &Settings, loaded: &Loaded, count: usize) -> Vec<St
         let filament = settings.text(key).map_or(0, number);
         let asked = || match key {
             "support_filament" | "support_interface_filament" => {
-                on("enable_support", &["0"]) || on("raft_layers", &["0"])
+                (["enable_support", "enforce_support_layers", "raft_layers"].iter())
+                    .any(|key| on(key, &["0"]))
             }
             "brim_filament_id" => on("brim_type", &["no_brim"]),
             "ironing_filament" => on("ironing_type", &["no ironing"]),

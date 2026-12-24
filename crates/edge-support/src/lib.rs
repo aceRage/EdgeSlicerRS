@@ -227,14 +227,18 @@ fn overhang(
     covered: Option<&[ExPolygon]>,
     settings: &SupportSettings,
     wall_width: f64,
+    enforced: bool,
 ) -> Result<Vec<ExPolygon>, SupportError> {
     if current.is_empty() {
         return Ok(Vec::new());
     }
     // How far a layer may reach past the one below unsupported: by the
     // threshold angle (the reference adds a degree), or, with no angle
-    // set, by a share of the wall's width.
-    let reach = if settings.threshold_angle > 0.0 {
+    // set, by a share of the wall's width. Not at all on the layers held up
+    // in any case (`normal_support_lower_layer_offset`).
+    let reach = if enforced {
+        0.0
+    } else if settings.threshold_angle > 0.0 {
         let angle = (settings.threshold_angle + 1.0).min(89.0);
         lower_height / angle.to_radians().tan()
     } else {
@@ -736,6 +740,12 @@ impl Job<'_> {
         self.raft.map_or(0, Raft::count)
     }
 
+    /// Whether a layer is one of the first of the part, on which all that
+    /// hangs over is held up (`enforce_support_layers`).
+    pub fn enforced(&self, index: usize) -> bool {
+        (index.checked_sub(self.ground())).is_some_and(|own| own < self.settings.enforced_layers)
+    }
+
     /// How many layers the raft has, those in the gap over it left out.
     pub fn raft_layers(&self) -> usize {
         self.raft.map_or(0, |raft| raft.layers.len())
@@ -836,7 +846,8 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
 
     let detect = |index: usize, covered: Option<&[ExPolygon]>| {
         // With "(manual)" supports, only what is enforced.
-        if index <= ground || !settings.auto {
+        let enforced = job.enforced(index);
+        if index <= ground || !(settings.auto || enforced) {
             return Ok(Vec::new());
         }
         overhang(
@@ -846,6 +857,7 @@ fn overhangs(job: &Job<'_>) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
             covered,
             settings,
             wall_width,
+            enforced,
         )
     };
     let mut overhangs: Vec<Vec<ExPolygon>> = (0..count)

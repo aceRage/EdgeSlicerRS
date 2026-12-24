@@ -136,8 +136,29 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
                     sharp_tails,
                 });
             }
+            // With "(manual)" supports nothing is held up but what is enforced,
+            // nor are sharp tails looked for. The reference goes on for one
+            // layer more than asked for, by the angle there (TreeSupport.cpp
+            // `layer_nr > enforce_support_layers`).
+            let enforced = job.enforced(layer);
+            if !(settings.auto || enforced) {
+                return Ok(Found {
+                    overhangs: Vec::new(),
+                    cantilevers: Vec::new(),
+                    sharp_tails: Vec::new(),
+                });
+            }
             let lower = &printable[layer - 1];
-            let reach = job.height_of(layer - 1) / threshold.tan();
+            // On the first layers, as many as are held up in any case, all
+            // that the layer below does not carry, as with normal supports.
+            // The reference takes 0.15 of a line of what does lie on it too
+            // (`tree_support_lower_layer_offset`), and sets tips against
+            // every upright wall of the part.
+            let reach = if enforced {
+                0.0
+            } else {
+                job.height_of(layer - 1) / threshold.tan()
+            };
             let lower_grown = offset(lower, scaled(reach), Join::Square)?;
             let overhangs = diff(current, &lower_grown)?;
             let mut sharp_tails = Vec::new();
@@ -347,10 +368,6 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
         }
     }
     let mut kept: Vec<Polys> = vec![Vec::new(); count];
-    // With "(manual)" supports nothing is held up but what is enforced
-    // (`if (!is_auto(stype) && layer_nr > enforce_support_layers)`), nor
-    // are sharp tails looked for.
-    let clusters = if settings.auto { clusters } else { Vec::new() };
     let sharp_tails = if settings.auto {
         sharp_tails
     } else {
@@ -358,7 +375,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
     };
     for cluster in &clusters {
         let mut small = false;
-        if settings.remove_small_overhang {
+        if settings.auto && settings.remove_small_overhang {
             let mut sharp = false;
             for layer_tails in &sharp_tails[cluster.min_layer..=cluster.max_layer] {
                 let tails: Vec<ExPolygon> = layer_tails.iter().map(|t| t.0.clone()).collect();

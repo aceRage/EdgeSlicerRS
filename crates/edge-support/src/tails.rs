@@ -86,6 +86,10 @@ pub(crate) fn find(job: &Job<'_>, wall_width: f64) -> Result<Tails, SupportError
                 }
                 continue;
             }
+            // Nor looked for where all that hangs over is held up.
+            if job.enforced(index) {
+                continue;
+            }
             let area = slice.area_mm2();
             if area >= AREA || grown(slice, -0.5)?.is_empty() {
                 continue;

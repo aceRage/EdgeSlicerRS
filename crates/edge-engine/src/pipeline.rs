@@ -7460,7 +7460,9 @@ pub(crate) fn support_filaments(plate: &Settings, own: Option<&crate::OwnObject>
             .or_else(|| plate.text(key).map(read))
             .unwrap_or(0)
     };
-    if number("enable_support") == 0 && number("raft_layers") == 0 {
+    if (["enable_support", "enforce_support_layers", "raft_layers"].iter())
+        .all(|key| number(key) == 0)
+    {
         return Vec::new();
     }
     let parts = (own.into_iter().flat_map(|own| &own.volumes))
@@ -7504,6 +7506,7 @@ fn has_supports(plate: &Settings, own: Option<&crate::OwnObject>) -> bool {
             .is_some_and(|value| value > 0.0)
     };
     on("enable_support")
+        || on("enforce_support_layers")
         || on("raft_layers")
         || own.is_some_and(|own| !own.support_paint.is_empty())
 }

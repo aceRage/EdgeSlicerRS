@@ -814,6 +814,14 @@ Working:
     (TreeModelVolumes.cpp `m_anti_overhang`). `normal(manual)` and
     `tree(manual)` hold up only what is enforced. With `enable_support`
     off nothing is supported, enforcers or not, as in the reference.
+    `enforce_support_layers` holds up all that hangs over on so many of
+    the first layers, whatever the angle, with manual supports too and
+    with supports off. With supports off and a type that is "(auto)" the
+    reference then holds up the whole object, which is not what the
+    setting says and is not copied; nor are the tips its trees set
+    against every upright wall on those layers
+    (`tree_support_lower_layer_offset`), nor its trees being left out
+    with supports off.
   - An object's own brim (`brim_type`, `brim_width`, `brim_object_gap`,
     and which corners get an ear).
   - What a slice reads for an object as a whole (`regions::object_wide`):

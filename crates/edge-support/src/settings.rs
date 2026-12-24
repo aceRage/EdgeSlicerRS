@@ -141,6 +141,10 @@ pub struct SupportSettings {
     /// "(auto)"); with "(manual)" only what support enforcers and paint
     /// ask for is held up.
     pub auto: bool,
+    /// On how many layers from the first everything the layer below does not
+    /// carry is held up, whatever the angle (`enforce_support_layers`), with
+    /// "(manual)" supports and with supports off as well.
+    pub enforced_layers: usize,
     /// With `top_z_overrides_xy_distance` the gap beside a support is
     /// held to the gap above it (at least 0.2 mm).
     pub top_z_overrides_xy: bool,
@@ -206,6 +210,7 @@ impl Default for SupportSettings {
             base_pattern: Pattern::Default,
             critical_regions_only: false,
             auto: true,
+            enforced_layers: 0,
             top_z_overrides_xy: false,
             resolution: 0.01,
             min_feature_size: FloatOrPercent::Percent(25.0),
@@ -242,7 +247,11 @@ impl SupportSettings {
                 .map_or(default, |found| usize::try_from(found).unwrap_or(0)))
         };
 
-        let wanted = flag("enable_support", defaults.enabled)?;
+        // Layers held up in any case have supports with them switched off
+        // too (PrintObject.hpp `has_support`).
+        let switched_on = flag("enable_support", defaults.enabled)?;
+        let enforced_layers = count("enforce_support_layers", defaults.enforced_layers)?;
+        let wanted = switched_on || enforced_layers > 0;
         let raft_layers = count("raft_layers", defaults.raft_layers)?;
         let mut enabled = wanted;
         let mut style = defaults.style;
@@ -266,6 +275,10 @@ impl SupportSettings {
                     enabled = false;
                 }
             }
+            // Those layers and no others: the reference looks at the type
+            // alone and holds up the whole object with one that is "(auto)"
+            // (TreeSupport.cpp `is_auto(stype)`).
+            auto &= switched_on;
         } else if raft_layers > 0
             && (settings.text("support_type")).is_some_and(|kind| kind.starts_with("tree"))
         {
@@ -306,14 +319,6 @@ impl SupportSettings {
                 )),
             }
         }
-        // The reference holds up the first layers all the same
-        // (PrintObject.hpp `has_support`).
-        if !enabled && settings.integer("enforce_support_layers")?.unwrap_or(0) > 0 {
-            unsupported.push(format!(
-                "enforce_support_layers \"{}\": nothing is held up while enable_support is off",
-                settings.text("enforce_support_layers").unwrap_or_default()
-            ));
-        }
         if enabled {
             let text = |key: &str| settings.text(key);
             // Present and not a value that means the default behaviour.
@@ -327,11 +332,6 @@ impl SupportSettings {
                     "support_interface_pattern",
                     &["auto", "rectilinear"][..],
                     "the dense top is straight lines across the support's",
-                ),
-                (
-                    "enforce_support_layers",
-                    &["0"][..],
-                    "the first layers are supported like the rest",
                 ),
                 (
                     "independent_support_layer_height",
@@ -485,6 +485,7 @@ impl SupportSettings {
                 defaults.critical_regions_only,
             )?,
             auto,
+            enforced_layers,
             top_z_overrides_xy: flag("top_z_overrides_xy_distance", defaults.top_z_overrides_xy)?,
             resolution: number("resolution", defaults.resolution)?,
             min_feature_size: width("min_feature_size", defaults.min_feature_size)?,
