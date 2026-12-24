@@ -5616,6 +5616,59 @@ fn bambu(templates: &[(&str, &str)]) -> PrintSettings {
     }
 }
 
+/// The note of the first layer's time counts from the start of the file to
+/// the second layer, the start G-code included (GCodeProcessor.cpp
+/// `get_first_layer_time`; Orca #17328), on every printer; the summary has
+/// the layer alone, for a sliced file's `first_layer_time`.
+#[test]
+fn the_first_layers_time_is_noted_with_the_start_before_it() {
+    let note = |text: &str| {
+        text.lines()
+            .find_map(|line| {
+                line.strip_prefix("; estimated first layer printing time (normal mode) = ")
+            })
+            .unwrap()
+            .to_owned()
+    };
+    for bambu_lab in [false, true] {
+        let with = |start: &str| {
+            let templates = [("start", start), ("end", "PRINT_END")];
+            let settings = PrintSettings {
+                limits: Some(edge_time::Limits {
+                    max_speed: [500.0, 500.0, 20.0, 30.0],
+                    max_acceleration: [500.0; 4],
+                    max_extruding: 500.0,
+                    max_travel: 500.0,
+                    jerk: [9.0, 9.0, 3.0, 3.0],
+                    ..edge_time::Limits::default()
+                }),
+                ..if bambu_lab {
+                    bambu(&templates)
+                } else {
+                    profile(&templates)
+                }
+            };
+            printed_with_summary(3, &settings)
+        };
+        let (text, waited) = with("G4 S600");
+        let (_, plain) = with("G4 S0");
+        // The layer alone: neither the ten minutes before it nor the
+        // layers after it.
+        let layer = plain.first_layer_seconds;
+        assert!(layer > 1.0 && layer < 0.5 * plain.seconds, "{layer}");
+        assert!((waited.first_layer_seconds - layer).abs() < 0.01);
+        // The note: both, but not the layers after it.
+        let whole = 600.0 + layer;
+        assert!(note(&text).starts_with("10m "), "{}", note(&text));
+        let noted: f64 = 600.0
+            + note(&text)[4..]
+                .trim_end_matches('s')
+                .parse::<f64>()
+                .unwrap();
+        assert!((noted - whole).abs() < 1.5, "{noted} against {whole}");
+    }
+}
+
 #[test]
 fn a_bambu_lab_printers_file_has_its_tags_settings_and_detectors() {
     let settings = bambu(&[("start", "PRINT_START"), ("end", "PRINT_END")]);
@@ -5630,7 +5683,6 @@ fn a_bambu_lab_printers_file_has_its_tags_settings_and_detectors() {
         header[2].starts_with("; model printing time: "),
         "{header:?}"
     );
-    assert!(header[3].starts_with("; estimated first layer printing time (normal mode) = "));
     let config = text.find("; CONFIG_BLOCK_START").unwrap();
     assert!(config < text.find("; EXECUTABLE_BLOCK_START").unwrap());
     assert!(!text.contains("; estimated printing time (normal mode)"));

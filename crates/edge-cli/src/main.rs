@@ -1117,6 +1117,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
                 sliced: &sliced,
                 gcode: &gcode.text,
                 seconds: summary.seconds,
+                first_layer_seconds: summary.first_layer_seconds,
                 // The model's id from the vendor's files, where profiles
                 // are given (`--profiles` or EDGE_PROFILES).
                 printer_model_id: args.profiles.profiles.as_ref().and_then(|dir| {
