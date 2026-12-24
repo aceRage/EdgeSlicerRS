@@ -3027,7 +3027,22 @@ PreCoolingInjector, placed by the file's time); copies printed one after
 another take the plate's own `filament_map` (GCode.cpp `_do_export`,
 `group_by_plate_map`), and that map, like one set by hand, is refused
 where it gives a part to a nozzle that cannot reach it (Print.cpp
-`extruder_reach_error`); a flush matrix to each nozzle (2 × n × n) is read
+`extruder_reach_error`); on an automatic map a filament is kept off the
+nozzle that does not reach something it lays, or does not print that high
+(`crates/edge-engine/src/reach.rs`; Print.cpp `process`, PrintObject.cpp
+`detect_extruder_geometric_unprintables`). On ten plates with parts at the
+H2D's left and right edges, of one to four filaments and 322 mm high, the
+maps are the reference's and each filament's plastic, kind of line by kind
+of line, is within 0.1 mm of filament a part. On purpose not as there:
+supports, brims and skirts count too, which the reference writes where the
+nozzle cannot go (on a roof at the left edge 213 support moves of the right
+nozzle left of its 25 mm); a support laid in any filament goes to one whose
+nozzle reaches it; nothing is flushed into what one nozzle does not reach; an
+object wider than either nozzle's reach is printed where each filament's own
+lines fit one, where the reference goes by the whole object and refuses it.
+The finished plan is looked through once more, and refused if a line lies
+where its nozzle does not go, such as a skirt round parts at both edges. A
+flush matrix to each nozzle (2 × n × n) is read
 per nozzle everywhere, and a matrix whose diagonal is not nought, as one
 saved out of place by an earlier EdgeSlicer, is reported on the
 command line, with the advice to have the flushing volumes worked out

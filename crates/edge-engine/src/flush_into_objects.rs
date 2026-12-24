@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use edge_config::{ConfigError, Settings};
 use edge_contour::LayerProfiles;
-use edge_extrusion::{ExtrusionPath, Role};
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_geom::{Point2, Polygon};
 use edge_perimeter::Perimeters;
 
@@ -123,9 +123,15 @@ fn within(outline: &Polygon, point: Point2) -> bool {
     inside
 }
 
+/// Whether every nozzle reaches these loops and lines of a layer.
+type Anywhere<'a> = dyn Fn(usize, &[ExtrusionLoop], &[&ExtrusionPath]) -> bool + 'a;
+
 impl Pieces {
     /// None where no object takes flushes. `soluble` is which filaments,
-    /// from 0, dissolve; `boxes` where each copy is.
+    /// from 0, dissolve; `boxes` where each copy is; `anywhere` whether every
+    /// nozzle reaches some loops and lines of a layer: what one does not
+    /// reach keeps its own filament. (The reference flushes into it
+    /// whatever nozzle the change is to.)
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gather(
         settings: &Settings,
@@ -137,6 +143,7 @@ impl Pieces {
         fills_by: &[Vec<Vec<ExtrusionPath>>],
         boxes: &[(Point2, Point2, Point2)],
         soluble: &dyn Fn(usize) -> bool,
+        anywhere: &Anywhere<'_>,
     ) -> Result<Option<Self>, ConfigError> {
         let takes = (0..boxes.len().max(1))
             .map(|copy| {
@@ -237,6 +244,13 @@ impl Pieces {
                         let takes = takes[piece.copy];
                         piece.may = !soluble(piece.filament)
                             && (takes.all || (takes.infill && sparse.contains(&at)));
+                        if piece.may {
+                            let loops = (piece.island.and_then(|own| walls.islands.get(own)))
+                                .map_or(&[][..], |own| &walls.loops[own.clone()]);
+                            let lines = &fills_by[slot][layer];
+                            let paths: Vec<_> = piece.paths.iter().map(|at| &lines[*at]).collect();
+                            piece.may = anywhere(layer, loops, &paths);
+                        }
                     }
                 }
                 // Region by region, as they are kept.

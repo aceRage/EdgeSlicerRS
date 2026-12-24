@@ -1,0 +1,296 @@
+//! Plates with something only one nozzle of a Bambu Lab H2D reaches: the
+//! left one prints 0 to 325 mm across the bed and 320 mm high, the right
+//! one 25 to 350 mm and 325 mm high. Read back from the finished G-code:
+//! whatever the plate, no move is given to a nozzle outside its reach.
+
+use std::path::{Path, PathBuf};
+
+use edge_config::{Kind, Settings, Vendor};
+use edge_engine::{Chosen, Model, Overrides, Unwatched};
+use edge_mesh::{Mesh, primitives::cuboid};
+
+type Block = ([f32; 3], [f32; 3], usize);
+
+fn reference(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../reference/EdgeSlicer")
+        .join(path)
+}
+
+/// The blocks (one corner, the other, the filament from 1) as parts of one
+/// object, where they are.
+fn blocks(dir: &Path, blocks: &[Block]) -> Model {
+    let soup = (blocks.iter()).flat_map(|(low, high, _)| cuboid(*low, *high));
+    let path = dir.join("blocks.stl");
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    if blocks.len() > 1 {
+        model.split_to_parts(None, object).unwrap();
+    }
+    let shape = model.objects()[0].shape().clone();
+    assert_eq!(shape.parts().len(), blocks.len());
+    for (at, part) in shape.parts().iter().enumerate() {
+        let low = (part.mesh.vertices.iter())
+            .map(|vertex| part.transform.apply(vertex.map(f64::from)))
+            .fold([f64::INFINITY; 3], |a, b| {
+                [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])]
+            });
+        // Told apart by where they stand among each other.
+        let first = (shape.parts().iter())
+            .flat_map(|part| {
+                (part.mesh.vertices.iter())
+                    .map(|vertex| part.transform.apply(vertex.map(f64::from))[0])
+                    .collect::<Vec<_>>()
+            })
+            .fold(f64::INFINITY, f64::min);
+        let start = blocks.iter().map(|b| b.0[0]).fold(f32::INFINITY, f32::min);
+        let own = (blocks.iter())
+            .find(|(own, ..)| {
+                (f64::from(own[0] - start) - (low[0] - first)).abs() < 0.01
+                    && (f64::from(own[2]) - low[2]).abs() < 0.01
+            })
+            .unwrap();
+        model
+            .set_part_filament(None, object, &[shape.part_ids()[at]], Some(own.2))
+            .unwrap();
+    }
+    model
+}
+
+fn sliced(model: &Model, filaments: usize, set: &str) -> Result<String, String> {
+    let vendor = Vendor::open(&reference("resources/profiles"), "BBL").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let chosen = Chosen {
+        machine: Some(preset(Kind::Machine, "Bambu Lab H2D 0.4 nozzle")),
+        process: Some(preset(Kind::Process, "0.20mm Standard @BBL H2D")),
+        filaments: vec![preset(Kind::Filament, "Bambu PLA Basic @BBL H2D"); filaments],
+    };
+    let mut settings = Settings::from_json(
+        r##"{"filament_colour": ["#FF0000", "#00FF00"], "flush_multiplier": ["1"],
+            "flush_volumes_matrix": ["0", "200", "200", "0"],
+            "wipe_tower_x": ["150"], "wipe_tower_y": ["250"]}"##,
+    )
+    .unwrap();
+    settings.overlay(&Settings::from_json(set).unwrap());
+    let overrides = Overrides {
+        settings,
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
+        .map_err(|error| error.to_string())?;
+    let sliced = edge_engine::slice(job, &Unwatched).map_err(|error| error.to_string())?;
+    let written = sliced
+        .gcode("2001-01-01 at 00:00:00")
+        .map_err(|error| error.to_string())?;
+    Ok(String::from_utf8(written.text).unwrap())
+}
+
+/// Each filament's nozzle by the file, and how far across the bed it
+/// prints the part.
+struct Read {
+    map: Vec<usize>,
+    across: Vec<Option<[f64; 2]>>,
+}
+
+/// Reads a file back, and checks every move of the print but those of the
+/// printer's own change G-code against the reach of the nozzle that makes
+/// it.
+fn read(text: &str) -> Read {
+    let map: Vec<usize> = (text.lines())
+        .find_map(|line| line.strip_prefix("; filament_map = "))
+        .unwrap()
+        .split([',', ';'])
+        .map(|own| own.trim().parse().unwrap())
+        .collect();
+    let mut read = Read {
+        across: vec![None; map.len()],
+        map,
+    };
+    let (mut tool, mut at, mut changing, mut printing) = (0, [0.0_f64; 3], false, false);
+    let (mut tower, mut moves) = (false, 0);
+    for line in text.lines() {
+        printing |= line.starts_with("; CHANGE_LAYER");
+        if line.starts_with("; MACHINE_END_GCODE_START") {
+            break;
+        }
+        if let Some(feature) = line.strip_prefix("; FEATURE: ") {
+            tower = feature.contains("ower");
+        }
+        changing |= line.starts_with("M620 S");
+        changing &= !line.starts_with("M621 S");
+        let mut words = line.split(';').next().unwrap().split_whitespace();
+        let Some(command) = words.next() else {
+            continue;
+        };
+        if let Some(own) = command.strip_prefix('T').and_then(|own| own.parse().ok())
+            && own < read.map.len()
+        {
+            tool = own;
+        }
+        if !["G0", "G1", "G2", "G3"].contains(&command) {
+            continue;
+        }
+        let (mut goes, mut lays) = (false, false);
+        for word in words {
+            let Ok(value) = word[1..].parse::<f64>() else {
+                continue;
+            };
+            match &word[..1] {
+                "X" => (at[0], goes) = (value, true),
+                "Y" => (at[1], goes) = (value, true),
+                "Z" => at[2] = value,
+                "E" => lays = value > 0.0,
+                _ => {}
+            }
+        }
+        if !printing || changing || !goes {
+            continue;
+        }
+        moves += 1;
+        let (low, high, tall) = match read.map[tool] {
+            1 => (0.0, 325.0, 320.0),
+            _ => (25.0, 350.0, 325.0),
+        };
+        assert!(
+            (low..=high).contains(&at[0]) && (!lays || at[2] <= tall + 0.01),
+            "filament {} on nozzle {} at {at:?}: {line}",
+            tool + 1,
+            read.map[tool]
+        );
+        if lays && !tower {
+            let [a, b] = read.across[tool].unwrap_or([at[0]; 2]);
+            read.across[tool] = Some([a.min(at[0]), b.max(at[0])]);
+        }
+    }
+    assert!(moves > 100);
+    read
+}
+
+const LEFT: Block = ([4.0, 150.0, 0.0], [20.0, 166.0, 1.0], 1);
+const MIDDLE: Block = ([100.0, 150.0, 0.0], [116.0, 166.0, 1.0], 2);
+const RIGHT: Block = ([330.0, 150.0, 0.0], [346.0, 166.0, 1.0], 1);
+
+fn of(block: Block, filament: usize) -> Block {
+    (block.0, block.1, filament)
+}
+
+#[test]
+fn a_part_at_an_edge_goes_to_the_nozzle_that_reaches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let map = |parts: &[Block]| {
+        let text = sliced(&blocks(dir.path(), parts), 2, "{}").unwrap();
+        let read = read(&text);
+        for (block, across) in parts
+            .iter()
+            .map(|own| (own, read.across[own.2 - 1].unwrap()))
+        {
+            assert!(across[0] < f64::from(block.0[0]) + 0.3, "{across:?}");
+        }
+        read.map
+    };
+    // Whichever filament it is, and with a part at either edge both.
+    assert_eq!(map(&[LEFT, MIDDLE]), [1, 2]);
+    assert_eq!(map(&[of(LEFT, 2), of(MIDDLE, 1)]), [2, 1]);
+    assert_eq!(map(&[RIGHT, MIDDLE]), [2, 1]);
+    assert_eq!(map(&[of(RIGHT, 2), of(MIDDLE, 1)]), [1, 2]);
+    assert_eq!(map(&[of(LEFT, 2), RIGHT]), [2, 1]);
+    // One filament alone goes to the main nozzle, the right one, but where
+    // that does not reach.
+    assert_eq!(map(&[of(MIDDLE, 1)])[0], 2);
+    assert_eq!(map(&[LEFT])[0], 1);
+}
+
+#[test]
+fn a_filament_at_both_edges_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = sliced(&blocks(dir.path(), &[LEFT, RIGHT, MIDDLE]), 2, "{}").unwrap_err();
+    assert!(
+        said.starts_with("No nozzle can print everything filament 1 is used for"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_map_set_by_hand_is_held_to_the_reach_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = blocks(dir.path(), &[LEFT, MIDDLE]);
+    let by_hand = |map: &str| {
+        let set = format!(r#"{{"filament_map_mode": "Manual", "filament_map": [{map}]}}"#);
+        sliced(&model, 2, &set)
+    };
+    assert_eq!(read(&by_hand(r#""1", "2""#).unwrap()).map, [1, 2]);
+    let said = by_hand(r#""2", "1""#).unwrap_err();
+    assert!(
+        said.starts_with("Filament 1 is assigned to the right nozzle, but object 1 is outside"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_tower_only_one_nozzle_reaches_is_moved_to_both() {
+    let dir = tempfile::tempdir().unwrap();
+    // Every filament prints on it, so it goes where both nozzles do.
+    let model = blocks(dir.path(), &[MIDDLE, RIGHT]);
+    let text = sliced(&model, 2, r#"{"wipe_tower_x": ["3"]}"#).unwrap();
+    assert_eq!(read(&text).map, [2, 1]);
+}
+
+#[test]
+fn a_brim_keeps_its_filament_off_the_nozzle_it_would_lead_out_of_reach() {
+    let dir = tempfile::tempdir().unwrap();
+    // The part is within both nozzles' reach, its brim 8 mm wide is not.
+    let near: Block = ([28.0, 150.0, 0.0], [44.0, 166.0, 1.0], 1);
+    let model = blocks(dir.path(), &[near]);
+    let map = |set: &str| read(&sliced(&model, 1, set).unwrap()).map;
+    assert_eq!(map(r#"{"brim_type": "no_brim"}"#)[0], 2);
+    let brim = r#"{"brim_type": "outer_only", "brim_width": "8"}"#;
+    assert_eq!(map(brim)[0], 1);
+    // On a map set by hand it is refused, not laid.
+    let by_hand = r#"{"brim_type": "outer_only", "brim_width": "8",
+        "filament_map_mode": "Manual", "filament_map": ["2"]}"#;
+    let said = sliced(&model, 1, by_hand).unwrap_err();
+    assert!(
+        said.contains("the skirt or brim it prints (which can be turned off) is outside"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_skirt_no_nozzle_can_lay_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = blocks(dir.path(), &[LEFT, of(RIGHT, 2)]);
+    let said = sliced(&model, 2, r#"{"skirt_loops": "1", "skirt_height": "1"}"#).unwrap_err();
+    assert!(
+        said.contains("the skirt or brim it prints (which can be turned off) is outside"),
+        "{said}"
+    );
+}
+
+#[test]
+fn supports_and_flushes_stay_within_reach() {
+    let dir = tempfile::tempdir().unwrap();
+    // A roof at the left edge on a post, filament 1's; filament 2 beside.
+    let parts = [
+        ([4.0, 150.0, 0.0], [10.0, 166.0, 5.0], 1),
+        ([9.0, 150.5, 4.0], [24.0, 165.5, 5.2], 1),
+        ([100.0, 150.0, 0.0], [116.0, 166.0, 5.0], 2),
+    ];
+    let model = blocks(dir.path(), &parts);
+    for set in [
+        r#"{"enable_support": "1", "support_type": "normal(auto)"}"#,
+        r#"{"enable_support": "1", "support_type": "normal(auto)", "flush_into_support": "1",
+            "flush_into_infill": "1"}"#,
+        r#"{"flush_into_infill": "1", "flush_into_objects": "1"}"#,
+    ] {
+        let read = read(&sliced(&model, 2, set).expect(set));
+        assert_eq!(read.map[0], 1, "{set}");
+        // Nothing of filament 2 where its nozzle, the right one, ends. All
+        // of it may have gone where flushes go.
+        if let Some(across) = read.across[1] {
+            assert_eq!(read.map[1], 2, "{set}");
+            assert!(across[0] >= 25.0, "{set}: {across:?}");
+        }
+    }
+}
