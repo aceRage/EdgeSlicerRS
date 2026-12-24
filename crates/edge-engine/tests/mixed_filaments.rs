@@ -558,6 +558,148 @@ fn a_part_in_a_gradient_of_several_is_laid_in_thinner_layers() {
     assert!(laid.iter().any(|own| own.len() == 2), "{laid:?}");
 }
 
+/// The plastic after each `;TYPE:` of a file, in mm of filament.
+fn plastic(gcode: &str) -> std::collections::BTreeMap<String, f64> {
+    let mut all = std::collections::BTreeMap::new();
+    let mut kind = String::new();
+    for line in gcode.lines() {
+        if let Some(own) = line.strip_prefix(";TYPE:") {
+            kind = own.to_owned();
+        } else if line.starts_with("G1 X")
+            && let Some(Ok(e)) = (line.split(" E").nth(1))
+                .and_then(|rest| rest.split(' ').next())
+                .map(str::parse::<f64>)
+            && e > 0.0
+        {
+            *all.entry(kind.clone()).or_default() += e;
+        }
+    }
+    all
+}
+
+/// A plate on a post, in filament `of`, with a block in filament `beside`
+/// next to it.
+fn table(of: usize, beside: usize) -> Model {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block0.stl");
+    let post = cuboid([116.0, 116.0, 0.0], [120.0, 120.0, 1.2]);
+    let plate = cuboid([106.0, 106.0, 1.2], [130.0, 130.0, 2.0]);
+    let mesh = Mesh::from_triangle_soup(post.into_iter().chain(plate));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = blocks(&[2.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, beside).unwrap();
+    (model.set_transforms(
+        Some(&BED),
+        &[(
+            model.objects()[0].copies()[0].id(),
+            edge_mesh::Transform::translation([60.0, 106.0, 0.0]),
+        )],
+    ))
+    .unwrap();
+    let table = Model::open(&path).unwrap();
+    model.import(Some(&BED), &table, None).unwrap();
+    let table = ids(&model)[1];
+    model.set_filament(None, table, of).unwrap();
+    model
+}
+
+#[test]
+fn supports_of_a_mix_in_thinner_layers_are_laid() {
+    // Everything on the plate in the mix: nothing but the supports is as
+    // thick as its layer.
+    let model = table(4, 4);
+    let supported = |set: &str| {
+        let set = format!(r#"{{"enable_support": "1", "support_type": "normal(auto)", {set}}}"#);
+        let laid = plastic(&sliced(&model, &set).0);
+        (laid["Support"], laid["Support interface"])
+    };
+    let whole = supported(r#""enable_mixed_color_sublayer": "0""#);
+    assert!(whole.0 > 1.0 && whole.1 > 1.0, "{whole:?}");
+    let thin =
+        supported(r#""enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1""#);
+    assert!(
+        (whole.0 - thin.0).abs() < 0.01 * whole.0,
+        "{whole:?} {thin:?}"
+    );
+    assert!(
+        (whole.1 - thin.1).abs() < 0.01 * whole.1,
+        "{whole:?} {thin:?}"
+    );
+}
+
+#[test]
+fn changes_are_flushed_beside_thinner_layers_and_leave_those_alone() {
+    // What is beside the block, in filament 3 or 1, is as thick as its
+    // layers; the block is in thinner ones.
+    let mut beside = blocks(&[2.0, 2.0], "1,2,1,50");
+    let [block, other] = ids(&beside)[..] else {
+        panic!()
+    };
+    beside.set_filament(None, block, 4).unwrap();
+    beside.set_filament(None, other, 3).unwrap();
+    let set = |more: &str| {
+        format!(
+            r#"{{"enable_support": "1", "support_type": "normal(auto)",
+                "enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
+                "enable_prime_tower": "1", "purge_in_prime_tower": "1", "wipe_tower_y": ["170"],
+                "single_extruder_multi_material": "1", "flush_multiplier": "1",
+                "enable_filament_ramming": "0", "ooze_prevention": "0",
+                "top_shell_layers": "1", "bottom_shell_layers": "1",
+                "flush_volumes_matrix": ["0", "90", "90", "90", "0", "90", "90", "90", "0"],
+                {more}}}"#
+        )
+    };
+    let of_block = |gcode: &str| -> Vec<Vec<(usize, i64)>> {
+        // The first object is the block.
+        let mut own = String::new();
+        let mut on = true;
+        for line in gcode.lines() {
+            if line.starts_with("; printing object") {
+                on = line.contains("id:0 ");
+            }
+            if on || !line.contains(" E") {
+                own.push_str(line);
+                own.push('\n');
+            }
+        }
+        steps(&own)
+    };
+    let off = r#""flush_into_support": "0", "flush_into_infill": "0""#;
+    for (model, into) in [
+        (
+            &table(1, 4),
+            r#""flush_into_support": "1", "flush_into_infill": "0""#,
+        ),
+        (
+            &beside,
+            r#""flush_into_support": "0", "flush_into_infill": "1""#,
+        ),
+        (
+            &beside,
+            r#""flush_into_support": "0", "flush_into_objects": "1""#,
+        ),
+    ] {
+        let (plain, _) = sliced(model, &set(off));
+        let laid = of_block(&plain);
+        assert!(laid.iter().skip(1).all(|own| own.len() == 2), "{laid:?}");
+        let (gcode, _) = sliced(model, &set(into));
+        assert_eq!(of_block(&gcode), laid, "{into}");
+        // The same is laid, but for the tower, which is smaller.
+        let (before, after) = (plastic(&plain), plastic(&gcode));
+        for (kind, own) in &before {
+            let now = after[kind];
+            match kind.as_str() {
+                "Prime tower" => assert!(now < 0.99 * own, "{into}: {own} {now}"),
+                _ => assert!(
+                    (own - now).abs() < 0.02 * own + 0.05,
+                    "{into} {kind}: {own} {now}"
+                ),
+            }
+        }
+    }
+}
+
 #[test]
 fn what_keeps_layers_from_being_laid_thinner_is_said() {
     let mut model = blocks(&[1.0], "1,2,1,50");
@@ -770,19 +912,20 @@ fn a_shield_round_each_object_stands_beside_thinner_layers() {
     }
 }
 
-/// Changes are not flushed into a print that has thinner layers in it, and
-/// each setting that asks for it is named.
+/// Changes are flushed into a print that has thinner layers in it, so none of
+/// the settings that ask for it is said to be left out.
 #[test]
-fn flushing_into_a_print_with_thinner_layers_is_said_to_be_left_out() {
+fn flushing_into_a_print_with_thinner_layers_is_not_said_to_be_left_out() {
     let mut model = blocks(&[1.0, 1.0], "1,2,1,50");
     let block = ids(&model)[0];
     model.set_filament(None, block, 4).unwrap();
     let set = r#"{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
                   "flush_into_infill": "1", "flush_into_objects": "1", "enable_prime_tower": "1"}"#;
     let (_, said) = sliced(&model, set);
-    for key in ["flush_into_infill", "flush_into_objects"] {
-        assert!(said.iter().any(|said| said.starts_with(key)), "{said:?}");
-    }
+    assert!(
+        !said.iter().any(|said| said.starts_with("flush_into")),
+        "{said:?}"
+    );
     let (_, said) = sliced(&model, WHOLE_PARTS);
     assert_eq!(said, Vec::<String>::new());
 }

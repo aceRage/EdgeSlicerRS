@@ -388,9 +388,9 @@ impl Tools {
     /// line: the first in its filament, else the first of its layer. Empty where all of each layer's go with the
     /// turn that starts it. A layer's turns need not follow one another:
     /// between those of a shared pass lie the other layers' of the pass.
-    /// `own_height` is which of them lie at their layer's own height, as
-    /// supports do, and not in a thinner layer (`crate::sublayers`); all of
-    /// them where it is empty.
+    /// `own_height` is which of them end at their layer's own top, as
+    /// supports do, and not with a thinner layer under it
+    /// (`crate::sublayers`); all of them where it is empty.
     pub(crate) fn turns(
         &self,
         supports: &[Vec<ExtrusionPath>],

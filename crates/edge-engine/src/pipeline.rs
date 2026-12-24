@@ -5172,7 +5172,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .and_then(|own| own.get(filament))
             .is_some_and(|own| own.trim() == "1")
     };
-    let mut pieces = match sequence.is_none() && rises.is_empty() {
+    let mut pieces = match sequence.is_none() {
         false => None,
         true => crate::flush_into_objects::Pieces::gather(
             &settings,
@@ -5187,6 +5187,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &|layer, loops, paths| {
                 (reach.as_ref())
                     .is_none_or(|reach| reach.all_lay(loops, paths, heights.top_of(layer)))
+            },
+            &|slot, layer| {
+                (rises.get(&slot).and_then(|own| own.get(layer))).is_some_and(Option::is_some)
             },
         )?,
     };
@@ -6230,7 +6233,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|(layer, order)| {
                 let mut under: std::collections::BTreeMap<i64, BTreeSet<usize>> =
                     Default::default();
-                for slot in (0..used.len()).filter(|slot| on_layer(*slot, layer)) {
+                for slot in (0..used.len()).filter(|slot| asks.contains(&(*slot, layer))) {
                     under
                         .entry(level_of(slot, layer))
                         .or_default()
@@ -6480,11 +6483,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // And for each, how the filament put away is rammed on the tower and
     // what the new one lays down there.
     let mut rams: Vec<Vec<edge_tower::Change>> = vec![Vec::new(); layers.len()];
+    // Whether each is made with the layer's own top still to lay
+    // (`crate::sublayers`): nothing of the layer's whole height may be laid
+    // then, so that nothing is flushed into it.
+    let mut early: Vec<Vec<bool>> = vec![Vec::new(); layers.len()];
     let mut held = orders.first().and_then(|order| order.first().copied());
     for (index, order) in orders.iter().enumerate() {
-        for filament in order {
+        for (turn, filament) in order.iter().enumerate() {
             if Some(*filament) != held {
                 changes[index] += 1;
+                early[index].push(level_at(index, turn) != 0);
                 rams[index].push(edge_tower::Change {
                     ram: held.and_then(|old| {
                         tower_settings
@@ -6524,30 +6532,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &settings,
         &group_settings,
     )?;
-    if !rises.is_empty()
-        && support_filament.iter().any(|own| !own.is_empty())
-        && sequence.is_none()
-        && settings.flag("flush_into_support")? != Some(false)
-    {
-        remarks.push(
-            "flush_into_support: not done yet with a mixed filament laid in thinner layers; \
-             every change goes to the prime tower"
-                .to_owned(),
-        );
-    }
-    if !rises.is_empty() && sequence.is_none() {
-        for key in ["flush_into_infill", "flush_into_objects"] {
-            let asked = settings.flag(key)? == Some(true)
-                || (own.iter().flat_map(|own| &own.settings))
-                    .any(|(name, value)| name == key && value.trim() == "1");
-            if asked {
-                remarks.push(format!(
-                    "{key}: not done yet with a mixed filament laid in thinner layers; every \
-                     change goes to the prime tower"
-                ));
-            }
-        }
-    }
+    // The filaments, from 0, that lay what is as thick as its layer.
+    let on_top = |layer: usize| -> Vec<usize> {
+        (orders[layer].iter().enumerate())
+            .filter(|(turn, _)| level_at(layer, *turn) == 0)
+            .map(|(_, tool)| tools[*tool] - 1)
+            .collect()
+    };
     let flushes = crate::flush_into_support::plan(
         &settings,
         &tower_settings,
@@ -6565,24 +6556,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &support_woven,
         &layering.group_of,
         &mut rams,
+        &early,
         orders
             .iter()
             .flatten()
             .next()
             .map(|tool| tools[*tool] - 1)
-            // Nor where a change may be made with the layer's supports still
-            // to lay lower down (`crate::sublayers`).
-            .filter(|_| sequence.is_none() && rises.is_empty()),
+            .filter(|_| sequence.is_none()),
         pieces.as_mut(),
-        &|pass| orders[pass].iter().map(|tool| tools[*tool] - 1).collect(),
+        &on_top,
     )?;
     support_tools.settle(
         &supports,
         &|layer| {
-            let layer = passes.anchor(layer);
-            (orders[layer].iter().enumerate())
-                .filter(|(turn, _)| level_at(layer, *turn) == 0)
-                .map(|(_, tool)| tools[*tool])
+            (on_top(passes.anchor(layer)).into_iter())
+                .map(|filament| filament + 1)
                 .collect()
         },
         &|layer, line| flushes.taken(passes.anchor(layer), layer, line),
@@ -6831,11 +6819,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Which of them a slot is.
     let mut goes: Vec<std::cmp::Ordering> = vec![std::cmp::Ordering::Equal; used.len()];
     let moved = (pieces.as_ref()).map_or_else(Vec::new, |pieces| {
-        pieces.moved(&|layer| {
-            (orders[passes.anchor(layer)].iter())
-                .map(|tool| tools[*tool] - 1)
-                .collect()
-        })
+        pieces.moved(&|layer| on_top(passes.anchor(layer)))
     });
     if !moved.is_empty() {
         if shares.is_empty() {
@@ -7572,7 +7556,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 continue;
             };
             let level = level_at(index, at);
-            let flushed = |layer: usize| support_tools.lays(layer, tools[*tool], true);
+            let flushed = |layer: usize| {
+                // As supports are, at the layer's own height.
+                level == 0 && support_tools.lays(layer, tools[*tool], true)
+            };
             turns.extend(
                 (passes.members(index))
                     .filter(|layer| flushed(*layer))
@@ -7665,7 +7652,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 laid = lines.len();
             }
             entries.push(Entry {
-                rise: (rises.get(filament))
+                // What a change is flushed into is as thick as the layer.
+                rise: (rises.get(filament).filter(|_| !*flushes))
                     .and_then(|layers| layers.get(*layer).copied())
                     .flatten(),
                 layer: *layer,
@@ -7702,9 +7690,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &(entries.iter())
             .map(|entry| (entry.layer, used[entry.filament], entry.flushes))
             .collect::<Vec<_>>(),
-        &(entries.iter())
-            .map(|entry| entry.rise.is_none())
-            .collect::<Vec<_>>(),
+        &(entries.iter()).map(own_height).collect::<Vec<_>>(),
     );
 
     // A skirt round each copy goes with the first turn of every layer that
