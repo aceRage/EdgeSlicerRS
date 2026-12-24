@@ -4870,16 +4870,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .to_owned(),
         );
     }
-    if tools.len() > 1 {
-        if let Some(kind) = settings.text("toolchange_ordering")
-            && kind != "default"
-            && kind != "cyclic"
-        {
-            order_notes.push(format!(
-                "toolchange_ordering \"{kind}\": not an order this engine knows; tools are taken in \
-                 the default one, that wastes least"
-            ));
-        }
+    if tools.len() > 1
+        && let Some(kind) = settings.text("toolchange_ordering")
+        && kind != "default"
+        && kind != "cyclic"
+    {
+        order_notes.push(format!(
+            "toolchange_ordering \"{kind}\": not an order this engine knows; tools are taken in \
+             the default one, that wastes least"
+        ));
     }
     // Layers all of which is laid with a slab further up, on every object:
     // the file has no such layer, and the tower stands on none (GCode.cpp
