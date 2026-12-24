@@ -78,11 +78,11 @@ impl Context<'_> {
 /// overhangs. The reference also wants a layer below, overhang detection
 /// on (`detect_overhang_wall`) and a layer above the raft
 /// (`layer_id > raft_layers`); those are the caller's to check.
-pub fn skip_overhangs_wanted(regions: &[Region]) -> bool {
-    regions.iter().any(|region| {
-        region.config.kind != FuzzyType::None
-            && region.config.kind != FuzzyType::Disabled
-            && region.config.skip_overhangs
+pub fn skip_overhangs_wanted(configs: &[FuzzyConfig]) -> bool {
+    configs.iter().any(|config| {
+        config.kind != FuzzyType::None
+            && config.kind != FuzzyType::Disabled
+            && config.skip_overhangs
     })
 }
 
@@ -1204,18 +1204,14 @@ mod tests {
 
     #[test]
     fn skip_overhangs_is_wanted_by_a_fuzzy_region_that_asks() {
-        let asking = |kind| {
-            everywhere(FuzzyConfig {
-                skip_overhangs: true,
-                ..config(kind)
-            })
+        let asking = |kind| FuzzyConfig {
+            skip_overhangs: true,
+            ..config(kind)
         };
         assert!(!skip_overhangs_wanted(&[]));
-        assert!(!skip_overhangs_wanted(&[everywhere(config(
-            FuzzyType::All
-        ))]));
+        assert!(!skip_overhangs_wanted(&[config(FuzzyType::All)]));
         assert!(skip_overhangs_wanted(&[
-            everywhere(config(FuzzyType::All)),
+            config(FuzzyType::All),
             asking(FuzzyType::Hole)
         ]));
         assert!(!skip_overhangs_wanted(&[

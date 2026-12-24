@@ -505,7 +505,14 @@ Working:
   `fuzzy_skin_persistence` and the ripple settings; not on the first
   layer unless `fuzzy_skin_first_layer`; kept off walls with nothing
   near beneath them, and off every wall over air with
-  `fuzzy_skin_skip_overhangs`.
+  `fuzzy_skin_skip_overhangs`. Fuzzy skin painted on
+  (`paint_fuzzy_skin`) roughens the outer walls, and those of holes,
+  where they lie in a band one outer wall wide along the painted sides,
+  whatever `fuzzy_skin` says but `disabled_fuzzy`. Regions that differ in
+  fuzzy skin alone, a modifier's or a painted one's, have one set of
+  walls laid round them, and each piece is fuzzed by its own region's
+  settings. An object with fuzzy skin painted on has no XY size
+  compensation, as in the reference (a note says so).
 - XY size compensation (`xy_contour_compensation`, `xy_hole_compensation`):
   outlines are moved out and holes made larger by what is set, or in
   and smaller, growing first and shrinking after, as the reference does
@@ -792,9 +799,9 @@ Working:
   laid over an object's holes read their settings from the region; the
   G-code writer lays a region's walls and fill at its own speeds,
   accelerations, flow and wall order (`edge_gcode::Layer::region`).
-  Regions whose walls are alike (`is_perimeter_compatible`'s keys, and
-  fuzzy skin, below) have one set laid round all of them, by the
-  settings of the densest, each keeping its own part of the area inside;
+  Regions whose walls are alike (`is_perimeter_compatible`'s keys) have
+  one set laid round all of them, by the settings of the densest, each
+  keeping its own part of the area inside and its own fuzzy skin;
   regions in one filament whose fill is laid alike and at the same
   speeds on a layer are filled as one. The single set of walls that
   tells walls between regions from the shell is as deep as the deepest
@@ -907,10 +914,7 @@ Working:
   Not as the reference, each marked in the code: where parts of one
   object with settings of their own overlap, the region with the
   higher key keeps the overlap, where the reference gives it to the
-  part later in the object's list; a region keeps one set of fuzzy skin
-  settings, so regions that differ only in fuzzy skin get walls of their
-  own where the reference lays one set and fuzzes each piece by its
-  region; painted triangles that stand upright, which the reference
+  part later in the object's list; painted triangles that stand upright, which the reference
   hands tree supports as points to grow a tip from, are not followed
   (a note says so). An object is cut for Z contouring
   where the lowest `zaa_min_z` of its contoured regions asks
@@ -3207,8 +3211,8 @@ solid area. That is not copied; nor is the hair of solid infill it lays
 beside paint where another height of the object has more walls. Beam interlocking
 (`interlocking_beam`) is noted and not followed. Seams
 painted on or off are followed (G-code, Seams, below), and so are
-supports painted on or off (Regions, below). Painted fuzzy skin is not
-read; a project that has it painted on says so when it is sliced. Paint
+supports painted on or off (Regions, below) and fuzzy skin painted on
+(Walls, below). Paint
 is read through one reader of the codes (`edge_mesh::selector::code`),
 and paint made with the desktop app's painting tools goes into the model
 (`Model::set_paint`) and is saved as the reference saves it.

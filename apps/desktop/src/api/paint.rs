@@ -960,26 +960,6 @@ impl Session {
             let count = part.chunk_bytes(*chunk, &own, zero, &mut body);
             body[start + 8..start + 12].copy_from_slice(&count.to_le_bytes());
         }
-        // What the engine says when it slices paint it does not follow
-        // (`edge_engine::prepare`'s note for each kind in the model's
-        // `unread_paint`, in its words), for the kind painted here.
-        let model_now = lock(&self.state)
-            .projects
-            .iter()
-            .find(|project| project.id == stage.id)
-            .and_then(|project| project.file.clone());
-        let unread = match painter.kind {
-            PaintKind::FuzzySkin => Some("fuzzy skin"),
-            _ => None,
-        };
-        answer["note"] = match (unread, model_now) {
-            (Some(kind), Some(file)) if file.model.unread_paint().contains(&kind) => {
-                json!(format!(
-                    "the project has {kind} painted on it, which is not followed: the settings alone decide"
-                ))
-            }
-            _ => Value::Null,
-        };
         answer["blocks"] = json!(blocks.len());
         answer["ms"] = json!(started.elapsed().as_secs_f64() * 1e3);
         let text = answer.to_string().into_bytes();

@@ -37,10 +37,11 @@ pub struct Loaded {
     pub bodies: Vec<Body>,
     /// The objects with colours painted on them, each by itself.
     pub painted: Vec<Painted>,
+    /// The objects with fuzzy skin painted on them, each by itself: a facet
+    /// is of filament 1 where it is painted.
+    pub fuzzy_painted: Vec<Painted>,
     /// For a project, the settings it was saved with.
     pub settings: Option<Settings>,
-    /// For a project, what is painted on its models that is not read.
-    pub unread_paint: Vec<&'static str>,
     /// Whether anything to slice has a Precise Seam part, which is not
     /// followed.
     pub precise_seams: bool,
@@ -543,8 +544,8 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
     Ok(Loaded {
         bodies,
         painted: Vec::new(),
+        fuzzy_painted: Vec::new(),
         settings: None,
-        unread_paint: Vec::new(),
         precise_seams: false,
         objects: Vec::new(),
         middles: Vec::new(),
@@ -592,6 +593,7 @@ pub(crate) fn placed(
     let (mut own, own_bodies) = own_objects(project, plate);
     bodies.extend(own_bodies);
     let mut painted = project.painted(plate);
+    let mut fuzzy_painted = project.fuzzy_painted(plate);
     let mut objects = project.instance_meshes(plate);
     let mut middles = project.instance_middles(plate);
     let mut negatives = project.instance_negatives(plate);
@@ -628,6 +630,7 @@ pub(crate) fn placed(
         Standing {
             bodies: &mut bodies,
             painted: &mut painted,
+            fuzzy_painted: &mut fuzzy_painted,
             objects: &mut objects,
             middles: &mut middles,
             negatives: &mut negatives,
@@ -641,8 +644,8 @@ pub(crate) fn placed(
     Ok(Loaded {
         bodies,
         painted,
+        fuzzy_painted,
         settings,
-        unread_paint: project.unread_paint.clone(),
         precise_seams: project.has_precise_seams(plate),
         objects,
         middles,
@@ -780,6 +783,7 @@ pub(crate) fn shift(bodies: &mut [Body], x: f64, y: f64) {
 pub(crate) struct Standing<'a> {
     pub bodies: &'a mut [Body],
     pub painted: &'a mut [Painted],
+    pub fuzzy_painted: &'a mut [Painted],
     pub objects: &'a mut [Mesh],
     pub middles: &'a mut [[i64; 2]],
     pub negatives: &'a mut [Mesh],
@@ -800,7 +804,7 @@ impl Standing<'_> {
         let volumes = (self.own.iter_mut())
             .flat_map(|object| &mut object.volumes)
             .filter_map(|volume| volume.cut.as_mut());
-        let coloured = (self.painted.iter_mut())
+        let coloured = (self.painted.iter_mut().chain(self.fuzzy_painted.iter_mut()))
             .flat_map(|object| object.part_cuts.iter_mut().chain(&mut object.negative_cut));
         for at in (volumes.chain(coloured).map(|cut| &mut cut.shift)).chain(self.middles) {
             at[0] += by[0];
@@ -824,7 +828,7 @@ impl Standing<'_> {
             shift_meshes(volumes.chain([&mut object.solid]), x, y);
             shift_triangles(object.support_paint.iter_mut().map(|(at, _)| at), x, y);
         }
-        for object in self.painted {
+        for object in self.painted.iter_mut().chain(self.fuzzy_painted) {
             shift_meshes(object.parts.iter_mut().chain(&mut object.negative), x, y);
             let facets = object.facets.iter_mut().map(|facet| &mut facet.corners);
             shift_triangles(facets, x, y);
@@ -963,7 +967,6 @@ mod tests {
                 ],
             }],
             settings: None,
-            unread_paint: Vec::new(),
         };
         let loaded = placed(
             Path::new("cut.3mf"),

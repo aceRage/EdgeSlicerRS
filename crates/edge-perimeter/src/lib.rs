@@ -201,6 +201,10 @@ pub struct Around<'a> {
     /// Empty on the part's last layer.
     pub upper: &'a [ExPolygon],
     pub lower: Option<&'a [ExPolygon]>,
+    /// Where on the layer which fuzzy skin is, on walls laid round several
+    /// regions that differ in it; empty where [`Params::fuzzy`] holds all
+    /// over. Overlapping, the later has it.
+    pub fuzzy: &'a [edge_fuzzy::Region],
 }
 
 /// What `split_top_surfaces` makes of the area inside the outer wall.
@@ -405,11 +409,11 @@ fn split_exposed(
 }
 
 /// What one layer's fuzzy skin is made within, worked out once for the
-/// layer (`group_region_by_fuzzify`, FuzzySkin.cpp). Fuzzy skin here is
-/// the same all over the layer: nothing paints it on or off.
+/// layer (`group_region_by_fuzzify`, FuzzySkin.cpp).
 struct Fuzzed {
     fuzzy: Fuzzy,
-    regions: [edge_fuzzy::Region; 1],
+    /// One, of no area, where fuzzy skin is the same all over the layer.
+    regions: Vec<edge_fuzzy::Region>,
     /// Where walls are near enough the layer below to be roughened.
     supported: Option<Vec<ExPolygon>>,
     /// What holds an outer wall up, and an inner one, where walls over
@@ -425,10 +429,13 @@ impl Fuzzed {
             return Ok(None);
         };
         let lower = around.and_then(|around| around.lower);
-        let regions = [edge_fuzzy::Region {
-            config: fuzzy.config,
-            area: Vec::new(),
-        }];
+        let regions = match around.map(|around| around.fuzzy) {
+            Some(regions) if !regions.is_empty() => regions.to_vec(),
+            _ => vec![edge_fuzzy::Region {
+                config: fuzzy.config,
+                area: Vec::new(),
+            }],
+        };
         let ext_width = params.outer.scaled_width();
         let supported =
             edge_fuzzy::supported_area(&regions, fuzzy.config.layer_id, lower, ext_width)?;
@@ -466,6 +473,14 @@ impl Fuzzed {
             layer_height: params.outer.height,
             ext_width,
         }))
+    }
+
+    /// Whether the outer walls round the part, or round holes, are fuzzy
+    /// anywhere on the layer (`has_fuzzy_skin`, `has_fuzzy_hole`).
+    fn outer_walls(&self, is_contour: bool) -> bool {
+        (self.regions.iter()).any(|region| {
+            edge_fuzzy::should_fuzzify(&region.config, region.config.layer_id, 0, is_contour)
+        })
     }
 
     fn context(&self) -> edge_fuzzy::Context<'_> {
@@ -777,12 +792,7 @@ pub fn classic_between(
         // Thin walls are outer walls that are not loops; a fuzzy skin on
         // the outer wall is on them too (`traverse_loops`).
         if let Some(fuzzed) = &fuzzed
-            && edge_fuzzy::should_fuzzify(
-                &fuzzed.fuzzy.config,
-                fuzzed.fuzzy.config.layer_id,
-                0,
-                true,
-            )
+            && fuzzed.outer_walls(true)
         {
             let context = fuzzed.context();
             for line in &mut thin {
@@ -1405,10 +1415,9 @@ fn turn_over_overhangs(
     // Round the part, and round holes.
     let mut steep = [false, false];
     if let Some(fuzzed) = fuzzed {
-        let config = &fuzzed.fuzzy.config;
         // Only where the walls round the part are fuzzy; and round
         // holes, where those are fuzzy as well.
-        let fuzzy = |is_contour| edge_fuzzy::should_fuzzify(config, config.layer_id, 0, is_contour);
+        let fuzzy = |is_contour| fuzzed.outer_walls(is_contour);
         let has = |is_hole: bool| loops.iter().any(|wall| wall.is_hole == is_hole);
         steep = [
             fuzzy(true) && has(false),
@@ -1840,6 +1849,7 @@ mod tests {
         };
         let inner = |upper: &[ExPolygon]| -> usize {
             let around = Around {
+                fuzzy: &[],
                 upper,
                 lower: Some(&layer),
             };
@@ -1879,6 +1889,7 @@ mod tests {
             ..params(3)
         };
         let between = Around {
+            fuzzy: &[],
             upper: &upper,
             lower: Some(&lower),
         };
@@ -1935,6 +1946,7 @@ mod tests {
         // With the whole layer covered, or no neighbours known, nothing changes.
         let covered = [block(0.0, 0.0, 40.0, 20.0)];
         let all = Around {
+            fuzzy: &[],
             upper: &covered,
             lower: Some(&lower),
         };
@@ -1943,6 +1955,7 @@ mod tests {
         // A strip of top narrower than the least width keeps its walls.
         let nearly = [block(0.0, 0.0, 39.5, 20.0)];
         let sliver = Around {
+            fuzzy: &[],
             upper: &nearly,
             lower: Some(&lower),
         };
@@ -1950,6 +1963,7 @@ mod tests {
         // What hangs over air keeps its walls too.
         let short = [block(0.0, 0.0, 20.0, 20.0)];
         let over_air = Around {
+            fuzzy: &[],
             upper: &upper,
             lower: Some(&short),
         };
@@ -2281,11 +2295,13 @@ mod tests {
         for bottom in [false, true] {
             let around = Some(if bottom {
                 Around {
+                    fuzzy: &[],
                     upper: &whole,
                     lower: Some(&half),
                 }
             } else {
                 Around {
+                    fuzzy: &[],
                     upper: &half,
                     lower: Some(&whole),
                 }
@@ -2338,6 +2354,7 @@ mod tests {
             ..varying(3)
         };
         let between = Around {
+            fuzzy: &[],
             upper: &upper,
             lower: Some(&lower),
         };
@@ -2391,6 +2408,7 @@ mod tests {
         );
         // A layer wholly covered keeps every wall.
         let covered = Around {
+            fuzzy: &[],
             upper: &layer,
             lower: Some(&lower),
         };
@@ -2529,6 +2547,7 @@ mod tests {
                 ..full
             };
             let around = Around {
+                fuzzy: &[],
                 upper: &upper,
                 lower: Some(&lower),
             };
@@ -2616,6 +2635,7 @@ mod tests {
         let part = [block(0.0, 0.0, 20.0, 20.0)];
         let lower = [block(0.0, 0.0, 10.0, 20.0)];
         let around = Some(Around {
+            fuzzy: &[],
             upper: &[],
             lower: Some(&lower),
         });
@@ -2646,6 +2666,43 @@ mod tests {
                     .filter(|point| point.x > scaled(11.0))
                     .all(|point| on_smooth(point))
             );
+        }
+    }
+
+    /// FuzzySkin.cpp `apply_fuzzy_skin` with `regions_by_fuzzify`: one wall
+    /// round regions that differ in fuzzy skin is rough where one that
+    /// asks for it is, and nowhere else.
+    #[test]
+    fn a_wall_is_rough_only_where_the_region_it_is_in_asks_for_it() {
+        let part = [block(0.0, 0.0, 20.0, 20.0)];
+        let region = |kind, area| edge_fuzzy::Region {
+            config: fuzzy(kind).config,
+            area: vec![area],
+        };
+        let regions = [
+            region(edge_fuzzy::FuzzyType::None, block(0.0, 0.0, 12.0, 20.0)),
+            region(edge_fuzzy::FuzzyType::All, block(12.0, 0.0, 20.0, 20.0)),
+        ];
+        for base in [params(2), varying(2)] {
+            let rough = Params {
+                fuzzy: Some(fuzzy(edge_fuzzy::FuzzyType::All)),
+                ..base
+            };
+            let around = Around {
+                upper: &part,
+                lower: Some(&part),
+                fuzzy: &regions,
+            };
+            let walls = classic_between(&part, &rough, Some(around)).unwrap();
+            assert_eq!(walls.loops.len(), 2);
+            // Left of the border only the two corners and where it is
+            // crossed; right of it a point every 0.3 mm or so of 35 mm.
+            let points = &walls.loops[0].polygon.points;
+            let left = points.iter().filter(|at| at.x < scaled(11.9)).count();
+            let right = points.iter().filter(|at| at.x > scaled(12.1)).count();
+            assert!(left <= 6, "{left}");
+            assert!(right > 80, "{right}");
+            assert!(walls.loops[1].polygon.points.len() <= 8);
         }
     }
 
@@ -2762,6 +2819,7 @@ mod tests {
         let lower = [block(0.0, 0.0, 18.0, 20.0)];
         let around = |lower: &'static [ExPolygon]| {
             Some(Around {
+                fuzzy: &[],
                 upper: &[],
                 lower: Some(lower),
             })

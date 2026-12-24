@@ -418,7 +418,6 @@ mod tests {
                 },
             ],
             settings: Some(settings),
-            unread_paint: Vec::new(),
         };
         let scene = project_scene(&project);
         assert_eq!(scene.objects.len(), 1);

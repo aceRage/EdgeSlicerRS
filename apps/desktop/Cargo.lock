@@ -1232,6 +1232,7 @@ dependencies = [
  "edge-config",
  "edge-contour",
  "edge-extrusion",
+ "edge-fuzzy",
  "edge-gcode",
  "edge-geom",
  "edge-group",

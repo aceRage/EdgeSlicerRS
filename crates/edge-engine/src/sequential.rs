@@ -511,8 +511,8 @@ mod tests {
         let loaded = Loaded {
             bodies: vec![body(&tall), body(&short)],
             painted: Vec::new(),
+            fuzzy_painted: Vec::new(),
             settings: None,
-            unread_paint: Vec::new(),
             precise_seams: false,
             own: Vec::new(),
             objects: vec![tall.clone(), short.clone()],

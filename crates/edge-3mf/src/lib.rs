@@ -90,9 +90,6 @@ pub struct Project {
     pub plates: Vec<Plate>,
     /// The full settings the project was saved with, when it carries them.
     pub settings: Option<Settings>,
-    /// What is painted on the project's models other than colour, seams
-    /// and supports (fuzzy skin), in order of name. None of it is read.
-    pub unread_paint: Vec<&'static str>,
     /// The G-code set at layers (pauses, custom G-code, filament
     /// changes), by plate number, as the reference keeps them
     /// (`Model::plates_custom_gcodes`): a plate may have an entry with no
@@ -530,10 +527,6 @@ impl Project {
             })
             .collect();
 
-        let unread_paint: std::collections::BTreeSet<&'static str> = files
-            .values()
-            .flat_map(|file| file.unread_paint.iter().copied())
-            .collect();
         let kept = Kept {
             header,
             objects: objects.len(),
@@ -550,7 +543,6 @@ impl Project {
             objects,
             plates,
             settings,
-            unread_paint: unread_paint.into_iter().collect(),
             custom_gcode: gcode_by_plate.unwrap_or_default(),
             kept: Some(Arc::new(kept)),
         })
@@ -648,6 +640,56 @@ impl Project {
     /// The printable instances on a plate (or in the whole project for
     /// `None`) that have colours painted on them.
     pub fn painted(&self, plate: Option<usize>) -> Vec<Painted> {
+        self.painted_with(
+            plate,
+            |part| part.paint.is_some(),
+            |part| part.paint.as_ref().map(|paint| paint.to_vec()),
+        )
+    }
+
+    /// The printable instances that have fuzzy skin painted on them, as
+    /// [`Self::painted`] gives those with colours: a facet is of filament 1
+    /// where it is painted (`EnforcerBlockerType::FUZZY_SKIN`) and 0
+    /// elsewhere.
+    pub fn fuzzy_painted(&self, plate: Option<usize>) -> Vec<Painted> {
+        self.painted_with(
+            plate,
+            |part| part.has_paint(PaintKind::FuzzySkin),
+            |part| {
+                let codes = part.paint_codes(PaintKind::FuzzySkin);
+                let mut codes = codes.iter().peekable();
+                (!codes.peek().is_none()).then(|| {
+                    let mut facets = Vec::new();
+                    for index in 0..part.mesh.triangles.len() {
+                        let corners = part.mesh.triangle(index);
+                        let code = codes.next_if(|(at, _)| *at as usize == index);
+                        let from = facets.len();
+                        if !code.is_some_and(|(_, code)| paint::decode(code, corners, &mut facets))
+                        {
+                            facets.push(Facet {
+                                corners,
+                                filament: 0,
+                            });
+                        }
+                        for facet in &mut facets[from..] {
+                            facet.filament = u8::from(facet.filament == 1);
+                        }
+                    }
+                    facets
+                })
+            },
+        )
+    }
+
+    /// The printable instances with a printed part that `is_painted`, their
+    /// parts' triangles as `facets_of` has each part painted, or none where
+    /// it is not.
+    fn painted_with(
+        &self,
+        plate: Option<usize>,
+        is_painted: impl Fn(&Part) -> bool,
+        facets_of: impl Fn(&Part) -> Option<Vec<Facet>>,
+    ) -> Vec<Painted> {
         self.printable(plate)
             .filter(|(object, _)| {
                 (object.parts.iter())
@@ -658,7 +700,7 @@ impl Project {
                 object
                     .parts
                     .iter()
-                    .any(|part| part.kind == PartKind::Normal && part.paint.is_some())
+                    .any(|part| part.kind == PartKind::Normal && is_painted(part))
             })
             .map(|(place, (object, instance))| {
                 let mut negative = Mesh::default();
@@ -685,9 +727,9 @@ impl Project {
                             filament,
                         });
                     };
-                    match &part.paint {
+                    match facets_of(part) {
                         Some(paint) => {
-                            for facet in paint.iter() {
+                            for facet in &paint {
                                 place(facet.corners, facet.filament);
                             }
                         }

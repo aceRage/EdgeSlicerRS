@@ -1029,6 +1029,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut negatives = loaded.negatives;
     let mut seam_parts = loaded.parts;
     let mut painted = loaded.painted;
+    let mut fuzzy_painted = loaded.fuzzy_painted;
     let first_layer_sequence = loaded.first_layer_sequence;
     let custom_gcode = loaded.custom_gcode;
     let mut own = loaded.own;
@@ -1235,6 +1236,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         crate::load::Standing {
             bodies: &mut bodies,
             painted: &mut painted,
+            fuzzy_painted: &mut fuzzy_painted,
             objects: &mut objects,
             middles: &mut object_middles,
             negatives: &mut negatives,
@@ -1532,6 +1534,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     #[allow(clippy::too_many_arguments)]
     let object_stage = |bodies: &[Body],
                         painted: &[edge_3mf::Painted],
+                        fuzzy_painted: &[edge_3mf::Painted],
                         objects: &[Mesh],
                         places: &[usize],
                         own_settings: Option<&Settings>,
@@ -1963,6 +1966,62 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })?;
         }
 
+        // Where fuzzy skin is painted on, layer by layer: a band along the
+        // painted sides as wide as the widest outer wall of the object
+        // (MultiMaterialSegmentation.cpp
+        // `fuzzy_skin_segmentation_by_painting`). It is not made regions of
+        // its own, as the reference makes it, since only the walls ask
+        // where it is: they are laid round all of it either way.
+        let mut fuzzy_paint: Vec<Vec<ExPolygon>> = Vec::new();
+        // Whether it makes a layer one of several regions there, which it
+        // does where it changes anything (PrintObjectSlice.cpp
+        // `apply_fuzzy_skin_segmentation`).
+        let mut fuzzy_regions = false;
+        for object in fuzzy_painted {
+            let mut band = 0.0f64;
+            let mut changes = false;
+            let of_it = |body: &&Body| object.object.is_none() || body.object == object.object;
+            for (body, key) in bodies.iter().zip(&body_keys) {
+                if !of_it(&body) {
+                    continue;
+                }
+                let own = match regions.own(*key) {
+                    Some(region) => WallSettings::from_settings(&region.settings)?,
+                    None => walls,
+                };
+                band = band.max(own.params(layer_height, false)?.outer.width);
+                changes |= !matches!(
+                    own.fuzzy.kind,
+                    edge_fuzzy::FuzzyType::All | edge_fuzzy::FuzzyType::Disabled
+                );
+            }
+            // In whichever filament: only the outline is asked for.
+            let own = crate::paint::outlines(object, &planes, scaled(closing_radius), 1)
+                .map_err(|e| e.to_string())?;
+            let facets: Vec<edge_paint::Facet> = (object.facets.iter())
+                .map(|facet| edge_paint::Facet {
+                    corners: facet.corners,
+                    filament: facet.filament,
+                })
+                .collect();
+            let shares = {
+                let outlines: Vec<&[ExPolygon]> = own.iter().map(Vec::as_slice).collect();
+                edge_paint::segment_sides(&outlines, &planes, &facets, band as f32)
+                    .map_err(|e| e.to_string())?
+            };
+            if shares.iter().all(Vec::is_empty) {
+                continue;
+            }
+            if changes {
+                fuzzy_regions = true;
+                painted_outlines.push(own);
+            }
+            fuzzy_paint.resize(planes.len(), Vec::new());
+            for (all, own) in fuzzy_paint.iter_mut().zip(shares) {
+                all.extend(own);
+            }
+        }
+
         let paint_time = painting.elapsed();
 
         // Outlines and holes are made larger or smaller by what the profile
@@ -1976,12 +2035,13 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // trims every share to the layer shrunk.
         //
         // As the reference has it, none of it is done to an object with
-        // colour painted on: the two cannot be combined. A note says so.
+        // colour or fuzzy skin painted on: they cannot be combined. A note
+        // says so.
         let xy_contour = settings.float("xy_contour_compensation")?.unwrap_or(0.0);
         let xy_hole = settings.float("xy_hole_compensation")?.unwrap_or(0.0);
         let mut size_notes = Vec::new();
         if xy_contour != 0.0 || xy_hole != 0.0 {
-            if painted.is_empty() {
+            if painted_outlines.is_empty() {
                 let (contour, hole) = (scaled(xy_contour), scaled(xy_hole));
                 layers.par_iter_mut().try_for_each(|layer| {
                     compensate_size(layer, contour, hole).map_err(|e| e.to_string())
@@ -1994,10 +2054,16 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .collect();
                     compensate_beside(layer, &painted, contour, hole).map_err(|e| e.to_string())
                 })?;
-                size_notes.push(
-                    "xy_contour_compensation, xy_hole_compensation: not used on an object with colour painted on it"
-                        .to_owned(),
-                );
+                for (what, is) in [
+                    ("colour", !painted.is_empty()),
+                    ("fuzzy skin", fuzzy_regions),
+                ] {
+                    if is {
+                        size_notes.push(format!(
+                            "xy_contour_compensation, xy_hole_compensation: not used on an object with {what} painted on it"
+                        ));
+                    }
+                }
             }
         }
 
@@ -2054,7 +2120,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // an order worked out from it. The reference unites what was
             // shrunk again, which here would only shuffle regions that
             // cannot have come to overlap.
-            let (whole, shrunk) = if layer.by_filament.len() > 1 {
+            let several = layer.by_filament.len() > 1
+                || fuzzy_regions && fuzzy_paint.get(index).is_some_and(|own| !own.is_empty());
+            let (whole, shrunk) = if several {
                 let whole = edge_clip::closing(
                     &layer.regions,
                     scaled(closing_radius * 1.5),
@@ -2425,6 +2493,66 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .filter(|other| groups[*other] == groups[slot] && slabs.at(*other, index).is_none())
                 .collect()
         };
+        // Where on a layer which fuzzy skin is, for walls laid round some of
+        // the regions: each region's own, and what is painted on in place of
+        // it (PrintApply.cpp, `fuzzy_skin_painted_regions`). None where they
+        // agree and nothing is painted.
+        let fuzzy_within = |slots: &[usize],
+                            index: usize|
+         -> Result<Vec<edge_fuzzy::Region>, String> {
+            let paint = fuzzy_paint.get(index).map_or(&[][..], Vec::as_slice);
+            let config = |slot: usize| stages[slot].walls.fuzzy_config(index);
+            if paint.is_empty() && slots.windows(2).all(|two| config(two[0]) == config(two[1])) {
+                return Ok(Vec::new());
+            }
+            let mut found: Vec<edge_fuzzy::Region> = Vec::new();
+            let mut add = |config: edge_fuzzy::FuzzyConfig, area: Vec<ExPolygon>| match found
+                .iter_mut()
+                .find(|own| own.config == config)
+            {
+                _ if area.is_empty() => {}
+                Some(own) => own.area.extend(area),
+                None => found.push(edge_fuzzy::Region { config, area }),
+            };
+            let mut on = Vec::new();
+            for &slot in slots {
+                let (config, own) = (config(slot), share(slot, index));
+                let painted = edge_fuzzy::FuzzyConfig {
+                    kind: edge_fuzzy::FuzzyType::All,
+                    ..config
+                };
+                if paint.is_empty()
+                    || config.kind == edge_fuzzy::FuzzyType::Disabled
+                    || config == painted
+                {
+                    add(config, own.to_vec());
+                    continue;
+                }
+                on.push((
+                    painted,
+                    edge_clip::intersection(own, paint).map_err(|e| e.to_string())?,
+                ));
+                let rest = edge_clip::difference(own, paint).map_err(|e| e.to_string())?;
+                // Five times `SCALED_EPSILON`.
+                let rest = edge_clip::opening(&rest, 500, edge_clip::Join::MITER)
+                    .map_err(|e| e.to_string())?;
+                add(config, rest);
+            }
+            for (config, area) in on {
+                add(config, area);
+            }
+            if let [one] = found.as_mut_slice() {
+                // All over.
+                one.area.clear();
+                return Ok(found);
+            }
+            for own in &mut found {
+                own.area =
+                    edge_clip::offset(&own.area, crate::neighbours::SAFETY, edge_clip::Join::MITER)
+                        .map_err(|e| e.to_string())?;
+            }
+            Ok(found)
+        };
         let count = layers.len();
         // The walls of an object's last layer are laid as such, whatever
         // stands higher beside it (PerimeterGenerator.cpp, no
@@ -2450,6 +2578,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     // what is under the lowest of them (Layer.cpp
                     // `make_merged_perimeters`).
                     let mut all = Perimeters::default();
+                    let fuzzy_areas = fuzzy_within(&[filament], index)?;
+                    let fuzzy_configs: Vec<_> = fuzzy_areas.iter().map(|own| own.config).collect();
                     for slab in &laid.slabs {
                         let whole = edge_clip::intersection(share(filament, index), &slab.area)
                             .map_err(|e| e.to_string())?;
@@ -2460,6 +2590,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             let mut params = (stages[filament].walls)
                                 .params_at(slab.height, index, layers_for(index, last))
                                 .map_err(|e| e.to_string())?;
+                            (stages[filament].walls).roughen(&mut params, index, &fuzzy_configs);
                             if let Some(fuzzy) = &mut params.fuzzy {
                                 fuzzy.slice_z =
                                     heights.top_of(index) - heights.height_of(index) / 2.0;
@@ -2490,6 +2621,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             let around = Some(edge_perimeter::Around {
                                 upper,
                                 lower: lower.as_deref(),
+                                fuzzy: &fuzzy_areas,
                             });
                             let mut made = edge_perimeter::classic_between(area, &params, around)
                                 .map_err(|e| e.to_string())?;
@@ -2580,6 +2712,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 };
                 let height = heights.height_of(index);
                 let walls = &stages[lays].walls;
+                let fuzzy_areas = fuzzy_within(&present, index)?;
+                let fuzzy_configs: Vec<_> = fuzzy_areas.iter().map(|own| own.config).collect();
                 let mut made = Perimeters::default();
                 let mut bridged = Vec::new();
                 for (last, regions) in ends.runs(regions, index) {
@@ -2604,6 +2738,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             params.over_air = None;
                         }
                     }
+                    walls.roughen(&mut params, index, &fuzzy_configs);
                     if let Some(fuzzy) = &mut params.fuzzy {
                         // The middle of the layer, where it was sliced;
                         // with Z contouring, where that was instead.
@@ -2636,6 +2771,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let around = Some(edge_perimeter::Around {
                         upper,
                         lower: index.checked_sub(1).map(|below| outlines[below]),
+                        fuzzy: &fuzzy_areas,
                     });
                     let bores = match (&walls.counterbore, index.checked_sub(1)) {
                         (Some(bore), Some(below)) => Some(
@@ -4067,6 +4203,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             vec![object_stage(
                 &bodies,
                 &painted,
+                &fuzzy_painted,
                 &objects,
                 &(0..objects.len()).collect::<Vec<_>>(),
                 None,
@@ -4080,9 +4217,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 &layering,
                 &bodies,
                 &own,
-                &painted,
+                [&painted, &fuzzy_painted],
                 &objects,
-                |group, bodies, painted, objects, places| {
+                |group, bodies, [painted, fuzzy_painted], objects, places| {
                     let own = group.checked_sub(1).map(|at| &layering.groups[at]);
                     let (layers, height) = match own {
                         None => (None, layer_height),
@@ -4091,6 +4228,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     object_stage(
                         bodies,
                         painted,
+                        fuzzy_painted,
                         objects,
                         places,
                         own.map(|own| &*own.settings),

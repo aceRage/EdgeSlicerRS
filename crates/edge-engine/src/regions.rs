@@ -1740,13 +1740,10 @@ fn all_alike(keys: &[&str], a: &Settings, b: &Settings) -> bool {
 }
 
 /// What decides whether two regions' walls are alike enough to be laid
-/// round both at once (Layer.cpp `Layer::is_perimeter_compatible`), with
-/// fuzzy skin: the reference merges regions that differ only in fuzzy
-/// skin and then fuzzes each piece of the walls by its own region's
-/// settings (PerimeterGenerator.cpp); walls here are fuzzed by one set of
-/// settings, so regions that differ in it keep walls of their own. The
-/// filaments of the walls are among it too ([`wall_groups`]).
-const PERIMETER_KEYS: [&str; 53] = [
+/// round both at once (Layer.cpp `Layer::is_perimeter_compatible`). The
+/// filaments of the walls are among it too ([`wall_groups`]). Fuzzy skin
+/// is not: each piece of the walls is fuzzed by its own region's.
+const PERIMETER_KEYS: [&str; 43] = [
     "wall_loops",
     "wall_sequence",
     "is_infill_first",
@@ -1790,16 +1787,6 @@ const PERIMETER_KEYS: [&str; 53] = [
     "seam_slope_min_length",
     "seam_slope_steps",
     "seam_slope_inner_walls",
-    "fuzzy_skin",
-    "fuzzy_skin_thickness",
-    "fuzzy_skin_point_distance",
-    "fuzzy_skin_first_layer",
-    "fuzzy_skin_noise_type",
-    "fuzzy_skin_mode",
-    "fuzzy_skin_scale",
-    "fuzzy_skin_octaves",
-    "fuzzy_skin_persistence",
-    "fuzzy_skin_ripples_per_layer",
 ];
 
 /// What an object sets of its walls that the reference has no need to
@@ -2492,8 +2479,8 @@ pub(crate) mod tests {
                 },
             ],
             painted: Vec::new(),
+            fuzzy_painted: Vec::new(),
             settings: None,
-            unread_paint: Vec::new(),
             precise_seams: false,
             own: vec![OwnObject {
                 object: 1,
@@ -2542,8 +2529,8 @@ pub(crate) mod tests {
         let loaded = Loaded {
             bodies: vec![body(0.0, 0), body(15.0, 1)],
             painted: Vec::new(),
+            fuzzy_painted: Vec::new(),
             settings: None,
-            unread_paint: Vec::new(),
             precise_seams: false,
             own: Vec::new(),
             objects: vec![cube(0.0), cube(15.0)],
