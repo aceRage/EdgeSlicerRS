@@ -673,17 +673,17 @@ fn a_slice_takes_off_a_process_that_no_longer_fits() {
     );
 }
 
-/// On an H2D with two sizes the filaments have to be on their nozzles
-/// before a slice: said beside the processes.
+/// An H2D with two sizes shares the filaments out by itself or prints them
+/// where they are put.
 #[test]
-fn an_h2d_with_two_sizes_asks_for_filaments_put_by_hand() {
+fn an_h2d_with_two_sizes_needs_no_filaments_put_by_hand() {
     let dir = tempfile::tempdir().unwrap();
     let session = session(dir.path());
     let id = part_in_third(&session);
     select(&session, id, H2D);
     assert_eq!(shown(&session, id)["by_hand_only"], false);
     set(&session, id, 2, "0.6", "Standard");
-    assert_eq!(shown(&session, id)["by_hand_only"], true);
+    assert_eq!(shown(&session, id)["by_hand_only"], false);
     let right = process(&session, id, 2);
     assert_eq!(right["name"], "0.30mm Standard @BBL H2D 0.6 nozzle");
     assert_eq!(right["choices"], json!([]));

@@ -82,6 +82,11 @@ impl Settings {
         self.1 = Some(reads.clone());
     }
 
+    /// Where what is asked for by name is noted ([`Settings::noted_by`]).
+    pub fn reads(&self) -> Option<&Reads> {
+        self.1.as_ref()
+    }
+
     /// The value under `key`, noted as asked for when anyone is noting.
     fn value(&self, key: &str) -> Option<&Value> {
         if let Some(reads) = &self.1 {

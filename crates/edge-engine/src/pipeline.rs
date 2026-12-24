@@ -201,6 +201,9 @@ pub struct Sliced {
     /// had put them on nozzles that differ (`crate::by_flow`): it goes over
     /// the settings of a region or an object too.
     flow_settings: Option<Settings>,
+    /// The way of grouping the project asks for, where the settings say
+    /// "Manual" because the grouping is done ([`slice`]).
+    map_mode: Option<String>,
     /// Where on the bed a bare model was put, when it was.
     pub centred: Option<(f64, f64)>,
     /// Elephant foot compensation in mm, and the layers it is spread over.
@@ -1067,7 +1070,45 @@ const TIMED_TOWER_OF_MIXED_LAYERS: &str = "The prime tower cannot yet print obje
 /// Slices a model: layers, walls, supports, fill, tool order, prime tower,
 /// skirt and brim. `watch` is told as each stage starts and may stop the
 /// work between stages.
-pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
+///
+/// Where the nozzles have processes of their own and only the grouping
+/// settles which nozzle a filament prints from (an automatic filament map),
+/// the plate is sliced twice: with the plate's process for all, which shares
+/// the filaments out, and then each filament with its nozzle's process. The
+/// reference slices once and gives a filament the process of the nozzle of
+/// its own number, whichever prints it (PrintConfig.cpp
+/// `physical_extruder_for_filament`).
+pub fn slice(mut job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
+    let Some(again) = job.again.take() else {
+        return slice_once(job, watch);
+    };
+    let (is_project, trial) = (job.is_project, job.trial);
+    let reads = job.settings.reads().cloned();
+    let shared = slice_once(job, watch)?;
+    let map = match &shared.plate_facts.nozzles {
+        Some(map) => map.extruders.clone(),
+        // Nothing was grouped: each by its own number.
+        None => (1..=crate::grouping::filament_count(&shared.settings) as u32)
+            .map(|filament| filament.min(2))
+            .collect(),
+    };
+    drop(shared);
+    let (mut job, mode) = again.on_nozzles(&map)?;
+    job.is_project = is_project;
+    job.trial = trial;
+    if let Some(reads) = &reads {
+        job.settings.noted_by(reads);
+    }
+    if trial {
+        crate::followed::make_room_for_a_rim(&mut job)?;
+    }
+    let mut sliced = slice_once(job, watch)?;
+    sliced.map_mode = Some(mode);
+    Ok(sliced)
+}
+
+/// [`slice`], once.
+fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let Job {
         loaded,
         is_project,
@@ -1083,6 +1124,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tools: put_on_tools,
         high_flow,
         trial,
+        again: _,
     } = job;
     let names = crate::Names::new(put_on_tools.as_deref());
     let (mut bodies, mut objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
@@ -7658,6 +7700,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_moved_to,
         flushes_zeroed,
         own_temperatures,
+        map_mode: None,
         flow_settings,
     })
 }
@@ -8594,6 +8637,13 @@ impl Sliced {
             for (key, value) in &mut print.config {
                 if let Some(own) = self.own_temperatures.get(key) {
                     value.clone_from(own);
+                }
+                if let Some(mode) = self
+                    .map_mode
+                    .as_ref()
+                    .filter(|_| key == "filament_map_mode")
+                {
+                    value.clone_from(mode);
                 }
             }
             if let Some((plate, x, y)) = self.tower_moved_to {
