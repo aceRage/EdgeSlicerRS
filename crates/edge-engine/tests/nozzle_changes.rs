@@ -405,6 +405,23 @@ fn paint_beside_a_nozzles_own_walls_is_refused_by_name() {
         ))
     );
 
+    // The size is what is said, also where it is another object's and the
+    // paint's own nozzle has settings of its own.
+    let own = refused(
+        &beside,
+        r#"{"nozzle_diameter_override": ["0", "0.6", "0", "0"]}"#,
+        &["T1\nwall_loops = 4"],
+    );
+    assert_eq!(
+        own,
+        Some(said(
+            2,
+            "T2",
+            "is of another size (0.6 mm)",
+            "print the plate from nozzles of one size"
+        ))
+    );
+
     // Not where no such nozzle prints, nor for speeds, which paint does not
     // go by: those are the filament's.
     assert_eq!(refused(&model, "{}", &[]), None);

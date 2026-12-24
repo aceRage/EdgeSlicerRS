@@ -3074,27 +3074,48 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             None
         };
+        // The one region of its object is told apart from nothing: the
+        // reference counts regions object by object.
+        let mates = |slot: usize| -> Vec<usize> {
+            (0..used.len())
+                .filter(|other| {
+                    *other == slot
+                        || rim_loops[*other].is_none()
+                            && regions_ref.share_an_object(keys[slot], keys[*other])
+                })
+                .collect()
+        };
         // With regions of their own settings, as deep as the deepest walls of
-        // those on the layer, and spaced as the closest.
-        let inside_all = if interfaces {
-            // Each share a shell of its own: no one set of walls round it all.
-            edge_infill::inside_walls(&inside_by, &printed, None)?
-        } else if regions.any() && used.len() > 1 {
+        // those of the object on the layer, and spaced as the closest.
+        let by_object = !interfaces && regions.any() && used.len() > 1;
+        let mates_of: Vec<Vec<usize>> = (0..used.len()).map(mates).collect();
+        let inside_all: std::collections::BTreeMap<&[usize], _> = if by_object {
             let own_around: Vec<Option<edge_infill::WallsAround>> = (stages.iter())
                 .map(|own| own.infill.walls_around(layer_height))
                 .collect::<Result<_, _>>()?;
-            let deepest = |index: usize| {
-                (0..used.len())
-                    .filter(|slot| !share(*slot, index).is_empty())
-                    .filter_map(|slot| own_around[slot])
-                    .reduce(|a, b| edge_infill::WallsAround {
-                        depth: a.depth.max(b.depth),
-                        spacing: a.spacing.min(b.spacing),
-                    })
-            };
-            edge_infill::inside_walls_by_layer(&inside_by, &printed, &deepest)?
+            (mates_of.iter().map(Vec::as_slice))
+                .filter(|mates| mates.len() > 1)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|mates| {
+                    let deepest = |index: usize| {
+                        (mates.iter())
+                            .filter(|slot| !share(**slot, index).is_empty())
+                            .filter_map(|slot| own_around[*slot])
+                            .reduce(|a, b| edge_infill::WallsAround {
+                                depth: a.depth.max(b.depth),
+                                spacing: a.spacing.min(b.spacing),
+                            })
+                    };
+                    let inside = edge_infill::inside_walls_by_layer(&inside_by, &printed, &deepest);
+                    Ok((mates, inside?))
+                })
+                .collect::<Result<_, edge_clip::ClipError>>()?
         } else {
-            edge_infill::inside_walls(&inside_by, &printed, around)?
+            // Each share a shell of its own: no one set of walls round it all.
+            let around = around.filter(|_| !interfaces);
+            let inside = edge_infill::inside_walls(&inside_by, &printed, around)?;
+            [(&[][..], inside)].into()
         };
         let mut anchored_by = Vec::with_capacity(used.len());
         let mut shelter: Vec<Vec<ExPolygon>> = vec![Vec::new(); layers.len()];
@@ -3143,14 +3164,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let slices: Vec<&[ExPolygon]> = (0..layers.len())
                     .map(|index| share(filament, index))
                     .collect();
-                // The one region of its object is told apart from nothing: the
-                // reference counts regions object by object.
-                let alone = (0..used.len()).all(|other| {
-                    other == filament
-                        || rim_loops[other].is_some()
-                        || !regions_ref.share_an_object(keys[filament], keys[other])
-                });
-                let own_inside = if alone && used.len() > 1 {
+                let mates = mates_of[filament].as_slice();
+                let own_inside = if mates.len() == 1 && used.len() > 1 {
                     Some(
                         edge_infill::inside_walls(
                             std::slice::from_ref(inside_walls),
@@ -3176,7 +3191,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     &slices,
                     &shelled,
                     inside_walls,
-                    own_inside.as_ref().unwrap_or(&inside_all),
+                    match &own_inside {
+                        Some(own) => own,
+                        None => &inside_all[if by_object { mates } else { &[] }],
+                    },
                     &thick,
                     shells,
                     over_support.as_ref(),
@@ -3226,7 +3244,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 // Bridges, bottoms and tops reach into the fill beside them,
                 // and each bridge is turned to run from support to support.
-                let inside = alone.then_some(inside_walls.as_slice());
+                let inside = (mates.len() == 1).then_some(inside_walls.as_slice());
                 // What of the other regions is carried holds a bridge as well,
                 // when it is turned (LayerRegion.cpp `other_regions_anchors`).
                 let carried: Vec<Vec<ExPolygon>> = (surfaces.par_iter().enumerate())
@@ -7784,17 +7802,15 @@ fn named_filaments(filament: Option<usize>, settings: &[(String, String)]) -> Ve
         .collect()
 }
 
-/// Whether anything on the plate prints from a nozzle whose process is not
-/// the plate's: `nozzle` is what each filament's prints with instead. What
-/// only a modifier or a height range prints in counts, and an object's own
-/// support filament, which is refused then.
-fn prints_otherwise(
-    nozzle: &[std::collections::BTreeMap<String, String>],
+/// The filaments anything on the plate prints in. What only a modifier or a
+/// height range prints in counts, and an object's own support filament,
+/// which is refused on nozzles with processes of their own.
+fn all_filaments(
     plate: &Settings,
     own: &[crate::OwnObject],
     bodies: &[Body],
     painted: &[edge_3mf::Painted],
-) -> bool {
+) -> std::collections::BTreeSet<usize> {
     let painted = (painted.iter())
         .flat_map(|object| &object.facets)
         .map(|facet| usize::from(facet.filament));
@@ -7811,13 +7827,28 @@ fn prints_otherwise(
         .chain(painted)
         .chain(supports)
         .chain(within)
+        .collect()
+}
+
+/// Whether anything on the plate prints from a nozzle whose process is not
+/// the plate's: `nozzle` is what each filament's prints with instead.
+fn prints_otherwise(
+    nozzle: &[std::collections::BTreeMap<String, String>],
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> bool {
+    (all_filaments(plate, own, bodies, painted).into_iter())
         .filter_map(|filament| nozzle.get(filament.checked_sub(1)?))
         .any(|own| !own.is_empty())
 }
 
 /// Why colour painted on a part is refused beside nozzles that print with
 /// settings of their own: the object, the nozzle and the settings it is
-/// about, and what to change. `nozzle` as in [`prints_otherwise`].
+/// about, and what to change. A nozzle of another size goes before one that
+/// has only settings of its own, which may come of the sizes. `nozzle` as in
+/// [`prints_otherwise`].
 fn paint_refused(
     nozzle: &[std::collections::BTreeMap<String, String>],
     plate: &Settings,
@@ -7825,30 +7856,32 @@ fn paint_refused(
     bodies: &[Body],
     painted: &[edge_3mf::Painted],
 ) -> String {
-    let differs = |filament: &usize| {
-        (filament.checked_sub(1))
-            .and_then(|filament| nozzle.get(filament))
-            .is_some_and(|own| !own.is_empty())
+    let all = all_filaments(plate, own, bodies, painted);
+    let about = |sized: bool| -> Option<(&edge_3mf::Painted, usize)> {
+        let differs = |filament: &usize| {
+            (filament.checked_sub(1))
+                .and_then(|filament| nozzle.get(filament))
+                .is_some_and(|own| {
+                    !own.is_empty() && (!sized || own.contains_key("nozzle_diameter"))
+                })
+        };
+        // A painted object that prints from such a nozzle, by its paint first.
+        let of_paint = |object: &edge_3mf::Painted| {
+            (object.facets.iter())
+                .map(|facet| usize::from(facet.filament))
+                .find(|filament| differs(filament))
+        };
+        let of_parts = |object: &edge_3mf::Painted| {
+            (bodies.iter().filter(|body| body.object == object.object))
+                .flat_map(|body| body_filaments(plate, own, body))
+                .find(|filament| differs(filament))
+        };
+        (painted.iter())
+            .find_map(|object| Some((object, of_paint(object).or_else(|| of_parts(object))?)))
+            // Else it is about what else is on the plate.
+            .or_else(|| Some((painted.first()?, all.iter().copied().find(differs)?)))
     };
-    // A painted object that prints from such a nozzle, by its paint first.
-    let of_paint = |object: &edge_3mf::Painted| {
-        (object.facets.iter())
-            .map(|facet| usize::from(facet.filament))
-            .find(|filament| differs(filament))
-    };
-    let of_parts = |object: &edge_3mf::Painted| {
-        (bodies.iter().filter(|body| body.object == object.object))
-            .flat_map(|body| body_filaments(plate, own, body))
-            .find(|filament| differs(filament))
-    };
-    let on_it = (painted.iter())
-        .find_map(|object| Some((object, of_paint(object).or_else(|| of_parts(object))?)));
-    // Else it is about what else is on the plate.
-    let elsewhere = || {
-        let filament = (1..=nozzle.len()).find(|filament| differs(filament))?;
-        Some((painted.first()?, filament))
-    };
-    let Some((object, filament)) = on_it.or_else(elsewhere) else {
+    let Some((object, filament)) = about(true).or_else(|| about(false)) else {
         return "colour painted on a part is not laid by nozzles with settings of their own yet; \
                 no G-code was written"
             .into();

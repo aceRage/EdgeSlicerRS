@@ -783,6 +783,51 @@ fn paint_takes_the_settings_of_the_object_it_is_on() {
     assert!(inner(&by_object) > 1.5 * inner(&plain));
 }
 
+/// PrintObject.cpp `discover_vertical_shells` goes object by object: the
+/// walls of what stands beside a painted object make no more of it solid.
+#[test]
+fn the_shell_of_a_painted_object_goes_by_its_own_walls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        dir.path(),
+        "two.stl",
+        &[
+            ([100.0, 125.0, 0.0], [20.0, 20.0, 4.0]),
+            ([140.0, 125.0, 0.0], [10.0, 10.0, 4.0]),
+        ],
+    );
+    // What the painted one, in filaments 1 and 2, is laid with beside one
+    // with `walls` in filament 3.
+    let beside = |walls: &str| {
+        let mut model = Model::open(&path).unwrap();
+        let both = model.objects()[0].id();
+        model.split_to_objects(None, both).unwrap();
+        let ids = [0, 1].map(|at| model.objects()[at].id());
+        for (at, (walls, filament)) in [("1", 1), (walls, 3)].into_iter().enumerate() {
+            let own = [("wall_loops".to_owned(), Some(walls.to_owned()))];
+            model.set_object_settings(None, ids[at], &own).unwrap();
+            let parts = model.objects()[at].shape().part_ids().to_vec();
+            (model.set_part_filament(None, ids[at], &parts, Some(filament))).unwrap();
+        }
+        let shape = model.objects()[0].shape().clone();
+        let mesh = &shape.parts()[0].mesh;
+        let top: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
+            .filter(|(_, corners)| (corners.iter()).all(|at| mesh.vertices[*at as usize][2] >= 4.0))
+            .map(|(at, _)| (at as u32, "8".to_owned()))
+            .collect();
+        assert_eq!(top.len(), 2);
+        let part = shape.part_ids()[0];
+        model
+            .set_paint(None, ids[0], PaintKind::Color, &[(part, top)])
+            .unwrap();
+        let mut laid = lines_in(model.place(None).unwrap(), "{}");
+        laid.retain(|(feature, tool, _), _| *tool <= 2 && feature != "Prime tower");
+        assert!(laid.keys().any(|(_, tool, _)| *tool == 2));
+        laid
+    };
+    assert_eq!(beside("1"), beside("4"));
+}
+
 /// MultiMaterialSegmentation.cpp `compute_layer_color_stat`: a colour
 /// painted on a top goes as many layers down as
 /// `top_color_penetration_layers` says, whatever the shell, and with 0 as
