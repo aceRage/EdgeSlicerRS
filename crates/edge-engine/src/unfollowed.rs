@@ -947,7 +947,6 @@ mod tests {
             "prime_tower_tail_slowdown_volume",
             "prime_tower_tail_speed_factor",
             "wipe_tower_interface_trigger",
-            "z_hop_when_prime",
         ];
         /// Read by nothing in the reference either.
         pub const DEAD: &[&str] = &[
