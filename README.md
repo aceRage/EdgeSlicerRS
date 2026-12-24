@@ -480,8 +480,12 @@ Working:
   printer's own limits, and a jerk of 1; filaments of different diameters on
   a prime tower; two walls on organic trees with a filled pattern; crossing
   infill of more than three lines; "Precise wall" with an order of walls it
-  does not work with; and a filament harder than the nozzle. The
-  bed hotter than a filament softens at is not warned of yet.
+  does not work with; a filament harder than the nozzle; a support
+  interface temperature outside the range of its filament; and lines of
+  custom G-code that read as the slicer's own tags (`reserved.rs`). Once the
+  file is written, filaments that soften at the hottest the bed is told to
+  be (`Gcode::warnings`); the app has this among its notes, since it is so
+  of most PLA on a warm bed and the reference's window keeps it to itself.
 - Refused as there: a prime tower with `use_relative_e_distances` off, and
   the layers' own G-code without, or with a wrong, `G92 E0`
   (`refusal.rs`, `check_extrusion_reset`).

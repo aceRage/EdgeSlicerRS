@@ -1033,6 +1033,8 @@ fn kept_inside(
 pub struct Gcode {
     pub text: Vec<u8>,
     pub summary: Summary,
+    /// What only the file itself tells; [`Sliced::warnings`] has the rest.
+    pub warnings: Vec<Warning>,
     /// How long each part of writing it took.
     pub timings: edge_gcode::WriteTimings,
 }
@@ -1219,9 +1221,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }),
         )
         .collect();
-    let (mut own_temperatures, unused) =
-        crate::interface_temperature::apply(&mut settings, &supported, &model, names)?;
-    remarks.extend(unused);
+    let interface = crate::interface_temperature::apply(&mut settings, &supported, &model, names)?;
+    let mut own_temperatures = interface.own;
+    remarks.extend(interface.notes);
 
     let mut print = PrintSettings::from_settings(&settings)?;
     // What vase mode refuses (`crate::spiral`): the copies on the plate
@@ -5316,6 +5318,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_on,
         names,
     ));
+    warnings.extend(interface.warnings.into_iter().map(|warning| (0, warning)));
+    warnings.extend(
+        (crate::reserved::warnings(&settings, print.bambu).into_iter()).map(|warning| (0, warning)),
+    );
     if settings.flag("ooze_prevention")? == Some(true)
         && (print.bambu || (print.single_nozzle && tower_on))
     {
@@ -6024,8 +6030,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let settings = match landed {
         Some((mut own, mut changed, notes)) => {
             remarks.extend(notes);
-            (own_temperatures, _) =
-                crate::interface_temperature::apply(&mut own, &supported, &model, names)?;
+            own_temperatures =
+                crate::interface_temperature::apply(&mut own, &supported, &model, names)?.own;
             for key in own_temperatures.keys() {
                 if let Some(value) = own.get(key) {
                     changed.insert(key.as_str(), value.clone());
@@ -8896,7 +8902,10 @@ impl Sliced {
                         &spiral,
                     )
                 })?;
+        let names = crate::Names::new(self.tools.as_deref());
+        let softened = crate::plate_warnings::softened(&self.settings, &self.used, &text, names);
         Ok(Gcode {
+            warnings: softened.into_iter().collect(),
             text,
             summary,
             timings,
