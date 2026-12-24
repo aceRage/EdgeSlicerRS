@@ -1968,8 +1968,9 @@ Known gap: typed settings (values are text until a stage needs them).
     loops, each started from a hook laid inside it
     (SupportCommon.cpp `tree_supports_generate_paths`) unless it is under
     four line widths across, with a second wall in a branch over 5 mm
-    across; a foot on the
-    part is dense; on the bed the trunks spread out in steps by
+    across; named another `support_base_pattern` than "default" or
+    "hollow" they have one outline and that pattern within it; a foot on
+    the part is dense; on the bed the trunks spread out in steps by
     `raft_first_layer_expansion`. The code is in
     `crates/edge-support/src/tree/`, one module a step.
   - The older tree styles, `tree_slim`, `tree_strong` and `tree_hybrid`
@@ -1984,11 +1985,48 @@ Known gap: typed settings (values are text until a stage needs them).
     layers and three at 0.08 for the 0.2 mm of the presets. They follow
     `tree_support_branch_angle`, `_diameter` and `_distance`,
     `tree_support_auto_brim`, `tree_support_brim_width` and
-    `support_base_pattern`, and stand on a raft of their own kind. How
+    `support_base_pattern` (below), and stand on a raft of their own kind.
+    How
     many dense layers they have is the object's to say for all its parts,
     and stripes woven into them (`support_interface_interlock`) are in the
     object's interface filament, as in the reference; a part's own number
     is a note.
+  - What a support's body is filled with (`support_base_pattern`), set for
+    the plate or for one object. "default" is lines for normal supports and
+    the wide columns of `tree_hybrid`, and hollow walls for other trees;
+    "rectilinear" and "honeycomb" do for every kind; "rectilinear-grid"
+    turns the lines a quarter from layer to layer in normal supports and
+    organic trees; "hollow" is for trees and "lightning" (branches under
+    the dense layers and wherever a body ends) for the older tree styles.
+    Where a kind does not have the pattern it gets straight lines and a
+    note, as in the reference. Filament of the bodies in mm, this engine /
+    C++ slicer, `mushroom`, 2026-12-24 (the H2D's are the X1C's):
+
+    | | Centauri Carbon | U1 | X1C |
+    | --- | --- | --- | --- |
+    | normal, lines | 737 / 734 | 783 / 783 | 760 / 757 |
+    | normal, honeycomb | 863 / 859 | 912 / 912 | 889 / 886 |
+    | organic, default | 536 / 525 | 691 / 703 | 669 / 681 |
+    | organic, rectilinear | 732 / 712 | 935 / 939 | 912 / 916 |
+    | organic, grid | 732 / 713 | 932 / 940 | 909 / 917 |
+    | organic, honeycomb | 649 / 631 | 788 / 839 | 765 / 816 |
+    | slim, default | 345 / 327 | 368 / 346 | 356 / 345 |
+    | slim, rectilinear | 437 / 420 | 462 / 441 | 451 / 437 |
+    | slim, honeycomb | 380 / 354 | 402 / 373 | 392 / 366 |
+    | strong, default | 570 / 585 | 628 / 618 | 588 / 587 |
+    | strong, rectilinear | 641 / 643 | 700 / 701 | 661 / 660 |
+    | strong, honeycomb | 604 / 612 | 646 / 658 | 622 / 630 |
+    | hybrid, lines | 630 / 630 | 670 / 670 | 650 / 650 |
+    | hybrid, honeycomb | 716 / 716 | 759 / 759 | 738 / 738 |
+    | hybrid, hollow | 537 / 537 | 574 / 574 | 554 / 554 |
+    | hybrid, lightning | 693 / 656 | 735 / 697 | 715 / 677 |
+
+    What is off with organic and slim trees is off with "default" too:
+    their branches join other neighbours. Cells wider than a branch then
+    fall within it or beside it, which is most of the honeycomb's. The
+    lightning's branches alone are 30 % more here than there: as many at
+    the top, and drawn back less on the first layers under it; those of
+    sparse infill differ as well ("Infill" says why), but not all one way.
   - Rafts (`raft_layers`), with supports or without, on the whole plate
     or under one object while another stands on the bed beside it
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).

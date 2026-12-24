@@ -1108,9 +1108,35 @@ fn trees(object: &LightningObject, how: LightningHow) -> Result<Vec<Paths>, Clip
             }
         })
         .collect::<Result<_, ClipError>>()?;
+    grown(&object.sparse, &overhangs, &object.heights, middle, how)
+}
+
+/// Branches in `outlines`, given layer by layer from the bed up, that hold
+/// up what `unheld` names on each; `heights` are the layers' in mm. Each
+/// path ends at the junction or wall it grows from
+/// (`Generator::generateTreesforSupport`).
+pub fn branches_under(
+    outlines: &[Vec<ExPolygon>],
+    unheld: &[Vec<ExPolygon>],
+    heights: &[f64],
+    how: LightningHow,
+) -> Result<Vec<Vec<Vec<Point2>>>, ClipError> {
+    grown(outlines, unheld, heights, Point2::default(), how)
+}
+
+/// The branches of [`trees`], what is not held up once found.
+fn grown(
+    areas: &[Vec<ExPolygon>],
+    overhangs: &[Vec<ExPolygon>],
+    heights: &[f64],
+    middle: Point2,
+    how: LightningHow,
+) -> Result<Vec<Paths>, ClipError> {
+    let count = areas.len();
+    let of = |layer: usize, share: f64| (heights[layer] * edge_geom::UNITS_PER_MM * share) as Coord;
     let mut out = vec![Vec::new(); count];
     let mut forest = Forest::default();
-    let mut below = (count.checked_sub(1)).map(|top| Outlines::new(&object.sparse[top], middle));
+    let mut below = (count.checked_sub(1)).map(|top| Outlines::new(&areas[top], middle));
     for layer in (0..count).rev() {
         let outlines = below.take().expect("there is a layer");
         let handed = forest.roots.clone();
@@ -1122,7 +1148,7 @@ fn trees(object: &LightningObject, how: LightningHow) -> Result<Vec<Paths>, Clip
         forest.reconnect(&handed, &outlines, how.radius, beside);
         out[layer] = forest.paths();
         if layer > 0 {
-            let next = Outlines::new(&object.sparse[layer - 1], middle);
+            let next = Outlines::new(&areas[layer - 1], middle);
             forest = forest.below(&next, of(layer, how.prune), of(layer, how.straighten));
             below = Some(next);
         }

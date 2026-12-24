@@ -1580,7 +1580,6 @@ fn support_keys() -> &'static BTreeSet<String> {
         let asked = [
             ("bridge_no_support", "1"),
             ("independent_support_layer_height", "1"),
-            ("support_base_pattern", "honeycomb"),
         ];
         let not_done = |key: &str| {
             (asked.iter().filter(|(own, _)| *own == key)).any(|(key, value)| {
@@ -3039,6 +3038,7 @@ pub(crate) mod tests {
                 ("seam_position", "back"),
                 ("raft_layers", "2"),
                 ("support_base_pattern", "honeycomb"),
+                ("bridge_no_support", "1"),
                 ("travel_speed", "50"),
             ],
             &[("brim_width", "9")],
@@ -3049,9 +3049,10 @@ pub(crate) mod tests {
         let gaps = noted.gaps();
         assert!(
             gaps.iter()
-                .any(|gap| gap.starts_with("support_base_pattern: set on object \"second\"")),
+                .any(|gap| gap.starts_with("bridge_no_support: set on object \"second\"")),
             "{gaps:?}"
         );
+        assert!(!(gaps.iter()).any(|gap| gap.starts_with("support_base_pattern")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("seam_position")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("raft_layers")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("travel_speed")));

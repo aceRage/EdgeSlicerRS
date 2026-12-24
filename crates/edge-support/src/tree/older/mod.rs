@@ -23,7 +23,7 @@ mod tests;
 
 use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
-use edge_geom::{ExPolygon, scaled};
+use edge_geom::{ExPolygon, Point2, scaled};
 use rayon::prelude::*;
 
 use super::geometry::{offset, offset2, union};
@@ -100,9 +100,16 @@ pub(crate) fn build(
         Pattern::Hollow => Filled::Nothing,
         Pattern::Default if style == OlderTree::Hybrid => Filled::Wide,
         Pattern::Default => Filled::Nothing,
-        Pattern::Lines => Filled::All,
+        // The branches alone make sure that nothing of a body is let down.
+        Pattern::Lightning => Filled::Nothing,
+        Pattern::Lines | Pattern::Grid | Pattern::Honeycomb => Filled::All,
     };
-    if filled == Filled::Nothing {
+    let lightning = settings.base_pattern == Pattern::Lightning;
+    let branches = match lightning {
+        true => branches(job, &rules, &drawn)?,
+        false => vec![Vec::new(); drawn.len()],
+    };
+    if filled == Filled::Nothing && !lightning {
         draw::hold_holes(&mut drawn, rules.line_width)?;
     }
     let covers = match claims.settings.iter().any(|own| own.ironing.is_some()) {
@@ -131,8 +138,14 @@ pub(crate) fn build(
         filled,
         covers: &covers,
         turns: &turns,
+        branches: &branches,
     };
-    let slabs = folded(job, claims, &mut drawn)?;
+    // Lightning grows in the layers as they are
+    // (`fold_base_areas_multi_diameter`).
+    let slabs = match lightning {
+        true => None,
+        false => folded(job, claims, &mut drawn)?,
+    };
     let paths: Vec<Vec<ExtrusionPath>> = (drawn.par_iter().enumerate())
         .map(|(layer, drawn)| {
             let slab = slabs.as_ref().map(|slabs| &slabs[layer]);
@@ -262,6 +275,9 @@ fn gap_layers(job: &Job<'_>) -> usize {
         .max(0.0) as usize
 }
 
+/// The shortest piece of a lightning branch that is laid, in units: 1 mm.
+const LEAST_BRANCH: f64 = 1_000_000.0;
+
 /// Which islands of a support's body have lines within their walls.
 #[derive(Clone, Copy, PartialEq)]
 enum Filled {
@@ -278,6 +294,63 @@ struct Plan<'a> {
     covers: &'a [Vec<ExPolygon>],
     /// How many layers with roofs are under each, and with floors.
     turns: &'a [(usize, usize)],
+    /// Each layer's branches within its bodies, where they are filled with
+    /// such.
+    branches: &'a [Vec<Vec<Point2>>],
+}
+
+/// Branches in the bodies that hold up what lies over them: the dense
+/// layers, and bodies that end or draw in (`draw_circles`,
+/// "with_lightning_infill"). The topmost layer has none, nor the first.
+fn branches(
+    job: &Job<'_>,
+    rules: &Rules,
+    drawn: &[Drawn],
+) -> Result<Vec<Vec<Vec<Point2>>>, SupportError> {
+    let settings = job.settings;
+    let bodies = |drawn: &Drawn| -> Vec<ExPolygon> {
+        drawn.base.iter().map(|body| body.area.clone()).collect()
+    };
+    let line = settings.flow(job.layer_height, false)?;
+    let inset = -scaled(2.0 * line.width);
+    let laid: Vec<usize> = (0..drawn.len())
+        .filter(|&layer| {
+            let own = &drawn[layer];
+            !(own.base.is_empty()
+                && own.roofs.is_empty()
+                && own.lowest_roofs.is_empty()
+                && own.floors.is_empty())
+        })
+        .collect();
+    let (mut own, mut outlines, mut unheld) = (Vec::new(), Vec::new(), Vec::new());
+    for pair in laid.windows(2) {
+        let (lower, upper) = (pair[0], pair[1]);
+        if lower == 0 {
+            continue;
+        }
+        let outline = bodies(&drawn[lower]);
+        let within = offset(&outline, inset, Join::MITER)?;
+        unheld.push(super::diff(&within, &bodies(&drawn[upper]))?);
+        outlines.push(outline);
+        own.push(lower);
+    }
+    // Twice as dense as lines would be, and never sparser than 15 %
+    // (Generator.cpp).
+    let density = (2.0 * line.spacing / (line.spacing + settings.base_spacing)).clamp(0.15, 1.0);
+    let how = edge_infill::LightningHow {
+        radius: (scaled(settings.sparse_infill_width()) as f64 / density) as i64,
+        // Tangents of 45 degrees.
+        overhang: 1.0,
+        prune: 1.0,
+        straighten: 1.0,
+    };
+    let heights: Vec<f64> = own.iter().map(|&layer| rules.heights[layer]).collect();
+    let mut out = vec![Vec::new(); drawn.len()];
+    let grown = edge_infill::branches_under(&outlines, &unheld, &heights, how)?;
+    for (layer, branches) in own.into_iter().zip(grown) {
+        out[layer] = branches;
+    }
+    Ok(out)
 }
 
 /// One layer's lines. `layer` is the part's.
@@ -315,7 +388,7 @@ fn toolpaths(
                     &mut out,
                 )?;
             } else if filled == Filled::All || (filled == Filled::Wide && body.wide) {
-                infilled(own, settings, &flow, &mut out)?;
+                infilled(own, settings, job.open(&flow)?, &flow, &mut out)?;
             } else {
                 let double_over = if body.leans && settings.tree_wall_count == 0 {
                     0.0
@@ -323,6 +396,19 @@ fn toolpaths(
                     settings.double_wall_over()
                 };
                 paths::walls(own, &flow, double_over, true, &mut out)?;
+                let branches = &plan.branches[layer];
+                if !branches.is_empty() {
+                    let within = offset(own, -flow.scaled_spacing(), Join::MITER)?;
+                    let mut pieces = edge_clip::clip_lines(branches, &within)?;
+                    pieces.retain(|piece| super::geometry::polyline_length(piece) >= LEAST_BRANCH);
+                    out.extend(pieces.into_iter().map(|points| ExtrusionPath {
+                        points,
+                        role: Role::Support,
+                        flow,
+                        in_turn: false,
+                        part: 0,
+                    }));
+                }
             }
         }
         line.ask(&mut out[from..]);
@@ -399,15 +485,15 @@ fn toolpaths(
     Ok(out)
 }
 
-/// A body with lines in it (`make_perimeter_and_infill`): as many walls as
+/// A body with lines `spacing` mm apart in it (`make_perimeter_and_infill`): as many walls as
 /// are set, or none but where it is too thin to stand without.
 fn infilled(
     area: &[ExPolygon],
     settings: &SupportSettings,
+    spacing: f64,
     flow: &Flow,
     out: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
-    let spacing = flow.spacing + settings.base_spacing;
     let thin = || -> Result<bool, SupportError> {
         Ok(offset(area, -scaled(spacing * 1.5), Join::MITER)?.is_empty())
     };
@@ -424,11 +510,7 @@ fn infilled(
         outlines(&wall, flow, Role::Support, out);
     }
     let within = offset(area, -step * walls as i64, Join::Square)?;
-    let laid = if settings.tree_wall_count == 0 {
-        Laid::Base
-    } else {
-        Laid::Swept
-    };
+    let laid = settings.body_laid(Laid::Swept);
     fill(
         &within,
         spacing,

@@ -54,6 +54,8 @@ pub(crate) struct TreeConfig {
     pub minimum_roof_area: f64,
     /// `support_line_width` as a spacing, and the roof's.
     pub line_spacing: Coord,
+    /// The body is filled with honeycomb, on whose lines tips are set too.
+    pub honeycomb: bool,
     pub roof_line_spacing: Coord,
 }
 
@@ -136,6 +138,7 @@ impl TreeConfig {
             roof_line_distance: scaled(s.top_gap()) + roof_line_width,
             minimum_roof_area: (scaled(1.0) as f64).powi(2),
             line_spacing: flow.scaled_spacing(),
+            honeycomb: s.base_pattern == crate::settings::Pattern::Honeycomb,
             roof_line_spacing: flow.scaled_spacing(),
         })
     }
