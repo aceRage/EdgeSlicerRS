@@ -196,7 +196,7 @@ pub fn offset(
     if delta == 0 {
         return union_ex(regions);
     }
-    grown(regions, delta, join, false)
+    grown(regions, delta as f64, join, false)
 }
 
 /// [`offset`], keeping points that lie in line with their neighbours
@@ -211,14 +211,14 @@ pub fn offset_keeping_points(
     if delta == 0 {
         return union_ex(regions);
     }
-    grown(regions, delta, join, true)
+    grown(regions, delta as f64, join, true)
 }
 
 /// Every ring moved by `delta` ([`grow::moved`]) and what comes of them
 /// united where they wind positively.
 fn grown(
     regions: &[ExPolygon],
-    delta: Coord,
+    delta: f64,
     join: Join,
     keep_collinear: bool,
 ) -> Result<Vec<ExPolygon>, ClipError> {
@@ -231,9 +231,32 @@ fn grown(
     };
     let mut clipper = Clipper64::new();
     clipper.set_preserve_collinear(keep_collinear);
-    clipper.add_subject(&grow::moved(&paths(rings(regions)), delta as f64, corner));
+    clipper.add_subject(&grow::moved(&paths(rings(regions)), delta, corner));
     let (tree, _open) = clipper.execute_tree(ClipType::Union, FillRule::Positive)?;
     Ok(regions_of(&tree))
+}
+
+/// [`offset`] by a distance that need not be a whole number of units: half
+/// an odd one, where the reference halves a width as a float.
+pub fn offset_by(
+    regions: &[ExPolygon],
+    delta: f64,
+    join: Join,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    if delta == 0.0 {
+        return union_ex(regions);
+    }
+    grown(regions, delta, join, false)
+}
+
+/// [`offset2`] by distances as [`offset_by`] takes them.
+pub fn offset2_by(
+    regions: &[ExPolygon],
+    first: f64,
+    second: f64,
+    join: Join,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    offset_by(&offset_by(regions, first, join)?, second, join)
 }
 
 /// Two offsets in a row. Shrinking then growing by less removes whatever

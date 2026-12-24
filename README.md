@@ -3859,6 +3859,12 @@ the U1 took 1986.6 mm of filament for its grid against the reference's 1974.5,
 and takes 1974.2 now. What the clipping rounds itself is still a unit
 (nanometre) off here and there: two of that cylinder's 127 layers join a line
 otherwise. The ground round open lines is clipper2-rs's.
+A line's width and spacing are counted in whole nanometres as the reference
+counts them, in floats and with what is over dropped (0.42 mm is 419999), and
+the walls are moved in by halves of those. That settles the same ties: with
+`enable_arc_fitting`, where the outline is thinned only after the walls, the
+cylinder's grid differed on 98 of 127 layers on the Centauri Carbon and does
+on 11 now (102 and 7 on the U1).
 
 Supports are a first working version, not a port: the gap a normal support
 keeps from a square corner is square (the reference cuts the corner off),

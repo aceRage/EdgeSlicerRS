@@ -1120,7 +1120,7 @@ pub fn fill_within(
                 // (FillBase.cpp `extended_object_bounding_box`).
                 if let Some((low, high)) = frame.bounds.filter(|_| consistent) {
                     let widest = (high.x - low.x).max(high.y - low.y) as f64;
-                    let row = scaled(spacing) as f64;
+                    let row = whole_pitch(&flow, spacing);
                     first -= (0.5 * widest * std::f64::consts::SQRT_2 / row).ceil() * row;
                 }
                 // With no join allowed at all each line ends on the outline
@@ -1138,7 +1138,7 @@ pub fn fill_within(
                 for points in lines::paths_turned(
                     &outer,
                     &inner,
-                    scaled(spacing) as f64,
+                    whole_pitch(&flow, spacing),
                     first,
                     angles[0],
                     max_link,
@@ -1739,7 +1739,7 @@ pub fn fill_within(
                     )
                 };
                 let made = exact.unwrap_or_else(|| {
-                    lines::rows_in_order(&inside, scaled(spacing) as f64, &rows, angles)
+                    lines::rows_in_order(&inside, whole_pitch(&flow, spacing), &rows, angles)
                 });
                 let made = if params.side_by_side > 1
                     && matches!(
@@ -1821,7 +1821,7 @@ pub fn fill_within(
                 } else {
                     unlimited
                 };
-                let (mut pitch, mut flow) = (scaled(spacing) as f64, flow);
+                let (mut pitch, mut flow) = (whole_pitch(&flow, spacing), flow);
                 // Lines laid thinner than solid keep their width and
                 // are that much further apart, the distance cut to a
                 // whole number of units as FillRectilinear.cpp
@@ -2557,6 +2557,17 @@ fn along_source(source: &[Point2], pieces: &mut Vec<Vec<Point2>>) {
         .collect();
     placed.sort_by(|(a, _), (b, _)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     pieces.extend(placed.into_iter().map(|(_, piece)| piece));
+}
+
+/// How far apart solid lines `spacing` mm apart are in whole units, what is
+/// over one dropped (`coord_t(scale_(this->spacing))`). An area cut to a
+/// whole number of spacings holds one line more or less by it.
+fn whole_pitch(flow: &Flow, spacing: f64) -> f64 {
+    if spacing == flow.spacing {
+        flow.scaled_spacing() as f64
+    } else {
+        (spacing * edge_geom::UNITS_PER_MM).trunc()
+    }
 }
 
 fn fitted_pitch(width: f64, pitch: f64) -> f64 {
@@ -4254,7 +4265,7 @@ mod tests {
             area: ExPolygon {
                 contour: Polygon {
                     points: {
-                        let high = 20.0 * base.solid.spacing + extra;
+                        let high = edge_geom::unscaled(20 * base.solid.scaled_spacing()) + extra;
                         [(0.0, 0.0), (10.0, 0.0), (10.0, high), (0.0, high)]
                             .map(|(x, y)| Point2::from_mm(x, y))
                             .to_vec()
@@ -5000,7 +5011,8 @@ mod tests {
             .collect();
         across.sort_by(f64::total_cmp);
         let (first, last) = (across[0], across[across.len() - 1]);
-        assert!(((high - low) / 1e6 / spacing).fract() < 1e-3);
+        let count = (high - low) / 1e6 / spacing;
+        assert!((count - count.round()).abs() < 1e-3, "{count}");
         assert!(
             (first - (low / 1e6 + 0.5 * spacing)).abs() < 1e-3,
             "{first}"

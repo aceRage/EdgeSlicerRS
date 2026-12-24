@@ -2710,24 +2710,18 @@ mod tests {
         // grid, half of each for a gyroid.
         let grid = read(r#"{"sparse_infill_pattern": "grid"}"#);
         let (clearance, least) = grid.combination_clearance(0.2).unwrap();
-        assert_eq!(clearance, edge_geom::scaled(0.5 * 0.45 + 1.5 * 0.45));
+        assert_eq!(clearance, 2 * 449_999);
         assert!(least > 0.0);
         let gyroid = read(r#"{"sparse_infill_pattern": "gyroid"}"#);
-        assert_eq!(
-            gyroid.combination_clearance(0.2).unwrap().0,
-            edge_geom::scaled(0.45)
-        );
+        assert_eq!(gyroid.combination_clearance(0.2).unwrap().0, 449_999);
         // By the solid fill's pattern where that is what is laid thick.
-        for (pattern, off) in [("monotonic", 0.9), ("monotonicline", 0.45)] {
+        for (pattern, off) in [("monotonic", 2 * 449_999), ("monotonicline", 449_999)] {
             let solid = read(&format!(
                 r#"{{"sparse_infill_pattern": "gyroid", "infill_combination": "1",
                     "sparse_infill_density": "100%",
                     "internal_solid_infill_pattern": "{pattern}"}}"#
             ));
-            assert_eq!(
-                solid.combination_clearance(0.2).unwrap().0,
-                edge_geom::scaled(off)
-            );
+            assert_eq!(solid.combination_clearance(0.2).unwrap().0, off);
         }
     }
 
@@ -3095,13 +3089,16 @@ mod tests {
                 "outer_wall_line_width": "0.42", "inner_wall_line_width": "0.45"}"#,
         )
         .unwrap();
-        assert_eq!(walls.shells(0.2).unwrap().second_bridge, Some(1_320_000));
+        assert_eq!(
+            walls.shells(0.2).unwrap().second_bridge,
+            Some(419_999 + 2 * 449_999)
+        );
         let none = read(
             r#"{"enable_extra_bridge_layer": "apply_to_all", "wall_loops": "0",
                 "outer_wall_line_width": "0.42"}"#,
         )
         .unwrap();
-        assert_eq!(none.shells(0.2).unwrap().second_bridge, Some(420_000));
+        assert_eq!(none.shells(0.2).unwrap().second_bridge, Some(419_999));
     }
 
     #[test]
