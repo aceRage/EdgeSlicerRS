@@ -3962,6 +3962,7 @@ impl Writer<'_> {
                     // WipeTower2.cpp `toolchange_Unload`).
                     if index == 0 {
                         let first = enter.first().copied().unwrap_or(line.points[0]);
+                        self.leave_for_tower(first, s.hop_to_tower)?;
                         self.tower_route(first, self.state.position)?;
                         for point in enter {
                             self.travel(*point, false, None)?;
@@ -4046,7 +4047,9 @@ impl Writer<'_> {
             // aceRage/EdgeSlicer#1117).
             None => {
                 if let Some(over) = over.filter(|_| self.state.primed && !in_place) {
-                    self.tower_route(enter.first().copied().unwrap_or(over), self.state.position)?;
+                    let first = enter.first().copied().unwrap_or(over);
+                    self.leave_for_tower(first, s.hop_to_tower)?;
+                    self.tower_route(first, self.state.position)?;
                     for point in enter {
                         self.travel(*point, false, None)?;
                     }
@@ -4198,6 +4201,9 @@ impl Writer<'_> {
             }
             None => {
                 self.pass_unloads();
+                // Lifted whatever `z_hop_when_prime` says (GCode.cpp
+                // `append_tcr2`, `is_final_purge`).
+                self.leave_for_tower(purge.start, true)?;
                 self.tower_route(purge.start, self.state.position)?;
                 self.travel(purge.start, false, None)?;
                 self.prime()?;
@@ -6932,6 +6938,7 @@ impl Writer<'_> {
         low: Option<f64>,
     ) -> io::Result<()> {
         if let Some(gap) = enter.first().filter(|_| enter.len() > usize::from(rammed)) {
+            self.leave_for_tower(*gap, self.settings.hop_to_tower)?;
             self.tower_route(*gap, self.state.position)?;
             self.travel(*gap, false, None)?;
         }
@@ -6973,6 +6980,7 @@ impl Writer<'_> {
         let at = (self.state.position).filter(|_| way != TowerWay::Onto && lowering.is_none());
         let Some(at) = at else {
             if way == TowerWay::Onto {
+                self.leave_for_tower(to, s.hop_to_tower)?;
                 self.tower_route(to, self.state.position)?;
             }
             self.travel(to, false, Some(role))?;
@@ -9366,17 +9374,46 @@ impl Writer<'_> {
         self.state.summary.retractions += 1;
 
         if self.lifts(layer_change) {
-            self.state.pending_lift = Some(match s.lift {
-                // In spiral vase mode the nozzle goes straight up at once
-                // (GCodeWriter.cpp `lift`, `spiral_vase`).
-                // And in a pass, where a ramp or a spiral would swing out
-                // below the copy beside.
-                _ if s.spiral.is_some() || self.in_pass() => Lift::Normal,
-                Lift::Auto if layer_change => Lift::Spiral,
-                Lift::Auto => Lift::Slope,
-                chosen => chosen,
-            });
+            self.state.pending_lift = Some(self.lift_kind(layer_change));
         }
+        Ok(())
+    }
+
+    /// How the nozzle goes up before a travel; `turning` where one that is
+    /// left to the slicer goes round and up on the spot.
+    fn lift_kind(&self, turning: bool) -> Lift {
+        let s = self.settings;
+        match s.lift {
+            // In spiral vase mode the nozzle goes straight up at once
+            // (GCodeWriter.cpp `lift`, `spiral_vase`).
+            // And in a pass, where a ramp or a spiral would swing out
+            // below the copy beside.
+            _ if s.spiral.is_some() || self.in_pass() => Lift::Normal,
+            Lift::Auto if turning => Lift::Spiral,
+            Lift::Auto => Lift::Slope,
+            chosen => chosen,
+        }
+    }
+
+    /// Before the nozzle leaves for the reference's own prime tower, to
+    /// `to` (GCode.cpp `append_tcr2`, `travel_to_tower_now`). Where it
+    /// `hops` (`z_hop_when_prime`) the filament is pulled back however short the way,
+    /// and an "Auto" lift goes round and up on the spot. Without, it is a
+    /// travel like any other: no lift for a short one, and a ramp for an
+    /// "Auto" one, first thing on a layer too, where the lift the layer's
+    /// change asked for is let go (`unlift`).
+    fn leave_for_tower(&mut self, to: Point2, hops: bool) -> io::Result<()> {
+        let s = self.settings;
+        if s.bambu_tower || !self.state.primed {
+            return Ok(());
+        }
+        if hops {
+            self.retract(false)?;
+        }
+        let far = (self.state.position)
+            .is_none_or(|from| distance(from, to) > s.retraction_minimum_travel);
+        self.state.pending_lift = (self.state.retracted && (hops || far) && self.lifts(false))
+            .then(|| self.lift_kind(hops));
         Ok(())
     }
 

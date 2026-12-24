@@ -585,6 +585,10 @@ pub struct PrintSettings {
     /// first thing on a layer (GCode.cpp `append_tcr2`,
     /// `should_travel_to_tower`).
     pub change_on_tower: bool,
+    /// The nozzle is lifted on its way to the reference's own prime tower
+    /// however near it is, and the filament pulled back
+    /// (`z_hop_when_prime`; GCode.cpp `append_tcr2`).
+    pub hop_to_tower: bool,
     /// A new tool's temperature is waited for beside the prime tower, not
     /// at the change (`wait_for_temp_on_wipe_tower`; WipeTower2.cpp
     /// `wait_for_temp_enabled`): never with one nozzle for all, nor on
@@ -1008,6 +1012,7 @@ impl Default for PrintSettings {
             tool_change_temperature_wait: true,
             single_nozzle: true,
             change_on_tower: false,
+            hop_to_tower: true,
             wait_at_tower: false,
             elegoo: false,
             prime_tower: false,
@@ -2216,6 +2221,7 @@ impl PrintSettings {
             single_nozzle: settings
                 .flag("single_extruder_multi_material")?
                 .unwrap_or(defaults.single_nozzle),
+            hop_to_tower: flag("z_hop_when_prime", defaults.hop_to_tower)?,
             change_on_tower: settings
                 .flag("tool_change_on_wipe_tower")?
                 .unwrap_or(defaults.change_on_tower),

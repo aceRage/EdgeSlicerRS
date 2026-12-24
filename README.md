@@ -1675,7 +1675,13 @@ Known gap: typed settings (values are text until a stage needs them).
     is held to `machine_max_speed_z`, worked out from the coordinates as
     written, and every step of a spiral has the one speed), after every
     line or only off top surfaces, on the first layer or both
-    (`retract_lift_enforce`). With `reduce_infill_retraction_mode` a move to a fill line goes unretracted
+    (`retract_lift_enforce`). To the reference's own prime tower the
+    nozzle is lifted, and the filament pulled back, however near it is,
+    an "Auto" lift turning on the spot (`z_hop_when_prime`; off on the
+    U1, where that way is a travel like any other). The very first such
+    move goes across before it goes up: from where the start G-code left
+    the nozzle no height is known, and there the reference goes to the
+    lift's height first, which may be down. With `reduce_infill_retraction_mode` a move to a fill line goes unretracted
     when it stays inside one piece of the layer that is neither a top
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
@@ -7027,8 +7033,7 @@ plan takes.) So the machines do the same, and what differs is counting:
   filament 1's High Flow rate: 19 s over seven changes on an H2D.
 
 What is left of the motion: walls slowed to cool are 1 to 6 % slower here
-(above), the tower has a lift more at some changes on the U1 and fewer on
-the others, and sparse infill is gone round in another order (1 to 2 s).
+(above), and sparse infill is gone round in another order (1 to 2 s).
 
 ## Licence
 
