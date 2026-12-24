@@ -1897,7 +1897,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let keeps_fill = !asks.fills;
                 let by_nozzle = regions.by_nozzle();
                 // How wide each colour has to be for its walls, the part's
-                // own as 0; nothing where all have the plate's.
+                // own as 0.
                 let mut least: std::collections::BTreeMap<usize, edge_paint::Least> =
                     Default::default();
                 let under_keys: std::collections::BTreeSet<usize> = under.keys().copied().collect();
@@ -1906,6 +1906,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     usize,
                     std::collections::BTreeSet<usize>,
                 > = Default::default();
+                // The colours that print as what they are laid over does.
+                let mut same = colours.clone();
                 let mut becomes = crate::paint::Becomes::new();
                 for (under, own_sparse) in under {
                     for &colour in &colours {
@@ -1918,9 +1920,10 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         if key != colour {
                             becomes.insert((under, colour), key);
                         }
-                        if by_nozzle {
-                            laid_in.entry(colour).or_default().insert(key);
+                        if key != under {
+                            same.remove(&colour);
                         }
+                        laid_in.entry(colour).or_default().insert(key);
                     }
                 }
                 // A colour from a nozzle of another size, or with settings
@@ -1981,25 +1984,24 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             .collect::<Result<_, Failure>>()?,
                         ..of_all.paint
                     };
-                    for (colour, keys) in laid_in.iter().chain([(&0, &under_keys)]) {
-                        let narrowest = (keys.iter())
-                            .map(|key| walls_of(regions, plate_settings, *key, layer_height))
-                            .map(|walls| Ok(crate::paint::narrowest(&walls?.1)?))
-                            .collect::<Result<Vec<_>, Failure>>()?;
-                        let widest =
-                            (narrowest.into_iter().flatten()).max_by_key(|least| least.width);
-                        if let Some(narrowest) = widest {
-                            least.insert(*colour, narrowest);
-                        }
+                }
+                for (colour, keys) in laid_in.iter().chain([(&0, &under_keys)]) {
+                    let narrowest = (keys.iter())
+                        .map(|key| walls_of(regions, plate_settings, *key, layer_height))
+                        .map(|walls| Ok(crate::paint::narrowest(&walls?.1)?))
+                        .collect::<Result<Vec<_>, Failure>>()?;
+                    let widest = (narrowest.into_iter().flatten()).max_by_key(|least| least.width);
+                    if let Some(narrowest) = widest {
+                        least.insert(*colour, narrowest);
                     }
                 }
-                weighed.push((from, becomes, paint, least));
+                weighed.push((from, becomes, paint, least, same, laid_in));
             }
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
                 .zip(&weighed)
-                .map(|(object, (from, _, paint, least))| {
+                .map(|(object, (from, _, paint, least, same, laid_in))| {
                     let own =
                         crate::paint::outlines(object, &planes, scaled(closing_radius), *from)
                             .map_err(|e| e.to_string())?;
@@ -2027,8 +2029,23 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     };
                     let mut shares = edge_paint::segment(&outlines, &planes, &z, &facets, &paint)
                         .map_err(|e| e.to_string())?;
+                    // The parts that print as a colour does by themselves.
+                    let beside = |layer: usize, colour: usize| {
+                        let (layer, keys) = (&layers[layer], laid_in.get(&colour));
+                        let keys = |key: &usize| keys.is_some_and(|keys| keys.contains(key));
+                        if layer.by_filament.is_empty() {
+                            return if keys(&base) {
+                                layer.regions.clone()
+                            } else {
+                                Vec::new()
+                            };
+                        }
+                        (layer.by_filament.iter().filter(|(key, _)| keys(key)))
+                            .flat_map(|(_, area)| area.iter().cloned())
+                            .collect()
+                    };
                     let refitted = !least.is_empty()
-                        && edge_paint::refit(&outlines, &mut shares, least)
+                        && edge_paint::refit(&outlines, &mut shares, least, same, &beside)
                             .map_err(|e| e.to_string())?;
                     Ok(((shares, refitted), own))
                 })
