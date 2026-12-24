@@ -100,6 +100,10 @@ pub struct Job {
     /// Where the grouping decides which filaments print at High Flow, the
     /// settings for that; `settings` are then Standard flow's.
     pub(crate) high_flow: Option<crate::by_flow::HighFlow>,
+    /// Only to see what the settings do ([`crate::followed`]): what is
+    /// refused for what stands on the plate, or for the nozzle or filament
+    /// that prints it (`crate::refusal`), says nothing of them.
+    pub(crate) trial: bool,
 }
 
 /// Each filament's flow (`filament_volume_type`): as set by hand, else on
@@ -748,6 +752,7 @@ fn prepare_at(
         calibration: overrides.calibration.clone(),
         tools,
         high_flow: None,
+        trial: false,
     })
 }
 

@@ -1393,8 +1393,10 @@ fn a_missing_filaments_supports_are_laid_by_the_first_ones_nozzle() {
         assert!(lines(missing) == lines(had), "{missing}: the files differ");
     };
     for keys in [
-        r#""support_filament": "N""#,
-        r#""support_interface_filament": "N""#,
+        // With the other left open any nozzle might print it, which the
+        // finer cannot at this width (edge-engine `refusal`).
+        r#""support_filament": "N", "support_interface_filament": "1""#,
+        r#""support_filament": "1", "support_interface_filament": "N""#,
     ] {
         for raft in ["0", "3"] {
             let set = format!(

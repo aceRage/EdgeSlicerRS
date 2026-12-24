@@ -1017,3 +1017,8 @@ Filament 2
 First filament at the bottom
 First filament at the top
 The number of the filament of each layer in turn, such as 1112. Numbers of two digits go in brackets; a comma starts the order of the next wall.
+# Why "Slice" is held back (settings.rs `without_flow`).
+Flow ratio is 0%, resulting in zero extrusion and no valid toolpath. 	GUI/Plater.cpp:493
+Filament(s):	GUI/Plater.cpp:495
+Please set the flow ratio to a value greater than 0.	GUI/Plater.cpp:504
+unknown	GUI/Plater.cpp:364

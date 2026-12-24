@@ -66,6 +66,7 @@ mod priming;
 mod printable;
 pub mod pushfit;
 mod rack;
+mod refusal;
 mod regions;
 mod resin_rim;
 mod scene;
@@ -136,6 +137,7 @@ pub use nozzle_process::{
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
+pub use refusal::{BadLine, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
 pub use toolpath::{Feature, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};

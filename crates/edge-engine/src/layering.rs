@@ -111,6 +111,26 @@ fn object_settings(plate: &Settings, own: &[(String, String)]) -> Settings {
     settings
 }
 
+/// The same with the width of its supports' lines from the nozzle they print
+/// from ([`crate::regions::support_width`]), and its layer height.
+pub(crate) fn with_own(
+    plate: &Settings,
+    support_widths: &[String],
+    own: Option<&crate::OwnObject>,
+    layer_height: f64,
+) -> (Settings, f64) {
+    let set = own.map_or(&[][..], |own| own.settings.as_slice());
+    let mut settings = object_settings(plate, set);
+    let mut widths = BTreeMap::new();
+    crate::regions::support_width(plate, support_widths, own, &mut widths);
+    for (key, width) in widths {
+        settings.insert(key, Value::One(width));
+    }
+    let theirs = set.iter().find(|(key, _)| key == "layer_height");
+    let theirs = theirs.and_then(|(_, value)| value.trim().parse().ok());
+    (settings, theirs.unwrap_or(layer_height))
+}
+
 /// A height range: bottom and top in the object's own heights, and what
 /// it sets.
 type RangeOf<'a> = (f64, f64, &'a [(String, String)]);
@@ -598,10 +618,35 @@ pub(crate) fn settle(
     Ok(layering)
 }
 
+/// Refuses an object higher than the printer prints ([`crate::refusal`]):
+/// `lifts` is how high each one's raft is, `up` how much larger each is made
+/// for what its plastic shrinks and `name` what it is called. A printer that
+/// says nothing of its height has no limit.
+pub(crate) fn check_heights(
+    plate: &PlateLayers<'_>,
+    own: &[crate::OwnObject],
+    lifts: &[f64],
+    up: f64,
+    name: impl Fn(usize) -> String,
+) -> Result<(), Failure> {
+    let Some(limit) = plate.settings.float("printable_height")? else {
+        return Ok(());
+    };
+    for (place, height) in plate.heights.iter().enumerate() {
+        let theirs = own.iter().find(|own| own.object == place);
+        let object = read_object(plate, theirs, *height)?;
+        let layers = layering::object_layers(&object.params, &object.profile, object.precise_z);
+        let lift = lifts.get(place).copied().unwrap_or(0.0);
+        let bare = ((up - 1.0).abs() > f64::EPSILON).then(|| lift + height / up);
+        crate::refusal::check_height(&name(place), &layers, lift, bare, limit)?;
+    }
+    Ok(())
+}
+
 /// Whether the plate has a prime tower, going by its settings (Print.cpp
 /// `has_wipe_tower`). With one filament alone there is one for the time its
 /// loops take too (`edge_tower::TowerSettings::time_loops`).
-fn has_tower(settings: &Settings) -> Result<bool, Failure> {
+pub(crate) fn has_tower(settings: &Settings) -> Result<bool, Failure> {
     let timed = || edge_tower::TowerSettings::from_settings(settings, 0).map(|own| own.time_loops);
     Ok(settings.flag("enable_prime_tower")? == Some(true)
         && (settings.text("timelapse_type") == Some("1")

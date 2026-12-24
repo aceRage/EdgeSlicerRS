@@ -95,7 +95,7 @@ impl std::fmt::Display for Warning {
 }
 
 /// `text` with its `%1%` and on filled in.
-fn fill(text: &str, with: &[&str]) -> String {
+pub(crate) fn fill(text: &str, with: &[&str]) -> String {
     (with.iter().enumerate()).fold(text.to_owned(), |text, (at, with)| {
         text.replace(&format!("%{}%", at + 1), with)
     })

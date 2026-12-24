@@ -1051,6 +1051,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         calibration,
         tools: put_on_tools,
         high_flow,
+        trial,
     } = job;
     let names = crate::Names::new(put_on_tools.as_deref());
     let (mut bodies, mut objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
@@ -1086,6 +1087,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .for_each(|settings| settings.retain(|(key, _)| key != "override_paint"));
     }
     let (mut min, mut max) = loaded.bounds;
+    crate::refusal::check_values(&settings, &own, layer_height, first_layer_height)?;
 
     // Everything is made larger by what its plastic shrinks, before anything
     // is measured or cut.
@@ -1496,6 +1498,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             walls: wall_filaments(&settings, &own, &bodies, &painted),
         }
     };
+    // A filament only changed to on the way prints too.
+    let changed_to = (custom_gcode.iter().flat_map(|own| &own.items))
+        .filter(|item| item.kind == edge_3mf::CustomKind::ToolChange)
+        .filter_map(|item| usize::try_from(item.extruder).ok());
+    if !trial {
+        let printing = on_plate.used.iter().copied().chain(changed_to);
+        crate::refusal::check_flow_ratios(&settings, printing, names)?;
+    }
     let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
     let nozzles = crate::nozzle_process::filament_overrides(&settings)?.unwrap_or_default();
     let support_widths = match two_nozzles {
@@ -1510,18 +1520,76 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect()
         })
         .collect();
-    let mut layering = crate::layering::settle(
-        &crate::layering::PlateLayers {
-            settings: &settings,
+    let plate_layers = crate::layering::PlateLayers {
+        settings: &settings,
+        layer_height,
+        first_layer_height,
+        heights: &object_heights,
+        nozzles: &nozzles,
+        walls: &walls_in,
+        support_widths: support_widths.unwrap_or_default(),
+    };
+    // Whether the printer is high enough, before anything is cut. A bare
+    // model is one object.
+    let bare_height = [f64::from(max[2] - min[2])];
+    let named = each_with_own(objects.len(), &own, &instance_labels);
+    if !trial {
+        crate::layering::check_heights(
+            &crate::layering::PlateLayers {
+                heights: match object_heights.is_empty() {
+                    true => &bare_height,
+                    false => &object_heights,
+                },
+                ..plate_layers
+            },
+            &own,
+            &lifts,
+            stretch.as_ref().map_or(1.0, |stretch| stretch.up),
+            |place| (named.get(place)).map_or_else(String::new, |(name, _)| name.clone()),
+        )?;
+    }
+    // The general width and the supports', each object's against the finest
+    // nozzle that prints any of it; those of its regions once it is cut.
+    let nozzle_of = |filament: usize| {
+        let nozzles = crate::nozzle_process::nozzles_of(&settings, &[filament]).ok()?;
+        nozzles.first().map(|(_, diameter)| *diameter)
+    };
+    let looked_at = if trial { 0 } else { objects.len().max(1) };
+    for place in 0..looked_at {
+        let all_own = &own;
+        let own = own.iter().find(|own| own.object == place);
+        let (theirs, height) = crate::layering::with_own(
+            &settings,
+            settings
+                .texts("nozzle_support_line_width")
+                .unwrap_or_default(),
+            own,
             layer_height,
-            first_layer_height,
-            heights: &object_heights,
-            nozzles: &nozzles,
-            walls: &walls_in,
-            support_widths: support_widths.unwrap_or_default(),
-        },
-        &own,
-    )?;
+        );
+        let mut used: Vec<usize> = (bodies.iter())
+            .filter(|body| body.object.unwrap_or(0) == place)
+            .flat_map(|body| body_filaments(&settings, all_own, body))
+            .chain(support_filaments(&settings, own))
+            .collect();
+        let whichever = has_supports(&settings, own)
+            && (theirs.integer("support_filament")?.unwrap_or(0) <= 0
+                || theirs.integer("support_interface_filament")?.unwrap_or(0) <= 0);
+        // A layer too high for a nozzle is said before its lines are.
+        crate::nozzle_set::check_height(&settings, &used, height, false)?;
+        if whichever || crate::layering::has_tower(&settings)? {
+            used.extend(&on_plate.used);
+        }
+        let sizes: Vec<(usize, f64)> = (used.into_iter())
+            .filter_map(|filament| Some((filament, nozzle_of(filament)?)))
+            .collect();
+        let coarsest = sizes.iter().map(|own| own.1).fold(0.0, f64::max);
+        let finest =
+            (sizes.into_iter()).reduce(|least, own| if own.1 < least.1 { own } else { least });
+        if let Some(finest) = finest {
+            crate::refusal::check_object(&theirs, height, finest, coarsest, nozzle_of)?;
+        }
+    }
+    let mut layering = crate::layering::settle(&plate_layers, &own)?;
     if let Some(mixed) = &mut layering.mixed {
         let painted: Vec<usize> = (painted.iter())
             .flat_map(|object| &object.facets)
@@ -2611,6 +2679,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // No layer is higher than a nozzle that prints it.
         crate::nozzle_set::check_height(settings, &used, bed_layer_height, true)?;
         crate::nozzle_set::check_height(settings, &used, layer_height, false)?;
+        // Nor is a line narrower than it is high, or far too wide for its
+        // nozzle.
+        for key in keys.iter().filter(|_| !trial) {
+            let own = regions.own(*key).map(|region| &*region.settings);
+            let lines = regions.laid(*key).lines();
+            crate::refusal::check_region(own.unwrap_or(settings), layer_height, |feature| {
+                lines[feature as usize]
+            })?;
+        }
         // The settings of the stages worked out region by region: the
         // plate's for a filament's own region.
         let smallest_nozzle = (settings.floats("nozzle_diameter")?)

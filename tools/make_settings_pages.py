@@ -850,4 +850,5 @@ def main():
         print("without a default in the table: " + ", ".join(undefaulted))
 
 
-main()
+if __name__ == "__main__":
+    main()

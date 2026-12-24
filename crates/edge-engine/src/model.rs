@@ -952,6 +952,19 @@ impl Model {
             .is_some_and(|reach| !within(&reach, bed.at((0.0, 0.0))))
     }
 
+    /// Whether a copy that stands on a plate rises over what the printer
+    /// prints to, `height` in mm: such a plate is not sliced either
+    /// (BuildVolume.cpp `object_state`). None or 0 is no limit.
+    pub fn rises_over(&self, height: Option<f64>, copy: u64) -> bool {
+        let Some(height) = height.filter(|height| *height > 0.0) else {
+            return false;
+        };
+        let (Some(_), Some((object, at))) = (self.plate_of(copy), self.find(copy)) else {
+            return false;
+        };
+        (self.objects[object].copies[at].reach).is_some_and(|reach| reach[1][2] >= height + 1e-4)
+    }
+
     /// Makes of a model as it was read one that can be edited: a bare
     /// model is put where slicing would put it, in the middle of the bed
     /// and standing on it, and a model without plates is given one that

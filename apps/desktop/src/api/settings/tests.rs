@@ -781,3 +781,37 @@ fn a_change_brings_what_it_needs() {
     let plain = set("enable_arc_fitting", json!(true), json!([]));
     assert!(plain.get("question").is_none());
 }
+
+/// A plate with an object higher than the printer prints is held back with
+/// the reason, until that is mended.
+#[test]
+fn a_plate_too_high_for_the_printer_is_held_back() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let plate = ask(&session, "project", json!({ "project": id }))["plates"][0]["id"].to_string();
+    let held = || ask(&session, "held", json!({ "project": id }))["plates"].clone();
+    assert_eq!(held(), json!({}));
+
+    let set = |book: &str, key: &str, value: Value| {
+        ask(
+            &session,
+            "settings_set",
+            json!({ "project": id, "kind": book, "filament": 1, "key": key, "value": value }),
+        )
+    };
+    set("printer", "printable_height", json!("1"));
+    let said = held()[&plate].as_str().unwrap().to_owned();
+    assert!(said.contains("exceeds the height limit"), "{said}");
+    let scene = ask(&session, "scene", json!({ "project": id }));
+    assert_eq!(scene["placings"][0]["over"], true);
+    assert_eq!(refused(&session, "slice", json!({ "project": id })), said);
+    set("printer", "printable_height", Value::Null);
+    assert_eq!(held(), json!({}));
+}
+
+/// What the engine refuses names a setting as its page does.
+#[test]
+fn a_refused_value_is_named_as_its_page_has_it() {
+    assert_eq!(label("outer_wall_speed").as_deref(), Some("Outer wall"));
+    assert_eq!(label("no_such_setting"), None);
+}
