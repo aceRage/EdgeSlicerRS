@@ -21,6 +21,12 @@
   const ANGLE = { min: 0, max: 90, step: 1, start: 30 };
   // TriangleSelectorPatch::GapAreaMin, GapAreaMax, GapAreaStep.
   const GAP = { min: 0, max: 5, step: 0.2, start: 0 };
+  // "Auto-paint seam": the strip's width, and where the seam goes
+  // (GLGizmoSeam.cpp `auto_paint_modes`).
+  const STRIP = { min: 0.2, max: 5, step: 0.05 };
+  const SEAM_MODES = [['aligned', t('Aligned')], ['aligned_back', t('Aligned back')], ['aligned_front', t('Aligned front')], ['left', t('Aligned left')], ['right', t('Aligned right')]];
+  const THRESHOLD_ANGLE = { min: 0, max: 90, step: 1 };
+  const THRESHOLD_OVERLAP = { min: 0, max: 100, step: 1 };
   // TriangleSelectorGUI::enforcers_color, blockers_color; GLVolume::NEUTRAL_COLOR;
   // the stabilizer points' (GLGizmoFdmSupports.cpp STABILIZER_POINT_COLOR).
   const ENFORCER = [0.5, 1, 0.5, 1];
@@ -119,7 +125,7 @@
       if (!this.kept[kind]) {
         this.kept[kind] = {
           tool: KINDS[kind].tools[0], radius: RADIUS.start, height: HEIGHT.start, angle: ANGLE.start, gap: GAP.start,
-          edge: true, overhangs: false, threshold: 30, highlight: true, vertical: false, horizontal: false, filament: 1, clip: 0, clipNormal: null,
+          edge: true, overhangs: false, threshold: 30, overlap: 50, highlight: true, vertical: false, horizontal: false, filament: 1, clip: 0, clipNormal: null,
         };
       }
       return this.kept[kind];
@@ -145,6 +151,8 @@
         const opened = await this.host.call('paint_open', { project: project.id, copy, kind, filaments });
         if (this.open !== open) return false;
         open.parts = opened.parts;
+        if (kind === 'seam') this.autoStart(open, opened.auto);
+        if (kind === 'supports') await this.thresholds(open, true);
         open.max = opened.max_state;
         this.host.say(`${KINDS[kind].name}: ${Math.round(opened.ms)} ms`, false);
         const bytes = await this.host.bytes('paint_mesh', { project: project.id });
@@ -199,6 +207,83 @@
       }
     },
 
+    // What automatic supports would hold up of the object: by its settings
+    // when the tool opens and with "Simulate Auto Supports", else by the two
+    // thresholds as they are set here (GLGizmoFdmSupports.cpp
+    // `update_highlight_angle_from_rule`).
+    async thresholds(open, reset = false) {
+      const s = this.settings('supports');
+      const settled = reset || this.simulates();
+      const asked = settled ? {} : { angle: s.threshold, overlap: s.overlap };
+      open.asked = (open.asked || 0) + 1;
+      const mine = open.asked;
+      const ask = (values) => this.host.call('overhang_rule', { project: open.project, object: open.objectId, ...values });
+      try {
+        let rule = await ask(asked);
+        if (settled) {
+          s.threshold = Math.round(rule.angle);
+          s.overlap = Math.round(rule.overlap);
+          if (!this.simulates()) rule = await ask({ angle: s.threshold, overlap: s.overlap });
+        }
+        // Another was asked for meanwhile: that one's answer counts.
+        if (this.open !== open || open.asked !== mine) return;
+        open.rule = rule;
+      } catch (error) {
+        if (this.open === open) this.host.say(error.message, true);
+        return;
+      }
+      if (open.ready) this.panel();
+      this.stage.frame();
+    },
+
+    // The settings the thresholds' rule goes by may be others now.
+    settingsChanged() {
+      const { open } = this;
+      if (open && open.ready && open.kind === 'supports') this.thresholds(open);
+    },
+
+    // "Simulate Auto Supports", kept as the reference keeps it.
+    simulates() { return Prefs.get('support_paint_highlight_mode') === 'auto'; },
+
+    // The angle a face must be flatter than to be held up; 0 for none.
+    heldUnder() {
+      const { rule } = this.open;
+      return rule ? rule.effective : 0;
+    },
+
+    // "Auto-paint seam" starts at the object's own settings, and stays as it
+    // was left while the same object is painted (`m_autopaint_defaults_of`).
+    autoStart(open, auto) {
+      const s = this.settings('seam');
+      if (s.autoOf === `${open.project}:${open.objectId}`) return;
+      Object.assign(s, {
+        autoOf: `${open.project}:${open.objectId}`, mode: auto.mode, joints: auto.part_joints, line: auto.line_width,
+        strip: Math.min(STRIP.max, Math.max(STRIP.min, 2 * auto.line_width)),
+        autoStrip: s.autoStrip === undefined ? true : s.autoStrip, replace: s.replace === undefined ? true : s.replace,
+      });
+    },
+
+    // Paints the seams where the slicer would put them; the button then
+    // calls it off.
+    async autoPaint() {
+      const open = this.open;
+      if (!open || !open.ready) return;
+      if (open.auto) { this.host.call('seam_auto_cancel', {}).catch(() => {}); return; }
+      const s = this.settings('seam');
+      open.auto = true;
+      this.panel();
+      this.host.say(`${t('Auto-paint seam')}…`, false);
+      try {
+        const answer = await this.host.call('seam_auto', { project: open.project, copy: open.copy, mode: s.mode, part_joints: s.joints, width: s.autoStrip ? null : s.strip, replace: s.replace });
+        if (answer.project) GL.editor.take(answer);
+        this.host.say(answer.said || '', answer.seams === 0);
+      } catch (error) {
+        this.host.say(error.message, true);
+      }
+      open.auto = false;
+      if (this.open === open) this.panel();
+    },
+
     // Closes the tool open, if any.
     async finish() {
       if (!this.open) return;
@@ -240,6 +325,7 @@
         return;
       }
       open.object = placing.object;
+      this.settingsChanged();
       if (this.stage.scene.painting) this.stage.scene.painting.object = placing.object;
       // The model changed otherwise (an undo, a redo): the paint is read
       // from it again (GLGizmoPainterBase.cpp `on_load`).
@@ -303,7 +389,7 @@
       const bytes = await this.host.bytes('paint_event', {
         ...this.view(), tool, radius: s.radius, height: s.height,
         angle: open.kind === 'color' && tool === 'bucket' && !s.edge ? -1 : s.angle,
-        highlight: open.kind === 'supports' && s.overhangs ? Math.min(s.threshold + 1, 90) : 0,
+        highlight: open.kind === 'supports' && s.overhangs ? this.heldUnder() : 0,
         ...args,
       });
       if (this.open !== open) return null;
@@ -579,7 +665,7 @@
       const kind = KINDS[open.kind];
       const s = this.settings(open.kind);
       const rows = [el('h3', { textContent: kind.name })];
-      const field = (label, limits, key, unit, changed) => {
+      const field = (label, limits, key, unit, changed, { title = '', off = false, dim = false } = {}) => {
         const range = el('input', { type: 'range', min: String(limits.min), max: String(limits.max), step: String(limits.step / 4), value: String(s[key]) });
         range.setAttribute('aria-label', label);
         const number = el('input', { type: 'number', min: String(limits.min), max: String(limits.max), step: String(limits.step), value: String(Math.round(s[key] * 100) / 100) });
@@ -595,7 +681,9 @@
         };
         range.addEventListener('input', () => set(Number(range.value)));
         number.addEventListener('change', () => set(Number(number.value)));
-        return el('div', { className: 'paint-row' }, el('span', { className: 'edit-label', textContent: label }), el('span', { className: 'paint-slide' }, range, el('span', { className: 'unit' }, number, unit ? ` ${unit}` : '')));
+        range.disabled = off;
+        number.disabled = off;
+        return el('div', { className: `paint-row${off || dim ? ' dim' : ''}`, title }, el('span', { className: 'edit-label', textContent: label }), el('span', { className: 'paint-slide' }, range, el('span', { className: 'unit' }, number, unit ? ` ${unit}` : '')));
       };
       const check = (label, key, changed, title = '') => {
         const box = el('input', { type: 'checkbox', checked: Boolean(s[key]) });
@@ -650,7 +738,28 @@
         rows.push(field(t('Gap area'), GAP, 'gap', 'mm²', () => this.gapChanged()));
       }
       if (open.kind === 'supports') {
-        rows.push(field(t('Threshold Angle'), { min: 0, max: 90, step: 1 }, 'threshold', '°'));
+        const rule = open.rule || { source: '', rule: '', by_overlap: false };
+        const simulates = this.simulates();
+        const tip = (text) => `${text}\n\n${rule.source}\n\n${rule.rule}`;
+        const whole = (key) => () => { s[key] = Math.round(s[key]); this.thresholds(open); };
+        rows.push(
+          field(t('Threshold Angle'), THRESHOLD_ANGLE, 'threshold', '°', whole('threshold'), { off: simulates,
+            title: tip(t("The support threshold angle (support_threshold_angle). 0 means: normal supports use the threshold overlap, tree supports 30°. Faces get the tint the automatic supports' layer rule gives this value.")) }),
+          field(t('Threshold Overlap'), THRESHOLD_OVERLAP, 'overlap', '%', whole('overlap'), { off: simulates, dim: !rule.by_overlap,
+            title: tip(t('The support threshold overlap (support_threshold_overlap), in percent of the outer wall width. Only used by normal supports when the threshold angle is 0.')) }));
+        const box = el('input', { type: 'checkbox', checked: simulates });
+        box.setAttribute('aria-label', t('Simulate Auto Supports'));
+        box.addEventListener('change', async () => {
+          try {
+            await Prefs.set('support_paint_highlight_mode', box.checked ? 'auto' : 'angle');
+          } catch (error) {
+            this.host.say(error.message, true);
+          }
+          this.thresholds(open);
+        });
+        rows.push(
+          el('label', { className: 'edit-check', title: tip(t('Use the support settings in effect for this object (its own override, else the process) and follow them when they change. Off, the threshold angle and overlap above are free preview values.')) }, box, ` ${t('Simulate Auto Supports')}`),
+          el('p', { className: 'edit-hint', textContent: rule.source }));
       }
       // "Vertical" and "Horizontal" hold a drag to a line: the colour
       // gizmo's for every tool, the support gizmo's for its brushes, the
@@ -673,6 +782,7 @@
         }
         rows.push(row);
       }
+      if (open.kind === 'seam') rows.push(this.autoSection(field, check));
       // What the buttons and keys do (`show_tooltip_information`).
       const help = el('div', { className: 'paint-help' });
       for (const [keys, what] of kind.rows) help.append(el('span', { className: 'paint-key', textContent: keys }), el('span', { textContent: what }));
@@ -701,6 +811,39 @@
         const again = [...node.querySelectorAll('[aria-label]')].find((one) => one.getAttribute('aria-label') === focused);
         if (again) again.focus();
       }
+    },
+
+    // "Auto-paint seam" (GLGizmoSeam.cpp `render_auto_paint_section`).
+    autoSection(field, check) {
+      const open = this.open;
+      const { el } = this.host;
+      const s = this.settings('seam');
+      const mode = el('select', { title: t('Where the seam goes, as with the Aligned seam positions: Aligned hides it in the least visible place, the others prefer that side of the bed.') });
+      mode.setAttribute('aria-label', t('Mode'));
+      for (const [key, name] of SEAM_MODES) mode.append(el('option', { value: key, textContent: name, selected: key === s.mode }));
+      mode.addEventListener('change', () => { s.mode = mode.value; });
+      const choice = (replace, label, title) => {
+        const radio = el('input', { type: 'radio', name: 'seam-auto-paint', checked: s.replace === replace });
+        radio.setAttribute('aria-label', label);
+        radio.addEventListener('change', () => { s.replace = replace; });
+        return el('label', { className: 'edit-check', title }, radio, ` ${label}`);
+      };
+      const go = el('button', { type: 'button', textContent: open.auto ? t('Cancel') : t('Auto-paint'), disabled: !open.ready,
+        title: t("Paint seam enforcers where the slicer would put the seam in this mode. The object's own seam settings are not changed. Uses the sliced plate when it is up to date, otherwise slices the object's walls in the background.") });
+      go.addEventListener('click', () => this.autoPaint());
+      const section = el('div', { className: 'paint-auto', role: 'group' },
+        el('h4', { textContent: t('Auto-paint seam') }),
+        el('div', { className: 'paint-row' }, el('span', { className: 'edit-label', textContent: t('Mode') }), mode),
+        check(t('Prefer part joints'), 'joints', null, t('Put the seam on the line where two parts of the object, or two touching objects, meet.')),
+        check(t('Automatic strip width'), 'autoStrip', () => this.panel(), fmt(t('Paint a strip twice as wide as the outer wall line (%1$.2f mm).'), 2 * (s.line || 0))));
+      section.setAttribute('aria-label', t('Auto-paint seam'));
+      if (s.autoStrip === false) section.append(field(t('Strip width'), STRIP, 'strip', 'mm'));
+      section.append(
+        el('div', { className: 'paint-checks', role: 'radiogroup' },
+          choice(true, t('Replace existing paint'), t('Erase all seam painting of the object (enforcers and blockers) first.')),
+          choice(false, t('Add to existing'), t('Keep the existing painting; the seams are placed as the slicer would place them with it.'))),
+        el('div', { className: 'paint-foot' }, go));
+      return section;
     },
 
     // ---- the section view ----
@@ -757,7 +900,8 @@
       const clip = plane ? [...plane.normal, plane.offset] : null;
       // TriangleSelectorPatch: the object's own triangles, grey but for the
       // colour gizmo, where each part is its filament's colour.
-      const slope = open.kind === 'supports' && s.threshold > 0 ? -Math.cos((Math.min(s.threshold + 1, 90) * Math.PI) / 180) : null;
+      const held = open.kind === 'supports' ? this.heldUnder() : 0;
+      const slope = held > 0 ? -Math.cos((held * Math.PI) / 180) : null;
       r.drawMesh(open.base, frame, placing.matrix, { palette: open.palette, tint: open.kind === 'color' ? [0, 0, 0, -1] : NEUTRAL, clip, slope });
       // The paint over them, a hair in front.
       gl.enable(gl.POLYGON_OFFSET_FILL);

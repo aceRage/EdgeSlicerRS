@@ -3564,7 +3564,9 @@ supports painted on or off (Regions, below) and fuzzy skin painted on
 (Walls, below). Paint
 is read through one reader of the codes (`edge_mesh::selector::code`),
 and paint made with the desktop app's painting tools goes into the model
-(`Model::set_paint`) and is saved as the reference saves it.
+(`Model::set_paint`) and is saved as the reference saves it. The seams an
+aligned position would have can be painted on an object
+(`Sliced::planned_seams`, `seam_paint`), the app's "Auto-paint seam".
 
 Not done in G-code: seams put by Precise Seam parts (read as helpers,
 not printed, with a note). A template that needs a variable not

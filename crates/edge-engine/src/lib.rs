@@ -73,6 +73,7 @@ mod regions;
 mod reserved;
 mod resin_rim;
 mod scene;
+pub mod seam_paint;
 mod sequential;
 mod shared_pass;
 mod shrinkage;
@@ -103,6 +104,7 @@ pub use edge_3mf::{
     RecipeKind, RecipeSheet, TextConfiguration, TextVolume, gcode_md5,
 };
 pub use edge_3mf::{DescriptorType, EmbossShape, HorizontalAlign, VerticalAlign, g17};
+pub use edge_gcode::{PlannedSeam, Seam};
 pub use edge_mesh::Transform;
 /// Stops a mesh boolean under way (a curved cut's preview).
 pub use edge_mesh::boolean::Cancel as BooleanCancel;

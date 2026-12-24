@@ -24,6 +24,10 @@
 //!   unpainted, as one mesh in the object's coordinates (`scene_mesh`'s
 //!   layout), each triangle's mark its part's filament.
 //! - `paint_event { … }` (bytes): see [`Session::paint_event`].
+//! - `overhang_rule`: what automatic supports would hold up
+//!   (`paint/overhang_rule.rs`).
+//! - `seam_auto`, `seam_auto_cancel`: "Auto-paint seam"
+//!   (`paint/auto_seam.rs`).
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -38,10 +42,19 @@ use edge_engine::{
 };
 use serde_json::{Value, json};
 
-use super::{File, Session, edit::push_step, lock, needed, whole};
+use super::{File, Session, Work, edit::push_step, lock, needed, whole};
+
+mod auto_seam;
+mod overhang_rule;
 
 /// The calls answered here as JSON.
-pub(super) const JSON: [&str; 2] = ["paint_open", "paint_close"];
+pub(super) const JSON: [&str; 5] = [
+    "paint_open",
+    "paint_close",
+    "overhang_rule",
+    "seam_auto",
+    "seam_auto_cancel",
+];
 /// The calls answered here in bytes.
 pub(super) const BYTES: [&str; 2] = ["paint_mesh", "paint_event"];
 
@@ -62,6 +75,8 @@ type Tools = (Weak<Mesh>, Arc<Topology>, Arc<Tree>);
 pub(super) struct Cache {
     meshes: std::sync::Mutex<HashMap<usize, Tools>>,
     painter: std::sync::Mutex<Option<Painter>>,
+    /// The "Auto-paint seam" on its way.
+    auto: std::sync::Mutex<Option<Arc<Work>>>,
 }
 
 /// One printed part being painted.
@@ -363,7 +378,14 @@ impl Session {
         match name {
             "paint_open" => self.paint_open(args),
             "paint_close" => {
+                self.seam_auto_cancel();
                 *lock(&self.paint.painter) = None;
+                Ok(json!({}))
+            }
+            "overhang_rule" => self.overhang_rule(args),
+            "seam_auto" => self.seam_auto(args),
+            "seam_auto_cancel" => {
+                self.seam_auto_cancel();
                 Ok(json!({}))
             }
             other => Err(format!("there is no call named {other}")),
@@ -476,8 +498,13 @@ impl Session {
             fill_part: None,
             gap: None,
         };
+        let auto = match kind {
+            PaintKind::Seam => self.seam_auto_start(stage.id, object)?,
+            _ => Value::Null,
+        };
         *lock(&self.paint.painter) = Some(painter);
         Ok(json!({
+            "auto": auto,
             "project": stage.id,
             "object": object.id(),
             "parts": listed,

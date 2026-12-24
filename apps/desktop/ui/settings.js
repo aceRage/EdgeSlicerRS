@@ -1008,6 +1008,7 @@ async function putSettings(book, args) {
   // The lists' "* " follows what is now set over each preset.
   Presets.refreshMarks();
   await showStage();
+  window.EdgeGL.painter.settingsChanged();
   await refreshStrip();
 }
 

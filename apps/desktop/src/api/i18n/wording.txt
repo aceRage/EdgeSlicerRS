@@ -339,7 +339,7 @@ The printer's own page	GUI/PrinterWebView.cpp:121
 Themes	GUI/MainFrame.cpp:3945
 There are no G-code files on the printer.	GUI/PrinterStoragePanel.cpp:496
 These projects have unsaved changes. Save the ticked ones before closing?	GUI/ProjectStrip.cpp:693
-Threshold Angle	GUI/Gizmos/GLGizmoFdmSupports.cpp:125
+Threshold Angle	GUI/Gizmos/GLGizmoFdmSupports.cpp:129
 Too many open projects	GUI/ProjectStrip.cpp:457
 Tool: 	GUI/GCodeViewer.cpp:467
 Unload filaments after print	libPrintConfig.cpp:2281
@@ -759,6 +759,49 @@ Extrusion lengths must strictly increase.	libslic3r/GCode/SmallAreaInfillFlowCom
 Flow correction factors must strictly increase.	libslic3r/GCode/SmallAreaInfillFlowCompensationModel.cpp:69
 The last flow correction factor must be 1.	libslic3r/GCode/SmallAreaInfillFlowCompensationModel.cpp:70
 The model is empty. No flow compensation will be applied.	libslic3r/GCode/SmallAreaInfillFlowCompensationModel.cpp:158
+# "Support Painting" and "Seam painting" (ui/paint.js, src/api/paint/).
+Threshold Overlap	GUI/Gizmos/GLGizmoFdmSupports.cpp:130
+Simulate Auto Supports	GUI/Gizmos/GLGizmoFdmSupports.cpp:150
+Normal supports	GUI/Gizmos/GLGizmoFdmSupports.cpp:843
+The support threshold angle (support_threshold_angle). 0 means: normal supports use the threshold overlap, tree supports 30°. Faces get the tint the automatic supports' layer rule gives this value.	GUI/Gizmos/GLGizmoFdmSupports.cpp:499
+The support threshold overlap (support_threshold_overlap), in percent of the outer wall width. Only used by normal supports when the threshold angle is 0.	GUI/Gizmos/GLGizmoFdmSupports.cpp:504
+Use the support settings in effect for this object (its own override, else the process) and follow them when they change. Off, the threshold angle and overlap above are free preview values.	GUI/Gizmos/GLGizmoFdmSupports.cpp:521
+Preview values, not saved to the settings	GUI/Gizmos/GLGizmoFdmSupports.cpp:800
+From this object's settings	GUI/Gizmos/GLGizmoFdmSupports.cpp:803
+Angle from this object's settings, overlap from the process	GUI/Gizmos/GLGizmoFdmSupports.cpp:805
+Angle from the process, overlap from this object's settings	GUI/Gizmos/GLGizmoFdmSupports.cpp:807
+From the process settings	GUI/Gizmos/GLGizmoFdmSupports.cpp:808
+Automatic supports hold up faces flatter than %1%° at %2% mm layers.	GUI/Gizmos/GLGizmoFdmSupports.cpp:845
+%1%, threshold angle %2%° (inclusive): each layer may stick out %3% mm past the layer below.	GUI/Gizmos/GLGizmoFdmSupports.cpp:849
+%1%, threshold overlap %2% mm of a %3% mm outer wall: each layer may stick out %4% mm past the layer below, so the angle changes with the layer height.	GUI/Gizmos/GLGizmoFdmSupports.cpp:853
+%1%, threshold angle 0: tree supports use 30°; the threshold overlap does not apply.	GUI/Gizmos/GLGizmoFdmSupports.cpp:858
+Normal supports skip overhangs narrower than %1% mm, so a steeper threshold has no effect here.	GUI/Gizmos/GLGizmoFdmSupports.cpp:862
+Variable layer height %1%-%2% mm: %3%°-%4%°. The highlight uses %5% mm.	GUI/Gizmos/GLGizmoFdmSupports.cpp:881
+Supports are off for this object: this shows what automatic supports would hold up.	GUI/Gizmos/GLGizmoFdmSupports.cpp:886
+The support type is manual: only painted areas get support. This shows what automatic supports would hold up.	GUI/Gizmos/GLGizmoFdmSupports.cpp:888
+Auto-paint seam	GUI/Gizmos/GLGizmoSeam.cpp:467
+Aligned front	GUI/Gizmos/GLGizmoSeam.cpp:409
+Aligned left	GUI/Gizmos/GLGizmoSeam.cpp:410
+Aligned right	GUI/Gizmos/GLGizmoSeam.cpp:411
+Where the seam goes, as with the Aligned seam positions: Aligned hides it in the least visible place, the others prefer that side of the bed.	GUI/Gizmos/GLGizmoSeam.cpp:478
+Prefer part joints	GUI/Gizmos/GLGizmoSeam.cpp:482
+Put the seam on the line where two parts of the object, or two touching objects, meet.	GUI/Gizmos/GLGizmoSeam.cpp:484
+Automatic strip width	GUI/Gizmos/GLGizmoSeam.cpp:487
+Paint a strip twice as wide as the outer wall line (%1$.2f mm).	GUI/Gizmos/GLGizmoSeam.cpp:489
+Strip width	GUI/Gizmos/GLGizmoSeam.cpp:494
+Replace existing paint	GUI/Gizmos/GLGizmoSeam.cpp:506
+Erase all seam painting of the object (enforcers and blockers) first.	GUI/Gizmos/GLGizmoSeam.cpp:511
+Add to existing	GUI/Gizmos/GLGizmoSeam.cpp:507
+Keep the existing painting; the seams are placed as the slicer would place them with it.	GUI/Gizmos/GLGizmoSeam.cpp:516
+Auto-paint	GUI/Gizmos/GLGizmoSeam.cpp:520
+Paint seam enforcers where the slicer would put the seam in this mode. The object's own seam settings are not changed. Uses the sliced plate when it is up to date, otherwise slices the object's walls in the background.	GUI/Gizmos/GLGizmoSeam.cpp:523
+Auto-paint seam was discarded: the seam painting tool was closed or the object changed.	GUI/Gizmos/GLGizmoSeam.cpp:595
+Auto-paint seam found no outer wall to paint a seam on.	GUI/Gizmos/GLGizmoSeam.cpp:609
+from the sliced plate	GUI/Gizmos/GLGizmoSeam.cpp:611
+from a background slice of the walls	GUI/Gizmos/GLGizmoSeam.cpp:611
+Auto-paint seam painted %1% seams (%2%).	GUI/Gizmos/GLGizmoSeam.cpp:614
+Auto-paint seam failed: %1%	GUI/Jobs/SeamAutoPaintJob.cpp:292
+The object has nothing to print.	GUI/Jobs/SeamAutoPaintJob.cpp:215
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -1084,3 +1127,7 @@ Filament 2
 First filament at the bottom
 First filament at the top
 The number of the filament of each layer in turn, such as 1112. Numbers of two digits go in brackets; a comma starts the order of the next wall.
+# What a face angle does not show in "Support Painting"
+# (src/api/paint/overhang_rule.rs): the C++'s words go on to name "By layer
+# (before slicing)", which is not here.
+Not shown by a face angle: bridges, sharp tails, overhangs dropped for being small, supports from the build plate only and convex corners.

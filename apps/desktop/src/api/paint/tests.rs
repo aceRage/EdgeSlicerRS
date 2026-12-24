@@ -286,3 +286,199 @@ fn colours_by_height_triangle_and_gap_fill() {
             .is_err()
     );
 }
+
+/// Rounded to a tenth of a degree.
+fn tenth(value: &Value) -> f64 {
+    (value.as_f64().unwrap() * 10.0).round() / 10.0
+}
+
+#[test]
+fn the_thresholds_say_what_automatic_supports_hold_up() {
+    let session = Arc::new(Session::new(None));
+    let opened = ask(
+        &session,
+        "project_open",
+        json!({ "path": reference(SMALL) }),
+    );
+    let project = opened["id"].as_u64().unwrap();
+    let scene = ask(&session, "scene", json!({ "project": project }));
+    let object = scene["objects"][0]["id"].as_u64().unwrap();
+    let set = |key: &str, value: &str| {
+        ask(
+            &session,
+            "scene_edit",
+            json!({ "project": project, "op": "item_set", "object": object, "key": key, "value": value }),
+        );
+    };
+    for (key, value) in [
+        ("outer_wall_line_width", "0.45"),
+        ("layer_height", "0.2"),
+        ("support_type", "normal(auto)"),
+        ("enable_support", "1"),
+    ] {
+        set(key, value);
+    }
+    let rule = |more: Value| {
+        let mut args = json!({ "project": project, "object": object });
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        ask(&session, "overhang_rule", args)
+    };
+    // The angle counts a degree more; half a wall of 0.45 mm at 0.2 mm is
+    // 41.6 degrees; the sliver filter caps what is steeper at 65.8
+    // (SupportOverhangHighlight.hpp).
+    let of = |angle: u32, overlap: u32| rule(json!({ "angle": angle, "overlap": overlap }));
+    assert_eq!(tenth(&of(30, 50)["effective"]), 31.0);
+    assert_eq!(of(30, 50)["by_overlap"], false);
+    assert_eq!(tenth(&of(0, 50)["effective"]), 41.6);
+    assert_eq!(of(0, 50)["by_overlap"], true);
+    assert_eq!(tenth(&of(80, 50)["effective"]), 65.8);
+    assert_eq!(tenth(&of(0, 100)["effective"]), 65.8);
+    assert!(
+        of(80, 50)["rule"]
+            .as_str()
+            .unwrap()
+            .contains("Normal supports skip overhangs narrower than 0.09 mm")
+    );
+    assert_eq!(
+        of(30, 50)["source"],
+        "Preview values, not saved to the settings"
+    );
+    // Left out, they are the settings in force, the object's own first.
+    set("support_threshold_angle", "0");
+    let mirrored = rule(json!({}));
+    assert_eq!(mirrored["angle"], 0.0);
+    assert_eq!(
+        mirrored["source"],
+        "Angle from this object's settings, overlap from the process"
+    );
+    // An overlap in mm is a share of the wall.
+    set("support_threshold_overlap", "0.09");
+    let mirrored = rule(json!({}));
+    assert_eq!(tenth(&mirrored["overlap"]), 20.0);
+    assert_eq!(mirrored["source"], "From this object's settings");
+    // Trees do not know the overlap.
+    set("support_type", "tree(manual)");
+    let tree = rule(json!({}));
+    assert_eq!(tenth(&tree["effective"]), 30.0);
+    assert_eq!(tree["by_overlap"], false);
+    assert!(
+        tree["rule"]
+            .as_str()
+            .unwrap()
+            .contains("The support type is manual")
+    );
+}
+
+/// The seams of the first copy's outer walls, sliced as it stands, with
+/// the setup named; what is painted counts.
+fn planned(session: &Arc<Session>, project: u64, setup: edge_engine::Seam) -> Vec<[f32; 3]> {
+    let model = {
+        let state = lock(&session.state);
+        let at = state
+            .target(&json!({ "project": project }))
+            .expect("the project");
+        state.projects[at].file.as_ref().unwrap().model.clone()
+    };
+    let plate = model.plates()[0].id();
+    let loaded = model.place(Some(plate)).unwrap();
+    let job = edge_engine::prepare(loaded, &Default::default(), &Default::default()).unwrap();
+    let sliced = edge_engine::slice(job, &edge_engine::Unwatched).unwrap();
+    (sliced.planned_seams(0, setup, false, true).unwrap())
+        .iter()
+        .flat_map(|layer| layer.iter().filter(|seam| !seam.is_hole))
+        .map(|seam| seam.position)
+        .collect()
+}
+
+#[test]
+fn the_seams_of_a_position_are_painted_and_followed_by_the_slice() {
+    let session = Arc::new(Session::new(None));
+    let project = ask(
+        &session,
+        "project_open",
+        json!({ "path": reference(SMALL) }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let (copy, matrix, _) = first_copy(&session, project);
+    let args = |replace: bool| {
+        json!({ "project": project, "copy": copy, "mode": "right", "part_joints": false,
+            "width": null, "replace": replace })
+    };
+    // Not without the tool open.
+    let refused = session.call("seam_auto", &args(true)).unwrap_err();
+    assert_eq!(refused, "the seam painting tool is not open on this object");
+    let opened = ask(
+        &session,
+        "paint_open",
+        json!({ "project": project, "copy": copy, "kind": "seam" }),
+    );
+    assert!(opened["auto"]["line_width"].as_f64().unwrap() > 0.2);
+
+    let right = planned(&session, project, edge_engine::Seam::Right);
+    let left = planned(&session, project, edge_engine::Seam::Left);
+    let middle =
+        |seams: &[[f32; 3]]| seams.iter().map(|at| at[0]).sum::<f32>() / seams.len() as f32;
+    assert!(middle(&right) > middle(&left) + 1.0, "they differ");
+
+    let answer = ask(&session, "seam_auto", args(true));
+    assert_eq!(answer["from_plate"], false);
+    assert_eq!(answer["seams"].as_u64().unwrap() as usize, right.len());
+    assert_eq!(
+        answer["said"],
+        format!(
+            "Auto-paint seam painted {} seams (from a background slice of the walls).",
+            right.len()
+        )
+    );
+    assert_eq!(answer["project"]["edit"]["undo"], "Auto-paint seam");
+    // It is seam enforcers that are painted, and no more.
+    let (shown, _) = event(
+        &session,
+        json!({ "project": project, "op": "refresh", "matrix": matrix }),
+    );
+    let states: Vec<u64> = (shown["states"].as_array().unwrap().iter())
+        .filter_map(Value::as_u64)
+        .filter(|state| *state != 0)
+        .collect();
+    assert_eq!(states, [1]);
+    // The paint holds the seam on the right though the setup is the left.
+    let held = planned(&session, project, edge_engine::Seam::Left);
+    assert_eq!(held.len(), right.len());
+    let near = (held.iter())
+        .filter(|at| {
+            (right.iter()).any(|to| {
+                (at[2] - to[2]).abs() < 1e-3 && (at[0] - to[0]).hypot(at[1] - to[1]) < 1.0
+            })
+        })
+        .count();
+    assert!(
+        near * 100 >= right.len() * 95,
+        "{near} of {} seams are held where they were painted",
+        right.len()
+    );
+
+    // A plate that is sliced as it stands gives its own walls, and the same
+    // seams.
+    ask(&session, "slice", json!({ "project": project }));
+    let started = Instant::now();
+    loop {
+        let status = ask(&session, "status", json!({ "project": project }));
+        match status["state"].as_str() {
+            Some("done") => break,
+            Some("slicing") => assert!(started.elapsed().as_secs() < 240, "it goes on"),
+            other => panic!("{other:?}: {status}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let again = ask(&session, "seam_auto", args(true));
+    assert_eq!(again["seams"], answer["seams"]);
+    assert!(
+        again["said"]
+            .as_str()
+            .unwrap()
+            .contains("from the sliced plate")
+    );
+}

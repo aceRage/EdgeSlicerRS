@@ -49,3 +49,13 @@
 /* The circle cursor: a ring round the pointer, as the reference draws it
    over the scene in white; it lets the pointer through. */
 .paint-cursor { position: absolute; z-index: var(--z-overlay); border: 1.5px solid var(--paint-ring); border-radius: 50%; box-shadow: 0 0 0 1px var(--paint-ring-edge); pointer-events: none; }
+
+/* A threshold that does not count now, or mirrors the settings. */
+.paint-row.dim .edit-label, .paint-row.dim .unit { color: var(--text-off); }
+.paint-row.dim input[type="range"] { opacity: 0.55; }
+
+/* "Auto-paint seam", a section of the seam's panel. */
+.paint-auto { display: grid; gap: var(--space-2); padding: var(--space-2) 0; border-top: 1px solid var(--line-1); }
+.paint-auto h4 { margin: 0; font-size: var(--size-label); font-weight: 600; color: var(--text-1); }
+.paint-auto .paint-checks { flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
+.paint-auto select { min-width: 0; }

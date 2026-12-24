@@ -344,9 +344,15 @@ pub(super) const VIBRATES: &str = "warn_infill_vibration";
 pub(super) const PRICES: &str = "gcode_include_filament_prices";
 
 /// Kept by the page as it goes, not shown in the dialog: the view type
-/// last picked (`preview_last_view_type`) and the print button's last
-/// action (the reference's `print_select_type`).
-const KEPT_QUIETLY: [&str; 2] = ["preview_last_view_type", "print_action_last"];
+/// last picked (`preview_last_view_type`), the print button's last
+/// action (the reference's `print_select_type`) and whether "Support
+/// Painting" follows the support settings ("Simulate Auto Supports": `auto`
+/// or `angle`).
+const KEPT_QUIETLY: [&str; 3] = [
+    "preview_last_view_type",
+    "print_action_last",
+    "support_paint_highlight_mode",
+];
 
 fn every() -> impl Iterator<Item = &'static Pref> {
     GENERAL
