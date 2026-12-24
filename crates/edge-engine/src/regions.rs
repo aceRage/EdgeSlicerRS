@@ -811,8 +811,9 @@ pub(crate) struct Region {
     /// thinner ones, which a part in the same one may not be
     /// (`crate::sublayers`).
     painted: bool,
-    /// Whether it is what [`Regions::taken_out`] of a layer is laid thinner.
-    thinner: bool,
+    /// Which of a layer's thinner ones in its filament it is, where it is what
+    /// [`Regions::taken_out`] of a layer is laid thinner.
+    thinner: Option<usize>,
 }
 
 /// Every region of a plate with settings of its own, by key from
@@ -979,16 +980,21 @@ impl Regions {
             home,
             mixed,
             painted,
-            thinner: false,
+            thinner: None,
         });
         BASE + self.own.len() - 1
     }
 
     /// The key of what of region `key`, which has settings of its own,
     /// prints in `filament` and not in its walls'.
-    /// `thinner` is what of it is laid in a thinner layer
-    /// (`crate::sublayers`).
-    pub(crate) fn taken_out(&mut self, key: usize, filament: usize, thinner: bool) -> usize {
+    /// With `thinner` it is what is laid in a thinner layer, and in the how
+    /// manieth of its filament (`crate::sublayers`).
+    pub(crate) fn taken_out(
+        &mut self,
+        key: usize,
+        filament: usize,
+        thinner: Option<usize>,
+    ) -> usize {
         if let Some(at) = (self.own.iter()).position(|region| {
             region.part_of == Some(key) && region.filament == filament && region.thinner == thinner
         }) {
@@ -1068,6 +1074,11 @@ impl Regions {
     /// Whether region `key` is painted ([`Self::key_painted`]).
     pub(crate) fn painted(&self, key: usize) -> bool {
         self.own(key).is_some_and(|region| region.painted)
+    }
+
+    /// The mixed filament region `key` was made for.
+    pub(crate) fn mix(&self, key: usize) -> Option<usize> {
+        self.own(key).and_then(|region| region.mixed)
     }
 
     /// The object region `key` is of, where objects are kept apart.

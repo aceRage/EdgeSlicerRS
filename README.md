@@ -934,8 +934,14 @@ Working:
   `dithering_local_z_whole_objects` in any part: heights and filaments are
   those of the reference, but the tool goes on from the last one, where with
   a prime tower the reference goes back to its planned tool and makes about
-  a change more for each layer. Not done yet, and said in a note: Local-Z
-  layers, sublayers with layer heights of an object's own, object by object,
+  a change more for each layer. `dithering_local_z_mode` splits layers in
+  turns between the least and the most height a mix may have
+  (PrintObjectSlice.cpp `build_local_z_plan`): what is painted, or whole
+  parts too, only the walls or with `dithering_local_z_infill` the fill.
+  Other than there the first layer stays whole, bridges keep their plastic
+  where the fill is split, and the whole fill of a painted gradient follows
+  the gradient. Not done yet, and said in a note: thinner layers of either
+  kind with layer heights of an object's own, object by object,
   on printers with several nozzles for a filament or with contoured surfaces,
   pictures, component bias, surface indentation, a gradient over each part,
   and supports in turns. The desktop app lists them under the loaded

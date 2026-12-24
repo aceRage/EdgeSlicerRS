@@ -22,7 +22,7 @@ use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_infill::IronedSurface;
 
 use crate::regions::{Regions, StageSettings};
-use crate::sublayers::{Rise, loop_in, path_in, rises as rises_of};
+use crate::sublayers::{Nth, Rise, loop_in, path_in, rises as rises_of};
 
 /// The settings that name a feature's filament.
 pub(crate) const KEYS: [&str; 7] = [
@@ -474,8 +474,8 @@ pub(crate) fn part_out(
         let innermost = slots.stages[slot].walls.wall_loops.saturating_sub(1);
         let mut taken: BTreeMap<usize, Taken> = BTreeMap::new();
         // And what is laid in thinner layers, with where in its layer.
-        let mut thinner: BTreeMap<usize, Taken> = BTreeMap::new();
-        let mut lies: BTreeMap<usize, Vec<Option<Rise>>> = BTreeMap::new();
+        let mut thinner: BTreeMap<Nth, Taken> = BTreeMap::new();
+        let mut lies: BTreeMap<Nth, Vec<Option<Rise>>> = BTreeMap::new();
         for (index, height) in heights.iter().copied().enumerate().take(layers.len()) {
             let passes = |filament: usize| sublayers.at(regions, key, filament, index);
             let walls = &mut slots.walls_by[slot][index];
@@ -485,8 +485,11 @@ pub(crate) fn part_out(
                 .and_then(|layers| layers.get(index))
                 .map_or(&[], Vec::as_slice);
             let into = filaments_of(&features, walls, fills, ironing);
+            let of_walls = walls.over_air.len() + walls.gap_fill.len();
             for (at, path) in std::mem::take(fills).into_iter().enumerate() {
-                let filament = match passes(into[at]) {
+                let filled =
+                    passes(into[at]).filter(|_| at < of_walls || sublayers.fills(into[at]));
+                let filament = match filled {
                     Some([whole]) => whole.filament,
                     Some(passes) => {
                         for (order, (pass, (filament, rise))) in
@@ -571,13 +574,12 @@ pub(crate) fn part_out(
         }
         let whole = taken
             .into_iter()
-            .map(|(filament, laid)| (filament, laid, None));
-        let thinner =
-            (thinner.into_iter()).map(|(filament, laid)| (filament, laid, lies.remove(&filament)));
-        for (filament, laid, lies) in whole.chain(thinner) {
-            slots
-                .keys
-                .push(regions.taken_out(key, filament, lies.is_some()));
+            .map(|(filament, laid)| (filament, None, laid, None));
+        let thinner = (thinner.into_iter()).map(|((filament, nth), laid)| {
+            (filament, Some(nth), laid, lies.remove(&(filament, nth)))
+        });
+        for (filament, nth, laid, lies) in whole.chain(thinner) {
+            slots.keys.push(regions.taken_out(key, filament, nth));
             if let Some(lies) = lies {
                 rises.insert(slots.keys.len() - 1, lies);
             }
@@ -594,16 +596,16 @@ pub(crate) fn part_out(
 }
 
 fn layer_in(
-    lies: &mut BTreeMap<usize, Vec<Option<Rise>>>,
-    filament: usize,
+    lies: &mut BTreeMap<Nth, Vec<Option<Rise>>>,
+    filament: Nth,
     count: usize,
 ) -> &mut Vec<Option<Rise>> {
     lies.entry(filament).or_insert_with(|| vec![None; count])
 }
 
-fn layer_of(
-    taken: &mut BTreeMap<usize, Taken>,
-    filament: usize,
+fn layer_of<K: Ord>(
+    taken: &mut BTreeMap<K, Taken>,
+    filament: K,
     count: usize,
     index: usize,
 ) -> &mut (edge_perimeter::Perimeters, Vec<ExtrusionPath>) {

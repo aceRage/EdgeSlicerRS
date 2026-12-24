@@ -421,3 +421,134 @@ fn a_row_goes_before_the_projects_settings() {
     assert_eq!(way(row(Way::AsSet, true), false, false), Way::Split);
     assert_eq!(way(row(Way::AsSet, false), false, false), Way::Whole);
 }
+
+/// The thinner layers of `count` layers one after the other, in thousandths of a
+/// millimetre.
+fn split(
+    row: &str,
+    height: f64,
+    up: Option<f64>,
+    alone: bool,
+    count: usize,
+) -> Vec<Vec<(usize, i64)>> {
+    split_as(row, height, up, alone, count, |how| how)
+}
+
+fn split_as(
+    row: &str,
+    height: f64,
+    up: Option<f64>,
+    alone: bool,
+    count: usize,
+    set: impl Fn(Splitting) -> Splitting,
+) -> Vec<Vec<(usize, i64)>> {
+    let mixed = Mixed::parse(row, 4);
+    let how = set(Splitting {
+        least: 0.04,
+        most: 0.16,
+        asked: [0.0; 2],
+        direct: false,
+    });
+    let mut turn = Turn::default();
+    (0..count)
+        .map(|_| {
+            (mixed.split_up(5, &how, height, up, alone, &mut turn).iter())
+                .map(|pass| (pass.filament, (pass.height * 1000.0).round() as i64))
+                .collect()
+        })
+        .collect()
+}
+
+/// Every value from the reference's own functions (PrintObjectSlice.cpp).
+#[test]
+fn a_layer_is_split_as_thick_as_the_mix_says() {
+    let one = |row: &str, height| split(row, height, None, false, 1).remove(0);
+    assert_eq!(one("1,2,1,50", 0.2), [(1, 100), (2, 100)]);
+    assert_eq!(one("1,2,1,25", 0.2), [(1, 130), (2, 70)]);
+    assert_eq!(one("1,2,1,10", 0.2), [(1, 148), (2, 52)]);
+    assert_eq!(one("1,2,1,75", 0.2), [(1, 70), (2, 130)]);
+    assert_eq!(one("1,2,1,33", 0.3), [(1, 90), (2, 60), (1, 90), (2, 60)]);
+    // Too thin to be split.
+    assert_eq!(one("1,2,1,50", 0.07).len(), 1);
+    // By itself on the layer the thinner one is below.
+    assert_eq!(split("1,2,1,25", 0.2, None, true, 1), [[(2, 70), (1, 130)]]);
+    // Halves go on in turns: of an odd number of them the next begins with the
+    // other.
+    assert_eq!(
+        split("1,2,1,50", 0.2, None, true, 2),
+        [[(1, 100), (2, 100)]; 2]
+    );
+    let narrow = |how| Splitting { most: 0.08, ..how };
+    let laid = split_as("1,2,1,40", 0.28, None, false, 1, narrow);
+    assert_eq!(laid, [[(1, 50), (2, 44)].repeat(3)]);
+}
+
+#[test]
+fn a_gradient_is_split_with_the_second_below() {
+    let row = "1,2,1,1,50,0,r1/0.9/0.1";
+    let at = |up| split(row, 0.2, Some(up), true, 1).remove(0);
+    assert_eq!(at(0.0), [(2, 40), (1, 160)]);
+    assert_eq!(at(0.5), [(2, 100), (1, 100)]);
+    assert_eq!(at(0.75), [(2, 140), (1, 60)]);
+}
+
+#[test]
+fn a_layer_is_split_as_thick_as_the_project_asks() {
+    let as_asked = |height, asked| {
+        let set = |how| Splitting { asked, ..how };
+        split_as("1,2,1,25", height, None, true, 1, set).remove(0)
+    };
+    assert_eq!(as_asked(0.2, [0.08, 0.04]), [(1, 80), (2, 40), (1, 80)]);
+    assert_eq!(as_asked(0.2, [0.1, 0.0]), [(1, 100), (2, 100)]);
+    assert_eq!(as_asked(0.2, [0.05, 0.12]), [(1, 100), (2, 100)]);
+    assert_eq!(as_asked(0.3, [0.12, 0.12]), [(1, 120), (2, 120), (1, 60)]);
+    assert_eq!(as_asked(0.2, [0.3, 0.02]), [(1, 160), (2, 40)]);
+}
+
+#[test]
+fn three_or_more_share_layers_two_at_a_time() {
+    let pairs = |row: &str| -> Vec<Vec<usize>> {
+        (split(row, 0.2, None, false, 8).into_iter())
+            .map(|layer| {
+                let mut own: Vec<usize> = layer.iter().map(|(filament, _)| *filament).collect();
+                own.sort_unstable();
+                own
+            })
+            .collect()
+    };
+    let (ab, ac, bc) = (vec![1, 2], vec![1, 3], vec![2, 3]);
+    let laid = pairs("1,2,1,1,50,0,g123,w50/25/25,m0");
+    let turn = [&ab, &ac, &bc, &ab, &ac, &bc, &ab, &ac].map(Vec::clone);
+    assert_eq!(laid, turn);
+    // No longer a turn than half the most thinner layers there may be.
+    let laid = pairs("1,2,1,1,50,0,g123,w50/25/25,m0,z4");
+    assert_eq!(laid[..4], [&ab, &ac, &ab, &ac].map(Vec::clone));
+    let cd = vec![3, 4];
+    let laid = pairs("1,2,1,1,50,0,g1234,w40/30/20/10,m0");
+    assert_eq!(
+        laid,
+        [&ab, &cd, &ab, &ab, &ab, &cd, &ab, &ab].map(Vec::clone)
+    );
+}
+
+#[test]
+fn three_or_more_share_a_layer_and_owe_each_other() {
+    let direct = |how| Splitting {
+        direct: true,
+        ..how
+    };
+    let laid = |row: &str, count| split_as(row, 0.2, None, true, count, direct);
+    assert_eq!(
+        laid("1,2,1,1,50,0,g123,w50/25/25,m0", 2),
+        [[(1, 100), (2, 50), (3, 50)]; 2]
+    );
+    let row = "1,2,1,1,50,0,g123,w60/30/10,m0";
+    let (even, more) = ([(1, 120), (2, 40), (3, 40)], [(1, 120), (2, 40), (2, 40)]);
+    assert_eq!(laid(row, 4), [even, more, even, more]);
+    let third = [
+        [(1, 120), (2, 80)],
+        [(1, 120), (2, 80)],
+        [(1, 120), (3, 80)],
+    ];
+    assert_eq!(laid("1,2,1,1,50,0,g123,w60/30/10,m0,z2", 3), third);
+}

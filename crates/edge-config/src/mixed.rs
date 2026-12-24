@@ -12,10 +12,12 @@ mod curve;
 mod pigment;
 mod row;
 mod share;
+mod split;
 
 pub use curve::{Curve, Stop};
 pub use row::{Row, Turns, Way};
 pub use share::{Owed, Part, Pass, share_out};
+pub use split::{Splitting, Turn};
 
 use crate::{ConfigError, Settings, Value};
 

@@ -323,7 +323,6 @@ pub(crate) fn notes(
     let shared = on("enable_mixed_color_sublayer")?;
     let split = on("dithering_local_z_mode")?;
     let parts = on("dithering_local_z_whole_objects")?;
-    let split_parts = split && parts;
     let bias = on("mixed_filament_component_bias_enabled")?;
     let inset = settings
         .float("mixed_filament_surface_indentation")?
@@ -360,10 +359,17 @@ pub(crate) fn notes(
                  (enable_mixed_color_sublayer)",
                 WHOLE,
             )),
+            Way::Split if !row.splits() => None,
+            Way::Split if thinner.paint(*number) => {
+                (!on_paint && !parts && (row.way == Way::Split || split)).then_some((
+                    "splitting its layers in turns is for what is painted",
+                    whole,
+                ))
+            }
             Way::Split if row.way == Way::Split => {
                 Some(("its row asks for split layers (sm2)", WHOLE))
             }
-            Way::Split if split_parts || split && on_paint => {
+            Way::Split if split && (parts || on_paint) => {
                 Some(("dithering_local_z_mode splits its layers", WHOLE))
             }
             Way::Split if gradient && on_paint => Some((
@@ -373,7 +379,7 @@ pub(crate) fn notes(
             Way::Split | Way::Whole | Way::AsSet => None,
         };
         if let Some((what, instead)) = splits {
-            let with = (not_thinner.filter(|_| mixed.way(*number, shared, split) == Way::Shared))
+            let with = not_thinner
                 .map(|with| format!(" with {with}"))
                 .unwrap_or_default();
             notes.push(format!("{name}: {what}{with}; {instead}"));

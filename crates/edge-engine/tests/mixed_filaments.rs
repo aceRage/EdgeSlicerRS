@@ -499,3 +499,88 @@ fn what_keeps_layers_from_being_laid_thinner_is_said() {
         "{said:?}"
     );
 }
+
+#[test]
+fn walls_are_split_in_turns_and_fill_is_whole() {
+    let mut model = blocks(&[1.0], "1,2,1,25");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let whole = r#""dithering_local_z_mode": "1", "dithering_local_z_whole_objects": "1""#;
+    let (gcode, said) = sliced(&model, &format!("{{{whole}}}"));
+    assert_eq!(said, Vec::<String>::new());
+    let laid = steps(&gcode);
+    // The first layer whole; then 0.07 mm of the second under 0.13 mm of the
+    // first, with the fill in the filament whose layer it is: every fourth in
+    // the second.
+    assert_eq!(laid[0], [(1, 25)]);
+    for (layer, own) in laid.iter().enumerate().skip(1) {
+        let top = 25 + 20 * layer as i64;
+        assert_eq!(own[0], (2, top - 13), "layer {layer}: {own:?}");
+        let mut over = own[1..].to_vec();
+        over.sort_unstable();
+        over.dedup();
+        let fill = mixed_turn(layer);
+        let expected = if fill == 1 {
+            vec![(1, top)]
+        } else {
+            vec![(1, top), (2, top)]
+        };
+        assert_eq!(over, expected, "layer {layer}: {own:?}");
+    }
+    // With the fill split too, nothing of the second lies at the layer's top.
+    let (gcode, _) = sliced(
+        &model,
+        &format!("{{{whole}, \"dithering_local_z_infill\": \"1\"}}"),
+    );
+    for (layer, own) in steps(&gcode).iter().enumerate().skip(1) {
+        let top = 25 + 20 * layer as i64;
+        assert_eq!(*own, [(2, top - 13), (1, top)], "layer {layer}");
+    }
+    // Only what is painted is split without that.
+    let (gcode, said) = sliced(&model, r#"{"dithering_local_z_mode": "1"}"#);
+    assert!(steps(&gcode).iter().all(|own| own.len() == 1));
+    assert!(said[0].contains("splitting its layers in turns is for what is painted"));
+}
+
+/// The filament of a whole layer of a quarter of the second.
+fn mixed_turn(layer: usize) -> usize {
+    let place = edge_config::mixed::Place {
+        layer,
+        print_z: 0.25 + 0.2 * layer as f64,
+        height: 0.2,
+    };
+    Mixed::parse("1,2,1,25", 3).at(4, place)
+}
+
+#[test]
+fn a_filament_may_come_more_than_once_in_a_layer() {
+    let mut model = blocks(&[1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let set = r#"{"dithering_local_z_mode": "1", "dithering_local_z_whole_objects": "1",
+                  "dithering_local_z_infill": "1", "mixed_filament_height_upper_bound": "0.06"}"#;
+    let (gcode, _) = sliced(&model, set);
+    for (layer, own) in steps(&gcode).iter().enumerate().skip(1) {
+        let top = 25 + 20 * layer as i64;
+        let expected = [(1, top - 15), (2, top - 10), (1, top - 5), (2, top)];
+        assert_eq!(*own, expected, "layer {layer}");
+    }
+}
+
+#[test]
+fn a_painted_mix_is_split_as_if_the_parts_mix_were_not_there() {
+    // The block in filament 5, half of each; its front in filament 4.
+    let model = painted_block("1,2,1,25;1,3,1,50");
+    let block = ids(&model)[0];
+    let mut model = model;
+    model.set_filament(None, block, 5).unwrap();
+    let (gcode, _) = sliced(&model, r#"{"dithering_local_z_mode": "1"}"#);
+    for (layer, own) in steps(&gcode).iter().enumerate().take(9).skip(3) {
+        let top = 25 + 20 * layer as i64;
+        assert_eq!(own[0], (2, top - 13), "layer {layer}: {own:?}");
+        assert!(
+            own[1..].iter().all(|(_, z)| *z == top),
+            "layer {layer}: {own:?}"
+        );
+    }
+}

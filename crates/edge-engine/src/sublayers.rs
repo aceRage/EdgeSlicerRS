@@ -1,6 +1,7 @@
 //! A layer in a mixed filament laid as one thinner layer for each filament the
 //! mix is made of (`enable_mixed_color_sublayer`; MixedSublayer.cpp, the Ratio
-//! passes of PrintObjectSlice.cpp `build_local_z_plan`).
+//! passes of PrintObjectSlice.cpp `build_local_z_plan`), or as several that go
+//! through them in turn (`dithering_local_z_mode`, its Subdivide passes).
 //!
 //! Every line is laid once in each filament, at that filament's own height in
 //! the layer and with its share of the plastic, so that the filaments lie
@@ -8,8 +9,14 @@
 //! [`edge_config::mixed::share_out`]; here it is settled what is laid so and
 //! where the layers' thinner ones come in the order of the plate.
 //!
+//! Split in turns ([`edge_config::mixed::Mixed::split_up`]), only the walls are
+//! thinner, and the fill is laid whole in the filament whose turn the layer is,
+//! unless `dithering_local_z_infill` has it split too. The first layer is
+//! always whole: there the reference splits it as well, and lays the first
+//! lines on the bed as thin as 0.04 mm.
+//!
 //! What is laid so is as in the reference: what is painted in the mix, a part
-//! in a gradient, and any part in a mix where
+//! in a gradient (not where that is split in turns), and any part in a mix where
 //! `dithering_local_z_whole_objects` is on. Not so: within a layer nothing is
 //! laid lower than what is there already (the reference takes the passes of
 //! two mixes in the order that changes filament least, whatever their
@@ -19,7 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use edge_config::Settings;
-use edge_config::mixed::{Mixed, Owed, Part, Pass, Way, share_out};
+use edge_config::mixed::{Mixed, Owed, Part, Pass, Splitting, Turn, Way, share_out};
 use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_geom::ExPolygon;
 
@@ -50,6 +57,10 @@ pub(crate) type Rises = BTreeMap<usize, Vec<Option<Rise>>>;
 pub(crate) struct Asked {
     /// Their numbers.
     rows: BTreeSet<usize>,
+    /// How those that go through their filaments in turn are split.
+    in_turn: BTreeMap<usize, Splitting>,
+    /// Whether the fill of those is split too.
+    fill: bool,
     /// Whether whole parts are, and not just what is painted.
     whole: bool,
     /// The thinnest layer of each loaded filament, from the first, in mm.
@@ -62,17 +73,34 @@ impl Asked {
         let on = |key: &str| Ok::<_, Failure>(settings.flag(key)?.unwrap_or(false));
         let shared = on("enable_mixed_color_sublayer")?;
         let split = on("dithering_local_z_mode")?;
-        let rows: BTreeSet<usize> = (used.iter().copied())
+        let mut rows: BTreeSet<usize> = (used.iter().copied())
             .filter(|number| mixed.way(*number, shared, split) == Way::Shared)
             .filter(|number| !mixed.shares(*number, None).is_empty() || mixed.is_gradient(*number))
             .collect();
+        let bound = |key: &str, usual: f64| Ok::<_, Failure>(settings.float(key)?.unwrap_or(usual));
+        let splitting = Splitting {
+            least: bound("mixed_filament_height_lower_bound", 0.04)?,
+            most: bound("mixed_filament_height_upper_bound", 0.16)?,
+            asked: [
+                bound("mixed_color_layer_height_a", 0.0)?,
+                bound("mixed_color_layer_height_b", 0.0)?,
+            ],
+            direct: on("dithering_local_z_direct_multicolor")?,
+        };
+        let in_turn: BTreeMap<usize, Splitting> = (used.iter().copied())
+            .filter(|number| mixed.way(*number, shared, split) == Way::Split)
+            .filter(|number| {
+                mixed
+                    .row(*number)
+                    .is_some_and(edge_config::mixed::Row::splits)
+            })
+            .map(|number| (number, splitting))
+            .collect();
+        rows.extend(in_turn.keys());
         if rows.is_empty() {
             return Ok(Self::default());
         }
-        let lower = settings
-            .float("mixed_filament_height_lower_bound")?
-            .unwrap_or(0.04)
-            .max(0.01);
+        let lower = splitting.least.max(0.01);
         let thinnest = (1..=mixed.loaded())
             .map(|filament| {
                 crate::nozzle_process::lowest_layer(settings, filament)
@@ -81,6 +109,8 @@ impl Asked {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             rows,
+            in_turn,
+            fill: on("dithering_local_z_infill")?,
             whole: on("dithering_local_z_whole_objects")?,
             thinnest,
         })
@@ -114,12 +144,11 @@ impl Asked {
             return false;
         }
         if regions.painted(key) {
-            return true;
+            return regions.mix(key) == Some(number);
         }
         let features = regions.laid(key);
-        (self.whole || mixed.is_gradient(number))
-            && features.wall == number
-            && features.fill()[1] == number
+        let gradient = mixed.is_gradient(number) && !self.in_turn.contains_key(&number);
+        (self.whole || gradient) && features.wall == number && features.fill()[1] == number
     }
 }
 
@@ -182,7 +211,7 @@ impl<'a> Sublayers<'a> {
         outlines: &[&[ExPolygon]],
         heights: &[f64],
     ) -> Result<Self, Failure> {
-        let mut plans = BTreeMap::new();
+        let mut zones = Vec::new();
         for number in &asked.rows {
             let mut slots: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
             for (slot, key) in keys.iter().enumerate() {
@@ -200,10 +229,25 @@ impl<'a> Sublayers<'a> {
                         .cloned()
                         .collect()
                 };
-                let plan = plan(asked, mixed, *number, &on, outlines, heights)?;
-                if let Some(plan) = plan {
-                    plans.insert((*number, home), plan);
+                let areas: Vec<Vec<ExPolygon>> = (0..heights.len()).map(on).collect();
+                zones.push((*number, home, areas));
+            }
+        }
+        let mut plans = BTreeMap::new();
+        for (number, home, areas) in &zones {
+            let plan = match asked.in_turn.get(number) {
+                Some(how) => {
+                    let alone = |layer: usize| {
+                        !(zones.iter()).any(|(other, its, areas)| {
+                            other != number && its == home && !areas[layer].is_empty()
+                        })
+                    };
+                    plan_in_turn(mixed, *number, how, areas, heights, alone)
                 }
+                None => plan(asked, mixed, *number, areas, outlines, heights)?,
+            };
+            if let Some(plan) = plan {
+                plans.insert((*number, *home), plan);
             }
         }
         Ok(Self {
@@ -228,6 +272,54 @@ impl<'a> Sublayers<'a> {
         let plan = self.plans.get(&(number, regions.home(key)))?;
         plan.get(layer)?.as_deref()
     }
+
+    /// Whether fill in filament `number` is laid in the layers its walls are.
+    pub(crate) fn fills(&self, number: usize) -> bool {
+        self.asked.fill || !self.asked.in_turn.contains_key(&number)
+    }
+}
+
+/// The first and the last layer something is on.
+fn ends(areas: &[Vec<ExPolygon>]) -> Option<(usize, usize)> {
+    let first = areas.iter().position(|own| !own.is_empty())?;
+    let last = areas.iter().rposition(|own| !own.is_empty())?;
+    Some((first, last))
+}
+
+/// How far up a gradient from layer `first` to layer `last` the middle of layer
+/// `layer` is.
+fn up(layer: usize, first: usize, last: usize) -> f64 {
+    (2.0 * (layer - first) as f64 + 1.0) / (2.0 * (last - first + 1) as f64)
+}
+
+/// The thinner layers of every layer of a mix whose filaments go in turn, none
+/// where a layer is whole. `alone` says on which layers no other mix of its
+/// object is laid in thinner ones.
+fn plan_in_turn(
+    mixed: &Mixed,
+    number: usize,
+    how: &Splitting,
+    areas: &[Vec<ExPolygon>],
+    heights: &[f64],
+    alone: impl Fn(usize) -> bool,
+) -> Option<Plan> {
+    let (first, last) = ends(areas)?;
+    let gradient = mixed.is_gradient(number);
+    let mut turn = Turn::default();
+    let mut plan: Plan = vec![None; heights.len()];
+    for layer in first..=last {
+        if areas[layer].is_empty() {
+            turn = Turn::default();
+            continue;
+        }
+        let up = gradient.then(|| up(layer, first, last));
+        let passes = mixed.split_up(number, how, heights[layer], up, alone(layer), &mut turn);
+        // The first one is only counted.
+        if layer > 0 && passes.len() > 1 {
+            plan[layer] = Some(passes);
+        }
+    }
+    plan.iter().any(Option::is_some).then_some(plan)
 }
 
 /// The passes of every layer of one mix on one object, none where none of its
@@ -236,16 +328,11 @@ fn plan(
     asked: &Asked,
     mixed: &Mixed,
     number: usize,
-    on: &dyn Fn(usize) -> Vec<ExPolygon>,
+    areas: &[Vec<ExPolygon>],
     outlines: &[&[ExPolygon]],
     heights: &[f64],
 ) -> Result<Option<Plan>, Failure> {
-    let areas: Vec<Vec<ExPolygon>> = (0..heights.len()).map(on).collect();
-    let there = |layer: &usize| !areas[*layer].is_empty();
-    let (Some(first), Some(last)) = (
-        (0..heights.len()).find(there),
-        (0..heights.len()).rfind(there),
-    ) else {
+    let Some((first, last)) = ends(areas) else {
         return Ok(None);
     };
     let gradient = mixed.is_gradient(number);
@@ -262,8 +349,7 @@ fn plan(
         if layer == 1 || areas[layer - 1].is_empty() {
             owed = Owed::default();
         }
-        let up = gradient
-            .then(|| (2.0 * (layer - first) as f64 + 1.0) / (2.0 * (last - first + 1) as f64));
+        let up = gradient.then(|| up(layer, first, last));
         let parts: Vec<Part> = (mixed.shares(number, up).into_iter())
             .map(|(filament, share)| Part {
                 filament,
@@ -310,7 +396,11 @@ pub(crate) fn cost(
         .copied()
         .flatten()
         .unwrap_or(1.0);
-    for number in &asked.rows {
+    for number in asked
+        .rows
+        .iter()
+        .filter(|own| !asked.in_turn.contains_key(own))
+    {
         let parts = mixed.made_of(*number);
         let Some(row) = mixed.row(*number).filter(|_| parts.len() > 1) else {
             continue;
@@ -342,8 +432,11 @@ pub(crate) fn cost(
     Ok(said)
 }
 
+/// A filament, and the how manieth of a layer's thinner ones in it.
+pub(crate) type Nth = (usize, usize);
+
 /// Where each of `passes` lies in its layer.
-pub(crate) fn rises(passes: &[Pass]) -> impl Iterator<Item = (usize, Rise)> + '_ {
+pub(crate) fn rises(passes: &[Pass]) -> impl Iterator<Item = (Nth, Rise)> + '_ {
     let all: f64 = passes.iter().map(|pass| pass.height).sum();
     let mut under = all;
     passes.iter().enumerate().map(move |(at, pass)| {
@@ -352,7 +445,10 @@ pub(crate) fn rises(passes: &[Pass]) -> impl Iterator<Item = (usize, Rise)> + '_
             under: if at + 1 == passes.len() { 0.0 } else { under },
             height: pass.height,
         };
-        (pass.filament, rise)
+        let before = passes[..at]
+            .iter()
+            .filter(|own| own.filament == pass.filament);
+        ((pass.filament, before.count()), rise)
     })
 }
 
@@ -474,7 +570,7 @@ mod tests {
     fn a_layers_passes_fill_it_from_the_bottom_up() {
         let pass = |filament, height| Pass { filament, height };
         let lie: Vec<_> = rises(&[pass(2, 0.08), pass(1, 0.12)]).collect();
-        assert_eq!((lie[0].0, lie[1].0), (2, 1));
+        assert_eq!([lie[0].0, lie[1].0], [(2, 0), (1, 0)]);
         assert!((lie[0].1.under - 0.12).abs() < 1e-12);
         assert_eq!(lie[1].1.under, 0.0);
         assert_eq!(level(Some(lie[0].1)), 1200);
