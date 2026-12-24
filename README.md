@@ -3344,9 +3344,10 @@ nozzle's `max_layer_height` set to the finer's it does as this does, and the
 plastic is the same). Nor does the larger nozzle, where it prints an object's
 first region, say which bridges over sparse fill the finer one leaves out.
 Refused by name with such slabs, until they are
-done: a prime tower on a
+done: Bambu Lab's prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
-slabs too), a rotation template for the fill, Z contouring, ironing, counterbore bridging,
+slabs too; every other, a U1's among them, stands there on the
+layers that print and is the reference's to 0.1 mm of filament on five plates), a rotation template for the fill, Z contouring, ironing, counterbore bridging,
 and a first layer too thin for the larger nozzle. Refused
 there too: an automatic filament map with a rack, filaments of one rack on
 nozzles of two sizes (the H2C's firmware refuses that change; the reference

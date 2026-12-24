@@ -742,6 +742,108 @@ fn the_tower_stands_on_the_finer_nozzles_layers() {
     }
 }
 
+/// A block 25 mm wide and 2.4 mm high with one 15 mm wide and as high on it,
+/// the lower in filament 1 from the 0.8 mm nozzle of a Snapmaker U1, the
+/// upper in filament 2 from a 0.4; the first layer, which only the larger
+/// prints, is raised to 0.4 mm.
+fn stacked(set: &str) -> Result<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stack.stl");
+    let mesh = Mesh::from_triangle_soup(
+        cuboid([100.0, 150.0, 0.0], [125.0, 175.0, 2.4])
+            .into_iter()
+            .chain(cuboid([105.0, 155.0, 2.4], [120.0, 170.0, 4.8])),
+    );
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_parts(None, object).unwrap();
+    let parts = model.objects()[0].shape().part_ids().to_vec();
+    assert_eq!(parts.len(), 2);
+    for (at, part) in parts.into_iter().enumerate() {
+        model
+            .set_part_filament(None, object, &[part], Some(at + 1))
+            .unwrap();
+    }
+    let vendor = Vendor::open(&reference("resources/profiles"), "Snapmaker").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let chosen = Chosen {
+        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
+        process: Some(preset(
+            Kind::Process,
+            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+        )),
+        filaments: vec![preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle"); 2],
+    };
+    let mut settings = Settings::from_json(
+        r##"{
+            "nozzle_diameter": ["0.8", "0.4", "0.4", "0.4"],
+            "min_layer_height": ["0.16", "0.08", "0.08", "0.08"],
+            "max_layer_height": ["0.56", "0.28", "0.28", "0.28"],
+            "filament_colour": ["#FF0000", "#00FF00"],
+            "enable_prime_tower": "1"
+        }"##,
+    )
+    .unwrap();
+    settings.overlay(&Settings::from_json(set).unwrap());
+    let overrides = Overrides {
+        settings,
+        profiles: Some(reference("resources/profiles")),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
+        .map_err(|error| error.to_string())?;
+    let sliced = edge_engine::slice(job, &Unwatched).map_err(|error| error.to_string())?;
+    Ok(String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap())
+}
+
+/// The tower of a U1 stands on the raised first layer and then on every
+/// layer that prints, the larger nozzle's slabs up to where the finer one
+/// comes, as the reference lays it; Bambu's, which the
+/// reference lays in slabs there, is refused by name.
+#[test]
+fn a_tower_stands_on_a_first_layer_raised_for_the_larger_nozzle() {
+    let text = stacked("{}").unwrap();
+    // Where the tower's lines lie and how high they are, by the tool.
+    let mut at: Vec<(usize, f64, f64)> = Vec::new();
+    let (mut tool, mut z, mut height, mut on) = (0, 0.0, 0.0, false);
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix(";HEIGHT:") {
+            height = rest.trim().parse().unwrap();
+        } else if let Some(rest) = line.strip_prefix(";TYPE:") {
+            on = rest.trim() == "Prime tower";
+        } else if ["T0", "T1"].contains(&line.trim()) {
+            tool = usize::from(line.trim() == "T1");
+        } else if line.starts_with("G1 ") {
+            let word = |letter| {
+                (line.split(';').next().unwrap().split_whitespace())
+                    .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+            };
+            z = word('Z').unwrap_or(z);
+            let laid = word('E').is_some_and(|fed| fed > 0.0) && word('X').is_some();
+            if on && laid && at.last() != Some(&(tool, z, height)) {
+                at.push((tool, z, height));
+            }
+        }
+    }
+    let expected = [
+        (0, 0.4, 0.4),
+        (0, 0.8, 0.4),
+        (0, 1.2, 0.4),
+        (0, 1.6, 0.4),
+        (0, 2.0, 0.4),
+        (0, 2.4, 0.4),
+        (0, 2.6, 0.2),
+        (1, 2.6, 0.2),
+    ];
+    assert_eq!(at, expected);
+    let said = stacked(r#"{"wipe_tower_type": "type1"}"#).unwrap_err();
+    assert!(
+        said.contains("Bambu Lab prime tower") && said.contains("raised"),
+        "{said}"
+    );
+}
+
 /// The tower's speeds are those of the filament that prints first: with a
 /// 0.2 mm nozzle beside the 0.8, whose process has 40 mm/s for the first
 /// layer, the reference lays it at the 0.8's 50.

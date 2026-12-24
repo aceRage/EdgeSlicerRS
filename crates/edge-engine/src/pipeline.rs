@@ -2710,13 +2710,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             };
             let on = |key: &str| settings.flag(key).ok().flatten() == Some(true);
             for (is, what) in [
-                // The reference lays that tower in slabs too (Print.cpp
-                // `slab_tower`), as it does over a slab on the bed, which is
-                // refused below. Every other stands on the finer nozzle's
-                // layers, each filament's purge as high as one of them.
+                // The reference lays Bambu's tower in slabs there too
+                // (Print.cpp `slab_tower`), as it does over a slab on the
+                // bed, which is refused below. Every other stands on the
+                // finer nozzle's layers, each filament's purge as high as
+                // one of them.
                 (
-                    on("enable_prime_tower") && raised_first_layer,
-                    "a prime tower on a first layer raised for that nozzle",
+                    on("enable_prime_tower")
+                        && raised_first_layer
+                        && edge_tower::is_bambu_tower(settings),
+                    "a Bambu Lab prime tower on a first layer raised for that nozzle",
                 ),
                 (zaa.zaa.is_some(), "Z contouring"),
                 (!rims.is_empty(), "a resin rim"),
