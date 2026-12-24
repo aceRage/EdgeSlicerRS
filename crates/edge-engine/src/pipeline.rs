@@ -3822,6 +3822,17 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         let infill_time = started.elapsed() - supporting;
 
+        let bodies_of = |at: usize| -> Vec<usize> {
+            (0..bodies.len())
+                .filter(|body| {
+                    let body = &bodies[*body];
+                    let of = (body.part.and_then(|(at, _)| own.get(at)))
+                        .map(|of| of.object)
+                        .or(body.object);
+                    of.is_none_or(|of| Some(&of) == places.get(at))
+                })
+                .collect()
+        };
         let raised;
         let found = crate::empty_layers::Group {
             heights: match &raft {
@@ -3844,32 +3855,32 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             top_distance: support.top_z_distance,
             bottom_distance: support.bottom_z_distance,
         }
-        .check(&middles, places, |at| {
-            let theirs: Vec<usize> = (0..bodies.len())
-                .filter(|body| {
-                    let body = &bodies[*body];
-                    let of = (body.part.and_then(|(at, _)| own.get(at)))
-                        .map(|of| of.object)
-                        .or(body.object);
-                    of.is_none_or(|of| Some(&of) == places.get(at))
-                })
-                .collect();
-            let cut = edge_slice::slice_regions_by_object(
-                &theirs.iter().map(|at| borrowed[*at]).collect::<Vec<_>>(),
-                &theirs
-                    .iter()
-                    .map(|at| body_objects[*at])
-                    .collect::<Vec<_>>(),
-                &planes,
-                scaled(closing_radius),
-                &theirs
-                    .iter()
-                    .filter_map(|at| largest_from.get(*at).copied())
-                    .collect::<Vec<_>>(),
-                simplify,
-            )?;
-            Ok(cut.into_iter().map(|layer| layer.regions).collect())
-        })?;
+        .check(
+            &middles,
+            places,
+            |at| {
+                let theirs = bodies_of(at);
+                let cut = edge_slice::slice_regions_by_object(
+                    &theirs.iter().map(|at| borrowed[*at]).collect::<Vec<_>>(),
+                    &theirs
+                        .iter()
+                        .map(|at| body_objects[*at])
+                        .collect::<Vec<_>>(),
+                    &planes,
+                    scaled(closing_radius),
+                    &theirs
+                        .iter()
+                        .filter_map(|at| largest_from.get(*at).copied())
+                        .collect::<Vec<_>>(),
+                    simplify,
+                )?;
+                Ok(cut.into_iter().map(|layer| layer.regions).collect())
+            },
+            |at| {
+                let first = bodies_of(at).first().map(|body| body_keys[*body]);
+                keys.iter().position(|key| Some(*key) == first).unwrap_or(0)
+            },
+        )?;
 
         let ground = slabs.ground(&outlines)?;
         let stage = ObjectStage {
@@ -4021,7 +4032,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .cloned()
             .collect();
         let name = |place: usize| -> String {
-            (instance_labels.get(place)).map_or_else(String::new, |label| label.name.clone())
+            (instance_labels.get(place))
+                .map_or_else(|| "The object".into(), |label| label.name.clone())
         };
         if let Some(refusal) = crate::empty_layers::refusal(&found, name) {
             return Err(refusal.into());

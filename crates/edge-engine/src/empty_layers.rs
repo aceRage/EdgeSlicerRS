@@ -191,12 +191,14 @@ impl Group<'_> {
     }
 
     /// `middles` are the objects', `places` their places on the plate;
-    /// `outlines` cuts one of them by itself, layer by layer.
+    /// `outlines` cuts one of them by itself, layer by layer, and `region`
+    /// is the first region it is printed by.
     pub(crate) fn check(
         &self,
         middles: &[Bounds],
         places: &[usize],
         outlines: impl Fn(usize) -> Result<Vec<Vec<ExPolygon>>, Failure>,
+        region: impl Fn(usize) -> usize,
     ) -> Result<Vec<Found>, Failure> {
         // A bare model is one object, without bounds of its own.
         let far = Point2::from_mm(1e4, 1e4);
@@ -256,7 +258,8 @@ impl Group<'_> {
                 let support = held(at, layer);
                 if !lines && support.is_none() {
                     if layer == 0 && !self.in_bed_slab(middles, at) {
-                        first = Some(self.first(middles, at, cut[at].as_deref(), &outlines)?);
+                        let cut = cut[at].as_deref();
+                        first = Some(self.first(middles, at, cut, &outlines, region(at))?);
                         break;
                     }
                     continue;
@@ -341,6 +344,7 @@ impl Group<'_> {
         at: usize,
         cut: Option<&[Vec<ExPolygon>]>,
         outlines: &impl Fn(usize) -> Result<Vec<Vec<ExPolygon>>, Failure>,
+        region: usize,
     ) -> Result<First, Failure> {
         let own;
         let outline = match cut {
@@ -361,7 +365,7 @@ impl Group<'_> {
                 least = middle;
             }
         }
-        let walls = &self.stages.first().ok_or("nothing is sliced")?.walls;
+        let walls = &self.stages.get(region).ok_or("nothing is sliced")?.walls;
         let line = walls.params(self.heights.height_of(0), true)?.outer.width;
         Ok(First {
             contact: (!outline.is_empty()).then(|| unscaled(most)),

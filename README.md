@@ -1745,9 +1745,11 @@ Known gap: typed settings (values are text until a stage needs them).
   `support_top_z_distance`, in whole layers, passes, as there. Not as the
   reference: a `raft_contact_distance` of more than a layer and no multiple
   of one, as 0.3 at 0.2 mm, is printed, where it takes the raft's own gap for
-  a fault. Of 6695 projects at hand none is refused or named here alone; of
-  390 random plates, a third with a thin foot or a gap, all came out as there
-  but 4 cones on their tips, which are held by supports here and by none there.
+  a fault. Of 5770 projects at hand that slice, 7 have a gap and none is
+  refused wrongly; of 388 random plates, many with a thin foot or a gap, all
+  came out as there but 4: three cones on their tips, held by supports here
+  and by none there, and a second copy the reference reads without its
+  object's settings.
 - Skirt and brim: skirt loops around everything, up to the top of the
   print as a wall against draughts with `draft_shield`; and a brim round
   each part, in its holes or both, of the width asked for or, with
