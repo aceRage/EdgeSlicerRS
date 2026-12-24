@@ -1442,7 +1442,12 @@ Known gap: typed settings (values are text until a stage needs them).
   20 degrees above. The heights are smoothed along the line (three
   points either side), a line that moves less than 10 µm all along is
   left flat, and points in line with the two before them in three
-  dimensions are dropped. The writer lays a contoured line point to
+  dimensions are dropped. With `zaa_max_segment_rate` the points put
+  between a line's own are first thinned, so that at its kind's speed
+  the printer is never given more moves a second than that. (On a
+  dome, 150 a second leaves 1787 moves of 4280 in the reference's file for
+  the U1 and 1773 of 4223 in this engine's, and 3106 of 10037 and 3100 of
+  9898 for the Centauri Carbon.) The writer lays a contoured line point to
   point with a height on every move and no arcs, leaves it unthinned,
   lays each move as much as the line is tall there (the mean of its
   two ends' heights; ironing keeps its flow) and, with

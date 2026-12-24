@@ -10462,8 +10462,10 @@ const PHOTO_REACH: f64 = 0.5;
 /// each stretch of it is laid. Sparse infill and supports are held less
 /// closely than the rest (LayerRegion.cpp `simplify_path`, Layer.cpp
 /// `simplify_support_path`). Skirt, brim and prime tower are never asked
-/// about: the reference fits nothing to the first two, and the tower's
-/// rounded ribs, which it does fit, are not done here.
+/// about: the reference fits nothing to the first two, and though it asks
+/// for arcs in the tower's rounded ribs (WipeTower2.cpp `generate_path`) it
+/// writes none there: with `enable_arc_fitting` on, a tower of the Centauri
+/// Carbon has the same short lines round its ribs in both files.
 fn fit(s: &PrintSettings, points: &[Point2], role: Role) -> Option<arc::Fitted> {
     if !s.arc_fitting || points.len() < 3 {
         return None;

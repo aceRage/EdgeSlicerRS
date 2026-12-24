@@ -44,6 +44,7 @@ fn zaa() -> ZaaSettings {
         min_z: 0.05,
         minimize_perimeter_height: 35.0,
         speed_scaling: true,
+        apart: Apart::default(),
     }
 }
 
@@ -55,6 +56,7 @@ fn layer(top: f64) -> At {
         slice_z: top - 0.2 + 0.05,
         height: 0.2,
         raised: 0.0,
+        apart: 0.0,
     }
 }
 
@@ -105,6 +107,48 @@ fn a_flat_top_is_left_flat() {
         contour_line(&line, false, Kind::Top, 0.2, &layer(1.0), &zaa(), &surface),
         None
     );
+}
+
+/// `zaa_max_segment_rate`: at 200 mm/s and 400 moves a second no move is
+/// shorter than half a millimetre but the one up to a point of the line's
+/// own, and those all stay.
+#[test]
+fn a_limit_on_moves_a_second_keeps_points_apart() {
+    let settings = Settings::from_json(
+        r#"{"zaa_enabled": "1", "zaa_max_segment_rate": "400", "top_surface_speed": ["150", "200"],
+            "outer_wall_speed": ["120"], "inner_wall_speed": ["240"], "ironing_speed": ["30"]}"#,
+    )
+    .unwrap();
+    let limited = ZaaSettings::read(&settings).unwrap().zaa.unwrap();
+    let apart = Apart {
+        outer_wall: 0.3,
+        inner_wall: 0.6,
+        top: 0.5,
+        ironing: 0.075,
+    };
+    assert_eq!(limited.apart, apart);
+    let surface = Surface::new([&wedge()]);
+    let own = [(1.0, 5.0), (7.23, 6.5), (19.0, 5.0)].map(|(x, y)| Point2::from_mm(x, y));
+    let laid = |zaa: &ZaaSettings| {
+        let mut paths = vec![ExtrusionPath {
+            points: own.to_vec(),
+            role: Role::TopSolidInfill,
+            flow: Flow::new(0.45, 0.2, 0.4).unwrap(),
+            in_turn: false,
+            part: 0,
+        }];
+        contour_layer(&mut [], &mut paths, &layer(1.6), zaa, &surface);
+        paths.remove(0).points
+    };
+    let (free, held) = (laid(&zaa()), laid(&limited));
+    assert!(held.len() < free.len(), "{} of {}", held.len(), free.len());
+    assert!(held.contains(&own[1]));
+    assert_eq!((held[0], held[held.len() - 1]), (own[0], own[2]));
+    for pair in held.windows(2) {
+        let long = unscaled(pair[1].x - pair[0].x).hypot(unscaled(pair[1].y - pair[0].y));
+        let to_own = own.contains(&pair[1]);
+        assert!(long > 0.4999 || to_own, "{long}");
+    }
 }
 
 #[test]

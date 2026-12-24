@@ -320,9 +320,6 @@ const SILENT: &[Silent] = &[
             "curved_tops_dev_wipe_speed_cap",
         ],
     ),
-    // ContourZ.cpp l.416: the Z contour's added points thinned to a
-    // number of moves a second.
-    with("zaa_max_segment_rate", Is("0"), "zaa_enabled", Is("0")),
 ];
 
 /// Two numbers or two texts alike, as the reference would read them.

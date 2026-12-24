@@ -60,6 +60,51 @@ pub struct ZaaSettings {
     pub minimize_perimeter_height: f64,
     /// `zaa_speed_scaling`: a move made thinner is made slower in step.
     pub speed_scaling: bool,
+    /// How far apart the points put between a line's own have to be.
+    pub apart: Apart,
+}
+
+/// `zaa_max_segment_rate`: the least length of the moves a line is cut
+/// into, in mm, so that at its kind's speed the printer is never given more
+/// of them in a second than asked; 0 for no limit. By what the line is
+/// (ContourZ.cpp `contour_z_role_max_speed`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Apart {
+    pub outer_wall: f64,
+    pub inner_wall: f64,
+    pub top: f64,
+    pub ironing: f64,
+}
+
+impl Apart {
+    fn read(settings: &Settings) -> Result<Self, ConfigError> {
+        let rate = settings.float("zaa_max_segment_rate")?.unwrap_or(0.0);
+        if rate <= 0.0 {
+            return Ok(Self::default());
+        }
+        // The fastest of the nozzles': being slowed only makes a line's
+        // moves fewer.
+        let of = |key: &str, default: f64| -> Result<f64, ConfigError> {
+            let speeds = settings.floats(key)?.unwrap_or_default();
+            let fastest = speeds.into_iter().flatten().reduce(f64::max);
+            Ok(fastest.unwrap_or(default) / rate)
+        };
+        Ok(Self {
+            outer_wall: of("outer_wall_speed", 60.0)?,
+            inner_wall: of("inner_wall_speed", 60.0)?,
+            top: of("top_surface_speed", 100.0)?,
+            ironing: of("ironing_speed", 20.0)?,
+        })
+    }
+
+    fn of(&self, role: Role) -> f64 {
+        match role {
+            Role::ExternalPerimeter => self.outer_wall,
+            Role::TopSolidInfill => self.top,
+            Role::Ironing => self.ironing,
+            _ => self.inner_wall,
+        }
+    }
 }
 
 /// What the settings ask of Z contouring: whether it is done, and what
@@ -102,6 +147,7 @@ impl ZaaSettings {
             min_z: ranged("zaa_min_z", 0.05, 100.0)?,
             minimize_perimeter_height: ranged("zaa_minimize_perimeter_height", 35.0, 90.0)?,
             speed_scaling: settings.flag("zaa_speed_scaling")?.unwrap_or(true),
+            apart: Apart::read(settings)?,
         };
         // Vase mode owns the height of its whole path, and the
         // reference leaves contouring out with it ("spiral vase mode is
@@ -168,6 +214,9 @@ pub struct At {
     /// How far above `print_z` the line is laid, in mm: a wall among bricks
     /// (`edge_extrusion::Brick`), whose heights are from there.
     pub raised: f64,
+    /// How far from the last point one put between the line's own has to be
+    /// ([`ZaaSettings::apart`]), in mm.
+    pub apart: f64,
 }
 
 /// A line contoured: its new points, its heights by place, and where in
@@ -277,12 +326,32 @@ pub fn contour_line(
     if heights.iter().all(|height| height.abs() < LEAST_MOVE) {
         return None;
     }
+    // Of the points put between the line's own, those too near the last one
+    // are left out (ContourZ.cpp `contour_z_thin_samples`).
+    let mut last = 0;
+    let count = xy.len();
+    let wanted: Vec<bool> = (0..count)
+        .map(|index| {
+            let near = || {
+                let ([ax, ay], [bx, by]) = (xy[last], xy[index]);
+                (bx - ax).hypot(by - ay) < at.apart
+            };
+            let keep = index == 0 || own[index] || index + 1 == count || !near();
+            if keep {
+                last = index;
+            }
+            keep
+        })
+        .collect();
     // A point in line with the two before it, in three dimensions,
     // takes the place of the one before it, unless it is one of the
     // line's own (which keeps a line of three points from becoming one
     // of two, upstream #13508).
     let mut kept: Vec<([f64; 3], f64)> = Vec::with_capacity(xy.len());
     for (index, (p, height)) in xy.iter().zip(&heights).enumerate() {
+        if !wanted[index] {
+            continue;
+        }
         let point = [p[0], p[1], *height];
         if kept.len() >= 2 && !own[index] {
             let (a, b) = (kept[kept.len() - 2].0, kept[kept.len() - 1].0);
@@ -388,6 +457,7 @@ pub fn contour_layer(
         }
         let at = &At {
             raised: wall.brick.raise * at.height,
+            apart: zaa.apart.of(wall.role),
             ..*at
         };
         let Some(line) = contour_line(
@@ -410,6 +480,10 @@ pub fn contour_layer(
     for (path, kept) in paths.iter_mut().zip(&mut made.paths) {
         let Some(kind) = kind_of(path.role) else {
             continue;
+        };
+        let at = &At {
+            apart: zaa.apart.of(path.role),
+            ..*at
         };
         let Some(line) = contour_line(
             &path.points,

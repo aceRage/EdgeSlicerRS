@@ -63,6 +63,7 @@ pub(crate) fn apply(
                         slice_z: planes[index],
                         height: heights.height_of(index),
                         raised: 0.0,
+                        apart: 0.0,
                     };
                     edge_contour::contour_layer(&mut walls.loops, fills, &at, zaa, &surface)
                 })
