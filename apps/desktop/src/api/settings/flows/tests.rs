@@ -164,12 +164,22 @@ fn session(dir: &Path) -> Arc<Session> {
     session
 }
 
+/// A project of one filament on a printer (one starts with a filament for
+/// each nozzle).
 fn on(session: &Arc<Session>, (vendor, model): (&str, &str)) -> u64 {
     let id = ask(session, "project_new", json!({}))["id"]
         .as_u64()
         .unwrap();
     select(session, id, (vendor, model));
+    one_filament(session, id);
     id
+}
+
+fn one_filament(session: &Arc<Session>, id: u64) {
+    while ask(session, "flush_volumes", json!({ "project": id }))["count"] != 1 {
+        let last = json!({ "project": id, "op": "remove_last" });
+        ask(session, "filament_edit", last);
+    }
 }
 
 fn select(session: &Arc<Session>, id: u64, (vendor, model): (&str, &str)) {
@@ -322,6 +332,7 @@ fn a_saved_project_keeps_the_flow_its_filaments_print_with() {
         .as_u64()
         .unwrap();
     select(&session, id, H2D);
+    one_filament(&session, id);
     for nozzle in [1, 2] {
         let args = json!({ "project": id, "nozzle": nozzle, "flow": "High Flow" });
         ask(&session, "nozzle_set", args);
