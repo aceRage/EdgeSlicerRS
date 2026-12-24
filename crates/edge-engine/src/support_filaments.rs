@@ -11,6 +11,7 @@ use std::{
 
 use edge_config::{ConfigError, Settings};
 use edge_extrusion::{ExtrusionPath, Role};
+use edge_support::Nozzle;
 
 use crate::flush_into_support::Taken;
 
@@ -30,7 +31,10 @@ pub(crate) fn taken(
             (lines.iter_mut())
                 .map(|line| match std::mem::take(&mut line.part) {
                     edge_support::WOVEN => woven,
-                    asked => asked as usize,
+                    asked => match edge_support::made_for(asked) {
+                        Some((own, planned)) => usize::from(planned) * own as usize,
+                        None => asked as usize,
+                    },
                 })
                 .map(|asked| match asked {
                     beyond if beyond > count => 1,
@@ -45,8 +49,94 @@ pub(crate) fn taken(
 /// takes that off them.
 pub(crate) fn woven(supports: &[Vec<ExtrusionPath>]) -> Vec<Vec<bool>> {
     (supports.iter())
-        .map(|lines| (lines.iter().map(|line| line.part == edge_support::WOVEN)).collect())
+        .map(|lines| (lines.iter().map(|line| edge_support::is_stripe(line.part))).collect())
         .collect()
+}
+
+/// On nozzles of two sizes, what lays a support line that no filament is
+/// chosen for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Lean {
+    /// The filament its width is of.
+    pub own: usize,
+    /// Those that lay it as well: their nozzles lay its height and are no
+    /// finer than its own. None for one planned for its own.
+    pub others: Vec<usize>,
+}
+
+impl Lean {
+    pub(crate) fn may(&self, filament: usize) -> bool {
+        filament == self.own || self.others.contains(&filament)
+    }
+}
+
+/// By layer and line, what lays those no filament is chosen for on nozzles
+/// of two sizes, `nozzles` those of the plate, before [`taken`] takes that
+/// off the lines.
+pub(crate) fn leaning(
+    supports: &[Vec<ExtrusionPath>],
+    nozzles: &[Nozzle],
+) -> Vec<Vec<Option<Lean>>> {
+    let lean = |line: &ExtrusionPath| {
+        let (own, planned) = edge_support::made_for(line.part)?;
+        let own = own as usize;
+        let size = (nozzles.iter())
+            .find(|nozzle| nozzle.filament == own)?
+            .diameter;
+        let others = (nozzles.iter())
+            .filter(|nozzle| {
+                !planned
+                    && nozzle.filament != own
+                    && !nozzle.soluble
+                    && nozzle.diameter > size - 1e-4
+                    && nozzle.lays(line.flow.height)
+            })
+            .map(|nozzle| nozzle.filament)
+            .collect();
+        Some(Lean { own, others })
+    };
+    (supports.iter())
+        .map(|lines| lines.iter().map(lean).collect())
+        .collect()
+}
+
+/// Asks for the own filament of each line that goes by its nozzle.
+pub(crate) fn ask_for_own(asked: &mut [Vec<usize>], leans: &[Vec<Option<Lean>>]) {
+    for (asked, lean) in (asked.iter_mut().flatten()).zip(leans.iter().flatten()) {
+        if let Some(own) = lean {
+            *asked = own.own;
+        }
+    }
+}
+
+/// Asks for the own filament of a line that none of its layer's lays.
+/// `on` gives those something else on a layer is laid in, of all of `used`;
+/// where that is none, the one in hand lays it, whichever it is.
+pub(crate) fn settle_leaning(
+    asked: &mut [Vec<usize>],
+    leans: &[Vec<Option<Lean>>],
+    used: &[usize],
+    on: &dyn Fn(usize) -> BTreeSet<usize>,
+) {
+    for (layer, (asked, leans)) in asked.iter_mut().zip(leans).enumerate() {
+        if leans.iter().all(Option::is_none) {
+            continue;
+        }
+        let mut here = on(layer);
+        here.extend(asked.iter().copied().filter(|filament| *filament != 0));
+        for (asked, lean) in asked.iter_mut().zip(leans) {
+            let Some(own) = lean.as_ref().filter(|_| *asked == 0) else {
+                continue;
+            };
+            let laid = match here.is_empty() {
+                true => used.iter().all(|filament| own.may(*filament)),
+                false => here.iter().any(|filament| own.may(*filament)),
+            };
+            if !laid {
+                *asked = own.own;
+            }
+        }
+    }
 }
 
 /// The filament a part's supports are woven with where none is chosen for
@@ -73,6 +163,8 @@ pub(crate) struct Tools {
     group: Vec<Vec<usize>>,
     /// The filament each is asked to be laid in, from 1, and 0 for any.
     asked: Vec<Vec<usize>>,
+    /// What lays those that go by their nozzles; empty where none does.
+    leans: Vec<Vec<Option<Lean>>>,
     /// Which filaments dissolve.
     soluble: Vec<bool>,
     /// By group, the filament of its dense layers, 0 for any, and those
@@ -93,6 +185,7 @@ impl Tools {
         supports: &[Vec<ExtrusionPath>],
         group: Vec<Vec<usize>>,
         asked: Vec<Vec<usize>>,
+        leans: Vec<Vec<Option<Lean>>>,
         plate: &Settings,
         groups: &[Arc<Settings>],
     ) -> Result<Self, ConfigError> {
@@ -108,6 +201,7 @@ impl Tools {
         let mut tools = Self {
             group,
             asked,
+            leans,
             soluble: plate
                 .texts("filament_soluble")
                 .map(|all| all.iter().map(|one| one.trim() == "1").collect())
@@ -121,6 +215,7 @@ impl Tools {
                 let (own, filament) = (tools.group_of(layer, at), tools.asked[layer][at]);
                 if line.role == Role::SupportInterface
                     && filament != 0
+                    && tools.lean(layer, at).is_none()
                     && filament != tools.dense[own]
                 {
                     tools.a_parts.entry(own).or_default().insert(filament);
@@ -136,8 +231,12 @@ impl Tools {
             .unwrap_or(0)
     }
 
+    fn lean(&self, layer: usize, line: usize) -> Option<&Lean> {
+        self.leans.get(layer)?.get(line)?.as_ref()
+    }
+
     /// Whether `filament` does for a line of `role` that may be laid in
-    /// any: not one that dissolves, one only a part's dense layers are laid
+    /// any: not one whose nozzle does not lay it, one that dissolves, one only a part's dense layers are laid
     /// in, or for the body the dense layers' own. None for a line that is
     /// asked to be laid in one.
     pub(crate) fn suits(
@@ -154,13 +253,15 @@ impl Tools {
         let soluble = (self.soluble.get(filament - 1)).is_some_and(|soluble| *soluble);
         let a_parts = (self.a_parts.get(&own)).is_some_and(|all| all.contains(&filament));
         let dense = role != Role::SupportInterface && filament == self.dense[own];
-        Some(!soluble && !a_parts && !dense)
+        let lays = (self.lean(layer, line)).is_none_or(|own| own.may(filament));
+        Some(lays && !soluble && !a_parts && !dense)
     }
 
     /// The filament every line is laid in, of those of `order`, its layer's
     /// from 1 in the order they print there, on a shared pass the whole
     /// pass's: the one asked for, else the one flushed into it (`taken`, by
-    /// layer and line), else the first that suits it, else the first.
+    /// layer and line), else its own nozzle's, else the first that suits it,
+    /// else the first.
     pub(crate) fn settle(
         &mut self,
         supports: &[Vec<ExtrusionPath>],
@@ -182,7 +283,10 @@ impl Tools {
                         let into = if is_body { body } else { dense };
                         let filament = match self.asked[layer][at] {
                             0 => into.unwrap_or_else(|| {
+                                let own = self.lean(layer, at).map(|own| own.own);
                                 (order.iter().copied())
+                                    .filter(|filament| Some(*filament) == own)
+                                    .chain(order.iter().copied())
                                     .find(|filament| {
                                         !(is_body && dense == Some(*filament))
                                             && self.suits(layer, at, line.role, *filament)
@@ -279,6 +383,64 @@ mod tests {
         assert_eq!(weaves_with(&plate, [1, 2]).unwrap(), 0);
     }
 
+    fn lean(own: usize, others: &[usize]) -> Option<Lean> {
+        Some(Lean {
+            own,
+            others: others.to_vec(),
+        })
+    }
+
+    /// On nozzles of two sizes the filament a line is made for is asked for
+    /// only where nothing beside it lays it.
+    #[test]
+    fn a_line_goes_to_another_nozzle_only_where_its_own_lays_nothing_else() {
+        let asked = || vec![vec![0, 1], vec![0, 0], vec![0, 0]];
+        let leans = || {
+            vec![
+                vec![lean(2, &[1, 3]), None],
+                vec![lean(2, &[3]), None],
+                vec![lean(2, &[1, 3]), None],
+            ]
+        };
+        let on = |layer: usize| BTreeSet::from_iter([1].into_iter().filter(|_| layer == 1));
+        let mut filaments = asked();
+        settle_leaning(&mut filaments, &leans(), &[1, 2, 3], &on);
+        // The second layer's only other is no match for it; on the third is
+        // nothing at all, and whichever is in hand lays it.
+        assert_eq!(filaments, [[0, 1], [2, 0], [0, 0]]);
+        // But for one of the plate's that cannot.
+        let mut filaments = asked();
+        settle_leaning(&mut filaments, &leans(), &[1, 2, 3, 4], &on);
+        assert_eq!(filaments[2], [2, 0]);
+        let mut filaments = asked();
+        ask_for_own(&mut filaments, &leans());
+        assert_eq!(filaments, [[2, 1], [2, 0], [2, 0]]);
+        // Laid in its own where that is there, else in one that lays it,
+        // or in what is flushed into it.
+        let plate = plate("0", "0", ["0", "0", "0"]);
+        let supports = [vec![line(Role::Support, 0)]];
+        let laid = |order: &[usize], flushed: Option<usize>| {
+            let mut tools = Tools::new(
+                &supports,
+                Vec::new(),
+                vec![vec![0]],
+                vec![vec![lean(2, &[3])]],
+                &plate,
+                &[],
+            )
+            .unwrap();
+            let taken = Taken {
+                body: flushed.map(|filament| filament - 1),
+                dense: None,
+            };
+            tools.settle(&supports, &|_| order.to_vec(), &|_, _| taken);
+            tools.laid[0][0].0
+        };
+        assert_eq!(laid(&[1, 3, 2], None), 2);
+        assert_eq!(laid(&[1, 3], None), 3);
+        assert_eq!(laid(&[1, 3, 2], Some(3)), 3);
+    }
+
     fn plate(body: &str, dense: &str, soluble: [&str; 3]) -> Settings {
         let mut plate = Settings::default();
         plate.insert("support_filament", Value::One(body.to_owned()));
@@ -305,8 +467,15 @@ mod tests {
             line(Role::Support, 0),
             line(Role::SupportInterface, 0),
         ]];
-        let mut tools =
-            Tools::new(&supports, Vec::new(), vec![asked.to_vec()], plate, &[]).unwrap();
+        let mut tools = Tools::new(
+            &supports,
+            Vec::new(),
+            vec![asked.to_vec()],
+            Vec::new(),
+            plate,
+            &[],
+        )
+        .unwrap();
         let order: Vec<usize> = entries.iter().map(|entry| entry.1).collect();
         tools.settle(&supports, &|_| order.clone(), &|_, _| taken);
         let entries: Vec<_> = (entries.iter())
@@ -333,7 +502,7 @@ mod tests {
         let supports = [Vec::new(), lines(), lines()];
         let asked = vec![Vec::new(), vec![0, 2], vec![0, 2]];
         let entries = [(0, 1), (1, 1), (2, 1), (1, 2), (2, 2)];
-        let mut tools = Tools::new(&supports, Vec::new(), asked, &plate, &[]).unwrap();
+        let mut tools = Tools::new(&supports, Vec::new(), asked, Vec::new(), &plate, &[]).unwrap();
         tools.settle(&supports, &|_| vec![1, 2], &|_, _| Taken::default());
         let turns = tools.turns(&supports, &entries.map(|(layer, own)| (layer, own, false)));
         assert_eq!(turns, [vec![], vec![1, 3], vec![2, 4]]);
@@ -384,7 +553,7 @@ mod tests {
         let supports = vec![vec![line(Role::Support, 0), line(Role::SupportInterface, 0)]; 2];
         let entries = [(0, 2), (1, 2), (0, 3), (1, 3)];
         let asked = vec![vec![3, 2]; 2];
-        let mut tools = Tools::new(&supports, Vec::new(), asked, &plate, &[]).unwrap();
+        let mut tools = Tools::new(&supports, Vec::new(), asked, Vec::new(), &plate, &[]).unwrap();
         tools.settle(&supports, &|_| vec![2, 3], &|_, _| Taken::default());
         let turns = tools.turns(&supports, &entries.map(|(layer, own)| (layer, own, false)));
         assert_eq!(turns, [[2, 0], [3, 1]]);

@@ -19,6 +19,8 @@
 //!   process is made for prints with that, and is offered no other.
 //!
 //! All are kept with the printer, as its flushing multiplier is.
+//! - Single settings of one nozzle's process are the project's alone
+//!   (`nozzle_process_edits`; its pages: `settings::nozzle_page`).
 //!
 //! - The plate's process is one for the finest nozzle, or for the size they
 //!   all have where that is not the printer preset's: one made for another
@@ -41,23 +43,29 @@
 use std::path::PathBuf;
 
 use edge_config::{Settings, Value as Setting};
-use edge_engine::{NozzleChoice, NozzleOffer, NozzleProcesses, set_nozzles};
+use edge_engine::{
+    NozzleChoice, NozzleEdits, NozzleOffer, NozzleProcesses, nozzle_id, set_nozzles,
+};
 use serde_json::{Value, json};
 
 use super::settings::Basis;
 use super::{Choices, Project, Session, State, i18n, lock, needed, printers, settings};
 
 /// What is set of them, by the reference's names.
-pub(super) const KEYS: [&str; 4] = [
+pub(super) const KEYS: [&str; 5] = [
     "nozzle_diameter_override",
     "nozzle_volume_type",
     "filament_volume_type",
     PROCESSES,
+    EDITS,
 ];
 
 /// The process each nozzle prints with, by its preset's name; "" for the
 /// one picked for its size, or the plate's.
 const PROCESSES: &str = "nozzle_process_presets";
+
+/// Single settings changed of one nozzle's process (`NozzleEdits`).
+const EDITS: &str = "nozzle_process_edits";
 
 /// What a step of the history calls it (Tab.cpp `create_tool_selector`;
 /// the reference has no such step).
@@ -77,11 +85,22 @@ pub(super) struct Nozzles {
     flows: Option<Vec<String>>,
     /// Each nozzle's process ([`PROCESSES`]); empty for none chosen.
     processes: Option<Vec<String>>,
+    /// What is changed of single nozzles' processes, as a project holds it
+    /// ([`EDITS`]). Of the project alone, never kept with the printer
+    /// (PresetBundle.cpp `nozzle_process_edits_stored`).
+    edits: Option<Vec<String>>,
 }
 
-/// The processes a step of the history carries: the printer they were
-/// chosen on, and what was chosen there.
-pub(super) type Processes = (Option<String>, Option<Vec<String>>);
+/// The processes a step of the history carries.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Processes {
+    /// The printer they were chosen on.
+    machine: Option<String>,
+    /// What was chosen there.
+    processes: Option<Vec<String>>,
+    /// The changes the choice let go of, by the nozzle they were for.
+    edits: Vec<(String, Settings)>,
+}
 
 /// A process taken off its nozzle as it no longer fits it.
 #[derive(Clone, Debug, PartialEq)]
@@ -193,7 +212,49 @@ impl Nozzles {
             sizes: Some(sizes),
             flows: Some(flows),
             processes: Some(processes),
+            edits: Some(Vec::new()),
         }
+    }
+
+    /// These with the changes to single nozzles' processes that `before`
+    /// had, for the nozzles that keep their process: a project taken to
+    /// another printer keeps what was set of it.
+    pub(super) fn keeping_edits(mut self, before: &Self, project: Option<&Settings>) -> Self {
+        let chosen = |of: &Self, nozzle: usize| {
+            let names = match &of.processes {
+                Some(names) => names.clone(),
+                None => texts(project, PROCESSES),
+            };
+            names.get(nozzle).cloned().unwrap_or_default()
+        };
+        let had = before.edits_over(project);
+        let mut edits = NozzleEdits::default();
+        for (nozzle, id) in (0..).map(|nozzle| (nozzle, nozzle_id(nozzle))).take(32) {
+            if let Some(own) = had.get(&id)
+                && chosen(before, nozzle) == chosen(&self, nozzle)
+            {
+                edits.put(&id, own.clone());
+            }
+        }
+        self.edits = Some(edits.stored());
+        self
+    }
+
+    /// The changes to single nozzles' processes: those made here, else the
+    /// project's own.
+    pub(super) fn edits_over(&self, project: Option<&Settings>) -> NozzleEdits {
+        match &self.edits {
+            Some(edits) => NozzleEdits::read(edits),
+            None => project.map(NozzleEdits::of).unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn edits_in(&self, basis: &Basis) -> NozzleEdits {
+        self.edits_over(basis.project.as_deref())
+    }
+
+    pub(super) fn set_edits(&mut self, edits: &NozzleEdits) {
+        self.edits = Some(edits.stored());
     }
 
     /// The processes chosen here.
@@ -203,7 +264,10 @@ impl Nozzles {
 
     /// Whether anything of it is set here.
     pub(super) fn is_set(&self) -> bool {
-        self.sizes.is_some() || self.flows.is_some() || self.processes.is_some()
+        self.sizes.is_some()
+            || self.flows.is_some()
+            || self.processes.is_some()
+            || self.edits.is_some()
     }
 
     /// The settings it comes to, put over the presets and the project. A
@@ -245,6 +309,15 @@ impl Nozzles {
                 let of = |high| if high { "high_flow" } else { "standard" };
                 let filaments: Vec<&str> = filaments.into_iter().map(of).collect();
                 settings.insert("filament_volume_type", many(&filaments));
+            }
+        }
+        if self.edits.is_some() {
+            let mut edits = self.edits_in(basis);
+            // Those for nozzles the printer has not got wait for one that
+            // has (PresetBundle.cpp `prune_nozzle_processes` drops them).
+            edits.keep_to(set.as_ref().map_or(0, |set| set.preset.len()));
+            if !edits.is_empty() || holds(EDITS) {
+                settings.insert(EDITS, many(&edits.stored()));
             }
         }
         if self.processes.is_some() {
@@ -509,6 +582,7 @@ impl Session {
                 flows.push(flow.clone());
             }
         }
+        let edits = choices.nozzles.edits_in(basis);
         // Null where it cannot be said (no profiles): said when slicing.
         let found = self.nozzle_offers(choices, basis).ok().flatten();
         let plate = match choices.from_presets {
@@ -560,6 +634,7 @@ impl Session {
                     "flow": set.flows[nozzle],
                     "filaments": filaments,
                     "process": process(nozzle),
+                    "edited": edits.get(&nozzle_id(nozzle)).is_some(),
                 })
             })
             .collect();
@@ -848,19 +923,27 @@ impl Session {
         next
     }
 
-    /// Lets go of every process chosen for a nozzle ("Reset choices",
-    /// Tab.cpp `use_one_process`). Answers the project.
+    /// Lets go of every process chosen for a nozzle and every change to one
+    /// ("Reset choices", "Use one process"; Tab.cpp `use_one_process`).
+    /// Answers the project.
     pub(super) fn nozzle_processes_reset(&self, args: &Value) -> Result<Value, String> {
         let id = {
             let state = lock(&self.state);
             state.projects[state.target(args)?].id
         };
-        self.processes_put(id, Vec::new())
+        self.processes_put(id, Vec::new(), None)
     }
 
     /// Puts the processes chosen in a project, as a step that can be taken
-    /// back, and keeps them with its printer.
-    fn processes_put(&self, id: u32, processes: Vec<String>) -> Result<Value, String> {
+    /// back, and keeps them with its printer. The changes made to the
+    /// process of the nozzle they were chosen for, of every one with none
+    /// given, go with it (PresetBundle.cpp `set_nozzle_process`).
+    fn processes_put(
+        &self,
+        id: u32,
+        processes: Vec<String>,
+        nozzle: Option<usize>,
+    ) -> Result<Value, String> {
         let mut state = lock(&self.state);
         let at = state
             .index_of(id)
@@ -868,10 +951,23 @@ impl Session {
         let project = &mut state.projects[at];
         let before = project.choices.nozzles.processes.clone();
         let processes = Some(stored(processes));
-        if before != processes {
-            let machine = printers::machine_of(project);
-            super::edit::push_nozzle_step(project, STEP, (machine, before));
+        let mut edits = project.nozzle_edits();
+        let going: Vec<(String, Settings)> = (edits.ids())
+            .filter(|id| nozzle.is_none_or(|nozzle| **id == nozzle_id(nozzle)))
+            .filter_map(|id| Some((id.to_owned(), edits.get(id)?.clone())))
+            .collect();
+        if before != processes || !going.is_empty() {
+            for (id, _) in &going {
+                edits.put(id, Settings::default());
+            }
+            let step = Processes {
+                machine: printers::machine_of(project),
+                processes: before,
+                edits: going,
+            };
+            super::edit::push_nozzle_step(project, STEP, step);
             project.choices.nozzles.processes = processes;
+            project.choices.nozzles.set_edits(&edits);
             project.dropped.clear();
             project.forget();
             keep_processes(&mut state, at);
@@ -911,7 +1007,7 @@ impl Session {
             }
             let mut processes = set.processes;
             process.clone_into(&mut processes[nozzle]);
-            return self.processes_put(id, processes);
+            return self.processes_put(id, processes, Some(nozzle));
         }
         let mut next = choices.nozzles.clone();
         if let Some(size) = args.get("size") {
@@ -1044,14 +1140,57 @@ fn keep_processes(state: &mut State, at: usize) {
 /// in the step.
 pub(super) fn swap_processes(state: &mut State, at: usize, step: Processes) -> Processes {
     let project: &mut Project = &mut state.projects[at];
-    if printers::machine_of(project) != step.0 {
+    if printers::machine_of(project) != step.machine {
         return step;
     }
-    let was = std::mem::replace(&mut project.choices.nozzles.processes, step.1);
+    let was = std::mem::replace(&mut project.choices.nozzles.processes, step.processes);
+    let mut edits = project.nozzle_edits();
+    let had = (step.edits.into_iter())
+        .map(|(id, own)| {
+            let now = edits.get(&id).cloned().unwrap_or_default();
+            edits.put(&id, own);
+            (id, now)
+        })
+        .collect();
+    project.choices.nozzles.set_edits(&edits);
     project.dropped.clear();
     project.forget();
     keep_processes(state, at);
-    (step.0, was)
+    Processes {
+        machine: step.machine,
+        processes: was,
+        edits: had,
+    }
+}
+
+impl Project {
+    /// The settings its file carries.
+    pub(super) fn underlying(&self) -> Option<&Settings> {
+        (self.file.as_ref()).and_then(|file| file.model.underlying().map(|settings| &**settings))
+    }
+
+    /// The changes to single nozzles' processes.
+    fn nozzle_edits(&self) -> NozzleEdits {
+        self.choices.nozzles.edits_over(self.underlying())
+    }
+}
+
+/// The nozzle's flow, and the filaments that print from it, from 1; none
+/// while a slice shares them out.
+pub(super) fn readers(
+    choices: &Choices,
+    basis: &Basis,
+    nozzle: usize,
+) -> Option<(String, Option<Vec<usize>>)> {
+    let set = Set::of(choices, basis)?;
+    let flow = set.flows.get(nozzle)?.clone();
+    let filaments = set.of_filaments(basis).map(|on| {
+        (on.iter().enumerate())
+            .filter(|(_, on)| **on == nozzle)
+            .map(|(filament, _)| filament + 1)
+            .collect()
+    });
+    Some((flow, filaments))
 }
 
 /// What the page is told of the plate's process, where one was put in the

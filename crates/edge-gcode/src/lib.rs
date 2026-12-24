@@ -1208,6 +1208,12 @@ fn pass(
                     .take_while(|(_, (of, _))| *of == run)
                     .map(|(group, _)| layers[group.clone()].iter().map(|l| l.filament).collect())
                     .collect();
+                let apart = !writer.settings.single_nozzle;
+                let mut unused = std::mem::take(&mut writer.state.blocks.unused);
+                if apart && unused.is_empty() {
+                    unused = vec![true; settings.len()];
+                    unused[writer.state.tool] = false;
+                }
                 writer.state.blocks = labels::Neutral::for_copy(
                     writer.state.tool,
                     filaments.iter().map(Vec::as_slice),
@@ -1216,7 +1222,14 @@ fn pass(
                         Some(_) => 1.0,
                         None => settings[filament].retraction_length,
                     },
+                    apart.then_some(
+                        &|filament: usize| match settings[filament].firmware_retraction {
+                            Some(_) => 1.0,
+                            None => settings[filament].retract_length_toolchange,
+                        },
+                    ),
                 );
+                writer.state.blocks.unused = unused;
                 // A change on the tower is outside every block.
                 if towered {
                     writer.state.blocks.outside_from = 0;
@@ -4996,8 +5009,10 @@ impl Writer<'_> {
             // with it. With no tower on the plate the change itself may be
             // part of the copy, printing object by object (`leave_block`).
             if layer.filament != self.state.tool {
-                let inside = (self.object_layer)
-                    .is_some_and(|(number, _)| number < self.state.blocks.outside_from);
+                let blocks = &mut self.state.blocks;
+                let first = (blocks.unused.get_mut(layer.filament)).is_some_and(std::mem::take);
+                let inside = !first
+                    && (self.object_layer).is_some_and(|(number, _)| number < blocks.outside_from);
                 self.leave_block(inside)?;
             } else {
                 // Off to the tower with no change: pulled back within the

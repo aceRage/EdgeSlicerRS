@@ -2253,10 +2253,12 @@ fn listed_per_nozzle(settings: &Settings, key: &str) -> bool {
         return settings.texts(key).is_some_and(|values| !values.is_empty());
     }
     // A nozzle rack set by hand and the filaments pinned to its sizes and
-    // slots, listed only when set (GCode.cpp `per_nozzle_p4_key_unused`).
+    // slots, listed only when set (GCode.cpp `per_nozzle_p4_key_unused`); so
+    // are the changes to single nozzles' processes.
     match key {
         "extruder_rack_nozzle_diameter"
         | "extruder_rack_nozzle_override"
+        | "nozzle_process_edits"
         | "nozzle_slot_process_presets" => {
             return (settings.texts(key))
                 .is_some_and(|texts| texts.iter().any(|text| !text.trim().is_empty()));

@@ -5,8 +5,8 @@ use edge_extrusion::{Flow, FlowError, LineWidths};
 use edge_geom::{Coord, scaled};
 
 use crate::{
-    Anchoring, BridgeDirection, Curve, FillParams, Follow, InternalBridgeFilter, LoopOrder, Loops,
-    NarrowFill, OverInfill, Shells, WallsAround,
+    Anchoring, BridgeDirection, Curve, Ensure, FillParams, Follow, InternalBridgeFilter, LoopOrder,
+    Loops, NarrowFill, OverInfill, Shells, WallsAround,
 };
 
 /// Sparse fill patterns this engine can lay.
@@ -326,9 +326,9 @@ pub struct InfillSettings {
     /// line worth laying, in mm (`filter_out_gap_fill`).
     pub gap_fill_target: crate::GapFillTarget,
     pub filter_out_gap_fill: f64,
-    /// Whether fill under and over the walls of nearby layers is made
-    /// solid (`ensure_vertical_shell_thickness` at `ensure_all`).
-    pub ensure_vertical_shells: bool,
+    /// How closely walls that lean are backed by solid fill
+    /// (`ensure_vertical_shell_thickness`), for lines of no spacing yet.
+    pub ensure_vertical_shells: Ensure,
     /// How closely solid fill inside the part is laid on the second
     /// layer, from 0 to 1 (`elefant_foot_layers_density`), and how many
     /// layers from there it takes to come back to full
@@ -527,7 +527,7 @@ impl Default for InfillSettings {
             flow_calib_order: false,
             across: [false; 2],
             steady: [false; 3],
-            ensure_vertical_shells: true,
+            ensure_vertical_shells: Ensure::All(0),
             elephant_foot_density: 1.0,
             elephant_foot_layers: 1,
             detect_narrow_solid: true,
@@ -1126,22 +1126,23 @@ impl InfillSettings {
         } else {
             None
         };
-        // The reference has a different way of laying shells for each
-        // other value; only this one is ported. Bambu Studio's projects
-        // say "enabled" for it, and older ones "1", which the reference
-        // reads as `ensure_all` (Format/BambuKeyAliases.cpp
-        // `make_enum_aliases`, PrintConfig.cpp `handle_legacy`).
+        // Bambu Studio's projects have three words of their own, and older
+        // ones a switch (Format/BambuKeyAliases.cpp `make_enum_aliases`,
+        // PrintConfig.cpp `handle_legacy`).
         let ensure_vertical_shells = match settings
             .texts("ensure_vertical_shell_thickness")
             .and_then(|found| found.first())
             .map(String::as_str)
         {
-            None | Some("ensure_all" | "enabled" | "1") => true,
+            None | Some("ensure_all" | "enabled" | "1") => Ensure::All(0),
+            Some("ensure_moderate" | "partial" | "0") => Ensure::Moderate,
+            Some("ensure_critical_only") => Ensure::CriticalOnly,
+            Some("none" | "disabled") => Ensure::None,
             Some(other) => {
                 unsupported.push(format!(
-                    "ensure_vertical_shell_thickness \"{other}\": shells are the layers under a top and over a bottom, and no more"
+                    "ensure_vertical_shell_thickness \"{other}\" is not a value of it: \"ensure_all\" is taken"
                 ));
-                false
+                Ensure::All(0)
             }
         };
         // From half to all of it: the reference will not slice a project
@@ -1421,7 +1422,14 @@ impl InfillSettings {
             bottom_thickness: self.bottom_shell_thickness,
             sparse_density: self.sparse_infill_density_percent / 100.0,
             opening: scaled(outer.width / 10.0),
-            ensure: self.ensure_vertical_shells.then(|| scaled(solid.spacing)),
+            ensure: match self.ensure_vertical_shells {
+                Ensure::All(_) => Ensure::All(scaled(solid.spacing)),
+                other => other,
+            },
+            solid_width: solid.scaled_width(),
+            // Set by the caller, who knows how high the first layer is.
+            first_solid_width: solid.scaled_width(),
+            first_outer_width: outer.scaled_width(),
             outer_spacing: outer.scaled_spacing(),
             outer_width: outer.scaled_width(),
             // The width of the walls: the outer one's and every inner
@@ -1447,6 +1455,29 @@ impl InfillSettings {
             top_growth: self.growth(layer_height, layer_height, true)?[0],
             bottom_growth: self.growth(layer_height, layer_height, true)?[1],
         })
+    }
+
+    /// How wide solid lines inside the part and an outer wall are on the
+    /// first layer, which only on the bed has widths of its own.
+    pub fn first_shell_widths(
+        &self,
+        first_layer_height: f64,
+        on_bed: bool,
+    ) -> Result<(Coord, Coord), FlowError> {
+        let auto = Flow::auto_width(self.widths.nozzle_diameter);
+        let mut infill = self.widths;
+        if self.initial_layer_infill_line_width > 0.0 {
+            infill.initial_layer_line_width =
+                FloatOrPercent::Value(self.initial_layer_infill_line_width);
+        }
+        let of = |widths, width| -> Result<Coord, FlowError> {
+            let flow = Flow::from_widths(widths, width, auto, first_layer_height, on_bed)?;
+            Ok(flow.scaled_width())
+        };
+        Ok((
+            of(&infill, self.internal_solid_infill_line_width)?,
+            of(&self.widths, self.outer_wall_line_width)?,
+        ))
     }
 
     /// How top surfaces are grown and how bottom ones, if they are, given
@@ -2034,33 +2065,36 @@ mod tests {
     }
 
     #[test]
-    fn only_ensuring_all_of_the_vertical_shell_is_followed() {
-        let read = |json: &str| InfillSettings::from_settings(&Settings::from_json(json).unwrap());
-        let all = read(r#"{"ensure_vertical_shell_thickness": "ensure_all"}"#).unwrap();
-        assert!(all.shells(0.2).unwrap().ensure.is_some());
-        assert!(all.unsupported.is_empty());
-        let moderate = read(r#"{"ensure_vertical_shell_thickness": "ensure_moderate"}"#).unwrap();
-        assert_eq!(moderate.shells(0.2).unwrap().ensure, None);
-        assert!(moderate.unsupported[0].starts_with("ensure_vertical_shell_thickness"));
-        // Bambu Studio's word for it, and the old switch, are the same.
-        for same in ["enabled", "1"] {
-            let found = read(&format!(
-                r#"{{"ensure_vertical_shell_thickness": "{same}"}}"#
-            ))
-            .unwrap();
-            assert!(found.shells(0.2).unwrap().ensure.is_some(), "{same}");
-            assert!(found.unsupported.is_empty(), "{same}");
+    fn every_way_of_ensuring_the_vertical_shell_is_read() {
+        let read = |value: &str| {
+            let json = format!(r#"{{"ensure_vertical_shell_thickness": "{value}"}}"#);
+            InfillSettings::from_settings(&Settings::from_json(&json).unwrap()).unwrap()
+        };
+        let all = |ensure| matches!(ensure, Ensure::All(spacing) if spacing > 0);
+        // Bambu Studio's words, and the old switch, are the same.
+        for value in ["ensure_all", "enabled", "1"] {
+            let found = read(value);
+            assert!(all(found.shells(0.2).unwrap().ensure), "{value}");
+            assert!(found.unsupported.is_empty(), "{value}");
         }
-        for other in ["partial", "disabled", "0"] {
-            let found = read(&format!(
-                r#"{{"ensure_vertical_shell_thickness": "{other}"}}"#
-            ))
-            .unwrap();
-            assert_eq!(found.shells(0.2).unwrap().ensure, None, "{other}");
+        for (value, ensure) in [
+            ("ensure_moderate", Ensure::Moderate),
+            ("partial", Ensure::Moderate),
+            ("0", Ensure::Moderate),
+            ("ensure_critical_only", Ensure::CriticalOnly),
+            ("none", Ensure::None),
+            ("disabled", Ensure::None),
+        ] {
+            let found = read(value);
+            assert_eq!(found.shells(0.2).unwrap().ensure, ensure, "{value}");
+            assert!(found.unsupported.is_empty(), "{value}");
         }
+        let unknown = read("ensure_some");
+        assert!(all(unknown.shells(0.2).unwrap().ensure));
+        assert!(unknown.unsupported[0].starts_with("ensure_vertical_shell_thickness"));
         // Absent, it is the reference's default.
         let absent = InfillSettings::from_settings(&Settings::default()).unwrap();
-        assert!(absent.shells(0.2).unwrap().ensure.is_some());
+        assert!(all(absent.shells(0.2).unwrap().ensure));
     }
 
     #[test]

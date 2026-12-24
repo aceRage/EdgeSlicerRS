@@ -2276,6 +2276,11 @@ fn by_nozzles(
     .lines
 }
 
+/// The filament a line is made for or asked to be laid in.
+fn filament(line: &ExtrusionPath) -> u32 {
+    made_for(line.part).map_or(line.part, |(own, _)| own)
+}
+
 /// What lines take, in mm³.
 fn plastic(lines: &[Vec<ExtrusionPath>]) -> f64 {
     let lines = lines.iter().flatten();
@@ -2298,7 +2303,8 @@ fn a_larger_nozzles_supports_are_laid_several_layers_at_a_time() {
                 "{layer}"
             );
             for line in lines {
-                assert_eq!(line.part, 1);
+                // A slab is planned for its nozzle, the bed's layer is not.
+                assert_eq!(made_for(line.part), Some((1, slab)));
                 let height = if slab { 0.4 } else { 0.2 };
                 assert!(
                     (line.flow.height - height).abs() < 1e-6,
@@ -2319,7 +2325,7 @@ fn a_larger_nozzles_supports_are_laid_several_layers_at_a_time() {
             assert_eq!(own.is_empty(), plain.is_empty());
             assert!(
                 own.iter()
-                    .all(|line| line.part == 2 && line.flow.height < 0.31)
+                    .all(|line| filament(line) == 2 && line.flow.height < 0.31)
             );
         }
         // Dense layers are as solid whoever lays them.
@@ -2343,7 +2349,7 @@ fn what_no_slab_takes_is_laid_by_the_nozzle_beside() {
     assert!(
         contact
             .iter()
-            .all(|line| line.part == 2 && line.flow.height < 0.31)
+            .all(|line| filament(line) == 2 && line.flow.height < 0.31)
     );
     assert!(folded[8..].iter().all(Vec::is_empty));
     // No slab reaches into the gap, and none is laid into the contact.
@@ -2363,7 +2369,13 @@ fn a_filament_chosen_for_supports_lays_them_as_wide_as_its_nozzle() {
         .flat_map(|(layer, all)| all.iter().map(move |line| (layer, line)))
     {
         let dense = line.role == Role::SupportInterface;
-        assert_eq!(line.part, if dense { 1 } else { 2 }, "{layer}");
+        // Any other may lay the body, but none the layers a filament is
+        // chosen for.
+        let asked = (made_for(line.part), line.part);
+        match dense {
+            true => assert_eq!(asked, (None, 1), "{layer}"),
+            false => assert_eq!(asked.0, Some((2, false)), "{layer}"),
+        }
         let width = if dense { 0.82 } else { 0.42 };
         assert!(
             (line.flow.width - width).abs() < 1e-6,
@@ -2385,6 +2397,7 @@ fn a_filament_chosen_for_supports_lays_them_as_wide_as_its_nozzle() {
 #[test]
 fn woven_layers_are_kept_out_of_slabs() {
     let layers = post_and_cap();
+    let is_body = |line: &ExtrusionPath| line.role == Role::Support;
     for (kind, style) in [
         ("normal(auto)", "grid"),
         ("tree(auto)", "tree_organic"),
@@ -2426,7 +2439,15 @@ fn woven_layers_are_kept_out_of_slabs() {
                     let width = [0.82, 0.42][nozzle];
                     assert!(!lines.is_empty(), "{what}, layer {layer}");
                     for line in lines {
-                        assert_eq!(line.part as usize, nozzle + 1, "{what}, layer {layer}");
+                        // The body's by no choice of a filament, but asked
+                        // for in this one all the same, and so by a mark.
+                        let by = nozzle as u32 + 1;
+                        let asked = match is_body(line) {
+                            true => crate::made_for(line.part) == Some((by, true)),
+                            false => line.part == by,
+                        };
+                        assert!(asked, "{what}, layer {layer}: {}", line.part);
+                        assert_eq!(crate::is_stripe(line.part), is_body(line), "{what}");
                         assert!((line.flow.width - width).abs() < 1e-6, "{what}");
                         assert!((line.flow.height - 0.2).abs() < 1e-6, "{what}");
                     }
@@ -2450,7 +2471,7 @@ fn a_contacts_loop_is_as_high_as_its_slab() {
     let looped = by_nozzles(&mushroom(), &settings, &nozzles);
     assert_ne!(plain[8], looped[8]);
     for line in &looped[8] {
-        assert_eq!(line.part, 1);
+        assert_eq!(crate::made_for(line.part), Some((1, true)));
         assert!(
             (line.flow.height - 0.4).abs() < 1e-6,
             "{}",
@@ -2491,7 +2512,7 @@ fn a_rafts_lines_are_the_parts_own_nozzles() {
         let lines = made.lines[..ground].iter().flatten();
         assert!(lines.clone().count() > 0);
         for line in lines {
-            assert_eq!(line.part, filament);
+            assert_eq!(made_for(line.part), Some((filament, true)));
             assert!(
                 (line.flow.width - width).abs() < 1e-6,
                 "{}",

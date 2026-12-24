@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use edge_config::Settings;
 
-use super::rules::Toggles;
+use super::{printer_rules::Tools, rules::Toggles};
 
 /// One filament's entry of the settings a slice would get, and the
 /// printer's settings among them.
@@ -124,6 +124,15 @@ const RETRACTION: [&str; 19] = [
     "filament_retract_restart_extra_toolchange",
 ];
 
+/// Whether the coefficients are a fit: six numbers, not all 0
+/// (PrintConfig.cpp `parse_volumetric_speed_coefficients`).
+fn is_fit(coefficients: &str) -> bool {
+    let numbers: Option<Vec<f64>> = (coefficients.split_whitespace())
+        .map(|word| word.parse().ok().filter(|number: &f64| number.is_finite()))
+        .collect();
+    numbers.is_some_and(|fit| fit.len() == 6 && fit.iter().any(|number| *number != 0.0))
+}
+
 /// The rules for filament `index` (from 0), with the settings a slice
 /// would be given (`settled`, over the reference's defaults). Also the
 /// labels the rules give lines, by the first option on the line.
@@ -202,6 +211,12 @@ pub(super) fn toggles(settled: &Settings, index: usize) -> (Toggles, BTreeMap<St
     // "Filament"
     let pa = f.on("enable_pressure_advance");
     t.field("pressure_advance", pa);
+    // Needs a calibrated fit; one that is on can always be turned off.
+    t.field(
+        "filament_adaptive_volumetric_speed",
+        f.on("filament_adaptive_volumetric_speed")
+            || is_fit(f.own("volumetric_speed_coefficients")),
+    );
     let support_multi_bed_types = is_bbl_printer || f.printer_on("support_multi_bed_types");
     let model = f.printer("printer_model");
     let name = f.printer("printer_settings_id");
@@ -273,7 +288,14 @@ pub(super) fn toggles(settled: &Settings, index: usize) -> (Toggles, BTreeMap<St
         length == "nil" || length.is_empty() || f.number("filament_retraction_length") > 0.0;
     let machine_enabled = f.printer("enable_long_retraction_when_cut") == "2";
     for key in RETRACTION {
-        let can = key == "filament_retraction_length" || have_retract_length;
+        // A toolchange can retract on its own (Orca #18278).
+        let can = have_retract_length
+            || matches!(
+                key,
+                "filament_retraction_length"
+                    | "filament_retract_length_toolchange"
+                    | "filament_retract_restart_extra_toolchange"
+            );
         match key {
             "filament_long_retractions_when_cut" => {
                 t.line(key, machine_enabled);
@@ -325,9 +347,33 @@ pub(super) fn toggles(settled: &Settings, index: usize) -> (Toggles, BTreeMap<St
     t.field("filament_multitool_ramming_volume", multitool_ramming);
     t.field("filament_multitool_ramming_flow", multitool_ramming);
     // The project's prime volume mode (PrintConfig.hpp `PrimeVolumeMode`).
-    let fast_purge = f.printer("prime_volume_mode") == "Fast";
+    let mode = f.printer("prime_volume_mode");
+    let fast_purge = mode == "Fast" && f.printer_on("support_fast_purge_mode");
     t.line("filament_flush_temp", !fast_purge);
     t.line("filament_flush_temp_fast", fast_purge);
+    let tools = Tools::of(&complete);
+    t.line(
+        "filament_tower_interface_purge_volume",
+        tools.has_interface_features(&complete),
+    );
+    // Where a Bambu Lab tower primes them; "Saving" primes the same of all.
+    t.line("filament_prime_volume", is_bbl_printer);
+    t.line("filament_prime_volume_nc", tools.changes_hotends());
+    for key in ["filament_prime_volume", "filament_prime_volume_nc"] {
+        t.field(key, mode != "Saving");
+    }
+    // Greyed where the slicer does not read them.
+    t.field("filament_pre_cooling_temperature", tools.cools_extruder());
+    t.field(
+        "filament_ramming_travel_time",
+        tools.travels_after_ramming(),
+    );
+    for key in [
+        "filament_pre_cooling_temperature_nc",
+        "filament_ramming_travel_time_nc",
+    ] {
+        t.field(key, tools.changes_hotends());
+    }
     (t, labels)
 }
 
@@ -423,5 +469,80 @@ mod tests {
         assert!(without.hidden("chamber_temperature"));
         let (with_control, _) = with(r#"{"support_chamber_temp_control": "1"}"#, 0);
         assert!(!with_control.hidden("chamber_temperature"));
+    }
+
+    #[test]
+    fn rows_of_the_newer_settings() {
+        let rules = |json: &str| with(json, 0).0;
+        // Needs a calibrated fit; one that is on can be turned off.
+        let key = "filament_adaptive_volumetric_speed";
+        assert!(rules("{}").off(key));
+        for (fit, usable) in [
+            ("0 0 0 0 0 0", false),
+            ("1 2 3 4 5", false),
+            ("1 2 3 4 5 6", true),
+        ] {
+            let json = format!(r#"{{"volumetric_speed_coefficients": ["{fit}"]}}"#);
+            assert_eq!(rules(&json).off(key), !usable, "{fit}");
+        }
+        assert!(!rules(r#"{"filament_adaptive_volumetric_speed": ["1"]}"#).off(key));
+        // A toolchange can retract where the filament does not.
+        let still = rules(r#"{"filament_retraction_length": ["0"]}"#);
+        assert!(still.off("filament_z_hop") && !still.off("filament_retract_length_toolchange"));
+        // Fast purge, where the printer has it.
+        let fast = |more: &str| rules(&format!(r#"{{"prime_volume_mode": "Fast"{more}}}"#));
+        assert!(fast("").hidden("filament_flush_temp_fast"));
+        let has = fast(r#", "support_fast_purge_mode": "1""#);
+        assert!(!has.hidden("filament_flush_temp_fast") && has.hidden("filament_flush_temp"));
+        // What a Bambu Lab tower primes, and greyed under "Saving".
+        let u1 = r#"{"printer_model": "Snapmaker U1", "nozzle_diameter": ["0.4", "0.4"],
+            "single_extruder_multi_material": "0", "wipe_tower_type": "type2"#;
+        let u1_rules = rules(&format!("{u1}\"}}"));
+        assert!(u1_rules.hidden("filament_prime_volume"));
+        assert!(!u1_rules.hidden("filament_tower_interface_purge_volume"));
+        let bambu = |more: &str| {
+            rules(&format!(
+                r#"{{"printer_model": "Bambu Lab H2C", "nozzle_diameter": ["0.4", "0.4"]{more}}}"#
+            ))
+        };
+        let h2d = bambu("");
+        assert!(!h2d.hidden("filament_prime_volume") && !h2d.off("filament_prime_volume"));
+        assert!(h2d.hidden("filament_prime_volume_nc"));
+        assert!(h2d.off("filament_ramming_travel_time_nc"));
+        let h2c = bambu(r#", "extruder_max_nozzle_count": ["1", "6"]"#);
+        assert!(!h2c.hidden("filament_prime_volume_nc"));
+        assert!(!h2c.off("filament_ramming_travel_time_nc"));
+        assert!(bambu(r#", "prime_volume_mode": "Saving""#).off("filament_prime_volume"));
+        let one = rules(r#"{"printer_model": "Bambu Lab X1 Carbon", "nozzle_diameter": ["0.4"]}"#);
+        assert!(one.hidden("filament_tower_interface_purge_volume"));
+        // The temperature a tool is cooled to needs pre-heating; a Bambu
+        // Lab tower travels after ramming without it.
+        assert!(u1_rules.off("filament_pre_cooling_temperature"));
+        assert!(u1_rules.off("filament_ramming_travel_time"));
+        let heats = rules(&format!(r#"{u1}", "enable_pre_heating": "1"}}"#));
+        assert!(!heats.off("filament_pre_cooling_temperature"));
+        assert!(!heats.off("filament_ramming_travel_time"));
+        assert!(h2d.off("filament_pre_cooling_temperature"));
+        assert!(!h2d.off("filament_ramming_travel_time"));
+    }
+
+    #[test]
+    fn every_option_the_reference_toggles_has_a_rule() {
+        crate::api::settings::rules::tests::ruled_as_in_tab_cpp(
+            &[
+                "void TabFilament::toggle_options()",
+                "void TabFilament::update_filament_overrides_page(",
+            ],
+            &with("{}", 0).0,
+            &[
+                // A name no option has, for `chamber_temperature`.
+                "chamber_temperatures",
+                // Off while they are not turned on, as every override is.
+                "filament_ironing_flow",
+                "filament_ironing_spacing",
+                "filament_ironing_inset",
+                "filament_ironing_speed",
+            ],
+        );
     }
 }
