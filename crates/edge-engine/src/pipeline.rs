@@ -1052,7 +1052,47 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .chain([&mut object.settings])
             .for_each(|settings| settings.retain(|(key, _)| key != "override_paint"));
     }
-    let (min, max) = loaded.bounds;
+    let (mut min, mut max) = loaded.bounds;
+
+    // Everything is made larger by what its plastic shrinks, before anything
+    // is measured or cut.
+    let (stretch, unused) = crate::shrinkage::stretch(&settings, || {
+        let mut used: Vec<usize> = (printing(&settings, &own, &bodies, &painted).into_iter())
+            .flat_map(|one| one.filaments)
+            .collect();
+        used.extend(
+            (custom_gcode.iter().flat_map(|own| &own.items))
+                .filter(|item| item.kind == edge_3mf::CustomKind::ToolChange)
+                .filter_map(|item| usize::try_from(item.extruder).ok())
+                .filter(|filament| *filament > 0),
+        );
+        used
+    })?;
+    remarks.extend(unused);
+    if let Some(stretch) = stretch {
+        let bare = [0, 1].map(|c| (f64::from(min[c]) + f64::from(max[c])) / 2.0);
+        crate::load::Standing {
+            bodies: &mut bodies,
+            painted: &mut painted,
+            fuzzy_painted: &mut fuzzy_painted,
+            objects: &mut objects,
+            middles: &mut object_middles,
+            negatives: &mut negatives,
+            brim_ears: &mut brim_ears,
+            parts: &mut seam_parts,
+            own: &mut own,
+        }
+        .stretch(stretch, bare);
+        let all = (bodies.iter()).filter_map(|body| body.solid.bounds());
+        if let Some(bounds) = all.reduce(|(lo, hi), (low, high)| {
+            (
+                std::array::from_fn(|c| lo[c].min(low[c])),
+                std::array::from_fn(|c| hi[c].max(high[c])),
+            )
+        }) {
+            (min, max) = bounds;
+        }
+    }
 
     // Nozzles of two sizes: a first layer only the larger prints on the bed
     // is sized for it, here, so that slicing, brim, skirt, the prime tower

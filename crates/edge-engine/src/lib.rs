@@ -64,6 +64,7 @@ mod resin_rim;
 mod scene;
 mod sequential;
 mod shared_pass;
+mod shrinkage;
 mod side_pins;
 mod slabs;
 pub mod sliced_file;
