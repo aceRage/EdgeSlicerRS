@@ -9,12 +9,13 @@
 //! it: pieces in one list, each split one with its children, corners
 //! shared between pieces that meet, so that a side split in one triangle
 //! is split at the same point in its neighbour. What is left out of the
-//! reference: its Spread and Airbrush brushes (EdgeSlicer's own tools),
+//! reference: its Airbrush (one of EdgeSlicer's own tools),
 //! `remap_painting` (carrying paint onto another mesh) and the debug
 //! drawing.
 
 pub mod code;
 mod cursor;
+pub mod spread;
 #[cfg(test)]
 mod tests;
 
@@ -229,6 +230,41 @@ enum Part {
     Second,
 }
 
+/// What paints: a brush's cursor, or the front of a spread. A triangle is
+/// given with the triangle of the mesh it is a piece of.
+trait Taking {
+    /// How many of a piece's corners are inside (`vertices_inside`).
+    fn corners_inside(&self, source: usize, corners: [V3; 3]) -> usize;
+    /// Whether the pointer is on the piece, or a side of it reaches inside
+    /// (`is_pointer_in_triangle`, `is_edge_inside_cursor`).
+    fn touches(&self, source: usize, corners: [V3; 3]) -> bool;
+    /// The map sides are measured by, where it does not scale alike.
+    fn uneven(&self) -> Option<&Affine>;
+}
+
+impl Taking for Cursor {
+    fn corners_inside(&self, _: usize, corners: [V3; 3]) -> usize {
+        corners.iter().filter(|&&at| self.point_inside(at)).count()
+    }
+    fn touches(&self, _: usize, corners: [V3; 3]) -> bool {
+        self.pointer_in(corners) || self.edge_inside(corners)
+    }
+    fn uneven(&self) -> Option<&Affine> {
+        (!self.uniform).then_some(&self.trafo)
+    }
+}
+
+/// How a stroke changes what it takes in.
+#[derive(Clone, Copy)]
+struct Stroke {
+    state: u8,
+    splitting: bool,
+    partially: bool,
+    /// What is painted in another state stays as it is
+    /// (`protect_painted`).
+    protects: bool,
+}
+
 fn next(i: usize) -> usize {
     (i + 1) % 3
 }
@@ -251,7 +287,6 @@ pub struct Selector {
     invalid: usize,
     free_triangles: i32,
     free_vertices: i32,
-    cursor: Option<Cursor>,
     /// The mesh's triangles whose paint (or whose mark of the last fill)
     /// has changed since [`Selector::take_changed`].
     changed: Vec<u32>,
@@ -283,7 +318,6 @@ impl Selector {
             invalid: 0,
             free_triangles: -1,
             free_vertices: -1,
-            cursor: None,
             changed: Vec::new(),
             changed_mark: vec![false; mesh.triangles.len()],
         };
@@ -848,7 +882,7 @@ impl Selector {
 
     /// Splits a triangle on its sides longer than the edge limit
     /// (`split_triangle`).
-    fn split_triangle(&mut self, at: i32, n: [i32; 3]) {
+    fn split_triangle(&mut self, at: i32, n: [i32; 3], cursor: &dyn Taking) {
         if self.triangles[at as usize].is_split() {
             return;
         }
@@ -856,9 +890,8 @@ impl Selector {
         let old = t.state;
         let limit = f64::from(self.edge_limit_sqr);
         let mut pts = self.corners(&t);
-        let cursor = self.cursor.as_ref().expect("a stroke has a cursor");
-        if !cursor.uniform {
-            pts = pts.map(|p| cursor.trafo.apply(p));
+        if let Some(trafo) = cursor.uneven() {
+            pts = pts.map(|p| trafo.apply(p));
         }
         let sq = |a: V3, b: V3| f64::from(dot(sub(a, b), sub(a, b)));
         let sides = [sq(pts[2], pts[1]), sq(pts[0], pts[2]), sq(pts[1], pts[0])];
@@ -885,44 +918,48 @@ impl Selector {
         &mut self,
         at: i32,
         n: [i32; 3],
-        state: u8,
-        splitting: bool,
-        partially: bool,
+        stroke: Stroke,
+        cursor: &dyn Taking,
     ) -> bool {
         let t = self.triangles[at as usize];
         if !t.valid {
             return false;
         }
         let corners = self.corners(&t);
-        let cursor = self.cursor.as_ref().expect("a stroke has a cursor");
-        let inside = corners
-            .iter()
-            .filter(|&&corner| cursor.point_inside(corner))
-            .count();
-        if inside == 0 && !cursor.pointer_in(corners) && !cursor.edge_inside(corners) {
+        let source = t.source as usize;
+        let inside = cursor.corners_inside(source, corners);
+        if inside == 0 && !cursor.touches(source, corners) {
             return false;
         }
-        if inside == 3 {
-            self.undivide(at);
-            self.triangles[at as usize].state = state;
+        let state = stroke.state;
+        let kept = stroke.protects && !t.is_split() && t.state != 0 && t.state != state;
+        // Under a stroke that keeps other paint a split triangle stays
+        // split: only its pieces that are not kept change.
+        if inside == 3 && !(stroke.protects && t.is_split()) {
+            if !kept {
+                self.undivide(at);
+                self.triangles[at as usize].state = state;
+            }
             return true;
         }
-        if !t.is_split() && t.state == state {
-            return true;
-        }
-        if splitting {
-            self.split_triangle(at, n);
-        }
-        if (!splitting || partially) && !self.triangles[at as usize].is_split() {
-            self.triangles[at as usize].state = state;
-            return true;
+        if inside < 3 {
+            if !t.is_split() && (t.state == state || kept) {
+                return true;
+            }
+            if stroke.splitting {
+                self.split_triangle(at, n, cursor);
+            }
+            if (!stroke.splitting || stroke.partially) && !self.triangles[at as usize].is_split() {
+                self.triangles[at as usize].state = state;
+                return true;
+            }
         }
         let t = self.triangles[at as usize];
         if t.is_split() {
             for k in 0..=usize::from(t.splits) {
                 let t = self.triangles[at as usize];
                 let child_n = self.child_neighbors(&t, n, k);
-                self.select_triangle_recursive(t.children[k], child_n, state, splitting, partially);
+                self.select_triangle_recursive(t.children[k], child_n, stroke, cursor);
             }
         }
         true
@@ -930,12 +967,12 @@ impl Selector {
 
     /// Paints what of a triangle of the mesh is under the cursor
     /// (`select_triangle`); false when none of it is.
-    fn select_triangle(&mut self, at: usize, state: u8, splitting: bool, partially: bool) -> bool {
+    fn select_triangle(&mut self, at: usize, stroke: Stroke, cursor: &dyn Taking) -> bool {
         if !self.triangles[at].valid {
             return false;
         }
         let n = self.topology.neighbors[at];
-        if !self.select_triangle_recursive(at as i32, n, state, splitting, partially) {
+        if !self.select_triangle_recursive(at as i32, n, stroke, cursor) {
             return false;
         }
         self.mark(at);
@@ -944,6 +981,38 @@ impl Selector {
             self.garbage_collect();
         }
         true
+    }
+
+    /// Paints what the cursor takes in of each of these triangles of the
+    /// mesh, cutting pieces down to `edge_limit`, and answers which of them
+    /// were inside whole. The next brush finds its own edge limit again
+    /// (`select_triangles_with_cursor`).
+    fn select_each(
+        &mut self,
+        facets: &[usize],
+        cursor: &dyn Taking,
+        state: u8,
+        edge_limit: f32,
+        protects: bool,
+    ) -> Vec<bool> {
+        let before = self.edge_limit_sqr;
+        self.set_edge_limit(edge_limit);
+        let stroke = Stroke {
+            state,
+            splitting: true,
+            partially: false,
+            protects,
+        };
+        let whole = (facets.iter())
+            .map(|&at| {
+                let corners = self.corners(&self.triangles[at]);
+                let whole = cursor.corners_inside(at, corners) == 3;
+                self.select_triangle(at, stroke, cursor);
+                whole
+            })
+            .collect();
+        self.edge_limit_sqr = before;
+        whole
     }
 
     /// Paints `state` on what the cursor takes in, starting from triangle
@@ -974,11 +1043,15 @@ impl Selector {
                 self.old_cursor_radius_sqr = cursor.radius_sqr;
             }
         }
-        self.cursor = Some(cursor);
+        let stroke = Stroke {
+            state,
+            splitting,
+            partially,
+            protects: false,
+        };
         let limit = -(f64::from(highlight_deg).to_radians().cos()) as f32;
         let normal_matrix = world.normal_matrix();
         let starts: Vec<usize> = if height_range {
-            let cursor = self.cursor.as_ref().expect("set above");
             (0..self.orig_triangles)
                 .filter(|&at| cursor.edge_inside(self.corners(&self.triangles[at])))
                 .collect()
@@ -1004,9 +1077,8 @@ impl Selector {
                 ])[2];
                 if !visited[facet]
                     && (highlight_deg == 0.0 || world_z < limit)
-                    && self.select_triangle(facet, state, splitting, partially)
+                    && self.select_triangle(facet, stroke, &cursor)
                 {
-                    let cursor = self.cursor.as_ref().expect("set above");
                     for neighbor in self.topology.neighbors[facet] {
                         if neighbor >= 0
                             && cursor.facet_visible(self.topology.normals[neighbor as usize])
