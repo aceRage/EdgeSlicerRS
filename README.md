@@ -1973,6 +1973,10 @@ Known gap: typed settings (values are text until a stage needs them).
     Bambu Lab printer, whose profiles say so that it is not for that plate,
     and named among the remarks on another that takes several plates
     (`support_multi_bed_types`), where 0 can also mean a bed left cold.
+    The refusal names the plate, the filament and its preset, and says to
+    choose another bed type or filament. In the desktop app a new project
+    starts on the plate the printer's model file names (Textured PEI on
+    every Bambu printer), or on the one last used with that printer.
   - A project's filament list can be changed (`Model::add_filament`,
     `remove_filament`, `set_filament_colour`; the desktop app's "Add one
     filament", "Remove last filament", "Delete", "Merge with"). A filament

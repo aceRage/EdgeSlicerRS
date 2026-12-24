@@ -566,7 +566,7 @@ impl Session {
             .ok_or_else(|| format!("{vendor} has no printer preset {machine}"))?;
         let base = self.system_printer(machine);
         let model = self.located(vendor, machine).map(|(model, _)| model);
-        let (current, saved, count, kept, file) = {
+        let (current, saved, count, kept, kept_bed, file) = {
             let state = lock(&self.state);
             let at = state
                 .index_of(id)
@@ -593,6 +593,9 @@ impl Session {
                         super::prefs::on(&state.store.data.prefs, "remember_printer_config")
                     })
                     .cloned(),
+                // The plate is, whatever that is set to (Plater.cpp
+                // `Sidebar::update_all_preset_comboboxes`).
+                (state.store.data.printers.get(machine)).and_then(|kept| kept.bed_type.clone()),
                 project.file.clone(),
             )
         };
@@ -667,7 +670,7 @@ impl Session {
                 )
             })
             .collect();
-        let bed_type = bed_type_for(&printer, vendor, model.as_ref(), kept.bed_type.as_deref());
+        let bed_type = bed_type_for(&printer, vendor, model.as_ref(), kept_bed.as_deref());
 
         let mut state = lock(&self.state);
         let at = state
@@ -1735,6 +1738,94 @@ mod tests {
         assert_eq!(fresh["choices"]["machine"], project["choices"]["machine"]);
         assert_eq!(fresh["choices"]["bed_type"], "Cool Plate");
         assert_eq!(fresh["dirty"], false);
+    }
+
+    /// A Bambu printer starts on the plate its model's file names, as in
+    /// the reference, not on the engine's own Cool Plate: ABS and PETG have
+    /// no temperature there and are refused.
+    #[test]
+    fn a_new_project_starts_on_a_plate_its_filaments_print_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session(dir.path());
+        let bambu = [
+            "Bambu Lab X1 Carbon",
+            "Bambu Lab P1S",
+            "Bambu Lab A1",
+            "Bambu Lab H2D",
+        ];
+        ask(
+            &session,
+            "printers_save",
+            models(&bambu.map(|model| ("BBL", model))),
+        );
+        let select = |args: Value| ask(&session, "printer_select", args);
+        for model in bambu {
+            ask(&session, "project_new", json!({}));
+            let project = select(json!({ "vendor": "BBL", "model": model }));
+            assert_eq!(
+                project["choices"]["bed_type"], "Textured PEI Plate",
+                "{model}"
+            );
+        }
+
+        let block = dir.path().join("block.stl");
+        // The corners are numbered by their place along x, y and z.
+        let sides = [
+            ([0, 2, 1], [1, 2, 3]),
+            ([4, 5, 6], [5, 7, 6]),
+            ([0, 1, 4], [1, 5, 4]),
+            ([2, 6, 3], [3, 6, 7]),
+            ([0, 4, 2], [2, 4, 6]),
+            ([1, 3, 5], [3, 7, 5]),
+        ];
+        let facets: String = (sides.iter().flat_map(|(a, b)| [a, b]))
+            .map(|corners| {
+                let vertices: String = (corners.iter())
+                    .map(|at| {
+                        let (x, y, z) = (at & 1, at >> 1 & 1, at >> 2);
+                        format!("vertex {} {} {z}\n", 100 + 10 * x, 100 + 10 * y)
+                    })
+                    .collect();
+                format!("facet normal 0 0 0\nouter loop\n{vertices}endloop\nendfacet\n")
+            })
+            .collect();
+        std::fs::write(&block, format!("solid block\n{facets}endsolid block\n")).unwrap();
+        ask(&session, "project_open", json!({ "path": block }));
+        select(json!({ "vendor": "BBL", "model": "Bambu Lab P1S" }));
+        ask(
+            &session,
+            "project_set",
+            json!({ "filaments": ["Bambu ABS @BBL X1C"] }),
+        );
+        let sliced = || {
+            ask(&session, "slice", json!({}));
+            loop {
+                let status = ask(&session, "status", json!({}));
+                if status["state"] != "slicing" {
+                    return status;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let status = sliced();
+        assert_eq!(status["state"], "done", "{status}");
+        ask(&session, "project_set", json!({ "bed_type": "Cool Plate" }));
+        let status = sliced();
+        assert_eq!(status["state"], "failed", "{status}");
+        assert_eq!(
+            status["error"],
+            "Plate 1: Cool Plate does not support filament 1 (Bambu ABS @BBL X1C): its cool_plate_temp is 0.\nChoose another bed type, or another filament."
+        );
+
+        // The plate is remembered, also where the presets are not.
+        ask(
+            &session,
+            "preference_set",
+            json!({ "key": "remember_printer_config", "value": "false" }),
+        );
+        select(json!({ "vendor": "BBL", "model": "Bambu Lab A1" }));
+        let project = select(json!({ "vendor": "BBL", "model": "Bambu Lab P1S" }));
+        assert_eq!(project["choices"]["bed_type"], "Cool Plate");
     }
 
     #[test]

@@ -33,8 +33,12 @@ fn sliced(presets: [&str; 4], more: &str) -> Result<Sliced, String> {
     edge_engine::slice(job, &Unwatched).map_err(|failure| failure.to_string())
 }
 
-const SAID: &str =
-    "Plate 1: Textured PEI Plate does not support filament 1 (its textured_plate_temp is 0)";
+/// What is said of the plate, `filament` being the preset's name.
+fn said(filament: &str) -> String {
+    format!(
+        "Plate 1: Textured PEI Plate does not support filament 1 ({filament}): its textured_plate_temp is 0."
+    )
+}
 
 #[test]
 fn a_bambu_printer_refuses_a_filament_its_plate_has_no_heat_for() {
@@ -45,7 +49,13 @@ fn a_bambu_printer_refuses_a_filament_its_plate_has_no_heat_for() {
         "Bambu PLA Basic @BBL X1C",
     ];
     let none = r#"{"curr_bed_type": "Textured PEI Plate", "textured_plate_temp": ["0"]}"#;
-    assert_eq!(sliced(x1c, none).err().as_deref(), Some(SAID));
+    assert_eq!(
+        sliced(x1c, none).err().unwrap(),
+        format!(
+            "{}\nChoose another bed type, or another filament.",
+            said("Bambu PLA Basic @BBL X1C")
+        )
+    );
     // The plate in use alone counts.
     let other = r#"{"curr_bed_type": "Textured PEI Plate", "cool_plate_temp": ["0"]}"#;
     assert!(sliced(x1c, other).is_ok());
@@ -59,12 +69,13 @@ fn another_printer_slices_it_and_says_so() {
         "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
         "Generic PLA @U1 0.4 nozzle",
     ];
+    let remark = said("Generic PLA @U1 0.4 nozzle");
     for (several, said) in [("1", true), ("0", false)] {
         let more = format!(
             r#"{{"curr_bed_type": "Textured PEI Plate", "textured_plate_temp": ["0"],
                 "support_multi_bed_types": "{several}"}}"#
         );
         let sliced = sliced(u1, &more).unwrap();
-        assert_eq!(sliced.remarks.iter().any(|remark| remark == SAID), said);
+        assert_eq!(sliced.remarks.contains(&remark), said);
     }
 }

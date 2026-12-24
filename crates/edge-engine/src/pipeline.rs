@@ -4224,7 +4224,8 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
     let heatless = crate::heatless_bed::filaments(&settings, &tools, print.bambu, plate, names)?;
     if print.bambu && !heatless.is_empty() {
-        return Err(heatless.join("\n").into());
+        let said = heatless.join("\n");
+        return Err(format!("{said}\n{}", crate::heatless_bed::WHAT_TO_DO).into());
     }
     remarks.extend(heatless);
     // Objects of different layer heights share the tower: its layers follow

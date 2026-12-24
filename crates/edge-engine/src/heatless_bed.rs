@@ -8,6 +8,9 @@ use edge_config::{ConfigError, Settings};
 
 use crate::Names;
 
+/// What a person can do about a refusal; the reference says nothing of it.
+pub(crate) const WHAT_TO_DO: &str = "Choose another bed type, or another filament.";
+
 /// What is to be said of each of `used`, the filaments the plate prints in,
 /// that has no temperature on it. The reference refuses at the first; here
 /// each is named.
@@ -31,13 +34,19 @@ pub(crate) fn filaments(
     };
     let heats = settings.floats(key)?.unwrap_or_default();
     let of = |filament: usize| *heats.get(filament.wrapping_sub(1)).or(heats.first())?;
+    let presets = settings.texts("filament_settings_id");
+    let preset = |filament: usize| {
+        let name = presets?.get(filament.wrapping_sub(1))?;
+        (!name.is_empty()).then(|| format!(" ({name})"))
+    };
     Ok((used.iter())
         .filter(|filament| of(**filament).is_some_and(|heat| heat as i64 == 0))
         .map(|filament| {
             format!(
-                "Plate {}: {bed} does not support filament {} (its {key} is 0)",
+                "Plate {}: {bed} does not support filament {}{}: its {key} is 0.",
                 plate + 1,
-                names.of(*filament)
+                names.of(*filament),
+                preset(*filament).unwrap_or_default()
             )
         })
         .collect())
@@ -59,7 +68,15 @@ mod tests {
         assert_eq!(
             said(two, &[1, 2], true),
             [
-                "Plate 2: Textured PEI Plate does not support filament 1 (its textured_plate_temp is 0)"
+                "Plate 2: Textured PEI Plate does not support filament 1: its textured_plate_temp is 0."
+            ]
+        );
+        // By its preset too, where it has one.
+        let named = two.replacen('{', r#"{"filament_settings_id": ["Bambu ABS", ""], "#, 1);
+        assert_eq!(
+            said(&named, &[1], true),
+            [
+                "Plate 2: Textured PEI Plate does not support filament 1 (Bambu ABS): its textured_plate_temp is 0."
             ]
         );
         // Only what the plate prints in; one past the list has the first's.
