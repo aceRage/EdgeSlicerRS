@@ -589,6 +589,7 @@ fn region_reads() -> &'static BTreeSet<String> {
             vec![
                 ("top_surface_pattern", "concentric"),
                 ("bottom_surface_pattern", "concentric"),
+                ("bridge_pattern", "contourconcentric"),
             ],
         ];
         for pattern in [
@@ -731,7 +732,7 @@ const LANDED_BY_REGION: [&str; 3] = [
 /// its walls and fill (`edge_gcode::Layer::region`): how fast, how hard
 /// and with how much plastic each line is laid, and in what order an
 /// island's walls and fill come.
-const WRITTEN_BY_REGION: [&str; 54] = [
+const WRITTEN_BY_REGION: [&str; 55] = [
     // Object-level: how hard a line may be started and turned, on the
     // first layer too, how the nozzle travels, and whether a round
     // hole's wall is closed with a scarf.
@@ -762,6 +763,7 @@ const WRITTEN_BY_REGION: [&str; 54] = [
     "bridge_speed",
     "internal_bridge_speed",
     "ironing_speed",
+    "filament_ironing_speed",
     "enable_overhang_speed",
     "overhang_1_4_speed",
     "overhang_2_4_speed",
@@ -1398,7 +1400,7 @@ pub(crate) fn note_set(
 /// `brim_flow_ratio`); where its skirt starts (GCode.cpp
 /// `generate_object_skirt_group`); and its resin rim, a region made for it
 /// (`crate::resin_rim`).
-const OBJECT_FOLLOWED: [&str; 15] = [
+const OBJECT_FOLLOWED: [&str; 16] = [
     "brim_ears_detection_length",
     "brim_ears_max_angle",
     "brim_ears_outer_only",
@@ -1414,6 +1416,9 @@ const OBJECT_FOLLOWED: [&str; 15] = [
     "resin_rim_layers",
     "resin_rim_wall_loops",
     "skirt_start_angle",
+    // What its supports' body keeps off as it takes a flush
+    // (`crate::flush_into_support`).
+    "support_interface_not_for_body",
 ];
 
 /// What an object may set for itself that decides where it is cut
@@ -1431,7 +1436,7 @@ const LAYERING_FOLLOWED: [&str; 2] = ["layer_height", "precise_z_height"];
 /// PrintObject.cpp), and how fast its supports are laid as they are
 /// written (GCode.cpp `extrude_support`). The settings its supports are
 /// made by come with them ([`support_keys`]).
-const OBJECT_WIDE: [&str; 37] = [
+const OBJECT_WIDE: [&str; 38] = [
     // How its materials are keyed into each other (`crate::interlocking`).
     "interlocking_beam",
     "interlocking_beam_layer_count",
@@ -1447,6 +1452,9 @@ const OBJECT_WIDE: [&str; 37] = [
     "paint_depth_walls",
     "paint_infill_override",
     "circle_compensation_manual_offset",
+    // Whether its supports leave its bridges alone (`crate::support_bridges`),
+    // and what is laid as resting on them goes by it too.
+    "bridge_no_support",
     // What a support line is laid with, beside its speeds.
     "default_acceleration",
     "default_jerk",
@@ -1560,8 +1568,11 @@ fn support_keys() -> &'static BTreeSet<String> {
             settings.insert("enable_support", Value::One("1".to_owned()));
             settings.insert("support_type", Value::One(kind.to_owned()));
             settings.insert("support_style", Value::One(style.to_owned()));
-            // How they are ironed is read only where they are.
+            // How they are ironed is read only where they are, and how
+            // deep two filaments are woven into each other where they are.
             settings.insert("support_ironing", Value::One("1".to_owned()));
+            settings.insert("support_interface_interlock", Value::One("1".to_owned()));
+            settings.insert("support_interface_filament", Value::One("2".to_owned()));
             settings
         };
         // The older tree styles have branch settings of their own.
@@ -1577,10 +1588,7 @@ fn support_keys() -> &'static BTreeSet<String> {
             let _ = edge_support::SupportSettings::from_settings(&settings);
         }
         // Each as it would be set to ask for something.
-        let asked = [
-            ("bridge_no_support", "1"),
-            ("independent_support_layer_height", "1"),
-        ];
+        let asked = [("independent_support_layer_height", "1")];
         let not_done = |key: &str| {
             (asked.iter().filter(|(own, _)| *own == key)).any(|(key, value)| {
                 kinds.into_iter().any(|kind| {
@@ -3040,6 +3048,9 @@ pub(crate) mod tests {
                 ("raft_layers", "2"),
                 ("support_base_pattern", "honeycomb"),
                 ("bridge_no_support", "1"),
+                ("support_interface_interlock_layers", "3"),
+                ("bridge_fill_order", "outward"),
+                ("mmu_segmented_region_max_width", "2"),
                 ("travel_speed", "50"),
             ],
             &[("brim_width", "9")],
@@ -3049,15 +3060,51 @@ pub(crate) mod tests {
         );
         let gaps = noted.gaps();
         assert!(
-            gaps.iter()
-                .any(|gap| gap.starts_with("bridge_no_support: set on object \"second\"")),
+            (gaps.iter())
+                .any(|gap| gap
+                    .starts_with("mmu_segmented_region_max_width: set on object \"second\"")),
             "{gaps:?}"
         );
+        for followed in [
+            "bridge_no_support",
+            "support_interface_interlock",
+            "bridge_fill_order",
+        ] {
+            assert!(
+                !gaps.iter().any(|gap| gap.starts_with(followed)),
+                "{gaps:?}"
+            );
+        }
         assert!(!(gaps.iter()).any(|gap| gap.starts_with("support_base_pattern")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("seam_position")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("raft_layers")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("travel_speed")));
         assert!(!gaps.iter().any(|gap| gap.starts_with("brim_width")));
+    }
+
+    #[test]
+    fn what_is_an_objects_and_what_is_a_parts_is_told_apart() {
+        // Of the reference's `PrintObjectConfig`: an object's alone.
+        for key in [
+            "bridge_no_support",
+            "support_base_pattern",
+            "support_interface_interlock",
+            "support_interface_interlock_beam_lines",
+            "support_interface_interlock_layers",
+            "support_interface_not_for_body",
+        ] {
+            let at = settable(key);
+            assert!(at.on_object && at.followed_on_object, "{key}");
+            assert!(!at.on_part && !at.on_range, "{key}");
+        }
+        // Of its `PrintRegionConfig`: a part's and a height range's too.
+        for key in ["bridge_fill_order", "filament_ironing_speed"] {
+            let at = settable(key);
+            assert!(
+                at.followed_on_object && at.followed_on_part && at.followed_on_range,
+                "{key}"
+            );
+        }
     }
 
     /// A table: a 4 mm leg 5 mm high under a 10 mm top, 10 mm high in all.
@@ -3173,6 +3220,51 @@ pub(crate) mod tests {
             "{gaps:?}"
         );
         assert_eq!(turns, gaps);
+    }
+
+    /// Two posts 6 mm apart with a deck across them.
+    fn bridge(x: f32) -> Mesh {
+        let mut whole =
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 2.0, 10.0, 5.0]));
+        for (low, high) in [
+            ([x + 8.0, 0.0, 0.0], [x + 10.0, 10.0, 5.0]),
+            ([x, 0.0, 5.0], [x + 10.0, 10.0, 7.0]),
+        ] {
+            whole.append(
+                &Mesh::from_triangle_soup(primitives::cuboid(low, high)),
+                &edge_mesh::Transform::IDENTITY,
+            );
+        }
+        whole
+    }
+
+    #[test]
+    fn an_object_leaves_its_own_bridges_without_support() {
+        let sliced = |object: &[(&str, &str)], process: &str| {
+            two_of(&bridge, object, &[], Vec::new(), Vec::new(), process)
+        };
+        let none = HELD.replacen('{', r#"{"bridge_no_support": "1", "#, 1);
+        let held = sliced(&[], HELD);
+        let whole = supports_within(&held, 13.0, 30.0);
+        assert!(whole > 0);
+        // One of its own, against the plate's either way.
+        let left = sliced(&[("bridge_no_support", "1")], HELD);
+        assert_eq!(supports_within(&left, 13.0, 30.0), 0);
+        assert_eq!(
+            supports_within(&left, -5.0, 13.0),
+            supports_within(&held, -5.0, 13.0)
+        );
+        let kept = sliced(&[("bridge_no_support", "0")], &none);
+        assert_eq!(supports_within(&kept, 13.0, 30.0), whole);
+        assert_eq!(supports_within(&kept, -5.0, 13.0), 0);
+        for sliced in [left, kept] {
+            assert!(
+                !sliced
+                    .gaps()
+                    .iter()
+                    .any(|gap| gap.starts_with("bridge_no_support"))
+            );
+        }
     }
 
     #[test]

@@ -974,7 +974,7 @@ Working:
   | brim filament (`brim_filament_id`) | yes | ignored (as the reference) | ignored | ignored |
   | brim type, width, gap and ears | yes | ignored (as the reference) | ignored | ignored |
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
-  | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer` | yes | ignored | ignored | ignored |
+  | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer`, `bridge_no_support` | yes | ignored | ignored | ignored |
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
