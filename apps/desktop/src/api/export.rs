@@ -133,6 +133,7 @@ impl SlicedProject {
                 sliced: &done.sliced,
                 gcode: &gcode.text,
                 seconds: gcode.summary.seconds,
+                first_layer_seconds: gcode.summary.first_layer_seconds,
                 printer_model_id: self.model_id.clone(),
             });
         }

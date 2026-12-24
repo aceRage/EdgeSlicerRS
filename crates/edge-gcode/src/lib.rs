@@ -357,6 +357,11 @@ pub struct Summary {
     /// `seconds_at_speeds`. Heating and whatever the printer's own
     /// macros do are not counted.
     pub seconds: f64,
+    /// How long the first layer takes, in seconds, without what comes
+    /// before it: what a sliced file lists as `first_layer_time`
+    /// (GCodeProcessor.cpp `initial_layer_time`). The G-code's own note
+    /// counts from the start of the file.
+    pub first_layer_seconds: f64,
     /// Time for every move at its commanded speed, with no acceleration.
     pub seconds_at_speeds: f64,
     /// The planner `seconds` comes from, when there is a printer profile.
@@ -1332,6 +1337,7 @@ fn pass(
         ..
     } = output;
     summary.seconds_at_speeds = summary.seconds;
+    summary.first_layer_seconds = writer.file.first_layer_seconds;
 
     // With a printer profile the file is timed as its firmware will run
     // it. `ends` is where each line ends and `elapsed` the seconds gone
@@ -1362,12 +1368,13 @@ fn pass(
     if let Some((model, elapsed, _)) = &timed {
         summary.seconds = elapsed.last().copied().unwrap_or(0.0);
         summary.timed = Some(*model);
-        // The first layer, from its start to the start of the next.
-        if let (Some(start), Some(end)) = (
-            reached.get(1).and_then(|(at, _)| gone(*at)),
-            gone(second_layer.unwrap_or(printed)),
-        ) {
-            writer.file.first_layer_seconds = end - start;
+        // The first layer, to the start of the next. The file's note has
+        // everything up to there, the start G-code too (GCodeProcessor.cpp
+        // `get_first_layer_time`; Orca #17328).
+        if let Some(end) = gone(second_layer.unwrap_or(printed)) {
+            let start = reached.get(1).and_then(|(at, _)| gone(*at));
+            writer.file.first_layer_seconds = end;
+            summary.first_layer_seconds = end - start.unwrap_or(0.0);
         }
     }
 
@@ -1512,10 +1519,10 @@ fn pass(
         }
     }
     // A Bambu Lab printer's header: the time of the print less what comes
-    // before its first layer, the whole time, and that time before the
-    // first layer, which the reference calls the first layer's
-    // (GCodeProcessor.cpp, `Estimated_Printing_Time_Placeholder` with
-    // `s_IsBBLPrinter`: `machine.time - machine.prepare_time`).
+    // before its first layer, the whole time, and the time until the first
+    // layer is down (GCodeProcessor.cpp,
+    // `Estimated_Printing_Time_Placeholder` with `s_IsBBLPrinter`:
+    // `machine.time - machine.prepare_time`).
     if let Some(at) = writer.file.estimate_at {
         let before = reached
             .get(1)
@@ -1527,7 +1534,7 @@ fn pass(
                  ; estimated first layer printing time (normal mode) = {}\n",
                 days_hours_minutes_seconds(summary.seconds - before),
                 days_hours_minutes_seconds(summary.seconds),
-                days_hours_minutes_seconds(before)
+                days_hours_minutes_seconds(writer.file.first_layer_seconds)
             ),
         ));
     }
@@ -2238,7 +2245,7 @@ struct FileInfo {
     filaments: Vec<usize>,
     /// The filament the print starts with, counting from 0.
     starts_with: usize,
-    /// How long the first layer takes, in seconds.
+    /// How long it takes until the first layer is down, in seconds.
     first_layer_seconds: f64,
     /// Line widths in mm as the file's opening lines give them, each
     /// with the name the reference gives it; only those the print has.

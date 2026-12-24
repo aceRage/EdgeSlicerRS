@@ -529,7 +529,6 @@ fn a_bambu_lab_file_is_timed_as_the_reference_times_it() {
     assert!(close(timed(heats, &other), 720.0));
     // Bambu's own tool commands take up no filament.
     assert!(close(timed("T1000\nT255\nT65535\n", &bambu), 0.0));
-    assert!(close(timed("T1\n", &bambu), 54.0));
     // Homing is a move to 0 on the axes named: back the 100 mm the move
     // before went, the corner between taken at the jerk's speed.
     let homed = timed("G1 X100 Y0 F6000\nG28 X\n", &bambu);
@@ -540,6 +539,48 @@ fn a_bambu_lab_file_is_timed_as_the_reference_times_it() {
     assert!(close(timed(text, &other), 183.0));
     // A pause, in a Bambu Lab printer's words, stops the head.
     assert!(close(timed("; PAUSE_PRINTING\n", &bambu), 0.0));
+}
+
+/// The first filament picked is loaded, whichever it is; every one after it
+/// is unloaded and loaded (GCodeProcessor.cpp `process_T`,
+/// `first_selection`). The A1's figures.
+#[test]
+fn the_first_filament_is_loaded_and_the_next_ones_changed() {
+    let limits = Limits {
+        flavor: Flavor::Other,
+        load_time: 25.0,
+        unload_time: 29.0,
+        tool_change_time: 5.0,
+        ..klipper(1000.0, 500.0)
+    };
+    for model in [Model::Reference, Model::Klipper] {
+        let timed = |text: &str| estimate(text, &limits, model).by_line;
+        for first in ["T0", "T1", "T3"] {
+            assert_eq!(timed(first), [25.0], "{model:?} {first}");
+            // Picked again it is in the nozzle already.
+            assert_eq!(timed(&format!("{first}\n{first}\n"))[1], 0.0);
+        }
+        assert_eq!(timed("T0\nT1\nT1\nT0\n"), [25.0, 59.0, 0.0, 59.0]);
+        assert_eq!(timed("T3\nT0\n"), [25.0, 59.0]);
+    }
+}
+
+/// `M221 S` with no figure saves the soft endstops on a Bambu Lab printer
+/// (X1, P1, A1 mini): the extruder's own limits still count after it.
+#[test]
+fn saving_the_soft_endstops_leaves_the_flow_alone() {
+    let limits = Limits {
+        flavor: Flavor::Other,
+        jerk: [9.0, 9.0, 3.0, 3.0],
+        ..klipper(1000.0, 500.0)
+    };
+    let moves = "M83\nG1 E-0.8 F1800\nG1 E0.8\nG1 E-0.8\nG1 E0.8\n";
+    let timed = |text: &str| estimate(text, &limits, Model::Reference).seconds;
+    let plain = timed(moves);
+    let saved = format!("M221 S; push soft endstop status\nM221 Z0\nM221 R\n{moves}");
+    assert!(close(timed(&saved), plain));
+    // What reading it as 0 % comes to.
+    assert!(timed(&format!("M221 S0\n{moves}")) < 0.9 * plain);
 }
 
 /// The H2D's change G-code only tells of its flush: `;VG1` pushes in the

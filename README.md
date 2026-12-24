@@ -6452,6 +6452,54 @@ What is left:
   reference's file 38 m 43 s and 39 m 51 s), so its file says 40 m 50 s
   where the reference's says 38 m 43 s.
 
+### Loads, changes and the header's figures (2026-12-23)
+
+The reference's own files, timed here, against the time it wrote in
+them, and the files of this engine beside them. 20 mm cubes from the
+shipped presets, one filament, the same on the second filament, and two
+cubes in two filaments with a tower; "motion" is the two files under one
+estimator:
+
+| | reference, first / second filament | here, either | two filaments: reference / here | motion of the two |
+| --- | --- | --- | --- | --- |
+| A1 | 11m 15s / 11m 53s | 11m 41s / 11m 54s | 1h 24m 42s / 1h 25m 36s | -0.5 s |
+| A1 mini | 10m 39s / 11m 22s | 11m 08s / 11m 24s | 1h 30m 41s / 1h 31m 43s | -0.5 s |
+| X1 Carbon | 10m 38s / 11m 21s | 11m 09s / 11m 24s | 1h 24m 40s / 1h 25m 45s | -1.5 s |
+| P1S | 9m 32s / 10m 15s | 10m 03s / 10m 17s | 1h 23m 33s / 1h 24m 39s | -1.4 s |
+| H2D | 8m 35s / 9m 01s | 9m 01s / 9m 01s | 56m 51s / 57m 42s | -1.3 s |
+| U1 | 3m 54s / 3m 55s | 3m 55s / 3m 55s | 18m 23s / 18m 27s | +3.5 s |
+
+(The U1's are by the reference's estimator; its files say what Klipper's
+plan takes.) So the machines do the same, and what differs is counting:
+
+- The first filament picked is loaded, whichever it is, and that is no
+  change (`process_T`, `first_selection`). Before, a print that started
+  on any filament but the first counted a whole change here: 29 s too
+  much on the A1, 34 on the A1 mini, 28 on the X1 and P1, 26 on the H2D,
+  5 on the U1.
+- Not as the reference: it starts out with filament 1 picked, so a print
+  that starts on it is given no load, and its first change no unloading.
+  The same A1 cube is 25 s longer on filament 2 than on filament 1 for
+  that alone (the rest of the 38 s is the flush its start then has).
+- Not as the reference: `M221 S`, with which the start G-code of the X1,
+  P1 and A1 mini saves the soft endstops, is read there as a flow of 0 %,
+  and the extruder has no limits from there on: 12 s of 11 minutes on a
+  pressure advance pattern, 9 s of 85 minutes on the X1's two cubes.
+- `; estimated first layer printing time` counts from the start of the
+  file to the second layer, on every printer (Orca #17328); before, a
+  Bambu Lab file had the time before the first layer there, and other
+  files the layer alone. A sliced file's `first_layer_time` is the layer
+  alone; before, on a Bambu Lab printer, it was the time before it. On
+  the X1 Carbon and P1S the reference's note leaves out the 260 s of bed
+  levelling (2m 50s of 7m 43s).
+- A Bambu Studio project with values for Standard and High Flow nozzles
+  is read there by the filament's number, so that filament 2 is flushed at
+  filament 1's High Flow rate: 19 s over seven changes on an H2D.
+
+What is left of the motion: walls slowed to cool are 1 to 6 % slower here
+(above), the tower has a lift more at some changes on the U1 and fewer on
+the others, and sparse infill is gone round in another order (1 to 2 s).
+
 ## Licence
 
 AGPL-3.0, the same as EdgeSlicer, so algorithms may be ported from it.

@@ -375,9 +375,8 @@ pub(crate) fn read<P: Planner>(
     // mm/s as last commanded, and what Klipper multiplies it by (M220).
     let mut feed = 0.0f64;
     let mut speed_factor = 1.0f64;
-    let mut tool = 0usize;
-    // Whether an Elegoo printer has loaded its first filament yet.
-    let mut loaded = false;
+    // The filament in the nozzle; none before the first is picked.
+    let mut tool: Option<usize> = None;
     // Whether a Bambu Lab printer's bed levelling has been counted.
     let mut levelled = false;
     let mut lines = 0;
@@ -587,6 +586,10 @@ pub(crate) fn read<P: Planner>(
                     speed_factor = percent / 100.0;
                 }
             }
+            // A bare S is no figure: Bambu Lab's start G-code saves and
+            // restores the soft endstops with `M221 S` and `M221 R`. The
+            // reference reads it as 0 % and has the extruder take no part
+            // in the planning from there on (`process_M221`).
             "M221" => {
                 if let Some(percent) = word(&words, 'S') {
                     planner.set(Set::ExtrudeFactor(percent / 100.0));
@@ -652,16 +655,16 @@ pub(crate) fn read<P: Planner>(
                 {
                     let seconds = elegoo_purge(model, &words, length, position);
                     let filament = filament.round() as usize;
-                    if filament != tool {
-                        // The swap takes this in place of the machine's
-                        // load and unload times; the T line after it
-                        // then picks the filament already in hand.
-                        tool = filament;
-                        planner.rest(line, seconds + limits.tool_change_time);
-                    } else if !loaded {
-                        planner.rest(line, seconds);
+                    // The swap takes this in place of the machine's load
+                    // and unload times; the T line after it then picks the
+                    // filament already in hand.
+                    match tool.replace(filament) {
+                        None => planner.rest(line, seconds),
+                        Some(before) if before != filament => {
+                            planner.rest(line, seconds + limits.tool_change_time);
+                        }
+                        Some(_) => {}
                     }
-                    loaded = true;
                 }
             }
             "SET_VELOCITY_LIMIT" => {
@@ -698,14 +701,20 @@ pub(crate) fn read<P: Planner>(
                     .and_then(|number| number.parse::<usize>().ok())
                     .filter(|picked| klipper || *picked <= 254);
                 if let Some(picked) = picked {
-                    if picked != tool {
-                        tool = picked;
-                        planner.rest(
+                    // The first pick loads a filament and is no change:
+                    // nothing is in the nozzle to be unloaded (`process_T`,
+                    // `first_selection`). Whichever filament it is: the
+                    // reference starts out with the first one picked, so
+                    // it times no load where a print starts on that one,
+                    // and leaves the unloading out of the change after it.
+                    match tool.replace(picked) {
+                        None => planner.rest(line, limits.load_time),
+                        Some(before) if before != picked => planner.rest(
                             line,
                             limits.unload_time + limits.load_time + limits.tool_change_time,
-                        );
-                    } else if klipper {
-                        planner.rest(line, 0.0);
+                        ),
+                        Some(_) if klipper => planner.rest(line, 0.0),
+                        Some(_) => {}
                     }
                 } else if klipper {
                     let plain = other.len() > 1
