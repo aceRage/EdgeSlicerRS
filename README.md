@@ -17,7 +17,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-avoid` | Travel routed round the inside of a part's walls where a straight move would cross them: what a layer's moves are routed by, and the way round for each (a port of the reference's AvoidCrossingPerimeters) |
 | `crates/edge-arachne` | Walls of changing width: a region's skeleton, how many lines fit along it and where that number changes, and the lines themselves (a port of the reference's Arachne) |
 | `crates/edge-paint` | Which filament prints what where colours are painted on: each layer shared out from its painted outline, and paint on top and bottom faces carried through the shell |
-| `crates/edge-clip` | Polygon union, difference, intersection, offset, an inner offset with a distance of its own for every vertex, and gap closing (wraps clipper2-rs); Minkowski sums and no-fit polygons of convex outlines, for arranging |
+| `crates/edge-clip` | Polygon union, difference, intersection, offset, an inner offset with a distance of its own for every vertex, and gap closing (wraps clipper2-rs; closed outlines are offset by a port of the reference's own); Minkowski sums and no-fit polygons of convex outlines, for arranging |
 | `crates/edge-arrange` | Arranging objects on the bed as the reference does: each object's outline and the room kept round it, libnest2d's no-fit-polygon placer and first-fit selection over several beds with the objective of the reference's `Arrange.cpp`, and NLopt's subplex on one variable, ported step for step |
 | `crates/edge-extrusion` | Extruded line cross-section (flow) and extrusion loops |
 | `crates/edge-parity` | `edge-parity`: runs the reference slicer and this engine on one project and compares time and G-code; with `--random`, on many with settings changed at random |
@@ -1711,9 +1711,10 @@ Known gap: typed settings (values are text until a stage needs them).
     chains them from the middle of the object by the first point of each
     loop (PerimeterGenerator.cpp `traverse_loops`, `zero_point`); on the
     U1's `holes` the nozzle travels 14.1 m where the reference's travels
-    17.0 m. A round part can still travel further here, 64 m against 43 on
-    a 78 mm cylinder with a grid: many joins between its fill lines are
-    equally long, and which of them are taken falls out differently.
+    17.0 m. In a round part many joins between the fill lines are equally
+    long, and nanometres of the outline decide which are taken (see
+    "Clipping:", before "Comparing with the reference"): a 27 mm cylinder
+    with a grid travels 47.5 m here and 48.2 there.
     Islands are taken nearest first from the nozzle, on purpose:
     the reference takes an object's islands in the order of its layer's
     `lslices` (GCode.cpp `process_layer`, "FIXME order islands?"), a
@@ -3838,8 +3839,16 @@ bottom surfaces get no gap fill
 reference's sparse patterns are not laid (below). Gap closing runs across objects, so two separate objects closer than twice
 the radius merge; the reference closes within one object only.
 
-Clipping is clipper2-rs, a port of Clipper2. The reference uses Clipper 6,
-so regions agree in shape and area but not vertex for vertex.
+Clipping: clipper2-rs, a port of Clipper2 2.0.1, does it; the reference has 3.0.0
+with changes of OrcaSlicer's. Outlines are moved outward and inward by a port
+of the reference's own (`edge-clip/src/grow.rs`), since the older one leaves
+corners that turn inward up to 0.05 µm along their side. That is nothing in
+a print, but decides which points of a round outline are left out when it is
+simplified and so which ends of its sparse lines are joined: a 27 mm cylinder on
+the U1 took 1986.6 mm of filament for its grid against the reference's 1974.5,
+and takes 1974.2 now. What the clipping rounds itself is still a unit
+(nanometre) off here and there: two of that cylinder's 127 layers join a line
+otherwise. The ground round open lines is clipper2-rs's.
 
 Supports are a first working version, not a port: the gap a normal support
 keeps from a square corner is square (the reference cuts the corner off),
