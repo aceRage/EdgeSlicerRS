@@ -1035,6 +1035,28 @@ impl Regions {
         self.own(key).and_then(|region| region.home)
     }
 
+    /// Puts what the nozzles of the filaments that regions `keys` print in
+    /// have of their own in `set`, for the notes on what is not followed
+    /// ([`unfollowed`]).
+    pub(crate) fn note_nozzles(
+        &self,
+        plate: &Settings,
+        keys: &[usize],
+        set: &mut BTreeMap<String, BTreeSet<String>>,
+    ) {
+        let filaments: BTreeSet<usize> = keys.iter().map(|key| self.filament(*key)).collect();
+        for filament in filaments {
+            let Some(own) = (filament.checked_sub(1)).and_then(|at| self.nozzle.get(at)) else {
+                continue;
+            };
+            let own: Vec<(String, String)> = (own.iter())
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            let what = crate::nozzle_process::nozzle_of(plate, filament);
+            note_set(set, plate, &own, |key| scope(key) == Scope::Region, &what);
+        }
+    }
+
     /// Whether filaments print with settings of their nozzle's own.
     pub(crate) fn by_nozzle(&self) -> bool {
         self.nozzle.iter().any(|own| !own.is_empty())

@@ -4885,6 +4885,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             (object.name.as_str(), set)
         }),
     )?);
+    regions.note_nozzles(&settings, &keys, &mut own_set);
     order_notes.extend(crate::regions::unfollowed(&own_set));
     // What a region's own settings ask of its walls and fill that is not
     // done, said once.

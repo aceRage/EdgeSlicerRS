@@ -2227,6 +2227,16 @@ pub(crate) fn two_sizes(settings: &Settings, used: &[usize]) -> Result<bool, Fai
     Ok(sizes.any(|size| (size - first).abs() > EPSILON))
 }
 
+/// The nozzle `filament` (from 1) prints from, as the changes of its
+/// process name it: "nozzle T2".
+pub(crate) fn nozzle_of(settings: &Settings, filament: usize) -> String {
+    let nozzles = settings.texts("nozzle_diameter").map_or(1, <[String]>::len);
+    let tool = (filament.checked_sub(1))
+        .and_then(|at| extruders_of(settings, nozzles).get(at).copied())
+        .unwrap_or(0);
+    format!("nozzle {}", crate::nozzle_edits::nozzle_id(tool))
+}
+
 /// The nozzle each of `filaments` (from 1) prints from, as messages name
 /// it, and its diameter; none where the printer does not say.
 pub(crate) fn nozzles_of(

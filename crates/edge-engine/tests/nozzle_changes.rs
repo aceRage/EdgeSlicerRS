@@ -161,7 +161,7 @@ fn slice(model: &Model, plate: &str, entries: &[&str]) -> (String, Vec<String>) 
     let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     let notes = (sliced.remarks.iter().chain(sliced.notes()))
-        .filter(|note| note.contains("nozzle_process"))
+        .filter(|note| note.contains("nozzle_process") || note.contains("nozzle T"))
         .cloned()
         .collect();
     let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
@@ -312,6 +312,30 @@ fn supports_are_as_wide_as_their_filaments_nozzle_asks() {
     let (none, _) = slice(&model, &plate("2", "0.42"), &[]);
     let (kept, _) = slice(&model, &plate("2", "0.42"), &[edit]);
     assert!(moves(&kept) == moves(&none));
+}
+
+/// What nothing follows for the plate is not followed for a nozzle either,
+/// and is said of the nozzle; nothing is of one no part prints from, nor of
+/// what is followed.
+#[test]
+fn what_is_not_followed_for_a_nozzle_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let (_, notes) = slice(
+        &model,
+        "{}",
+        &[
+            "T2\nhollow_interior = 1\nwall_loops = 4",
+            "T3\nhollow_interior = 1",
+        ],
+    );
+    assert_eq!(
+        notes,
+        [
+            "hollow_interior: set on nozzle T2, not followed; the print is made as if it were \
+             \"0\""
+        ]
+    );
 }
 
 /// Changes that say what the plate says already change nothing.
