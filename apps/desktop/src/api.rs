@@ -1038,6 +1038,7 @@ fn slice_plate(
     plate: Option<u32>,
     chosen: &Chosen,
     overrides: &Overrides,
+    prices: bool,
     work: &Work,
 ) -> Result<Done, edge_engine::Failure> {
     let loaded = file.model.place(plate)?;
@@ -1066,7 +1067,7 @@ fn slice_plate(
         progress.step = STEPS;
     }
     let gcode = sliced
-        .gcode(&edge_engine::timestamp())
+        .gcode_with(&edge_engine::timestamp(), prices)
         .map_err(|e| e.to_string());
     let read = reads.keys();
     let mut unread: Vec<(String, String)> = overrides
@@ -2285,8 +2286,9 @@ impl Session {
         overrides.calibration = calibration;
         let chosen = basis.chosen;
 
-        let (work, run) = {
+        let (work, run, prices) = {
             let mut state = lock(&self.state);
+            let prices = prefs::on(&state.store.data.prefs, prefs::PRICES);
             let at = state
                 .index_of(id)
                 .ok_or_else(|| format!("there is no project {id}"))?;
@@ -2318,7 +2320,7 @@ impl Session {
                 project.failures.remove(&slot(*plate));
             }
             project.work = Some(work.clone());
-            (work, project.run)
+            (work, project.run, prices)
         };
 
         let session = self.clone();
@@ -2336,7 +2338,7 @@ impl Session {
                         progress.plate = *plate;
                         progress.at = at;
                     }
-                    let outcome = slice_plate(&file, *plate, &chosen, &overrides, &work);
+                    let outcome = slice_plate(&file, *plate, &chosen, &overrides, prices, &work);
                     if work.cancel.load(Ordering::Relaxed) {
                         cancelled = true;
                         break;

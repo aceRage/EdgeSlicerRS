@@ -37,6 +37,7 @@ mod flush;
 mod height;
 mod inside;
 mod labels;
+mod layer_spread;
 mod layer_time;
 mod overhang;
 mod pause;
@@ -407,6 +408,9 @@ const CHANGE_MARK: &[u8] = b";_TOOL_CHANGE ";
 /// (`changes_left`); left out of the file.
 const COUNT_FROM: &[u8] = b";_COUNT_CHANGES_FROM\n";
 const COUNT_TO: &[u8] = b";_COUNT_CHANGES_TO\n";
+/// Where the note on how long the layers take goes (`layer_spread`), once
+/// the file has been timed; left out of the file.
+const SPREAD_MARK: &[u8] = b";_LAYER_TIME_SPREAD\n";
 /// Starts the line where the fans are set back to the layer's speeds after
 /// a tool change, replaced once the layer's speeds are known.
 const RESUME_FAN_MARK: &[u8] = b";_RESUME_FAN_SPEED";
@@ -1159,6 +1163,7 @@ fn pass(
         }),
         longer: vec![0.0; groups.len()],
         counted: 0..0,
+        spread_at: None,
         block_fans: (writer.labelling() == Some(Labelling::Bambu) && writer.copies().len() > 1)
             .then(block_fans::BlockFans::default),
     };
@@ -1369,6 +1374,7 @@ fn pass(
         whole,
         changes,
         counted,
+        spread_at,
         ..
     } = output;
     summary.seconds_at_speeds = summary.seconds;
@@ -1415,6 +1421,14 @@ fn pass(
 
     // What is slipped into the file now that its time is known: (where, text).
     let mut slipped: Vec<(usize, String)> = Vec::new();
+    // How long the layers take, the shortest to the longest.
+    if let Some(at) = spread_at {
+        let starts: Vec<f64> = (reached[before_layers..].iter())
+            .map(|(at, at_speeds)| gone(*at).unwrap_or(*at_speeds))
+            .collect();
+        let spread = layer_spread::said(&layer_spread::times(&starts, summary.seconds));
+        slipped.push((at, spread));
+    }
     // And what is put in place of a mark: (from, to, text).
     let mut filled: Vec<(usize, usize, String)> = Vec::new();
     // Progress for the printer's screen: how far through, in percent,
@@ -1688,6 +1702,8 @@ struct Output {
     /// The part of the file whose filament changes the printer's screen
     /// counts.
     counted: std::ops::Range<usize>,
+    /// Where the note on the layers' times goes.
+    spread_at: Option<usize>,
     /// Where each layer starts in the file.
     starts: Vec<usize>,
     /// The part fan told early and kick-started: each layer's finished text
@@ -1758,6 +1774,10 @@ impl Output {
         let out = counted.as_deref().unwrap_or(out);
         for line in out.split_inclusive(|byte| *byte == b'\n') {
             if line == absolute::TEMPLATE_START || line == absolute::TEMPLATE_END {
+                continue;
+            }
+            if line == SPREAD_MARK {
+                self.spread_at = Some(self.whole.len());
                 continue;
             }
             if line == COUNT_FROM || line == COUNT_TO {
@@ -9708,10 +9728,17 @@ impl Writer<'_> {
             writeln!(self.out, "M73 P100 R0")?;
         }
         writeln!(self.out, "; EXECUTABLE_BLOCK_END\n")?;
-        // One figure for each filament, as the reference lists them.
+        self.out.extend_from_slice(SPREAD_MARK);
+        // One figure for each filament the project has, 0.00 for one that
+        // prints nothing, so that a figure's place says whose it is
+        // (GCodeProcessor.cpp `run_post_process`, `process_used_filament`).
+        let filaments = self.state.used.len().max(s.filaments);
         let listed = |figure: &dyn Fn(usize) -> f64| {
-            (0..self.state.used.len())
-                .map(|filament| format!("{:.2}", figure(filament)))
+            (0..filaments)
+                .map(|filament| match filament < self.state.used.len() {
+                    true => format!("{:.2}", figure(filament)),
+                    false => "0.00".to_owned(),
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -9754,6 +9781,12 @@ impl Writer<'_> {
         if weighed {
             writeln!(self.out, "; filament used [g] = {}", listed(&grams))?;
         }
+        // What they cost, at each one's price a kilogram.
+        let cost = |filament: usize| grams(filament) * self.all[filament].filament_cost / 1000.0;
+        let costs: f64 = (0..used.len()).map(cost).sum();
+        if weighed && s.prices && costs > 0.0 {
+            writeln!(self.out, "; filament cost = {}", listed(&cost))?;
+        }
         let total: f64 = used.iter().map(|(mm, _)| mm).sum();
         let weight = weighed.then(|| (0..used.len()).map(grams).sum());
         if s.config_block && !s.config.is_empty() && !s.bambu {
@@ -9795,6 +9828,9 @@ impl Writer<'_> {
                 "; total filament used [g] = {:.2}",
                 (0..used.len()).map(grams).sum::<f64>()
             )?;
+            if s.prices {
+                writeln!(self.out, "; total filament cost = {costs:.2}")?;
+            }
         }
         if self.state.tool_changes > 0 {
             writeln!(

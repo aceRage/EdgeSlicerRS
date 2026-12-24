@@ -192,6 +192,10 @@ struct SliceArgs {
     /// with empty layers between those it prints.
     #[arg(long)]
     no_check: bool,
+    /// Leave what the filament and the printer's time cost out of the G-code
+    /// (the "filament cost" lines, filament_cost and time_cost).
+    #[arg(long)]
+    no_filament_prices: bool,
     /// Number of walls; overrides the presets and the 3MF's own settings.
     #[arg(long)]
     wall_loops: Option<usize>,
@@ -1053,7 +1057,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         }
         // Written whole or not at all: a file cut short by an error must
         // never be left where it could be sent to a printer.
-        let gcode = sliced.gcode(&edge_engine::timestamp())?;
+        let gcode = sliced.gcode_with(&edge_engine::timestamp(), !args.no_filament_prices)?;
         for warning in &gcode.warnings {
             println!("warning: {warning}");
         }

@@ -490,8 +490,11 @@ Working:
   the layers' own G-code without, or with a wrong, `G92 E0`
   (`refusal.rs`, `check_extrusion_reset`).
 - Post-processing scripts (`post_process`) are not run, G-code lines are not
-  numbered and no second time is given for silent mode; a note says so of a
-  project that asks for it. `machine_prepare_time` counts in the time the
+  numbered (`gcode_add_line_number`: nothing that reads the file back would
+  find its layers, settings or pictures) and no second time is given for
+  silent mode (`silent_mode`, which the reference drops from every preset
+  and project it opens); a note says so of a project that asks for it.
+  `machine_prepare_time` counts in the time the
   print is said to take, not in the file's own figure, as there.
 - Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`; `edge_engine`'s
   `resin_rim`): an object's last layers are walls alone, as many as asked
@@ -2569,7 +2572,9 @@ Known gap: typed settings (values are text until a stage needs them).
   out, because printers and their hosts read it by that layout: a header
   block, the line widths, the G-code between `EXECUTABLE_BLOCK` markers
   with progress (`M73`) at each layer, and on Bambu printers the filament
-  changes left (`M73 E`) after each change, what each filament used, every
+  changes left (`M73 E`) after each change, how evenly the layers take
+  their time (`; layer time spread:`), what each of the project's filaments
+  used and cost, in their order and 0.00 for one that prints nothing, every
   setting in a `CONFIG_BLOCK`, and totals with the time. The first line
   names OrcaSlicer and the reference's version, as the reference's does:
   the U1's host accepts files only from slicers on a fixed list. A setting

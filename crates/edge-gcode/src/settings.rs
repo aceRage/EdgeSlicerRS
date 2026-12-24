@@ -372,6 +372,13 @@ pub struct PrintSettings {
     pub small_area: Option<SmallArea>,
     /// In g/cm³, when the filament profile gives one.
     pub filament_density: Option<f64>,
+    /// What a kilogram of the filament costs (`filament_cost`); 0 for not
+    /// said.
+    pub filament_cost: f64,
+    /// Whether the file says what its filament costs: the prices in its
+    /// settings and the costs in its closing notes (Print.cpp
+    /// `set_gcode_filament_prices`). See [`PrintSettings::without_prices`].
+    pub prices: bool,
 
     pub nozzle_temperature: f64,
     pub nozzle_temperature_initial_layer: f64,
@@ -927,6 +934,8 @@ impl Default for PrintSettings {
             brim_flow_ratio: 1.0,
             small_area: None,
             filament_density: None,
+            filament_cost: 0.0,
+            prices: true,
             nozzle_temperature: 200.0,
             nozzle_temperature_initial_layer: 200.0,
             bed_temperature: None,
@@ -1979,6 +1988,8 @@ impl PrintSettings {
             brim_flow_ratio: number("brim_flow_ratio", 1.0)?,
             small_area: SmallArea::read(settings)?,
             filament_density: first("filament_density")?.filter(|density| *density > 0.0),
+            filament_cost: number("filament_cost", 0.0)?,
+            prices: true,
             nozzle_temperature: number("nozzle_temperature", defaults.nozzle_temperature)?,
             nozzle_temperature_initial_layer: number(
                 "nozzle_temperature_initial_layer",
@@ -2399,6 +2410,16 @@ impl PrintSettings {
             exhaust_fan: exhaust_fan(settings, index)?,
             unsupported,
         })
+    }
+}
+
+impl PrintSettings {
+    /// The same, for a file that does not say what its filament and the
+    /// printer's time cost (GCode.cpp `append_full_config`,
+    /// `dump_filament_prices`).
+    pub fn without_prices(&mut self) {
+        self.prices = false;
+        (self.config).retain(|(key, _)| key != "filament_cost" && key != "time_cost");
     }
 }
 
