@@ -165,6 +165,27 @@ impl Flow {
         *self
     }
 
+    /// This line with `share` of its plastic, in a layer that much thinner
+    /// (GCode.cpp `apply_local_z_flow_height_override`). Its spacing stays, so
+    /// that beside its neighbours it fills as much of its layer as the whole
+    /// line does of the whole one; a round thread stays round.
+    pub fn shared(&self, share: f64) -> Self {
+        if (self.width - self.height).abs() < 1e-9 {
+            let thread = self.width * share.max(0.0).sqrt();
+            return Self {
+                width: thread,
+                height: thread,
+                ..*self
+            };
+        }
+        let height = self.height * share;
+        Self {
+            width: self.width - (self.height - height) * (1.0 - 0.25 * PI),
+            height,
+            ..*self
+        }
+    }
+
     /// Plastic laid down per mm of travel, in mm³.
     pub fn mm3_per_mm(&self) -> f64 {
         self.height * (self.width - self.height * (1.0 - 0.25 * PI))
@@ -550,5 +571,21 @@ mod tests {
         };
         assert_eq!(wall.length_mm(), 40.0);
         assert!((wall.volume_mm3() - 40.0 * flow.mm3_per_mm()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_shared_line_lays_just_its_share() {
+        let line = Flow::new(0.42, 0.2, 0.4).unwrap();
+        let round = line.bridging(1.0, true);
+        for flow in [line, round] {
+            for share in [0.3, 0.5, 1.0] {
+                let own = flow.shared(share);
+                assert!((own.mm3_per_mm() - share * flow.mm3_per_mm()).abs() < 1e-12);
+                assert_eq!(own.spacing, flow.spacing);
+            }
+        }
+        assert_eq!(line.shared(0.5).height, 0.1);
+        let thread = round.shared(0.5);
+        assert_eq!(thread.width, thread.height);
     }
 }

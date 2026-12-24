@@ -12,6 +12,7 @@
 //! work has got and may stop it.
 
 mod arrange_to_slice;
+mod bambu_mixes;
 mod bambu_tower;
 mod brim_ground;
 mod brim_widths;
@@ -19,10 +20,12 @@ mod by_flow;
 mod by_object;
 pub mod calib;
 mod clock;
+mod conflicts;
 mod connected;
 mod contour;
 pub mod curved;
 pub mod drawn;
+mod empty_layers;
 mod excluded;
 pub mod export;
 mod features;
@@ -32,6 +35,7 @@ mod flush_into_objects;
 mod flush_into_support;
 mod followed;
 mod grouping;
+mod heatless_bed;
 mod holes;
 mod interface_temperature;
 mod interlocking;
@@ -42,6 +46,8 @@ mod layer_heights;
 mod layering;
 mod load;
 mod missing_filaments;
+mod mixed;
+pub use mixed::kinds as filament_kinds;
 mod model;
 mod names;
 mod neighbours;
@@ -70,6 +76,7 @@ mod side_pins;
 mod slabs;
 pub mod sliced_file;
 mod spiral;
+mod sublayers;
 mod support_bridges;
 mod support_filaments;
 mod support_matching;
@@ -85,6 +92,7 @@ use std::{error::Error, fmt};
 
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use clock::timestamp;
+pub use conflicts::Conflict;
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
     LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, RecipeDrawn, RecipeGroove,
@@ -101,6 +109,7 @@ pub use edge_mesh::boolean::Op as BooleanOp;
 /// meets, for the painting tools of whoever shows a model.
 pub use edge_mesh::{Mesh, raycast, remesh, selector, simplify};
 pub use edge_slice::layering::EditAction;
+pub use empty_layers::EmptyLayers;
 pub use followed::{Followed, followed, followed_in, settled, with_flows};
 pub use grouping::Grouped;
 pub use job::{BedType, Chosen, Job, Overrides, Sourced, prepare, prepare_noted};

@@ -331,7 +331,8 @@ fn take_out(
     ];
     overrides.extend(set.map(|(key, value)| (key.to_owned(), value)));
     let home = regions.home(key);
-    let rim = regions.key_in(plate.settings, regions.filament(key), &overrides, home);
+    let filament = regions.mix(key).unwrap_or(regions.filament(key));
+    let rim = regions.key_in(plate.settings, filament, &overrides, home);
     // An object is told by its place among those with settings of their own.
     let of = (plate.bodies.iter())
         .find(|body| plate.place_of(body) == object)

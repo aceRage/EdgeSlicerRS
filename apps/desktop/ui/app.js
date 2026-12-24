@@ -156,6 +156,44 @@ async function confirmBox(title, text, ok, cancel, options = null) {
   return yes && picked ? Number(picked.value) : null;
 }
 
+// Asked before a plate whose paths cross is printed or written to a file:
+// the session says which objects, where, and the words (crossing.rs).
+function crossingBox(crossing) {
+  $('crossing-title').textContent = crossing.title;
+  const several = crossing.plates.length > 1;
+  $('crossing-plates').replaceChildren(...crossing.plates.flatMap((one) => {
+    const names = el('ul', {}, ...one.between.map((name) => el('li', { textContent: name, title: name })));
+    const at = several ? `${t('Plate')} ${one.plate}: ${one.at}` : one.at;
+    return [el('dt', { textContent: at }), el('dd', {}, names)];
+  }));
+  $('crossing-text').textContent = crossing.text;
+  $('crossing-ok').textContent = crossing.ok;
+  $('crossing-cancel').textContent = crossing.cancel;
+  return modal($('crossing'));
+}
+
+// Asks it when a print or an export is pressed, before anything else is:
+// the slice's number to give the call that follows ('' where no paths
+// cross), or null to stop.
+async function crossingAsked(args) {
+  const crossing = await call('crossing', args);
+  if (!crossing) return '';
+  return (await crossingBox(crossing)) ? crossing.slice : null;
+}
+
+// A call a slice leaves the app by. The session asks too, where the slice
+// is no longer the one the person was asked about: null when stopped then.
+// What was answered stays in `args`, for a call that follows this one.
+async function callOut(name, args) {
+  let answer = await call(name, args);
+  while (answer && answer.crossing) {
+    if (!await crossingBox(answer.crossing)) return null;
+    args.crossing = answer.crossing.slice;
+    answer = await call(name, args);
+  }
+  return answer;
+}
+
 // A menu at a point: items are [label, action, { checked, disabled }] or null for a line.
 // An item is [label, action, more] or null for a line. `more` may have
 // `disabled`, `checked` (a mark that it is on), `title` (its tooltip) and
@@ -821,6 +859,7 @@ async function showSidebar() {
   const offered = lists ? lists.filaments : [];
   Filaments.closePicker();
   Filaments.head(project);
+  Mixes.show(project);
   $('filaments').replaceChildren(...Array.from({ length: count }, (_, index) => {
     let name;
     if (fromPresets) {
@@ -993,6 +1032,7 @@ async function filamentChanged(event) {
 listbox($('process'), { decorate: decorateAction, onClose: regroupFavourites });
 listbox($('bed'), { bare: true });
 Filaments.init();
+Mixes.init();
 Setup.init();
 $('process').addEventListener('change', () => attempt(async () => {
   const to = $('process').value;
@@ -1059,6 +1099,10 @@ function showTabs() {
 // as the reference does.
 async function selectTab(tab) {
   if (tab === state.tab) return;
+  // A tool works on the parts, so it ends with Prepare, as the reference
+  // resets its gizmos.
+  const { editor } = window.EdgeGL;
+  if (editor.tool) editor.setTool(null);
   state.tab = tab;
   showTabs();
   if (tab === 'device') {
@@ -1175,6 +1219,8 @@ $('export').addEventListener('click', () => attempt(async () => {
 async function exportGcode() {
   const project = state.project;
   if (!project || !project.sliced) return;
+  const crossing = await crossingAsked({ project: project.id, plate: project.plate ?? undefined });
+  if (crossing === null) return;
   const summary = here().summaries.get(plateKey());
   const stem = (summary && summary.summary.stem) || project.name || 'print';
   const name = project.plates.length > 1 ? `${stem}_plate_${project.plate}` : stem;
@@ -1182,7 +1228,8 @@ async function exportGcode() {
   if (!path) return;
   const exported = $('exported');
   try {
-    const written = await call('export', { project: project.id, plate: project.plate ?? undefined, path });
+    const written = await callOut('export', { project: project.id, plate: project.plate ?? undefined, path, crossing });
+    if (!written) return;
     exported.textContent = `Saved ${written.path} (${number(written.bytes / 1e6, 2)} MB).`;
     exported.className = 'quiet';
   } catch (error) {

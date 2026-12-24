@@ -265,6 +265,9 @@ async function openSend() {
     say(why, true);
     return;
   }
+  const crossing = await crossingAsked({ project: project.id, plate: project.plate ?? undefined });
+  if (crossing === null) return;
+  hostsState.crossing = crossing;
   const info = hostsState.info;
   const { name } = await call('print_send_name', { project: project.id, plate: project.plate ?? undefined });
   const field = $('send-name');
@@ -418,13 +421,15 @@ $('send-form').addEventListener('submit', (event) => {
     const toDevice = $('send-device').checked;
     remembered.set('open_device_tab_post_upload', toDevice ? '1' : '0');
     const project = state.project;
-    const sent = await call('print_send', {
+    const sent = await callOut('print_send', {
       project: project.id,
       plate: project.plate ?? undefined,
       name,
       start,
       options,
+      crossing: hostsState.crossing,
     });
+    if (!sent) return;
     $('send-dialog').close('ok');
     hostsState.watching.add(sent.id);
     hostsState.queue = sent.queue;

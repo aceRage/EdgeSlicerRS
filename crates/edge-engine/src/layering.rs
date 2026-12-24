@@ -153,7 +153,7 @@ fn read_object(
                         (own.filament, &own.settings),
                         (volume.filament, &volume.settings),
                     )
-                    .within(crate::regions::filaments_in(plate.settings))
+                    .within(crate::mixed::numbers(plate.settings))
                     .used()
                 })
                 .collect();
@@ -1324,6 +1324,9 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut first = stages.swap_remove(0);
     first.support.unsupported = unsupported;
     ObjectStage {
+        found: Vec::new(),
+        // Not with layer heights of their own (`crate::sublayers::hindered`).
+        rises: Default::default(),
         heights: shared_heights.unwrap_or_else(|| {
             crate::layer_heights::LayerHeights::tops(
                 first.heights.height_of(0),
@@ -1353,6 +1356,8 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         support_filament,
         support_leans,
         support_woven,
+        support_owner: Vec::new(),
+        cutting: Default::default(),
         matching: None,
         support: first.support,
         infill: first.infill,

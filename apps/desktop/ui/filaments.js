@@ -65,6 +65,7 @@ const Filaments = (() => {
       : use.to === use.new ? fmt(t('will print in filament %d'), use.new)
         : fmt(t('will print in filament %1%, then number %2%'), use.to, use.new);
     switch (use.kind) {
+      case 'mix': return [t('Mixed Filaments'), t('go with it')];
       case 'object': return [t('Objects'), goes || t('will print in the filaments the process names')];
       case 'part': return [t('Parts'), t("will print in their object's filament")];
       case 'modifier': return [t('Modifiers'), t('will print in the filament around them')];
@@ -546,5 +547,5 @@ const Filaments = (() => {
     });
   }
 
-  return { init, head, row, applyAll, closePicker };
+  return { init, head, row, applyAll, closePicker, askRemove, presetName };
 })();

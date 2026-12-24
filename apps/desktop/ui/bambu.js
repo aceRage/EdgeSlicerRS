@@ -235,6 +235,9 @@ async function askBambuCode(devId) {
 async function openBambuSend() {
   const project = activeId();
   if (!project) return;
+  const crossing = await crossingAsked({ project });
+  if (crossing === null) return;
+  bambuState.crossing = crossing;
   bambuState.picked = null;
   bambuState.task = null;
   $('bambu-send-progress').hidden = true;
@@ -353,7 +356,9 @@ $('bambu-send-go').addEventListener('click', () => attempt(async () => {
   };
   if (bambuState.picked) args.mapping = bambuState.picked;
   args.pictures = await window.slicedPictures(project, false).catch(() => ({}));
-  let answer = await call('bambu_send', args);
+  args.crossing = bambuState.crossing;
+  let answer = await callOut('bambu_send', args);
+  if (!answer) return;
   if (answer.confirm) {
     const text = answer.confirm.lines.join('\n');
     if (answer.confirm.blocking) {
@@ -361,7 +366,9 @@ $('bambu-send-go').addEventListener('click', () => attempt(async () => {
       return;
     }
     if (!await confirmBox(answer.confirm.title, text, t('Confirm'), t('Cancel'))) return;
-    answer = await call('bambu_send', { ...args, confirmed: true });
+    args.confirmed = true;
+    answer = await callOut('bambu_send', args);
+    if (!answer) return;
   }
   clearTimeout(bambuState.sendTimer);
   bambuState.task = { id: answer.task, done: false };

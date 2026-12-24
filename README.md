@@ -72,6 +72,8 @@ cargo run --release -p edge-cli -- orient reference/EdgeSlicer/resources/handy_m
 # A model or project saved as a project file the reference opens as its own: a 3MF keeps its own
 # settings, an STL is saved without any; --vendor/--machine/--process/--filament save it with presets.
 # What the file holds that would not be kept is listed and nothing is written, unless --accept-losses.
+# A plate whose G-code paths cross (two parts in one another, one in the prime tower) is refused, and an
+# object with empty layers between those it prints, unless --no-check.
 # --timings says how long each stage of a slice took (on stdout, never in the G-code).
 cargo run --release -p edge-cli -- save model.stl --out model.3mf --vendor Snapmaker --machine "Snapmaker U1 (0.4 nozzle)" \
   --process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)" --filament "Snapmaker PLA @U1"
@@ -291,7 +293,8 @@ Working:
   `spiral_vase.rs`), read with its G-code reader in single precision:
   the bottom transition's flow ramp (`spiral_starting_flow_ratio`), the
   last layer laid again flat (`spiral_finishing_flow_ratio`) and
-  `spiral_mode_smooth`. Given the reference's own files (a cylinder, a
+  `spiral_mode_smooth`. Relative moves (`G91`) in a person's own G-code
+  are left as they are. Given the reference's own files (a cylinder, a
   cone, a twisted star and a holed cube on a U1 and an Ender-3 V3 SE),
   it writes every ramp again to within one in the last digit, the holed
   cube's 576 moves exactly; sliced here and there, layer counts, wall
@@ -960,6 +963,40 @@ Working:
   where the reference fills both as one and contours all of it or none.
   Regions of two objects have their walls laid together only where they
   are written alike in everything, the reference never doing it.
+- Mixed filaments (`crates/edge-config/src/mixed.rs`, ported from
+  MixedFilament.cpp): two or more loaded filaments laid in turns so that
+  they look like one colour, numbered after the loaded ones. An object, a
+  part, a modifier, a feature or paint in one prints each whole layer in
+  the filament whose turn it is: by ratio, by a pattern (also wall by
+  wall), by height, or as a gradient over the object's height. Adding or
+  deleting a filament moves the rows and what prints in them. With
+  `enable_mixed_color_sublayer` (`crates/edge-engine/src/sublayers.rs`,
+  MixedSublayer.cpp) every layer has a thinner one of each filament over the
+  other, where the mix is painted, in a gradient, and with
+  `dithering_local_z_whole_objects` in any part: heights and filaments are
+  those of the reference, but the tool goes on from the last one, where with
+  a prime tower the reference goes back to its planned tool and makes about
+  a change more for each layer. `dithering_local_z_mode` splits layers in
+  turns between the least and the most height a mix may have
+  (PrintObjectSlice.cpp `build_local_z_plan`): what is painted, or whole
+  parts too, only the walls or with `dithering_local_z_infill` the fill.
+  Other than there the first layer stays whole, bridges keep their plastic
+  where the fill is split, and the whole fill of a painted gradient follows
+  the gradient. A mix is counted as the loaded filaments it is made of
+  wherever a plate's filaments are: the prime tower, the order of tools, the
+  nozzles, supports that take after the part, interlocking beams and
+  shrinkage. Its lines are made for the nozzle of the first of them, with
+  that nozzle's process. An order set for later layers holds among what is
+  laid at one height, and a skirt round each object is laid at the layer's
+  own. The mixed slots of a Bambu Studio project are read as mixes. Refused:
+  a mix of filaments on nozzles of two sizes. Not done yet, and said in a
+  note: thinner layers of either kind with layer heights of an object's own,
+  object by object, on printers with several nozzles for a filament or with
+  contoured surfaces, changes flushed into infill, objects or supports beside
+  thinner layers, pictures, component bias, surface indentation, and supports
+  in turns. The desktop app lists them under the loaded
+  filaments, makes and changes them, and offers them for objects, parts and
+  paint in the colour they look like (filament_mixer_model.h).
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and
@@ -1727,7 +1764,8 @@ Known gap: typed settings (values are text until a stage needs them).
     part fan command that raises the fan is moved back by that many
     seconds of moves (only for an overhang wall, by default), splitting a
     `G1` where the moment falls inside it, never past the layer's start
-    and never inside the printer's own tool-change G-code; with a
+    and never inside the printer's own tool-change G-code or a relative
+    move (`G91`); with a
     kick-start the fan first runs at full speed for its share of
     `fan_kickstart`. A command repeating the speed the fan is at is
     dropped, as there. Not as the reference: an arc takes its time (the
@@ -1798,6 +1836,47 @@ Known gap: typed settings (values are text until a stage needs them).
     first cuts it where it hangs clear and thins each stretch; and a
     loop no wider than `resolution` is left as made, where the
     reference lays the two points left of it as a line out and back.
+- Paths that cross (`crates/edge-engine/src/conflicts.rs`, for
+  GCode/ConflictChecker.cpp): two parts whose outermost lines run through
+  one another, a part in the prime tower or on its brim, supports or a raft
+  that reach into another object. The command line writes nothing then and
+  names both and the lowest layer, unless told `--no-check`; the desktop
+  app slices the plate and shows it among what is wrong with the print, as
+  the C++ application does. Not as there, on purpose: before such a plate
+  is printed, or its G-code or sliced 3MF written, the app asks (OK or
+  Cancel, Cancel the default), as the nozzle may hit what is already
+  printed. Skirts, brims and two objects' supports among
+  themselves do not count. The reference compares lines; here overlapping
+  objects are united before lines are laid, so what is compared is where
+  their outermost lines would run. A raft that reaches under another
+  object on a raft counts, as there. Of 5108 projects at hand 28 were
+  refused, 25 of them by the reference too, which stops at another error
+  in one and arranges the last two further apart; where both have the
+  parts in one place no plate was refused here alone. Of 240 random plates
+  of parts and rafts set close, all came out the same but one, a corner
+  0.08 mm over a line. Not as the reference: any line of the tower counts,
+  where it looks at the brim and a rib wall only and so passes a part that
+  stands inside a Bambu tower of plain rectangles; plates with a variable layer
+  height are checked too; and two parts that overlap with all their edges in
+  line, whose walls only lie on one another, are found.
+- Layers an object has nothing on (`crates/edge-engine/src/empty_layers.rs`,
+  for GCode.cpp `collect_layers_to_print`). An object that gets no line on
+  its first layer, nor a support or raft there, is refused in the app and on
+  the command line, with its name and, where it does touch the bed, how
+  narrow it is there and what helps. A foot thinner than a line, a cone's
+  tip, one eaten up by XY compensation or cut away by a negative part all do
+  it; a brim does not help; a part of an object above the bed, beside one
+  that stands on it, is no matter. A gap higher up is named with its heights:
+  the app slices the plate and shows it among what is wrong with the print,
+  the command line refuses it unless told `--no-check`. A gap of no more than
+  `support_top_z_distance`, in whole layers, passes, as there. Not as the
+  reference: a `raft_contact_distance` of more than a layer and no multiple
+  of one, as 0.3 at 0.2 mm, is printed, where it takes the raft's own gap for
+  a fault. Of 5770 projects at hand that slice, 7 have a gap and none is
+  refused wrongly; of 388 random plates, many with a thin foot or a gap, all
+  came out as there but 4: three cones on their tips, held by supports here
+  and by none there, and a second copy the reference reads without its
+  object's settings.
 - Skirt and brim: skirt loops around everything, or round each object
   with `skirt_type` "perobject" (those whose skirts would meet, or a
   prime tower in the way, have one together), as many as
@@ -2090,6 +2169,14 @@ Known gap: typed settings (values are text until a stage needs them).
   - A model without a filament list, printed in a filament its settings
     say nothing of, gets no G-code and a sentence saying which. Printer
     scripts are given a bed temperature for every filament.
+  - A filament whose temperature is 0 on the plate in use is refused on a
+    Bambu Lab printer, whose profiles say so that it is not for that plate,
+    and named among the remarks on another that takes several plates
+    (`support_multi_bed_types`), where 0 can also mean a bed left cold.
+    The refusal names the plate, the filament and its preset, and says to
+    choose another bed type or filament. In the desktop app a new project
+    starts on the plate the printer's model file names (Textured PEI on
+    every Bambu printer), or on the one last used with that printer.
   - A project's filament list can be changed (`Model::add_filament`,
     `remove_filament`, `set_filament_colour`; the desktop app's "Add one
     filament", "Remove last filament", "Delete", "Merge with"). A filament
@@ -3300,7 +3387,6 @@ print is done the last filament is unloaded over it as there (its final
 purge: rammed on a layer of its own where the printer and filament ram and
 the print leaves room, otherwise at the print's height). A filament with no tool of its own (the fifth on a
 four-tool printer) is written as the reference writes it, with a warning.
-Filaments mixed from others are not read.
 
 Painted colours are a first working version. A project's `paint_color`
 is read, triangles cut up as the paint cuts them (a port of
@@ -3319,7 +3405,8 @@ Colour prints with the settings of what it is painted on: its object's,
 its part's, and those of a modifier or a height range it runs through,
 each of which gives the paint a region of its own (PrintApply.cpp, "add
 painting regions"). A modifier with "Override paint" (`override_paint`)
-keeps the paint off all it covers. What is painted on a top or bottom
+that names a filament keeps the paint off all it covers; without one it
+changes nothing. What is painted on a top or bottom
 face is carried through the shell
 layers behind it, or as many layers as `top_color_penetration_layers` and
 `bottom_color_penetration_layers` say (Bambu Lab's H2 and P2S processes
@@ -3340,7 +3427,19 @@ followed too); the reference does that for the painted object, here it
 is done for the whole plate. The band is worked out from the widest
 walls any region of the object has, the notch from the narrowest inner
 ones; an area of paint too small to print is one too small for the
-widest, where the reference asks the region it made last. With `paint_infill_override` off and a bounded depth
+widest, where the reference asks the region it made last. A colour prints with the
+settings of its own nozzle (another size, or changes of its own): its lines,
+walls and shells, and on a larger nozzle its slabs, are that nozzle's.
+Two things there are not as in the reference. Where classic walls leave a
+colour, or what is left of the part beside it, too narrow for a line of its
+nozzle, the filament beside it lays it, with a note: a stripe 0.6 mm wide in
+a filament on a 0.8 mm nozzle, or 0.3 mm on a 0.4 mm one, is an empty slot
+there, as deep as the paint goes (3 to 12 mm in a 25 mm cube). A mix is taken
+as one there, whichever filament has the layer.
+And paint carried through the shell leaves the part's own
+outer wall room to stand in: the reference leaves that of the colour's
+nozzle, and a part from the 0.8 mm nozzle with its top painted in a filament
+on the 0.4 has no outer wall for the three layers below. With `paint_infill_override` off and a bounded depth
 the sparse infill keeps the part's filament.
 An old project's `mmu_segmented_region_max_width` is read as a depth in
 millimetres. Two parts of an object rarely meet exactly: their meshes

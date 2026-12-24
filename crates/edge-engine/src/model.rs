@@ -43,7 +43,7 @@ pub use save::{Changed, Saved, Saving, own_settings, project_settings};
 mod plates;
 
 #[path = "filaments.rs"]
-mod filaments;
+pub(crate) mod filaments;
 
 #[path = "filament_nozzles.rs"]
 pub(crate) mod filament_nozzles;
@@ -52,7 +52,7 @@ pub(crate) mod filament_nozzles;
 mod item_settings;
 
 #[path = "arrange.rs"]
-mod arrange;
+pub(crate) mod arrange;
 
 #[path = "cut.rs"]
 mod cut;
@@ -711,7 +711,10 @@ impl Model {
                 PlateInfo {
                     id: plate.id,
                     name: plate.name.clone(),
-                    filaments: filaments_of(on.iter().map(|(object, _)| *object), self.own_count()),
+                    filaments: self.loaded_of(filaments_of(
+                        on.iter().map(|(object, _)| *object),
+                        self.own_count(),
+                    )),
                     objects: on.iter().map(|(object, _)| object.name.clone()).collect(),
                 }
             })
@@ -731,7 +734,7 @@ impl Model {
                     .iter()
                     .any(|plate| plate.order.contains(&copy.id))
         };
-        filaments_of(
+        self.loaded_of(filaments_of(
             self.objects.iter().filter(|object| {
                 object
                     .copies
@@ -739,10 +742,19 @@ impl Model {
                     .any(|copy| copy.printable && on_a_plate(copy))
             }),
             self.own_count(),
-        )
+        ))
     }
 
-    /// How many filaments its settings give it; none where they say
+    /// The loaded filaments that `filaments` are laid in: a mixed one is laid
+    /// in those it is made of.
+    pub(crate) fn loaded_of(&self, filaments: Vec<usize>) -> Vec<usize> {
+        match self.underlying() {
+            Some(own) => crate::mixed::loaded_of(own, filaments),
+            None => filaments,
+        }
+    }
+
+    /// How many filaments its settings give it, the mixed ones with them; none where they say
     /// nothing of any.
     pub(crate) fn own_count(&self) -> Option<usize> {
         self.underlying()

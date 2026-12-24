@@ -111,6 +111,21 @@ pub struct Params {
     pub spiral: bool,
 }
 
+impl Params {
+    /// The wall that goes round an island too narrow for a full one, and how
+    /// small such an island has to be for it, in mm² (PerimeterGenerator.cpp
+    /// `ext_perimeter_smaller_width_flow`).
+    pub fn narrow_loops(&self) -> Result<(Flow, f64), FlowError> {
+        let spacing = self.outer.scaled_spacing() as f64;
+        let least = (spacing * (1.0 - SMALLER_EXT_INSET_OVERLAP_TOLERANCE)) as Coord;
+        let flow = self.outer.with_width(
+            self.outer.width - 0.5 * SMALLER_EXT_INSET_OVERLAP_TOLERANCE * self.outer.spacing,
+        )?;
+        let short = unscaled(self.outer.scaled_width() + least) * NARROW_LOOP_LENGTH_THRESHOLD;
+        Ok((flow, short))
+    }
+}
+
 /// What `overhang_reverse` goes by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OverhangReverse {
@@ -970,10 +985,7 @@ fn arachne_params(
 fn narrow_loop(params: &Params) -> Result<(Flow, Coord, f64), Error> {
     let tight = (params.outer.scaled_spacing() as f64 * (1.0 - SMALLER_EXT_INSET_OVERLAP_TOLERANCE))
         as Coord;
-    let flow = params.outer.with_width(
-        params.outer.width - 0.5 * SMALLER_EXT_INSET_OVERLAP_TOLERANCE * params.outer.spacing,
-    )?;
-    let area = unscaled(params.outer.scaled_width() + tight) * NARROW_LOOP_LENGTH_THRESHOLD;
+    let (flow, area) = params.narrow_loops()?;
     Ok((flow, tight, area))
 }
 

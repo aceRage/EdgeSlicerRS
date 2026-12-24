@@ -26,6 +26,7 @@ mod flushing;
 mod layout;
 mod menu;
 mod mesh;
+mod mixed;
 mod nozzles;
 mod paint;
 mod prefs;
@@ -315,6 +316,8 @@ impl Choices {
 
 /// A finished slice, and its G-code or why there is none.
 struct Done {
+    /// This slice's own number (`crossing`).
+    number: u64,
     sliced: Sliced,
     gcode: Result<Gcode, String>,
     model: PathBuf,
@@ -464,6 +467,7 @@ fn bed_of(settings: &Settings) -> Option<[f64; 4]> {
     extent
 }
 
+mod crossing;
 pub mod i18n;
 mod print_host;
 mod printers;
@@ -802,9 +806,11 @@ impl Project {
             "filament_count": self.filament_count(),
             // Each filament's colour; none for a model with no settings
             // whose filaments were never changed.
+            // Those of its mixed filaments come after, by number.
             "colours": file.and_then(|file| {
-                file.model.underlying().map(|_| file.model.filament_colours())
+                file.model.underlying().map(|_| mixed::colours(&file.model))
             }),
+            "mixed": file.map_or_else(Vec::new, |file| mixed::listed(&file.model)),
             // The nozzle each was put on by hand, and the map made of it: when
             // it changes, the nozzles' tiles do.
             "placed": file.and_then(|file| file.model.underlying()).map(|held| {
@@ -1067,6 +1073,7 @@ fn slice_plate(
         }
     }
     Ok(Done {
+        number: crossing::next_slice(),
         sliced,
         gcode,
         model: file.named(),
@@ -1230,7 +1237,11 @@ impl Session {
     }
 
     fn answer(self: &Arc<Self>, name: &str, args: &Value) -> Result<Value, String> {
+        if let Some(crossing) = self.crossing_first(name, args) {
+            return Ok(json!({ "crossing": crossing }));
+        }
         match name {
+            "crossing" => Ok(self.crossing(args).unwrap_or_default()),
             "startup" => Ok(json!({ "model": self.startup.as_deref().map(shown) })),
             "language" => self.language(args),
             "language_set" => self.language_set(args),
@@ -2400,6 +2411,19 @@ fn summary(done: &Done, plate: Option<u32>) -> Value {
         })
     };
     let mut problems: Vec<String> = Vec::new();
+    // The reference shows this over the preview and leaves it to the person
+    // (GLCanvas3D.cpp `_set_warning_notification`, PartPlate.hpp
+    // `is_slice_result_valid`).
+    if let Some(conflict) = &sliced.conflict {
+        problems.push(conflict.said_as(&i18n::tr(edge_engine::Conflict::MESSAGE)));
+    }
+    // The reference shows this over the preview and leaves it to the person.
+    problems.extend(
+        sliced
+            .empty_layers
+            .iter()
+            .map(|empty| empty.said_as(i18n::tr)),
+    );
     if print.machine_start_gcode.is_none() {
         problems.push(
             "No printer was chosen: the G-code has a generic start and end, and is only good for looking at."

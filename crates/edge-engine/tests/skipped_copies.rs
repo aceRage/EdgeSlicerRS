@@ -88,7 +88,8 @@ fn gcode(printer: &Printer, blocks: &[Block], size: f32, set: &str) -> String {
             .collect(),
     };
     let mut settings = Settings::from_json(
-        r##"{ "filament_colour": ["#E01919", "#1943E0"], "enable_prime_tower": "0" }"##,
+        r##"{ "filament_colour": ["#E01919", "#1943E0"], "enable_prime_tower": "0",
+              "curr_bed_type": "Textured PEI Plate" }"##,
     )
     .unwrap();
     settings.overlay(&Settings::from_json(set).unwrap());

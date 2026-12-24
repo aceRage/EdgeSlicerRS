@@ -6,7 +6,7 @@ use edge_clip::ClipError;
 use edge_config::{ConfigError, Settings};
 use edge_extrusion::Flow;
 use edge_geom::ExPolygon;
-use edge_paint::{PaintSettings, Share, Shell, depth};
+use edge_paint::{Lines, PaintSettings, Share, Shell, depth};
 use edge_slice::LayerRegions;
 use rayon::prelude::*;
 
@@ -37,23 +37,13 @@ pub(crate) fn settings(
         std::iter::once((settings, outer, inner))
             .chain((others.iter()).map(|(settings, outer, inner)| (*settings, outer, inner)))
     };
-    let (mut gaps_filled, mut small) = (true, 0.0_f64);
     let mut widest = outer;
-    for (settings, outer, _) in regions() {
-        let fills = settings
-            .floats("gap_infill_speed")?
-            .and_then(|speeds| speeds.first().copied().flatten())
-            .is_none_or(|speed| speed > 0.0);
-        gaps_filled &= fills;
-        small = small.max(if fills {
-            0.25 * outer.width
-        } else {
-            0.5 * (outer.width + 0.7 * outer.spacing)
-        });
+    for (_, outer, _) in regions() {
         if outer.width > widest.width {
             widest = outer;
         }
     }
+    let lines = lines(regions().map(|(settings, outer, _)| (settings, outer)))?;
 
     // How deep a colour reaches (`multi_material_segmentation_by_painting`).
     let mode_text = settings.text("paint_depth_mode").unwrap_or("unlimited");
@@ -107,10 +97,10 @@ pub(crate) fn settings(
         paint: PaintSettings {
             top,
             bottom,
-            wall_width: widest.scaled_width(),
-            wall_spacing: widest.scaled_spacing(),
-            small: edge_geom::scaled(small),
-            gaps_filled,
+            lines,
+            // Set by whoever knows which nozzle each prints from
+            // ([`lines`]).
+            colours: BTreeMap::new(),
             classic,
             // Set for each object by [`run_scale`].
             run_scale: 1.0,
@@ -129,6 +119,40 @@ pub(crate) fn settings(
     })
 }
 
+/// The outer wall that what is laid in one filament has, from the settings
+/// and the outer walls of its `regions`: the widest, and what is too small
+/// to print by the region that asks for most (`compute_layer_color_stat`).
+pub(crate) fn lines<'a>(
+    regions: impl IntoIterator<Item = (&'a Settings, &'a Flow)>,
+) -> Result<Lines, ConfigError> {
+    let (mut gaps_filled, mut small) = (true, 0.0_f64);
+    let mut widest: Option<&Flow> = None;
+    for (settings, outer) in regions {
+        let fills = settings
+            .floats("gap_infill_speed")?
+            .and_then(|speeds| speeds.first().copied().flatten())
+            .is_none_or(|speed| speed > 0.0);
+        gaps_filled &= fills;
+        small = small.max(if fills {
+            0.25 * outer.width
+        } else {
+            0.5 * (outer.width + 0.7 * outer.spacing)
+        });
+        if widest.is_none_or(|widest| outer.width > widest.width) {
+            widest = Some(outer);
+        }
+    }
+    let wall_width = widest.map_or(0, Flow::scaled_width);
+    let wall_spacing = widest.map_or(0, Flow::scaled_spacing);
+    Ok(Lines {
+        wall_width,
+        wall_spacing,
+        keeps: wall_width + wall_spacing,
+        small: edge_geom::scaled(small),
+        gaps_filled,
+    })
+}
+
 /// What an object's settings ask of the colours painted on it.
 pub(crate) struct Asked {
     pub(crate) paint: PaintSettings,
@@ -142,6 +166,42 @@ pub(crate) struct Asked {
     /// (PrintApply.cpp `paint_sparse_infill`).
     pub(crate) fills: bool,
     pub(crate) notes: Vec<String>,
+}
+
+/// The narrowest part of a layer walls laid with `params` go round: classic
+/// ones lay nothing where the outer wall does not fit, or with
+/// `detect_thin_wall` a third of the nozzle; Arachne's have no such bound to
+/// speak of.
+pub(crate) fn narrowest(
+    params: &edge_perimeter::Params,
+) -> Result<Option<edge_paint::Least>, edge_extrusion::FlowError> {
+    if params.arachne.is_some() {
+        return Ok(None);
+    }
+    if params.thin_walls {
+        let width = edge_geom::scaled(params.outer.nozzle_diameter / 3.0);
+        return Ok(Some(edge_paint::Least {
+            width,
+            narrow: width,
+            short: 0.0,
+        }));
+    }
+    let (narrow, short) = params.narrow_loops()?;
+    Ok(Some(edge_paint::Least {
+        width: params.outer.scaled_width(),
+        narrow: narrow.scaled_width(),
+        short,
+    }))
+}
+
+/// What is said of an object whose colours were shared out anew
+/// (`edge_paint::refit`).
+pub(crate) fn refitted(name: &str) -> String {
+    format!(
+        "colour painted on \"{name}\": where it, or what is left between it, is narrower than \
+         a line of the nozzle it prints from, it is laid in the filament beside it; \
+         wall_generator \"arachne\" lays narrower lines"
+    )
 }
 
 /// The shells behind a top and above a bottom face that paint is carried
@@ -231,11 +291,12 @@ pub(crate) fn run_scale(
         .into_iter()
         .flatten()
         .collect();
+    let tools = crate::nozzle_process::extruders_of(settings, nozzles.len());
     let finest = filaments
         .into_iter()
         .filter_map(|filament| {
-            nozzles
-                .get(filament.saturating_sub(1))
+            (tools.get(filament.saturating_sub(1)))
+                .and_then(|tool| nozzles.get(*tool))
                 .or(nozzles.first())
                 .copied()
         })
@@ -484,6 +545,21 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn runs_are_scaled_by_the_nozzles_of_the_filaments_on_the_part() {
+        // Filaments 1 and 2 print from the second nozzle, 3 from the first.
+        let settings = Settings::from_json(
+            r#"{"nozzle_diameter": ["0.2", "0.4"],
+                "extruder_variant_list": ["Direct Drive Standard,Direct Drive High Flow",
+                    "Direct Drive Standard,Direct Drive High Flow"],
+                "filament_diameter": ["1.75", "1.75", "1.75"],
+                "filament_map": ["2", "2", "1"]}"#,
+        )
+        .unwrap();
+        assert_eq!(run_scale(&settings, [1, 2]).unwrap(), 1.0);
+        assert_eq!(run_scale(&settings, [1, 3]).unwrap(), 0.5);
+    }
+
     fn block(x0: f64, x1: f64) -> Vec<ExPolygon> {
         vec![ExPolygon {
             contour: Polygon {
@@ -641,8 +717,8 @@ mod tests {
         );
         assert_eq!((paint.top.layers, paint.top.thickness), (5, 1.4));
         assert_eq!((paint.bottom.layers, paint.bottom.thickness), (0, 0.0));
-        assert_eq!(paint.small, edge_geom::scaled(0.1125));
-        assert!(paint.gaps_filled);
+        assert_eq!(paint.lines.small, edge_geom::scaled(0.1125));
+        assert!(paint.lines.gaps_filled);
         assert!(!paint.depth.bounded());
         assert!(notes.is_empty(), "{notes:?}");
 
@@ -651,8 +727,8 @@ mod tests {
             false,
             true,
         );
-        assert!(paint.small > edge_geom::scaled(0.3));
-        assert!(!paint.gaps_filled);
+        assert!(paint.lines.small > edge_geom::scaled(0.3));
+        assert!(!paint.lines.gaps_filled);
         assert!(paint.depth.beam);
         assert!(notes.is_empty(), "{notes:?}");
         // Unpainted, the beam is not even read.
@@ -708,8 +784,8 @@ mod tests {
         let notch = 0.25 * narrow.spacing;
         assert!((f64::from(paint.depth.interlocking) - notch).abs() < 1e-6);
         assert!((f64::from(paint.depth.min_claim_width) - 0.7).abs() < 1e-6);
-        assert_eq!(paint.small, edge_geom::scaled(0.175));
-        assert_eq!(paint.wall_width, wide.scaled_width());
+        assert_eq!(paint.lines.small, edge_geom::scaled(0.175));
+        assert_eq!(paint.lines.wall_width, wide.scaled_width());
         // Solid interfaces are forced with a bounded depth on paint, unless
         // turned off; never with an unlimited one.
         let forced = |json: &str, painted: bool| read_all(json, false, painted).shells_apart;
