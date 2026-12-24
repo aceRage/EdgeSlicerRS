@@ -1661,6 +1661,8 @@ pub(super) mod tests {
             eprintln!("no reference checkout; skipped");
             return;
         };
+        // Windows may have it with line ends of its own.
+        let source = source.replace("\r\n", "\n");
         for function in functions {
             let start = source.find(function).expect(function);
             let end = start + source[start..].find("\n}\n").unwrap();
