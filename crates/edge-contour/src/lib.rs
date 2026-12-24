@@ -165,6 +165,9 @@ pub struct At {
     pub print_z: f64,
     pub slice_z: f64,
     pub height: f64,
+    /// How far above `print_z` the line is laid, in mm: a wall among bricks
+    /// (`edge_extrusion::Brick`), whose heights are from there.
+    pub raised: f64,
 }
 
 /// A line contoured: its new points, its heights by place, and where in
@@ -256,6 +259,7 @@ pub fn contour_line(
                 print_z: at.print_z,
                 slice_z: at.slice_z,
                 height: at.height,
+                raised: at.raised,
                 min_z: zaa.min_z,
                 minimize_perimeter_height: zaa.minimize_perimeter_height,
                 half_width,
@@ -376,6 +380,15 @@ pub fn contour_layer(
     for (wall, kept) in loops.iter_mut().zip(&mut made.loops) {
         let Some(kind) = kind_of(wall.role) else {
             continue;
+        };
+        // One that fills more or less than its layer is as thick as that
+        // makes it, and stays so (ContourZ.cpp, "Guard (1b)").
+        if wall.brick.flow != 1.0 {
+            continue;
+        }
+        let at = &At {
+            raised: wall.brick.raise * at.height,
+            ..*at
         };
         let Some(line) = contour_line(
             &wall.polygon.points,

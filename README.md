@@ -633,6 +633,24 @@ Working:
   wall down each side gets one line down its middle, as wide as the
   part, laid as an outer wall; a fuzzy skin on the outer wall is on it
   too.
+- Brick layers (`offset_layers`): the walls an odd number in from the
+  outer one are laid half a layer above the layer they belong to and after
+  the flat ones, by part, with either wall generator, so that no joint
+  between layers goes through all the walls (`edge-engine/src/brick.rs`).
+  An object of fewer than four layers has none. The second layer's raised
+  walls are laid with half as much again, down to the flat first layer, and
+  those of the last layer but one at the layer's height with half, up to the
+  flat last one. That is what the reference has the two layers for, but it
+  raises the walls of the first and last layer as well: there the first
+  layer's hang half a layer above the bed and are filled under a second
+  time, and the last layer's stand half a layer out of the top, over a gap.
+  It counts a raft's layers in for the second layer and not for the last;
+  here the object's own are counted. An outer wall between the inner ones
+  is not had with it, as there. Walls that are not loops, down the middle
+  of thin parts, stay flat, where the reference raises some of them.
+  Contoured in height (`zaa_enabled`), a raised wall comes down to the same
+  surface as a flat one, and those of the two layers laid with more or less
+  are not contoured, as in the reference.
 - Which way round and in what order walls go: every wall
   counter-clockwise, round a hole as round the part, or all clockwise
   with `wall_direction` at `cw`; inner wall first, outer wall first, or
@@ -4447,6 +4465,17 @@ sixth lay their walls in the same order in both, with either
 generator; on the mushroom with `overhang_reverse`, a threshold of 0
 and the outer wall left alone, the inner wall of every odd layer is
 clockwise in both, and at the default threshold no wall is, in both.
+
+Brick layers, 2026-12-24 (`offset_layers`, four walls, layers of 0.2 mm
+from the bed up), on the 20 mm cube with the U1's and the Centauri
+Carbon's settings: every layer but the first lays the same walls at the
+same heights with the same plastic in both, layer 2 its two raised walls
+at +0.1 mm with 49.8 mm of filament a metre on the U1 where the flat one
+beside them has 33.2, layer 99 at its own height with 22.1, all between at
++0.1 with 33.2; 708.6 mm of filament in the inner walls in both on the U1
+and 687.6 on the Centauri Carbon. On the first layer the reference has the
+two raised walls at +0.1 and this engine on the bed. On the last
+both lay only the outer wall, the top surface taking the rest.
 
 The hole options, on a part made for them (`tools/make_fixture.py`,
 `holes`: a slab with round holes 2, 3, 5, 8 and 12 mm across, each in

@@ -75,7 +75,9 @@ use cooling::{Cooled, Slowdown};
 use edge_avoid::Kind;
 use edge_config::FloatOrPercent;
 use edge_extrusion::tower_marks::{LAST_LOOP, PACE_END, PACE_START};
-use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Flow, Landing, Role, SwapMove, TowerStroke};
+use edge_extrusion::{
+    Brick, ExtrusionLoop, ExtrusionPath, Flow, Landing, Role, SwapMove, TowerStroke,
+};
 use edge_geom::{ExPolygon, Point2, scaled, unscaled};
 use edge_template::{TemplateError, Value, Variables, stream_double};
 use rayon::prelude::*;
@@ -2437,6 +2439,8 @@ struct State {
     /// How much of the brim being laid is laid, where its object says so
     /// itself (`Plate::brim_flow`).
     brim_flow: Option<f64>,
+    /// How the wall being laid stands among bricks (`offset_layers`).
+    brick: Brick,
     /// The copy last printed of, by its label, on this layer or one before.
     last_copy: Option<usize>,
     /// Where the nozzle is, once it has been anywhere.
@@ -6385,9 +6389,14 @@ impl Writer<'_> {
         let from_brim = self.state.first_layer
             && (own.iter().find_map(|wall| wall.polygon.points.first()))
                 .is_some_and(|at| s.plate.outer_first_at(*at));
-        let wall_order = match from_brim {
-            true => WallOrder::OuterInner,
-            false => s.wall_order,
+        // Among raised walls there is no inner, outer, inner: the flat ones
+        // go first (PerimeterGenerator.cpp, "keep the offset_layers sandwich
+        // gate").
+        let bricks = own.iter().any(|wall| wall.brick != Brick::FLAT);
+        let wall_order = match s.wall_order {
+            _ if from_brim => WallOrder::OuterInner,
+            WallOrder::InnerOuterInner if bricks => WallOrder::InnerOuter,
+            order => order,
         };
         let outward = match wall_order {
             WallOrder::InnerOuter => true,
@@ -6415,6 +6424,12 @@ impl Writer<'_> {
                 }
             }
         }
+        // The raised walls after the flat ones they lean on, each lot in the
+        // order it had (PerimeterGenerator.cpp, "the raised (odd) walls have
+        // to be laid down after the flat ones").
+        if bricks {
+            order.sort_by_key(|&at| own[at].brick != Brick::FLAT);
+        }
         // Loops over air last (PerimeterGenerator.cpp
         // `defer_unsupported_loops`, after the wall order is settled).
         if let Some(held) = held {
@@ -6425,148 +6440,170 @@ impl Writer<'_> {
         let walls: Vec<&ExtrusionLoop> = order.into_iter().map(|at| &own[at]).collect();
         // The walls laid so far, for a wipe over them (`wipe.rs`).
         let mut printed = wipe::Printed::default();
+        let nominal = self.state.z;
         for wall in walls {
-            let points = &wall.polygon.points;
-            if points.len() < 3 {
-                continue;
-            }
-            // Contoured in height, where it is (`contour.rs`).
-            self.contour(Some(address(wall)));
-            // A loop is held counter-clockwise round material and
-            // clockwise round a hole; every wall is laid the same way
-            // round, which turns one or the other about.
-            let clockwise = match s.wall_direction {
-                WallDirection::Auto => wall.clockwise,
-                WallDirection::CounterClockwise => false,
-                WallDirection::Clockwise => true,
-            };
-            // In spiral vase mode every loop round material is laid
-            // counter-clockwise (GCode.cpp `extrude_loop`: "all contour
-            // are in the same orientation").
-            let turned = if s.spiral.is_some() && !wall.is_hole {
-                false
-            } else {
-                wall.is_hole != clockwise
-            };
-            // An outermost wall starts at its seam and a wall behind
-            // one beside it (`seam_plan.rs`); in spiral vase mode every
-            // loop starts nearest the nozzle (`split_at(last_pos)`).
-            let placed = if s.spiral.is_some() {
-                None
-            } else {
-                self.seams.place(
-                    self.state.layer,
-                    wall,
-                    turned,
-                    self.state.position,
-                    s.staggered_inner_seams,
-                )
-            };
-            let (edge, start) = match placed {
-                Some(placed) => (placed.edge, placed.start),
-                // With no outer wall on the layer to go by, at the
-                // point nearest the nozzle.
-                None => seam::project(points, self.state.position.unwrap_or(points[0])),
-            };
-            let unsupported = placed.map(|placed| placed.unsupported);
-            // A small loop goes at its own speed (GCode.cpp `extrude_loop`,
-            // "check loop length for small perimeter").
-            let small = wall.length_mm() <= s.small_perimeter_threshold * std::f64::consts::TAU;
-            self.state.small_wall = small.then(|| {
-                if s.small_perimeter_speed == FloatOrPercent::Value(0.0) {
-                    0.5 * self.outer_wall_speed()
-                } else {
-                    s.small_perimeter_speed.resolve(self.outer_wall_speed())
-                }
-            });
-            self.state.circle_wall = self.circle_wall_speed(wall);
-            let mut path = seam::open_at(points, edge, start);
-            if turned {
-                path.reverse();
-            }
-            self.state.advance = AdvanceState {
-                due: true,
-                held: true,
-                whole: false,
-                average: Some(self.laid_per_mm(wall.role, &wall.flow)),
-                ..self.state.advance
-            };
-            // Joined with a scarf, the loop is laid whole and its start
-            // on a slope (`scarf.rs`); otherwise it stops short of it.
-            if self.scarf_wall(layer, own, wall, turned, &path, (edge, start), unsupported)? {
-                self.wipe_after_wall(wall, turned, wall.flow.width, &mut printed)?;
-                continue;
-            }
-            let whole = (!wall.widths.is_empty()).then(|| path.clone());
-            if !self.spiral_layer {
-                seam::clip_end(&mut path, s.seam_gap);
-            }
-            let Some(whole) = whole else {
-                self.state.advance.whole = true;
-                let fitted = self.fit_loop(wall, turned, path[0]);
-                let laid = fitted.as_ref().map_or(&path, |fitted| &fitted.points);
-                self.wipe_before_wall(own, wall, turned, laid, wall.flow.width)?;
-                match fitted {
-                    Some(fitted) => self.path_parts(
-                        &fitted.points,
-                        Some(&fitted.parts),
-                        wall.role,
-                        &wall.flow,
-                        false,
-                        true,
-                    )?,
-                    None => self.path(&path, wall.role, &wall.flow, false, true)?,
-                }
-                self.wipe_after_wall(wall, turned, wall.flow.width, &mut printed)?;
-                continue;
-            };
-            // A wall whose width changes is laid from its seam as pieces
-            // end to end, each of one width (the reference's
-            // `thick_polyline_to_multi_path`).
-            let widths: Vec<f64> = wall.widths.iter().map(|&width| width as f64).collect();
-            let mut widths = seam::open_widths_at(points, &widths, edge, start);
-            if turned {
-                widths.reverse();
-            }
-            let widths = seam::clip_widths(&whole, &widths, &path);
-            if path.len() < 2 {
-                continue;
-            }
-            let line = edge_medial::ThickPolyline {
-                widths: widths
-                    .windows(2)
-                    .flat_map(|pair| [pair[0], pair[1]])
-                    .collect(),
-                points: path,
-                open_ends: (true, true),
-            };
-            let pieces = edge_medial::varying_width(&line, wall.role, &wall.flow);
-            let width = pieces
-                .first()
-                .map_or(wall.flow.width, |piece| piece.flow.width);
-            self.wipe_before_wall(own, wall, turned, &line.points, width)?;
-            let (mut long, mut volume) = (0.0, 0.0);
-            for piece in &pieces {
-                let length: f64 = (piece.points.windows(2))
-                    .map(|pair| distance(pair[0], pair[1]))
-                    .sum();
-                long += length;
-                volume += length * self.laid_per_mm(wall.role, &piece.flow);
-            }
-            if long > 0.0 {
-                self.state.advance.average = Some(volume / long);
-            }
-            for piece in pieces {
-                self.curved(&piece.points, wall.role, &piece.flow, false, true)?;
-            }
-            // The nozzle is wiped along the whole wall, not its last piece.
-            self.state.wipe_path = line.points;
-            self.wipe_after_wall(wall, turned, width, &mut printed)?;
+            // A raised wall has its layer that much higher, and the way to
+            // it and the lift after it with that (GCode.cpp `_extrude`,
+            // `zaa_base_z`).
+            self.state.z = nominal + wall.brick.raise * wall.flow.height;
+            self.state.brick = wall.brick;
+            let laid = self.wall(layer, own, wall, &mut printed);
+            self.state.z = nominal;
+            self.state.brick = Brick::FLAT;
+            laid?;
         }
         self.state.small_wall = None;
         self.state.advance.held = false;
         self.state.circle_wall = None;
         self.contour(None);
+        Ok(())
+    }
+
+    /// One wall of the island `own` walls.
+    fn wall(
+        &mut self,
+        layer: &Layer<'_>,
+        own: &[ExtrusionLoop],
+        wall: &ExtrusionLoop,
+        printed: &mut wipe::Printed,
+    ) -> io::Result<()> {
+        let s = self.settings;
+        let points = &wall.polygon.points;
+        if points.len() < 3 {
+            return Ok(());
+        }
+        // Contoured in height, where it is (`contour.rs`).
+        self.contour(Some(address(wall)));
+        // A loop is held counter-clockwise round material and
+        // clockwise round a hole; every wall is laid the same way
+        // round, which turns one or the other about.
+        let clockwise = match s.wall_direction {
+            WallDirection::Auto => wall.clockwise,
+            WallDirection::CounterClockwise => false,
+            WallDirection::Clockwise => true,
+        };
+        // In spiral vase mode every loop round material is laid
+        // counter-clockwise (GCode.cpp `extrude_loop`: "all contour
+        // are in the same orientation").
+        let turned = if s.spiral.is_some() && !wall.is_hole {
+            false
+        } else {
+            wall.is_hole != clockwise
+        };
+        // An outermost wall starts at its seam and a wall behind
+        // one beside it (`seam_plan.rs`); in spiral vase mode every
+        // loop starts nearest the nozzle (`split_at(last_pos)`).
+        let placed = if s.spiral.is_some() {
+            None
+        } else {
+            self.seams.place(
+                self.state.layer,
+                wall,
+                turned,
+                self.state.position,
+                s.staggered_inner_seams,
+            )
+        };
+        let (edge, start) = match placed {
+            Some(placed) => (placed.edge, placed.start),
+            // With no outer wall on the layer to go by, at the
+            // point nearest the nozzle.
+            None => seam::project(points, self.state.position.unwrap_or(points[0])),
+        };
+        let unsupported = placed.map(|placed| placed.unsupported);
+        // A small loop goes at its own speed (GCode.cpp `extrude_loop`,
+        // "check loop length for small perimeter").
+        let small = wall.length_mm() <= s.small_perimeter_threshold * std::f64::consts::TAU;
+        self.state.small_wall = small.then(|| {
+            if s.small_perimeter_speed == FloatOrPercent::Value(0.0) {
+                0.5 * self.outer_wall_speed()
+            } else {
+                s.small_perimeter_speed.resolve(self.outer_wall_speed())
+            }
+        });
+        self.state.circle_wall = self.circle_wall_speed(wall);
+        let mut path = seam::open_at(points, edge, start);
+        if turned {
+            path.reverse();
+        }
+        self.state.advance = AdvanceState {
+            due: true,
+            held: true,
+            whole: false,
+            average: Some(self.laid_per_mm(wall.role, &wall.flow)),
+            ..self.state.advance
+        };
+        // Joined with a scarf, the loop is laid whole and its start
+        // on a slope (`scarf.rs`); otherwise it stops short of it.
+        if self.scarf_wall(layer, own, wall, turned, &path, (edge, start), unsupported)? {
+            self.wipe_after_wall(wall, turned, wall.flow.width, printed)?;
+            return Ok(());
+        }
+        let whole = (!wall.widths.is_empty()).then(|| path.clone());
+        if !self.spiral_layer {
+            seam::clip_end(&mut path, s.seam_gap);
+        }
+        let Some(whole) = whole else {
+            self.state.advance.whole = true;
+            let fitted = self.fit_loop(wall, turned, path[0]);
+            let laid = fitted.as_ref().map_or(&path, |fitted| &fitted.points);
+            self.wipe_before_wall(own, wall, turned, laid, wall.flow.width)?;
+            match fitted {
+                Some(fitted) => self.path_parts(
+                    &fitted.points,
+                    Some(&fitted.parts),
+                    wall.role,
+                    &wall.flow,
+                    false,
+                    true,
+                )?,
+                None => self.path(&path, wall.role, &wall.flow, false, true)?,
+            }
+            self.wipe_after_wall(wall, turned, wall.flow.width, printed)?;
+            return Ok(());
+        };
+        // A wall whose width changes is laid from its seam as pieces
+        // end to end, each of one width (the reference's
+        // `thick_polyline_to_multi_path`).
+        let widths: Vec<f64> = wall.widths.iter().map(|&width| width as f64).collect();
+        let mut widths = seam::open_widths_at(points, &widths, edge, start);
+        if turned {
+            widths.reverse();
+        }
+        let widths = seam::clip_widths(&whole, &widths, &path);
+        if path.len() < 2 {
+            return Ok(());
+        }
+        let line = edge_medial::ThickPolyline {
+            widths: widths
+                .windows(2)
+                .flat_map(|pair| [pair[0], pair[1]])
+                .collect(),
+            points: path,
+            open_ends: (true, true),
+        };
+        let pieces = edge_medial::varying_width(&line, wall.role, &wall.flow);
+        let width = pieces
+            .first()
+            .map_or(wall.flow.width, |piece| piece.flow.width);
+        self.wipe_before_wall(own, wall, turned, &line.points, width)?;
+        let (mut long, mut volume) = (0.0, 0.0);
+        for piece in &pieces {
+            let length: f64 = (piece.points.windows(2))
+                .map(|pair| distance(pair[0], pair[1]))
+                .sum();
+            long += length;
+            volume += length * self.laid_per_mm(wall.role, &piece.flow);
+        }
+        if long > 0.0 {
+            self.state.advance.average = Some(volume / long);
+        }
+        for piece in pieces {
+            self.curved(&piece.points, wall.role, &piece.flow, false, true)?;
+        }
+        // The nozzle is wiped along the whole wall, not its last piece.
+        self.state.wipe_path = line.points;
+        self.wipe_after_wall(wall, turned, width, printed)?;
         Ok(())
     }
 
@@ -8379,7 +8416,11 @@ impl Writer<'_> {
             Role::Brim => self.state.brim_flow.unwrap_or(s.brim_flow_ratio),
             _ => 1.0,
         };
-        flow.mm3_per_mm() * s.filament_flow_ratio * s.print_flow_ratio * share
+        flow.mm3_per_mm()
+            * s.filament_flow_ratio
+            * s.print_flow_ratio
+            * share
+            * self.state.brick.flow
     }
 
     /// Leaves a mark before a line where the filament's pressure advance goes
@@ -9109,6 +9150,7 @@ impl Writer<'_> {
         } else {
             s.filament_flow_ratio * s.print_flow_ratio
         };
+        let share = share * self.state.brick.flow;
         let laid = flow.mm3_per_mm() * ratios * share;
         let contoured = self.contour_on((from, to), role, flow, motion.speed, length, laid);
         let moved = match (&sloping, &contoured) {

@@ -43,6 +43,7 @@ fn round_wall(cx: f64, cy: f64, r: f64, depth: usize) -> ExtrusionLoop {
         is_hole: false,
         depth,
         flow: flow(),
+        brick: Default::default(),
     }
 }
 

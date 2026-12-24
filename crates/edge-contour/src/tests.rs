@@ -54,6 +54,7 @@ fn layer(top: f64) -> At {
         print_z: top,
         slice_z: top - 0.2 + 0.05,
         height: 0.2,
+        raised: 0.0,
     }
 }
 
@@ -124,6 +125,7 @@ fn a_wall_loop_is_lowered_never_raised_and_comes_back_closed() {
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,
+        brick: Default::default(),
     }];
     let made = contour_layer(&mut loops, &mut [], &layer(1.6), &zaa(), &surface);
     let profile = made.loops[0].as_ref().unwrap();

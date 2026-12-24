@@ -29,6 +29,7 @@ fn wall(x: f64, y: f64, side: f64, depth: usize) -> ExtrusionLoop {
         is_hole: false,
         depth,
         flow: flow(),
+        brick: Default::default(),
     }
 }
 
@@ -592,6 +593,76 @@ fn the_outer_wall_can_go_between_the_inner_ones() {
     assert_eq!(second_layer(&nest(3)), (vec![2, 1, 0], vec![2, 0, 1]));
     // Two walls have no inner one to go first: outer, then inner.
     assert_eq!(second_layer(&nest(2)), (vec![1, 0], vec![0, 1]));
+}
+
+/// `offset_layers`: the raised walls go after the flat ones, half a layer
+/// up, with the plastic asked for, and what follows is at the layer again.
+#[test]
+fn raised_walls_go_last_at_their_own_height() {
+    let raised = Brick {
+        raise: 0.5,
+        flow: 1.5,
+    };
+    let mut loops: Vec<ExtrusionLoop> = (0..4)
+        .map(|depth| {
+            let in_by = depth as f64 * 0.5;
+            wall(in_by, in_by, 10.0 - depth as f64, depth)
+        })
+        .collect();
+    let flat = loops.clone();
+    for wall in loops.iter_mut().filter(|wall| wall.depth % 2 == 1) {
+        wall.brick = raised;
+    }
+    let islands = [0..4];
+    let fill = [line((3.0, 3.0), (7.0, 3.0), Role::SparseInfill)];
+    // How high and with how much each side of a wall, by its place, and the
+    // fill are laid.
+    let laid = |loops: &[ExtrusionLoop], order: WallOrder| -> (Vec<usize>, Vec<(f64, f64)>) {
+        let layer = one_layer(loops, &islands, &fill)[0];
+        let layers = [layer, Layer { z: 0.4, ..layer }];
+        let settings = PrintSettings {
+            wall_order: order,
+            ..basic()
+        };
+        let (text, _) = print(&layers, &settings);
+        let depths = wall_depths(&text);
+        let (mut z, mut at, mut found) = (0.0, (0.0, 0.0), Vec::new());
+        for line in text.lines().filter(|line| line.starts_with("G1 ")) {
+            z = word(line, 'Z').unwrap_or(z);
+            let to = (
+                word(line, 'X').unwrap_or(at.0),
+                word(line, 'Y').unwrap_or(at.1),
+            );
+            let long = (to.0 - at.0).hypot(to.1 - at.1);
+            if let Some(e) = word(line, 'E').filter(|e| *e > 0.0 && long > 0.0) {
+                found.push((z, e / long));
+            }
+            at = to;
+        }
+        (depths[5..9].to_vec(), found[17..].to_vec())
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 2e-3;
+    let (order, plain) = laid(&flat, WallOrder::InnerOuterInner);
+    assert_eq!(order, [3, 2, 0, 1]);
+    for (asked, depths) in [
+        (WallOrder::InnerOuterInner, [2, 0, 3, 1]),
+        (WallOrder::InnerOuter, [2, 0, 3, 1]),
+        (WallOrder::OuterInner, [0, 2, 1, 3]),
+    ] {
+        let (order, found) = laid(&loops, asked);
+        assert_eq!(order, depths, "{asked:?}");
+        assert_eq!(found.len(), 17);
+        for (at, (z, each)) in found.iter().enumerate() {
+            let (high, share) = if (8..16).contains(&at) {
+                (0.5, 1.5)
+            } else {
+                (0.4, 1.0)
+            };
+            let own = plain[at.min(16)].1;
+            assert!(near(*z, high), "move {at} at {z}");
+            assert!(near(each / own, share), "move {at}: {each} for {own}");
+        }
+    }
 }
 
 /// For each stretch of extrusion in `text`, whether it runs

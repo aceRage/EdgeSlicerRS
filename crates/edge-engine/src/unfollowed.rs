@@ -326,9 +326,6 @@ const SILENT: &[Silent] = &[
     // ContourZ.cpp l.416: the Z contour's added points thinned to a
     // number of moves a second.
     with("zaa_max_segment_rate", Is("0"), "zaa_enabled", Is("0")),
-    // Walls.
-    // PerimeterGenerator.cpp l.346.
-    silent("offset_layers", Is("0")),
 ];
 
 /// Two numbers or two texts alike, as the reference would read them.
@@ -981,10 +978,9 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`), and `flush_multiplier_fast` is read for the
     /// grouping's flush matrices alone.
-    const PARTLY: [&str; 18] = [
+    const PARTLY: [&str; 17] = [
         // Read to refuse a resin rim beside them (`crate::resin_rim`).
         "curved_tops_enabled",
-        "offset_layers",
         "stabilizer_supports",
         "prime_volume_mode",
         "handle_hotend_as_extruder",

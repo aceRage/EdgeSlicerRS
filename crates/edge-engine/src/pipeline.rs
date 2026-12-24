@@ -4763,6 +4763,15 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &sublayers,
             &thick,
         );
+        // Every other wall half a layer up, by each region's own setting.
+        crate::brick::raise(
+            &(keys.iter())
+                .map(|key| (regions.own(*key)).map_or(plate_settings, |own| &*own.settings))
+                .collect::<Vec<_>>(),
+            bodies,
+            &planes,
+            &mut walls_by,
+        )?;
         // Z contouring: every layer's walls, top surfaces and ironing laid
         // at the height of the model's surface under them.
         let contours = match &zaa.zaa {
@@ -10086,6 +10095,7 @@ mod tests {
                 is_hole: false,
                 depth: 0,
                 flow: edge_extrusion::Flow::new(0.5, 0.2, 0.4).unwrap(),
+                brick: Default::default(),
             };
             laid_round(&bounds, &grounds, &line)
         };
