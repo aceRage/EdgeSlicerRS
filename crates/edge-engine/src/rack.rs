@@ -1172,7 +1172,14 @@ mod tests {
         settings.insert("filament_map", many(&["1", "1", "1"]));
         settings.insert("filament_rack_nozzle_diameter", many(&["0.6", "0", "0"]));
         let grouped = |settings: &Settings| {
-            crate::grouping::group(settings, vec![vec![0, 1]; 2], &[], None, true, &[])
+            crate::grouping::group(
+                settings,
+                vec![vec![0, 1]; 2],
+                &Default::default(),
+                None,
+                true,
+                &[],
+            )
         };
         let map = grouped(&settings).unwrap().input.manual_map;
         assert_eq!(map[..2], [2, 1]);

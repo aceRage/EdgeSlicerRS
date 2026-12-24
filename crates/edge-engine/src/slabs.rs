@@ -66,6 +66,27 @@ pub(crate) fn band_size(diameter: f64, finest: f64, base: f64, range: Range) -> 
     }
 }
 
+/// How many layers of `base` a nozzle lays as one whose process has layers
+/// of `height`: the nearest number of whole ones, within `range`
+/// (`nozzle_process_band_size`).
+pub(crate) fn band_of_height(height: f64, base: f64, range: Range) -> usize {
+    let mut size = (height / base + 0.5).floor().max(1.0) as usize;
+    if size < 2 {
+        return 1;
+    }
+    while (size as f64) * base + EPSILON < range.min {
+        size += 1;
+    }
+    while size > 1 && (size as f64) * base > range.max + EPSILON {
+        size -= 1;
+    }
+    if (size as f64) * base + EPSILON < range.min {
+        1
+    } else {
+        size
+    }
+}
+
 /// The range a ladder is cut in: `limits`, unless they hold a single
 /// count of layers, which could not cover an odd number of them; then up
 /// to the nozzle's diameter, or what the nozzle lays at all
@@ -1095,6 +1116,20 @@ mod tests {
         assert_eq!(band_size(0.8, 0.2, 0.2, WIDE), 2);
         assert_eq!(band_size(0.8, 0.4, 0.05, WIDE), 4);
         assert_eq!(band_size(0.8, 0.4, 0.6, WIDE), 1);
+    }
+
+    /// NozzleProcess.cpp `nozzle_process_band_size`: 0.4 on layers of 0.2
+    /// is two, 0.24 is one.
+    #[test]
+    fn a_chosen_process_says_how_many_layers_a_nozzle_takes() {
+        assert_eq!(band_of_height(0.4, 0.2, WIDE), 2);
+        assert_eq!(band_of_height(0.24, 0.2, WIDE), 1);
+        assert_eq!(band_of_height(0.4, 0.1, WIDE), 4);
+        assert_eq!(band_of_height(0.32, 0.1, WIDE), 3);
+        // Held to what the nozzle lays, both ways.
+        assert_eq!(band_of_height(0.8, 0.1, WIDE), 5);
+        assert_eq!(band_of_height(0.1, 0.05, WIDE), 4);
+        assert_eq!(band_of_height(0.6, 0.3, Range { min: 0.7, max: 0.8 }), 1);
     }
 
     #[test]

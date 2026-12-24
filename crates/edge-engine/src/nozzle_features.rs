@@ -10,6 +10,7 @@
 //! walls' nozzle's. The reference has one for a region, the solid fill's
 //! nozzle's, and lays the walls over air as wide as that asks.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use edge_config::{Settings, Value};
@@ -111,6 +112,43 @@ fn about(key: &str) -> About {
     }
 }
 
+/// The widths a region's lines have, for which a 0 stands for `line_width`
+/// (NozzleProcess.cpp `nozzle_line_width_keys`).
+const WIDTHS: [&str; 7] = [
+    "outer_wall_line_width",
+    "inner_wall_line_width",
+    "sparse_infill_line_width",
+    "internal_solid_infill_line_width",
+    "top_surface_line_width",
+    "skin_infill_line_width",
+    "skeleton_infill_line_width",
+];
+
+/// `nozzle` without the widths that the plate leaves to `line_width` where
+/// the region sets that one itself: they are its width then, and not that
+/// of the nozzle's process (PrintObject.cpp `region_config_from_model_volume`).
+fn with_own_line_width<'a>(
+    nozzle: &'a [BTreeMap<String, String>],
+    plate: &Settings,
+    overrides: &BTreeMap<String, String>,
+) -> Cow<'a, [BTreeMap<String, String>]> {
+    if !overrides.contains_key("line_width") {
+        return Cow::Borrowed(nozzle);
+    }
+    let left = |key: &str| {
+        (plate.texts(key).and_then(|texts| texts.first()))
+            .and_then(|text| text.trim().trim_end_matches('%').parse::<f64>().ok())
+            .is_none_or(|width| width == 0.0)
+    };
+    let mut nozzle = nozzle.to_vec();
+    for key in WIDTHS.into_iter().filter(|key| left(key)) {
+        for own in &mut nozzle {
+            own.remove(key);
+        }
+    }
+    Cow::Owned(nozzle)
+}
+
 /// What a region whose features are in `features` prints with, `nozzle`
 /// being what each filament's nozzle changes of the plate's settings
 /// (`crate::nozzle_process::filament_overrides`) and `overrides` what the
@@ -121,6 +159,7 @@ pub(crate) fn of_region(
     features: &Features,
     overrides: &BTreeMap<String, String>,
 ) -> Own {
+    let nozzle = &*with_own_line_width(nozzle, plate, overrides);
     let none = BTreeMap::new();
     let of =
         |filament: usize| (filament.checked_sub(1).and_then(|at| nozzle.get(at))).unwrap_or(&none);
@@ -225,6 +264,26 @@ mod tests {
                 "internal_solid_infill_line_width": "0.42", "sparse_infill_density": "15%"}"#,
         )
         .unwrap()
+    }
+
+    /// A width the plate leaves at 0 is the `line_width` the object sets,
+    /// not the width of the nozzle's process; one the plate sets is the
+    /// nozzle's all the same, and a bridge's never goes by it.
+    #[test]
+    fn an_objects_line_width_is_what_a_width_of_0_means() {
+        let mut plate = plate();
+        plate.insert("inner_wall_line_width", Value::One("0".into()));
+        plate.insert("outer_wall_line_width", Value::One("0.42".into()));
+        let of = |pairs: &[(&str, &str)]| {
+            let overrides = map(pairs);
+            let features = Features::of(2, &overrides);
+            of_region(&nozzles(), &plate, &features, &overrides).settings
+        };
+        assert_eq!(of(&[])["inner_wall_line_width"], "0.82");
+        let set = of(&[("line_width", "0.7")]);
+        assert!(!set.contains_key("inner_wall_line_width"));
+        assert_eq!(set["outer_wall_line_width"], "0.82");
+        assert_eq!(set["bridge_line_width"], "0.7");
     }
 
     fn own(overrides: &[(&str, &str)]) -> Own {

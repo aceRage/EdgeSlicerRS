@@ -2327,10 +2327,10 @@ Known gap: typed settings (values are text until a stage needs them).
     with `support_fast_purge_mode` (the A2L) the multiplier is
     `flush_multiplier_fast` and the flush temperature
     `filament_flush_temp_fast` (PrintConfig.cpp
-    `effective_flush_multiplier`); on two nozzles the multiplier is not,
-    and said. The new filament's temperature is set with `M104` and not
-    waited for: in the tower before the change, on the first layer and
-    wherever it differs from the last (`toolchange_Unload`), or after the
+    `effective_flush_multiplier`), on two nozzles each nozzle's own. The
+    new filament's temperature is set with `M104` and not waited for: in
+    the tower before the change, on the first layer and wherever it
+    differs from the last (`toolchange_Unload`), or after the
     change with no tower; a Bambu Lab printer's tower heats the nozzle
     back after its change G-code cooled it (`M104 T0 S220 N0`). The
     change G-code is given `max_layer_z` as the highest layer begun.
@@ -3028,7 +3028,27 @@ PreCoolingInjector, placed by the file's time); copies printed one after
 another take the plate's own `filament_map` (GCode.cpp `_do_export`,
 `group_by_plate_map`), and that map, like one set by hand, is refused
 where it gives a part to a nozzle that cannot reach it (Print.cpp
-`extruder_reach_error`); a flush matrix to each nozzle (2 × n × n) is read
+`extruder_reach_error`); on an automatic map a filament is kept off the
+nozzle that does not reach something it lays, or does not print that high
+(`crates/edge-engine/src/reach.rs`; Print.cpp `process`, PrintObject.cpp
+`detect_extruder_geometric_unprintables`). On ten plates with parts at the
+H2D's left and right edges, of one to four filaments and 322 mm high, the
+maps are the reference's and each filament's plastic, kind of line by kind
+of line, is within 0.1 mm of filament a part. On purpose not as there:
+supports, brims and skirts count too, which the reference writes where the
+nozzle cannot go (on a roof at the left edge 213 support moves of the
+right nozzle left of its 25 mm); a support laid in any filament goes to
+one whose nozzle reaches it; nothing is flushed into what one nozzle does
+not reach; an object wider than either nozzle's reach is printed where
+each filament's own lines fit one, where the reference goes by the whole
+object and refuses it. The finished plan is looked through once more, and
+refused if a line lies where its nozzle does not go, such as a skirt round
+parts at both edges. Fourteen filaments and more on two nozzles are
+searched by k-medoids as there (`crates/edge-group/src/kmedoids.rs`),
+always through all thirty starts where the reference stops after three
+seconds, so that a plate comes out alike on every computer; on five plates
+of 14 to 16 filaments the map is the reference's. A flush matrix to each
+nozzle (2 × n × n) is read
 per nozzle everywhere, and a matrix whose diagonal is not nought, as one
 saved out of place by an earlier EdgeSlicer, is reported on the
 command line, with the advice to have the flushing volumes worked out
@@ -3087,8 +3107,10 @@ one of the same layer height made for that nozzle, else by the usual one of
 the printer's preset for it. (The reference does so in its window; its
 command line refuses the layers or lines, or lays them as they are.) A
 nozzle's process is the one named for the nozzle (`nozzle_process_presets`; the
-desktop app's "Process per nozzle"), which has to be at the plate's layer
-height, else one picked for its size: by the plate's process, or by the one
+desktop app's "Process per nozzle"; one of another layer height has a larger
+nozzle lay that many of the plate's layers at a time, 0.4 mm on 0.1 mm
+layers four, where its size alone would say two), else one picked for its
+size: by the plate's process, or by the one
 a person's own process inherits. Single settings of one nozzle's process
 (`nozzle_process_edits`; the nozzle's page in the desktop app's Process
 section, `--nozzle-set T2 wall_loops=4` on the command line) lie over that,
@@ -3097,8 +3119,14 @@ what walls, shells, infill and ironing are laid by, how far bridges over
 infill are run out, Z contouring, and the width of supports in a filament of
 that nozzle chosen for them (`support_filament`; for others it is a note).
 What an object, a part, a range or a modifier sets goes before them, also
-where it is what the plate has. On a printer that shares
-its filaments out while slicing they are not used, and that is said. Two
+where it is what the plate has; a `line_width` they set is also that of
+the widths the plate leaves at 0. On a Bambu printer that shares its
+filaments out itself such a plate is sliced twice, once with the plate's
+process for every nozzle, which shares them out, and then as if they were
+put there by hand, to the same G-code. (The reference slices once, with the
+process of the nozzle of each filament's own number, whichever prints it: a
+filament on the 0.4 mm nozzle is laid 0.62 mm wide for the 0.6 beside it.)
+With a rack of nozzles this is not done, and that is said. Two
 flaws of the reference are left out: its window writes the right nozzle's
 speeds where its slice does not read them, and any change moves an H2D's
 right nozzle to the process's speeds for that nozzle, which it does not
@@ -3231,9 +3259,9 @@ first layer raised for the larger nozzle (the reference lays that tower in
 slabs too), a rotation template for the fill, printing
 object by object, spiral vase, Z contouring, ironing, counterbore bridging,
 and a first layer too thin for the larger nozzle. Refused
-there too: an automatic filament map, filaments of one rack on nozzles of
-two sizes (the H2C's firmware refuses that change; the reference only
-warns), and the rest `nozzle_process.rs` and `rack.rs` list.
+there too: an automatic filament map with a rack, filaments of one rack on
+nozzles of two sizes (the H2C's firmware refuses that change; the reference
+only warns), and the rest `nozzle_process.rs` and `rack.rs` list.
 The timelapse picture on two nozzles is taken as the reference
 takes it (`crates/edge-gcode/src/timelapse.rs`, below). The time
 estimate reads what the reference's does: `G28` as a move home, Bambu's

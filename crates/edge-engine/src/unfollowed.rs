@@ -23,9 +23,6 @@ enum Off {
     Is(&'static str),
     /// No text: empty, or every entry empty or 0.
     Blank,
-    /// Anything but the first; the second is shown as the value that
-    /// does nothing.
-    Unless(&'static str, &'static str),
 }
 
 /// A setting no stage reads, when it would change the print.
@@ -94,7 +91,7 @@ const fn with(key: &'static str, off: Off, other: &'static str, other_off: Off) 
     }
 }
 
-use Off::{Blank, Is, Unless};
+use Off::{Blank, Is};
 
 /// What the reference does with each is in the comment over it (line
 /// numbers in the pinned reference's `src/libslic3r`).
@@ -134,18 +131,6 @@ const SILENT: &[Silent] = &[
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
     // Tool changes.
-    // PrintConfig.cpp `effective_prime_volume_mode`: "Fast" is "Default"
-    // but on printers with `support_fast_purge_mode`, and there flushes by
-    // `flush_multiplier_fast`: the first of them, followed on one nozzle
-    // (`Settings::flush_multiplier`). On two each nozzle has its own, which
-    // only the grouping of filaments weighs here; said there
-    // (`slow_flushes`).
-    gate(
-        "prime_volume_mode",
-        Unless("Fast", "Default"),
-        &["flush_multiplier_fast"],
-    )
-    .many(Many::Printing),
     // The prime tower: the flush laid in the tower and not dropped at the
     // chute, a tower for each object printed by object, and the nozzle's
     // run-in.
@@ -184,7 +169,6 @@ const SILENT: &[Silent] = &[
     silent("process_nozzle_line_widths", Blank),
     silent("line_width_nozzle_diameter", Blank),
     silent("print_extruder_nozzle_diameter", Blank),
-    silent("nozzle_layer_height", Blank),
     silent("nozzle_filament_tool", Blank),
     silent("filament_nozzle_variants", Blank),
     silent("tool_slot_model", Blank),
@@ -349,14 +333,13 @@ impl Off {
         match self {
             Is(off) => alike(entry, off),
             Blank => matches!(entry.trim(), "" | "0" | "\"\""),
-            Unless(on, _) => entry.trim() != on,
         }
     }
 
     /// The value that does nothing, as the note gives it.
     fn shown(self) -> &'static str {
         match self {
-            Is(off) | Unless(_, off) => off,
+            Is(off) => off,
             Blank => "",
         }
     }
@@ -422,7 +405,6 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
                 (settings.unnoted(other)).is_some_and(|value| off.first_on(value).is_some())
             })
         })
-        .filter(|silent| silent.key != "prime_volume_mode" || slow_flushes(settings))
         // Filled by `crate::nozzle_process` on nozzles of two sizes, and
         // followed there.
         .filter(|silent| !(by_nozzle && silent.key == "nozzle_region_values"))
@@ -443,18 +425,6 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
         .chain(scripts_note(settings))
         .chain(even_notes(settings, printing))
         .collect()
-}
-
-/// Whether the flushes of a printer that can flush fast are not multiplied
-/// by each nozzle's own `flush_multiplier_fast`: on two nozzles.
-fn slow_flushes(settings: &Settings) -> bool {
-    let entries = |key: &str| match settings.unnoted(key) {
-        Some(Value::One(text)) => vec![text.trim()],
-        Some(Value::Many(entries)) => entries.iter().map(|text| text.trim()).collect(),
-        None => Vec::new(),
-    };
-    matches!(entries("support_fast_purge_mode")[..], ["1" | "true", ..])
-        && entries("nozzle_diameter").len() > 1
 }
 
 /// A bed leveling tool that cannot be had, which the reference warns of
@@ -654,8 +624,7 @@ mod tests {
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
             r#"{"hollow_interior": "1",
-                "prime_volume_mode": "Fast", "support_fast_purge_mode": "1",
-                "nozzle_diameter": ["0.4", "0.4"], "stabilizer_supports": "auto first\nline and second"}"#,
+                "stabilizer_supports": "auto first\nline and second"}"#,
         )
         .unwrap();
         let said = notes(&on, 2);
@@ -663,7 +632,6 @@ mod tests {
             said,
             [
                 "hollow_interior \"1\": not followed; the print is made as if it were \"0\"",
-                "prime_volume_mode \"Fast\": not followed; the print is made as if it were \"Default\"",
                 "stabilizer_supports \"auto first…\": not followed; the print is made as if it were \"off\"",
             ]
             .map(String::from),
@@ -687,19 +655,16 @@ mod tests {
 
     #[test]
     fn what_is_about_more_filaments_than_one_waits_for_them() {
-        // Fast flushes on two nozzles; followed on one, and as "Default" on
-        // a printer without them.
-        let fast = |rest: &str| {
-            Settings::from_json(&format!(r#"{{"prime_volume_mode": "Fast"{rest}}}"#)).unwrap()
-        };
-        assert!(notes(&fast(""), 2).is_empty());
-        assert!(notes(&fast(r#", "support_fast_purge_mode": "1""#), 2).is_empty());
-        let one = fast(r#", "support_fast_purge_mode": "1", "nozzle_diameter": ["0.4", "0.4"]"#);
-        assert!(notes(&one, 1).is_empty());
+        let set = Settings::from_json(r#"{"multiace_purge_from_flush_volumes": "1"}"#).unwrap();
+        assert!(notes(&set, 1).is_empty());
         // Two printing: tool changes are written.
-        let said = notes(&one, 2);
+        let said = notes(&set, 2);
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("prime_volume_mode \"Fast\""));
+        assert!(said[0].starts_with("multiace_purge_from_flush_volumes"));
+        // Fast flushes are followed on two nozzles too.
+        let fast = r#"{"prime_volume_mode": "Fast", "support_fast_purge_mode": "1",
+            "nozzle_diameter": ["0.4", "0.4"]}"#;
+        assert!(notes(&Settings::from_json(fast).unwrap(), 2).is_empty());
     }
 
     /// A tool to level the bed with that the printer has not, or that its
@@ -852,8 +817,11 @@ mod tests {
             "nozzle_temperature_range_high",
             "physical_extruder_map",
             "retraction_distances_when_ec",
-            // Whether the printer has the "Fast" of prime_volume_mode.
+            // Whether the printer has the "Fast" of prime_volume_mode, and
+            // what it multiplies by: read by edge-config for every stage
+            // (`Settings::flush_multiplier_on`).
             "support_fast_purge_mode",
+            "flush_multiplier_fast",
             "support_group",
             // WipeTower2.cpp: with enable_pre_heating and
             // filament_pre_cooling_temperature.
@@ -979,14 +947,12 @@ mod tests {
     /// on it (edge-tower `type1::interface_features_supported`); the rack
     /// itself is not followed. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
-    /// (`crate::rack`), and `flush_multiplier_fast` is read for the
-    /// grouping's flush matrices alone.
-    const PARTLY: [&str; 18] = [
+    /// (`crate::rack`).
+    const PARTLY: [&str; 16] = [
         // Read to refuse a resin rim beside them (`crate::resin_rim`).
         "curved_tops_enabled",
         "offset_layers",
         "stabilizer_supports",
-        "prime_volume_mode",
         "handle_hotend_as_extruder",
         // Followed where filaments are grouped onto nozzles (`crate::rack`),
         // said on a printer they are not.
@@ -994,7 +960,6 @@ mod tests {
         "extruder_rack_nozzle_override",
         "filament_rack_nozzle_diameter",
         "filament_rack_nozzle_slot",
-        "flush_multiplier_fast",
         // Followed or refused on nozzles of two sizes (`crate::nozzle_process`),
         // said on nozzles of one; the processes of single nozzles and their
         // changes followed there too, or said by it.

@@ -32,6 +32,7 @@ pub(crate) enum Held {
 }
 
 /// What a model file holds, placed where it prints.
+#[derive(Clone)]
 pub struct Loaded {
     /// What to slice.
     pub bodies: Vec<Body>,

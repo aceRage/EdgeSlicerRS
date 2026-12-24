@@ -558,7 +558,7 @@ impl Session {
     /// for its size, which a slice refuses), whether that is the `plate`'s,
     /// the one `picked` for its size, whether it was `chosen`, and the
     /// `choices` there are. `by_hand_only` says that a slice is refused
-    /// until each filament is put on a nozzle by hand.
+    /// until each filament is put on a nozzle by hand (with a rack).
     pub(super) fn nozzles_json(&self, choices: &Choices, basis: &Basis) -> Value {
         let Some(set) = Set::of(choices, basis) else {
             return Value::Null;

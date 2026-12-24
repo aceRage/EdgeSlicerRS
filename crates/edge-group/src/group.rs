@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::kmedoids::{Search, search};
 use crate::nozzle::{GroupResult, NozzleInfo, VolumeType};
 use crate::order::{LayerSequence, custom_sequence, reorder_for_nozzles};
 use crate::time::{ChangeTimes, simulate_change_time};
@@ -12,8 +13,8 @@ use crate::time::{ChangeTimes, simulate_change_time};
 /// From filament `i` to filament `j` on one nozzle, mm³.
 pub type FlushMatrix = Vec<Vec<f32>>;
 
-/// Groupings to try one by one at most (`ENUM_THRESHOLD`); past it the
-/// reference searches by k-medoids under a clock, which is not ported.
+/// From so many groupings on not every one is tried (`ENUM_THRESHOLD`) but
+/// they are searched ([`crate::kmedoids`]).
 pub const ENUM_LIMIT: i64 = 10_000;
 /// Where counting groupings stops early (`ENUM_EARLY_EXIT`).
 const ENUM_EARLY_EXIT: i64 = 10_000_000;
@@ -536,6 +537,35 @@ impl Context<'_> {
         }
         best_map
     }
+
+    /// Searches for the best way of putting the used filaments on the
+    /// nozzles (`calc_group_by_kmedoids`).
+    fn group_by_medoids(&self, used: &[u32], unplaceable: &BTreeMap<usize, Vec<i32>>) -> Vec<i32> {
+        let machine = self.machine;
+        let map_of = |labels: &[i32]| {
+            let mut map = vec![machine.master_extruder; self.input.filament_count];
+            for (filament, nozzle) in used.iter().zip(labels) {
+                if let Some(slot) = map.get_mut(*filament as usize) {
+                    *slot = *nozzle;
+                }
+            }
+            map
+        };
+        let givens = Search {
+            used,
+            extruder_of: (machine.nozzles.iter())
+                .map(|nozzle| usize::try_from(nozzle.extruder_id).unwrap_or(0))
+                .collect(),
+            extruder_size: &machine.max_group_size,
+            refused: unplaceable,
+            flush: &self.input.flush,
+            layers: &self.input.layer_filaments,
+            otherwise: machine.master_extruder,
+        };
+        map_of(&search(&givens, |labels| {
+            self.evaluate(used, &map_of(labels))
+        }))
+    }
 }
 
 /// A map set by hand, each filament's extruder from 1, made whole: the
@@ -646,16 +676,11 @@ pub fn group_filaments(machine: &Machine, input: &Input) -> Result<Option<Groupi
         };
         let k = machine.nozzles.len();
         let unplaceable = context.nozzle_unprintables(&used);
-        let tries = enum_count(k, used.len(), &machine.nozzles);
-        if tries >= ENUM_LIMIT {
-            return Err(format!(
-                "{} filaments on {k} nozzles: the reference groups that many by a search \
-                 bounded by a three-second clock (k-medoids), whose answer depends on the \
-                 machine; not done",
-                used.len()
-            ));
-        }
-        map = context.group_by_enum(k, &used, &unplaceable);
+        map = if enum_count(k, used.len(), &machine.nozzles) < ENUM_LIMIT {
+            context.group_by_enum(k, &used, &unplaceable)
+        } else {
+            context.group_by_medoids(&used, &unplaceable)
+        };
     }
     finish(map)
 }
@@ -738,13 +763,28 @@ mod tests {
     }
 
     #[test]
-    fn sixteen_filaments_are_refused() {
-        // The reference's k-medoids search (its third test case) is not
-        // ported: past the limit the grouping says so.
+    fn sixteen_filaments_are_searched() {
+        // "k-medoids filament grouping is deterministic under a fixed search
+        // budget": both nozzles used, the same answer again.
         let mut machine = h2d();
         machine.max_group_size = vec![16, 16];
-        let said = group_filaments(&machine, &input(16)).unwrap_err();
-        assert!(said.contains("k-medoids"), "{said}");
+        let grouping = group_filaments(&machine, &input(16)).unwrap().unwrap();
+        let map = &grouping.result.map;
+        assert_eq!(map.len(), 16);
+        assert!(map.contains(&0) && map.contains(&1), "{map:?}");
+        assert_eq!(
+            group_filaments(&machine, &input(16)).unwrap().unwrap(),
+            grouping
+        );
+        // One of them kept off the main nozzle, one off the other.
+        let mut kept = input(16);
+        kept.geometric = vec![BTreeSet::from([4]), BTreeSet::from([9])];
+        let map = group_filaments(&machine, &kept)
+            .unwrap()
+            .unwrap()
+            .result
+            .map;
+        assert_eq!((map[4], map[9]), (1, 0));
         assert_eq!(enum_count(2, 13, &machine.nozzles), 8192);
         assert_eq!(enum_count(2, 14, &machine.nozzles), 16384);
     }

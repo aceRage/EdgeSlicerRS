@@ -263,6 +263,10 @@ pub struct TowerSettings {
     /// one square.
     pub filaments: usize,
     pub flush_multiplier: f64,
+    /// Each nozzle's own multiplier where changes flush fast
+    /// (`flush_multiplier_fast`); empty where [`Self::flush_multiplier`] is
+    /// every nozzle's.
+    pub nozzle_multipliers: Vec<f64>,
     /// The least each filament lays on the tower when it is flushed in
     /// it, in mm³ (`filament_minimal_purge_on_wipe_tower`).
     pub minimal_purge: Vec<f64>,
@@ -377,6 +381,7 @@ impl Default for TowerSettings {
             flush_matrix: Vec::new(),
             filaments: 0,
             flush_multiplier: 1.0,
+            nozzle_multipliers: Vec::new(),
             minimal_purge: Vec::new(),
             stagger: false,
             first_layer_speed: 30.0,
@@ -550,6 +555,12 @@ impl TowerSettings {
             .map(|volume| volume.unwrap_or(0.0))
             .collect();
         let flush_multiplier = (settings.flush_multiplier()).unwrap_or(defaults.flush_multiplier);
+        let nozzle_multipliers = match settings.flushes_fast() {
+            true => (0..settings.texts("nozzle_diameter").map_or(1, <[String]>::len))
+                .map(|nozzle| settings.flush_multiplier_on(nozzle).unwrap_or(1.0))
+                .collect(),
+            false => Vec::new(),
+        };
         let wall_kind = match settings.text("wipe_tower_wall_type") {
             Some("rib") => Some("rib"),
             Some("cone") => Some("cone"),
@@ -670,6 +681,7 @@ impl TowerSettings {
             flush_matrix,
             filaments: filament_count(settings),
             flush_multiplier,
+            nozzle_multipliers,
             minimal_purge: list("filament_minimal_purge_on_wipe_tower")?
                 .into_iter()
                 .map(|volume| volume.unwrap_or(15.0))
@@ -766,11 +778,16 @@ impl TowerSettings {
         match (self.flush_in(old, new, nozzle, self.filaments)).filter(|_| self.purge_in_tower) {
             Some(volume) => {
                 let least = self.least_purge(new);
-                let flushed = volume as f32 * self.flush_multiplier as f32 - least;
+                let flushed = volume as f32 * self.multiplier_on(nozzle) as f32 - least;
                 f64::from(flushed.max(0.0) + least)
             }
             None => self.prime_volume,
         }
+    }
+
+    /// What a flush into `nozzle` (from 0) is multiplied by.
+    fn multiplier_on(&self, nozzle: usize) -> f64 {
+        (self.nozzle_multipliers.get(nozzle).copied()).unwrap_or(self.flush_multiplier)
     }
 
     /// What a change flushes that may go into the print instead, in mm³ and
@@ -783,7 +800,7 @@ impl TowerSettings {
             return None;
         }
         let volume = self.flush_in(old, new, nozzle, self.filaments)?;
-        let flushed = (f64::from(volume as f32) * self.flush_multiplier) as f32;
+        let flushed = (f64::from(volume as f32) * self.multiplier_on(nozzle)) as f32;
         Some(match self.bambu_tower {
             true => flushed,
             false => flushed - self.least_purge(new),
