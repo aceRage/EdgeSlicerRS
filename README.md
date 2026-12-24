@@ -1732,13 +1732,15 @@ Known gap: typed settings (values are text until a stage needs them).
   the C++ application does. Skirts, brims and two objects' supports among
   themselves do not count. The reference compares lines; here overlapping
   objects are united before lines are laid, so what is compared is where
-  their outermost lines would run. On 6192 projects at hand 7 were refused,
-  6 of them by the reference too, which stops at another error in the last,
-  and 170 random plates of parts set close came out the same but for 2 (one
-  a corner 0.08 mm over a line, one a fault in our supports since put
-  right). Not as the reference: any line of the tower counts, where it
-  looks at the brim and a rib wall only and so passes a part that stands
-  inside a Bambu tower of plain rectangles; plates with a variable layer
+  their outermost lines would run. A raft that reaches under another
+  object on a raft counts, as there. Of 5108 projects at hand 28 were
+  refused, 25 of them by the reference too, which stops at another error
+  in one and arranges the last two further apart; where both have the
+  parts in one place no plate was refused here alone. Of 229 random plates
+  of parts and rafts set close, all came out the same but one, a corner
+  0.08 mm over a line. Not as the reference: any line of the tower counts,
+  where it looks at the brim and a rib wall only and so passes a part that
+  stands inside a Bambu tower of plain rectangles; plates with a variable layer
   height are checked too; and two parts that overlap with all their edges in
   line, whose walls only lie on one another, are found.
 - Skirt and brim: skirt loops around everything, up to the top of the
