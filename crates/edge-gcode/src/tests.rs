@@ -5872,8 +5872,10 @@ fn bambus_tower_visit_is_written_where_the_tower_stands_with_the_change_in_its_p
 
     // An acceleration of the tower's own (WipeTower.cpp
     // `acceleration_for`): in force for each of its lines, the first after
-    // the change among them, and the travel one for the ways between.
-    let in_force = |own: f64, line: &str| {
+    // the change among them, and the travel one for the ways between; not
+    // on the first layer.
+    let above = Layer { z: 0.4, ..second };
+    let in_force_on = |second: Layer<'_>, own: f64, line: &str| {
         let fast = || PrintSettings {
             default_acceleration: 10000.0,
             travel_acceleration: 9000.0,
@@ -5888,6 +5890,7 @@ fn bambus_tower_visit_is_written_where_the_tower_stands_with_the_change_in_its_p
             .find(|line| line.starts_with("M204"))
             .map(str::to_owned)
     };
+    let in_force = |own: f64, line: &str| in_force_on(above, own, line);
     let said = |value: &str| Some(format!("M204 S{value}"));
     assert_eq!(
         in_force(3000.0, "G1 X105.000 Y51.000 E0.2000"),
@@ -5898,6 +5901,10 @@ fn bambus_tower_visit_is_written_where_the_tower_stands_with_the_change_in_its_p
         said("3000")
     );
     assert_eq!(in_force(3000.0, "G1 X101.000 Y51.000"), said("9000"));
+    assert_ne!(
+        in_force_on(second, 3000.0, "G1 X109.000 Y52.000 E0.3000"),
+        said("3000")
+    );
     assert_ne!(in_force(0.0, "G1 X109.000 Y52.000 E0.3000"), said("3000"));
 }
 
