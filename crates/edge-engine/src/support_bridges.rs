@@ -37,7 +37,7 @@ impl LeftOut {
     /// What the settings ask for; none where all is held up, or only what
     /// is asked for by hand.
     pub fn new(settings: &Settings, support: &SupportSettings) -> Result<Option<Self>, Failure> {
-        if !support.enabled || !support.auto {
+        if !support.enabled || !(support.auto || support.enforced_layers > 0) {
             return Ok(None);
         }
         Ok(match support.style {

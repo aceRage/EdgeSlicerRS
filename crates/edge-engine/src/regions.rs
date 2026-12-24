@@ -1468,7 +1468,6 @@ fn support_keys() -> &'static BTreeSet<String> {
         // Each as it would be set to ask for something.
         let asked = [
             ("bridge_no_support", "1"),
-            ("enforce_support_layers", "3"),
             ("independent_support_layer_height", "1"),
             ("support_base_pattern", "honeycomb"),
         ];
