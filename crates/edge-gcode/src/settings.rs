@@ -375,6 +375,9 @@ pub struct PrintSettings {
     pub wall_order: WallOrder,
     pub wall_direction: WallDirection,
     pub infill_first: bool,
+    /// With `infill_first`, on the layer on the bed too, whose walls go
+    /// first otherwise.
+    pub first_layer_infill_first: bool,
     /// Skip retraction on moves between fill lines that stay inside the walls.
     pub reduce_infill_retraction: bool,
     /// The tool the start G-code probes the bed with, counting from 0, where
@@ -915,6 +918,7 @@ impl Default for PrintSettings {
             wall_order: WallOrder::InnerOuter,
             wall_direction: WallDirection::Auto,
             infill_first: false,
+            first_layer_infill_first: false,
             reduce_infill_retraction: false,
             bed_leveling_tool: None,
             reduce_crossing_wall: false,
@@ -1914,6 +1918,9 @@ impl PrintSettings {
             infill_first: settings
                 .flag("is_infill_first")?
                 .unwrap_or(defaults.infill_first),
+            first_layer_infill_first: settings
+                .flag("first_layer_infill_first")?
+                .unwrap_or(defaults.first_layer_infill_first),
             // Only with sparse fill to shelter in, as in the reference.
             bed_leveling_tool: settings
                 .float("bed_leveling_tool")?
@@ -2297,6 +2304,7 @@ impl PrintSettings {
                 // and what only names the preset a setting came from.
                 let mut config: Vec<(String, String)> = whole
                     .iter()
+                    .filter(|(key, value)| listed_when_off(key, value))
                     .filter(|(key, _)| {
                         edge_config::reference_knows(key)
                             || crate::bambu_vars::listed_mass_model(settings, key)
@@ -2317,6 +2325,14 @@ impl PrintSettings {
             unsupported,
         })
     }
+}
+
+/// False for a setting that is off and that the reference lists only when
+/// it is on (GCode.cpp `append_full_config`), so that a file which never
+/// used it keeps the settings block it had.
+fn listed_when_off(key: &str, value: &Setting) -> bool {
+    let off = || matches!(value, Setting::One(text) if matches!(text.trim(), "0" | "false" | ""));
+    key != "first_layer_infill_first" || !off()
 }
 
 /// The per-nozzle process settings the reference lists only for a job

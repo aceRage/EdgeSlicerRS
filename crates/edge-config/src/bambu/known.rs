@@ -1138,6 +1138,8 @@ pub(super) const FILAMENT_FLOW_VARIANT: &[&str] = &[
     "nozzle_temperature_initial_layer",
     "nozzle_temperature",
     "filament_max_volumetric_speed",
+    "filament_max_print_speed",
+    "filament_adaptive_flow_table",
     "filament_adaptive_volumetric_speed",
     "volumetric_speed_coefficients",
     "fan_min_speed",

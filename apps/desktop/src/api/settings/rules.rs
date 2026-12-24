@@ -163,6 +163,7 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
         ],
         have_perimeters,
     );
+    t.line("first_layer_infill_first", config.on("is_infill_first"));
 
     // Part joints only steer the Aligned family.
     t.field(
@@ -450,6 +451,10 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
         has_bottom_shell
             && can_fill_globally("bottom_surface_pattern", "bottom_surface_fill_order"),
     );
+    // A bridge in loops has a direction to fill in; in lines, a sweep.
+    let bridge_loops = centred_fill("bridge_pattern");
+    t.line("bridge_fill_order", bridge_loops);
+    t.line("bridge_global_fill", !bridge_loops);
 
     t.fields(
         &[
@@ -1311,6 +1316,8 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
                 "consistent_layer_time_max_slowdown",
                 "consistent_layer_time_wait",
                 "consistent_layer_time_wait_retract",
+                "consistent_layer_time_dip",
+                "consistent_layer_time_dip_min_wait",
                 "consistent_layer_time_tower",
                 "consistent_layer_time_tower_loops",
                 "consistent_layer_time_tower_min_speed",
@@ -1334,6 +1341,24 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
         t.field(
             "consistent_layer_time_wait_retract",
             on && !config.is("consistent_layer_time_wait", "off"),
+        );
+        // The nozzle cooled in a wait over the tower: not on a Bambu Lab
+        // printer, and only where both of the hotend's rates are known.
+        let rate = |key: &str| {
+            let first = config.text(key);
+            let first = first.split(',').next().unwrap_or("").trim();
+            first.parse::<f64>().is_ok_and(|rate| rate > 0.0)
+        };
+        let dip = on
+            && !is_bbl_printer
+            && rate("hotend_cooling_rate")
+            && rate("hotend_heating_rate")
+            && !config.is("consistent_layer_time_wait", "off")
+            && config.on("consistent_layer_time_tower");
+        t.field("consistent_layer_time_dip", dip);
+        t.field(
+            "consistent_layer_time_dip_min_wait",
+            dip && config.number("consistent_layer_time_dip") > 0.0,
         );
         // It takes the place of the layer time speed smoothing, but does
         // nothing in spiral vase or printing by object. (The reference's
@@ -1956,6 +1981,33 @@ pub(super) mod tests {
         );
         let other = with(r#"{"printer_model": "Snapmaker U1", "enable_prime_tower": "1"}"#);
         assert!(other.hidden("flush_into_prime_tower") && other.hidden("prime_volume_mode"));
+        // The first layer's own order needs fill before walls; a bridge in
+        // loops has a direction, in lines a sweep.
+        assert!(with("{}").hidden("first_layer_infill_first"));
+        assert!(shown(
+            &with(r#"{"is_infill_first": "1"}"#),
+            "first_layer_infill_first"
+        ));
+        let lines = with("{}");
+        assert!(lines.hidden("bridge_fill_order") && shown(&lines, "bridge_global_fill"));
+        let loops = with(r#"{"bridge_pattern": "spiralinset"}"#);
+        assert!(shown(&loops, "bridge_fill_order") && loops.hidden("bridge_global_fill"));
+        // The dip in a long wait needs the wait, the tower and both rates.
+        let dip = |wait: &str, rates: &str, drop: &str| {
+            with(&format!(
+                r#"{{"consistent_layer_time": "1", "consistent_layer_time_wait": "{wait}",
+                    "consistent_layer_time_tower": "1", "consistent_layer_time_dip": "{drop}",
+                    "hotend_cooling_rate": ["{rates}"], "hotend_heating_rate": ["{rates}"]}}"#
+            ))
+        };
+        let least = "consistent_layer_time_dip_min_wait";
+        assert!(with("{}").hidden("consistent_layer_time_dip"));
+        assert!(!dip("prime_tower", "2", "30").off("consistent_layer_time_dip"));
+        assert!(
+            !dip("prime_tower", "2", "30").off(least) && dip("prime_tower", "2", "0").off(least)
+        );
+        assert!(dip("off", "2", "30").off("consistent_layer_time_dip"));
+        assert!(dip("prime_tower", "nil", "30").off("consistent_layer_time_dip"));
         // An object's own settings.
         let settings =
             Settings::from_json(r#"{"enable_prime_tower": "1", "prime_tower_per_object": "1"}"#)

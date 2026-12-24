@@ -605,6 +605,11 @@
        },
        {
         "keys": [
+         "first_layer_infill_first"
+        ]
+       },
+       {
+        "keys": [
          "wall_direction"
         ]
        },
@@ -686,6 +691,21 @@
        {
         "keys": [
          "internal_bridge_density"
+        ]
+       },
+       {
+        "keys": [
+         "bridge_pattern"
+        ]
+       },
+       {
+        "keys": [
+         "bridge_fill_order"
+        ]
+       },
+       {
+        "keys": [
+         "bridge_global_fill"
         ]
        },
        {
@@ -1489,6 +1509,16 @@
        {
         "keys": [
          "consistent_layer_time_wait_retract"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_dip"
+        ]
+       },
+       {
+        "keys": [
+         "consistent_layer_time_dip_min_wait"
         ]
        },
        {
@@ -4133,7 +4163,14 @@
    "is_infill_first": {
     "label": "Print infill first",
     "type": "bool",
-    "tooltip": "Order of wall/infill. When the tickbox is unchecked the walls are printed first, which works best in most cases.\n\nPrinting infill first may help with extreme overhangs as the walls have the neighbouring infill to adhere to. However, the infill will slightly push out the printed walls where it is attached to them, resulting in a worse external surface finish. It can also cause the infill to shine through the external surfaces of the part.",
+    "tooltip": "Order of wall/infill. When the tickbox is unchecked the walls are printed first, which works best in most cases.\n\nPrinting infill first may help with extreme overhangs as the walls have the neighbouring infill to adhere to. However, the infill will slightly push out the printed walls where it is attached to them, resulting in a worse external surface finish. It can also cause the infill to shine through the external surfaces of the part.\n\nThe first layer still prints its walls first, for bed adhesion, unless \"Print infill first on first layer\" is enabled.",
+    "mode": "advanced",
+    "default": "0"
+   },
+   "first_layer_infill_first": {
+    "label": "Print infill first on first layer",
+    "type": "bool",
+    "tooltip": "Also print the infill before the walls on the first layer. When unchecked, the first layer always prints its walls first, which helps them stick to the bed.",
     "mode": "advanced",
     "default": "0"
    },
@@ -4283,6 +4320,47 @@
     "max": 125,
     "mode": "advanced",
     "default": "100%"
+   },
+   "bridge_pattern": {
+    "label": "External bridge pattern",
+    "type": "enum",
+    "tooltip": "Line pattern of external bridges.\n\n- Rectilinear: Straight lines from support to support, in the bridge direction.\n- Contour Concentric: Loops that follow the outer edge of the bridge, interrupted at its holes.\n- Spiral Inset: Loops that follow all the edges of the bridge, joined into a spiral.\n\nThe loops ignore the bridge direction, and each one holds on to the one before it. They suit openings with walls all around, such as round ones.",
+    "values": [
+     "rectilinear",
+     "contourconcentric",
+     "spiralinset"
+    ],
+    "labels": [
+     "Rectilinear",
+     "Contour Concentric",
+     "Spiral Inset"
+    ],
+    "mode": "advanced",
+    "default": "rectilinear"
+   },
+   "bridge_fill_order": {
+    "label": "External bridge fill order",
+    "type": "enum",
+    "tooltip": "Direction in which external bridges are filled with the Contour Concentric and Spiral Inset patterns.\nInward starts at the edge, for bridges held by the walls around them. Outward starts at the center, for those held in the middle, such as a cap on a post.\nDefault is Inward.",
+    "values": [
+     "default",
+     "outward",
+     "inward"
+    ],
+    "labels": [
+     "Default",
+     "Outward",
+     "Inward"
+    ],
+    "mode": "advanced",
+    "default": "default"
+   },
+   "bridge_global_fill": {
+    "label": "External bridge global fill",
+    "type": "bool",
+    "tooltip": "Fills each external bridge in a single sweep across its holes, instead of filling the areas around the holes one after the other, so every line is printed next to the one before it. The extra travel takes longer.\nAvailable for the Rectilinear pattern. Contour Concentric already prints this way, and Spiral Inset goes around the holes.",
+    "mode": "advanced",
+    "default": "0"
    },
    "bridge_expansion_extra": {
     "label": "Bridging infill extra expansion",
@@ -6098,6 +6176,26 @@
     "max": 10,
     "mode": "advanced",
     "default": "0"
+   },
+   "consistent_layer_time_dip": {
+    "label": "Cool the nozzle during long waits",
+    "type": "int",
+    "tooltip": "Lower the nozzle temperature by this much while a layer waits over the prime tower, to reduce ooze, and set it back in time to be at the print temperature again when the wait ends. The time comes from the printer's Hotend cooling rate and Hotend heating rate; the printer is never told to wait for the temperature. Only for waits at least as long as \"Shortest wait to cool for\" and long enough to cool down and heat back up, only with the prime tower printed after the wait, and never below the filament's lowest recommended nozzle temperature. Not on Bambu Lab printers yet.\nWarning: if the heater is slower than the Hotend heating rate says, the wall printed after a long wait, the outer wall included, can start cooler than the print temperature. 0 = off.",
+    "unit": "°C",
+    "min": 0,
+    "max": 80,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "consistent_layer_time_dip_min_wait": {
+    "label": "Shortest wait to cool for",
+    "type": "float",
+    "tooltip": "With \"Cool the nozzle during long waits\": a shorter wait keeps the print temperature.",
+    "unit": "s",
+    "min": 10,
+    "max": 600,
+    "mode": "advanced",
+    "default": "30"
    },
    "consistent_layer_time_tower": {
     "label": "Use the prime tower",
@@ -9108,6 +9206,7 @@
     "wall_maximum_deviation",
     "wall_sequence",
     "is_infill_first",
+    "first_layer_infill_first",
     "wall_direction",
     "print_flow_ratio",
     "top_solid_infill_flow_ratio",
@@ -9121,6 +9220,9 @@
     "internal_bridge_flow",
     "bridge_density",
     "internal_bridge_density",
+    "bridge_pattern",
+    "bridge_fill_order",
+    "bridge_global_fill",
     "bridge_expansion_extra",
     "thick_bridges",
     "thick_internal_bridges",
@@ -9480,6 +9582,7 @@
     "fine_detail_speed",
     "wall_sequence",
     "is_infill_first",
+    "first_layer_infill_first",
     "wall_direction",
     "print_flow_ratio",
     "top_solid_infill_flow_ratio",
@@ -9492,6 +9595,9 @@
     "bridge_flow",
     "internal_bridge_flow",
     "bridge_density",
+    "bridge_pattern",
+    "bridge_fill_order",
+    "bridge_global_fill",
     "bridge_expansion_extra",
     "counterbore_hole_bridging",
     "detect_overhang_wall",
@@ -9693,6 +9799,7 @@
     "fine_detail_speed",
     "wall_sequence",
     "is_infill_first",
+    "first_layer_infill_first",
     "wall_direction",
     "print_flow_ratio",
     "top_solid_infill_flow_ratio",
@@ -9705,6 +9812,9 @@
     "bridge_flow",
     "internal_bridge_flow",
     "bridge_density",
+    "bridge_pattern",
+    "bridge_fill_order",
+    "bridge_global_fill",
     "bridge_expansion_extra",
     "counterbore_hole_bridging",
     "detect_overhang_wall",
@@ -10122,7 +10232,17 @@
        },
        {
         "keys": [
+         "filament_max_print_speed"
+        ]
+       },
+       {
+        "keys": [
          "filament_adaptive_volumetric_speed"
+        ]
+       },
+       {
+        "keys": [
+         "filament_adaptive_flow_table"
         ]
        }
       ]
@@ -11396,14 +11516,33 @@
     "vector": true,
     "default": "2"
    },
-   "filament_adaptive_volumetric_speed": {
-    "label": "Adaptive volumetric speed",
-    "type": "bool",
-    "tooltip": "When enabled, the extrusion flow is limited by the smaller of the fitted value (calculated from line width and layer height) and the user-defined maximum flow. When disabled, only the user-defined maximum flow is applied.\n\nNote: Experimental and incomplete feature imported from BBS. Functional for some profiles that already have the variable saved.",
+   "filament_max_print_speed": {
+    "label": "Max print speed",
+    "type": "float",
+    "tooltip": "The fastest this filament is printed, in every feature and at every layer height. Slower speeds stay as they are, and travel, purge and filament change moves are not limited. 0 means no limit.",
+    "unit": "mm/s",
+    "min": 0,
     "mode": "advanced",
     "list": true,
     "vector": true,
     "default": "0"
+   },
+   "filament_adaptive_volumetric_speed": {
+    "label": "Adaptive volumetric speed",
+    "type": "bool",
+    "tooltip": "Limits the flow by layer height, for a filament that cannot take the same flow at every layer height. The table below says how much it takes at each height. It only lowers the flow: Max volumetric speed still applies.\n\nSome filament profiles come with a formula from Bambu Lab. The table then shows the values of the formula until you change them.",
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "0"
+   },
+   "filament_adaptive_flow_table": {
+    "label": "Max flow by layer height",
+    "type": "strings",
+    "tooltip": "How much the filament takes at each layer height. Type the flow, or the speed it gives for the line width shown: the other one follows. Between two rows the flow changes evenly, and outside the rows the nearest one is used. With no rows of your own, the values of the filament profile are shown.",
+    "mode": "advanced",
+    "vector": true,
+    "default": ""
    },
    "close_fan_the_first_x_layers": {
     "label": "No cooling for the first",
@@ -13149,6 +13288,11 @@
        },
        {
         "keys": [
+         "hotend_heating_rate"
+        ]
+       },
+       {
+        "keys": [
          "tower_precool_max_time"
         ]
        }
@@ -14223,7 +14367,18 @@
    "hotend_cooling_rate": {
     "label": "Hotend cooling rate",
     "type": "float",
-    "tooltip": "How fast an idle hotend cools, in degrees per second.\nTool changers with Enable pre-heating: the outgoing tool stays over the prime tower after its ram for (print temperature - precooling target) / this rate seconds while it cools, at most the Maximum tower cool-down time, plus the filament's Travel time after ramming. 0 means no computed time.",
+    "tooltip": "How fast an idle hotend cools, in degrees per second.\nTool changers with Enable pre-heating: the outgoing tool stays over the prime tower after its ram for (print temperature - precooling target) / this rate seconds while it cools, at most the Maximum tower cool-down time, plus the filament's Travel time after ramming. 0 means no computed time.\nConsistent layer time's \"Cool the nozzle during long waits\" also reads it: a wait shorter than the time to cool down and heat back up keeps the print temperature.",
+    "unit": "°C/s",
+    "min": 0,
+    "mode": "advanced",
+    "list": true,
+    "vector": true,
+    "default": "2"
+   },
+   "hotend_heating_rate": {
+    "label": "Hotend heating rate",
+    "type": "float",
+    "tooltip": "How fast the hotend heats up, in degrees per second. Consistent layer time's \"Cool the nozzle during long waits\" sets the print temperature back (dip / this rate) seconds before a wait ends. Too high a value makes the nozzle come back cooler than the print temperature; when unsure, use a lower value. 0 turns the dip off.",
     "unit": "°C/s",
     "min": 0,
     "mode": "advanced",

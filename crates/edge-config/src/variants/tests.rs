@@ -397,3 +397,35 @@ fn a_filaments_one_value_is_its_own_where_the_preset_writes_no_list() {
     let (one, _) = for_filaments(&[("a", &a)], 1, &[]);
     assert_eq!(one.text("filament_diameter"), Some("1.75"));
 }
+
+/// PrintConfig.cpp `filament_flow_variant_options`: a bump of the reference
+/// that adds one fails here.
+#[test]
+fn the_settings_with_an_entry_per_flow_are_the_references() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../reference/EdgeSlicer/src/libslic3r/PrintConfig.cpp"),
+    )
+    .unwrap();
+    let start = (source.find("& filament_flow_variant_options()")).expect("the list");
+    let list = &source[start..start + source[start..].find("};").unwrap()];
+    let listed: Vec<&str> = list
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .flat_map(|line| line.split('"').skip(1).step_by(2))
+        .collect();
+    assert_eq!(listed, FILAMENT_FLOW_VARIANT_KEYS);
+}
+
+#[test]
+fn a_packed_project_older_than_a_setting_keeps_its_one_entry_per_filament() {
+    let mut project = settings(
+        r#"{"filament_flow_step_size": ["2", "1"],
+            "filament_flow_support": ["standard", "high_flow", "standard"],
+            "filament_max_print_speed": ["0", "120", "80"],
+            "filament_bridge_speed": ["25", "30"]}"#,
+    );
+    unpack_flow_variants(&mut project, &[Flow::HighFlow, Flow::Standard]);
+    assert_eq!(texts(&project, "filament_max_print_speed"), ["120", "80"]);
+    assert_eq!(texts(&project, "filament_bridge_speed"), ["25", "30"]);
+}

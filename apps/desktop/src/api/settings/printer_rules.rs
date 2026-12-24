@@ -208,10 +208,14 @@ pub(super) fn toggles(settled: &Settings) -> Toggles {
         "wait_for_temp_on_wipe_tower",
         !semm && supports_wipe_tower_2 && extruders_count > 1,
     );
-    for key in ["hotend_cooling_rate", "tower_precool_max_time"] {
+    // Both rates time the dip of a consistent layer time's long waits too,
+    // on any printer but a Bambu Lab one.
+    for key in ["hotend_cooling_rate", "hotend_heating_rate"] {
         t.line(key, !is_bbl_printer);
-        t.field(key, tools.waits_on_tower());
+        t.field(key, !is_bbl_printer);
     }
+    t.line("tower_precool_max_time", !is_bbl_printer);
+    t.field("tower_precool_max_time", tools.waits_on_tower());
     // The group's own rule (`build_unregular_pages`, "Wipe tower").
     t.field(
         "ramming_pressure_advance_value",
@@ -403,6 +407,8 @@ mod tests {
         // The wait on the tower: read with pre-heating on a tool changer
         // with a Type 2 tower, no row of a Bambu Lab printer's.
         assert!(!two.hidden("tower_precool_max_time") && two.off("tower_precool_max_time"));
+        assert!(!two.off("hotend_cooling_rate") && !two.off("hotend_heating_rate"));
+        assert!(!two.hidden("hotend_heating_rate"));
         let heats = with(&format!(r#"{{{u1}, "enable_pre_heating": "1"}}"#));
         assert!(!heats.off("tower_precool_max_time") && !heats.off("hotend_cooling_rate"));
         let bambu = with(
@@ -410,6 +416,7 @@ mod tests {
                 "enable_pre_heating": "1"}"#,
         );
         assert!(bambu.hidden("tower_precool_max_time") && bambu.hidden("hotend_cooling_rate"));
+        assert!(bambu.hidden("hotend_heating_rate"));
         // More tools than heads.
         assert!(two.hidden("multiace_purge_from_flush_volumes"));
         let ace = with(&format!(
