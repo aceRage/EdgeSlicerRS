@@ -104,6 +104,7 @@ pub use settings::{
     TowerInterface, WallDirection, WallOrder, gcode_template, own_speed_limit,
 };
 pub use shared_pass::Pass;
+pub use small_area::ShareCurve;
 pub use smoothing::RateSmoothing;
 pub use spiral_vase::Spiral;
 

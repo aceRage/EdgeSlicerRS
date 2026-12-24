@@ -978,6 +978,8 @@ the project is on.
 | `printer_status` | `project?` | `{ known, online, state, said, filename, message, percent, left, layer, total_layers, bed, nozzles }`, or `{ known: true, online: false, said: "Offline", error }`; `{ known: false }` for a printer this app cannot ask (device pass) |
 | `scene` | `project?` | the project for Prepare in 3D: `{ project, key, bare, bed { box, shape, height, model, texture }, plates: [{ id, name, origin, locked }], plate, colours, objects: [{ id, name, mesh, vertices, triangles, bytes, filaments, filament, parts }], placings: [{ id, object, plate, printable, matrix (16 numbers, column by column), box, over }] }`. An object also has `own_filament` (the filament it is set to itself, or null: what its parts set to "default" print in), `part_list: [{ id, name, kind (part, negative, modifier, support_blocker, support_enforcer, precise_seam), filament, own (the part's own filament, or null for "default"), matrix (16 numbers, column by column: the part's own coordinates to the object's), box (round the part's own mesh), triangles ([first, how many] of the object's mesh), split (whether "Split" can be done to the part), settings (how many settings of its own it has that a part's pages offer) }]`, `settings` (as many of the object's own that an object's pages offer), `ranges: [{ min_z, max_z, layer_height, settings (its own besides its layer height) }]` (its height ranges, lowest first) and `split: { objects, parts }` (whether "Split to objects" and "Split to parts" can be done to it). A part's `id` stays its own through every edit that leaves it there. An object's `id` and a copy's (a placing's) `id` stay theirs through every edit; `mesh` is the number of the object's mesh, the same for as long as the mesh is; `filament` is the object's own when its parts agree; `over` says a copy reaches over the edge of its plate |
 | `primitive` | `project?`, `shape` | the dimensions a generic shape would be added in: `{ shape, sizes: [{ label, size }], ask }`, the size kept for it or its own by the bed; `ask`: whether to ask for them first |
+| `flow_table` | `project?`, `filament`, one of `edit`: `{ row, column: "height"\|"flow"\|"speed", value }`, `add`: true, `remove`: row | a filament's "Max flow by layer height" after that edit, nothing changed: `{ value, own, line_width, rows: [[height, flow, speed]] }`: `value` is the setting's text, `own` whether it has rows of its own |
+| `flow_curve` | `value` (the setting's text) or `rows`: [[length, share], …] as typed; one of `add`: row, `move`: `{ row, x, y }`, `reset`: true, `csv`: text, `load`: path; `save`: path | "Flow Compensation Model"'s points after that edit, nothing changed: `{ value, rows, row, points, line, error, error_row, note, most }`: `line` the curve as it is laid, `error` what is wrong with the row `error_row` |
 | `brim_ears` | `project?`, `copy` | what "Brim Ears" shows: `{ copy, object, ears: [[x, y, radius]], apart, longest, radius, painted }`: `apart` those that touch nothing, by their place; `longest` the most "Detection radius" can be; `radius` a new ear's; `painted`: whether the object's brim type is "painted" |
 | `primitive_keep` | `project?`, `shape`, `size` | keeps a size for the shape from now on |
 | `scene_edit` | `project?`, `op` and what it takes (section 13) | `{ project, scene, done, made, note, part }`: the project and its scene as they then are, the edit's name in the history, the copies it made, something to tell the person or null, and the part it made (`part_add`) or null |
@@ -1659,6 +1661,22 @@ by the engine set on" that kind. The engine's answer, by family (README,
 | supports on or off and their options, `seam_position`, elephant foot, XY compensation, closing radius, `interface_shells`, bridges over sparse fill | followed, as far as the engine does them on the plate | the dense layers' number, spacing, loop and filament followed; the other part support keys: a ring | not offered |
 | wall, outer wall, sparse and solid infill filaments | followed | followed | followed |
 | holes to polyholes, `make_overhang_printable`, Z contouring, scarf seams, seam gap, wipes, wall direction, small area flow | followed | followed | followed |
+
+### "Flow Compensation Model"
+
+"Set…" beside the option opens its editor (CurveEditorDialog.cpp,
+SmallAreaInfillFlowCompensationModel.cpp; here `flow-curves.js` and the
+call `flow_curve`), offered on an object's, a part's and a height range's
+pages too.
+
+| C++ | Here |
+| --- | --- |
+| The curve on a graph, its points dragged, and in a table; a point stays between its neighbours, the first at 0 mm, the last at the whole share | **added** |
+| "Add point" (half way to the next, or in the nearest gap with room), "Remove point", "Reset to defaults", "Reset View"; at most 50 points | **added** |
+| What is wrong, with its row; "OK" is off meanwhile; no points: "The model is empty. No flow compensation will be applied." | **added**. The engine takes an empty model for none, as the reference does |
+| "Import CSV", "Export CSV" (commas, semicolons, decimal commas, the pairs of a preset, a header) | **added**, in the window's dialogs; a browser asks for the path |
+| "Paste" | **differs**: no button; what is pasted with its line breaks (Ctrl+V) takes the place of the points |
+| Wheel, Ctrl + wheel | **added**: along the lengths, and zooming there. **not yet**: moving and zooming the factors, the middle button, "Touchpad", "Show range" with its bounds typed, "Show table", the box "Graph controls" |
 
 ### Calibration prints
 
@@ -3785,6 +3803,7 @@ page, "Nozzle rack (experimental)" on an extruder's, and the
 | The machine limits: a column for the normal mode and, with `silent_mode`, one for the silent (`append_option_line`) | **differs**: the normal mode's alone (entry 0), the silent's kept; the row is named in full ("Maximum speed X"). **not yet**: the silent column |
 | The overrides page: each option's tick box; off, the field shows the printer's value (the process's for ironing) and the option is "nil" | **added**: the tick box before the label, the field greyed with the value in force while off ("Off: the printer's value for this filament's extruder is used."); on, it starts from that value. The rules for which can be ticked are the reference's |
 | G-code boxes; "Edit Custom G-code" (the placeholders dialog) | **added**: a box of text in the fixed-width face, shown unescaped and held escaped, as profiles hold G-code. **not yet**: the placeholders dialog, and the check of the G-code as it is typed (`validate_custom_gcode`) |
+| "Max flow by layer height" (`filament_adaptive_flow_table`): rows of a layer height, a flow and the speed that flow is for the outer wall's line and the filament's flow ratio; either is typed, the other follows; "Add row", "Remove this row"; without rows the filament's fit, or its one limit, is shown (FlowTableField.cpp; Tab.cpp `update_adaptive_flow_table`) | **added** (`flow-curves.js`, call `flow_table`) |
 | Set in a dialog of its own: "Printable area" (Bed Shape), the ramming ("Set…", RammingDialog), "Compatible printers" / "Compatible process profiles" (a checklist) | **differs**: shown, greyed, with the reason in the tooltip; not offered |
 | "Extruders" (`extruders_count`), which adds or removes extruder pages | **differs**: shown, not offered: the number of extruders is the printer preset's; another printer is picked in the Printer section |
 | A filament's "Compatible printers condition", "Compatible process profiles condition" | **differs**: shown, not offered: they decide which presets are offered with which, which matters to a saved preset only |

@@ -370,3 +370,38 @@ button.opt-reset svg { width: 13px; height: 13px; fill: none; stroke: currentCol
 .printer-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
 .printer-head > button.tool { margin-right: var(--space-1); }
 .printer-head > button.tool + button.tool { margin-left: calc(-1 * var(--space-1)); }
+
+/* ---- the settings with an editor of their own (flow-curves.js) ---- */
+
+/* "Max flow by layer height": rows of three fields. */
+.flow-table { flex: 1; min-width: 0; margin: 0; padding: 0; border: 0; display: grid; gap: var(--space-2); justify-items: start; }
+.flow-rows { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 9fr) minmax(0, 9fr) var(--control-s); gap: var(--space-1) var(--space-2); align-items: center; width: 100%; }
+.flow-rows > span:not(.unit) { color: var(--text-3); font-size: var(--size-small); }
+.flow-rows .icon { width: var(--control-s); height: var(--control-s); color: var(--text-3); }
+.flow-rows .icon:hover:not(:disabled) { color: var(--text-1); }
+.flow-rows .icon:disabled { opacity: 0.35; }
+.flow-rows .icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+
+/* "Flow Compensation Model": the graph beside its table. */
+.curve-dialog { width: min(940px, calc(100vw - 32px)); }
+.curve-parts { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: var(--space-4); }
+.curve-graph, .curve-table { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.curve-graph .row, .curve-table .row { flex-wrap: wrap; }
+.curve-graph .row button, .curve-table .row button { white-space: nowrap; }
+.curve-chart { width: 100%; background: var(--surface-well); border: 1px solid var(--line-1); border-radius: var(--radius-m); touch-action: none; }
+.curve-chart text { fill: var(--text-3); font: 10.5px var(--font-mono); user-select: none; }
+.curve-chart .curve-name { fill: var(--text-2); font-family: var(--font-ui); }
+.curve-line { stroke: var(--line-1); stroke-width: 1; }
+.curve { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.curve-point { fill: var(--surface-well); stroke: var(--accent); stroke-width: 2; cursor: grab; }
+.curve-point.on { fill: var(--accent); }
+.curve-scroll { max-height: 300px; overflow: auto; border: 1px solid var(--line-1); border-radius: var(--radius-m); }
+.curve-table table { width: 100%; border-collapse: collapse; }
+.curve-table th { position: sticky; top: 0; z-index: var(--z-raised); background: var(--surface-raised); color: var(--text-2); font-size: var(--size-small); font-weight: 400; text-align: left; padding: var(--space-1) var(--space-2); }
+.curve-table td { padding: 2px var(--space-2); color: var(--text-3); font: var(--size-small) var(--font-mono); }
+.curve-table td input { width: 100%; }
+.curve-table tr.on td { background: var(--accent-soft); }
+.curve-table tr.wrong input { border-color: var(--danger); }
+.curve-status { min-height: 1.4em; color: var(--text-2); }
+.curve-status.error { color: var(--danger); }
+@media (max-width: 760px) { .curve-parts { grid-template-columns: minmax(0, 1fr); } }

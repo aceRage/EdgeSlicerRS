@@ -36,6 +36,7 @@
 //!   `TabPrinter::toggle_options` in [`printer_rules`]).
 
 mod filament_rules;
+pub(super) mod flow_curves;
 pub(super) mod flows;
 pub(super) mod items;
 pub(super) mod kept;
@@ -194,7 +195,10 @@ fn read(book: Book, all: &Value) -> Pages {
                 Some("point" | "points") => Kind::Points,
                 _ => Kind::Text,
             };
-            let fixed = if option["widget"].as_bool() == Some(true) {
+            let fixed = if key == "small_area_infill_flow_compensation_model" {
+                // Its dialog is built (`flow_curves`).
+                None
+            } else if option["widget"].as_bool() == Some(true) {
                 Some(IN_A_DIALOG)
             } else if option["own"].as_bool() == Some(true) {
                 Some(EXTRUDER_COUNT)

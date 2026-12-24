@@ -726,6 +726,40 @@ If enabled, a dialog asks for the dimensions of a primitive shape before it is a
 Brim ear radius	GUI/Gizmos/GLGizmoBrimEars.cpp:54
 Adjust brim ear radius	GUI/Gizmos/GLGizmoBrimEars.cpp:68
 
+# "Max flow by layer height" and "Flow Compensation Model"
+# (flow-curves.js, src/api/settings/flow_curves.rs).
+Speed at %1% mm line	GUI/FlowTableField.cpp:158
+Max flow	GUI/FlowTableField.cpp:105
+Add row	GUI/FlowTableField.cpp:138
+Remove this row	GUI/FlowTableField.cpp:131
+Extrusion length (mm)	GUI/SmallAreaInfillFlowCompensationDialog.cpp:41
+Flow correction factor	GUI/SmallAreaInfillFlowCompensationDialog.cpp:41
+Drag points on the graph or edit their extrusion length and flow correction factor in the table.\nLengths and factors must strictly increase. The first length must be 0 and the last factor must be 1.	GUI/SmallAreaInfillFlowCompensationDialog.cpp:39
+Add point	GUI/CurveEditorDialog.cpp:526
+Remove point	GUI/CurveEditorDialog.cpp:544
+Reset to defaults	GUI/CurveEditorDialog.cpp:554
+Reset View	GUI/CurveEditorDialog.cpp:443
+Show the full curve.	GUI/CurveEditorDialog.cpp:444
+Import CSV	GUI/CurveEditorDialog.cpp:510
+Export CSV	GUI/CurveEditorDialog.cpp:507
+Export the current points to CSV. This does not save changes to the preset.	GUI/CurveEditorDialog.cpp:509
+Import points from two CSV columns in table order. Comma or semicolon separators are supported.	GUI/CurveEditorDialog.cpp:513
+Maximum number of points: %d.	GUI/CurveEditorDialog.cpp:512
+Could not read the CSV file.	GUI/CurveEditorDialog.cpp:786
+Could not write the CSV file.	GUI/CurveEditorDialog.cpp:816
+CSV line %d: %s	GUI/CurveEditorDialog.cpp:794
+Table row %d: %s	GUI/CurveEditorDialog.cpp:877
+Enter a finite number in each cell.	libslic3r/CurveModel.cpp:405
+CSV must contain exactly two columns per line.	libslic3r/CurveModel.cpp:290
+The curve contains too many points.	libslic3r/CurveModel.cpp:297
+The CSV file contains no points.	libslic3r/CurveModel.cpp:303
+The model must contain at least two points.	libslic3r/GCode/SmallAreaInfillFlowCompensationModel.cpp:63
+The first extrusion length must be 0.	libslic3r/GCode/SmallAreaInfillFlowCompensationModel.cpp:67
+Extrusion lengths must strictly increase.	libslic3r/GCode/SmallAreaInfillFlowCompensationModel.cpp:68
+Flow correction factors must strictly increase.	libslic3r/GCode/SmallAreaInfillFlowCompensationModel.cpp:69
+The last flow correction factor must be 1.	libslic3r/GCode/SmallAreaInfillFlowCompensationModel.cpp:70
+The model is empty. No flow compensation will be applied.	libslic3r/GCode/SmallAreaInfillFlowCompensationModel.cpp:158
+
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.

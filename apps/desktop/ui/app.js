@@ -100,6 +100,8 @@ const asking = {
   gcode: 'Save the G-code as (a full path)',
   gcode3mf: 'Save the sliced file as (a full path)',
   project: 'Save the project as (a full path)',
+  csv_open: 'Path of the CSV file of points',
+  csv_save: 'Export the points as (a full path)',
   cafile: 'Path of the CA certificate file (crt or pem)',
   stl: 'Export the STL as (a full path)',
   stl_folder: 'Path of the folder to export the STL files to',

@@ -799,7 +799,8 @@ Working:
   plastic that falls with its length. The curve is given as points, a
   length in mm and a share (the reference's own: nothing at 0 mm, 44%
   at 0.2 mm, 76% at 0.8 mm, 92% at 3 mm, all of it from 10 mm), and
-  drawn through them so that it never overshoots between two. Each
+  drawn through them so that it never overshoots between two; the
+  desktop app edits it on a graph and in a table. Each
   move of a top surface, a bottom surface or solid fill inside the
   part is thinned by its own length, where that kind of fill is set to
   a pattern of straight lines (`rectilinear`, `alignedrectilinear`,
@@ -1939,8 +1940,8 @@ Known gap: typed settings (values are text until a stage needs them).
   reference's rule of thumb says each object needs from its height,
   footprint, material and print speed. `brim_ears` puts a pad at each
   sharp corner instead, `painted` one wherever the project has a brim ear
-  put by hand, whole in a hole too, where the reference cuts it to
-  `brim_width`. No brim is laid on the first layer of supports or rafts,
+  put by hand (the desktop app's "Brim Ears"), whole in a hole too, where
+  the reference cuts it to `brim_width`. No brim is laid on the first layer of supports or rafts,
   on ground the printer keeps clear or off the bed. An
   automatic brim is reckoned with the plate's speeds and for an object as
   a whole; the reference takes speeds set on the object, and each group of

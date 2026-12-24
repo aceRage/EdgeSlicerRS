@@ -27,13 +27,18 @@ struct Filament<'a> {
     index: usize,
 }
 
+/// A filament's own entry of a list, or a setting's one value.
+pub(super) fn entry<'a>(settings: &'a Settings, index: usize, key: &str) -> &'a str {
+    settings
+        .texts(key)
+        .and_then(|texts| texts.get(index).or(texts.last()))
+        .map_or("", |text| text.trim())
+}
+
 impl Filament<'_> {
     /// The filament's own entry of a list, or a setting's one value.
     fn own(&self, key: &str) -> &str {
-        self.settings
-            .texts(key)
-            .and_then(|texts| texts.get(self.index).or(texts.last()))
-            .map_or("", |text| text.trim())
+        entry(self.settings, self.index, key)
     }
 
     /// A printer's (or the project's) setting: of a list, the first.

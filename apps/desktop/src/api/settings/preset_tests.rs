@@ -521,3 +521,78 @@ fn the_rules_and_the_engine_answer_for_filament_and_printer() {
     // Retracting, extruder 1's lift settings are open.
     assert!(!has(&printer, "off", "z_hop#0"));
 }
+
+#[test]
+fn the_flow_tables_edited_here_reach_the_print() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let table = |more: Value| {
+        let mut args = json!({ "project": id, "filament": 2 });
+        for (key, value) in more.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        ask(&session, "flow_table", args)
+    };
+    let set = |kind: &str, key: &str, value: &Value| {
+        let args =
+            json!({ "project": id, "filament": 2, "kind": kind, "key": key, "value": value });
+        ask(&session, "settings_set", args)
+    };
+    // The filament's own limit until there is a table.
+    let first = table(json!({}));
+    assert_eq!(
+        (&first["own"], &first["value"]),
+        (&json!(false), &json!(""))
+    );
+    set(
+        "filament",
+        "filament_adaptive_volumetric_speed",
+        &json!("1"),
+    );
+    let slow = table(json!({ "edit": { "row": 0, "column": "flow", "value": "1.5" } }));
+    assert_eq!(slow["rows"][0][1], "1.5");
+    let before = gcode(&session, id, "table-before");
+    set("filament", "filament_adaptive_flow_table", &slow["value"]);
+    let after = table(json!({}));
+    assert_eq!(
+        (&after["own"], &after["value"]),
+        (&json!(true), &slow["value"])
+    );
+    let limited = gcode(&session, id, "table-after");
+    let time = |text: &str| {
+        listed(text, "filament_adaptive_flow_table").contains(slow["value"].as_str().unwrap())
+    };
+    assert!(!time(&before) && time(&limited));
+    assert_ne!(moves(&before), moves(&limited));
+
+    // The curve: set, and taken away whole, which lays every line in full.
+    set(
+        "process",
+        "small_area_infill_flow_compensation",
+        &json!("1"),
+    );
+    let curve = |args: Value| ask(&session, "flow_curve", args)["value"].clone();
+    let mut texts = Vec::new();
+    for value in [
+        curve(json!({ "value": "", "add": 0 })),
+        curve(json!({ "value": "0,0.2\n30,1" })),
+        json!(""),
+    ] {
+        set(
+            "process",
+            "small_area_infill_flow_compensation_model",
+            &value,
+        );
+        texts.push(moves(&gcode(&session, id, "curve")).to_vec());
+    }
+    assert!(texts[0] != texts[1] && texts[1] != texts[2]);
+    assert_eq!(texts[2], moves(&limited));
+}
+
+/// The lines that lay plastic or travel.
+fn moves(gcode: &str) -> Vec<String> {
+    (gcode.lines())
+        .filter(|line| line.starts_with("G1 "))
+        .map(str::to_owned)
+        .collect()
+}
