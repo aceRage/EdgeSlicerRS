@@ -2345,9 +2345,7 @@ Known gap: typed settings (values are text until a stage needs them).
     given the 280 mm³ default at 0.3, and an A1 mini's white and black
     project flushed 34.9 mm at each change where the reference flushes
     48.6 mm into black and 231.6 mm into white (9.44 g + 3.70 g of
-    filament there, 3.39 g + 3.29 g here, now 9.35 g + 3.70 g; what is
-    left is the start G-code's purge line, which the reference counts
-    and this engine does not). The desktop app's dialog shows such a
+    filament there, 3.39 g + 3.29 g here, now 9.35 g + 3.70 g). The desktop app's dialog shows such a
     project the volumes worked out and that multiplier, which a slice
     uses; an edit of its filaments starts from them and a save writes them
     (`flush_volumes_matrix`, `flush_multiplier`), as the command line's
@@ -2668,12 +2666,19 @@ below laid as a thick bridge; not ported, and said in a note).
 
 The file's filament totals now count what the printer's own G-code
 flushes, as the reference's do: the Centauri Carbon's `M6211` purges
-and Bambu Lab's flush between `; FLUSH_START` and `; FLUSH_END`, each
-the new filament's (`twotone` on the Centauri Carbon, filament 1:
-1290.65 mm there, 763.40 before, 1247.78 now; the rest is the part).
-A print that never changes filament is left as it was, the start
-G-code's 200 mm purge on the Centauri Carbon not counted, where the
-reference counts it. The twotone cube purging in the tower with one
+and Bambu Lab's flush between `; FLUSH_START` and `; FLUSH_END`, and
+what the templates draw while they move, a start G-code's purge line.
+A flush is first what the filament put away left in the nozzle
+(`nozzle_volume`), then the new one's. Three filaments on 4 mm blocks,
+mm used: Centauri Carbon 4164.96, 3056.83, 6037.92 there and 4164.98,
+3056.85, 6037.89 here; X1C 2203.10, 1622.45, 3032.47 and 2203.00,
+1622.34, 3032.36; U1 482.53, 639.72, 851.19 and 482.52, 639.70, 851.13.
+One filament: 494.73 / 494.74, 370.51 / 370.40 and 279.08 / 279.08. On
+two nozzles (H2D, H2C) the reference books what was left in the nozzle to
+the filament printed last, which is in the other nozzle; here it is the
+one the nozzle held (four filaments on an H2D: 2264.40, 1874.46, 2479.63,
+1748.94 there, 2318.35, 1874.36, 2425.47, 1748.84 here, 130 mm³ of
+filament 1 being filament 3's there). The twotone cube purging in the tower with one
 flush doubled and the multiplier at 0.5 was refused as off the bed; the
 tower is now moved from 15 x 220 to 15 x 192.194, as there, and is the
 reference's length (73.77 m). Still not done: the tower turned end for

@@ -142,6 +142,32 @@ fn filament_fed_matches_the_plastic_in_the_lines() {
 }
 
 #[test]
+fn what_the_start_g_code_draws_is_filament_used() {
+    let used = |start: &str| {
+        let settings = PrintSettings {
+            machine_start_gcode: Some(start.into()),
+            ..basic()
+        };
+        let (text, summary) = print(
+            &one_layer(&[wall(0.0, 0.0, 10.0, 0)], &[0..1], &[]),
+            &settings,
+        );
+        let said: f64 = (text.lines())
+            .find_map(|line| line.strip_prefix("; filament used [mm] = "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        (said, summary)
+    };
+    let (plain, summary) = used("G28\nM83\nG1 E30 F600");
+    assert_eq!(summary.templates_mm3, 0.0);
+    // One filament and no change of it: the line counts all the same.
+    let (drawn, summary) = used("G28\nM83\nG1 E30 F600\nG1 X60 E9 F600");
+    assert!((drawn - plain - 9.0).abs() < 0.011, "{plain} {drawn}");
+    assert!((summary.templates_mm3 - 9.0 * PI * 0.875 * 0.875).abs() < 1e-3);
+}
+
+#[test]
 fn a_wall_goes_once_round_and_closes() {
     let loops = [wall(0.0, 0.0, 10.0, 0)];
     let (text, _) = print(&one_layer(&loops, &[0..1], &[]), &basic());

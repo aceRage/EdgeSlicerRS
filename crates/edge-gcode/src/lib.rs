@@ -368,6 +368,9 @@ pub struct Summary {
     pub filament_mm: f64,
     /// The same as a volume, in mm³.
     pub filament_mm3: f64,
+    /// What the printer's own G-code (the profile's templates) flushes and
+    /// draws beside it, in mm³: with it, what the file says it uses.
+    pub templates_mm3: f64,
     /// Distance moved without extruding, in mm.
     pub travel_mm: f64,
     pub retractions: usize,
@@ -992,7 +995,7 @@ fn pass(
             held: two_nozzles::Held::new(),
             used: vec![(0.0, 0.0); settings.len()],
             apart: vec![(0.0, 0.0); settings.len()],
-            flushed: flush::Flushed::new(settings.len()),
+            flushed: flush::Flushed::new(settings, first),
             ..State::default()
         },
         clock: clock::Clock::new(settings[first].limits),
@@ -3478,14 +3481,17 @@ impl Writer<'_> {
             LayerCode::Pause(template) => {
                 let text = expand("machine_pause_gcode", template)?;
                 writeln!(self.out, "{}", self.tags().pause)?;
+                self.state.flushed.read(&text, self.all);
                 self.template_text(&format!("{text}\n\n"))?;
             }
             LayerCode::Template(template) => {
                 let text = expand("template_custom_gcode", template)?;
+                self.state.flushed.read(&text, self.all);
                 writeln!(self.out, "{}", self.tags().custom)?;
                 self.template_text(&format!("{text}\n"))?;
             }
             LayerCode::Custom(text) => {
+                self.state.flushed.read(text, self.all);
                 writeln!(self.out, "{}", self.tags().custom)?;
                 self.template_text(&format!("{text}\n"))?;
             }
@@ -9735,6 +9741,9 @@ impl Writer<'_> {
         if let Some(line) = settings::exhaust_fan_command(self.exhaust_fans(), 1) {
             self.out.extend_from_slice(line.as_bytes());
         }
+        self.state.summary.templates_mm3 = (0..self.all.len())
+            .map(|filament| self.state.flushed.volume(filament))
+            .sum();
         let summary = self.state.summary;
         if s.machine_start_gcode.is_some() && s.progress {
             writeln!(self.out, "M73 P100 R0")?;
@@ -9754,23 +9763,14 @@ impl Writer<'_> {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        // With what the printer's own G-code flushed of each counted in,
-        // as the reference counts it (GCode.cpp
-        // `update_print_stats_and_format_filament_stats`, its processor's
-        // `flush_per_filament`). Not done yet for a print that never
-        // changes filament, whose file is left as it was: the reference
-        // counts the start G-code's purge there too (the Centauri
-        // Carbon's 200 mm).
-        let changes = self.state.tool_changes > 0;
+        // With what the printer's own G-code flushed and drew of each
+        // counted in, as the reference counts it (GCodeProcessor.cpp
+        // `run_post_process`, its `total_volumes_per_extruder`).
         let area = |filament: usize| PI * (self.all[filament].filament_diameter / 2.0).powi(2);
         let used: Vec<(f64, f64)> = (self.state.used.iter().enumerate())
             .map(|(filament, (mm, mm3))| {
-                let flushed = if changes {
-                    self.state.flushed.volume(filament)
-                } else {
-                    0.0
-                };
-                (mm + flushed / area(filament), mm3 + flushed)
+                let templates = self.state.flushed.volume(filament);
+                (mm + templates / area(filament), mm3 + templates)
             })
             .collect();
         writeln!(

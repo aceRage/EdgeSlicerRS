@@ -680,6 +680,9 @@ pub struct PrintSettings {
     /// (`flush_volumes_matrix` at `i * n + j`, n filaments), times
     /// `flush_multiplier`; empty where nothing is said of it.
     pub flush_volumes: Vec<f64>,
+    /// How much of a filament the nozzle holds, in mm³, which the next one
+    /// pushes out (`nozzle_volume`, one figure for the printer: its first).
+    pub nozzle_volume: f64,
     /// How much filament a Bambu Lab printer's filament change pushes out
     /// to detect it, in mm (`grab_length`, the first extruder's: one
     /// nozzle); the flush counts it (Print.cpp `_make_wipe_tower`).
@@ -1050,6 +1053,7 @@ impl Default for PrintSettings {
             pre_heating: None,
             tools: 1,
             flush_volumes: Vec::new(),
+            nozzle_volume: 0.0,
             grab_length: 0.0,
             grab_lengths: Vec::new(),
             tower_interface: TowerInterface {
@@ -2338,6 +2342,10 @@ impl PrintSettings {
                 })
             },
             flush_volumes: flush_volumes(settings),
+            nozzle_volume: settings
+                .floats("nozzle_volume")?
+                .and_then(|volumes| volumes.first().copied().flatten())
+                .unwrap_or(0.0),
             grab_length: settings
                 .floats("grab_length")?
                 .and_then(|lengths| lengths.first().copied().flatten())
