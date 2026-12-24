@@ -438,6 +438,33 @@ pub struct ExtrusionLoop {
     /// compensation was measured at (the reference's
     /// `ExtrusionLoop::circle_compensation`).
     pub circle_compensation: bool,
+    /// How the wall is laid among others half a layer up.
+    pub brick: Brick,
+}
+
+/// A wall laid as one of a course of bricks (`offset_layers`): how far
+/// above the layer's top, and with how much of its plastic (the reference's
+/// `ExtrusionPath::z_offset` and `extrusion_multiplier`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Brick {
+    /// Up from the layer's top, as a share of the wall's height.
+    pub raise: f64,
+    /// How much of its plastic it is laid with.
+    pub flow: f64,
+}
+
+impl Brick {
+    /// A wall at its layer's height with all of its plastic.
+    pub const FLAT: Self = Self {
+        raise: 0.0,
+        flow: 1.0,
+    };
+}
+
+impl Default for Brick {
+    fn default() -> Self {
+        Self::FLAT
+    }
 }
 
 impl ExtrusionLoop {
@@ -447,7 +474,7 @@ impl ExtrusionLoop {
 
     /// Plastic in the loop, in mm³.
     pub fn volume_mm3(&self) -> f64 {
-        self.length_mm() * self.flow.mm3_per_mm()
+        self.length_mm() * self.flow.mm3_per_mm() * self.brick.flow
     }
 }
 
@@ -568,6 +595,7 @@ mod tests {
             is_hole: false,
             depth: 0,
             flow,
+            brick: Default::default(),
         };
         assert_eq!(wall.length_mm(), 40.0);
         assert!((wall.volume_mm3() - 40.0 * flow.mm3_per_mm()).abs() < 1e-12);

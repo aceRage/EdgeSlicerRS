@@ -37,18 +37,24 @@ const MODEL: &str = "small_area_infill_flow_compensation_model";
 /// of solid fill it is for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SmallArea {
-    /// The model's points: a length in mm and the share of its plastic a
-    /// line that long is laid with, the lengths rising from zero.
-    lengths: Vec<f64>,
-    shares: Vec<f64>,
-    /// The curve's slope at each point.
-    slopes: Vec<f64>,
+    curve: ShareCurve,
     /// Whether top surfaces, bottom surfaces and solid fill inside the
     /// part are set to a pattern of straight lines, the only ones a
     /// line's length says anything about.
     top: bool,
     bottom: bool,
     solid: bool,
+}
+
+/// The curve through a model's points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShareCurve {
+    /// A length in mm and the share of its plastic a line that long is
+    /// laid with, the lengths rising from zero.
+    lengths: Vec<f64>,
+    shares: Vec<f64>,
+    /// The curve's slope at each point.
+    slopes: Vec<f64>,
 }
 
 /// The patterns of straight lines (`supported_patterns` in `_needSAFC`).
@@ -75,6 +81,13 @@ impl SmallArea {
         let Some(lines) = settings.texts(MODEL).filter(|lines| !lines.is_empty()) else {
             return Ok(None);
         };
+        // A model with nothing in it asks for none.
+        if lines
+            .iter()
+            .all(|line| line.replace("\\n", "").replace("\\r", "").trim().is_empty())
+        {
+            return Ok(None);
+        }
         let bad = |found: &str, expected: &'static str| ConfigError::BadValue {
             key: MODEL.into(),
             found: found.to_owned(),
@@ -130,11 +143,8 @@ impl SmallArea {
         if lengths.len() < 2 {
             return Err(bad(&all, "at least two points"));
         }
-        let slopes = slopes(&lengths, &shares);
         Ok(Some(Self {
-            lengths,
-            shares,
-            slopes,
+            curve: ShareCurve::through(lengths, shares),
             top: straight(settings, "top_surface_pattern", true),
             bottom: straight(settings, "bottom_surface_pattern", true),
             solid: straight(settings, "internal_solid_infill_pattern", true),
@@ -155,7 +165,25 @@ impl SmallArea {
     }
 
     /// The share of its plastic a move `length` mm long is laid with
-    /// (`flow_comp_model`): all of it past the model's last length.
+    /// (`flow_comp_model`).
+    pub fn share(&self, length: f64) -> f64 {
+        self.curve.share(length)
+    }
+}
+
+impl ShareCurve {
+    /// Through two points or more, the lengths rising from zero and the
+    /// shares with them.
+    pub fn through(lengths: Vec<f64>, shares: Vec<f64>) -> Self {
+        let slopes = slopes(&lengths, &shares);
+        Self {
+            lengths,
+            shares,
+            slopes,
+        }
+    }
+
+    /// The share at a length: all of it past the last one.
     pub fn share(&self, length: f64) -> f64 {
         let last = self.lengths.len() - 1;
         if length == 0.0 || length > self.lengths[last] {
@@ -240,7 +268,16 @@ mod tests {
             .unwrap(),
             None
         );
-        // On with no model is off, as in the reference.
+        // On with no model is off, as in the reference, and one with
+        // nothing in it is none.
+        assert_eq!(
+            read(
+                r#"{"small_area_infill_flow_compensation": "1",
+                    "small_area_infill_flow_compensation_model": [""]}"#
+            )
+            .unwrap(),
+            None
+        );
         assert_eq!(
             read(
                 r#"{"small_area_infill_flow_compensation": "1",
@@ -266,8 +303,8 @@ mod tests {
         assert_eq!(SmallArea::read(&settings).unwrap(), None);
         settings.insert(FLAG, edge_config::Value::One("1".into()));
         let read = SmallArea::read(&settings).unwrap().unwrap();
-        assert_eq!(read.lengths, stock().lengths);
-        assert_eq!(read.shares, stock().shares);
+        assert_eq!(read.curve.lengths, stock().curve.lengths);
+        assert_eq!(read.curve.shares, stock().curve.shares);
     }
 
     #[test]

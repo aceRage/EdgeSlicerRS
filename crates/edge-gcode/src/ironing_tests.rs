@@ -39,6 +39,7 @@ fn wall(x: f64, y: f64, side: f64) -> ExtrusionLoop {
         is_hole: false,
         depth: 0,
         flow: flow(),
+        brick: Default::default(),
     }
 }
 

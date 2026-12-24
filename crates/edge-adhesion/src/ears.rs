@@ -28,6 +28,13 @@ pub struct Corners {
     pub detection_length: f64,
 }
 
+impl Ear {
+    /// What it covers.
+    pub fn pad(&self) -> ExPolygon {
+        pad(self)
+    }
+}
+
 /// A pad.
 pub(crate) fn pad(ear: &Ear) -> ExPolygon {
     let points = (0..SIDES).map(|side| {
@@ -49,7 +56,7 @@ impl Corners {
     /// The corners of `outline`, a ring taken anticlockwise: those that
     /// stick out of it, or into it when `inward` (the part's corners in a
     /// hole of it).
-    pub(crate) fn of(&self, outline: &ExPolygon, inward: bool) -> Vec<Point2> {
+    pub fn of(&self, outline: &ExPolygon, inward: bool) -> Vec<Point2> {
         let mut found = outline.contour.points.clone();
         if self.detection_length > 0.0 {
             let ring = ExPolygon {

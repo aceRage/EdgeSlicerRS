@@ -363,7 +363,7 @@ function settingsRow(book, name, option, label = null) {
     }
   });
   reset.addEventListener('click', () => commit(null));
-  const control = settingsControl(book, option, id, commit);
+  const control = FlowCurves.control(book, option, name, id, commit) || settingsControl(book, option, id, commit);
   const head = el('span', { className: 'opt-head' });
   // A filament's override: its tick box turns the filament's own value
   // on (starting from the value in force) and off ("nil").
@@ -1008,6 +1008,7 @@ async function putSettings(book, args) {
   // The lists' "* " follows what is now set over each preset.
   Presets.refreshMarks();
   await showStage();
+  window.EdgeGL.painter.settingsChanged();
   await refreshStrip();
 }
 

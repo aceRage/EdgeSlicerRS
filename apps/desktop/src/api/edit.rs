@@ -31,6 +31,9 @@ use super::{
     text, whole,
 };
 
+pub(super) mod ears;
+pub(super) mod primitives;
+
 /// The calls answered here.
 pub(super) const JSON: [&str; 15] = [
     "scene_edit",
@@ -1259,6 +1262,30 @@ impl Session {
                     ));
                 }
             }
+            "brim_ears" => {
+                model
+                    .set_brim_ears(bed, whole(args, "copy")?, &ears::ears_of(args)?)
+                    .map_err(failed)?;
+                outcome.name = ears::step_of(args)?.into();
+            }
+            "brim_ears_auto" => {
+                if ears::auto(model, bed, args)? == 0 {
+                    return Err("no corner of the first layer is that sharp".into());
+                }
+                outcome.name = "Auto generate brim ear".into();
+            }
+            "primitive_add" => {
+                let size = primitives::size_of(args)?;
+                outcome.made = model
+                    .add_primitive(
+                        bed,
+                        plate(args).or(shown),
+                        needed(args, "shape")?,
+                        size.as_deref(),
+                    )
+                    .map_err(failed)?;
+                outcome.name = "Add Primitive".into();
+            }
             "clone" => {
                 outcome.made = model
                     .clone_copies(bed, &ids(args, "copies")?, plate(args))
@@ -1479,7 +1506,8 @@ impl Session {
                     (None, Some(shape)) => {
                         outcome.name = "Add primitive".into();
                         let copy = args.get("copy").and_then(Value::as_u64);
-                        model.add_generic(bed, object, copy, kind, shape)
+                        let size = primitives::size_of(args)?;
+                        model.add_generic(bed, object, copy, kind, shape, size.as_deref())
                     }
                     (None, None) => return Err("path or shape was not given".into()),
                 };

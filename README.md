@@ -310,6 +310,16 @@ Working:
   object, its modifiers and negative parts too, and not above a vase's
   bottom. Deterministic across thread
   counts. Every 3MF in the reference repository slices with no open contours.
+  Where two parts of one object overlap, the later one has the overlap, or
+  with `enable_order_independent_overlap_carving` the one whose box holds
+  less, wherever it stands in the object (PrintObjectSlice.cpp
+  `slices_to_regions`): a block inside a plate and listed before it is then
+  printed, where it was lost. On such a part (`tools/make_fixture.py`,
+  `inside`, block and plate in two filaments) both slicers write 24
+  tool commands on the U1 with it and 4 without, and lay 287.8 mm of filament in
+  the outer walls with it and 74.4 without. With height ranges the
+  reference takes the box of what lies in the range; here it is the whole
+  part's.
 - Elephant foot compensation (`elefant_foot_compensation`, over
   `elefant_foot_compensation_layers`, the amount falling off evenly
   layer by layer): the first layers are printed smaller than modelled
@@ -633,11 +643,32 @@ Working:
   wall down each side gets one line down its middle, as wide as the
   part, laid as an outer wall; a fuzzy skin on the outer wall is on it
   too.
+- Brick layers (`offset_layers`): the walls an odd number in from the
+  outer one are laid half a layer above the layer they belong to and after
+  the flat ones, by part, with either wall generator, so that no joint
+  between layers goes through all the walls (`edge-engine/src/brick.rs`).
+  An object of fewer than four layers has none. The second layer's raised
+  walls are laid with half as much again, down to the flat first layer, and
+  those of the last layer but one at the layer's height with half, up to the
+  flat last one. That is what the reference has the two layers for, but it
+  raises the walls of the first and last layer as well: there the first
+  layer's hang half a layer above the bed and are filled under a second
+  time, and the last layer's stand half a layer out of the top, over a gap.
+  It counts a raft's layers in for the second layer and not for the last;
+  here the object's own are counted. An outer wall between the inner ones
+  is not had with it, as there. Walls that are not loops, down the middle
+  of thin parts, stay flat, where the reference raises some of them.
+  Contoured in height (`zaa_enabled`), a raised wall comes down to the same
+  surface as a flat one, and those of the two layers laid with more or less
+  are not contoured, as in the reference.
 - Which way round and in what order walls go: every wall
   counter-clockwise, round a hole as round the part, or all clockwise
   with `wall_direction` at `cw`; inner wall first, outer wall first, or
   the outer wall between the inner ones (`wall_sequence` at
-  `inner-outer-inner wall`, above the first layer); one wall more on
+  `inner-outer-inner wall`, above the first layer), and on the bed the
+  outer wall first, whatever that says, for an object with a brim outside
+  alone (`brim_type` at `outer_only`), so that the nozzle goes on inward
+  from it; one wall more on
   every other layer (`alternate_extra_wall`); and walls over a steep
   overhang turned about on every other layer (`overhang_reverse`, with
   its threshold and `overhang_reverse_internal_only`). A wall loop no
@@ -799,7 +830,8 @@ Working:
   plastic that falls with its length. The curve is given as points, a
   length in mm and a share (the reference's own: nothing at 0 mm, 44%
   at 0.2 mm, 76% at 0.8 mm, 92% at 3 mm, all of it from 10 mm), and
-  drawn through them so that it never overshoots between two. Each
+  drawn through them so that it never overshoots between two; the
+  desktop app edits it on a graph and in a table. Each
   move of a top surface, a bottom surface or solid fill inside the
   part is thinned by its own length, where that kind of fill is set to
   a pattern of straight lines (`rectilinear`, `alignedrectilinear`,
@@ -1411,16 +1443,24 @@ Known gap: typed settings (values are text until a stage needs them).
   20 degrees above. The heights are smoothed along the line (three
   points either side), a line that moves less than 10 µm all along is
   left flat, and points in line with the two before them in three
-  dimensions are dropped. The writer lays a contoured line point to
+  dimensions are dropped. With `zaa_max_segment_rate` the points put
+  between a line's own are first thinned, so that at its kind's speed
+  the printer is never given more moves a second than that. (On a
+  dome, 150 a second leaves 1787 moves of 4280 in the reference's file for
+  the U1 and 1773 of 4223 in this engine's, and 3106 of 10037 and 3100 of
+  9898 for the Centauri Carbon.) The writer lays a contoured line point to
   point with a height on every move and no arcs, leaves it unthinned,
   lays each move as much as the line is tall there (the mean of its
   two ends' heights; ironing keeps its flow) and, with
   `zaa_speed_scaling`, that much slower, never faster than the line's
   own speed nor slower than 10 mm/s, and held to the hot end's limit,
   a new speed only where the height has moved 5 % from the one that
-  set the last. With `zaa_dont_alternate_fill_direction` fill and
-  ironing keep one direction on every layer. A wall of changing width
-  is contoured as a whole loop, where the reference contours each of
+  set the last. On a layer slowed to cool those moves are slowed by
+  as much as its fastest other line is, down to `slow_down_min_speed`,
+  and so keep the speeds their heights ask for among themselves
+  (CoolingBuffer.cpp `zaa_proportional_factor`). With
+  `zaa_dont_alternate_fill_direction` fill and ironing keep one
+  direction on every layer. A wall of changing width is contoured as a whole loop, where the reference contours each of
   its pieces of one width by itself. As in the reference nothing is
   contoured with `spiral_mode` or `dithering_local_z_mode` on, and
   each says so. A contoured wall is closed with the seam gap and no
@@ -1939,8 +1979,8 @@ Known gap: typed settings (values are text until a stage needs them).
   reference's rule of thumb says each object needs from its height,
   footprint, material and print speed. `brim_ears` puts a pad at each
   sharp corner instead, `painted` one wherever the project has a brim ear
-  put by hand, whole in a hole too, where the reference cuts it to
-  `brim_width`. No brim is laid on the first layer of supports or rafts,
+  put by hand (the desktop app's "Brim Ears"), whole in a hole too, where
+  the reference cuts it to `brim_width`. No brim is laid on the first layer of supports or rafts,
   on ground the printer keeps clear or off the bed. An
   automatic brim is reckoned with the plate's speeds and for an object as
   a whole; the reference takes speeds set on the object, and each group of
@@ -2981,7 +3021,12 @@ the second layer (`M1003`, and Marlin 2's `M413` elsewhere, by
 (`scan_first_layer`, `M976`), a tool change on the tower framed as the
 tower writes it (`; CP TOOLCHANGE START`, the material, `M220 S100`,
 `; WIPE_TOWER_START` / `_END`, the filament's end G-code before the
-filament is pulled back). Every Marlin or RepRapFirmware printer is told
+filament is pulled back). On the other tower a change of filament puts the
+speed override set on the printer's screen aside and takes it up again
+after (`M220 B`, `M220 S100`, `M220 R`), so that ram and purge go at their
+own speeds, on Marlin printers and Snapmaker's U1, which can. Elsewhere the
+override is left alone, where the reference sets it to 100% at the first
+change for the rest of the print. Every Marlin or RepRapFirmware printer is told
 its limits before the start G-code (`M201`, `M203`, `M204`, `M205`,
 `emit_machine_limits_to_gcode`). Accelerations are said in the firmware's
 own words (GCodeWriter.cpp `set_acceleration_internal`; 2026-11-16):
@@ -3596,7 +3641,9 @@ supports painted on or off (Regions, below) and fuzzy skin painted on
 (Walls, below). Paint
 is read through one reader of the codes (`edge_mesh::selector::code`),
 and paint made with the desktop app's painting tools goes into the model
-(`Model::set_paint`) and is saved as the reference saves it.
+(`Model::set_paint`) and is saved as the reference saves it. The seams an
+aligned position would have can be painted on an object
+(`Sliced::planned_seams`, `seam_paint`), the app's "Auto-paint seam".
 
 Not done in G-code: seams put by Precise Seam parts (read as helpers,
 not printed, with a note). A template that needs a variable not
@@ -3920,6 +3967,14 @@ target/release/edge-parity part.3mf --each-choice --jobs 2
 target/release/edge-parity held.3mf --each-choice --jobs 2 \
   --settings support_style,support_base_pattern,support_interface_pattern
 ```
+
+`--each-number` is the same for what has a number: every width, speed,
+share, count and angle once, at a value well off the project's (half as
+much again, or six tenths where that is more than it takes; one that is off
+is turned on), and `--settings wall_loops=4,seam_gap=30%` tries the values
+given. Both also list the commands other than moves (temperatures, pressure
+advance, limits) that a change brings to one slicer's file and not to the
+other's.
 
 The first two batches, 2026-12-22, ten small parts with the U1's presets,
 250 cases: 221 the same. Mended since, which made it 227, and 226 with the
@@ -4461,6 +4516,17 @@ sixth lay their walls in the same order in both, with either
 generator; on the mushroom with `overhang_reverse`, a threshold of 0
 and the outer wall left alone, the inner wall of every odd layer is
 clockwise in both, and at the default threshold no wall is, in both.
+
+Brick layers, 2026-12-24 (`offset_layers`, four walls, layers of 0.2 mm
+from the bed up), on the 20 mm cube with the U1's and the Centauri
+Carbon's settings: every layer but the first lays the same walls at the
+same heights with the same plastic in both, layer 2 its two raised walls
+at +0.1 mm with 49.8 mm of filament a metre on the U1 where the flat one
+beside them has 33.2, layer 99 at its own height with 22.1, all between at
++0.1 with 33.2; 708.6 mm of filament in the inner walls in both on the U1
+and 687.6 on the Centauri Carbon. On the first layer the reference has the
+two raised walls at +0.1 and this engine on the bed. On the last
+both lay only the outer wall, the top surface taking the rest.
 
 The hole options, on a part made for them (`tools/make_fixture.py`,
 `holes`: a slab with round holes 2, 3, 5, 8 and 12 mm across, each in

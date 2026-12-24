@@ -115,6 +115,7 @@ mod tests {
             is_hole: false,
             depth: 0,
             flow: Flow::new(0.45, 0.2, 0.4).unwrap(),
+            brick: Default::default(),
         }
     }
 

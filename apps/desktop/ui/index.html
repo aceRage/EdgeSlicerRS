@@ -489,6 +489,22 @@
   </form>
 </dialog>
 
+<!-- A generic shape's dimensions, before it is added (shapes.js). -->
+<dialog id="shape-dialog" aria-labelledby="shape-title">
+  <form id="shape-form" method="dialog">
+    <h2 id="shape-title"></h2>
+    <div id="shape-sizes" class="shape-sizes"></div>
+    <p class="error" id="shape-error" role="alert" hidden></p>
+    <label class="tick" title="Changing one dimension changes the others in proportion."><input type="checkbox" id="shape-uniform"><span>Uniform scale</span></label>
+    <label class="tick" title="If enabled, these dimensions are used for this shape from now on, also when this dialog is not shown."><input type="checkbox" id="shape-keep"><span>Save these settings as default</span></label>
+    <label class="tick" title="If enabled, shapes are added at their default size without asking. The dialog can be turned back on in Preferences."><input type="checkbox" id="shape-quiet"><span>Don't show again</span></label>
+    <div class="row end">
+      <button type="submit" class="primary">OK</button>
+      <button type="button" id="shape-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="confirm">
   <form method="dialog">
     <h2 id="confirm-title"></h2>

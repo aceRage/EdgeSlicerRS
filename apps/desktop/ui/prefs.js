@@ -145,7 +145,12 @@ const Prefs = (() => {
       const box = el('input', { type: 'checkbox', checked: value === 'true' || value === '1' });
       // The theme's box shows the theme in force while none is kept.
       if (item.key === 'dark_color_mode' && value === '') box.checked = !EdgeTheme.light();
-      box.addEventListener('change', () => { shown[item.key] = box.checked ? 'true' : 'false'; draw(shown); });
+      box.addEventListener('change', async () => {
+        // One that brings a risk is asked about before it is turned on.
+        if (box.checked && item.ask) box.checked = await confirmBox(t(item.ask.title), t(item.ask.text), t('Confirm'), t('Cancel'));
+        shown[item.key] = box.checked ? 'true' : 'false';
+        draw(shown);
+      });
       return box;
     }
     if (item.kind === 'choice') {

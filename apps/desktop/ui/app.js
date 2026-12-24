@@ -100,6 +100,8 @@ const asking = {
   gcode: 'Save the G-code as (a full path)',
   gcode3mf: 'Save the sliced file as (a full path)',
   project: 'Save the project as (a full path)',
+  csv_open: 'Path of the CSV file of points',
+  csv_save: 'Export the points as (a full path)',
   cafile: 'Path of the CA certificate file (crt or pem)',
   stl: 'Export the STL as (a full path)',
   stl_folder: 'Path of the folder to export the STL files to',
@@ -1139,6 +1141,11 @@ const slicingNow = () => Boolean(state.project && state.project.status.state ===
 const heldBack = (plate) => {
   const held = state.held;
   return (held && held.project === activeId() && held.plates[plate]) || '';
+};
+// What is said of a plate that can be sliced all the same.
+const warnedOf = (plate) => {
+  const held = state.held;
+  return (held && held.project === activeId() && held.warned[plate]) || '';
 };
 async function refreshHeld() {
   const id = activeId();
@@ -2434,6 +2441,7 @@ window.EdgeGL.editor.init({
   tab: () => state.tab,
   settled: () => state.settled,
   held: heldBack,
+  warned: warnedOf,
   applied: editApplied,
   plate: (id) => attempt(() => selectPlate(id)),
 });

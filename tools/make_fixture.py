@@ -348,6 +348,9 @@ FILAMENTS = {"twotone": [1, 2], "twocomb": [1] + [2] * 7, "bands": [1, 2, 1, 2, 
 # degree threshold, with a support enforcer over that side.
 SHAPES["halfmod"] = [(125.5, 126, 0, 20, 20, 20), (135.5, 121, -1, 15, 30, 22)]
 SHAPES["twomod"] = SHAPES["halfmod"] + [(120.5, 121, -1, 30, 15, 22)]
+# A small block inside a plate and listed before it, as a STEP file may have
+# them: the plate, coming later, takes all of it unless the smaller carves.
+SHAPES["inside"] = [(130.5, 131, 0, 10, 10, 4), (120.5, 121, 0, 30, 30, 4)]
 SHAPES["rangecube"] = [(125.5, 126, 0, 20, 20, 20)]
 SHAPES["blocker"] = SHAPES["mushroom"] + [(110.5, 111, 0, 25, 50, 9.9)]
 # The same with the blocker, or an enforcer, reaching up through the cap.

@@ -47,6 +47,7 @@ fn skirt(x0: f64, y0: f64, x1: f64, y1: f64, role: Role) -> ExtrusionLoop {
         is_hole: false,
         depth: 0,
         flow: flow(),
+        brick: Default::default(),
     }
 }
 

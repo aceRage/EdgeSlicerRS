@@ -51,6 +51,44 @@ pub struct Judged {
     /// Stands for every command of the file, without its comments and
     /// progress reports: two files of one slicer with the same print the same.
     pub commands: u64,
+    /// Every line that is no move and no report of progress, once each:
+    /// temperatures, pressure advance, limits. How fast the fan turns goes by
+    /// how long a layer takes, and is judged by what it comes to.
+    pub others: BTreeSet<String>,
+}
+
+fn others(text: &str) -> BTreeSet<String> {
+    const MOVES: [&str; 11] = [
+        "G0", "G1", "G2", "G3", "G4", "G10", "G11", "G92", "M73", "M106", "M107",
+    ];
+    (text.lines())
+        .map(|line| line.split(';').next().unwrap_or("").trim())
+        .filter(|code| {
+            code.split_whitespace()
+                .next()
+                .is_some_and(|word| !MOVES.contains(&word))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What the reference's file says and this engine's does not, and the other
+/// way round, of the lines that a changed setting brought
+/// ([`Judged::others`]).
+pub fn told_otherwise(reference: &BTreeSet<String>, ours: &BTreeSet<String>) -> Option<Finding> {
+    let only = |a: &BTreeSet<String>, b: &BTreeSet<String>| -> String {
+        let lines: Vec<&str> = a.difference(b).map(String::as_str).collect();
+        match lines.len() {
+            0 => "nothing".into(),
+            1..=3 => lines.join(" | "),
+            more => format!("{} and {} more", lines[..2].join(" | "), more - 2),
+        }
+    };
+    (reference != ours).then(|| Finding {
+        what: "other commands".into(),
+        detail: format!("{} / {}", only(reference, ours), only(ours, reference)),
+        gap: 0.0,
+    })
 }
 
 /// See [`Judged::commands`]. "E.5" and "E0.50" are one number: the reference
@@ -78,6 +116,7 @@ impl Judged {
         Judged {
             print: parse(text, None),
             commands: commands(text),
+            others: others(text),
             seconds: limits.map(|limits| {
                 edge_time::estimate(text, &limits, edge_time::Model::Reference).seconds
             }),
@@ -353,6 +392,17 @@ mod tests {
             ("tool changes", -1.0)
         );
         assert_eq!(found[0].detail, "2 / 0");
+    }
+
+    #[test]
+    fn a_command_only_one_of_them_has_is_told() {
+        let of = |text: &str| Judged::new(text).others;
+        let base = of("G1 X1\nM104 S200\nM204 S500 ; walls\nM106 S20\n");
+        assert_eq!(base.len(), 2);
+        let (there, here) = (of("M104 S200\nM104 S210\n"), of("M104 S200\nM106 S9\n"));
+        assert_eq!(told_otherwise(&(&here - &base), &(&here - &base)), None);
+        let found = told_otherwise(&(&there - &base), &(&here - &base)).unwrap();
+        assert_eq!(found.detail, "M104 S210 / nothing");
     }
 
     #[test]

@@ -11,6 +11,53 @@ use crate::Names;
 /// What a person can do about a refusal; the reference says nothing of it.
 pub(crate) const WHAT_TO_DO: &str = "Choose another bed type, or another filament.";
 
+/// Those of `used`, filaments by number from 1, that have no temperature
+/// on the plate in use (`curr_bed_type`), where that says they are not for
+/// it: on a Bambu Lab printer, or one that takes several plates; and the
+/// setting that says so. A Bambu Lab printer is not sent such a print
+/// ([`crate::slice`] refuses it).
+pub fn unheated(settings: &Settings, used: &[usize]) -> Result<Unheated, ConfigError> {
+    let bambu = edge_gcode::PrintSettings::is_bambu(settings);
+    of_plate(settings, used, bambu)
+}
+
+/// What [`unheated`] finds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unheated {
+    /// The plate, by its name in the settings.
+    pub plate: String,
+    /// The setting of its temperature.
+    pub key: &'static str,
+    pub filaments: Vec<usize>,
+    /// Whether the print is refused for them.
+    pub refused: bool,
+}
+
+fn of_plate(settings: &Settings, used: &[usize], bambu: bool) -> Result<Unheated, ConfigError> {
+    if !bambu && settings.flag("support_multi_bed_types")? != Some(true) {
+        return Ok(Unheated::default());
+    }
+    let Some(plate) = settings.text("curr_bed_type") else {
+        return Ok(Unheated::default());
+    };
+    let Some(key) = crate::model::arrange::first_layer_bed_key(plate)
+        .and_then(|first| first.strip_suffix("_initial_layer"))
+    else {
+        return Ok(Unheated::default());
+    };
+    let heats = settings.floats(key)?.unwrap_or_default();
+    let of = |filament: usize| *heats.get(filament.wrapping_sub(1)).or(heats.first())?;
+    let filaments: Vec<usize> = (used.iter().copied())
+        .filter(|filament| of(*filament).is_some_and(|heat| heat as i64 == 0))
+        .collect();
+    Ok(Unheated {
+        plate: plate.to_owned(),
+        key,
+        refused: bambu && !filaments.is_empty(),
+        filaments,
+    })
+}
+
 /// What is to be said of each of `used`, the filaments the plate prints in,
 /// that has no temperature on it. The reference refuses at the first; here
 /// each is named.
@@ -21,32 +68,21 @@ pub(crate) fn filaments(
     plate: usize,
     names: Names,
 ) -> Result<Vec<String>, ConfigError> {
-    if !bambu && settings.flag("support_multi_bed_types")? != Some(true) {
-        return Ok(Vec::new());
-    }
-    let Some(bed) = settings.text("curr_bed_type") else {
-        return Ok(Vec::new());
-    };
-    let Some(key) = crate::model::arrange::first_layer_bed_key(bed)
-        .and_then(|first| first.strip_suffix("_initial_layer"))
-    else {
-        return Ok(Vec::new());
-    };
-    let heats = settings.floats(key)?.unwrap_or_default();
-    let of = |filament: usize| *heats.get(filament.wrapping_sub(1)).or(heats.first())?;
+    let found = of_plate(settings, used, bambu)?;
     let presets = settings.texts("filament_settings_id");
     let preset = |filament: usize| {
         let name = presets?.get(filament.wrapping_sub(1))?;
         (!name.is_empty()).then(|| format!(" ({name})"))
     };
-    Ok((used.iter())
-        .filter(|filament| of(**filament).is_some_and(|heat| heat as i64 == 0))
+    Ok((found.filaments.iter())
         .map(|filament| {
             format!(
-                "Plate {}: {bed} does not support filament {}{}: its {key} is 0.",
+                "Plate {}: {} does not support filament {}{}: its {} is 0.",
                 plate + 1,
+                found.plate,
                 names.of(*filament),
-                preset(*filament).unwrap_or_default()
+                preset(*filament).unwrap_or_default(),
+                found.key
             )
         })
         .collect())

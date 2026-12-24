@@ -1108,6 +1108,17 @@ fn parts_are_renamed_deleted_retyped_split_and_added() {
         "{said}"
     );
 
+    // Any other shape goes there too, in the size given.
+    let answer = edit(
+        &session,
+        json!({ "op": "part_add", "object": object, "kind": "support_blocker", "shape": "Disc", "size": [8, 1.5] }),
+    );
+    let disc = part_list(&answer["scene"])[2].clone();
+    assert_eq!(disc["name"], "Generic-Disc");
+    let across = numbers(&disc["box"][1]);
+    assert!((across[2] - 0.75).abs() < 1e-4, "{across:?}");
+    ask(&session, "undo", json!({}));
+
     // A part from a file of two shells: "Load Part", named after it.
     let answer = edit(
         &session,
@@ -2574,4 +2585,122 @@ fn a_plate_printed_by_object_is_checked_for_the_heads_clearance() {
         json!({ "op": "plate_settings", "plate": 1, "print_sequence": null }),
     );
     sliced(&session, project, Some(1));
+}
+
+/// The dimensions a shape is added in are asked for with those kept for it,
+/// and a shape stands on a plate as an object of its own.
+#[test]
+fn a_shape_is_added_to_a_plate_in_the_size_kept_for_it() {
+    let session = Arc::new(Session::new(None));
+    let none = session.call("primitive", &json!({ "shape": "Cone" }));
+    assert!(none.unwrap_err().contains("no printer"));
+    ask(
+        &session,
+        "project_open",
+        json!({ "path": reference("tests/mcbrim_test.3mf") }),
+    );
+    let cone = ask(&session, "primitive", json!({ "shape": "Cone" }));
+    assert_eq!(
+        cone["sizes"],
+        json!([{ "label": "Diameter", "size": 27.0 }, { "label": "Height", "size": 27.0 }])
+    );
+    assert_eq!(cone["ask"], true);
+    let refused = |args: Value| session.call("primitive_keep", &args).unwrap_err();
+    assert!(refused(json!({ "shape": "Cone", "size": [5, 0] })).contains("greater than zero"));
+    assert!(refused(json!({ "shape": "Cone", "size": [5] })).contains("greater than zero"));
+    ask(
+        &session,
+        "primitive_keep",
+        json!({ "shape": "Cone", "size": [12.5, 8] }),
+    );
+    let turned_off = json!({ "key": "enable_primitive_size_dialog", "value": "false" });
+    ask(&session, "preference_set", turned_off);
+    let cone = ask(&session, "primitive", json!({ "shape": "Cone" }));
+    assert_eq!(
+        (&cone["sizes"][0]["size"], &cone["ask"]),
+        (&json!(12.5), &json!(false))
+    );
+    // The ball's own is not touched by it.
+    let ball = ask(&session, "primitive", json!({ "shape": "Sphere" }));
+    assert_eq!(ball["sizes"][0]["size"], 27.0);
+
+    let before = ask(&session, "scene", json!({}))["objects"]
+        .as_array()
+        .unwrap()
+        .len();
+    let answer = edit(
+        &session,
+        json!({ "op": "primitive_add", "plate": 2, "shape": "Cone", "size": [12.5, 8] }),
+    );
+    assert_eq!(answer["done"], "Add Primitive");
+    let objects = answer["scene"]["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), before + 1);
+    assert_eq!(objects[before]["name"], "Cone");
+    let placings = answer["scene"]["placings"].as_array().unwrap();
+    let placed = placings.iter().find(|one| one["id"] == answer["made"][0]);
+    assert_eq!(placed.unwrap()["plate"], 2);
+}
+
+/// "Brim Ears": put on, found at the corners, told apart, taken back, and
+/// printed once the object's brim is "painted".
+#[test]
+fn brim_ears_are_put_on_a_copy_and_printed() {
+    let session = Arc::new(Session::new(None));
+    let project = whole(&ask(&session, "project_new", json!({})), "id").unwrap();
+    choose_presets(&session, project);
+    let made = edit(
+        &session,
+        json!({ "op": "primitive_add", "shape": "Cube", "size": [20, 20, 1] }),
+    );
+    let copy = made["made"][0].clone();
+    let ears = || ask(&session, "brim_ears", json!({ "copy": copy }));
+    let before = ears();
+    assert_eq!(
+        (&before["ears"], &before["painted"]),
+        (&json!([]), &json!(false))
+    );
+    // Eight first layer lines of the U1's process, 0.5 mm each.
+    assert_eq!(before["radius"], 4.0);
+
+    let auto = json!({ "op": "brim_ears_auto", "copy": copy, "max_angle": 125, "detection": 1, "radius": 4 });
+    let answer = edit(&session, auto.clone());
+    assert_eq!(answer["done"], "Auto generate brim ear");
+    assert_eq!(ears()["ears"].as_array().unwrap().len(), 4);
+    let mut sharper = auto;
+    sharper["max_angle"] = json!(45);
+    assert!(refused(&session, "scene_edit", sharper).contains("no corner"));
+
+    // One of them kept, and one far off that touches nothing.
+    let first = ears()["ears"][0].clone();
+    let far = json!([first[0].as_f64().unwrap() - 50.0, first[1], 3]);
+    let put =
+        json!({ "op": "brim_ears", "copy": copy, "ears": [first, far], "name": "Add brim ear" });
+    assert_eq!(edit(&session, put.clone())["done"], "Add brim ear");
+    assert_eq!(ears()["apart"], json!([1]));
+    let mut unnamed = put.clone();
+    unnamed["name"] = json!("Move support point");
+    assert!(refused(&session, "scene_edit", unnamed).contains("not a step"));
+    let mut wide = put;
+    wide["ears"][0][2] = json!(200);
+    assert!(refused(&session, "scene_edit", wide).contains("radius"));
+    ask(&session, "undo", json!({}));
+    assert_eq!(ears()["ears"].as_array().unwrap().len(), 4);
+
+    let brim = |session: &Arc<Session>| {
+        sliced(session, project, Some(1));
+        let out = tempfile::tempdir().unwrap();
+        let path = out.path().join("ears.gcode");
+        ask(session, "export", json!({ "path": path }));
+        std::fs::read_to_string(path).unwrap().contains("TYPE:Brim")
+    };
+    let object = ears()["object"].clone();
+    edit(
+        &session,
+        json!({ "op": "item_set", "object": object, "key": "brim_type", "value": "painted" }),
+    );
+    assert_eq!(ears()["painted"], true);
+    assert!(brim(&session));
+    let gone = json!({ "op": "brim_ears", "copy": copy, "ears": [], "name": "Delete brim ear" });
+    edit(&session, gone);
+    assert!(!brim(&session));
 }

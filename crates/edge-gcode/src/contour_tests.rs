@@ -62,6 +62,7 @@ fn contoured() -> (ExtrusionPath, Arc<Profile>, ExtrusionLoop, Arc<Profile>) {
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,
+        brick: Default::default(),
     };
     let wall_heights = vec![-0.05; round.len()];
     (
@@ -219,6 +220,24 @@ fn a_thinner_move_goes_slower_with_speed_scaling() {
     // Flat, the line goes at its own speed.
     let plain = moves(&written(&settings(), false), "Top surface");
     assert!(plain.iter().all(|m| m.4 == 6000.0), "{plain:?}");
+}
+
+#[test]
+fn a_layer_slowed_to_cool_keeps_a_thinner_move_as_much_slower() {
+    let free = moves(&written(&settings(), true), "Top surface");
+    let cooled = PrintSettings {
+        slow_down_for_layer_cooling: true,
+        slow_down_layer_time: 4.0,
+        slow_down_min_speed: 2.0,
+        ..settings()
+    };
+    let slowed = moves(&written(&cooled, true), "Top surface");
+    let shares: Vec<f64> = free.iter().zip(&slowed).map(|(f, s)| s.4 / f.4).collect();
+    let (least, most) = (shares.iter()).fold((f64::MAX, 0.0_f64), |(least, most), share| {
+        (least.min(*share), most.max(*share))
+    });
+    assert!(shares.len() == free.len() && free.len() > 4);
+    assert!(most < 0.5 && most - least < 0.01, "{shares:?}");
 }
 
 #[test]

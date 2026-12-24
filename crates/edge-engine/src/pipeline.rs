@@ -1838,6 +1838,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             closing_radius: scaled(closing_radius),
             mode: edge_slice::SlicingMode::from_name(mode)
                 .ok_or_else(|| format!("slicing_mode {mode:?} is not known"))?,
+            smaller_carves: (plate_settings.flag("enable_order_independent_overlap_carving")?)
+                .unwrap_or(false),
         };
         let middles: Vec<(Point2, Point2, Point2)> = (places.iter())
             .filter_map(|place| middles.get(*place).copied())
@@ -4805,6 +4807,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &sublayers,
             &thick,
         );
+        // Every other wall half a layer up, by each region's own setting.
+        crate::brick::raise(
+            &(keys.iter())
+                .map(|key| (regions.own(*key)).map_or(plate_settings, |own| &*own.settings))
+                .collect::<Vec<_>>(),
+            bodies,
+            &planes,
+            &mut walls_by,
+        )?;
         // Z contouring: every layer's walls, top surfaces and ironing laid
         // at the height of the model's surface under them.
         let contours = match &zaa.zaa {
@@ -7280,6 +7291,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     plate_facts.labels = object_labels(&meshes, &instance_labels, &lifts, &settings)?;
     plate_facts.brim_flow = brim_flows(&labelled, &own, &settings)?;
+    plate_facts.outer_first = outer_walls_first(&labelled, &own, &settings)?;
     plate_facts.tower_at = Some(Point2::from_mm(tower_settings.x, tower_settings.y));
     plate_facts.nozzles = nozzles;
     plate_facts.named = Some((plate + 1, plate_name));
@@ -8034,6 +8046,7 @@ fn plate_facts(
     Ok(edge_gcode::Plate {
         labels: Vec::new(),
         brim_flow: Vec::new(),
+        outer_first: Vec::new(),
         tower_at: None,
         by_object: Vec::new(),
         nozzles: None,
@@ -8141,6 +8154,34 @@ fn brim_flows(
     Ok(match flows.iter().all(|flow| *flow == plate) {
         true => Vec::new(),
         false => flows,
+    })
+}
+
+/// Which copies lay their outer walls first on the bed, by label as
+/// [`brim_flows`] has them: those with a brim outside alone, so that the
+/// nozzle goes on inward from it, whatever `wall_sequence` says
+/// (PerimeterGenerator.cpp `brim_puts_outer_walls_first`). Empty where none
+/// does.
+fn outer_walls_first(
+    labelled: &[usize],
+    own: &[crate::OwnObject],
+    settings: &Settings,
+) -> Result<Vec<bool>, Failure> {
+    let first = |settings: &Settings| -> Result<bool, Failure> {
+        Ok(settings.text("brim_type") == Some("outer_only")
+            && settings.float("brim_width")?.unwrap_or(0.0) > 0.0)
+    };
+    let plate = first(settings)?;
+    let firsts = (labelled.iter())
+        .map(|at| {
+            (own.iter().find(|own| own.object == *at))
+                .and_then(|own| crate::regions::object_brim(settings, own))
+                .map_or(Ok(plate), |theirs| first(&theirs))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match firsts.contains(&true) {
+        true => firsts,
+        false => Vec::new(),
     })
 }
 
@@ -8540,6 +8581,49 @@ impl Sliced {
     /// The same, with what the filament and the printer's time cost left
     /// out unless `prices` (Print.cpp `set_gcode_filament_prices`).
     pub fn gcode_with(&self, produced_at: &str, prices: bool) -> Result<Gcode, Failure> {
+        // Whole or not at all: a file cut short by an error must never be
+        // left where it could be sent to a printer.
+        let mut text = Vec::new();
+        let (summary, timings) = self.laid_out(produced_at, prices, |laid| {
+            self.seams.scene(
+                laid.printed,
+                laid.part_joints,
+                self.measured.as_ref(),
+                |scene| {
+                    Ok(edge_gcode::write_timed(
+                        &mut text,
+                        laid.plan,
+                        laid.slices,
+                        scene,
+                        laid.contours,
+                        &self.codes,
+                        laid.prints,
+                        laid.region_prints,
+                        laid.spiral,
+                    )?)
+                },
+            )
+        })?;
+        let names = crate::Names::new(self.tools.as_deref());
+        let softened = crate::plate_warnings::softened(&self.settings, &self.used, &text, names);
+        let vibrates = summary.vibrates.patterns().next().is_some();
+        Ok(Gcode {
+            warnings: (softened.into_iter())
+                .chain(vibrates.then_some(crate::warnings::Warning::Vibrates(summary.vibrates)))
+                .collect(),
+            text,
+            summary,
+            timings,
+        })
+    }
+
+    /// Hands `then` everything the file is written from.
+    fn laid_out<R>(
+        &self,
+        produced_at: &str,
+        prices: bool,
+        then: impl FnOnce(&Laid<'_, '_>) -> Result<R, Failure>,
+    ) -> Result<R, Failure> {
         // A list of pictures that can't be read stops the file, as in the
         // reference.
         self.pictures_wanted()?;
@@ -9101,9 +9185,6 @@ impl Sliced {
                 outer_width: walls.outer.width,
             });
         }
-        // Whole or not at all: a file cut short by an error must never be
-        // left where it could be sent to a printer.
-        let mut text = Vec::new();
         // What seams are placed by beside the walls: each layer's
         // outline, as it is under the layer above, and the objects.
         let mut printed: Vec<&[ExPolygon]> = Vec::new();
@@ -9123,33 +9204,77 @@ impl Sliced {
         };
         let contours = edge_gcode::Contours { layers: &profiles };
         let part_joints = (self.settings.flag("seam_prefer_part_joints")?).unwrap_or(true);
-        let (summary, timings) =
-            self.seams
-                .scene(&printed, part_joints, self.measured.as_ref(), |scene| {
-                    edge_gcode::write_timed(
-                        &mut text,
-                        &plan,
-                        &slices,
-                        scene,
-                        &contours,
-                        &self.codes,
-                        &prints,
-                        &region_prints,
-                        &spiral,
-                    )
-                })?;
-        let names = crate::Names::new(self.tools.as_deref());
-        let softened = crate::plate_warnings::softened(&self.settings, &self.used, &text, names);
-        let vibrates = summary.vibrates.patterns().next().is_some();
-        Ok(Gcode {
-            warnings: (softened.into_iter())
-                .chain(vibrates.then_some(crate::warnings::Warning::Vibrates(summary.vibrates)))
-                .collect(),
-            text,
-            summary,
-            timings,
+        then(&Laid {
+            plan: &plan,
+            slices: &slices,
+            printed: &printed,
+            part_joints,
+            contours: &contours,
+            prints: &prints,
+            region_prints: &region_prints,
+            spiral: &spiral,
         })
     }
+
+    /// Where the seams of the outer walls of an object would go with
+    /// another setup than it was sliced with: `object` is its place among
+    /// the plate's labels ([`crate::Loaded::labels`]). What is painted on
+    /// it counts where `painted` says so. The places are where the object
+    /// stands on its plate, as its meshes have it ([`crate::Loaded`]).
+    pub fn planned_seams(
+        &self,
+        object: usize,
+        setup: edge_gcode::Seam,
+        part_joints: bool,
+        painted: bool,
+    ) -> Result<Vec<Vec<edge_gcode::PlannedSeam>>, Failure> {
+        let Some(&(_, _, centre)) = self.seams.frames.get(object) else {
+            return Ok(Vec::new());
+        };
+        let mut layers = self.laid_out("", false, |laid| {
+            Ok(self
+                .seams
+                .scene(laid.printed, laid.part_joints, None, |scene| {
+                    let mut objects = scene.objects.to_vec();
+                    objects[object].seam = Some(setup);
+                    objects[object].part_joints = Some(part_joints);
+                    if !painted {
+                        objects[object].enforcers = &[];
+                        objects[object].blockers = &[];
+                    }
+                    let scene = edge_gcode::SeamScene {
+                        objects: &objects,
+                        ..*scene
+                    };
+                    edge_gcode::planned_seams(laid.plan, &scene, laid.contours, laid.prints, object)
+                }))
+        })?;
+        let lift = self.seams.lifts.get(object).copied().unwrap_or(0.0);
+        let middle = [
+            unscaled(centre.x),
+            unscaled(centre.y),
+            self.seams.floor - lift,
+        ];
+        for seam in layers.iter_mut().flatten() {
+            for (at, by) in seam.position.iter_mut().zip(middle) {
+                *at = (f64::from(*at) + by) as f32;
+            }
+        }
+        Ok(layers)
+    }
+}
+
+/// What a file is written from, all worked out ([`Sliced::laid_out`]).
+struct Laid<'a, 'b> {
+    plan: &'a [edge_gcode::Layer<'b>],
+    slices: &'a [edge_gcode::Slices<'b>],
+    /// Each layer's outline, as it is under the layer above.
+    printed: &'a [&'a [ExPolygon]],
+    part_joints: bool,
+    contours: &'a edge_gcode::Contours<'b>,
+    prints: &'a [PrintSettings],
+    region_prints: &'a [PrintSettings],
+    spiral: &'a [bool],
 }
 
 /// Each of the plate's objects by its name, with what it sets for itself; a
@@ -10260,6 +10385,7 @@ mod tests {
                 is_hole: false,
                 depth: 0,
                 flow: edge_extrusion::Flow::new(0.5, 0.2, 0.4).unwrap(),
+                brick: Default::default(),
             };
             laid_round(&bounds, &grounds, &line)
         };

@@ -268,6 +268,10 @@ pub struct Making {
     /// zero leaves them open.
     pub closing_radius: Coord,
     pub mode: SlicingMode,
+    /// Of two parts of one object that overlap, the smaller has the
+    /// overlap, whichever comes first in the object
+    /// (`enable_order_independent_overlap_carving`); off, the later.
+    pub smaller_carves: bool,
 }
 
 impl From<Coord> for Making {
@@ -275,6 +279,7 @@ impl From<Coord> for Making {
         Self {
             closing_radius,
             mode: SlicingMode::Regular,
+            smaller_carves: false,
         }
     }
 }
@@ -291,6 +296,19 @@ pub struct Body<'a> {
     /// frame ([`slice_cut`]): cut instead of `solid` and `negative` when
     /// given.
     pub cut: Option<(&'a SlicingMesh, Option<&'a SlicingMesh>)>,
+}
+
+impl Body<'_> {
+    /// How much the box round the solid holds, in mm³, in the frame it is
+    /// cut in (PrintApply.cpp, `VolumeRegion::bbox`).
+    fn box_volume(&self) -> f64 {
+        let mesh = self.cut.map_or(self.solid, |(cut, _)| &cut.mesh);
+        mesh.bounds().map_or(0.0, |(min, max)| {
+            (0..3)
+                .map(|axis| f64::from(max[axis]) - f64::from(min[axis]))
+                .product()
+        })
+    }
 }
 
 /// One layer's material as regions with holes, ready for perimeters.
@@ -369,6 +387,7 @@ pub fn slice_regions_by_object(
     let Making {
         closing_radius,
         mode,
+        smaller_carves,
     } = making.into();
     let settle = |layers: &mut [Layer]| {
         (layers.par_iter_mut()).try_for_each(|layer| mode.settle(&mut layer.polygons))
@@ -441,6 +460,12 @@ pub fn slice_regions_by_object(
     let several = bodies
         .iter()
         .any(|body| body.filament != bodies[0].filament);
+    // How much each part's box holds, by which one carves the other;
+    // nothing where the later one does.
+    let sizes: Vec<f64> = match smaller_carves {
+        true => bodies.iter().map(Body::box_volume).collect(),
+        false => vec![0.0; bodies.len()],
+    };
     planes
         .par_iter()
         .enumerate()
@@ -451,7 +476,9 @@ pub fn slice_regions_by_object(
             let mut cut_by_filament: Vec<(usize, Vec<ExPolygon>)> = Vec::new();
             for (_, members) in &groups {
                 let object = object_layer(
-                    members.iter().map(|&at| (&bodies[at], &sliced[at])),
+                    members
+                        .iter()
+                        .map(|&at| (&bodies[at], &sliced[at], sizes[at])),
                     index,
                     several,
                     closing_radius,
@@ -543,15 +570,15 @@ fn extent(regions: &[ExPolygon]) -> Option<[Coord; 4]> {
 /// itself, its negative volume closed and simplified the same way and
 /// taken out of it (PrintObjectSlice.cpp `slice_volumes_inner`). Where two
 /// parts overlap, the later one has the overlap: it carves every earlier
-/// one (`slices_to_regions`, with `enable_order_independent_overlap_carving`
-/// off, which is all this engine follows). The parts of one region are
-/// then put together by [`PARTS_MERGE`], and the regions into the layer's
+/// one (`slices_to_regions`), or with [`Making::smaller_carves`] the one of the
+/// smaller size given has it, the later of two alike. The parts of one
+/// region are then put together by [`PARTS_MERGE`], and the regions into the layer's
 /// outline by [`SAFETY_OFFSET`]. Nothing joins two parts that stand apart:
 /// a crack between them stays, of one filament or of two (the reference
 /// keeps two parts 0.05 mm apart as two outlines, measured), and neither
 /// region reaches into what closing would have filled between them.
 fn object_layer<'a, 'b: 'a>(
-    members: impl Iterator<Item = (&'a Body<'b>, &'a (Vec<Layer>, Option<&'a Vec<Layer>>))>,
+    members: impl Iterator<Item = (&'a Body<'b>, &'a (Vec<Layer>, Option<&'a Vec<Layer>>), f64)>,
     index: usize,
     several: bool,
     closing_radius: Coord,
@@ -560,10 +587,12 @@ fn object_layer<'a, 'b: 'a>(
     let mut open_chains = 0;
     // Each part's material in the object's order, with its region.
     let mut parts: Vec<(usize, Vec<ExPolygon>)> = Vec::new();
+    let mut sizes: Vec<f64> = Vec::new();
     // Negative volumes already closed, by the cut they came from: an
     // object's parts all carry the same one.
     let mut negatives: Vec<(&Layer, Vec<ExPolygon>)> = Vec::new();
-    for (body, (solid, negative)) in members {
+    for (body, (solid, negative), size) in members {
+        sizes.push(size);
         let solid = &solid[index];
         open_chains += solid.open_chains;
         let mut mine = closed_part(&solid.polygons, closing_radius, simplify)?;
@@ -584,7 +613,9 @@ fn object_layer<'a, 'b: 'a>(
         }
         parts.push((body.filament, mine));
     }
-    // A later part carves every earlier one it meets.
+    // A later part carves every earlier one it meets, or is carved by it
+    // where it is the larger (PrintObjectSlice.cpp `slices_to_regions`,
+    // `current_carves`).
     if parts.len() > 1 {
         let boxes: Vec<Option<[Coord; 4]>> = parts.iter().map(|(_, own)| extent(own)).collect();
         for later in 1..parts.len() {
@@ -592,11 +623,17 @@ fn object_layer<'a, 'b: 'a>(
                 continue;
             };
             let (earlier, rest) = parts.split_at_mut(later);
+            let new = &mut rest[0].1;
             for (at, (_, own)) in earlier.iter_mut().enumerate() {
                 let meets = boxes[at]
                     .is_some_and(|[a0, b0, a1, b1]| !(a1 < x0 || a0 > x1 || b1 < y0 || b0 > y1));
-                if meets && !own.is_empty() {
-                    *own = edge_clip::difference(own, &rest[0].1)?;
+                if !meets || own.is_empty() || new.is_empty() {
+                    continue;
+                }
+                if sizes[later] <= sizes[at] {
+                    *own = edge_clip::difference(own, new)?;
+                } else {
+                    *new = edge_clip::difference(new, own)?;
                 }
             }
         }
@@ -1100,6 +1137,7 @@ mod tests {
             let making = Making {
                 closing_radius: 49_000,
                 mode,
+                smaller_carves: false,
             };
             (slice_regions_vase(&[body], &[1.0, 2.0], making, vase)
                 .unwrap()
@@ -1454,6 +1492,37 @@ mod filament_tests {
             );
             assert_eq!((low, high), (10.0 * at as f64, 10.0 * (at + 1) as f64));
         }
+    }
+
+    #[test]
+    fn the_smaller_part_has_the_overlap_wherever_it_stands_if_asked() {
+        // A small block inside a plate, listed before it and after it
+        // (`enable_order_independent_overlap_carving`).
+        let plate = block([0.0; 3], [20.0, 20.0, 10.0]);
+        let small = block([5.0, 5.0, 0.0], [10.0, 10.0, 10.0]);
+        let areas = |first: &Mesh, second: &Mesh, smaller_carves| {
+            let bodies = [(first, 1), (second, 2)].map(|(solid, filament)| Body {
+                solid,
+                negative: None,
+                filament,
+                cut: None,
+            });
+            let making = Making {
+                smaller_carves,
+                ..Making::default()
+            };
+            let layers = slice_regions(&bodies, &[5.0], making).unwrap();
+            (layers[0].by_filament.iter())
+                .map(|(filament, own)| (*filament, area(own).round() as i64))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(areas(&plate, &small, true), [(1, 375), (2, 25)]);
+        assert_eq!(areas(&small, &plate, true), [(1, 25), (2, 375)]);
+        // The later one otherwise, which leaves nothing of the small one.
+        assert_eq!(areas(&plate, &small, false), [(1, 375), (2, 25)]);
+        assert_eq!(areas(&small, &plate, false), [(2, 400)]);
+        // Of two alike the later one still.
+        assert_eq!(areas(&plate, &plate, true), [(2, 400)]);
     }
 
     #[test]
