@@ -3153,6 +3153,20 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 Ok(anchoring)
             })
             .collect::<Result<_, Failure>>()?;
+        // The faces of all regions of an object make the shells of each,
+        // unless each is a shell of its own.
+        let faces_of: Vec<Vec<edge_infill::Faces>> = (0..used.len())
+            .into_par_iter()
+            .map(|slot| {
+                if interfaces || mates_of[slot].len() < 2 || rim_loops[slot].is_some() {
+                    return Ok(Vec::new());
+                }
+                let slices: Vec<&[ExPolygon]> =
+                    (0..layers.len()).map(|index| share(slot, index)).collect();
+                let over_support = over_support_of[slot].as_ref();
+                edge_infill::shell_faces(&slices, &shelled, &shells_of[slot], over_support)
+            })
+            .collect::<Result<_, edge_clip::ClipError>>()?;
         // Filament by filament side by side, each over its layers.
         type Classified = (Vec<Vec<ExPolygon>>, Vec<Vec<Surface>>);
         let classified: Vec<Classified> = inside_by
@@ -3185,6 +3199,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let sheltered =
                     edge_infill::internal(&slices, &shelled, shells, over_support.as_ref())
                         .map_err(|e| e.to_string())?;
+                let beside: Vec<&[edge_infill::Faces]> = (mates.iter())
+                    .filter(|slot| **slot != filament)
+                    .map(|slot| faces_of[*slot].as_slice())
+                    .filter(|faces| !faces.is_empty())
+                    .collect();
                 // Whatever the filament, a surface is a top or a bottom by
                 // what the whole part has above and below it.
                 let mut surfaces = edge_infill::classify_over(
@@ -3198,6 +3217,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     &thick,
                     shells,
                     over_support.as_ref(),
+                    &beside,
                 )
                 .map_err(|e| e.to_string())?;
                 // A vase is solid only in its bottom layers, the last of
