@@ -1838,8 +1838,8 @@ Known gap: typed settings (values are text until a stage needs them).
     but where the order is set: by the plate for ranges of layers
     (`other_layers_print_sequence`), or one for all of them with cyclic
     tool changes (`toolchange_ordering`). A filament such an order does
-    not name goes last; the reference leaves it out of the layer where a
-    range does not name it, and what it prints there is missing.
+    not name goes last; where a range does not name one, the reference
+    lays what it prints there in another filament.
     With a nozzle for each filament every order costs the tower the
     same, so which one comes out is a matter of how that solver breaks
     ties and of the order it is handed the tools in; both are ported as

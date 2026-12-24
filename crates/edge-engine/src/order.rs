@@ -262,9 +262,10 @@ impl Fixed {
     /// The order set for the `tools` of layer `layer` (from 0), if one is:
     /// that of the last range that holds the layer, or else the cyclic one.
     /// A tool the order does not name goes after those it does, the lowest
-    /// number first. The reference leaves such a tool out where a range does
-    /// not name it, and with it everything it prints on the layer
-    /// (`reorder_extruders_for_minimum_flush_volume`); that is not copied.
+    /// number first. The reference leaves such a tool out of the layer where a
+    /// range does not name it, and lays what it prints there in another
+    /// filament (`reorder_extruders_for_minimum_flush_volume`); that is not
+    /// copied.
     pub(crate) fn order(
         &self,
         layer: usize,
