@@ -2326,10 +2326,10 @@ Known gap: typed settings (values are text until a stage needs them).
     with `support_fast_purge_mode` (the A2L) the multiplier is
     `flush_multiplier_fast` and the flush temperature
     `filament_flush_temp_fast` (PrintConfig.cpp
-    `effective_flush_multiplier`); on two nozzles the multiplier is not,
-    and said. The new filament's temperature is set with `M104` and not
-    waited for: in the tower before the change, on the first layer and
-    wherever it differs from the last (`toolchange_Unload`), or after the
+    `effective_flush_multiplier`), on two nozzles each nozzle's own. The
+    new filament's temperature is set with `M104` and not waited for: in
+    the tower before the change, on the first layer and wherever it
+    differs from the last (`toolchange_Unload`), or after the
     change with no tower; a Bambu Lab printer's tower heats the nozzle
     back after its change G-code cooled it (`M104 T0 S220 N0`). The
     change G-code is given `max_layer_z` as the highest layer begun.
