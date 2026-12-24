@@ -3339,8 +3339,13 @@ cracks when it slices. The reference does not, so where paint makes
 both sides of a crack one filament it
 lays walls round the crack, a slit of two loops in the middle of a
 solid area. That is not copied; nor is the hair of solid infill it lays
-beside paint where another height of the object has more walls. Beam interlocking
-(`interlocking_beam`) is noted and not followed. Seams
+beside paint where another height of the object has more walls. With
+`interlocking_beam` two filaments of an object, parts, modifiers and
+painted colours alike, are keyed into each other where they touch by beams
+of each that cross layer by layer (`edge_slice::interlock`), away from the
+outside (`interlocking_boundary_avoidance`), as the whole process, or an
+object for itself, asks. Parts up to 0.1 mm apart count as touching, as the
+reference means it; as it counts, only those a ten-thousandth apart do. Seams
 painted on or off are followed (G-code, Seams, below), and so are
 supports painted on or off (Regions, below) and fuzzy skin painted on
 (Walls, below). Paint

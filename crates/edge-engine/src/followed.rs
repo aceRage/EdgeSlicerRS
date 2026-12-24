@@ -248,7 +248,7 @@ mod tests {
         }
         // Known to the reference, written into the file's list of
         // settings with every other, and asked for by nothing.
-        for key in ["hollow_interior", "interlocking_beam", "timelapse_type"] {
+        for key in ["hollow_interior", "timelapse_type"] {
             assert!(!plain.read.contains(key), "{key} was read");
         }
         // Nothing the block's settings ask for is left undone.
