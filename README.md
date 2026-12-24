@@ -1721,8 +1721,12 @@ Known gap: typed settings (values are text until a stage needs them).
     first cuts it where it hangs clear and thins each stretch; and a
     loop no wider than `resolution` is left as made, where the
     reference lays the two points left of it as a line out and back.
-- Skirt and brim: skirt loops around everything, up to the top of the
-  print as a wall against draughts with `draft_shield`; and a brim round
+- Skirt and brim: skirt loops around everything, or round each object
+  with `skirt_type` "perobject" (those whose skirts would meet, or a
+  prime tower in the way, have one together), as many as
+  `min_skirt_length` of filament asks for if that is more, and up to the
+  top of the print as a wall against draughts with `draft_shield`; and a
+  brim round
   each part, in its holes or both, of the width asked for or, with
   `brim_type` `auto_brim` (the default), round the outside as wide as the
   reference's rule of thumb says each object needs from its height,
@@ -1735,8 +1739,11 @@ Known gap: typed settings (values are text until a stage needs them).
   a whole; the reference takes speeds set on the object, and each group of
   parts that touch on the first layer by itself. A shield is laid in the gap over a raft
   too, where the reference's next line is as thick as gap and layer together.
-  It is refused when several copies are printed one by one, as the head
-  would have to pass over it.
+  One round everything is refused when several copies are printed one by
+  one, as the head would have to pass over it. The skirts of a layer are
+  laid at the start of the first filament that prints any of their objects
+  there, like the brims, where the reference lays each just before its
+  object. Refused still: a skirt round each object on nozzles of two sizes.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
@@ -3050,12 +3057,14 @@ taken up to the highest layer printed so far and across to the middle of
 the next copy's box, then `printing_by_object_gcode` and the first layer's
 temperatures; layers are numbered on through the copies, and first-layer
 speeds, fans and the second layer's temperatures go by each copy's own.
-The skirt goes with the first copy, each brim with its own. Vase mode
+A skirt round everything goes with the first copy, one round each copy
+with that copy and needs room between them (Print.cpp
+`object_skirt_offset`); each brim with its own. Vase mode
 prints several copies this way, each a vase. Several copies have no prime
 tower: the setting is turned off for the plate, as the reference turns it
 off (PrintConfig.cpp `normalize_fdm_2`, for copies of one object too since
 aceRage/EdgeSlicer#1075). Refused with it: smooth
-timelapse, calibration prints and per-object skirts; G-code set at layers is
+timelapse, calibration prints and copies whose own skirts would meet; G-code set at layers is
 left out with a note, as the reference leaves it out. Compared with the
 reference on two objects and three copies on a U1, a tall and a short
 object (the reference's order), two objects in two filaments, two vases,
