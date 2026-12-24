@@ -300,6 +300,12 @@ pub mod tower_marks {
     pub const PACE_START: &str = ";CLT_PACE_START\n";
     pub const PACE_END: &str = ";CLT_PACE_END\n";
     pub const LAST_LOOP: &str = ";CLT_CONDITIONING_LOOP\n";
+    /// How far down a scrape on the tower's side goes and what it comes up
+    /// to, and where the filament is pushed on again after it (WipeTower.cpp
+    /// `toolchange_side_scrape`; put in by GCode.cpp `append_tcr`).
+    pub const SCRAPE_LOW: &str = "[wipe_tower_scrape_z_low]";
+    pub const SCRAPE_TOP: &str = "[wipe_tower_scrape_z_top]";
+    pub const SCRAPED: &str = "[wipe_tower_deretract_gcode]\n";
 }
 
 impl ExtrusionPath {

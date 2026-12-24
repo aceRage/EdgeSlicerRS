@@ -433,6 +433,22 @@ fn filament_count(settings: &Settings) -> usize {
     long("filament_colour").max(long("filament_diameter"))
 }
 
+/// Print.cpp `is_BBL_printer`, as the command line sets it: the printer
+/// model's name, or failing that the preset's.
+fn is_bambu_printer(settings: &Settings) -> bool {
+    settings
+        .text("printer_model")
+        .filter(|model| !model.is_empty())
+        .or(settings.text("printer_settings_id"))
+        .is_some_and(|name| name.starts_with("Bambu Lab"))
+}
+
+/// Whether the tower is Bambu's (`wipe_tower_type` Type 1, and always on
+/// its printers).
+fn is_bambus(settings: &Settings) -> bool {
+    is_bambu_printer(settings) || settings.text("wipe_tower_type") == Some("type1")
+}
+
 impl TowerSettings {
     /// Reads what is present; anything absent keeps its default. The
     /// tower's place is kept per plate, and `plate` picks which.
@@ -477,14 +493,8 @@ impl TowerSettings {
             && !skip_sparse
             && settings.flag("wipe_tower_sparse_layers_combination")? == Some(true)
             && settings.text("timelapse_type") != Some("1");
-        // Print.cpp `is_BBL_printer`, as the command line sets it: the
-        // printer model's name, or failing that the preset's.
-        let bambu = settings
-            .text("printer_model")
-            .filter(|model| !model.is_empty())
-            .or(settings.text("printer_settings_id"))
-            .is_some_and(|name| name.starts_with("Bambu Lab"));
-        let bambu_tower = bambu || settings.text("wipe_tower_type") == Some("type1");
+        let bambu = is_bambu_printer(settings);
+        let bambu_tower = is_bambus(settings);
         let mut unsupported = Vec::new();
         if enabled
             && bambu_tower
@@ -1359,7 +1369,8 @@ pub struct Tower {
     /// ([`TowerSettings::time_loops`]).
     pub timed: bool,
     /// Where purges run in from outside it, beside its two sides and as far
-    /// as any can start ([`Interfaces`]): no brim or skirt is laid there.
+    /// as any can start ([`Interfaces`]), or the nozzle goes down round it to
+    /// scrape on its side: no brim or skirt is laid there.
     pub run_ins: Vec<Polygon>,
     /// The filaments primed along the front of the bed before the print
     /// ([`priming`]); set by the pipeline.

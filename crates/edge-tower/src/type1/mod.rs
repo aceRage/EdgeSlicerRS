@@ -12,12 +12,12 @@
 //! reference's tower writes its G-code.
 //!
 //! Refused: rack hotends counted as extruders (H3C), more than two
-//! nozzles or two of different sizes, the side scrape, sparse layers laid
-//! as one, and Edge's own tower interface options.
+//! nozzles or two of different sizes, sparse layers laid as one, and Edge's own tower interface options.
 
 mod gaps;
 mod lay;
 mod plan;
+mod scrape;
 mod settings;
 mod writer;
 
@@ -27,6 +27,8 @@ pub use plan::{
     PurgeEstimate, Ribs, auto_brim, estimate_brim_real_width, estimate_rib_tower_bbox_side,
     estimate_tower_blocks_depth, limit_depth, plan, rib_footprint_side,
 };
+pub use scrape::{ScrapeHeight, SideScrape};
 pub use settings::{
     Filament, PrimeVolumeMode, Settings, Wall, adhesiveness_category, interface_features_supported,
+    scrape_reach,
 };

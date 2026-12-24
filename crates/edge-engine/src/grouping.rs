@@ -88,7 +88,7 @@ fn machine(settings: &Settings) -> Result<Machine, Failure> {
         || (extruders == 1 && count_of(0) > 1)
     {
         return Err(
-            "a printer whose rack hotends count as extruders (H3C): grouping filaments onto \
+            "a printer whose rack hotends count as extruders (H3C, P3C): grouping filaments onto \
              them is not done yet; no G-code was written"
                 .into(),
         );

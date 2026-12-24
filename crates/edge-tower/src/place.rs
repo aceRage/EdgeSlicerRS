@@ -793,6 +793,8 @@ pub fn relocate(
     let Some((w, depth, brim)) = footprint(settings, tower, ground)? else {
         return Ok(None);
     };
+    // Nor may the nozzle leave the bed where it scrapes on its side.
+    let brim = brim.max(crate::type1::scrape_reach(settings)? as f32);
     let [bx0, by0, bx1, by1] = placement_box(settings, ground.bed)?.map(|value| value as f32);
     // How far it reaches each way from its corner, which it is turned about
     // (`wipe_tower_rotated_extents`), and where the corner may go to be
@@ -1265,6 +1267,30 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!((moved.y - 192.072).abs() < 1e-3, "{moved:?}");
+    }
+
+    #[test]
+    fn a_tower_the_nozzle_scrapes_on_stays_clear_of_the_beds_edge() {
+        let at = |brim: &str, more: &str| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "printer_model": "Bambu Lab A1",
+                    "wipe_tower_x": ["1.5"], "wipe_tower_y": ["100"],
+                    "filament_type": ["PLA", "PLA"], "nozzle_diameter": ["0.4"],
+                    "prime_tower_brim_width": "{brim}"{more}}}"#
+            ));
+            relocate(&settings, &tower, &ground(), || Ok(Vec::new()))
+                .unwrap()
+                .map(|moved| moved.x)
+        };
+        let scrape = r#", "prime_tower_side_scrape": "1""#;
+        assert_eq!(at("0", ""), None);
+        assert!(at("0", scrape).is_some_and(|x| x >= 2.2));
+        // The brim's room is the scrape's too.
+        assert_eq!(at("3", ""), at("3", scrape));
+        // The other tower has none.
+        let other = r#", "prime_tower_side_scrape": "1", "printer_model": "Snapmaker U1""#;
+        let other = Settings::from_json(&format!("{{{}}}", &other[2..])).unwrap();
+        assert_eq!(crate::type1::scrape_reach(&other).unwrap(), 0.0);
     }
 
     #[test]

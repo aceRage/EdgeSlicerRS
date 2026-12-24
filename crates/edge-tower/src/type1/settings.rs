@@ -204,7 +204,7 @@ pub struct Settings {
     pub mixed_extruders: bool,
     /// `prime_tower_side_scrape`: the nozzle scrapes on the tower's side
     /// before a purge (Bambu Studio 2.9.1's, set by the H3C's presets).
-    pub side_scrape: bool,
+    pub side_scrape: Option<super::SideScrape>,
     /// Any of Edge's own tower interface options is on
     /// (`wipe_tower_interface_temp`, `wipe_tower_interface_run_in` with the
     /// wall gap, `wipe_tower_interface_extra_prime`;
@@ -368,6 +368,34 @@ fn speed_factor_curve(text: &str) -> Option<Vec<f32>> {
                 .map(|value| (value as f32).clamp(0.01, 5.0))
         })
         .collect()
+}
+
+/// The side scrape, where it is on (`prime_tower_side_scrape`).
+pub fn side_scrape(config: &Config) -> Result<Option<super::SideScrape>, ConfigError> {
+    if config.flag("prime_tower_side_scrape")? != Some(true) {
+        return Ok(None);
+    }
+    let number = |key: &str, default: f64| -> Result<f32, ConfigError> {
+        Ok(config.float(key)?.unwrap_or(default) as f32)
+    };
+    Ok(Some(super::SideScrape {
+        left_right: config.text("prime_tower_side_scrape_face") == Some("left_right"),
+        length: number("prime_tower_side_scrape_length", 2.0)?,
+        height: number("prime_tower_side_scrape_height", 1.5)?,
+        speed: number("prime_tower_side_scrape_speed", 1400.0)? * 60.0,
+        wall_gap: number("prime_tower_side_scrape_wall_gap", 0.2)?,
+        spacing: number("prime_tower_side_scrape_point_spacing", 1.0)?,
+        along: number("prime_tower_side_scrape_along_length", 2.0)?,
+    }))
+}
+
+/// How far outside the tower's wall a scrape takes the nozzle, in mm; 0
+/// without one, or where the other tower is laid, which has none.
+pub fn scrape_reach(config: &Config) -> Result<f64, ConfigError> {
+    if !crate::is_bambus(config) {
+        return Ok(0.0);
+    }
+    Ok(side_scrape(config)?.map_or(0.0, |scrape| f64::from(scrape.reach())))
 }
 
 impl Settings {
@@ -766,7 +794,7 @@ impl Settings {
                 .collect(),
             interface_features,
             interface_cooldown: flag("enable_tower_interface_cooldown_during_tower", false)?,
-            side_scrape: flag("prime_tower_side_scrape", false)?,
+            side_scrape: side_scrape(config)?,
             mixed_extruders: flag("has_filament_switcher", false)?
                 && config
                     .texts("extruder_type")
