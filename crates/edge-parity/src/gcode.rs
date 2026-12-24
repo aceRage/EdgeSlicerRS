@@ -118,6 +118,8 @@ pub struct Print {
     /// Every nozzle and bed temperature set once layers have begun, with
     /// the layer it is set on, counting from 0.
     pub temperatures: Vec<(usize, String)>,
+    /// How many times another tool is taken once layers have begun.
+    pub tool_changes: usize,
 }
 
 impl Print {
@@ -142,6 +144,7 @@ impl Print {
 /// Parses a whole file. `keep_segments` names one layer (counting from 0)
 /// whose individual moves are kept.
 pub fn parse(text: &str, keep_segments: Option<usize>) -> Print {
+    let mut tool = String::new();
     let mut print = Print::default();
     let mut position = [0.0f64; 2];
     // Extrusion is absolute until M83 says otherwise.
@@ -236,6 +239,12 @@ pub fn parse(text: &str, keep_segments: Option<usize>) -> Print {
                         format!("{command} S{target:.0}{tool}"),
                     ));
                 }
+            }
+            _ if is_tool(command) => {
+                if tool != command && !print.layers.is_empty() {
+                    print.tool_changes += 1;
+                }
+                command.clone_into(&mut tool);
             }
             "M82" => relative_e = false,
             "M83" => relative_e = true,
@@ -366,6 +375,11 @@ pub fn parse(text: &str, keep_segments: Option<usize>) -> Print {
 
 /// The angle a circular move from `from` to `to` around `from + offset`
 /// turns through, in radians.
+/// `T0`, `T1` and so on; Bambu's own from `T255` up take no filament.
+fn is_tool(command: &str) -> bool {
+    (command.strip_prefix('T')).is_some_and(|n| n.parse().is_ok_and(|n: u32| n < 255))
+}
+
 fn arc_sweep(from: [f64; 2], to: [f64; 2], offset: [f64; 2], clockwise: bool) -> f64 {
     let centre = [from[0] + offset[0], from[1] + offset[1]];
     let angle = |p: [f64; 2]| (p[1] - centre[1]).atan2(p[0] - centre[0]);

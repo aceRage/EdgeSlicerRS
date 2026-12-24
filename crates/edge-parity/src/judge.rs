@@ -3,7 +3,10 @@
 //! elsewhere: what a batch of random settings is judged by (`random.rs`).
 //! The full account of one project is the ordinary report's (`main.rs`).
 
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    hash::{Hash as _, Hasher as _},
+};
 
 use crate::gcode::{How, Print, parse};
 
@@ -13,6 +16,29 @@ use crate::gcode::{How, Print, parse};
 pub struct Finding {
     pub what: String,
     pub detail: String,
+    /// How far this engine is off, as a share of the reference's; 0 for
+    /// what is no amount.
+    pub gap: f64,
+}
+
+/// How far apart an amount may be, as a share of the reference's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tolerance {
+    pub length: f64,
+    pub time: f64,
+}
+
+impl Tolerance {
+    /// For settings drawn at random, a few at a time.
+    pub const LOOSE: Self = Self {
+        length: 0.03,
+        time: 0.04,
+    };
+    /// For one setting's choices, each held against the same project.
+    pub const CLOSE: Self = Self {
+        length: 0.02,
+        time: 0.02,
+    };
 }
 
 /// Path shorter than this, in mm, is too little to judge a feature by.
@@ -22,6 +48,28 @@ const LITTLE: f64 = 100.0;
 pub struct Judged {
     print: Print,
     seconds: Option<f64>,
+    /// Stands for every command of the file, without its comments and
+    /// progress reports: two files of one slicer with the same print the same.
+    pub commands: u64,
+}
+
+/// See [`Judged::commands`]. "E.5" and "E0.50" are one number: the reference
+/// writes a smooth spiral with another formatter than the rest.
+fn commands(text: &str) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    for line in text.lines() {
+        let code = line.split(';').next().unwrap_or("").trim();
+        if !code.is_empty() && !code.starts_with("M73 ") {
+            for word in code.split_whitespace() {
+                let (letter, number) = word.split_at(word.chars().next().map_or(0, char::len_utf8));
+                match number.parse::<f64>() {
+                    Ok(number) => (letter, number.to_bits()).hash(&mut hasher),
+                    Err(_) => word.hash(&mut hasher),
+                }
+            }
+        }
+    }
+    hasher.finish()
 }
 
 impl Judged {
@@ -29,6 +77,7 @@ impl Judged {
         let limits = edge_time::Limits::from_gcode(text);
         Judged {
             print: parse(text, None),
+            commands: commands(text),
             seconds: limits.map(|limits| {
                 edge_time::estimate(text, &limits, edge_time::Model::Reference).seconds
             }),
@@ -37,9 +86,12 @@ impl Judged {
 }
 
 /// Everything `ours` differs from `reference` in.
-pub fn differences(reference: &Judged, ours: &Judged) -> Vec<Finding> {
+pub fn differences(reference: &Judged, ours: &Judged, within: Tolerance) -> Vec<Finding> {
     let mut found = Vec::new();
-    let mut say = |what: String, detail: String| found.push(Finding { what, detail });
+    let mut say = |what: String, detail: String, gap: f64| {
+        found.push(Finding { what, detail, gap });
+    };
+    let off = |r: f64, o: f64| if r == 0.0 { 1.0 } else { (o - r) / r.abs() };
     // Apart by more than a share of the reference's and more than a floor.
     let apart = |r: f64, o: f64, share: f64, floor: f64| {
         let gap = (r - o).abs();
@@ -50,13 +102,18 @@ pub fn differences(reference: &Judged, ours: &Judged) -> Vec<Finding> {
 
     let (r, o) = (reference.layers.len(), ours.layers.len());
     if r != o {
-        say("layer count".into(), format!("{r} / {o}"));
+        say(
+            "layer count".into(),
+            format!("{r} / {o}"),
+            off(r as f64, o as f64),
+        );
     } else if let Some((index, (r, o))) = (reference.layers.iter().zip(&ours.layers).enumerate())
         .find(|(_, (r, o))| (r.z - o.z).abs() > 2e-3)
     {
         say(
             "layer heights".into(),
             format!("layer {index} at {:.3} / {:.3} mm", r.z, o.z),
+            0.0,
         );
     }
 
@@ -65,6 +122,7 @@ pub fn differences(reference: &Judged, ours: &Judged) -> Vec<Finding> {
         say(
             "filament".into(),
             format!("{:.0} / {:.0} mm", r.filament_mm, o.filament_mm),
+            off(r.filament_mm, o.filament_mm),
         );
     }
     let all = r.length_mm;
@@ -74,8 +132,9 @@ pub fn differences(reference: &Judged, ours: &Judged) -> Vec<Finding> {
             features.get(name).map_or(0.0, |stat| stat.length_mm)
         };
         let (r, o) = (length(&rf), length(&of));
-        if apart(r, o, 0.03, LITTLE.max(0.003 * all)) {
-            say(format!("length of {name}"), format!("{r:.0} / {o:.0} mm"));
+        if apart(r, o, within.length, LITTLE.max(0.003 * all)) {
+            let detail = format!("{r:.0} / {o:.0} mm");
+            say(format!("length of {name}"), detail, off(r, o));
         }
     }
 
@@ -103,6 +162,7 @@ pub fn differences(reference: &Judged, ours: &Judged) -> Vec<Finding> {
                     say(
                         format!("{measure} of {name}{where_}"),
                         format!("{r:.digits$} / {o:.digits$} {unit}"),
+                        off(r, o),
                     );
                 }
             }
@@ -115,11 +175,18 @@ pub fn differences(reference: &Judged, ours: &Judged) -> Vec<Finding> {
         say(
             "travel".into(),
             format!("{:.0} / {:.0} mm", reference.travel_mm, ours.travel_mm),
+            off(reference.travel_mm, ours.travel_mm),
         );
     }
     let (r, o) = (reference.retractions, ours.retractions);
     if apart(r as f64, o as f64, 0.25, 20.0) {
-        say("retractions".into(), format!("{r} / {o}"));
+        let detail = format!("{r} / {o}");
+        say("retractions".into(), detail, off(r as f64, o as f64));
+    }
+    let (r, o) = (reference.tool_changes, ours.tool_changes);
+    if r != o {
+        let detail = format!("{r} / {o}");
+        say("tool changes".into(), detail, off(r as f64, o as f64));
     }
     if reference.temperatures != ours.temperatures {
         say(
@@ -129,12 +196,14 @@ pub fn differences(reference: &Judged, ours: &Judged) -> Vec<Finding> {
                 reference.temperatures.len(),
                 ours.temperatures.len()
             ),
+            0.0,
         );
     }
     if let (Some(r), Some(o)) = (rt, ot)
-        && apart(r, o, 0.04, 10.0)
+        && apart(r, o, within.time, 10.0)
     {
-        say("print time".into(), format!("{r:.0} / {o:.0} s"));
+        let detail = format!("{r:.0} / {o:.0} s");
+        say("print time".into(), detail, off(r, o));
     }
     found
 }
@@ -256,9 +325,34 @@ mod tests {
     fn a_print_does_not_differ_from_itself() {
         let text = print();
         assert_eq!(
-            differences(&Judged::new(&text), &Judged::new(&text)),
+            differences(&Judged::new(&text), &Judged::new(&text), Tolerance::CLOSE),
             Vec::new()
         );
+    }
+
+    #[test]
+    fn a_file_is_the_same_to_print_whatever_its_comments_say() {
+        let text = print();
+        let same = Judged::new(&format!("; made today\nM73 P1 R2\n{text}"));
+        assert_eq!(same.commands, Judged::new(&text).commands);
+        let written = Judged::new(&text.replace("E0.8", "E.80"));
+        assert_eq!(written.commands, Judged::new(&text).commands);
+        let other = Judged::new(&text.replacen("E0.8", "E0.81", 1));
+        assert_ne!(other.commands, Judged::new(&text).commands);
+    }
+
+    #[test]
+    fn tool_changes_are_counted_and_how_far_off_an_amount_is_is_said() {
+        let text = print();
+        let changed = text.replace(";Z:0.80", ";Z:0.80\nT1\nT255\nT1\nT0");
+        let (one, other) = (Judged::new(&changed), Judged::new(&text));
+        let found = differences(&one, &other, Tolerance::CLOSE);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            (found[0].what.as_str(), found[0].gap),
+            ("tool changes", -1.0)
+        );
+        assert_eq!(found[0].detail, "2 / 0");
     }
 
     #[test]
@@ -266,10 +360,10 @@ mod tests {
         let text = print();
         let right = Judged::new(&text);
         for (name, spoiled) in planted(&text) {
-            let found = differences(&right, &Judged::new(&spoiled));
+            let found = differences(&right, &Judged::new(&spoiled), Tolerance::LOOSE);
             assert!(!found.is_empty(), "{name} was not found");
         }
-        let speed = differences(&right, &Judged::new(&planted(&text)[2].1));
+        let speed = differences(&right, &Judged::new(&planted(&text)[2].1), Tolerance::LOOSE);
         assert!(speed.iter().any(|f| f.what == "speed of Outer wall"));
     }
 }

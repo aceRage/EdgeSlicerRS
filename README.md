@@ -3789,6 +3789,25 @@ cases over twelve settings named the first two and no setting that was
 right. The third was not named, because no draw put it above 3: a batch
 speaks only for the values it drew.
 
+`--each-choice` in place of `--random` draws nothing: each project is
+sliced once with every other choice of every setting that has choices, and
+with every switch turned, of the process, the filament and the printer
+alike. A setting with a number is not touched. It is for a choice that is
+read and then does nothing, or the wrong thing, for one of its values.
+Lengths and times count from 2 % on; what a project differs in already
+counts again where a choice moves it by 2 % more; and a choice that changes
+one slicer's commands and not the other's is listed whatever its size. What
+changes neither is listed too: that project does not show it, and it was
+not tried. So the part has to have what the setting is about:
+
+```bash
+python3 tools/make_fixture.py part.3mf u1.3mf sampler
+python3 tools/make_fixture.py held.3mf u1.3mf mushroom enable_support=1
+target/release/edge-parity part.3mf --each-choice --jobs 2
+target/release/edge-parity held.3mf --each-choice --jobs 2 \
+  --settings support_style,support_base_pattern,support_interface_pattern
+```
+
 The first two batches, 2026-12-22, ten small parts with the U1's presets,
 250 cases: 221 the same. Mended since, which made it 227, and 226 with the
 first of the two purposely different below:
