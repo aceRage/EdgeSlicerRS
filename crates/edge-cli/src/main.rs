@@ -187,6 +187,10 @@ struct SliceArgs {
     bed_type: Option<String>,
     #[command(flatten)]
     profiles: ProfilesArgs,
+    /// Slice an object with empty layers between those it prints, which is
+    /// refused otherwise.
+    #[arg(long)]
+    no_check: bool,
     /// Number of walls; overrides the presets and the 3MF's own settings.
     #[arg(long)]
     wall_loops: Option<usize>,
@@ -805,6 +809,14 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
     let slicing = Instant::now();
     let sliced = edge_engine::slice(job, &Unwatched)?;
     let slice_time = slicing.elapsed();
+    // The reference's command line writes nothing then either, unless it is
+    // told not to check (Snapmaker_Orca.cpp, `no_check`).
+    for empty in &sliced.empty_layers {
+        if !args.no_check {
+            return Err(empty.to_string().into());
+        }
+        eprintln!("warning: {empty}");
+    }
     let combining = Instant::now();
     let (min, max) = sliced.bounds;
     let (bodies, layers) = (&sliced.bodies, &sliced.layers);

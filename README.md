@@ -72,6 +72,7 @@ cargo run --release -p edge-cli -- orient reference/EdgeSlicer/resources/handy_m
 # A model or project saved as a project file the reference opens as its own: a 3MF keeps its own
 # settings, an STL is saved without any; --vendor/--machine/--process/--filament save it with presets.
 # What the file holds that would not be kept is listed and nothing is written, unless --accept-losses.
+# An object with empty layers between those it prints is refused, unless --no-check.
 # --timings says how long each stage of a slice took (on stdout, never in the G-code).
 cargo run --release -p edge-cli -- save model.stl --out model.3mf --vendor Snapmaker --machine "Snapmaker U1 (0.4 nozzle)" \
   --process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)" --filament "Snapmaker PLA @U1"
@@ -1731,6 +1732,20 @@ Known gap: typed settings (values are text until a stage needs them).
     first cuts it where it hangs clear and thins each stretch; and a
     loop no wider than `resolution` is left as made, where the
     reference lays the two points left of it as a line out and back.
+- Layers an object has nothing on (`crates/edge-engine/src/empty_layers.rs`,
+  for GCode.cpp `collect_layers_to_print`). An object that gets no line on
+  its first layer, nor a support or raft there, is refused in the app and on
+  the command line, with its name and, where it does touch the bed, how
+  narrow it is there and what helps. A foot thinner than a line, a cone's
+  tip, one eaten up by XY compensation or cut away by a negative part all do
+  it; a brim does not help; a part of an object above the bed, beside one
+  that stands on it, is no matter. A gap higher up is named with its heights:
+  the app slices the plate and shows it among what is wrong with the print,
+  the command line refuses it unless told `--no-check`. A gap of no more than
+  `support_top_z_distance`, in whole layers, passes, as there. Not as the
+  reference: a `raft_contact_distance` of more than a layer and no multiple
+  of one, as 0.3 at 0.2 mm, is printed, where it takes the raft's own gap for
+  a fault.
 - Skirt and brim: skirt loops around everything, up to the top of the
   print as a wall against draughts with `draft_shield`; and a brim round
   each part, in its holes or both, of the width asked for or, with

@@ -2400,6 +2400,13 @@ fn summary(done: &Done, plate: Option<u32>) -> Value {
         })
     };
     let mut problems: Vec<String> = Vec::new();
+    // The reference shows this over the preview and leaves it to the person.
+    problems.extend(
+        sliced
+            .empty_layers
+            .iter()
+            .map(|empty| empty.said_as(i18n::tr)),
+    );
     if print.machine_start_gcode.is_none() {
         problems.push(
             "No printer was chosen: the G-code has a generic start and end, and is only good for looking at."
