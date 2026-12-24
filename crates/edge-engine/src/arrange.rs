@@ -149,7 +149,7 @@ fn flag_of(text: &str) -> bool {
 
 /// The first-layer bed temperature key for a bed type
 /// (PrintConfig.cpp `get_bed_temp_1st_layer_key`).
-fn first_layer_bed_key(bed_type: &str) -> Option<&'static str> {
+pub(crate) fn first_layer_bed_key(bed_type: &str) -> Option<&'static str> {
     Some(match bed_type {
         "Cool Plate" => "cool_plate_temp_initial_layer",
         "Engineering Plate" => "eng_plate_temp_initial_layer",

@@ -52,7 +52,7 @@ pub(crate) mod filament_nozzles;
 mod item_settings;
 
 #[path = "arrange.rs"]
-mod arrange;
+pub(crate) mod arrange;
 
 #[path = "cut.rs"]
 mod cut;

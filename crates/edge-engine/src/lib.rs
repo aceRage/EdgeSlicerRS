@@ -31,6 +31,7 @@ pub mod flush;
 mod flush_into_support;
 mod followed;
 mod grouping;
+mod heatless_bed;
 mod holes;
 mod interface_temperature;
 mod job;

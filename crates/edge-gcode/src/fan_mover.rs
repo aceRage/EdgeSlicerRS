@@ -11,7 +11,9 @@
 //! `M106 P1`, `M107`); the layer's text is let out whole at its end, so a
 //! command never moves into the layer before. The printer's own G-code
 //! between "; custom gcode start" and "; custom gcode end" (a tool change) is
-//! never split and its fan commands are not moved.
+//! never split and its fan commands are not moved. Nor is a relative move
+//! split (after `G91`, in any other of a person's own G-code), as the halves
+//! would be written with absolute coordinates.
 //!
 //! An arc (`G2`, `G3`) takes its length at its speed, as a straight move
 //! does, and the full-speed kick-start command is followed by no empty
@@ -69,6 +71,8 @@ struct Held {
     is_kickstart: bool,
     /// A line of the printer's own G-code, which is never split.
     is_custom: bool,
+    /// Read after `G91`.
+    relative: bool,
     x: f32,
     y: f32,
     z: f32,
@@ -87,6 +91,12 @@ impl Held {
             is_kickstart,
             ..Self::default()
         }
+    }
+}
+
+impl Held {
+    fn may_be_split(&self) -> bool {
+        !self.is_custom && !self.relative && self.raw.starts_with("G1 ")
     }
 }
 
@@ -146,8 +156,9 @@ impl<'a> Line<'a> {
     }
 
     /// How far it goes along an axis from where the reader is.
-    fn dist(&self, axis: usize, at: &[f32; 4]) -> f32 {
-        self.axes[axis].map_or(0.0, |value| value - at[axis])
+    /// `relative`: after `G91`.
+    fn dist(&self, axis: usize, at: &[f32; 4], relative: bool) -> f32 {
+        self.axes[axis].map_or(0.0, |value| if relative { value } else { value - at[axis] })
     }
 }
 
@@ -159,6 +170,8 @@ pub struct FanMover {
     floor: u8,
     /// Where the reader is: X, Y, Z, E.
     at: [f32; 4],
+    /// After `G91`, until `G90`.
+    relative: bool,
     /// The moves' speed in mm/s.
     speed: f64,
     overhang: bool,
@@ -182,6 +195,7 @@ impl FanMover {
             kickstart: timing.kickstart as f32,
             floor: timing.floor,
             at: [0.0; 4],
+            relative: false,
             speed: 1000.0 / 60.0,
             overhang: false,
             in_custom: false,
@@ -252,9 +266,9 @@ impl FanMover {
                 b'G' => {
                     let number = &command[1..];
                     if matches!(number, "0" | "1" | "00" | "01") {
-                        let dx = f64::from(line.dist(X, &self.at));
-                        let dy = f64::from(line.dist(Y, &self.at));
-                        let dz = f64::from(line.dist(Z, &self.at));
+                        let dx = f64::from(line.dist(X, &self.at, self.relative));
+                        let dy = f64::from(line.dist(Y, &self.at, self.relative));
+                        let dz = f64::from(line.dist(Z, &self.at, self.relative));
                         let dist = dx * dx + dy * dy + dz * dz;
                         if dist > 0.0 {
                             time = dist.sqrt() / self.speed;
@@ -278,6 +292,9 @@ impl FanMover {
                 && let Some(role) = raw.strip_prefix(";TYPE:")
             {
                 self.overhang = role == "Overhang wall";
+                // The slicer's own moves follow, which are absolute, also
+                // where a macro left `G91` on.
+                self.relative = false;
             }
             if raw.starts_with(";_FAN_MOVER_SKIP_") {
                 self.in_custom = raw.starts_with(";_FAN_MOVER_SKIP_START");
@@ -291,17 +308,18 @@ impl FanMover {
         if time >= 0.0 {
             let mut held = Held::new(raw, time as f32, fan_speed, false);
             held.is_custom = self.in_custom;
+            held.relative = self.relative;
             if line.axes[X].is_some() {
                 held.x = self.at[X];
-                held.dx = line.dist(X, &self.at);
+                held.dx = line.dist(X, &self.at, self.relative);
             }
             if line.axes[Y].is_some() {
                 held.y = self.at[Y];
-                held.dy = line.dist(Y, &self.at);
+                held.dy = line.dist(Y, &self.at, self.relative);
             }
             if line.axes[Z].is_some() {
                 held.z = self.at[Z];
-                held.dz = line.dist(Z, &self.at);
+                held.dz = line.dist(Z, &self.at, self.relative);
             }
             if let Some(e) = line.axes[E] {
                 // This engine's extrusion is relative.
@@ -351,12 +369,23 @@ impl FanMover {
         }
         // GCodeReader.cpp `update_coordinates`: moves and G92 set where
         // the reader is.
-        if matches!(command, "G0" | "G1" | "G2" | "G3" | "G92") {
-            for axis in [X, Y, Z, E] {
-                if let Some(value) = line.axes[axis] {
-                    self.at[axis] = value;
+        match command {
+            "G90" => self.relative = false,
+            "G91" => self.relative = true,
+            "G0" | "G1" | "G2" | "G3" | "G92" => {
+                for axis in [X, Y, Z, E] {
+                    let Some(value) = line.axes[axis] else {
+                        continue;
+                    };
+                    // `G92` says where it is, in either mode.
+                    if self.relative && command != "G92" && axis != E {
+                        self.at[axis] += value;
+                    } else {
+                        self.at[axis] = value;
+                    }
                 }
             }
+            _ => {}
         }
     }
 
@@ -469,7 +498,7 @@ impl FanMover {
         let item = &self.buffer[index];
         if seconds > item.time * 0.9 {
             self.buffer.insert(index + 1, line);
-        } else if seconds < item.time * 0.1 || item.is_custom || !item.raw.starts_with("G1 ") {
+        } else if seconds < item.time * 0.1 || !item.may_be_split() {
             self.buffer.insert(index, line);
         } else {
             let item = &mut self.buffer[index];
@@ -521,7 +550,7 @@ impl FanMover {
             self.output.push('\n');
             self.output.push_str(command);
             self.output.push('\n');
-        } else if !item.is_custom && item.raw.starts_with("G1 ") {
+        } else if item.may_be_split() {
             let percent = seconds / item.time;
             let mut before = item.raw.clone();
             let mut after = item.raw.clone();
@@ -559,9 +588,10 @@ impl FanMover {
         };
         let [x, y, z, _] = self.at.map(f64::from);
         let (i, j) = (f64::from(i), f64::from(j));
-        let end_x = line.axes[X].map_or(x, f64::from);
-        let end_y = line.axes[Y].map_or(y, f64::from);
-        let end_z = line.axes[Z].map_or(z, f64::from);
+        let end = |axis: usize| {
+            f64::from(self.at[axis]) + f64::from(line.dist(axis, &self.at, self.relative))
+        };
+        let (end_x, end_y, end_z) = (end(X), end(Y), end(Z));
         let (cx, cy) = (x + i, y + j);
         let radius = i.hypot(j);
         let start = (y - cy).atan2(x - cx);
@@ -732,5 +762,38 @@ mod tests {
                 .abs()
                 < 1e-3
         );
+    }
+
+    /// A move after `G91` keeps its text, and where it ends is known: split,
+    /// it went to a place as far from the bed's corner as it was to go.
+    #[test]
+    fn a_relative_move_is_not_split() {
+        let timing = FanTiming::of(0.5, false, 0.0).unwrap();
+        let layer = "G1 X100 Y0 F600\nG91\nG1 X10\nG90\nM106 S255\nG1 X120 E.5\n";
+        assert_eq!(
+            moved(timing, &[layer])[0],
+            "G1 X100 Y0 F600\nG91\nM106 S255\nG1 X10\nG90\nG1 X120 E.5\n"
+        );
+        // The move after it is 10 mm, from 110: told half a second before
+        // its end, at 115.
+        let layer = "G1 X100 Y0 F600\nG91\nG1 X10\nG90\nG1 X120 E.5\nM106 S255\n";
+        assert_eq!(
+            moved(timing, &[layer])[0],
+            "G1 X100 Y0 F600\nG91\nG1 X10\nG90\nG1 X115.000 E0.25000\nM106 S255\n\
+             G1 X120 E0.25000\n"
+        );
+        // A macro that leaves it on: the next feature is absolute again.
+        let layer = "G91\nMACRO\n;TYPE:Outer wall\nG1 X100 Y0 F600\nG1 X110 E.5\nM106 S255\n";
+        assert_eq!(
+            moved(timing, &[layer])[0],
+            "G91\nMACRO\n;TYPE:Outer wall\nG1 X100 Y0 F600\nG1 X105.000 E0.25000\nM106 S255\n\
+             G1 X110 E0.25000\n"
+        );
+        // An arc after `G91` ends where it says from here.
+        let mut mover = FanMover::new(timing);
+        mover.at = [50.0, 50.0, 0.0, 0.0];
+        mover.relative = true;
+        let half = mover.arc_length(&Line::parse("G2 X20 Y0 I10 J0"), true);
+        assert!((half - 31.4159).abs() < 1e-3, "{half}");
     }
 }
