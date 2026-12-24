@@ -1277,18 +1277,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let vase = crate::spiral::on(&settings)?;
     if vase {
         let copies = instance_labels.len().max(objects.len()).max(1);
-        let mut materials: Vec<usize> = (bodies.iter())
-            .flat_map(|body| body_filaments(&settings, &own, body))
-            .collect();
-        materials.extend(
-            (painted.iter())
-                .flat_map(|object| &object.facets)
-                .map(|facet| usize::from(facet.filament))
-                .filter(|filament| *filament > 0),
-        );
-        materials = crate::mixed::loaded_of(&settings, materials);
-        materials.sort_unstable();
-        materials.dedup();
+        let materials = object_filaments(&settings, &own, &bodies, &painted);
         crate::spiral::refuse(&settings, copies, materials.len())?;
         // Several copies, printed object by object, are each a vase:
         // each is cut to its own largest outline above its bottom, so
@@ -1713,6 +1702,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mixed = crate::mixed::read(&settings)?;
     regions.set_mixed(mixed.clone());
     let mixed_used = mixed_in_use(&mixed, &settings, &own, &bodies, &painted);
+    if !mixed_used.is_empty() {
+        layering.with_a_mixed_filament(&settings)?;
+    }
+    // A tower the objects' own filaments are sure to give; what supports in
+    // another may, once they are there (below).
+    if let Some(refused) = layering.tower_refused {
+        let filaments = object_filaments(&settings, &own, &bodies, &painted).len();
+        if crate::layering::tower_is_certain(&settings, filaments)? {
+            return Err(refused.into());
+        }
+    }
     let nozzle_sizes = crate::nozzle_process::filament_sizes(&settings)?;
     crate::mixed::refuse_types(&settings, &mixed, &mixed_used)?;
     crate::mixed::refuse_sizes(&mixed, &mixed_used, |filament| {
@@ -5375,6 +5375,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_settings.several();
     }
     let tower_on = tower_settings.enabled && (tools.len() > 1 || tower_settings.idle);
+    if let Some(refused) = layering.tower_refused.filter(|_| tower_on) {
+        return Err(refused.into());
+    }
     if !trial {
         crate::refusal::check_extrusion_reset(&settings, tower_on, print.bambu)?;
     }
@@ -9354,6 +9357,30 @@ fn walls_of<'a>(
     let theirs = (regions.own(key)).map_or(plate, |region| &*region.settings);
     let params = WallSettings::from_settings(theirs)?.params(layer_height, false)?;
     Ok((theirs, params))
+}
+
+/// The filaments, from 1, that the plate's objects print in, colours
+/// painted on them among them, but not their supports' (Print.cpp
+/// `object_extruders`).
+fn object_filaments(
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> Vec<usize> {
+    let mut all: Vec<usize> = (bodies.iter())
+        .flat_map(|body| body_filaments(plate, own, body))
+        .collect();
+    all.extend(
+        (painted.iter())
+            .flat_map(|object| &object.facets)
+            .map(|facet| usize::from(facet.filament))
+            .filter(|filament| *filament > 0),
+    );
+    all = crate::mixed::loaded_of(plate, all);
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 /// The filaments, from 1, that a body's walls, fill and surfaces print in.
