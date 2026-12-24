@@ -392,7 +392,8 @@ impl Model {
         }));
         let own = object.settings();
         // Filaments: the parts', what is painted on them, then supports'.
-        let mut filaments: Vec<i32> = filaments_of(std::iter::once(object), self.own_count())
+        let mut filaments: Vec<i32> = self
+            .loaded_of(filaments_of(std::iter::once(object), self.own_count()))
             .into_iter()
             .map(|f| f as i32)
             .collect();
@@ -724,7 +725,7 @@ impl Model {
         let tower_enabled = config.flag("enable_prime_tower");
         let smooth = config.text("timelapse_type") == "1";
         let filaments_on = |plate: usize| -> Vec<usize> {
-            filaments_of(
+            self.loaded_of(filaments_of(
                 self.plates[plate].order.iter().filter_map(|copy| {
                     let (o, c) = self.find(*copy)?;
                     self.objects[o].copies[c]
@@ -732,7 +733,7 @@ impl Model {
                         .then_some(&self.objects[o])
                 }),
                 self.own_count(),
-            )
+            ))
         };
         let tallest = pieces.iter().map(|p| p.height).fold(0.0, f64::max);
         if command_line {

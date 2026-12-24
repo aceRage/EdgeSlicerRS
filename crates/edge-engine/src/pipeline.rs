@@ -129,6 +129,9 @@ impl Seams {
 
 /// One tool's turn on a layer.
 pub(crate) struct Entry {
+    /// Where in its layer it lies, for a layer thinner than that
+    /// (`crate::sublayers`).
+    pub(crate) rise: Option<crate::sublayers::Rise>,
     pub(crate) layer: usize,
     /// Which of the filaments in use, counting from 0.
     pub(crate) filament: usize,
@@ -171,6 +174,9 @@ pub struct Sliced {
     pub settings: Settings,
     /// [`crate::Job::tools`].
     pub tools: Option<Vec<usize>>,
+    /// Whether a mixed filament is laid in layers thinner than the print's
+    /// (`crate::sublayers`).
+    pub(crate) thin_passes: bool,
     pub layer_height: f64,
     pub first_layer_height: f64,
     /// Each layer's own height and top: the two above, but for the last
@@ -1169,7 +1175,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .chain(
             (painted.iter())
                 .flat_map(|object| &object.facets)
-                .map(|facet| usize::from(facet.filament)),
+                .flat_map(|facet| {
+                    crate::mixed::loaded_of(&settings, [usize::from(facet.filament)])
+                }),
         )
         .collect();
     let (mut own_temperatures, unused) =
@@ -1192,6 +1200,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(|facet| usize::from(facet.filament))
                 .filter(|filament| *filament > 0),
         );
+        materials = crate::mixed::loaded_of(&settings, materials);
         materials.sort_unstable();
         materials.dedup();
         crate::spiral::refuse(&settings, copies, materials.len())?;
@@ -1514,6 +1523,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .flat_map(|object| &object.facets)
             .map(|facet| usize::from(facet.filament))
             .collect();
+        let painted = crate::mixed::loaded_of(&settings, painted);
         for (place, object) in mixed.objects.iter_mut().enumerate() {
             let of_it = |body: &&Body| body.object.unwrap_or(0) == place;
             let mut used: Vec<usize> = (bodies.iter().filter(of_it))
@@ -1548,6 +1558,21 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let all_bodies = bodies.len();
     let mut regions = crate::regions::Regions::default();
+    let mixed = crate::mixed::read(&settings)?;
+    regions.set_mixed(mixed.clone());
+    let mixed_used = mixed_in_use(&mixed, &settings, &own, &bodies, &painted);
+    let nozzle_sizes = crate::nozzle_process::filament_sizes(&settings)?;
+    crate::mixed::refuse_types(&settings, &mixed, &mixed_used)?;
+    crate::mixed::refuse_sizes(&mixed, &mixed_used, |filament| {
+        nozzle_sizes
+            .as_ref()?
+            .get(filament.checked_sub(1)?)
+            .copied()
+    })?;
+    let mixed_painted: Vec<usize> = (painted.iter().flat_map(|object| &object.facets))
+        .map(|facet| usize::from(facet.filament))
+        .filter(|filament| mixed_used.contains(filament))
+        .collect();
     // Nozzles of two sizes: each filament's regions print with its
     // nozzle's process (`crate::nozzle_process`).
     // Only where one of them prints: a nozzle of another size nothing on the
@@ -1583,6 +1608,32 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(move |filament| crate::support_nozzles::Span { filament, from, to })
         })
         .collect();
+    // Mixes laid as a thinner layer of each filament in every layer.
+    let mut thinner = crate::sublayers::Asked::of(&settings, &mixed, &mixed_used)?;
+    let not_thinner = crate::sublayers::hindered(
+        &settings,
+        &own,
+        !layering.groups.is_empty(),
+        sequence.is_some(),
+        two_nozzles,
+    )?
+    .filter(|_| !thinner.is_empty());
+    if not_thinner.is_some() {
+        thinner = crate::sublayers::Asked::default();
+    }
+    remarks.extend(crate::mixed::notes(
+        &settings,
+        &mixed,
+        &mixed_used,
+        &mixed_painted,
+        &thinner,
+        not_thinner,
+    )?);
+    // A gradient goes over each object's own height, and so do those.
+    if !thinner.is_empty() || mixed_used.iter().any(|number| mixed.is_gradient(*number)) {
+        regions.set_apart();
+    }
+    regions.set_split(thinner.rows().clone());
     if two_nozzles {
         if support_asked {
             regions.set_apart();
@@ -1756,7 +1807,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 // Given no filament, it prints in the plate's.
                 None => {
                     let features = Features::of_plate(plate_settings)
-                        .within(crate::regions::filaments_in(plate_settings));
+                        .within(crate::mixed::numbers(plate_settings));
                     let mut overrides = Default::default();
                     features.store(&mut overrides);
                     regions.key_in(plate_settings, features.wall, &overrides, body.object)
@@ -1960,9 +2011,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         paint_notes.push(note.clone());
                     }
                 }
+                // A mixed filament's patches are given over to those it is made
+                // of (`crate::mixed::give_over`).
                 let colours: std::collections::BTreeSet<usize> = (object.facets.iter())
                     .map(|facet| usize::from(facet.filament))
                     .filter(|colour| *colour > 0)
+                    .flat_map(|colour| mixed.made_of(colour).into_iter().chain([colour]))
                     .collect();
                 let (top, bottom) = crate::paint::shells(under.keys().map(|key| {
                     (regions.own(*key)).map_or(plate_settings, |region| &*region.settings)
@@ -1989,6 +2043,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
                 weighed.push((from, becomes, paint));
             }
+            let patch_by_patch = !mixed.is_empty()
+                && settings.flag("mixed_filament_region_collapse")? != Some(false);
+            let (tops, thick): (Vec<f64>, Vec<f64>) = (0..planes.len())
+                .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
+                .unzip();
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
@@ -2019,8 +2078,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             .map_err(|e| e.to_string())?,
                         ..*paint
                     };
-                    let shares = edge_paint::segment(&outlines, &planes, &z, &facets, &paint)
+                    let mut shares = edge_paint::segment(&outlines, &planes, &z, &facets, &paint)
                         .map_err(|e| e.to_string())?;
+                    if patch_by_patch {
+                        crate::mixed::give_over(&mixed, &thinner, &mut shares, &tops, &thick)
+                            .map_err(|e| e.to_string())?;
+                    }
                     Ok((shares, own))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -2303,9 +2366,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .flat_map(|key| regions.laid(*key).used())
                     .collect();
             }
-            own.sort_unstable();
-            own.dedup();
-            own
+            crate::mixed::loaded_of(settings, own)
         };
         let (switches, code_notes) =
             crate::layer_codes::switches(custom_gcode.as_ref(), settings, &object_filaments, names);
@@ -4114,6 +4175,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             regions.laid(keys[other]).fill() == regions.laid(keys[filament]).fill()
                                 && !slabs.takes_part(other)
                                 && !slabs.takes_part(filament)
+                                && regions.turn_alike(keys[other], keys[filament])
                                 && params_of(other, index, own_height)
                                     .map_err(|e| e.to_string())?
                                     == params
@@ -4368,8 +4430,44 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
         // What is not in the filament of its region's walls is taken out
-        // into slots of its own (`crate::features`).
-        crate::features::part_out(
+        // into slots of its own (`crate::features`), and what is in a mixed
+        // filament goes to the one whose turn each layer is (`crate::mixed`).
+        let (tops, thick): (Vec<f64>, Vec<f64>) = (0..layers.len())
+            .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
+            .unzip();
+        let mut turns = crate::mixed::Turns::new(&mixed, &tops, &thick);
+        let cut = crate::mixed::Cut {
+            planes: &planes,
+            heights: &thick,
+            parts: (bodies.iter())
+                .filter_map(|body| Some((body.object, body.solid.bounds()?)))
+                .map(|(object, (low, high))| (object, low[2].into(), high[2].into()))
+                .collect(),
+        };
+        size_notes.extend((mixed_used.iter()).filter_map(|number| turns.lopsided(*number)));
+        for number in mixed_used
+            .iter()
+            .filter(|number| mixed.is_gradient(**number))
+        {
+            let homes: BTreeSet<Option<usize>> =
+                keys.iter().map(|key| regions.home(*key)).collect();
+            for home in homes {
+                // As many layers as the object has anything on.
+                let count = (keys.iter().zip(&shares))
+                    .filter(|(key, _)| regions.home(**key) == home)
+                    .filter_map(|(_, layers)| layers.iter().rposition(|share| !share.is_empty()))
+                    .max()
+                    .map_or(layers.len(), |last| last + 1);
+                turns.over(*number, home, count, &cut.runs(home, |layer| layer < count));
+            }
+        }
+        let whole: Vec<&[ExPolygon]> = (layers.iter())
+            .map(|layer| layer.regions.as_slice())
+            .collect();
+        let sublayers = crate::sublayers::Sublayers::new(
+            &thinner, &mixed, regions, &keys, &shares, &whole, &cut,
+        )?;
+        let rises = crate::features::part_out(
             &mut crate::features::Slots {
                 keys: &mut keys,
                 used: &mut used,
@@ -4382,6 +4480,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             regions,
             &layers,
             &ironed_in,
+            &turns,
+            &sublayers,
+            &thick,
         );
         // Z contouring: every layer's walls, top surfaces and ironing laid
         // at the height of the model's surface under them.
@@ -4485,6 +4586,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             walls_by,
             surfaces_by,
             fills_by,
+            rises,
             shelter,
             contours,
             support_group: Vec::new(),
@@ -4546,6 +4648,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut walls_by,
         mut surfaces_by,
         mut fills_by,
+        rises,
         shelter,
         mut contours,
         supports,
@@ -4741,6 +4844,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if let Some(filament) = tower_filament {
         lineless(filament);
     }
+    // And one whose lines may all be in thinner layers, for what it lays on the
+    // layer's own height.
+    if !rises.is_empty() {
+        for filament in used.iter().copied().collect::<BTreeSet<_>>() {
+            keys.push(filament);
+            used.push(filament);
+            shares.push(vec![Vec::new(); layers.len()]);
+            stages.push(plate_stages.clone());
+            walls_by.push(vec![Perimeters::default(); layers.len()]);
+            surfaces_by.push(vec![Vec::new(); layers.len()]);
+            fills_by.push(vec![Vec::new(); layers.len()]);
+        }
+    }
     // Walls and fill that changes may be flushed into, printing layer by
     // layer; they ask for no filament themselves.
     let dissolves = |filament: usize| {
@@ -4748,9 +4864,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .and_then(|own| own.get(filament))
             .is_some_and(|own| own.trim() == "1")
     };
-    let mut pieces = match sequence {
-        Some(_) => None,
-        None => crate::flush_into_objects::Pieces::gather(
+    let mut pieces = match sequence.is_none() && rises.is_empty() {
+        false => None,
+        true => crate::flush_into_objects::Pieces::gather(
             &settings, &own, &regions, &keys, &used, &walls_by, &fills_by, &middles, &dissolves,
         )?,
     };
@@ -5524,9 +5640,69 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let Settled {
         nozzles,
         grouped,
-        orders,
+        mut orders,
     } = settled;
-    let mut orders = orders;
+    // Where a slot lies in a layer, and where each turn of a layer does
+    // (`crate::sublayers`): none of the second where nothing is laid in
+    // thinner layers.
+    let level_of = |slot: usize, layer: usize| {
+        let rise = rises.get(&slot).and_then(|layers| layers.get(layer));
+        crate::sublayers::level(rise.copied().flatten())
+    };
+    let mut levels: Vec<Vec<i64>> = Vec::new();
+    if !rises.is_empty() {
+        let split = (0..layers.len())
+            .filter(|layer| rises.values().any(|own| own[*layer].is_some()))
+            .count();
+        remarks.extend(crate::sublayers::cost(&settings, &mixed, &thinner, split)?);
+        let steps: Vec<Vec<crate::sublayers::Step>> = (orders.iter().enumerate())
+            .map(|(layer, order)| {
+                let mut under: std::collections::BTreeMap<i64, BTreeSet<usize>> =
+                    Default::default();
+                for slot in (0..used.len()).filter(|slot| on_layer(*slot, layer)) {
+                    under
+                        .entry(level_of(slot, layer))
+                        .or_default()
+                        .insert(tool_of[slot]);
+                }
+                let own = under.entry(0).or_default();
+                own.extend(
+                    (support_filament.get(layer).into_iter().flatten())
+                        .filter_map(|filament| tools.binary_search(filament).ok()),
+                );
+                if own.is_empty() {
+                    own.extend(order.first());
+                }
+                (under.into_iter().rev())
+                    .map(|(level, tools)| (level, tools.into_iter().collect()))
+                    .collect()
+            })
+            .collect();
+        let first = orders.first().cloned().unwrap_or_default();
+        let set = |layer: usize, tools_of: &[usize]| {
+            fixed.order(layer, tools_of, |tool| tools[tool] as u32)
+        };
+        let turns = crate::sublayers::turns(&first, &steps, set, |tools_of, held| {
+            let mut list = tools_of.to_vec();
+            if let Some(at) = held.and_then(|held| list.iter().position(|tool| *tool == held)) {
+                list[..=at].rotate_right(1);
+            }
+            crate::order::solve(
+                |from, to| tower_settings.change_cost(tools[from] - 1, tools[to] - 1),
+                &list,
+                held,
+            )
+        });
+        (levels, orders) = (turns.into_iter())
+            .map(|turns| turns.into_iter().unzip::<i64, usize, Vec<_>, Vec<_>>())
+            .unzip();
+    }
+    let level_at = |layer: usize, turn: usize| -> i64 {
+        (levels.get(layer))
+            .and_then(|levels| levels.get(turn))
+            .copied()
+            .unwrap_or(0)
+    };
     if let Some(mut grouped) = grouped {
         let filaments = |order: &[usize]| -> Vec<u32> {
             order.iter().map(|tool| (tools[*tool] - 1) as u32).collect()
@@ -5784,6 +5960,30 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &settings,
         &group_settings,
     )?;
+    if !rises.is_empty()
+        && support_filament.iter().any(|own| !own.is_empty())
+        && sequence.is_none()
+        && settings.flag("flush_into_support")? != Some(false)
+    {
+        remarks.push(
+            "flush_into_support: not done yet with a mixed filament laid in thinner layers; \
+             every change goes to the prime tower"
+                .to_owned(),
+        );
+    }
+    if !rises.is_empty() && sequence.is_none() {
+        for key in ["flush_into_infill", "flush_into_objects"] {
+            let asked = settings.flag(key)? == Some(true)
+                || (own.iter().flat_map(|own| &own.settings))
+                    .any(|(name, value)| name == key && value.trim() == "1");
+            if asked {
+                remarks.push(format!(
+                    "{key}: not done yet with a mixed filament laid in thinner layers; every \
+                     change goes to the prime tower"
+                ));
+            }
+        }
+    }
     let flushes = crate::flush_into_support::plan(
         &settings,
         &tower_settings,
@@ -5806,15 +6006,19 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .flatten()
             .next()
             .map(|tool| tools[*tool] - 1)
-            .filter(|_| sequence.is_none()),
+            // Nor where a change may be made with the layer's supports still
+            // to lay lower down (`crate::sublayers`).
+            .filter(|_| sequence.is_none() && rises.is_empty()),
         pieces.as_mut(),
         &|pass| orders[pass].iter().map(|tool| tools[*tool] - 1).collect(),
     )?;
     support_tools.settle(
         &supports,
         &|layer| {
-            (orders[passes.anchor(layer)].iter())
-                .map(|tool| tools[*tool])
+            let layer = passes.anchor(layer);
+            (orders[layer].iter().enumerate())
+                .filter(|(turn, _)| level_at(layer, *turn) == 0)
+                .map(|(_, tool)| tools[*tool])
                 .collect()
         },
         &|layer, line| flushes.taken(passes.anchor(layer), layer, line),
@@ -6132,11 +6336,12 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // A pass's tools, on each of its layers they print on.
             let alone = passes.members(passes.anchor(index)).len() == 1;
             let order = &tool_orders[passes.anchor(index)];
-            let mut turns: Vec<usize> = order
-                .iter()
-                .flat_map(|tool| {
+            let mut turns: Vec<usize> = (order.iter().enumerate())
+                .flat_map(|(turn, tool)| {
+                    let level = level_at(index, turn);
                     let mut mine: Vec<usize> = (0..used.len())
-                        .filter(|slot| used[*slot] == tools[*tool])
+                        .filter(|slot| tool_of[*slot] == *tool)
+                        .filter(|slot| level_of(*slot, index) == level)
                         .collect();
                     mine.sort_by_key(|slot| goes[*slot]);
                     let printing: Vec<usize> = (mine.iter().copied())
@@ -6670,10 +6875,11 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         if in_slabs.get(index) == Some(&true) {
             continue;
         }
-        for tool in &tool_orders[passes.anchor(index)] {
+        for (at, tool) in tool_orders[passes.anchor(index)].iter().enumerate() {
             let Some(slot) = tool_of.iter().position(|own| own == tool) else {
                 continue;
             };
+            let level = level_at(index, at);
             let flushed = |layer: usize| support_tools.lays(layer, tools[*tool], true);
             turns.extend(
                 (passes.members(index))
@@ -6684,6 +6890,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 turns.extend(
                     (orders[layer].iter())
                         .filter(|filament| tool_of[**filament] == *tool)
+                        .filter(|filament| level_of(**filament, layer) == level)
                         // Not a turn that has only those to lay.
                         .filter(|filament| {
                             !flushed(layer)
@@ -6766,6 +6973,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 laid = lines.len();
             }
             entries.push(Entry {
+                rise: (rises.get(filament))
+                    .and_then(|layers| layers.get(*layer).copied())
+                    .flatten(),
                 layer: *layer,
                 filament: *filament,
                 flushes: *flushes,
@@ -6783,7 +6993,14 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
 
     // The turn the skirt is laid in where it is not each layer's first.
+    let own_height = |entry: &Entry| crate::sublayers::level(entry.rise) == 0;
     let skirt_turn: Vec<Option<usize>> = match two_sizes && skirt_on > 1 {
+        // The first that is as high as the layer.
+        _ if !rises.is_empty() => (0..layers.len())
+            .map(|layer| {
+                (entries.iter()).position(|entry| entry.layer == layer && own_height(entry))
+            })
+            .collect(),
         true => (0..skirt_on)
             .map(|layer| {
                 (entries.iter()).position(|entry| {
@@ -6800,6 +7017,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &(entries.iter())
             .map(|entry| (entry.layer, used[entry.filament], entry.flushes))
             .collect::<Vec<_>>(),
+        &(entries.iter())
+            .map(|entry| entry.rise.is_none())
+            .collect::<Vec<_>>(),
     );
 
     // A skirt round each copy goes with the first turn of every layer that
@@ -6811,24 +7031,33 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut last: Vec<Option<usize>> = vec![None; rounds.len()];
         let mut begun = vec![false; layers.len()];
         for (turn, entry) in entries.iter().enumerate() {
-            let starts = !std::mem::replace(&mut begun[entry.layer], true);
-            if !adhesion.has_skirt(entry.layer) {
+            // Where some of a layer is laid in thinner ones, with the first turn
+            // as high as the layer, whatever turn prints what it goes round.
+            if !rises.is_empty() && !own_height(entry) {
                 continue;
             }
-            let walls = walls_by[entry.filament].get(entry.layer);
-            let fills = fills_by[entry.filament].get(entry.layer);
+            let starts = !std::mem::replace(&mut begun[entry.layer], true);
+            if !adhesion.has_skirt(entry.layer) || (!rises.is_empty() && !starts) {
+                continue;
+            }
+            let slots = match rises.is_empty() {
+                true => entry.filament..entry.filament + 1,
+                false => 0..used.len(),
+            };
+            let walls = (walls_by[slots.clone()].iter()).filter_map(|own| own.get(entry.layer));
+            let fills = (fills_by[slots].iter()).filter_map(|own| own.get(entry.layer));
             // Support goes with the turn that starts the layer, or its own.
             let turns = support_turn.get(entry.layer);
             let held = (supports.get(entry.layer).into_iter().flatten().enumerate())
-                .filter(|(at, _)| turns.map_or(starts, |turns| turns.get(*at) == Some(&turn)))
+                .filter(|(at, _)| {
+                    let mine = turns.map_or(starts, |turns| turns.get(*at) == Some(&turn));
+                    mine || !rises.is_empty()
+                })
                 .map(|(_, line)| line);
             let mut prints = vec![false; middles.len().max(1)];
-            for start in (walls.into_iter().flat_map(|walls| &walls.loops))
+            for start in (walls.flat_map(|walls| &walls.loops))
                 .filter_map(|wall| wall.polygon.points.first())
-                .chain(
-                    (fills.into_iter().flatten().chain(held))
-                        .filter_map(|path| path.points.first()),
-                )
+                .chain((fills.flatten().chain(held)).filter_map(|path| path.points.first()))
             {
                 prints[owner_of(&middles, *start)] = true;
             }
@@ -6940,6 +7169,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         sequence,
         settings,
         tools: put_on_tools,
+        thin_passes: !rises.is_empty(),
         layer_height,
         first_layer_height,
         heights,
@@ -7078,6 +7308,8 @@ pub(crate) struct OverRaft {
 pub(crate) struct ObjectStage {
     /// The objects with nothing on some layer.
     pub(crate) found: Vec<crate::empty_layers::Found>,
+    /// What is laid in thinner layers, by slot (`crate::sublayers`).
+    pub(crate) rises: crate::sublayers::Rises,
     pub(crate) planes: Vec<f64>,
     pub(crate) heights: crate::layer_heights::LayerHeights,
     /// How each group's first layer was made.
@@ -7194,6 +7426,9 @@ impl ObjectStage {
             raised(layers, under);
         }
         for layers in &mut self.contours {
+            raised(layers, under);
+        }
+        for layers in self.rises.values_mut() {
             raised(layers, under);
         }
         raised(&mut self.shelter, under);
@@ -7887,6 +8122,7 @@ impl Sliced {
             print.tower_mesh_bottom = self.tower.mesh_bottom;
             print.tower_body = self.tower.body.filter(|_| self.tower.timed);
             print.own_heights = self.states_heights();
+            print.thin_passes = self.thin_passes;
             print.own_layers.clone_from(&self.own_layers);
             print.over_raft = over_raft(&|raft| raft.group == 0);
             for (key, value) in &mut print.config {
@@ -7940,6 +8176,7 @@ impl Sliced {
                     let mut print = print_of(&region.settings, filament - 1)?;
                     print.produced_at = Some(produced_at.to_owned());
                     print.own_heights = self.states_heights();
+                    print.thin_passes = self.thin_passes;
                     print.own_layers.clone_from(&self.own_layers);
                     print.over_raft = over_raft(&|raft| raft.keys.contains(key));
                     print.calibration = prints.first().and_then(|first| first.calibration.clone());
@@ -7985,6 +8222,7 @@ impl Sliced {
                             let mut print = print_of(settings, filament - 1)?;
                             print.produced_at = Some(produced_at.to_owned());
                             print.own_heights = self.states_heights();
+                            print.thin_passes = self.thin_passes;
                             print.own_layers.clone_from(&self.own_layers);
                             print.over_raft = over_raft(&|raft| raft.group == *group);
                             print.calibration =
@@ -8018,6 +8256,12 @@ impl Sliced {
         // Skirt, brim and supports go to whichever tool starts the layer,
         // but for a brim shared out by filament (`shared_brim`) and
         // supports in one of their own.
+        // A layer with thinner ones in it is crossed over its top, as layers
+        // printed in one pass are.
+        let mut split = vec![false; self.layers.len()];
+        for turn in &self.entries {
+            split[turn.layer] |= turn.rise.is_some();
+        }
         let base: Vec<edge_gcode::Layer<'_>> = self
             .entries
             .iter()
@@ -8031,9 +8275,13 @@ impl Sliced {
                 };
                 let anchor = self.passes.anchor(index);
                 let own = &self.walls_by[*filament][index];
+                let (z, height) = match turn.rise {
+                    Some(rise) => (self.top_of(index) - rise.under, rise.height),
+                    None => (self.top_of(index), self.height_of(index)),
+                };
                 edge_gcode::Layer {
-                    z: self.top_of(index),
-                    height: self.height_of(index),
+                    z,
+                    height,
                     filament: self.slots[*filament] - 1,
                     ram: turn.ram.as_ref().map(|ram| edge_gcode::Ram {
                         lines: &ram.lines,
@@ -8096,7 +8344,14 @@ impl Sliced {
                     },
                     landing: self.landings.get(index),
                     region: region_of[*filament],
-                    pass: self.pass_of(index),
+                    pass: match split[index] {
+                        true => Some(edge_gcode::Pass {
+                            anchor: self.top_of(index),
+                            top: self.top_of(index),
+                            height: self.height_of(index),
+                        }),
+                        false => self.pass_of(index),
+                    },
                 }
             })
             .collect();
@@ -8382,7 +8637,7 @@ fn each_with_own<'a>(
 
 /// The filaments, from 1, that a body's walls, fill and surfaces print in.
 fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Vec<usize> {
-    body_features(plate, own, body).used()
+    crate::mixed::loaded_of(plate, body_features(plate, own, body).used())
 }
 
 /// The filaments, from 1, that lay walls on a plate: not those of a part
@@ -8463,9 +8718,45 @@ fn wall_filaments(
         all.extend(colours.map(|facet| usize::from(facet.filament)));
     }
     all.retain(|filament| *filament > 0);
-    all.sort_unstable();
-    all.dedup();
-    all
+    crate::mixed::loaded_of(plate, all)
+}
+
+/// The mixed filaments something on the plate is set to or painted in.
+fn mixed_in_use(
+    mixed: &edge_config::mixed::Mixed,
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> Vec<usize> {
+    if mixed.is_empty() {
+        return Vec::new();
+    }
+    // What a modifier or a height range names; the parts are among the bodies.
+    let inner = own.iter().flat_map(|object| {
+        let volumes = (object.volumes.iter())
+            .filter(|volume| volume.kind == edge_3mf::PartKind::Modifier)
+            .map(|volume| (volume.filament, &volume.settings));
+        let ranges = object.ranges.iter().map(|range| (None, &range.settings));
+        volumes.chain(ranges).flat_map(|(filament, settings)| {
+            let named = (settings.iter())
+                .filter(|(key, _)| {
+                    key == "extruder" || crate::features::KEYS.contains(&key.as_str())
+                })
+                .map(|(_, value)| crate::features::number(value));
+            filament.into_iter().chain(named).collect::<Vec<_>>()
+        })
+    });
+    let facets = painted.iter().flat_map(|object| &object.facets);
+    let mut used: Vec<usize> = (bodies.iter())
+        .flat_map(|body| body_features(plate, own, body).used())
+        .chain(inner)
+        .chain(facets.map(|facet| usize::from(facet.filament)))
+        .filter(|filament| mixed.row(*filament).is_some())
+        .collect();
+    used.sort_unstable();
+    used.dedup();
+    used
 }
 
 /// What a modifier or a height range prints in filaments of its own.
@@ -8489,7 +8780,8 @@ fn named_filaments(filament: Option<usize>, settings: &[(String, String)]) -> Ve
 
 /// The filaments anything on the plate prints in. What only a modifier or a
 /// height range prints in counts, and an object's own support filament,
-/// which is refused on nozzles with processes of their own.
+/// which is refused on nozzles with processes of their own; of a mixed one
+/// those it is made of.
 fn all_filaments(
     plate: &Settings,
     own: &[crate::OwnObject],
@@ -8507,12 +8799,12 @@ fn all_filaments(
         let ranges = (own.ranges.iter()).flat_map(|range| named_filaments(None, &range.settings));
         modifiers.chain(ranges)
     });
-    (bodies.iter())
+    let named = (bodies.iter())
         .flat_map(|body| body_filaments(plate, own, body))
         .chain(painted)
         .chain(supports)
-        .chain(within)
-        .collect()
+        .chain(within);
+    crate::mixed::loaded_of(plate, named).into_iter().collect()
 }
 
 /// Whether anything on the plate prints from a nozzle whose process is not
@@ -8618,7 +8910,7 @@ pub(crate) fn body_features(plate: &Settings, own: &[crate::OwnObject], body: &B
         None if body.given => Features::all_in(body.filament),
         None => Features::of_plate(plate),
     };
-    features.within(crate::regions::filaments_in(plate))
+    features.within(crate::mixed::numbers(plate))
 }
 
 /// Everything of a plate that prints, with the height above its object's
@@ -8703,6 +8995,9 @@ fn printing(
         });
     }
     all.retain(|one| !one.filaments.is_empty());
+    for one in &mut all {
+        one.filaments = crate::mixed::loaded_of(plate, std::mem::take(&mut one.filaments));
+    }
     all
 }
 

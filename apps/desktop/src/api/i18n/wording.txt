@@ -666,6 +666,33 @@ Print every nozzle with the plate's process again.	GUI/Tab.cpp:4651
 Reset the processes chosen per nozzle and their changes?	GUI/Tab.cpp:4692
 Use the plate's process for every nozzle?	GUI/Tab.cpp:4692
 
+Mixed Filaments	Plater.cpp
+Mixed Filament %d	MixedFilamentDialog.cpp
+Add Mix	MixedFilamentDialog.cpp
+Edit Mix	MixedFilamentDialog.cpp
+Ratio	MixedFilamentDialog.cpp
+Cycle	MixedFilamentDialog.cpp
+Gradient	MixedFilamentDialog.cpp
+Mixing Ratio	MixedFilamentDialog.cpp
+Swap filaments	MixedFilamentDialog.cpp
+Delete mixed filament	Plater.cpp
+The filaments alternate whole layers.	MixedFilamentDialog.cpp
+Auto (%s)	MixedFilamentDialog.cpp
+Enable per-part gradient	MixedFilamentDialog.cpp
+Restart the gradient inside each part of the object, using that part's own height. When off, the gradient runs once over the whole object.	MixedFilamentDialog.cpp
+Cadence	MixedFilamentDialog.cpp
+Subdivide	MixedFilamentDialog.cpp
+Cadence (whole layers)	MixedFilamentDialog.cpp
+Subdivide (thin passes)	MixedFilamentDialog.cpp
+Ratio (one pass per filament)	MixedFilamentDialog.cpp
+Bambu Studio order (higher filament on top)	MixedFilamentDialog.cpp
+Off: the filament that ended a layer starts the next one, which saves a tool change per layer. On: every layer prints in ascending filament order, so the top colour never changes. Exposed top surfaces always use this order.	MixedFilamentDialog.cpp
+Cycle patterns keep their own order and print whole layers.	MixedFilamentDialog.cpp
+Each layer prints once per filament, each pass as thick as that filament's share of the mix. The first layer prints whole. Every pass is a tool change.	MixedFilamentDialog.cpp
+Each layer prints in thin passes within the mixed filament height bounds (Subdivide Mix Layer).	MixedFilamentDialog.cpp
+Unrecognized pattern format. Please check the pattern syntax.	MixedFilamentDialog.cpp
+Different filament types cannot be mixed. Please correct the settings.	MixedFilamentDialog.cpp
+
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.
@@ -680,6 +707,7 @@ EdgeSlicerRS
 Expand all groups
 Filaments on this nozzle: %s
 The side (nozzle) this filament prints on.
+This is for what is painted in the mix; a whole part in it needs "Full domain" as well.
 Fit bed
 Fit part
 Fold or unfold the legend
@@ -981,3 +1009,11 @@ will be removed
 Paths cross on this plate
 Layer %d, %.2lf mm up
 The nozzle may hit what is already printed. Move them apart and slice again, or press OK to go on all the same.
+go with it
+This mix cannot be changed here.
+A mix needs two different filaments.
+Filament 1
+Filament 2
+First filament at the bottom
+First filament at the top
+The number of the filament of each layer in turn, such as 1112. Numbers of two digits go in brackets; a comma starts the order of the next wall.

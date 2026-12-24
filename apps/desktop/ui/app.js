@@ -859,6 +859,7 @@ async function showSidebar() {
   const offered = lists ? lists.filaments : [];
   Filaments.closePicker();
   Filaments.head(project);
+  Mixes.show(project);
   $('filaments').replaceChildren(...Array.from({ length: count }, (_, index) => {
     let name;
     if (fromPresets) {
@@ -1031,6 +1032,7 @@ async function filamentChanged(event) {
 listbox($('process'), { decorate: decorateAction, onClose: regroupFavourites });
 listbox($('bed'), { bare: true });
 Filaments.init();
+Mixes.init();
 Setup.init();
 $('process').addEventListener('change', () => attempt(async () => {
   const to = $('process').value;

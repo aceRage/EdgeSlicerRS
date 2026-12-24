@@ -1,0 +1,694 @@
+//! Mixed filaments (`edge_config::mixed`) in a print: each layer in the loaded
+//! filament whose turn it is. The filaments of the layers are those the
+//! reference gives them, counted by hand from MixedFilament.cpp `resolve`.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use edge_config::mixed::{Mixed, Row};
+use edge_config::{Kind, Settings, Vendor};
+use edge_engine::{Bed, Chosen, FlushBasis, Model, Overrides, PaintKind, Unwatched};
+use edge_mesh::{Mesh, primitives::cuboid};
+
+const BED: Bed = Bed {
+    min: [0.0, 0.0],
+    max: [270.0, 270.0],
+};
+
+/// Blocks of 12 mm, each as high as said, in a project of three filaments with
+/// `rows` mixed of them.
+fn blocks(heights: &[f32], rows: &str) -> Model {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model: Option<Model> = None;
+    for (at, height) in heights.iter().enumerate() {
+        let x = 100.0 + 40.0 * at as f32;
+        let path = dir.path().join(format!("block{at}.stl"));
+        let mesh = Mesh::from_triangle_soup(cuboid([x, 100.0, 0.0], [x + 12.0, 112.0, *height]));
+        std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+        let block = Model::open(&path).unwrap();
+        match &mut model {
+            Some(model) => {
+                model.import(Some(&BED), &block, None).unwrap();
+            }
+            None => model = Some(block),
+        }
+    }
+    let mut model = model.unwrap();
+    for colour in ["#E02020", "#2020E0"] {
+        model
+            .add_filament(None, colour, &FlushBasis::default())
+            .unwrap();
+    }
+    let rows = Mixed::parse(rows, 3);
+    assert!(rows.dropped().is_empty());
+    model.set_mixed(None, rows.rows().to_vec()).unwrap();
+    model
+}
+
+fn ids(model: &Model) -> Vec<u64> {
+    model.objects().iter().map(|object| object.id()).collect()
+}
+
+/// The file and what is said of it.
+fn sliced(model: &Model, set: &str) -> (String, Vec<String>) {
+    let profiles =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
+    let vendor = Vendor::open(&profiles, "Snapmaker").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let filament = preset(Kind::Filament, "Snapmaker PLA SnapSpeed @U1");
+    let chosen = Chosen {
+        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
+        process: Some(preset(
+            Kind::Process,
+            "0.20 Standard @Snapmaker U1 (0.4 nozzle)",
+        )),
+        filaments: vec![filament; 3],
+    };
+    let overrides = Overrides {
+        settings: Settings::from_json(set).unwrap(),
+        profiles: Some(profiles),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
+    let mut said = job.remarks.clone();
+    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+    said.extend(sliced.remarks.iter().chain(sliced.notes()).cloned());
+    said.retain(|remark| remark.contains("mixed"));
+    (String::from_utf8(gcode.text).unwrap(), said)
+}
+
+/// The filaments of the lines of each object, layer by layer.
+fn layers(gcode: &str) -> Vec<Vec<BTreeSet<usize>>> {
+    let mut objects: Vec<Vec<BTreeSet<usize>>> = Vec::new();
+    let (mut tool, mut layer, mut object) = (1, 0, None);
+    for line in gcode.lines() {
+        if line.starts_with(";LAYER_CHANGE") {
+            layer += 1;
+        } else if let Some(named) = line.strip_prefix("; printing object block") {
+            object = named.split('.').next().and_then(|at| at.parse().ok());
+        } else if line.starts_with("; stop printing object") {
+            object = None;
+        } else if let Some(Ok(number)) = line.strip_prefix('T').map(str::parse::<usize>) {
+            tool = number + 1;
+        } else if let Some(at) = object
+            && line.starts_with("G1 X")
+            && line.contains(" E")
+            && !line.contains(" E-")
+        {
+            let at: usize = at;
+            objects.resize(objects.len().max(at + 1), Vec::new());
+            let layers = &mut objects[at];
+            layers.resize(layers.len().max(layer), BTreeSet::new());
+            layers[layer - 1].insert(tool);
+        }
+    }
+    objects
+}
+
+/// As [`layers`], where each has one.
+fn turns(gcode: &str) -> Vec<Vec<usize>> {
+    let one = |layer: BTreeSet<usize>| {
+        assert_eq!(layer.len(), 1, "{layer:?}");
+        layer.into_iter().sum()
+    };
+    let of = |layers: Vec<BTreeSet<usize>>| layers.into_iter().map(one).collect();
+    layers(gcode).into_iter().map(of).collect()
+}
+
+#[test]
+fn an_object_takes_a_layer_of_each_in_turn() {
+    let mut model = blocks(&[2.0, 1.0], "1,2,1,25;2,3,1,1,50,0,1121");
+    let [left, right] = ids(&model)[..] else {
+        panic!()
+    };
+    model.set_filament(None, left, 4).unwrap();
+    model.set_filament(None, right, 5).unwrap();
+    // The project's filaments are the loaded ones; a plate prints in what the
+    // mixed ones are made of.
+    assert_eq!(model.filament_count(), 3);
+    assert_eq!(model.filaments(), [1, 2, 3]);
+    let (gcode, said) = sliced(&model, "{}");
+    assert_eq!(said, Vec::<String>::new());
+    assert_eq!(
+        turns(&gcode),
+        [vec![1, 1, 1, 2, 1, 1, 1, 2, 1, 1], vec![2, 2, 3, 2, 2]]
+    );
+}
+
+#[test]
+fn walls_and_features_take_their_own_turns() {
+    // 4 has the outer wall and the rest take turns the other way round.
+    let mut model = blocks(&[2.0], "1,2,1,1,50,0,12,21;1,3,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let (gcode, _) = sliced(&model, "{}");
+    let both: BTreeSet<usize> = [1, 2].into();
+    assert!(layers(&gcode)[0].iter().all(|layer| *layer == both));
+
+    // Given no filament, it prints in the features' own.
+    let model = blocks(&[4.0], "1,2,1,1,50,0,12,21;1,3,1,50");
+    let set =
+        r#"{"wall_filament": "2", "sparse_infill_filament": "5", "solid_infill_filament": "2"}"#;
+    let (gcode, _) = sliced(&model, set);
+    let layers = &layers(&gcode)[0];
+    assert_eq!((&layers[8], &layers[9]), (&[1, 2].into(), &[2, 3].into()));
+}
+
+/// A block of 12 mm, 2 mm high, in filament 3 with filament 4, which is `row`,
+/// painted on its front from 0.6 mm up, which is its fourth layer.
+fn painted_block(row: &str) -> Model {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block0.stl");
+    let low = cuboid([100.0, 100.0, 0.0], [112.0, 112.0, 0.6]);
+    let high = cuboid([100.0, 100.0, 0.6], [112.0, 112.0, 2.0]);
+    let mesh = Mesh::from_triangle_soup(low.into_iter().chain(high));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    for _ in 0..2 {
+        (model.add_filament(None, "#E02020", &FlushBasis::default())).unwrap();
+    }
+    let rows = Mixed::parse(row, 3).rows().to_vec();
+    model.set_mixed(None, rows).unwrap();
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 3).unwrap();
+    let part = model.objects()[0].shape().part_ids()[0];
+    let mesh = model.objects()[0].shape().parts()[0].mesh.clone();
+    let front = mesh
+        .vertices
+        .iter()
+        .map(|at| at[1])
+        .fold(f32::MAX, f32::min);
+    let top = mesh
+        .vertices
+        .iter()
+        .map(|at| at[2])
+        .fold(f32::MIN, f32::max);
+    let codes: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
+        .filter(|(_, corners)| {
+            let at = corners.map(|corner| mesh.vertices[corner as usize]);
+            at.iter().all(|at| at[1] == front) && at.iter().any(|at| at[2] == top)
+        })
+        // Filament 4, as TriangleSelector.cpp serializes a whole triangle in it.
+        .map(|(at, _)| (at as u32, "1C".to_owned()))
+        .collect();
+    assert_eq!(codes.len(), 2);
+    (model.set_paint(None, block, PaintKind::Color, &[(part, codes)])).unwrap();
+    model
+}
+
+#[test]
+fn a_painted_patch_counts_from_where_it_begins() {
+    let model = painted_block("1,2,1,50");
+    assert_eq!(model.filaments(), [1, 2, 3]);
+    let painted = |set: &str| -> Vec<usize> {
+        let (gcode, said) = sliced(&model, set);
+        assert_eq!(said, Vec::<String>::new());
+        (layers(&gcode)[0].iter())
+            .map(|layer| layer.iter().copied().find(|filament| *filament < 3))
+            .map(|filament| filament.unwrap_or(0))
+            .take(9)
+            .collect()
+    };
+    assert_eq!(painted("{}"), [0, 0, 0, 1, 2, 1, 2, 1, 2]);
+    // By the object's layers, unless patches are given over as they are cut.
+    let apart = r#"{"mixed_filament_region_collapse": "0"}"#;
+    assert_eq!(painted(apart), [0, 0, 0, 2, 1, 2, 1, 2, 1]);
+}
+
+#[test]
+fn a_gradient_goes_over_its_own_objects_height() {
+    let mut model = blocks(&[2.0, 1.0], "1,2,1,1,50,0,sm1,r1/0.9/0.25");
+    for id in ids(&model) {
+        model.set_filament(None, id, 4).unwrap();
+    }
+    let (gcode, said) = sliced(&model, "{}");
+    assert_eq!(said, Vec::<String>::new());
+    // Ten layers with shares of .8675 to .2825, and five of .835 .705 .575 .445
+    // .315, of 0.25 mm and then 0.2 mm each; whoever is owed most takes the layer.
+    // The two are alike but for their height, and each goes by its own.
+    assert_eq!(
+        turns(&gcode),
+        [vec![1, 1, 2, 1, 1, 2, 1, 2, 2, 1], vec![1, 2, 1, 1, 2]]
+    );
+}
+
+/// One object of 4 mm with a part from the bed to 2 mm and one from there up.
+fn stacked(row: &str) -> Model {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block0.stl");
+    let mut soup = cuboid([100.0, 100.0, 0.0], [112.0, 112.0, 2.05]).to_vec();
+    soup.extend(cuboid([120.0, 100.0, 2.05], [132.0, 112.0, 4.05]));
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    for _ in 0..2 {
+        (model.add_filament(None, "#E02020", &FlushBasis::default())).unwrap();
+    }
+    let rows = Mixed::parse(row, 3).rows().to_vec();
+    model.set_mixed(None, rows).unwrap();
+    let block = ids(&model)[0];
+    model.split_to_parts(Some(&BED), block).unwrap();
+    assert_eq!(model.objects()[0].parts(), 2);
+    model.set_filament(None, block, 4).unwrap();
+    model
+}
+
+#[test]
+fn a_gradient_starts_over_in_each_part_where_it_is_asked_to() {
+    // Ten layers in each part, in the order of the test above both times.
+    let (gcode, said) = sliced(&stacked("1,2,1,1,50,0,sm1,r1/0.9/0.25,rp1"), "{}");
+    assert_eq!(said, Vec::<String>::new());
+    let laid = turns(&gcode);
+    assert_eq!(laid[0][..10], [1, 1, 2, 1, 1, 2, 1, 2, 2, 1]);
+    assert_eq!(laid[0][10..], [1, 1, 2, 1, 1, 2, 1, 2, 2, 1]);
+    let (gcode, _) = sliced(&stacked("1,2,1,1,50,0,sm1,r1/0.9/0.25"), "{}");
+    assert_ne!(turns(&gcode), laid);
+
+    // In thinner layers too: each part starts with the first filament alone and
+    // ends with the second.
+    let (gcode, said) = sliced(&stacked("1,2,1,1,50,0,sm3,r1/0.9/0.1,rp1"), "{}");
+    assert_eq!(said, Vec::<String>::new());
+    let of = |own: &[(usize, i64)]| own.iter().map(|(tool, _)| *tool).collect::<Vec<_>>();
+    let laid = steps(&gcode);
+    let ends = [0, 9, 10, 19].map(|layer| of(&laid[layer]));
+    assert_eq!(ends, [[1], [2], [1], [2]], "{laid:?}");
+    assert!(laid.iter().any(|own| own.len() == 2), "{laid:?}");
+}
+
+#[test]
+fn what_is_not_laid_yet_is_said() {
+    let mut model = blocks(&[1.0], "1,2,1,1,50,0,sm3");
+    let block = ids(&model)[0];
+    let (_, said) = sliced(&model, r#"{"enable_mixed_color_sublayer": "1"}"#);
+    assert_eq!(said, Vec::<String>::new(), "nothing prints in it");
+    model.set_filament(None, block, 4).unwrap();
+    let (_, said) = sliced(&model, "{}");
+    assert_eq!(
+        said,
+        [
+            "mixed filament 4 (of 1, 2): a thinner layer of each filament in every layer is for what is painted; a part in it is laid in whole layers in turns, as in the reference: dithering_local_z_whole_objects puts a thinner layer of each filament in every layer there too"
+        ]
+    );
+    // By height, 0.1 mm of each in turn. The first layer, 0.25 mm thick, has its
+    // middle at 0.125 mm, in the second's; the others are a whole turn further on.
+    let mut model = blocks(&[2.0], "1,2,1,1,50,0,sm1");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let (gcode, said) = sliced(&model, r#"{"mixed_filament_gradient_mode": "1"}"#);
+    assert_eq!(turns(&gcode), [[2; 10]]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("mixed_filament_gradient_mode lays it by height"));
+    let set = r#"{"enable_support": "1", "support_filament": "4"}"#;
+    let (_, said) = sliced(&model, set);
+    assert!(said.contains(&"support_filament is filament 4, a mixed one: supports are not laid in turns yet, and print in the first filament it is made of".to_owned()), "{said:?}");
+}
+
+#[test]
+fn deleting_and_adding_filaments_keeps_the_mixed_ones() {
+    let mut model = blocks(&[1.0, 1.0, 1.0], "1,2,1,50;2,3,1,25;1,3,1,75");
+    let all = ids(&model);
+    for (at, id) in all.iter().enumerate() {
+        model.set_filament(None, *id, 4 + at).unwrap();
+    }
+    let given = |model: &Model| -> Vec<Option<usize>> {
+        (model.objects().iter())
+            .map(|object| object.filament())
+            .collect()
+    };
+    let mut more = model.clone();
+    more.add_filament(None, "#FFFFFF", &FlushBasis::default())
+        .unwrap();
+    assert_eq!(given(&more), [Some(5), Some(6), Some(7)]);
+    assert_eq!(more.mixed().made_of(6), [2, 3]);
+
+    let mut less = model.clone();
+    less.remove_filament(None, 1, None).unwrap();
+    assert_eq!(given(&less), [None, Some(3), None]);
+    assert_eq!(less.mixed().made_of(3), [1, 2]);
+
+    // Merged: what is left of 2 and 3 with 3 merged into 2 is 2 alone.
+    let mut merged = model.clone();
+    merged.remove_filament(None, 3, Some(2)).unwrap();
+    assert_eq!(given(&merged), [Some(3), Some(2), Some(4)]);
+    assert_eq!(merged.mixed().made_of(4), [1, 2]);
+
+    // A row taken out of the list, and one changed.
+    let mut rows: Vec<Row> = model.mixed().rows().to_vec();
+    rows.remove(0);
+    rows[0].mix_b = 40;
+    model.set_mixed(None, rows).unwrap();
+    assert_eq!(given(&model), [None, Some(4), Some(5)]);
+    assert_eq!(model.mixed().row(4).unwrap().mix_b, 40);
+    let one = vec![Row::pair(1, 4, 50)];
+    assert!(model.set_mixed(None, one).is_err());
+}
+
+#[test]
+fn what_cannot_be_mixed_is_refused() {
+    let mut model = blocks(&[1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    let refused = |model: &Model, set: &str| -> Option<String> {
+        let job = edge_engine::prepare(
+            model.place(None).unwrap(),
+            &Chosen::default(),
+            &Overrides {
+                settings: Settings::from_json(set).unwrap(),
+                ..Overrides::default()
+            },
+        );
+        let sliced = job.and_then(|job| edge_engine::slice(job, &Unwatched));
+        sliced.err().map(|error| error.to_string())
+    };
+    // Two materials, once something prints in it.
+    let two = r#"{"filament_type": ["PLA", "PETG", "PLA"]}"#;
+    assert_eq!(refused(&model, two), None);
+    model.set_filament(None, block, 4).unwrap();
+    let said = refused(&model, two).unwrap();
+    assert!(
+        said.contains("mixes PETG and PLA: filaments of different types cannot be mixed"),
+        "{said}"
+    );
+    assert_eq!(
+        refused(&model, r#"{"filament_type": ["PLA", "PLA", "PETG"]}"#),
+        None
+    );
+    // A support filament is another material than its own kind (PLA-S).
+    let support =
+        r#"{"filament_type": ["PLA", "PLA", "PLA"], "filament_is_support": ["0", "1", "0"]}"#;
+    assert!(
+        refused(&model, support)
+            .unwrap()
+            .contains("mixes PLA and PLA-S")
+    );
+    // A row of a filament that isn't loaded, unless it is off or deleted.
+    let missing = r#"{"mixed_filament_definitions": "1,5,1,50;1,2,1,50"}"#;
+    let said = refused(&model, missing).unwrap();
+    assert!(
+        said.contains("made of filaments 1 and 5, and the project has 3"),
+        "{said}"
+    );
+    let off = r#"{"mixed_filament_definitions": "1,5,0,50;1,2,1,50"}"#;
+    assert_eq!(refused(&model, off), None);
+}
+
+/// What each layer of a file is laid in, in the order it is, with the top of
+/// each step in hundredths of a millimetre: a filament's lines at one height.
+fn steps(gcode: &str) -> Vec<Vec<(usize, i64)>> {
+    let mut layers: Vec<Vec<(usize, i64)>> = Vec::new();
+    let (mut tool, mut z, mut object) = (1, 0, false);
+    for line in gcode.lines() {
+        if line.starts_with(";LAYER_CHANGE") {
+            layers.push(Vec::new());
+        } else if line.starts_with("; printing object block") {
+            object = true;
+        } else if line.starts_with("; stop printing object") {
+            object = false;
+        } else if let Some(Ok(number)) = line.strip_prefix('T').map(str::parse::<usize>) {
+            tool = number + 1;
+        } else if line.starts_with("G1 ") {
+            for word in line.split(';').next().unwrap().split(' ') {
+                if let Some(Ok(at)) = word.strip_prefix('Z').map(str::parse::<f64>) {
+                    z = (at * 100.0).round() as i64;
+                }
+            }
+            if object && line.starts_with("G1 X") && line.contains(" E") && !line.contains(" E-") {
+                let own = layers.last_mut().unwrap();
+                if own.last() != Some(&(tool, z)) {
+                    own.push((tool, z));
+                }
+            }
+        }
+    }
+    layers
+}
+
+const SUBLAYERS: &str = r#"{"enable_mixed_color_sublayer": "1"}"#;
+const WHOLE_PARTS: &str =
+    r#"{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1"}"#;
+
+#[test]
+fn a_part_in_thinner_layers_has_each_filament_in_every_layer() {
+    let mut model = blocks(&[1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let (gcode, said) = sliced(&model, WHOLE_PARTS);
+    assert_eq!(said, Vec::<String>::new());
+    let laid = steps(&gcode);
+    assert_eq!(laid.len(), 5);
+    // The first layer is whole; then half of each, the lower one in the
+    // filament that is in hand.
+    assert_eq!(laid[0].len(), 1);
+    let mut held = laid[0][0].0;
+    for (layer, own) in laid.iter().enumerate().skip(1) {
+        let top = 25 + 20 * layer as i64;
+        // What is seen from above always ends with the same one.
+        let low = if layer == 4 { 1 } else { held };
+        assert_eq!(*own, [(low, top - 10), (3 - low, top)], "layer {layer}");
+        held = 3 - low;
+    }
+    // A part is laid so only where that is asked for.
+    let (gcode, said) = sliced(&model, SUBLAYERS);
+    assert!(steps(&gcode).iter().all(|own| own.len() == 1));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("dithering_local_z_whole_objects"));
+}
+
+#[test]
+fn what_is_painted_is_laid_in_thinner_layers_beside_the_rest() {
+    let model = painted_block("1,2,1,50");
+    let (gcode, said) = sliced(&model, SUBLAYERS);
+    assert_eq!(said, Vec::<String>::new());
+    for (layer, own) in steps(&gcode).iter().enumerate() {
+        let top = 25 + 20 * layer as i64;
+        let of = |tool: usize| -> Vec<i64> {
+            (own.iter())
+                .filter(|(own, _)| *own == tool)
+                .map(|(_, z)| *z)
+                .collect()
+        };
+        // The block itself always at the layer's own height, after what is lower.
+        assert_eq!(of(3), [top], "layer {layer}: {own:?}");
+        assert!(own.is_sorted_by_key(|(_, z)| *z), "layer {layer}: {own:?}");
+        let mut painted = [of(1), of(2)].concat();
+        painted.sort_unstable();
+        match layer {
+            // Nor the last one, under which the paint ends.
+            0..=2 | 9 => assert!(painted.is_empty(), "layer {layer}: {own:?}"),
+            _ => assert_eq!(painted, [top - 10, top], "layer {layer}: {own:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_gradient_goes_from_one_filament_to_the_other_in_thinner_layers() {
+    let mut model = blocks(&[2.0], "1,2,1,1,50,0,r1/0.9/0.1");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let (gcode, said) = sliced(&model, SUBLAYERS);
+    assert_eq!(said, Vec::<String>::new());
+    let laid = steps(&gcode);
+    assert!(laid.iter().all(|own| own.len() <= 2), "{laid:?}");
+    // Mostly the first below, mostly the second above: never less of either than
+    // the 0.08 mm the nozzle lays, so only the middle is split.
+    let first = |layers: &[Vec<(usize, i64)>]| -> i64 {
+        let mut under = 0;
+        let mut all = 0;
+        for own in layers {
+            for (tool, z) in own {
+                all += if *tool == 1 { z - under } else { 0 };
+                under = *z;
+            }
+        }
+        all
+    };
+    let below = first(&laid[..5]);
+    let above = first(&laid) - below;
+    assert!(below > 60 && above < 40, "{below} {above}");
+    let split = laid.iter().filter(|own| own.len() == 2).count();
+    assert_eq!(split, 2, "{laid:?}");
+}
+
+#[test]
+fn a_part_in_a_gradient_of_several_is_laid_in_thinner_layers() {
+    // Filament 1, then 2, then 3 going up, whose row alone asks for it.
+    let row = "1,2,1,1,50,0,rs1:0:0.2_2:0.4:0.6_3:0.8:1";
+    let mut model = blocks(&[4.0], row);
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let (gcode, said) = sliced(&model, "{}");
+    assert_eq!(said, Vec::<String>::new());
+    let laid = steps(&gcode);
+    let of = |own: &[(usize, i64)]| own.iter().map(|(tool, _)| *tool).collect::<Vec<_>>();
+    assert_eq!(of(&laid[0]), [1]);
+    assert_eq!(of(&laid[10]), [2]);
+    assert_eq!(of(&laid[19]), [3]);
+    assert!(laid.iter().any(|own| own.len() == 2), "{laid:?}");
+}
+
+#[test]
+fn what_keeps_layers_from_being_laid_thinner_is_said() {
+    let mut model = blocks(&[1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let set = r#"{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
+                  "zaa_enabled": "1"}"#;
+    let (gcode, said) = sliced(&model, set);
+    assert!(steps(&gcode).iter().all(|own| own.len() == 1));
+    assert!(
+        said.iter()
+            .any(|said| said.starts_with("mixed filament 4 (of 1, 2)")
+                && said.contains("with contoured surfaces (zaa_enabled)")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn walls_are_split_in_turns_and_fill_is_whole() {
+    let mut model = blocks(&[1.0], "1,2,1,25");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let whole = r#""dithering_local_z_mode": "1", "dithering_local_z_whole_objects": "1""#;
+    let (gcode, said) = sliced(&model, &format!("{{{whole}}}"));
+    assert_eq!(said, Vec::<String>::new());
+    let laid = steps(&gcode);
+    // The first layer whole; then 0.07 mm of the second under 0.13 mm of the
+    // first, with the fill in the filament whose layer it is: every fourth in
+    // the second.
+    assert_eq!(laid[0], [(1, 25)]);
+    for (layer, own) in laid.iter().enumerate().skip(1) {
+        let top = 25 + 20 * layer as i64;
+        assert_eq!(own[0], (2, top - 13), "layer {layer}: {own:?}");
+        let mut over = own[1..].to_vec();
+        over.sort_unstable();
+        over.dedup();
+        let fill = mixed_turn(layer);
+        let expected = if fill == 1 {
+            vec![(1, top)]
+        } else {
+            vec![(1, top), (2, top)]
+        };
+        assert_eq!(over, expected, "layer {layer}: {own:?}");
+    }
+    // With the fill split too, nothing of the second lies at the layer's top.
+    let (gcode, _) = sliced(
+        &model,
+        &format!("{{{whole}, \"dithering_local_z_infill\": \"1\"}}"),
+    );
+    for (layer, own) in steps(&gcode).iter().enumerate().skip(1) {
+        let top = 25 + 20 * layer as i64;
+        assert_eq!(*own, [(2, top - 13), (1, top)], "layer {layer}");
+    }
+    // Only what is painted is split without that.
+    let (gcode, said) = sliced(&model, r#"{"dithering_local_z_mode": "1"}"#);
+    assert!(steps(&gcode).iter().all(|own| own.len() == 1));
+    assert!(said[0].contains("splitting its layers in turns is for what is painted"));
+}
+
+/// The filament of a whole layer of a quarter of the second.
+fn mixed_turn(layer: usize) -> usize {
+    let place = edge_config::mixed::Place {
+        layer,
+        print_z: 0.25 + 0.2 * layer as f64,
+        height: 0.2,
+    };
+    Mixed::parse("1,2,1,25", 3).at(4, place)
+}
+
+#[test]
+fn a_filament_may_come_more_than_once_in_a_layer() {
+    let mut model = blocks(&[1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let set = r#"{"dithering_local_z_mode": "1", "dithering_local_z_whole_objects": "1",
+                  "dithering_local_z_infill": "1", "mixed_filament_height_upper_bound": "0.06"}"#;
+    let (gcode, _) = sliced(&model, set);
+    for (layer, own) in steps(&gcode).iter().enumerate().skip(1) {
+        let top = 25 + 20 * layer as i64;
+        let expected = [(1, top - 15), (2, top - 10), (1, top - 5), (2, top)];
+        assert_eq!(*own, expected, "layer {layer}");
+    }
+}
+
+#[test]
+fn a_painted_mix_is_split_as_if_the_parts_mix_were_not_there() {
+    // The block in filament 5, half of each; its front in filament 4.
+    let model = painted_block("1,2,1,25;1,3,1,50");
+    let block = ids(&model)[0];
+    let mut model = model;
+    model.set_filament(None, block, 5).unwrap();
+    let (gcode, _) = sliced(&model, r#"{"dithering_local_z_mode": "1"}"#);
+    for (layer, own) in steps(&gcode).iter().enumerate().take(9).skip(3) {
+        let top = 25 + 20 * layer as i64;
+        assert_eq!(own[0], (2, top - 13), "layer {layer}: {own:?}");
+        assert!(
+            own[1..].iter().all(|(_, z)| *z == top),
+            "layer {layer}: {own:?}"
+        );
+    }
+}
+
+#[test]
+fn layer_heights_a_mix_asks_for_are_said_to_stay() {
+    let painted = painted_block("1,2,1,50");
+    let plain = blocks(&[1.0], "1,2,1,50");
+    let said = |model: &Model, set: &str, key: &str| {
+        let (_, said) = sliced(model, set);
+        said.iter().filter(|said| said.starts_with(key)).count()
+    };
+    let step = r#"{"dithering_z_step_size": "0.1"}"#;
+    let key = "dithering_z_step_size: ";
+    assert_eq!(said(&painted, step, key), 1);
+    assert_eq!(said(&plain, step, key), 0);
+    let everywhere =
+        r#"{"dithering_z_step_size": "0.1", "dithering_step_painted_zones_only": "0"}"#;
+    assert_eq!(said(&plain, everywhere, key), 1);
+    // Split layers go before it, as in the reference.
+    let split = r#"{"dithering_z_step_size": "0.1", "dithering_local_z_mode": "1"}"#;
+    assert_eq!(said(&painted, split, key), 0);
+    let by_height = r#"{"mixed_filament_gradient_mode": "1"}"#;
+    assert_eq!(
+        said(&painted, by_height, "mixed_filament_gradient_mode: "),
+        1
+    );
+    assert_eq!(said(&plain, by_height, "mixed_filament_gradient_mode: "), 0);
+}
+
+#[test]
+fn a_thin_pass_says_how_high_it_is() {
+    let mut model = blocks(&[1.0], "1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    // What each line laid is said to be, a layer at a time.
+    let heights = |set: &str| {
+        let (gcode, _) = sliced(&model, set);
+        let mut layers: Vec<Vec<f64>> = Vec::new();
+        let (mut height, mut object) = (0.0, false);
+        for line in gcode.lines() {
+            if line == ";LAYER_CHANGE" {
+                layers.push(Vec::new());
+            } else if let Some(said) = line.strip_prefix(";HEIGHT:") {
+                height = said.parse().unwrap();
+            } else if let Some(kind) = line.strip_prefix(";TYPE:") {
+                object = kind.contains("wall") || kind.contains("solid") || kind.contains("urface");
+            } else if object && line.starts_with("G1 X") && line.contains(" E0.") {
+                let own = layers.last_mut().unwrap();
+                if own.last() != Some(&height) {
+                    own.push(height);
+                }
+            }
+        }
+        layers
+    };
+    let thin = heights(WHOLE_PARTS);
+    assert_eq!(thin[0], [0.25]);
+    assert!(thin[1..].iter().all(|layer| *layer == [0.1]), "{thin:?}");
+    // Split in turns, the walls are thin and the fill is whole.
+    let split =
+        heights(r#"{"dithering_local_z_mode": "1", "dithering_local_z_whole_objects": "1"}"#);
+    for layer in &split[1..] {
+        assert!(layer.contains(&0.1) && layer.contains(&0.2), "{split:?}");
+    }
+    let whole = heights("{}");
+    assert!(whole[1..].iter().all(|layer| *layer == [0.2]), "{whole:?}");
+}

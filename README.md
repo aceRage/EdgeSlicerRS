@@ -963,6 +963,32 @@ Working:
   where the reference fills both as one and contours all of it or none.
   Regions of two objects have their walls laid together only where they
   are written alike in everything, the reference never doing it.
+- Mixed filaments (`crates/edge-config/src/mixed.rs`, ported from
+  MixedFilament.cpp): two or more loaded filaments laid in turns so that
+  they look like one colour, numbered after the loaded ones. An object, a
+  part, a modifier, a feature or paint in one prints each whole layer in
+  the filament whose turn it is: by ratio, by a pattern (also wall by
+  wall), by height, or as a gradient over the object's height. Adding or
+  deleting a filament moves the rows and what prints in them. With
+  `enable_mixed_color_sublayer` (`crates/edge-engine/src/sublayers.rs`,
+  MixedSublayer.cpp) every layer has a thinner one of each filament over the
+  other, where the mix is painted, in a gradient, and with
+  `dithering_local_z_whole_objects` in any part: heights and filaments are
+  those of the reference, but the tool goes on from the last one, where with
+  a prime tower the reference goes back to its planned tool and makes about
+  a change more for each layer. `dithering_local_z_mode` splits layers in
+  turns between the least and the most height a mix may have
+  (PrintObjectSlice.cpp `build_local_z_plan`): what is painted, or whole
+  parts too, only the walls or with `dithering_local_z_infill` the fill.
+  Other than there the first layer stays whole, bridges keep their plastic
+  where the fill is split, and the whole fill of a painted gradient follows
+  the gradient. Not done yet, and said in a note: thinner layers of either
+  kind with layer heights of an object's own, object by object,
+  on printers with several nozzles for a filament or with contoured surfaces,
+  pictures, component bias, surface indentation, a gradient over each part,
+  and supports in turns. The desktop app lists them under the loaded
+  filaments, makes and changes them, and offers them for objects, parts and
+  paint in the colour they look like (filament_mixer_model.h).
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and
@@ -3353,7 +3379,6 @@ print is done the last filament is unloaded over it as there (its final
 purge: rammed on a layer of its own where the printer and filament ram and
 the print leaves room, otherwise at the print's height). A filament with no tool of its own (the fifth on a
 four-tool printer) is written as the reference writes it, with a warning.
-Filaments mixed from others are not read.
 
 Painted colours are a first working version. A project's `paint_color`
 is read, triangles cut up as the paint cuts them (a port of

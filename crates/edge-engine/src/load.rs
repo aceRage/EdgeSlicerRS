@@ -359,7 +359,7 @@ pub struct PlateInfo {
 /// feature, and the project's for what is given none (PartPlate.cpp `get_extruders`).
 fn filaments_on(project: &Project, plate: Option<usize>) -> Vec<usize> {
     let bodies = project.bodies(plate);
-    let count = (project.settings.as_ref()).map_or(1, crate::regions::filaments_in);
+    let count = (project.settings.as_ref()).map_or(1, crate::mixed::numbers);
     let feature = |(key, value): (String, String)| -> Option<usize> {
         let named = key == "extruder" || crate::features::KEYS.contains(&key.as_str());
         let filament = named.then(|| crate::features::number(&value))?;
@@ -405,6 +405,10 @@ fn filaments_on(project: &Project, plate: Option<usize>) -> Vec<usize> {
                 .filter(|filament| (1..=has).contains(filament)),
         )
         .collect();
+    if let Some(settings) = &project.settings {
+        // A mixed filament prints in those it is made of.
+        used = crate::mixed::loaded_of(settings, used);
+    }
     used.sort_unstable();
     used.dedup();
     used
@@ -437,6 +441,8 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
     }
 
     let mut project = Project::open(path).map_err(|e| named(&e))?;
+    crate::bambu_mixes::take_in(&mut project)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     // One saved here before each filament was given its colour.
     if let Some(settings) = &mut project.settings
         && settings.get("filament_colour").is_some()

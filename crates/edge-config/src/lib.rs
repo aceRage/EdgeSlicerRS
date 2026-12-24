@@ -6,6 +6,7 @@ pub mod bundle;
 mod defaults;
 pub mod filaments;
 mod legacy;
+pub mod mixed;
 mod preset_options;
 mod settings;
 pub mod user;

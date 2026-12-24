@@ -26,6 +26,7 @@ mod flushing;
 mod layout;
 mod menu;
 mod mesh;
+mod mixed;
 mod nozzles;
 mod paint;
 mod prefs;
@@ -805,9 +806,11 @@ impl Project {
             "filament_count": self.filament_count(),
             // Each filament's colour; none for a model with no settings
             // whose filaments were never changed.
+            // Those of its mixed filaments come after, by number.
             "colours": file.and_then(|file| {
-                file.model.underlying().map(|_| file.model.filament_colours())
+                file.model.underlying().map(|_| mixed::colours(&file.model))
             }),
+            "mixed": file.map_or_else(Vec::new, |file| mixed::listed(&file.model)),
             // The nozzle each was put on by hand, and the map made of it: when
             // it changes, the nozzles' tiles do.
             "placed": file.and_then(|file| file.model.underlying()).map(|held| {

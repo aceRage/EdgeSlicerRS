@@ -1100,3 +1100,171 @@ fn every_slot_of_one_preset_is_in_what_is_written() {
         assert_eq!(shown["colours"], json!(["#F2754E", "#26A69A", "#26A69A"]));
     }
 }
+
+/// Mixed filaments are numbered after the loaded ones: what the process sets
+/// to one stays with it as filaments come and go, and goes with it.
+#[test]
+fn what_is_set_to_a_mixed_filament_stays_with_it() {
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let path = with_settings(dir.path(), |settings| {
+        let rows = "2,3,1,1,50,0;1,2,1,1,50,0";
+        settings.insert("mixed_filament_definitions".into(), json!(rows));
+    });
+    let id = open(&session, &path);
+    let project = |read: &dyn Fn(&super::super::Project) -> Value| {
+        let state = super::lock(&session.state);
+        read(&state.projects[0])
+    };
+    let count = project(&|own| json!(own.file.as_ref().unwrap().model.filament_count()));
+    let count = count.as_u64().unwrap() as usize;
+    // The walls in the first row, the fill in the second.
+    {
+        let mut state = super::lock(&session.state);
+        let over = &mut state.projects[0].choices.over;
+        over.insert("wall_filament".into(), (count + 1).to_string());
+        over.insert("sparse_infill_filament".into(), (count + 2).to_string());
+    }
+    let set = || {
+        project(&|own| {
+            let of = |key: &str| own.choices.over.get(key).cloned();
+            json!([of("wall_filament"), of("sparse_infill_filament")])
+        })
+    };
+    let of = |walls: usize, fill: usize| json!([walls.to_string(), fill.to_string()]);
+    filaments(&session, id, json!({ "op": "add" }));
+    assert_eq!(set(), of(count + 2, count + 3));
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(set(), of(count + 1, count + 2));
+    // The first row is made of the third filament, and goes with it.
+    filaments(&session, id, json!({ "op": "delete", "filament": 3 }));
+    assert_eq!(set(), json!([null, count.to_string()]));
+}
+
+/// "Add Mix", "Edit Mix" and "Delete mixed filament": listed with the colour
+/// they look like, followed by what is set to them, one step of the history
+/// each, and named before a filament they are made of is deleted.
+#[test]
+fn mixes_are_made_changed_and_deleted() {
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let path = with_settings(dir.path(), |settings| {
+        settings.insert("filament_type".into(), json!(vec!["PLA"; 16]));
+        settings.remove("filament_is_support");
+    });
+    let id = open(&session, &path);
+    let listed = || {
+        let state = super::lock(&session.state);
+        let file = state.projects[0].file.as_ref().unwrap();
+        (
+            file.model.filament_count(),
+            super::super::mixed::listed(&file.model),
+            super::super::mixed::colours(&file.model),
+        )
+    };
+    let (count, none, loaded) = listed();
+    assert!(none.is_empty());
+    let mut ratio = json!({ "op": "mix_add", "way": "ratio", "a": 1, "b": 2, "mix": 25 });
+    let shown = ask(&session, "mix_preview", ratio.clone());
+    filaments(&session, id, ratio.clone());
+    let cycle = json!({ "op": "mix_add", "way": "cycle", "pattern": "331" });
+    filaments(&session, id, cycle);
+    let (still, mixes, colours) = listed();
+    assert_eq!((still, colours.len()), (count, count + 2));
+    assert_eq!(colours[..count], loaded);
+    assert_eq!(mixes[0]["number"], count + 1);
+    assert_eq!(mixes[0]["colour"], shown["colour"]);
+    assert_eq!(mixes[0]["mix"], 25);
+    assert_eq!(
+        (&mixes[1]["pattern"], &mixes[1]["made"]),
+        (&json!("331"), &json!([1, 3]))
+    );
+
+    // How its layers are laid: as the process says, or by a method of its own.
+    assert_eq!(
+        (&shown["auto"], &shown["laid"]),
+        (&json!("whole"), &json!("whole"))
+    );
+    let mut own = ratio.clone();
+    own["method"] = json!("shared");
+    own["in_order"] = json!(true);
+    let split = ask(&session, "mix_preview", own.clone());
+    assert_eq!(
+        (&split["auto"], &split["laid"]),
+        (&json!("whole"), &json!("shared"))
+    );
+    own["op"] = json!("mix_change");
+    own["filament"] = json!(count + 1);
+    filaments(&session, id, own.clone());
+    assert_eq!(listed().1[0]["method"], "shared");
+    assert_eq!(listed().1[0]["in_order"], true);
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(listed().1[0]["method"], "auto");
+    own["method"] = json!("thin");
+    assert!(ask(&session, "mix_preview", own)["error"].is_string());
+    let fading = json!({ "way": "gradient", "a": 1, "b": 2, "from": 90, "to": 10 });
+    let mut own = fading.clone();
+    own["op"] = json!("mix_change");
+    own["filament"] = json!(count + 1);
+    own["each_part"] = json!(true);
+    filaments(&session, id, own.clone());
+    assert_eq!(listed().1[0]["each_part"], true);
+    ask(&session, "undo", json!({ "project": id }));
+    own["method"] = json!("shared");
+    let faded = ask(&session, "mix_preview", fading);
+    assert_eq!(
+        (&faded["laid"], &faded["whole_parts"]),
+        (&json!("split"), &json!(false))
+    );
+    assert_eq!(ask(&session, "mix_preview", own)["whole_parts"], true);
+    let turns = json!({ "way": "cycle", "pattern": "112" });
+    assert_eq!(ask(&session, "mix_preview", turns)["splits"], false);
+
+    // Changed in place: its number stays.
+    ratio["op"] = json!("mix_change");
+    ratio["filament"] = json!(count + 1);
+    ratio["mix"] = json!(60);
+    filaments(&session, id, ratio.clone());
+    assert_eq!(listed().1[0]["mix"], 60);
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(listed().1[0]["mix"], 25);
+
+    // The walls are in the second; the first is deleted, and they follow.
+    let walls = || {
+        let state = super::lock(&session.state);
+        state.projects[0].choices.over.get("wall_filament").cloned()
+    };
+    {
+        let mut state = super::lock(&session.state);
+        let over = &mut state.projects[0].choices.over;
+        over.insert("wall_filament".into(), (count + 2).to_string());
+    }
+    let gone = ask(
+        &session,
+        "filament_uses",
+        json!({ "project": id, "filament": 3 }),
+    );
+    let uses = gone["uses"].as_array().unwrap();
+    let mix = uses.iter().find(|use_| use_["kind"] == "mix").unwrap();
+    assert_eq!(mix["names"], json!([format!("{}  (1 + 3)", count + 2)]));
+    assert!(
+        uses.iter().any(|use_| use_["kind"] == "process"),
+        "{uses:?}"
+    );
+    filaments(
+        &session,
+        id,
+        json!({ "op": "mix_delete", "filament": count + 1 }),
+    );
+    assert_eq!(walls(), Some((count + 1).to_string()));
+    assert_eq!(listed().1.len(), 1);
+
+    // What cannot be mixed is said, and nothing is made.
+    for wrong in [
+        json!({ "way": "ratio", "a": 2, "b": 2, "mix": 50 }),
+        json!({ "way": "cycle", "pattern": "11" }),
+        json!({ "way": "cycle", "pattern": "1x" }),
+    ] {
+        assert!(ask(&session, "mix_preview", wrong)["error"].is_string());
+    }
+}

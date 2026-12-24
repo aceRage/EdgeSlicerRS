@@ -18,12 +18,18 @@ use std::sync::Arc;
 use edge_3mf::CustomKind;
 use edge_config::{Settings, Value, filaments as lists};
 
+use edge_config::mixed::{Mixed, Row};
+
 use super::{Bed, Model, ModelObject, Shape, refused};
 use crate::{Failure, flush};
 
 /// The most filaments a project may have (libslic3r.h
 /// `MAXIMUM_EXTRUDER_NUMBER`, `MAXIMUM_FILAMENT_NUMBER`).
 pub const MAX_FILAMENTS: usize = 64;
+
+/// The highest number a mixed filament may have: paint keeps a filament in a
+/// byte (TriangleSelector.hpp).
+const MOST_NUMBERS: usize = 255;
 
 /// What working out flushing volumes from colours needs to know of each
 /// filament after the edit, from the settings a slice would read: the
@@ -73,22 +79,96 @@ impl Model {
     /// describe. What is given one past them prints in the first (see
     /// `crate::missing_filaments`). A model with no settings that speak
     /// of filaments has as many as the highest anything is printed in.
+    ///
+    /// Its mixed filaments are not among them ([`Self::mixed`]).
     pub fn filament_count(&self) -> usize {
-        self.own_count()
+        self.underlying()
+            .and_then(|own| crate::missing_filaments::project_loads(own))
             .unwrap_or_else(|| self.filaments().into_iter().max().unwrap_or(1))
     }
 
     /// The filament an object or a part is set to, when the project has
     /// it: one it does not have counts as none, "default".
     pub fn filament_it_has(&self, filament: Option<usize>) -> Option<usize> {
-        filament.filter(|filament| *filament <= self.filament_count())
+        filament.filter(|filament| *filament <= self.numbers())
+    }
+
+    /// The highest number a filament has, the mixed ones after the loaded.
+    fn numbers(&self) -> usize {
+        self.filament_count().max(self.own_count().unwrap_or(0))
+    }
+
+    /// The project's mixed filaments: rows of two or more loaded ones that are
+    /// laid in turns, numbered after them ([`edge_config::mixed`]).
+    pub fn mixed(&self) -> Mixed {
+        (self.underlying().and_then(|own| Mixed::read(own).ok())).unwrap_or_default()
+    }
+
+    /// What each filament's number is once `rows` are the mixed ones
+    /// ([`Self::set_mixed`]), that of filament 1 first; 0 for one that is no more.
+    pub fn renumbered_by_mixing(&self, rows: &[Row]) -> Vec<usize> {
+        let (count, before) = (self.filament_count(), self.mixed());
+        let after = before.with_rows(rows.to_vec());
+        (1..=self.numbers())
+            .map(|old| match before.row(old) {
+                Some(row) => (after.numbered().find(|(_, now)| now.id == row.id))
+                    .map_or(0, |(number, _)| number),
+                None if old > count => 0,
+                None => old,
+            })
+            .collect()
+    }
+
+    /// Sets the project's mixed filaments. What prints in one whose row is
+    /// still there, by [`Row::id`], follows it to its number now; what printed
+    /// in one that is gone or off prints as if it had been given none.
+    pub fn set_mixed(&mut self, bed: Option<&Bed>, rows: Vec<Row>) -> Result<(), Failure> {
+        let count = self.filament_count();
+        if let Some(row) = rows.iter().find(|row| !row.fits(count)) {
+            return Err(refused(format!(
+                "a mixed filament is made of two or more of the project's {count} filaments, \
+                 each once: {}",
+                row.text()
+            )));
+        }
+        let before = self.mixed();
+        let mut after = before.with_rows(rows);
+        if after.count() > MOST_NUMBERS {
+            return Err(refused(format!(
+                "a project has at most {MOST_NUMBERS} filaments and mixed filaments"
+            )));
+        }
+        self.settle(bed);
+        let table = self.renumbered_by_mixing(after.rows());
+        let map = |old: usize| match old.checked_sub(1) {
+            Some(at) => table.get(at).copied().unwrap_or(0),
+            None => 0,
+        };
+        let mut settings = match self.underlying() {
+            Some(own) => {
+                let same: Vec<usize> = (0..lists::count(own)).collect();
+                lists::reslot(own, &same, map)
+            }
+            // A model with no settings is given what says what its filaments are.
+            None => {
+                let mut settings = Settings::default();
+                settings.insert("filament_colour", Value::Many(self.filament_colours()));
+                settings
+            }
+        };
+        self.renumber_objects(&map);
+        after.settle_ids();
+        after.write(&mut settings);
+        self.set_underlying(settings);
+        self.filaments_edited = true;
+        Ok(())
     }
 
     /// The filament a setting that names `filament` prints in, 0 for what
     /// it follows: one the project does not have goes to the first or to
     /// that (`crate::missing_filaments`). `extruder` is a height range's.
     pub fn filament_named(&self, key: &str, filament: usize) -> usize {
-        if filament > self.filament_count() {
+        if filament > self.numbers() {
             return crate::missing_filaments::instead(key);
         }
         filament
@@ -97,7 +177,7 @@ impl Model {
     /// The filament a part of one of its objects prints in: its own, its
     /// object's or the first, whichever the project has.
     pub fn part_filament(&self, object: &ModelObject, part: &edge_3mf::Part) -> usize {
-        object.prints(part, Some(self.filament_count()))
+        object.prints(part, Some(self.numbers()))
     }
 
     /// Each filament's colour, `#RRGGBB` (with its alpha when it has one).
@@ -319,7 +399,13 @@ impl Model {
         // wait for one to come: as the reference's list does when it
         // changes, it is set to none (GUI_ObjectList.cpp
         // `update_filament_values_for_items`), a part to its object's.
-        self.renumber_objects(&|old| if old > count { 0 } else { old });
+        // The mixed filaments come after the one that is added.
+        let table = self.renumbered_by_adding();
+        let map = |old: usize| match old.checked_sub(1) {
+            Some(at) => table.get(at).copied().unwrap_or(0),
+            None => 0,
+        };
+        self.renumber_objects(&map);
         let held = self
             .underlying()
             .map_or(1, |settings| lists::count(settings));
@@ -338,13 +424,64 @@ impl Model {
             &basis.support,
             count,
         );
-        self.relay(&sources, &|at| at, &colours, &matrix, &vector);
+        self.relay(&sources, &map, &colours, &matrix, &vector);
         if let Some(held) = self.underlying() {
             let mut settings = (**held).clone();
             super::filament_nozzles::added(&mut settings, count + 1);
             self.set_underlying(settings);
         }
         Ok(count + 1)
+    }
+
+    /// What each filament's number is once one is added ([`Self::add_filament`]),
+    /// that of filament 1 first: the mixed ones come after it.
+    pub fn renumbered_by_adding(&self) -> Vec<usize> {
+        let count = self.filament_count();
+        (1..=self.numbers())
+            .map(|old| if old > count { old + 1 } else { old })
+            .collect()
+    }
+
+    /// What each filament's number is once `gone` is taken away or merged into
+    /// `into` ([`Self::remove_filament`]), that of filament 1 first; 0 for one
+    /// that is no more.
+    pub fn renumbered_by_removing(&self, gone: usize, into: Option<usize>) -> Vec<usize> {
+        self.without(gone, into).1
+    }
+
+    /// The mixed filaments that are left without filament `gone`, and what each
+    /// number is then ([`Self::renumbered_by_removing`]). One made of it goes
+    /// with it; merged, it is made of the one it was merged into, or is that
+    /// one where nothing else is left of it.
+    fn without(&self, gone: usize, into: Option<usize>) -> (Mixed, Vec<usize>) {
+        let count = self.filament_count();
+        let renumber = |old: usize| if old > gone { old - 1 } else { old };
+        let loaded = |old: usize| match old {
+            old if old == gone => into.map_or(0, renumber),
+            old => renumber(old),
+        };
+        let mixed = self.mixed();
+        let one = |old: usize| Some(loaded(old)).filter(|new| *new > 0);
+        let (left, numbers) = mixed.moved(count.saturating_sub(1), one);
+        let table = (1..=self.numbers()).map(|old| {
+            if old <= count {
+                return loaded(old);
+            }
+            if let Some(Some(new)) = numbers.get(old - 1) {
+                return *new;
+            }
+            let mut made: Vec<usize> = match mixed.row(old) {
+                Some(_) => mixed.made_of(old).into_iter().map(loaded).collect(),
+                None => Vec::new(),
+            };
+            made.dedup();
+            match made.as_slice() {
+                [only] => *only,
+                _ => 0,
+            }
+        });
+        let table = table.collect();
+        (left, table)
     }
 
     /// Takes filament `gone` (from 1) away ("Delete", "Remove last
@@ -377,12 +514,10 @@ impl Model {
             )));
         }
         self.settle(bed);
-        let renumber = |old: usize| if old > gone { old - 1 } else { old };
-        // Old number from 1 to new, 0 for none.
-        let map = move |old: usize| match old {
-            0 => 0,
-            old if old == gone => into.map_or(0, renumber),
-            old => renumber(old),
+        let (left, table) = self.without(gone, into);
+        let map = |old: usize| match old.checked_sub(1) {
+            Some(at) => table.get(at).copied().unwrap_or(0),
+            None => 0,
         };
         let held = self
             .underlying()
@@ -396,7 +531,14 @@ impl Model {
         let (matrix, vector) = self.flush_volumes();
         let (matrix, vector) = flush::without(&matrix, &vector, gone - 1);
         self.relay(&sources, &map, &colours, &matrix, &vector);
-        self.renumber_objects(&|old| if old > count { 0 } else { map(old) });
+        if !self.mixed().rows().is_empty()
+            && let Some(own) = self.underlying()
+        {
+            let mut settings = (**own).clone();
+            left.write(&mut settings);
+            self.set_underlying(settings);
+        }
+        self.renumber_objects(&map);
         self.renumber_plates(gone, &map);
         Ok(())
     }
@@ -450,52 +592,8 @@ impl Model {
             if let Some(kept) = &object.kept {
                 object.kept = Some(Arc::new(kept.with_filaments(map)));
             }
-            let parts: Vec<_> = object
-                .shape
-                .parts
-                .iter()
-                .map(|part| {
-                    let mut part = part.clone();
-                    part.own_filament = part.own_filament.map(map).filter(|filament| *filament > 0);
-                    part.filament = part.own_filament.unwrap_or(default);
-                    if let Some(paint) = &part.paint
-                        && paint.iter().any(|facet| {
-                            facet.filament > 0
-                                && map(usize::from(facet.filament)) != usize::from(facet.filament)
-                        })
-                    {
-                        part.paint = Some(Arc::new(
-                            paint
-                                .iter()
-                                .map(|facet| {
-                                    let mut facet = *facet;
-                                    if facet.filament > 0 {
-                                        facet.filament =
-                                            u8::try_from(map(usize::from(facet.filament)))
-                                                .unwrap_or(0);
-                                    }
-                                    facet
-                                })
-                                .collect(),
-                        ));
-                    }
-                    // Nothing painted left is no paint, as a file without
-                    // it reads.
-                    if part
-                        .paint
-                        .as_ref()
-                        .is_some_and(|paint| paint.iter().all(|facet| facet.filament == 0))
-                    {
-                        part.paint = None;
-                    }
-                    if let Some(kept) = &part.kept {
-                        let renumbered = kept.with_filaments(map);
-                        if renumbered != **kept {
-                            part.kept = Some(Arc::new(renumbered));
-                        }
-                    }
-                    part
-                })
+            let parts: Vec<_> = (object.shape.parts.iter())
+                .map(|part| renumbered_part(part, default, map))
                 .collect();
             let same = parts.iter().zip(&object.shape.parts).all(|(now, was)| {
                 now.filament == was.filament
@@ -562,6 +660,53 @@ impl Model {
     }
 }
 
+/// A part with every filament it names renumbered by `map` (old number from 1
+/// to new, 0 for none); `default` is its object's.
+pub(crate) fn renumbered_part(
+    part: &edge_3mf::Part,
+    default: usize,
+    map: &dyn Fn(usize) -> usize,
+) -> edge_3mf::Part {
+    let mut part = part.clone();
+    part.own_filament = part.own_filament.map(map).filter(|filament| *filament > 0);
+    part.filament = part.own_filament.unwrap_or(default);
+    if let Some(paint) = &part.paint
+        && paint.iter().any(|facet| {
+            facet.filament > 0 && map(usize::from(facet.filament)) != usize::from(facet.filament)
+        })
+    {
+        part.paint = Some(Arc::new(
+            paint
+                .iter()
+                .map(|facet| {
+                    let mut facet = *facet;
+                    if facet.filament > 0 {
+                        facet.filament =
+                            u8::try_from(map(usize::from(facet.filament))).unwrap_or(0);
+                    }
+                    facet
+                })
+                .collect(),
+        ));
+    }
+    // Nothing painted left is no paint, as a file without
+    // it reads.
+    if part
+        .paint
+        .as_ref()
+        .is_some_and(|paint| paint.iter().all(|facet| facet.filament == 0))
+    {
+        part.paint = None;
+    }
+    if let Some(kept) = &part.kept {
+        let renumbered = kept.with_filaments(map);
+        if renumbered != **kept {
+            part.kept = Some(Arc::new(renumbered));
+        }
+    }
+    part
+}
+
 /// A plate's filament changes at layers after a filament is taken away
 /// (Plater.cpp `on_filaments_delete`, "update customize gcode"): one to
 /// it is taken out, or, merged, goes to the filament it was merged into;
@@ -573,7 +718,7 @@ impl Model {
 /// filament gone only, leaves the others in the unspecified tail
 /// `std::remove_if` leaves, and then numbers that first one down once more
 /// (Plater.cpp l.28187–28198); not followed.
-fn renumber_changes(info: &mut edge_3mf::CustomGcode, map: &dyn Fn(usize) -> usize) {
+pub(crate) fn renumber_changes(info: &mut edge_3mf::CustomGcode, map: &dyn Fn(usize) -> usize) {
     info.items.retain_mut(|item| {
         if item.kind != CustomKind::ToolChange || item.extruder <= 0 {
             return true;
