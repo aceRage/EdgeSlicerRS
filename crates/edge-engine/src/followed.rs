@@ -86,7 +86,7 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
 /// Makes the block as much taller as a resin rim and the whole top shell it
 /// needs under it (`crate::resin_rim`): that the block is too low for them
 /// says nothing of a model.
-fn make_room_for_a_rim(job: &mut crate::Job) -> Result<(), Failure> {
+pub(crate) fn make_room_for_a_rim(job: &mut crate::Job) -> Result<(), Failure> {
     let rim = crate::resin_rim::asked(&job.settings)?;
     if rim == 0 {
         return Ok(());

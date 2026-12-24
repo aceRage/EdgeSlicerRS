@@ -104,6 +104,44 @@ pub struct Job {
     /// refused for what stands on the plate, or for the nozzle or filament
     /// that prints it (`crate::refusal`), says nothing of them.
     pub(crate) trial: bool,
+    /// Where only the grouping settles which nozzle each filament, and so
+    /// with which process, prints: what the job is made from again once it
+    /// has ([`Again`]). `settings` are then the plate's process for all.
+    pub(crate) again: Option<Box<Again>>,
+}
+
+/// What a job was made from, to make it anew with its filaments' nozzles
+/// known ([`Again::on_nozzles`]).
+pub(crate) struct Again {
+    loaded: Loaded,
+    chosen: Chosen,
+    overrides: Overrides,
+}
+
+impl Again {
+    /// The job with each filament put on its nozzle of `map` (extruders
+    /// from 1), as if by hand, and the way of grouping the project asks for,
+    /// which its file goes on saying.
+    pub(crate) fn on_nozzles(self, map: &[u32]) -> Result<(Job, String), Failure> {
+        let Self {
+            mut loaded,
+            chosen,
+            overrides,
+        } = self;
+        let mode = ([&loaded.plate_settings, &overrides.settings].into_iter())
+            .chain(&loaded.settings)
+            .find_map(|settings| settings.text("filament_map_mode"))
+            .unwrap_or("Auto For Flush")
+            .to_owned();
+        // A plate's own settings lie over all others.
+        let own = &mut loaded.plate_settings;
+        own.insert("filament_map_mode", Value::One("Manual".into()));
+        own.insert(
+            "filament_map",
+            Value::Many(map.iter().map(u32::to_string).collect()),
+        );
+        Ok((prepare_once(loaded, &chosen, &overrides)?, mode))
+    }
 }
 
 /// Each filament's flow (`filament_volume_type`): as set by hand, else on
@@ -302,7 +340,35 @@ fn inherits_group(settings: &Settings, chosen: &Chosen, described: usize) -> Opt
 
 /// Settles what a model is sliced with: the project's own settings, then
 /// the presets chosen over them, then what the person set.
+///
+/// Where the grouping alone settles which nozzle a filament prints from and
+/// the nozzles have processes of their own, the job shares the filaments out
+/// first and is made again then (`crate::slice`).
 pub fn prepare(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
+    let nozzles = |settings: &Settings| {
+        (settings.unnoted("nozzle_diameter"))
+            .is_some_and(|value| matches!(value, Value::Many(sizes) if sizes.len() == 2))
+    };
+    let several = !overrides.as_set
+        && (chosen.machine.iter().map(|(_, preset)| preset))
+            .chain([&overrides.settings])
+            .chain(&loaded.settings)
+            .any(nozzles);
+    let kept = several.then(|| loaded.clone());
+    let mut job = prepare_once(loaded, chosen, overrides)?;
+    if crate::nozzle_process::take_unsettled(&mut job.settings) {
+        let loaded = kept.ok_or("which nozzle each filament prints from cannot be settled")?;
+        job.again = Some(Box::new(Again {
+            loaded,
+            chosen: chosen.clone(),
+            overrides: overrides.clone(),
+        }));
+    }
+    Ok(job)
+}
+
+/// [`prepare`], once.
+fn prepare_once(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
     // The plate's process made for another nozzle size than the project
     // has: one for its size, chosen as the reference's window does.
     let replaced = match overrides.as_set {
@@ -753,6 +819,7 @@ fn prepare_at(
         tools,
         high_flow: None,
         trial: false,
+        again: None,
     })
 }
 

@@ -82,6 +82,11 @@ impl Settings {
         self.1 = Some(reads.clone());
     }
 
+    /// Where what is asked for by name is noted ([`Settings::noted_by`]).
+    pub fn reads(&self) -> Option<&Reads> {
+        self.1.as_ref()
+    }
+
     /// The value under `key`, noted as asked for when anyone is noting.
     fn value(&self, key: &str) -> Option<&Value> {
         if let Some(reads) = &self.1 {
@@ -301,15 +306,24 @@ impl Settings {
         asked == Some("Fast") && matches!(can, Some("1" | "true"))
     }
 
-    /// What a flush is multiplied by on a printer of one nozzle: the first
-    /// of `flush_multiplier_fast` where changes flush fast, else
-    /// `flush_multiplier`, a list of one in some projects
-    /// (`effective_flush_multiplier`). None where it is not set or cannot
-    /// be read.
+    /// What a flush is multiplied by on a printer of one nozzle:
+    /// [`Self::flush_multiplier_on`] the first.
     pub fn flush_multiplier(&self) -> Option<f64> {
-        let first = |key: &str| self.floats(key).ok().flatten()?.first().copied().flatten();
-        let fast = first("flush_multiplier_fast").filter(|_| self.flushes_fast());
-        fast.or_else(|| first("flush_multiplier"))
+        self.flush_multiplier_on(0)
+    }
+
+    /// What a flush into `nozzle` (from 0) is multiplied by: its own of
+    /// `flush_multiplier_fast` where changes flush fast, the first for a
+    /// nozzle the list does not reach, else `flush_multiplier`, a list of
+    /// one in some projects (PrintConfig.cpp `effective_flush_multiplier`).
+    /// None where it is not set or cannot be read.
+    pub fn flush_multiplier_on(&self, nozzle: usize) -> Option<f64> {
+        let entry = |key: &str, at: usize| {
+            let list = self.floats(key).ok().flatten()?;
+            list.get(at).or(list.first()).copied().flatten()
+        };
+        let fast = entry("flush_multiplier_fast", nozzle).filter(|_| self.flushes_fast());
+        fast.or_else(|| entry("flush_multiplier", 0))
     }
 
     /// The value itself, or the first entry of a per-extruder list.
@@ -451,6 +465,20 @@ mod tests {
         assert_eq!(read(can), Some(0.3));
         assert_eq!(read(fast), Some(0.3));
         assert_eq!(Settings::from_json("{}").unwrap().flush_multiplier(), None);
+        // Each nozzle by its own, one past the list by the first; the plain
+        // one is every nozzle's.
+        let on = |rest: &str| {
+            let json = format!(
+                r#"{{"flush_multiplier": "0.3", "flush_multiplier_fast": ["1.2", "1.4"]{rest}}}"#
+            );
+            let settings = Settings::from_json(&json).unwrap();
+            [0, 1, 2].map(|nozzle| settings.flush_multiplier_on(nozzle))
+        };
+        assert_eq!(
+            on(&format!("{can}{fast}")),
+            [Some(1.2), Some(1.4), Some(1.2)]
+        );
+        assert_eq!(on(can), [Some(0.3); 3]);
     }
 
     #[test]

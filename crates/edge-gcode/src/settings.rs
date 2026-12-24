@@ -2345,18 +2345,7 @@ impl PrintSettings {
                     (template, place)
                 })
             },
-            flush_volumes: {
-                // What cannot be read flushes nothing, as an empty matrix.
-                let multiplier = settings.flush_multiplier().unwrap_or(1.0);
-                settings
-                    .floats("flush_volumes_matrix")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|volume| volume.unwrap_or(0.0) * multiplier)
-                    .collect()
-            },
+            flush_volumes: flush_volumes(settings),
             grab_length: settings
                 .floats("grab_length")?
                 .and_then(|lengths| lengths.first().copied().flatten())
@@ -3664,6 +3653,65 @@ fn tool_part_fans(settings: &Settings, tool: usize) -> Vec<(String, bool)> {
         fans.clear();
     }
     fans
+}
+
+/// `flush_volumes_matrix` times what a flush is multiplied by. Where the two
+/// nozzles of a printer that flushes fast are multiplied differently, a
+/// matrix to each nozzle, as a project may hold it, the one matrix for both
+/// taken twice. What cannot be read flushes nothing, as an empty matrix.
+fn flush_volumes(settings: &Settings) -> Vec<f64> {
+    let volumes: Vec<f64> = (settings.floats("flush_volumes_matrix").ok().flatten())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|volume| volume.unwrap_or(0.0))
+        .collect();
+    let count = |key: &str| settings.texts(key).map_or(0, <[String]>::len);
+    let on = |nozzle: usize| settings.flush_multiplier_on(nozzle).unwrap_or(1.0);
+    let square = count("filament_diameter").pow(2);
+    let own = count("nozzle_diameter") == 2
+        && on(0) != on(1)
+        && square > 0
+        && (volumes.len() == square || volumes.len() == 2 * square);
+    if !own {
+        return volumes.iter().map(|volume| volume * on(0)).collect();
+    }
+    (0..2)
+        .flat_map(|nozzle| {
+            let from = (nozzle * square).min(volumes.len() - square);
+            (volumes[from..from + square].iter()).map(move |volume| (nozzle, volume))
+        })
+        .map(|(nozzle, volume)| volume * on(nozzle))
+        .collect()
+}
+
+#[cfg(test)]
+mod flush_volumes_tests {
+    use super::*;
+
+    #[test]
+    fn each_nozzle_flushes_by_its_own_fast_figure() {
+        let read = |matrix: &str, rest: &str| {
+            let json = format!(
+                r#"{{"filament_diameter": ["1.75", "1.75"], "nozzle_diameter": ["0.4", "0.4"],
+                    "flush_multiplier": "1", "flush_multiplier_fast": ["0.5", "2"],
+                    "support_fast_purge_mode": "1",
+                    "flush_volumes_matrix": {matrix}{rest}}}"#
+            );
+            flush_volumes(&Settings::from_json(&json).unwrap())
+        };
+        let fast = r#", "prime_volume_mode": "Fast""#;
+        let one = r#"["0", "100", "200", "0"]"#;
+        assert_eq!(read(one, ""), [0.0, 100.0, 200.0, 0.0]);
+        assert_eq!(
+            read(one, fast),
+            [0.0, 50.0, 100.0, 0.0, 0.0, 200.0, 400.0, 0.0]
+        );
+        let two = r#"["0", "100", "200", "0", "0", "10", "20", "0"]"#;
+        assert_eq!(
+            read(two, fast),
+            [0.0, 50.0, 100.0, 0.0, 0.0, 20.0, 40.0, 0.0]
+        );
+    }
 }
 
 #[cfg(test)]
