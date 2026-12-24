@@ -649,6 +649,7 @@ fn a_spiral_lift_is_one_arc() {
     let settings = PrintSettings {
         lift: Lift::Spiral,
         bed: Some([-20.0, -20.0, 100.0, 100.0]),
+        z_limit: Some(2.0),
         ..arcs()
     };
     let layers = [layer(0.2, &far, &[0..1, 1..2], &[])];
@@ -661,9 +662,8 @@ fn a_spiral_lift_is_one_arc() {
     assert!(turn.starts_with("G3 Z0.600 I0.000 J1.217 P1 F"), "{turn}");
     assert!(!turn.contains('X') && !turn.contains('E'));
     // No faster than the Z axis can climb 0.4 mm over the turn.
-    let z_speed = settings.z_speed;
     let around = TAU * 1.217;
-    let most = z_speed * around.hypot(0.4) / 0.4;
+    let most = 2.0 * around.hypot(0.4) / 0.4;
     let expected = settings.travel_speed.min(most) * 60.0;
     assert!((word(turn, 'F').unwrap() - expected).abs() <= 1.0, "{turn}");
     assert!(lines[at + 2].starts_with("G1 X50.000 Y0.000 Z0.600"));
