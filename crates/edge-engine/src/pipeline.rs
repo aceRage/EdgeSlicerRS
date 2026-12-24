@@ -1589,7 +1589,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let (object, volume) = (&own[object], &own[object].volumes[volume]);
                     let (filament, overrides) = crate::regions::part_overrides(
                         plate_settings,
-                        &regions,
+                        regions,
                         object,
                         volume,
                         own_set,

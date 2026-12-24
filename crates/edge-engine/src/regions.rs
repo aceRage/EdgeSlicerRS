@@ -1491,6 +1491,8 @@ pub(crate) fn contouring(
             self.set.extend(ours.cloned());
         }
     }
+    /// The filament a part names, and what it sets.
+    type Part<'a> = (Option<usize>, &'a [(String, String)]);
     let count = filaments_in(plate);
     let mut found: Vec<Found> = Vec::new();
     let add = |theirs: Vec<Found>, found: &mut Vec<Found>| {
@@ -1502,7 +1504,7 @@ pub(crate) fn contouring(
     };
     if let Some(object) = object {
         let whole = (object.filament, &object.settings[..]);
-        let mut parts: Vec<(Option<usize>, &[(String, String)])> = (object.volumes.iter())
+        let mut parts: Vec<Part> = (object.volumes.iter())
             .filter(|volume| volume.kind == crate::PartKind::Normal)
             .map(|volume| (volume.filament, &volume.settings[..]))
             .collect();
