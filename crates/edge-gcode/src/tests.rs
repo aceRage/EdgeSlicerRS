@@ -4001,6 +4001,68 @@ fn solid_over_infill_goes_at_its_own_bridge_speed() {
 }
 
 #[test]
+fn a_filaments_figures_are_found_by_its_place() {
+    // The second of four filaments prints: a line is 5 mm³ a gram at
+    // these figures, whatever it weighs the shares are its own.
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let layers = [0.2, 0.4, 0.6, 0.8].map(|z| Layer {
+        z,
+        filament: 1,
+        ..one_layer(&loops, &[0..1], &[])[0]
+    });
+    let settings = PrintSettings {
+        filament_density: Some(1250.0),
+        filament_cost: 20.0,
+        filaments: 4,
+        config: vec![
+            ("filament_cost".into(), "20,20,20,20".into()),
+            ("filament_type".into(), "PLA;PLA;PLA;PLA".into()),
+            ("time_cost".into(), "3".into()),
+        ],
+        ..basic()
+    };
+    let written = |settings: PrintSettings| {
+        let mut out = Vec::new();
+        write_tools(&mut out, &layers, &[settings.clone(), settings]).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let text = written(settings.clone());
+    let figures = |start: &str| -> Vec<f64> {
+        (text.lines().find_map(|line| line.strip_prefix(start)))
+            .unwrap_or_else(|| panic!("no line starting {start:?}"))
+            .split(", ")
+            .map(|figure| figure.parse().unwrap())
+            .collect()
+    };
+    let grams = figures("; filament used [g] = ");
+    assert!(grams[1] > 1.0, "{grams:?}");
+    assert_eq!(grams, [0.0, grams[1], 0.0, 0.0]);
+    for start in ["; filament used [mm] = ", "; filament used [cm3] = "] {
+        let used = figures(start);
+        assert_eq!((used.len(), used[0], used[3]), (4, 0.0, 0.0));
+        assert!(used[1] > 0.0);
+    }
+    // At 20 a kilogram.
+    let cost = figures("; filament cost = ");
+    assert!((cost[1] - grams[1] * 0.02).abs() < 0.006, "{cost:?}");
+    assert_eq!(cost, [0.0, cost[1], 0.0, 0.0]);
+    assert_eq!(figures("; total filament cost = "), [cost[1]]);
+    // The layers' times stand ahead of them, first and last left out.
+    let at = |needle: &str| text.find(needle).unwrap();
+    let spread = at("\n; layer time spread: layers 2-3 of 4 (2 counted), min ");
+    assert!(at("; EXECUTABLE_BLOCK_END") < spread && spread < at("; filament used [mm]"));
+    assert!(!text.contains(";_"), "a mark was left in the file");
+
+    // Not a price in a file that is not to have them, and nothing else gone.
+    let mut quiet = settings;
+    quiet.without_prices();
+    let without = written(quiet);
+    let priced = |line: &&str| !line.contains("cost");
+    assert!(without.lines().all(|line| priced(&line)));
+    assert!(without.lines().eq(text.lines().filter(priced)));
+}
+
+#[test]
 fn the_file_is_laid_out_as_printers_expect() {
     let loops = [wall(0.0, 0.0, 10.0, 0)];
     let layer = |z: f64, filament: usize| Layer {

@@ -504,11 +504,16 @@ fn the_rules_and_the_engine_answer_for_filament_and_printer() {
     );
     assert!(has(&filament, "hidden", "eng_plate_temp"));
     assert!(!has(&filament, "hidden", "textured_plate_temp"));
-    // Read: the temperatures, flow and fans; not read: the cost.
-    for key in ["nozzle_temperature", "filament_flow_ratio", "fan_max_speed"] {
+    // Read: the temperatures, flow, fans and price; not read: the notes.
+    for key in [
+        "nozzle_temperature",
+        "filament_flow_ratio",
+        "fan_max_speed",
+        "filament_cost",
+    ] {
         assert!(!has(&filament, "unread", key), "{key} is followed");
     }
-    assert!(has(&filament, "unread", "filament_cost"));
+    assert!(has(&filament, "unread", "filament_notes"));
     let printer = ask(&session, "settings", json!({ "kind": "printer" }));
     for key in ["machine_start_gcode", "retraction_length#0", "z_hop#2"] {
         assert!(!has(&printer, "unread", key), "{key} is followed");

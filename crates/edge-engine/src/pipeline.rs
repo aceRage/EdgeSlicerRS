@@ -8336,6 +8336,12 @@ impl Sliced {
     /// The print as G-code, with `produced_at` as the time in its first
     /// line. Nothing is returned for a print that would leave the bed.
     pub fn gcode(&self, produced_at: &str) -> Result<Gcode, Failure> {
+        self.gcode_with(produced_at, true)
+    }
+
+    /// The same, with what the filament and the printer's time cost left
+    /// out unless `prices` (Print.cpp `set_gcode_filament_prices`).
+    pub fn gcode_with(&self, produced_at: &str, prices: bool) -> Result<Gcode, Failure> {
         // A list of pictures that can't be read stops the file, as in the
         // reference.
         self.pictures_wanted()?;
@@ -8400,6 +8406,9 @@ impl Sliced {
         let physical = crate::rack::physical_nozzles(&self.settings);
         for print in &mut prints {
             print.produced_at = Some(produced_at.to_owned());
+            if !prices {
+                print.without_prices();
+            }
             if physical.is_some() {
                 print.physical_nozzles.clone_from(&physical);
             }

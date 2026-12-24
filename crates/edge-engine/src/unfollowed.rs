@@ -99,10 +99,16 @@ use Off::{Blank, Is, Unless};
 /// What the reference does with each is in the comment over it (line
 /// numbers in the pinned reference's `src/libslic3r`).
 const SILENT: &[Silent] = &[
-    // PostProcessor.cpp l.433: each line numbered once the file is made.
+    // PostProcessor.cpp l.433: each line numbered once the file is made,
+    // `N1 ` before the comments too. Left out: what reads a file back goes
+    // by how a line begins (its time, layers, settings and pictures), and
+    // finds none of them after that.
     silent("gcode_add_line_number", Is("0")),
     // GCodeProcessor.cpp l.1443: a second estimate, by the slower of a
-    // Marlin printer's two sets of limits.
+    // Marlin printer's two sets of limits. Obsolete there: it is dropped
+    // from every preset and project opened (PrintConfig.cpp
+    // `handle_legacy`), so no file it makes of one has the estimate, and it
+    // is not worked out here.
     Silent {
         with: Some(("gcode_flavor", Is("klipper"))),
         ..silent("silent_mode", Is("0"))
@@ -877,7 +883,6 @@ mod tests {
             "filament_colour_mode",
             "filament_colour_split",
             "filament_colour_twist",
-            "filament_cost",
             "filament_extruder_variant",
             "filament_flow_step_size",
             "filament_flow_support",

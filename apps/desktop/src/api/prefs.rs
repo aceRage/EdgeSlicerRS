@@ -255,31 +255,49 @@ pub static GENERAL: [(&str, &[Pref]); 5] = [
     ),
 ];
 
-/// "Extras": the reference's Project group, as far as it is built.
-pub static EXTRAS: [(&str, &[Pref]); 1] = [(
-    "Project",
-    &[
-        flag(
-            "autosave_switch",
-            "Auto-Save project",
-            "Periodically save the project to its own file. Only projects that have already been saved once are auto-saved.",
-            false,
-        ),
-        Pref {
-            key: "autosave_interval",
-            label: "every",
-            tip: "The period of auto-save in seconds.",
-            kind: Kind::Number {
-                least: 1.0,
-                most: 86_400.0,
-                whole: true,
-                unit: "Second",
+/// "Extras": the reference's Project and Cost groups, as far as they are
+/// built.
+pub static EXTRAS: [(&str, &[Pref]); 2] = [
+    (
+        "Project",
+        &[
+            flag(
+                "autosave_switch",
+                "Auto-Save project",
+                "Periodically save the project to its own file. Only projects that have already been saved once are auto-saved.",
+                false,
+            ),
+            Pref {
+                key: "autosave_interval",
+                label: "every",
+                tip: "The period of auto-save in seconds.",
+                kind: Kind::Number {
+                    least: 1.0,
+                    most: 86_400.0,
+                    whole: true,
+                    unit: "Second",
+                },
+                default: "300",
+                under: Some("autosave_switch"),
             },
-            default: "300",
-            under: Some("autosave_switch"),
-        },
-    ],
-)];
+        ],
+    ),
+    (
+        "Cost",
+        // Preferences.cpp l.3022. A plate sliced already keeps the file it has;
+        // the next slice goes by it.
+        &[flag(
+            PRICES,
+            "Include costs in exported G-code",
+            "Write your costs into G-code you export or send to a printer, and into the settings of an exported 3MF with G-code: the filament prices (the \"; filament cost\" and \"; total filament cost\" lines, filament_cost) and the machine rate (time_cost). Off by default, so a file you share does not tell anyone what you pay for filament or charge per hour; the rest of the file is the same either way. With it off, the cost of a G-code opened on its own reads \"not in file\"; projects and sliced plates still show their cost here.",
+            false,
+        )],
+    ),
+];
+
+/// Whether G-code says what its filament costs (Print.cpp
+/// `set_gcode_filament_prices`).
+pub(super) const PRICES: &str = "gcode_include_filament_prices";
 
 /// Kept by the page as it goes, not shown in the dialog: the view type
 /// last picked (`preview_last_view_type`) and the print button's last

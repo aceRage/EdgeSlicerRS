@@ -46,6 +46,7 @@ fn the_dialog_is_described_with_the_references_defaults() {
     assert_eq!(values["backup_interval"], "10");
     assert_eq!(values["autosave_switch"], "false");
     assert_eq!(values["autosave_interval"], "300");
+    assert_eq!(values["gcode_include_filament_prices"], "false");
     assert_eq!(values["preview_default_view_type"], "auto");
     assert_eq!(values["camera_orbit_mult"], "1.0");
     // Every word the page puts through `t` is a message id of the
