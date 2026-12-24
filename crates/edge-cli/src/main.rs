@@ -187,8 +187,9 @@ struct SliceArgs {
     bed_type: Option<String>,
     #[command(flatten)]
     profiles: ProfilesArgs,
-    /// Slice a plate whose G-code paths cross, two parts standing in one
-    /// another or one in the prime tower, which is refused otherwise.
+    /// Slice what is refused otherwise: a plate whose G-code paths cross, two
+    /// parts standing in one another or one in the prime tower, and an object
+    /// with empty layers between those it prints.
     #[arg(long)]
     no_check: bool,
     /// Number of walls; overrides the presets and the 3MF's own settings.
@@ -817,6 +818,14 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
             return Err(conflict.to_string().into());
         }
         eprintln!("warning: {conflict}");
+    }
+    // The reference's command line writes nothing then either, unless it is
+    // told not to check (Snapmaker_Orca.cpp, `no_check`).
+    for empty in &sliced.empty_layers {
+        if !args.no_check {
+            return Err(empty.to_string().into());
+        }
+        eprintln!("warning: {empty}");
     }
     let combining = Instant::now();
     let (min, max) = sliced.bounds;

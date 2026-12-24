@@ -301,6 +301,9 @@ pub struct Sliced {
     /// The lowest place where two things' lines cross, if any do. Such a
     /// plate is not fit to print; whoever slices says so, or refuses it.
     pub conflict: Option<crate::conflicts::Conflict>,
+    /// Objects with layers nothing is laid on between those that print.
+    /// They are not fit to print; whoever slices says so, or refuses them.
+    pub empty_layers: Vec<crate::EmptyLayers>,
     /// The calibration sliced for, which the G-code changes from layer
     /// to layer.
     pub calibration: Option<crate::calib::CalibParams>,
@@ -3602,6 +3605,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(|body| body_features(settings, &own, body).given())
                 .collect()
         };
+        let holds_up = support_lines_of.clone();
         let matching = crate::support_matching::Matching::new(
             settings,
             raft.as_ref().map_or(0, edge_support::Raft::count),
@@ -4403,8 +4407,69 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         let infill_time = started.elapsed() - supporting;
 
+        let bodies_of = |at: usize| -> Vec<usize> {
+            (0..bodies.len())
+                .filter(|body| {
+                    let body = &bodies[*body];
+                    let of = (body.part.and_then(|(at, _)| own.get(at)))
+                        .map(|of| of.object)
+                        .or(body.object);
+                    of.is_none_or(|of| Some(&of) == places.get(at))
+                })
+                .collect()
+        };
+        let raised;
+        let found = crate::empty_layers::Group {
+            heights: match &raft {
+                Some(raft) => {
+                    raised = heights.over(raft.heights());
+                    &raised
+                }
+                None => &heights,
+            },
+            count: layers.len(),
+            under: raft.as_ref().map_or(0, edge_support::Raft::count),
+            raft_gap: raft.as_ref().map_or(0.0, |raft| raft.gap.iter().sum()),
+            walls_by: &walls_by,
+            fills_by: &fills_by,
+            slabs: &slabs,
+            supports: &supports,
+            holds_up: &holds_up,
+            stages: &stages,
+            layer_height,
+            top_distance: support.top_z_distance,
+            bottom_distance: support.bottom_z_distance,
+        }
+        .check(
+            &middles,
+            places,
+            |at| {
+                let theirs = bodies_of(at);
+                let cut = edge_slice::slice_regions_by_object(
+                    &theirs.iter().map(|at| borrowed[*at]).collect::<Vec<_>>(),
+                    &theirs
+                        .iter()
+                        .map(|at| body_objects[*at])
+                        .collect::<Vec<_>>(),
+                    &planes,
+                    scaled(closing_radius),
+                    &theirs
+                        .iter()
+                        .filter_map(|at| largest_from.get(*at).copied())
+                        .collect::<Vec<_>>(),
+                    simplify,
+                )?;
+                Ok(cut.into_iter().map(|layer| layer.regions).collect())
+            },
+            |at| {
+                let first = bodies_of(at).first().map(|body| body_keys[*body]);
+                keys.iter().position(|key| Some(*key) == first).unwrap_or(0)
+            },
+        )?;
+
         let ground = slabs.ground(&outlines)?;
         let stage = ObjectStage {
+            found,
             planes,
             heights,
             first_layers: vec![first_layer],
@@ -4463,7 +4528,9 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut matching_notes;
     let crossed;
     let mut conflict_time;
+    let empty_layers;
     let ObjectStage {
+        found: _,
         planes: _,
         heights,
         first_layers,
@@ -4556,6 +4623,30 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 },
             )?
         };
+        let found: Vec<_> = stages
+            .iter()
+            .flat_map(|stage| &stage.found)
+            .cloned()
+            .collect();
+        let name = |place: usize| -> String {
+            (instance_labels.get(place))
+                .map_or_else(|| "The object".into(), |label| label.name.clone())
+        };
+        if let Some(refusal) = crate::empty_layers::refusal(&found, name) {
+            return Err(refusal.into());
+        }
+        let mut said: Vec<crate::EmptyLayers> = Vec::new();
+        for one in found {
+            let one = crate::EmptyLayers {
+                object: name(one.place),
+                gaps: one.gaps,
+            };
+            // Once for all copies of an object.
+            if !said.contains(&one) {
+                said.push(one);
+            }
+        }
+        empty_layers = said;
         let checking = Instant::now();
         crossed = crate::conflicts::between(&stages, &bodies, &objects)?;
         conflict_time = checking.elapsed();
@@ -6902,6 +6993,7 @@ pub fn slice(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         remarks,
         warnings: crate::warnings::once_each(warnings),
         conflict,
+        empty_layers,
         calibration,
         timings: Timings {
             slice: slice_time,
@@ -6984,6 +7076,8 @@ pub(crate) struct OverRaft {
 /// worked out for the plate as a whole (`crate::layering::slice_groups`
 /// lays the groups' layers together).
 pub(crate) struct ObjectStage {
+    /// The objects with nothing on some layer.
+    pub(crate) found: Vec<crate::empty_layers::Found>,
     pub(crate) planes: Vec<f64>,
     pub(crate) heights: crate::layer_heights::LayerHeights,
     /// How each group's first layer was made.

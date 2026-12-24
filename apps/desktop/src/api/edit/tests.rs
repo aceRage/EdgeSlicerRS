@@ -619,6 +619,53 @@ fn objects_whose_paths_cross_are_named() {
     }
 }
 
+/// An object that prints nothing on the bed is refused, with what to do;
+/// one with empty layers higher up is sliced and said to be wrong with the
+/// print.
+#[test]
+fn objects_with_empty_layers_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str, all: &[([f32; 3], [f32; 3])]| boxes(&dir.path().join(name), all);
+    let session = Arc::new(Session::new(None));
+    let gap = [
+        ([0.0; 3], [20.0, 20.0, 2.0]),
+        ([0.0, 0.0, 4.0], [20.0, 20.0, 2.0]),
+    ];
+    let project = stl_project(&session, &path("gap.stl", &gap));
+    sliced(&session, project, None);
+    let problems = ask(&session, "summary", json!({}))["problems"].to_string();
+    assert!(
+        problems.contains("empty layers between 2.05 and 4.25"),
+        "{problems}"
+    );
+    assert!(problems.contains("Object: gap"), "{problems}");
+
+    // A foot of a tenth of a millimetre, less than any wall.
+    let foot = [
+        ([10.0, 0.0, 0.0], [0.05, 20.0, 1.05]),
+        ([0.0, 0.0, 1.0], [20.0, 20.0, 2.0]),
+    ];
+    let project = stl_project(&session, &path("foot.stl", &foot));
+    ask(&session, "slice", json!({ "project": project }));
+    let status = loop {
+        let status = ask(&session, "status", json!({ "project": project }));
+        if status["state"] != "slicing" {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(status["state"], "failed", "{status}");
+    let said = status["error"].as_str().unwrap();
+    assert!(
+        said.starts_with("One object has empty initial layer and can't be printed."),
+        "{said}"
+    );
+    assert!(
+        said.contains("foot.stl prints nothing on the first layer"),
+        "{said}"
+    );
+}
+
 #[test]
 fn a_box_is_laid_on_a_face_and_slices_as_it_then_lies() {
     let dir = tempfile::tempdir().unwrap();
@@ -2382,6 +2429,12 @@ fn an_object_is_oriented_in_one_step_onto_the_bed_and_undone_byte_for_byte() {
     let path = tilted_box(&dir.path().join("tilted.stl"));
     let session = Arc::new(Session::new(None));
     let project = stl_project(&session, &path);
+    // It stands on an edge too narrow for a line, and prints on supports.
+    ask(
+        &session,
+        "settings_set",
+        json!({ "project": project, "key": "enable_support", "value": "1" }),
+    );
     // Named, so that a save does not name it after the file it goes to.
     let object = ask(&session, "scene", json!({}))["objects"][0]["id"].clone();
     edit(

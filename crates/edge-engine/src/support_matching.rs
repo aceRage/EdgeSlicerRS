@@ -1034,6 +1034,7 @@ fn lay(stage: &mut ObjectStage, matched: Matched) {
         let lines = std::mem::take(&mut stage.supports[index]);
         let asked = std::mem::take(&mut stage.support_filament[index]);
         let woven = std::mem::take(&mut stage.support_woven[index]);
+        let leans = std::mem::take(&mut stage.support_leans[index]);
         let group = (stage.support_group.get_mut(index)).map(std::mem::take);
         for (line, path) in lines.into_iter().enumerate() {
             let pieces = match of_line.remove(&line) {
@@ -1047,6 +1048,9 @@ fn lay(stage: &mut ObjectStage, matched: Matched) {
                     points,
                     ..path.clone()
                 });
+                // Matched to another, it no longer goes by its nozzle.
+                let lean = leans[line].clone().filter(|_| filament == asked[line]);
+                stage.support_leans[index].push(lean);
                 stage.support_filament[index].push(filament);
                 stage.support_woven[index].push(woven[line]);
                 if let Some(group) = &group {

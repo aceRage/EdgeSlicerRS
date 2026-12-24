@@ -302,8 +302,11 @@ fn both_options_come_out_the_same_on_one_thread_and_on_many() {
 #[test]
 fn a_vase_lays_parts_too_thin_for_a_loop_whatever_kind_its_walls_are_of() {
     // A vase's walls are classic ones above its bottom, also where walls of
-    // changing width are asked for.
-    let fin = [([0.0, 0.0, 0.0], [0.3, 20.0, 4.0])];
+    // changing width are asked for. The fin stands on a foot that prints.
+    let fin = [
+        ([0.0, 0.0, 0.0], [0.3, 20.0, 4.0]),
+        ([0.0, 0.0, 0.0], [2.0, 20.0, 0.5]),
+    ];
     let laid = |generator: &str, more: (&str, &str)| {
         let changes = [
             ("spiral_mode", "1"),

@@ -3541,10 +3541,13 @@ pub(crate) mod tests {
     #[test]
     fn walls_of_two_objects_are_of_the_kind_each_asks_for() {
         // A fin twice: how many walls go round it and how many lines down
-        // it, half way up, for each region that lays its own.
+        // it, half way up, for each region that lays its own. It stands on a
+        // foot that prints in any case.
         let laid = |thick: f32, second: &[(&str, &str)]| -> Vec<(usize, usize)> {
             let fin = |x: f32| {
-                Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + thick, 20.0, 4.0]))
+                let mut soup = primitives::cuboid([x, 0.0, 0.0], [x + thick, 20.0, 4.0]);
+                soup.extend(primitives::cuboid([x, 0.0, 0.0], [x + 2.0, 20.0, 0.5]));
+                Mesh::from_triangle_soup(soup)
             };
             let plate = r#"{"wall_generator": "arachne", "detect_thin_wall": "0"}"#;
             let sliced = two_of(&fin, second, &[], Vec::new(), Vec::new(), plate);
