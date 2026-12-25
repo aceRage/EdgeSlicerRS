@@ -78,6 +78,9 @@ pub mod measure;
 #[path = "edited.rs"]
 pub mod edited;
 
+#[path = "sculpted.rs"]
+pub mod sculpted;
+
 #[path = "orient_job.rs"]
 mod orient_job;
 

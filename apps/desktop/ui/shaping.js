@@ -270,42 +270,7 @@
       const { open, how } = this;
       if (!open) return;
       const { el } = this.host;
-      const button = (label, act) => {
-        const node = el('button', { type: 'button', textContent: label });
-        node.addEventListener('click', act);
-        return node;
-      };
-      const row = (label, ...what) => el('div', { className: 'measure-row' }, el('span', { className: 'edit-label', textContent: label }), ...what);
-      const tip = (words) => el('p', { className: 'measure-tip', textContent: words });
-      const choice = (label, all, now, act) => {
-        const node = el('select', {}, ...all.map(([value, name]) => el('option', { value, textContent: name, selected: value === now })));
-        node.setAttribute('aria-label', label);
-        node.addEventListener('change', () => act(node.value));
-        return row(label, node);
-      };
-      // A slider and its number; `act` is told each value and whether it
-      // is the last.
-      const slider = (label, limits, value, unit, act, dim = false) => {
-        const { from, to, step, places, least = from, most = to } = limits;
-        const range = el('input', { type: 'range', min: from, max: to, step, value: String(value), disabled: dim });
-        const number = el('input', { type: 'number', min: least, max: most, step, value: value.toFixed(places), disabled: dim });
-        for (const node of [range, number]) node.setAttribute('aria-label', label);
-        const slid = (done) => {
-          const now = Math.max(least, Number(range.value));
-          number.value = now.toFixed(places);
-          act(now, done);
-        };
-        range.addEventListener('input', () => slid(false));
-        range.addEventListener('change', () => slid(true));
-        number.addEventListener('change', () => {
-          const typed = Number(number.value);
-          const now = number.value === '' || !Number.isFinite(typed) ? value : Math.max(least, Math.min(most, typed));
-          number.value = now.toFixed(places);
-          range.value = String(now);
-          act(now, true);
-        });
-        return el('div', { className: `paint-row${dim ? ' dim' : ''}` }, el('span', { className: 'edit-label', textContent: label }), el('span', { className: 'paint-slide' }, range, el('span', { className: 'unit' }, number, unit ? ` ${unit}` : '')));
-      };
+      const { button, row, tip, choice, slider } = rowsOf(this.host);
 
       const take = TAKES[how.take];
       const rows = [
@@ -455,6 +420,55 @@
   };
 
   // ---- small things ----
+
+  // The rows of a tool's panel, for "Sculpt" too (sculpting.js).
+  const rowsOf = ({ el }) => {
+    const button = (label, act) => {
+      const node = el('button', { type: 'button', textContent: label });
+      node.addEventListener('click', act);
+      return node;
+    };
+    const row = (label, ...what) => el('div', { className: 'measure-row' }, el('span', { className: 'edit-label', textContent: label }), ...what);
+    const tip = (words) => el('p', { className: 'measure-tip', textContent: words });
+    const choice = (label, all, now, act) => {
+      const node = el('select', {}, ...all.map(([value, name]) => el('option', { value, textContent: name, selected: value === now })));
+      node.setAttribute('aria-label', label);
+      node.addEventListener('change', () => act(node.value));
+      return row(label, node);
+    };
+    // A slider and its number; `act` is told each value and whether it
+    // is the last.
+    const slider = (label, limits, value, unit, act, dim = false) => {
+      const { from, to, step, places, least = from, most = to } = limits;
+      const range = el('input', { type: 'range', min: from, max: to, step, value: String(value), disabled: dim });
+      const number = el('input', { type: 'number', min: least, max: most, step, value: value.toFixed(places), disabled: dim });
+      for (const node of [range, number]) node.setAttribute('aria-label', label);
+      const slid = (done) => {
+        const now = Math.max(least, Number(range.value));
+        number.value = now.toFixed(places);
+        act(now, done);
+      };
+      range.addEventListener('input', () => slid(false));
+      range.addEventListener('change', () => slid(true));
+      number.addEventListener('change', () => {
+        const typed = Number(number.value);
+        const now = number.value === '' || !Number.isFinite(typed) ? value : Math.max(least, Math.min(most, typed));
+        number.value = now.toFixed(places);
+        range.value = String(now);
+        act(now, true);
+      });
+      return el('div', { className: `paint-row${dim ? ' dim' : ''}` }, el('span', { className: 'edit-label', textContent: label }), el('span', { className: 'paint-slide' }, range, el('span', { className: 'unit' }, number, unit ? ` ${unit}` : '')));
+    };
+    // A box to tick.
+    const check = (label, value, act, dim = false) => {
+      const node = el('input', { type: 'checkbox', checked: value, disabled: dim });
+      node.setAttribute('aria-label', label);
+      node.addEventListener('change', () => act(node.checked));
+      return el('label', { className: `edit-check${dim ? ' dim' : ''}` }, node, ` ${label}`);
+    };
+    return { button, row, tip, choice, slider, check };
+  };
+  GL.rowsOf = rowsOf;
 
   const heading = (host, words) => host.el('h4', { textContent: words });
   const footing = (host, ...buttons) => host.el('div', { className: 'paint-foot' }, ...buttons);

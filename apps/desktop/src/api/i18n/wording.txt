@@ -1211,6 +1211,48 @@ That selection contains an edge shared by more than two faces, which cannot be b
 Those edges are too flat to bevel.	GUI/Gizmos/GLGizmoEdit.cpp:97
 The width does not fit anywhere on this selection. Try a smaller value.	GUI/Gizmos/GLGizmoEdit.cpp:96
 The bevel did not produce a valid solid, so nothing was changed. Try a smaller width or fewer segments.	GUI/Gizmos/GLGizmoEdit.cpp:99
+%1% triangles	GUI/Gizmos/GLGizmoSculpt.cpp:1379
+Brush size: move the mouse, click to keep it, Esc to cancel	GUI/Gizmos/GLGizmoSculpt.cpp:80
+Clay Strips	GUI/Gizmos/GLGizmoSculpt.cpp:67
+Clay height	GUI/Gizmos/GLGizmoSculpt.cpp:95
+Clear mask	GUI/Gizmos/GLGizmoSculpt.cpp:96
+Crease	GUI/Gizmos/GLGizmoSculpt.cpp:63
+Ctrl held: the brush is inverted	GUI/Gizmos/GLGizmoSculpt.cpp:82
+Deflate	GUI/Gizmos/GLGizmoSculpt.cpp:60
+F, then move the mouse: brush size	GUI/Gizmos/GLGizmoSculpt.cpp:78
+F, then move the mouse: strength	GUI/Gizmos/GLGizmoSculpt.cpp:79
+Flatten	GUI/Gizmos/GLGizmoSculpt.cpp:62
+Grab	GUI/Gizmos/GLGizmoSculpt.cpp:58
+Inflate	GUI/Gizmos/GLGizmoSculpt.cpp:59
+Keys 1-9, 0 and - pick a brush while this gizmo is open.	GUI/Gizmos/GLGizmoSculpt.cpp:98
+Mask	GUI/Gizmos/GLGizmoSculpt.cpp:68
+Mask strength	GUI/Gizmos/GLGizmoSculpt.cpp:94
+Mesh is fine enough for this brush.	GUI/Gizmos/GLGizmoSculpt.cpp:86
+Nudge	GUI/Gizmos/GLGizmoSculpt.cpp:65
+Paint over the part to protect it from every brush. Ctrl paints the protection off again. The mask lasts for this gizmo session only.	GUI/Gizmos/GLGizmoSculpt.cpp:97
+Pinch	GUI/Gizmos/GLGizmoSculpt.cpp:64
+Preserve volume (Taubin)	GUI/Gizmos/GLGizmoSculpt.cpp:73
+Protect bed contact	GUI/Gizmos/GLGizmoSculpt.cpp:89
+Protect sharp edges	GUI/Gizmos/GLGizmoSculpt.cpp:92
+Protects the flat area touching the bed: those vertices never move, and Subdivide keeps them at the same height. A filleted or rounded bottom edge is not flat, so it is not protected.	GUI/Gizmos/GLGizmoSculpt.cpp:91
+Sculpt	GUI/Gizmos/GLGizmoSculpt.cpp:75
+Sculpting keeps painted supports, seams, colours and fuzzy skin.	GUI/Gizmos/GLGizmoSculpt.cpp:88
+Select a single part to sculpt it.	GUI/Gizmos/GLGizmoSculpt.cpp:87
+Smooth falloff	GUI/Gizmos/GLGizmoSculpt.cpp:72
+Snake Hook	GUI/Gizmos/GLGizmoSculpt.cpp:66
+Strength: move the mouse, click to keep it, Esc to cancel	GUI/Gizmos/GLGizmoSculpt.cpp:81
+Subdivide to %1% triangles	GUI/Gizmos/GLGizmoSculpt.cpp:1412
+Subdividing would exceed %1% triangles.	GUI/Gizmos/GLGizmoSculpt.cpp:1404
+The mesh here is too coarse for this brush size.	GUI/Gizmos/GLGizmoSculpt.cpp:84
+This part has no flat area resting on the bed, so there is nothing to protect.	GUI/Gizmos/GLGizmoSculpt.cpp:90
+Sculpt Gizmo	GUI/KBShortcutsDialog.cpp:295
+Sculpt: apply the brush	GUI/KBShortcutsDialog.cpp:287
+Sculpt: adjust brush size	GUI/KBShortcutsDialog.cpp:288
+Sculpt: adjust brush size - then move the mouse, click or Enter to keep it, Esc to cancel	GUI/KBShortcutsDialog.cpp:289
+Sculpt: adjust strength - then move the mouse, click or Enter to keep it, Esc to cancel	GUI/KBShortcutsDialog.cpp:290
+Sculpt: hold to invert the brush (Inflate/Deflate, Flatten/Fill, Crease/Ridge)	GUI/KBShortcutsDialog.cpp:291
+Sculpt: hold to invert the brush	GUI/KBShortcutsDialog.cpp:292
+Sculpt: cancel the stroke or the brush-size adjustment	GUI/KBShortcutsDialog.cpp:293
 
 [own]
 # This app's own words on the static page, with no counterpart in the
