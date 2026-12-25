@@ -207,6 +207,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            groups: &[],
             materials: &[],
         });
         let brim = brim(&objects, &[1, 2], &[], &settings, &widths, 0.2).unwrap();
@@ -274,6 +275,7 @@ mod tests {
                 own: None,
                 outline: None,
                 ears: &[],
+                groups: &[],
                 materials: &[],
             });
             let brim = brim(&objects, &[1, 2], &[], &settings, &widths, 0.2).unwrap();

@@ -2736,6 +2736,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             layer.regions = shrunk;
             modelled.push(whole);
         }
+        let as_cut: Vec<usize> = match as_cut.contains(&None) {
+            true => places.to_vec(),
+            false => as_cut.into_iter().flatten().collect(),
+        };
         let first_layer = FirstLayerMade {
             group: 0,
             on_raft: raft.is_some(),
@@ -2743,6 +2747,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             planes: planes.clone(),
             heights: heights.clone(),
             making,
+            resized: (scaled(xy_contour), scaled(xy_hole)),
+            as_cut: as_cut.clone(),
             shrunk: if elephant_layers > 0 {
                 let outer = first_walls.params(heights.height_of(0), true)?.outer;
                 Some((scaled(outer.width + outer.spacing), scaled(elephant_foot)))
@@ -2761,10 +2767,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             largest_from: largest_from.clone(),
             contour: scaled(xy_contour),
             hole: scaled(xy_hole),
-            as_cut: match as_cut.contains(&None) {
-                true => places.to_vec(),
-                false => as_cut.into_iter().flatten().collect(),
-            },
+            as_cut,
             elephant_foot,
             elephant_layers,
             under: 0,
@@ -6457,6 +6460,18 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .map(|made| (made.elephant_foot, made.elephant_layers))
         .reduce(|a, b| if b.1 > a.1 { b } else { a })
         .unwrap_or((0.0, 0));
+    // An object's parts; a bare model's body is the object.
+    let objects_own: Vec<usize> = own.iter().map(|own| own.object).collect();
+    let parts_of = |object: usize| -> Vec<&Body> {
+        if objects.is_empty() {
+            return vec![&bodies[object]];
+        }
+        let of = |body: &&Body| {
+            let listed = body.part.and_then(|(at, _)| objects_own.get(at).copied());
+            listed.or(body.object) == Some(object)
+        };
+        bodies.iter().filter(of).collect()
+    };
     #[expect(
         clippy::type_complexity,
         reason = "one use, named field by field below"
@@ -6474,13 +6489,28 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if made.on_raft {
                     return None;
                 }
-                let (_, high) = mesh.bounds()?;
-                let body = [edge_slice::Body {
-                    solid: mesh,
-                    negative: None,
-                    filament: 1,
-                    cut: mesh_cuts[object].as_ref().map(|cut| (cut, None)),
-                }];
+                let (low, high) = mesh.bounds()?;
+                // Whole, or by its parts where something is carved out of
+                // one: that is not on the bed.
+                let parts = parts_of(object);
+                let body: Vec<edge_slice::Body<'_>> =
+                    if parts.iter().any(|part| part.negative.is_some()) {
+                        (parts.into_iter())
+                            .map(|part| edge_slice::Body {
+                                solid: &part.solid,
+                                negative: part.negative.as_ref(),
+                                filament: 1,
+                                cut: part.cuts(),
+                            })
+                            .collect()
+                    } else {
+                        vec![edge_slice::Body {
+                            solid: mesh,
+                            negative: None,
+                            filament: 1,
+                            cut: mesh_cuts[object].as_ref().map(|cut| (cut, None)),
+                        }]
+                    };
                 // The object's own first layer, grown as the plate's was
                 // where overhangs were made printable down to the bed.
                 let first = made.printable.first_layer(
@@ -6490,6 +6520,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     made.making,
                     &made.heights,
                 );
+                // Grown or shrunk by the size compensation, or the brim
+                // would stand off the part, or run into it.
+                let first = first.and_then(|regions| {
+                    let mut layer = edge_slice::LayerRegions {
+                        z: made.planes[0],
+                        regions,
+                        by_filament: Vec::new(),
+                        cut_by_filament: Vec::new(),
+                        open_chains: 0,
+                    };
+                    if !made.as_cut.contains(&object) {
+                        compensate_size(&mut layer, made.resized.0, made.resized.1)?;
+                    }
+                    Ok(layer.regions)
+                });
                 // And as printed, where its brim follows that
                 // (`brim_use_efc_outline`; Brim.cpp `use_brim_efc_outline`:
                 // only where the first layer is shrunk at all).
@@ -6503,7 +6548,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         }
                         _ => None,
                     };
-                    Ok((object, first, f64::from(high[2] - min[2]), shrunk))
+                    // All of it, what is sunk below the bed too, as in
+                    // the reference.
+                    Ok((object, first, f64::from(high[2] - low[2]), shrunk))
                 }))
             })
             .collect::<Result<_, _>>()?
@@ -6511,17 +6558,36 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let materials: Vec<Vec<String>> = (footprints.iter())
         .map(|(object, ..)| on_the_bed(&bodies, *object, first_layer_height, &settings))
         .collect();
+    let types = settings.texts("filament_type").unwrap_or_default();
+    let groups: Vec<Vec<edge_adhesion::Group>> = (footprints.par_iter())
+        .map(|(object, footprint, ..)| {
+            let own = own_brims.get(*object).and_then(Option::as_ref);
+            let parts = parts_of(*object);
+            if own.unwrap_or(&adhesion).brim != BrimKind::Auto || parts.len() < 2 {
+                return Ok(Vec::new());
+            }
+            let made = made_of(*object);
+            crate::brim_groups::groups(&parts, footprint, &made.planes, made.making, |part| {
+                stands(part, first_layer_height)
+                    .then(|| types.get(part.filament.saturating_sub(1)).cloned())
+                    .flatten()
+            })
+        })
+        .collect::<Result<_, _>>()?;
     let footings: Vec<Footing<'_>> = footprints
         .iter()
-        .zip(&materials)
-        .map(|((object, footprint, height, shrunk), materials)| Footing {
-            footprint,
-            materials,
-            height: *height,
-            own: own_brims.get(*object).and_then(Option::as_ref),
-            outline: shrunk.as_deref(),
-            ears: brim_ears.get(*object).map_or(&[], Vec::as_slice),
-        })
+        .zip(materials.iter().zip(&groups))
+        .map(
+            |((object, footprint, height, shrunk), (materials, groups))| Footing {
+                footprint,
+                materials,
+                groups,
+                height: *height,
+                own: own_brims.get(*object).and_then(Option::as_ref),
+                outline: shrunk.as_deref(),
+                ears: brim_ears.get(*object).map_or(&[], Vec::as_slice),
+            },
+        )
         .collect();
     if let Some(reach) = &reach
         && any_brim
@@ -8845,6 +8911,11 @@ pub(crate) struct FirstLayerMade {
     pub(crate) planes: Vec<f64>,
     pub(crate) heights: crate::layer_heights::LayerHeights,
     pub(crate) making: edge_slice::Making,
+    /// What its outlines and its holes were grown by
+    /// (`xy_contour_compensation`, `xy_hole_compensation`), but for the
+    /// painted objects, which stay as cut.
+    pub(crate) resized: (i64, i64),
+    pub(crate) as_cut: Vec<usize>,
     /// The outer wall's width and the amount it was shrunk by against
     /// elephant foot, where it was.
     pub(crate) shrunk: Option<(i64, i64)>,
@@ -11148,6 +11219,11 @@ pub(crate) fn groups_onto_nozzles(settings: &Settings) -> bool {
     extruders <= 2 && kinds.len() > 1
 }
 
+/// Whether the first layer, `height` mm thick, goes through a part.
+fn stands(body: &Body, height: f64) -> bool {
+    (body.solid.bounds()).is_some_and(|(low, _)| f64::from(low[2]) < height)
+}
+
 /// What each part of an object that stands on the bed is made of
 /// (`filament_type`), in the parts' order: those the first layer, `height`
 /// mm thick, goes through.
@@ -11155,7 +11231,7 @@ fn on_the_bed(bodies: &[Body], object: usize, height: f64, settings: &Settings) 
     let types = settings.texts("filament_type").unwrap_or_default();
     (bodies.iter())
         .filter(|body| body.object.is_none_or(|of| of == object))
-        .filter(|body| (body.solid.bounds()).is_some_and(|(low, _)| f64::from(low[2]) < height))
+        .filter(|body| stands(body, height))
         .filter_map(|body| types.get(body.filament.saturating_sub(1)).cloned())
         .collect()
 }

@@ -616,7 +616,8 @@ Working:
   it (`_shrink_contour_holes`). On a layer in several filaments the layer
   is resized as a whole and each filament keeps its share of it. Not
   used on an object with colour painted on it, and a note says so, as in
-  the reference; the others on its plate are resized.
+  the reference; the others on its plate are resized. A brim lies against
+  the outline so resized.
 - What the plastic shrinks as it cools (`filament_shrink` across the bed,
   `filament_shrinkage_compensation_z` upwards): every copy is made larger
   by as much before anything is measured or cut, about its own middle and
@@ -2190,9 +2191,10 @@ Known gap: typed settings (values are text until a stage needs them).
   nor inside a line of support that closes round it (the foot of a ball
   gets none, held up from close by, as in the reference),
   on ground the printer keeps clear or off the bed. An
-  automatic brim is reckoned with the plate's speeds and for an object as
-  a whole; the reference takes speeds set on the object, and each group of
-  parts that touch on the first layer by itself. A shield is laid in the gap over a raft
+  automatic brim is reckoned for each group of an object's parts that
+  touch, on any layer, by itself (a thin post beside a broad block has the
+  brim it needs), and with the plate's speeds, where the reference takes
+  speeds set on the object. A shield is laid in the gap over a raft
   too, where the reference's next line is as thick as gap and layer together.
   One round everything is refused when several copies are printed one by
   one, as the head would have to pass over it. The skirts of a layer are
