@@ -90,9 +90,7 @@ impl Fine {
         let mut heap: BinaryHeap<Candidate> = BinaryHeap::new();
         let mut near = Vec::new();
         for (v, held) in held.iter().enumerate() {
-            if !held
-                && let Some((cost, _)) = self.onto(v as u32, &round, &planes, &mut near)
-            {
+            if !held && let Some((cost, _)) = self.onto(v as u32, &round, &planes, &mut near) {
                 heap.push(Reverse((cost.to_bits(), v as u32, 0)));
             }
         }

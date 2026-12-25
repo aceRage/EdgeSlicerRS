@@ -36,7 +36,7 @@ const SAYS: [(&str, Option<[f64; 2]>); 11] = [
     ("depth_mm", Some([0.01, 10.0])),
     ("tiling_scale", Some([0.2, 200.0])),
     ("rotation_deg", Some([0.0, 360.0])),
-    ("midlevel", Some([0.0, 1.0])),
+    ("midlevel", Some([0.0, 10.0])),
     ("smoothing", Some([0.0, 1.0])),
     ("invert", None),
     ("tile_enabled", None),

@@ -120,14 +120,16 @@ pub fn bake(
     let mirrored = turned.is_mirrored();
     let world = |p: [f32; 3]| turned.apply(p.map(f64::from));
 
-    // One corner for each place: a mesh may have its corners more than
-    // once, and would come apart there.
-    let mut found: HashMap<[u32; 3], u32> = HashMap::new();
+    // One corner for each place, to a hundred-thousandth of a millimetre
+    // (`WELD_GRID_GEOMETRY`): a mesh may have its corners more than once,
+    // or not quite meet where a circle was closed, and would come apart
+    // there.
+    let mut found: HashMap<[i64; 3], u32> = HashMap::new();
     let mut corners: Vec<[f32; 3]> = Vec::new();
     let one: Vec<u32> = (mesh.vertices.iter())
         .map(|v| {
             *found
-                .entry(v.map(|c| (c + 0.0).to_bits()))
+                .entry(v.map(|c| (f64::from(c) * 1e5 + 0.5).floor() as i64))
                 .or_insert_with(|| {
                     corners.push(*v);
                     corners.len() as u32 - 1

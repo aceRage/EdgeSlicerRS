@@ -307,3 +307,50 @@ fn an_image_is_read_between_its_points_and_blurred_round_its_edges() {
     assert!(soft.grey()[0] > 0 && soft.grey()[15] < 255);
     assert_eq!(image.smoothed(0.0), image);
 }
+
+#[test]
+fn a_circle_that_does_not_quite_meet_is_not_torn_open() {
+    // The last corner is not the first to the last bit, as a sine makes it.
+    let turn = |k: usize| k as f64 / 12.0 * std::f64::consts::TAU;
+    let ring = |z: f32| {
+        (0..=12).map(move |k| [10.0 * turn(k).cos() as f32, 10.0 * turn(k).sin() as f32, z])
+    };
+    let mut mesh = Mesh {
+        vertices: ring(0.0)
+            .chain(ring(10.0))
+            .chain([[0.0; 3], [0.0, 0.0, 10.0]])
+            .collect(),
+        ..Mesh::default()
+    };
+    assert_ne!(mesh.vertices[0], mesh.vertices[12]);
+    for k in 0..12 {
+        mesh.triangles.extend([
+            [k, k + 1, k + 14],
+            [k, k + 14, k + 13],
+            [26, k + 1, k],
+            [27, k + 13, k + 14],
+        ]);
+    }
+    let on = facing(&mesh, |normal| normal[2].abs() < 0.5);
+    let layer = Layer::default();
+    let image = stripes();
+    let laid = [Laid {
+        layer: &layer,
+        image: &image,
+        on,
+    }];
+    let fineness = Fineness {
+        edge: Some(0.8),
+        triangles: 1_000_000,
+    };
+    let baked = bake(
+        &mesh,
+        &Transform::IDENTITY,
+        &laid,
+        &|_, _| 0,
+        &fineness,
+        &|_| {},
+        &|| false,
+    );
+    closed(&baked.unwrap().unwrap().mesh);
+}

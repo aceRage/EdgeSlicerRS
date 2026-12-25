@@ -154,6 +154,46 @@ fn layers_and_their_paint_are_saved_and_a_bake_makes_relief_of_them() {
     );
 }
 
+/// Bambu Studio knows no texture: neither the layers nor their paint go
+/// into its file, what else is painted does (bbs_3mf.cpp l.9326).
+#[test]
+fn the_file_for_bambu_studio_has_none_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut model, object, part) = block(dir.path());
+    let own = layers(&[json!({}), json!({ "slot": 5 })]);
+    model.set_textures(Some(&BED), object, part, own).unwrap();
+    let up = top(&model, "4");
+    for kind in [
+        PaintKind::Texture(0),
+        PaintKind::Texture(5),
+        PaintKind::Supports,
+    ] {
+        paint(&mut model, object, part, kind, up.clone());
+    }
+    let path = dir.path().join("bambu.3mf");
+    model.save_bambu(&path, &Saving::None, Some(&BED)).unwrap();
+    let read = Model::open(&path).unwrap();
+    let (object, held) = (read.objects()[0].id(), read.objects()[0].shape());
+    let part = held.part_ids()[0];
+    assert!(read.textures(object, part).unwrap().is_none());
+    assert_eq!(read.textured(object, part).unwrap(), [0u8; 0]);
+    let held = &held.parts()[0];
+    assert_eq!(held.paint_codes(PaintKind::Supports).len(), up.len());
+    // Nor is any of it left in the file under a name not read.
+    let file = std::fs::File::open(&path).unwrap();
+    let mut file = zip::ZipArchive::new(file).unwrap();
+    for at in 0..file.len() {
+        let mut entry = file.by_index(at).unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let name = entry.name().unwrap().into_owned();
+        assert!(!text.contains("paint_texture"), "{name}");
+        assert!(!text.contains("texture_disp"), "{name}");
+        assert!(!name.contains("texture_disp"), "{name}");
+    }
+}
+
 #[test]
 fn a_layer_taken_away_takes_its_paint() {
     let dir = tempfile::tempdir().unwrap();
